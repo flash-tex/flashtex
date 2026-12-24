@@ -312,7 +312,7 @@ fn utf8_len(c: i32) -> i32 {
 }
 
 /// String `s` as UTF-8 (a single character below 65536).
-fn str_bytes(g: &Globals, s: i32) -> Vec<u8> {
+pub(crate) fn str_bytes(g: &Globals, s: i32) -> Vec<u8> {
     let mut v = Vec::new();
     if (0..FIRST_STRING).contains(&s) {
         push_utf8(&mut v, s);

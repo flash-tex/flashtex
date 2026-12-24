@@ -61,6 +61,7 @@ mod intrinsics_verify;
 pub mod iso;
 pub mod native;
 pub mod out;
+pub mod passreport;
 pub mod pic;
 pub mod regtrack;
 pub mod resident;

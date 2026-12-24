@@ -95,6 +95,7 @@ pub fn run(argv: Vec<String>) -> ! {
 
 /// [`run`] on the current thread.
 fn run_here(argv: Vec<String>) -> ! {
+    let report = crate::passreport::take_env();
     // A child of `flashtex-host-unicode` ends with it (`host::proc`).
     #[cfg(unix)]
     crate::host::proc::watch_lifeline();
@@ -124,6 +125,9 @@ fn run_here(argv: Vec<String>) -> ! {
     system::set_no_pdf(&mut g, c.no_pdf);
     if !c.no_pdf {
         g.host.out = Some(Box::new(crate::out::Output::from_env()));
+    }
+    if let Some(file) = report {
+        crate::passreport::start(&mut g, file);
     }
     if !c.args.is_empty() {
         system::set_first_line(&mut g, system::command_line(&c.args));

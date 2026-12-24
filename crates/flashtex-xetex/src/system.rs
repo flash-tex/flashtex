@@ -1118,6 +1118,7 @@ pub fn exit_process(g: &mut Globals, code: i32) -> ! {
     if g.host.resident.is_some() {
         std::panic::resume_unwind(Box::new(crate::resident::EngineExit(code)));
     }
+    crate::passreport::finish(g);
     std::process::exit(code)
 }
 

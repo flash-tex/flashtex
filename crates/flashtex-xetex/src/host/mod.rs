@@ -488,6 +488,9 @@ fn connection(host: &Arc<Host>, conn: UnixStream, n: u64) {
         form_state: accepted
             .iter()
             .any(|a| a == flashtex_display_list::accept::FORM_STATE),
+        progress: accepted
+            .iter()
+            .any(|a| a == flashtex_display_list::PROGRESS_CAPABILITY),
     };
     let caps = [
         "compile",
@@ -498,6 +501,7 @@ fn connection(host: &Arc<Host>, conn: UnixStream, n: u64) {
         "have-fonts",
         "export",
         "recorder",
+        flashtex_engine::host::SETTLED_EXPORT,
         "external-tools",
         "halt-on-error",
         "incremental",
@@ -838,9 +842,13 @@ fn run_job(
     let mut cause = None;
     let mut rounds = 0;
     let mut ran_any = false;
+    // a settled export's runs, and those since a tool changed something
+    let (mut passes, mut since) = (0, 0);
     loop {
         let keep = held.begin(job);
-        started(out, job, &host.exe, keep);
+        if !job.settle || passes == 0 {
+            started(out, job, &host.exe, keep);
+        }
         for (sev, m) in notes.drain(..) {
             send_json(
                 out,
@@ -853,7 +861,7 @@ fn run_job(
                 ]),
             );
         }
-        let o = compile::compile(
+        let mut o = compile::compile(
             &host.exe,
             &fmt_dir,
             job,
@@ -866,7 +874,42 @@ fn run_job(
             spares,
             host.engine.as_ref(),
             held,
+            passes,
         );
+        if job.settle {
+            passes += o.passes;
+            since += 1;
+            let ran = matches!(o.status, "ok" | "error");
+            // (the tools run after the first pass already, as latexmk's do,
+            // and again when what they read changes)
+            let changed = ran
+                && rounds < compile::MAX_ROUNDS
+                && tools::after_compile(
+                    job,
+                    auto,
+                    &host.programs,
+                    memory,
+                    out,
+                    host.tool_timeout,
+                    &host.children,
+                    running,
+                )
+                .1;
+            if running.lock().unwrap().cancelled {
+                o.status = "cancelled";
+            } else if changed {
+                rounds += 1;
+                since = 0;
+                continue;
+            } else if o.unsettled && since < compile::MAX_PASSES {
+                continue;
+            } else {
+                o.say(job, accept, out);
+            }
+            o.passes = passes;
+            done(out, job, &o, t0, None, keep, shown);
+            break;
+        }
         done(out, job, &o, t0, cause, keep, shown);
         if o.fatal {
             // The engine thread died (`inproc::FATAL_EXIT`): its engine is
@@ -916,10 +959,11 @@ fn run_job(
 
 /// For an export, its output directory: `<out>.export` made a copy of the
 /// output directory (`flashtex_engine::host::export_stage`); None for a
-/// preview compile, or an export whose output directory is the project.
+/// preview compile, an export whose output directory is the project, or a
+/// settled one, which is all that runs there.
 fn export_staging(job: &Job) -> Result<Option<PathBuf>, String> {
     use flashtex_engine::host::export_stage;
-    if !job.export {
+    if !job.export || job.settle {
         return Ok(None);
     }
     let Some(dir) = export_stage::staging_dir(&job.root, &job.output_dir) else {
@@ -946,7 +990,14 @@ fn started(out: &Out, job: &Job, exe: &Path, keep: bool) {
                 "output_dir",
                 js(job.output_dir.to_string_lossy().into_owned()),
             ),
-            ("mode", js(if job.export { "export" } else { "resident" })),
+            (
+                "mode",
+                js(match (job.export, job.settle) {
+                    (_, true) => flashtex_engine::host::SETTLED_EXPORT,
+                    (true, _) => "export",
+                    _ => "resident",
+                }),
+            ),
             ("keep", Json::Bool(keep)),
             ("incremental", Json::Bool(job.incremental && !job.export)),
         ]),
@@ -1023,7 +1074,9 @@ fn done(
             "mode".to_string(),
             // a compile whose first run went on from S₀ re-ran only the
             // document's body
-            js(if job.export {
+            js(if job.settle {
+                flashtex_engine::host::SETTLED_EXPORT
+            } else if job.export {
                 "export"
             } else if matches!(o.starts.first(), Some(&"s0" | &"page")) {
                 "incremental"

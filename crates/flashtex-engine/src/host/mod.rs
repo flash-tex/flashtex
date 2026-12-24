@@ -46,6 +46,10 @@ pub mod server;
 pub mod settled;
 pub mod tools;
 
+/// COMPILE's `settle` with `export` (spec §6.3), a whole build in plain
+/// runs of the engine: both hosts' capability, and its `mode`.
+pub const SETTLED_EXPORT: &str = "settled-export";
+
 use crate::arena::{CheckpointId, CHUNK_BYTES};
 use crate::checkpoint::ExtRecord;
 use crate::generated::Globals;

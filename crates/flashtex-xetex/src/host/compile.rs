@@ -13,6 +13,7 @@
 
 use super::proc::Children;
 use super::spare::{self, Inputs, Key, Spares, Started};
+use flashtex_display_list::diag::Diag;
 use flashtex_display_list::json::{obj, s as js, Json};
 use flashtex_display_list::page::{flags, item_ops, op, Item, Page, StreamKind};
 use flashtex_display_list::resource::Font;
@@ -58,6 +59,9 @@ pub struct Job {
     pub export: bool,
     /// An export's `-recorder`: JOBNAME.fls beside the log.
     pub recorder: bool,
+    /// An export that is the whole build (`settle`, spec §6.3): in the
+    /// output directory itself, with the tools, and one `DONE`.
+    pub settle: bool,
     pub external_tools: Option<String>,
     pub buffers: Vec<(String, String)>,
     pub edits: Vec<(String, u64, u64, String)>,
@@ -167,6 +171,9 @@ impl Job {
             font_formats: strs("font_formats").into_iter().collect(),
             export: j.get("export").and_then(Json::as_bool).unwrap_or(false),
             recorder: j.get("recorder").and_then(Json::as_bool).unwrap_or(false),
+            settle: ["export", "settle"]
+                .iter()
+                .all(|k| j.get(k).and_then(Json::as_bool) == Some(true)),
             external_tools: j.str_field("external_tools").map(String::from),
             buffers,
             edits,
@@ -263,6 +270,9 @@ pub struct Accept {
     /// `form-state` (spec §4.3): FORMs flagged INHERITS start from where
     /// they are drawn; without it a stream flagged FORM_STATE is INCOMPLETE.
     pub form_state: bool,
+    /// `progress-v1` (spec §6.8), which this host sends for a settled
+    /// export.
+    pub progress: bool,
 }
 
 /// What an incremental client (spec §6.3, 3.1 `incremental`) holds from
@@ -400,6 +410,8 @@ pub struct RunResult {
     /// terminal they are in and the places of the spans they name
     /// (`crate::diag`).
     pub notes: Option<Notes>,
+    /// A settled export's run: its report.
+    pub report: Option<crate::passreport::Report>,
 }
 
 /// What an in-process run's `DIAG`s are made from (`crate::diag`).
@@ -520,6 +532,9 @@ fn engine_command(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    if job.settle {
+        cmd.env(crate::passreport::ENV, report_file(sock_dir));
+    }
     if listener.is_some() {
         cmd.env(
             "FLASHTEX_DISPLAY_LIST",
@@ -531,6 +546,12 @@ fn engine_command(
     Ok((cmd, listener, sock))
 }
 
+/// Where a settled export's run writes its report (`crate::passreport`): one
+/// runs at a time in a connection.
+fn report_file(sock_dir: &Path) -> PathBuf {
+    sock_dir.join("pass-report")
+}
+
 /// The client's font formats, which decide which programs travel (spec
 /// §5.1).
 fn font_formats(job: &Job) -> String {
@@ -539,12 +560,29 @@ fn font_formats(job: &Job) -> String {
     f.join(",")
 }
 
+/// What a heartbeat of a run is given to.
+type Beat = Box<dyn Fn(&Json) + Send>;
+
+/// `PROGRESS` (spec §6.8) for the settled export `job`'s run `pass`.
+fn progress(job: &Job, pass: usize, page: i64, file: Option<&str>, out: &Out) {
+    let mut f = vec![
+        ("id".to_string(), Json::Int(job.id)),
+        ("pass".to_string(), Json::Int(pass as i64)),
+        ("page".to_string(), Json::Int(page)),
+    ];
+    if let Some(n) = file {
+        f.push(("file".into(), js(n)));
+    }
+    send_json(out, kind::PROGRESS, &Json::Obj(f));
+}
+
 /// Start `cmd`, reading its standard error as it comes so that the pipe
-/// never fills.
+/// never fills; `beat` is given each heartbeat in it (`crate::passreport`).
 fn spawn(
     mut cmd: Command,
     listener: Option<UnixListener>,
     sock: PathBuf,
+    beat: Option<Beat>,
 ) -> Result<Started, String> {
     let mut child = cmd
         .spawn()
@@ -553,9 +591,18 @@ fn spawn(
     let err_pipe = child.stderr.take();
     let err = std::thread::spawn(move || {
         let mut s = String::new();
-        if let Some(mut p) = err_pipe {
-            use std::io::Read;
-            let _ = p.read_to_string(&mut s);
+        let Some(p) = err_pipe else { return s };
+        use std::io::BufRead;
+        for l in BufReader::new(p).split(b'\n').map_while(Result::ok) {
+            let l = String::from_utf8_lossy(&l);
+            let hb = l.strip_prefix(crate::passreport::HEARTBEAT);
+            match (&beat, hb.and_then(|j| Json::parse(j).ok())) {
+                (Some(b), Some(j)) => b(&j),
+                _ => {
+                    s.push_str(&l);
+                    s.push('\n');
+                }
+            }
         }
         s
     });
@@ -615,6 +662,7 @@ pub fn run_once(
     spares: &mut Spares,
     inproc: Option<&super::inproc::Shared>,
     held: &mut Held,
+    pass: usize,
 ) -> Result<RunResult, String> {
     std::fs::create_dir_all(&job.output_dir)
         .map_err(|e| format!("{}: {e}", job.output_dir.display()))?;
@@ -659,6 +707,14 @@ pub fn run_once(
             spares.next_run(),
         )?),
     };
+    let beat = (job.settle && accept.progress).then(|| {
+        progress(job, pass, 0, None, out);
+        let (job, out) = (job.clone(), out.clone());
+        Box::new(move |j: &Json| {
+            let page = j.int_field("page").unwrap_or(0);
+            progress(&job, pass, page, j.str_field("file"), &out);
+        }) as Beat
+    });
     // Started (or let go) under the lock a cancel takes: a cancel either
     // comes first (and nothing starts) or finds the child's group to kill.
     let run = {
@@ -689,7 +745,7 @@ pub fn run_once(
                         engine_command(exe, format_dir, job, sock_dir, children, spares.next_run())?
                     }
                 };
-                spawn(cmd, l, sock)?
+                spawn(cmd, l, sock, beat)?
             }
         };
         r.group = Some(run.child.id());
@@ -701,7 +757,7 @@ pub fn run_once(
             engine_command(exe, format_dir, job, sock_dir, children, spares.next_run())
         {
             if let Ok((go, read_end)) = spare::arm(&mut cmd, spares.fonts()) {
-                let s = spawn(cmd, l, sock);
+                let s = spawn(cmd, l, sock, None);
                 drop(read_end);
                 if let Ok(s) = s {
                     spares.put(key, inputs, (job.root.clone(), job.main.clone()), s, go);
@@ -745,6 +801,12 @@ pub fn run_once(
     }
     res.exit_code = status.map_err(|e| e.to_string())?.code();
     res.stderr = err.join().unwrap_or_default();
+    if job.settle {
+        let f = report_file(sock_dir);
+        res.report = crate::passreport::read(&f);
+        // (not the next run's, should that one crash)
+        let _ = std::fs::remove_file(f);
+    }
     if !job.export {
         spares.hints(&res.stderr);
     }
@@ -1147,6 +1209,11 @@ pub struct Outcome {
     /// The engine thread died (`RunResult::fatal`): the host exits after
     /// this compile's `DONE`.
     pub fatal: bool,
+    /// A settled export's run ([`Outcome::say`]).
+    last: Option<RunResult>,
+    /// It wrote an auxiliary file it had read with other content: a settled
+    /// export's next run reads it.
+    pub unsettled: bool,
 }
 
 impl Outcome {
@@ -1161,6 +1228,93 @@ impl Outcome {
             diagnostics: 0,
             starts: vec![],
             fatal: false,
+            last: None,
+            unsettled: false,
+        }
+    }
+}
+
+/// The output's reports in a run's standard error (`crate::out`).
+fn output_reports(job: &Job, last: &RunResult, out: &Out) {
+    for l in last.stderr.lines() {
+        let (sev, m) = match l.strip_prefix("! FlashTeX output: ") {
+            Some(m) => ("error", m),
+            None => match l.strip_prefix("FlashTeX output: ") {
+                Some(m) => ("warning", m),
+                None => continue,
+            },
+        };
+        send_json(
+            out,
+            kind::DIAGNOSTIC,
+            &obj([
+                ("id", Json::Int(job.id)),
+                ("severity", js(sev)),
+                ("message", js(m)),
+            ]),
+        );
+    }
+}
+
+/// The diagnostics of a compile's last run; how many.
+fn diagnostics(job: &Job, accept: &Accept, last: &RunResult, out: &Out) -> usize {
+    let log = std::fs::read_to_string(job.output_dir.join(format!("{}.log", job.jobname)))
+        .unwrap_or_default();
+    let diags = log_diagnostics(&log);
+    let mut count = diags.len();
+    if !last.cancelled && accept.diag {
+        // diag-v1: structured, from the engine's notes (an in-process run,
+        // `crate::diag`), else from the same log (`super::diag`)
+        let structured = match (&last.notes, &last.report) {
+            (_, Some(bodies)) => bodies
+                .iter()
+                .filter_map(|b| Diag::decode(b).ok())
+                .map(|d| Diag { id: job.id, ..d })
+                .collect(),
+            (Some(n), _) => {
+                flashtex_engine::host::diag::build_with(
+                    &job.root,
+                    job.id,
+                    &n.notes,
+                    &n.terminal,
+                    Some(&n.places),
+                )
+                .0
+            }
+            _ => super::diag::from_log(&log, &job.root, job.id),
+        };
+        count = structured.len();
+        for d in &structured {
+            if !send(out, kind::DIAG, &d.encode()) {
+                break;
+            }
+        }
+    } else if !last.cancelled {
+        for d in &diags {
+            let mut j = vec![
+                ("id".to_string(), Json::Int(job.id)),
+                ("severity".to_string(), js(d.severity)),
+                ("message".to_string(), js(d.message.clone())),
+            ];
+            if let Some(f) = &d.file {
+                j.push(("file".into(), js(f.clone())));
+            }
+            if let Some(l) = d.line {
+                j.push(("line".into(), Json::Int(l as i64)));
+            }
+            send_json(out, kind::DIAGNOSTIC, &Json::Obj(j));
+        }
+    }
+    count
+}
+
+impl Outcome {
+    /// What a settled export's last run said, which [`compile`] kept back:
+    /// the runs before it had not settled.
+    pub fn say(&mut self, job: &Job, accept: &Accept, out: &Out) {
+        if let Some(last) = self.last.take() {
+            output_reports(job, &last, out);
+            self.diagnostics = diagnostics(job, accept, &last, out);
         }
     }
 }
@@ -1179,17 +1333,31 @@ pub fn compile(
     spares: &mut Spares,
     inproc: Option<&super::inproc::Shared>,
     held: &mut Held,
+    // the passes made before these (a settled export's)
+    before: usize,
 ) -> Outcome {
     let mut passes = 0;
     let mut last;
+    let mut unsettled = false;
     let mut first_page_ms = None;
     let mut starts = vec![];
     loop {
-        let before = pass_state(&job.output_dir);
+        let state = pass_state(&job.output_dir);
         passes += 1;
         last = match run_once(
-            exe, format_dir, job, accept, out, running, t0, sock_dir, children, spares, inproc,
+            exe,
+            format_dir,
+            job,
+            accept,
+            out,
+            running,
+            t0,
+            sock_dir,
+            children,
+            spares,
+            inproc,
             held,
+            before + passes,
         ) {
             Ok(r) => r,
             Err(e) => {
@@ -1248,23 +1416,8 @@ pub fn compile(
                 ..Outcome::none("failed")
             };
         }
-        for l in last.stderr.lines() {
-            let (sev, m) = match l.strip_prefix("! FlashTeX output: ") {
-                Some(m) => ("error", m),
-                None => match l.strip_prefix("FlashTeX output: ") {
-                    Some(m) => ("warning", m),
-                    None => continue,
-                },
-            };
-            send_json(
-                out,
-                kind::DIAGNOSTIC,
-                &obj([
-                    ("id", Json::Int(job.id)),
-                    ("severity", js(sev)),
-                    ("message", js(m)),
-                ]),
-            );
+        if !job.settle {
+            output_reports(job, &last, out);
         }
         if last.cancelled {
             break;
@@ -1272,7 +1425,9 @@ pub fn compile(
         let after = pass_state(&job.output_dir);
         // a run that stopped at an error (halt-on-error) is not repeated
         let halted = last.exit_code != Some(0) && job.halt_on_error;
-        if after == before || passes >= MAX_PASSES || halted {
+        unsettled = after != state && !halted;
+        // (a settled export's tools run between its passes: one here)
+        if !unsettled || passes >= MAX_PASSES || job.settle {
             break;
         }
     }
@@ -1281,48 +1436,12 @@ pub fn compile(
         // its restart point from the cache)
         held.finish(job.id, last.pages as usize, out);
     }
-    let log = std::fs::read_to_string(job.output_dir.join(format!("{}.log", job.jobname)))
-        .unwrap_or_default();
-    let diags = log_diagnostics(&log);
-    let mut count = diags.len();
-    if !last.cancelled && accept.diag {
-        // diag-v1: structured, from the engine's notes (an in-process run,
-        // `crate::diag`), else from the same log (`super::diag`)
-        let structured = match &last.notes {
-            Some(n) => {
-                flashtex_engine::host::diag::build_with(
-                    &job.root,
-                    job.id,
-                    &n.notes,
-                    &n.terminal,
-                    Some(&n.places),
-                )
-                .0
-            }
-            None => super::diag::from_log(&log, &job.root, job.id),
-        };
-        count = structured.len();
-        for d in &structured {
-            if !send(out, kind::DIAG, &d.encode()) {
-                break;
-            }
-        }
-    } else if !last.cancelled {
-        for d in &diags {
-            let mut j = vec![
-                ("id".to_string(), Json::Int(job.id)),
-                ("severity".to_string(), js(d.severity)),
-                ("message".to_string(), js(d.message.clone())),
-            ];
-            if let Some(f) = &d.file {
-                j.push(("file".into(), js(f.clone())));
-            }
-            if let Some(l) = d.line {
-                j.push(("line".into(), Json::Int(l as i64)));
-            }
-            send_json(out, kind::DIAGNOSTIC, &Json::Obj(j));
-        }
-    }
+    // (a settled export's are its last run's: `say`)
+    let count = if job.settle {
+        0
+    } else {
+        diagnostics(job, accept, &last, out)
+    };
     let status = if last.cancelled {
         "cancelled"
     } else {
@@ -1341,6 +1460,8 @@ pub fn compile(
         diagnostics: count,
         starts,
         fatal: false,
+        last: job.settle.then_some(last),
+        unsettled,
     }
 }
 

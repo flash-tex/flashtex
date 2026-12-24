@@ -171,7 +171,9 @@ identical to xelatex's, by the M3 export gate's check (`tools/xetex-pdfparity/co
 | b03 `unicode-math` | 1.71 s | 3.05 s | **2.98 s (1.0×)** | 16.4 ms |
 | b04 `fontspec`, 11 pages | 1.17 s | 2.64 s | **1.86 s (1.4×)** | 11.2 ms |
 
-The factors are against latexmk -xelatex.
+The factors are against latexmk -xelatex. These times too are from before 2026-12-24, when Unicode
+mode's build also became plain passes: the 500-page book above went from 17.7 s to 10.2 s on that
+Linux machine, and the peak memory from 1,403 to 445 MB.
 
 ### Opening a document, and memory
 

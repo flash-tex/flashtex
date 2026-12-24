@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// COMPILE's `settle` is honoured with `export`.
-pub(crate) const CAPABILITY: &str = "settled-export";
+pub(crate) const CAPABILITY: &str = super::SETTLED_EXPORT;
 
 /// Whether `req` asks for a settled export.
 pub(crate) fn asked(req: &Json) -> bool {
@@ -146,7 +146,7 @@ pub(crate) fn start(
                 Json::Arr(argv.iter().map(|a| js(a.as_str())).collect()),
             ),
             ("output_dir", js(job.out_dir.display().to_string())),
-            ("mode", js("settled-export")),
+            ("mode", js(CAPABILITY)),
         ]),
     );
     let memory = memories.entry(job.clone()).or_default().clone();
