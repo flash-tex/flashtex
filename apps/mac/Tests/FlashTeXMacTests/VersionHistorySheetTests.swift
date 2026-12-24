@@ -81,7 +81,7 @@ final class VersionHistorySheetTests: XCTestCase {
         let state = m.versionHistory
         m.showVersionHistory()
         XCTAssertTrue(state.shown)
-        await state.load()
+        await state.loaded()
         XCTAssertEqual(state.versions.count, 2)
         XCTAssertEqual(state.selected, state.versions.last?.id, "the newest that is not the text on screen")
         XCTAssertEqual(state.days.flatMap(\.items), state.versions)
@@ -100,7 +100,7 @@ final class VersionHistorySheetTests: XCTestCase {
         m.updateActiveText(main + "% unsaved\n")
         let state = m.versionHistory
         m.showVersionHistory()
-        await state.load()
+        await state.loaded()
         XCTAssertEqual(state.summary, "+1 −0 line")
         await state.restore()
         let versions = await kept(m, "main.tex")
@@ -111,7 +111,7 @@ final class VersionHistorySheetTests: XCTestCase {
         let m = try paper(["main.tex": main])
         let state = m.versionHistory
         m.showVersionHistory()
-        await state.load()
+        await state.loaded()
         XCTAssertFalse(state.canRestore, "the only version is the text on screen")
         XCTAssertEqual(state.summary, "No changes")
         await state.forget()
