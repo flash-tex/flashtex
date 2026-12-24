@@ -311,6 +311,33 @@ without leaving the app, or open an existing `.tex` file.
   one already there. **⌘⌥W** (*Wrap Selection in Command…*) asks for any
   command name (common ones first, then the document's own macros). ⌘B stays
   Compile.
+- **Tables** (⌃⌘B, *Editor › Edit Table…*): with the caret inside a
+  `tabular`, `tabular*`, `tabularx`, `tabulary`, `array` or `longtable`, a
+  sheet shows the table as a grid. Type in a cell (what you type is LaTeX, as
+  in the editor); Tab and Shift-Tab move to the next and previous cell,
+  Return and the up and down arrows to the row below or above. The buttons
+  above the grid add, delete and move rows (⌃⌥↑, ⌃⌥↓, ⌃⌥⇧↑, ⌃⌥⇧↓, ⌃⌥⌫) and
+  columns (⌃⌥←, ⌃⌥→, ⌃⌥⇧←, ⌃⌥⇧→, ⌃⌥⇧⌫), set a column's alignment (l, c or r;
+  a `p{…}`, `X` or other column stays as it is), and turn the rule above or
+  below the current row on or off, written the way the table already writes
+  them (`\hline`, or booktabs' `\toprule`, `\midrule` and `\bottomrule`).
+  *Paste Cells* (⌘⇧V) pastes tab- or comma-separated text from a spreadsheet
+  into the cells from the current one on, growing the table as needed; `&`,
+  `%`, `$`, `#`, `_`, braces, `\`, `~` and `^` in it are escaped so they print
+  as text. *Apply* (⌘Return) makes one undoable edit that changes only what
+  you changed: comments, `\multirow`, `\rowcolor`, `\cline`, `\\[2pt]`,
+  `\verb`, a nested table, longtable's `\endhead` and your own spacing stay
+  exactly as written. A `\multicolumn` cell spans its columns in the grid;
+  rules, comments and other pieces between rows are shown read-only. What the
+  grid cannot do safely it refuses and says why — deleting or moving a column
+  that a `\multicolumn` runs through, changing a column spec it cannot read,
+  or cell text with a bare `&`, `\\`, an unbalanced brace or a `%` that would
+  hide the rest of the row. With no table at the caret, the same command
+  inserts a new one: choose rows, columns, alignment and rules. Booktabs rules
+  and `tabularx` are offered when the document loads those packages; in a
+  root document that does not, choosing one adds its `\usepackage` line to
+  the preamble in the same undoable edit. Not available in a read-only file
+  or to a Live Share viewer.
 - **`\left` … `\right`**: in math mode, typing `\left(`, `\left[`,
   `\left\{`, `\left|` or `\left.` inserts the matching `\right…` after
   the caret; typing it by hand steps over the inserted one.
@@ -754,6 +781,7 @@ you trust.
 | ⌘⇧W | Wrap selection in environment… |
 | ⌘⇧B / ⌘I / ⌘U | Bold / emphasize / underline: wrap the selection in `\textbf{}` / `\emph{}` / `\underline{}` (`\mathbf` / `\mathit` in math mode) |
 | ⌘⌥W | Wrap selection in command… |
+| ⌃⌘B | Edit table… (the table around the caret as a grid; a new table when there is none) |
 | ⌘⇧R | Rename symbol (`\label` key or user command across the open documents and the include tree; a citation key across the project's files) |
 | ⌃⌘C | Add citation… (a DOI, arXiv link or BibTeX entry from the clipboard: looked up, added to the project's `.bib`, `\cite{key}` at the caret) |
 | ⌘⇧] / ⌘⇧[ | Next / previous diagnostic |

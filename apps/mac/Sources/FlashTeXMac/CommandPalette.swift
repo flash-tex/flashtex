@@ -145,6 +145,7 @@ enum CommandPaletteModel {
         case .underlineSelection: model.wrapSelectionUnderline()
         case .wrapInCommand: model.editorNavigation.wrapCommandShown = true
         case .changeEnvironment: model.presentChangeEnvironment()
+        case .editTable: model.presentTableEditor() // EditorTableEditor.swift
         case .texpandCommand: TeXpandCommandAction.run() // TeXpandPrompt.swift
         case .renameSymbol: model.presentRenameSymbol()
         case .addCitation: model.addCitation.present() // AddCitation.swift

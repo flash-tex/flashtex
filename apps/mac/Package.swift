@@ -109,6 +109,15 @@ let package = Package(
             name: "EditorCoreSearchTests",
             dependencies: ["FlashTeXEditorCore"]
         ),
+        // The table editor's model (FlashTeXEditorCore's TableModel,
+        // TableEditing, TableText): parsing, every operation, validation,
+        // paste and the property checks over generated tables and the
+        // repository's own (Corpus/, read by path).
+        .testTarget(
+            name: "EditorCoreTableTests",
+            dependencies: ["FlashTeXEditorCore"],
+            exclude: ["Corpus"]
+        ),
         // View > Present's rules (SlideShow, SlideNotes), headless.
         .testTarget(
             name: "EditorCoreSlidesTests",
