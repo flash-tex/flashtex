@@ -169,6 +169,29 @@ fn one_word_changed() {
     assert_eq!(annots[0], ["Highlight"]);
 }
 
+/// Text set sideways or upside down is words too, not letters.
+#[test]
+fn a_changed_word_in_a_turned_label() {
+    let page = |label: &str| {
+        let body = [90, -90, 180]
+            .map(|a| format!("\\rotatebox{{{a}}}{{Total {label} per year}}\n\n"))
+            .concat();
+        format!("\\documentclass{{article}}\n\\usepackage{{graphicx}}\n\\begin{{document}}\n{TEXT}\n\n{body}\\end{{document}}\n")
+    };
+    let Some((code, out, annots)) = run("turned", &page("cost"), &page("income"), &[]) else {
+        return;
+    };
+    assert_eq!(code, 1);
+    assert_eq!(
+        out.trim(),
+        format!(
+            "3 changes: 3 changed{}",
+            "\npage 1: changed: \"cost\" → \"income\"".repeat(3)
+        )
+    );
+    assert_eq!(annots[0].len(), 3, "{annots:?}");
+}
+
 #[test]
 fn the_json_lists_each_change_with_its_boxes() {
     let new = TEXT.replace("fine", "nice");

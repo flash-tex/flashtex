@@ -132,6 +132,9 @@ What is compared, and what is not:
   character, so one changed character is one change, not its line.
   Right-to-left text (Hebrew, Arabic) is compared, and reported, in
   reading order.
+- Text turned by a quarter or half (a rotated label or table, vertical
+  Chinese or Japanese) is read along its own direction, so its words are
+  words. At any other angle it is compared letter by letter.
 - Running heads, feet and page numbers are recognised (a line at the top
   or bottom of the page set apart from the text that recurs or holds the
   page's number) and left out, so they never count as changes.
@@ -158,8 +161,8 @@ their letters) and its width from the font's `/W`. So in Unicode mode:
   of one with text is compared as text;
 - page numbers are told apart by the PDF's page labels (hyperref writes
   them), else by position;
-- refused, with a message and exit 2: vertical writing (an `Identity-V`
-  font) and fonts with any encoding but `Identity-H`, which XeTeX does not
+- refused, with a message and exit 2: fonts with any encoding but
+  `Identity-H` and `Identity-V` (vertical writing), which XeTeX does not
   write but other producers may; Unicode is never guessed.
 
 Text TeX could not typeset (a missing font is a TeX error, its text left

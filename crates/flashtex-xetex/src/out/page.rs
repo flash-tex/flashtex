@@ -552,6 +552,13 @@ pub struct Builder<'a, M: Metrics> {
     /// since the last glyph (see [`DevGlyph`]).
     page_ctm: Mat,
     after_special: bool,
+    /// dvipdfmx has a current font (`text_state.font_id`): a glyph was
+    /// set since the page began, the last rule and (with `after_special`)
+    /// the last special, each of which ends the text object.
+    dpx_text_font: bool,
+    /// A `pop` came with no current font since the glyph before (see
+    /// [`DevGlyph::angle_reset`]).
+    angle_reset: bool,
     /// The page content the special being carried out writes, as
     /// dvipdfmx writes it (`Some` while one runs on a page at `\mag`
     /// 1000, see [`super::doc::DpxOut`]), and whether it wrote any.
@@ -611,6 +618,8 @@ impl<'a, M: Metrics> Builder<'a, M> {
             here_glyphs: Vec::new(),
             page_ctm: Mat::IDENTITY,
             after_special: false,
+            dpx_text_font: false,
+            angle_reset: false,
             dpx_buf: None,
             dpx_reset_fonts: false,
         };
@@ -819,6 +828,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
                     if let Some(r) = self.stack.pop() {
                         self.r = r;
                     }
+                    self.set_dirmode();
                     self.after_pop();
                 }
                 143..=146 => {
@@ -982,6 +992,16 @@ impl<'a, M: Metrics> Builder<'a, M> {
         [a * ma, a * mb, c * ma + d * mc, c * mb + d * md]
     }
 
+    /// The glyph matrix of a vertical font (`TEXT_WMODE_VH`'s text matrix,
+    /// `dev_set_text_matrix`): `size·[slant 1 -extend 0] × CTM` (linear
+    /// part), the glyph turned a quarter to the left.
+    fn glyph_matrix_v(&self, size: Fx, extend: f64, slant: f64) -> [f64; 4] {
+        let s = size.to_f64();
+        let (a, b, c) = (s * slant, s, -s * extend);
+        let [ma, mb, mc, md, _, _] = self.cur_ref().gs.ctm.to_f64();
+        [a * ma + b * mc, a * mb + b * md, c * ma, c * mb]
+    }
+
     /// dvi.c's `dvi_set` (`advance`) and `dvi_put`: character `c` of the
     /// current font, which is a font program's glyph or a virtual font's
     /// packet.
@@ -1093,9 +1113,12 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 extend: 1.0,
                 slant: 0.0,
                 bold: 0.0,
+                vertical: false,
                 ctm,
                 after_special: std::mem::take(&mut self.after_special),
+                angle_reset: std::mem::take(&mut self.angle_reset),
             };
+            self.dpx_text_font = true;
             self.cur().sup.glyphs.push(g);
         }
         self.track(0, dw, ht, dp);
@@ -1171,6 +1194,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
                             if let Some(r) = self.stack.pop() {
                                 self.r = r;
                             }
+                            self.set_dirmode();
                         }
                         Cmd::Right(d) => self.right(sc(d)),
                         Cmd::W0 => self.right(self.r.w),
@@ -1226,6 +1250,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         if let Some(r) = self.stack.pop() {
             self.r = r;
         }
+        self.set_dirmode();
         self.font = saved_font;
         self.vf_depth = saved_depth;
         self.vf_nest -= 1;
@@ -1309,10 +1334,10 @@ impl<'a, M: Metrics> Builder<'a, M> {
         }
         let size = self.dvi_to_bp(n.size);
         let (extend, slant, embolden) = l.transform();
-        if n.flags & XDV_FLAG_VERTICAL != 0 {
-            self.cur()
-                .unsupported("a vertical native font".into(), None);
-        }
+        // `:vertical`: an `/Identity-V` font, set in its rotated text
+        // matrix (`TEXT_WMODE_VH`); each glyph drawn at its horizontal
+        // origin, its position less the PDF's position vector
+        let vertical = n.flags & XDV_FLAG_VERTICAL != 0;
         // `embolden=` (fontspec's FakeBold): xdvipdfmx fills and strokes the
         // glyphs (`2 Tr`) with a line as wide as the XDV record's
         // `embolden`, which XeTeX has already scaled to the font: the
@@ -1333,7 +1358,11 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 phase: 0.0,
             }
         });
-        let m = self.glyph_matrix(size, extend, slant);
+        let m = if vertical {
+            self.glyph_matrix_v(size, extend, slant)
+        } else {
+            self.glyph_matrix(size, extend, slant)
+        };
         // A coloured font's RGB with 3 decimals, as dvipdfmx writes colour
         // components (measured, xeCJK's `mathblock` example: 36/255 is
         // `.141`, as for a `color` special's, `read_color`); the alpha as is.
@@ -1374,7 +1403,15 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 -self.dvi_to_bp(self.r.v.wrapping_add(dy)),
             );
             let (rx, ry) = self.rel(ux, uy);
-            let (x, y) = self.cur_ref().gs.ctm.apply(rx, ry);
+            let (mut x, mut y) = self.cur_ref().gs.ctm.apply(rx, ry);
+            if let Some(vm) = l.vmetrics.as_ref().filter(|_| vertical) {
+                // less the position vector (a vertical glyph's own Type 0
+                // font makes its CIDFont's vertical metrics)
+                let (_, vx, vy) = vm.position(g, true);
+                let (u, w) = (-vx / 1000.0, -vy / 1000.0);
+                x = x + fx(u * m[0] + w * m[2]);
+                y = y + fx(u * m[1] + w * m[3]);
+            }
             let here = self.here;
             let s = self.cur();
             match &color {
@@ -1409,9 +1446,12 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 extend,
                 slant,
                 bold: embolden,
+                vertical,
                 ctm,
                 after_special: std::mem::take(&mut self.after_special),
+                angle_reset: std::mem::take(&mut self.angle_reset),
             };
+            self.dpx_text_font = true;
             self.cur().sup.glyphs.push(dg);
             if self.doc.tracking.is_some() {
                 // dvipdfmx's box for a native glyph: its advance, and the
@@ -1456,6 +1496,8 @@ impl<'a, M: Metrics> Builder<'a, M> {
         if a <= 0 || w <= 0 {
             return;
         }
+        // (dvi_rule's set_rule leaves the text object)
+        self.dpx_text_font = false;
         let (ux, uy) = self.user_point();
         let (x0, y0) = self.rel(ux, uy);
         let (wb, hb) = (self.dvi_to_bp(w), self.dvi_to_bp(a));
@@ -1667,6 +1709,16 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 o[3].max(r[3]),
             ],
         });
+    }
+
+    /// dvi.c's `pdf_dev_set_dirmode(0)` at a `pop` (`dvi_pop`, and a
+    /// virtual font's): with no current font, the text matrix's angle is
+    /// upright again (`TEXT_WMODE_HH`), so a vertical font's next text
+    /// object gets no `Tm` after its `BT` (its `Tf` turns it).
+    fn set_dirmode(&mut self) {
+        if !self.dpx_text_font || self.after_special {
+            self.angle_reset = true;
+        }
     }
 
     /// A `pop` that leaves the level where `pdf:bann` was ends the part of

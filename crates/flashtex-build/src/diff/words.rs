@@ -8,7 +8,9 @@
 //! foot), grouped into lines by their baselines and into words by the
 //! gaps between them: a gap wider than 0.15 em is a space (TeX's
 //! interword space shrinks to 0.22 em at most, kerns stay under 0.1 em), a
-//! sub- or superscript is a word of its own. Then:
+//! sub- or superscript is a word of its own. A line set sideways or upside
+//! down (`\rotatebox`, a plot's axis label, vertical Chinese or Japanese)
+//! is read the same way, along the direction it runs in. Then:
 //!
 //! - an OT1 accent drawn over its letter (`\'e`) is that letter with a
 //!   combining mark, so it reads as `é` does in T1;
@@ -168,6 +170,99 @@ impl Doc {
     }
 }
 
+/// Which way a glyph's line runs on the page: right, as text does, or
+/// turned by a quarter or two.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Turn {
+    #[default]
+    Right,
+    Down,
+    Left,
+    Up,
+}
+
+impl Turn {
+    /// A page point (y down) as (along the line, down across lines) for
+    /// lines that run this way.
+    fn frame(self, x: f64, y: f64) -> (f64, f64) {
+        match self {
+            Turn::Right => (x, y),
+            Turn::Down => (y, -x),
+            Turn::Left => (-x, -y),
+            Turn::Up => (-y, x),
+        }
+    }
+
+    /// The page point `frame` came from.
+    fn page(self, u: f64, v: f64) -> (f64, f64) {
+        match self {
+            Turn::Right => (u, v),
+            Turn::Down => (-v, u),
+            Turn::Left => (-u, -v),
+            Turn::Up => (v, -u),
+        }
+    }
+}
+
+/// A glyph's extent on its page, from its font's metrics in text space.
+pub(super) struct Placed {
+    /// Left, top, right, bottom, y down.
+    pub(super) rect: Rect,
+    pub(super) base: f64,
+    pub(super) em: f64,
+    pub(super) turn: Turn,
+}
+
+/// Places a glyph drawn under `m` (its text space to the page's, y up) on
+/// a page `page_h` high: `advance` along its line, `up` and `down` from the
+/// baseline across it, all in units of the font size. `vertical`: a font
+/// that writes downwards (`Identity-V`), whose baseline is its middle.
+pub(super) fn place(
+    m: &M,
+    page_h: f64,
+    advance: f64,
+    (up, down): (f64, f64),
+    vertical: bool,
+) -> Placed {
+    let em = (m[2] * m[2] + m[3] * m[3]).sqrt().max(0.01);
+    let (ox, oy) = apply(m, 0.0, 0.0);
+    // The way the line runs, y down.
+    let (dx, dy) = if vertical {
+        (-m[2], m[3])
+    } else {
+        (m[0], -m[1])
+    };
+    let len = dx.hypot(dy);
+    // (A mirrored glyph, or one at another angle, is read as upright.)
+    let square = |along: f64, across: f64| along > 0.0 && across.abs() < 0.01 * along;
+    let turn = if m[0] * m[3] - m[1] * m[2] <= 0.0 || square(dx, dy) {
+        Turn::Right
+    } else if square(dy, dx) {
+        Turn::Down
+    } else if square(-dx, dy) {
+        Turn::Left
+    } else if square(-dy, dx) {
+        Turn::Up
+    } else {
+        Turn::Right
+    };
+    let (u, base) = turn.frame(ox, page_h - oy);
+    let adv = advance * if turn == Turn::Right { dx } else { len };
+    let (u0, u1) = if adv >= 0.0 {
+        (u, u + adv)
+    } else {
+        (u + adv, u)
+    };
+    let (ax, ay) = turn.page(u0, base - up * em);
+    let (bx, by) = turn.page(u1, base + down * em);
+    Placed {
+        rect: [ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)],
+        base,
+        em,
+        turn,
+    }
+}
+
 /// A glyph (or an image) placed on its page.
 #[derive(Clone, Debug)]
 pub(super) struct G {
@@ -178,9 +273,23 @@ pub(super) struct G {
     pub(super) x1: f64,
     pub(super) top: f64,
     pub(super) bot: f64,
+    /// Its baseline, across its line's direction (`Turn::frame`).
     pub(super) base: f64,
     pub(super) em: f64,
+    pub(super) turn: Turn,
     pub(super) image: Option<(String, String)>,
+}
+
+impl G {
+    /// Where it starts and ends along its line's direction.
+    fn along(&self) -> (f64, f64) {
+        match self.turn {
+            Turn::Right => (self.x0, self.x1),
+            Turn::Down => (self.top, self.bot),
+            Turn::Left => (-self.x1, -self.x0),
+            Turn::Up => (-self.bot, -self.top),
+        }
+    }
 }
 
 /// An affine map [a b c d e f] (PDF's order: x' = a x + c y + e).
@@ -291,29 +400,20 @@ impl Ctx<'_> {
         let (asc, desc) = m.map(|m| (m.ascent, m.descent)).unwrap_or((0.75, 0.25));
         // The origin in the stream's space (bp, y up), then the page's.
         let (sx, sy) = (x as f64 / SP_PER_BP, h - y as f64 / SP_PER_BP);
-        let (px, py) = apply(ctm, sx, sy);
         // The glyph matrix under the CTM: text space to page space.
-        let l = mul(
-            &[gm[0], gm[1], gm[2], gm[3], 0.0, 0.0],
-            &[ctm[0], ctm[1], ctm[2], ctm[3], 0.0, 0.0],
-        );
-        let em = (l[2] * l[2] + l[3] * l[3]).sqrt().max(0.01);
-        let base = self.page_h - py;
-        let adv = w * l[0];
-        let (x0, x1) = if adv >= 0.0 {
-            (px, px + adv)
-        } else {
-            (px + adv, px)
-        };
+        let l = mul(&[gm[0], gm[1], gm[2], gm[3], sx, sy], ctm);
+        let p = place(&l, self.page_h, w, (asc, desc), false);
+        let [x0, top, x1, bot] = p.rect;
         Some(G {
             text,
             mark,
             x0,
             x1,
-            top: base - asc * em,
-            bot: base + desc * em,
-            base,
-            em,
+            top,
+            bot,
+            base: p.base,
+            em: p.em,
+            turn: p.turn,
             image: None,
         })
     }
@@ -385,6 +485,7 @@ impl Ctx<'_> {
             bot,
             base: bot,
             em: 10.0,
+            turn: Turn::Right,
             image: Some((key, label)),
         })
     }
@@ -407,7 +508,10 @@ fn shown(file: &str, root: &Path) -> String {
 /// Accents drawn over (or under) a neighbouring letter become that
 /// letter's combining mark.
 fn attach_accents(gs: Vec<G>) -> Vec<G> {
-    let overlaps = |a: &G, b: &G| a.x0 < b.x1 - 0.05 * b.em && b.x0 < a.x1 - 0.05 * a.em;
+    let overlaps = |a: &G, b: &G| {
+        let ((a0, a1), (b0, b1)) = (a.along(), b.along());
+        a.turn == b.turn && a0 < b1 - 0.05 * b.em && b0 < a1 - 0.05 * a.em
+    };
     let mut out: Vec<G> = Vec::with_capacity(gs.len());
     let mut i = 0;
     while i < gs.len() {
@@ -419,7 +523,9 @@ fn attach_accents(gs: Vec<G>) -> Vec<G> {
             {
                 let mut n = next.clone();
                 n.text.push(mark);
-                n.top = n.top.min(g.top);
+                if n.turn == Turn::Right {
+                    n.top = n.top.min(g.top);
+                }
                 out.push(n);
                 i += 2;
                 continue;
@@ -429,7 +535,9 @@ fn attach_accents(gs: Vec<G>) -> Vec<G> {
                 .filter(|p| p.image.is_none() && overlaps(p, g))
             {
                 prev.text.push(mark);
-                prev.bot = prev.bot.max(g.bot);
+                if prev.turn == Turn::Right {
+                    prev.bot = prev.bot.max(g.bot);
+                }
                 i += 1;
                 continue;
             }
@@ -445,7 +553,11 @@ struct Line {
     words: Vec<Word>,
     top: f64,
     bot: f64,
+    /// Its baseline's place down the page (a turned line's lowest point).
     base: f64,
+    /// Its extent across its direction.
+    height: f64,
+    turned: bool,
 }
 
 fn key_of(text: &str) -> String {
@@ -507,12 +619,23 @@ fn lines_of(gs: &[G], page: u32) -> Vec<Line> {
             .iter()
             .map(|w| w.rects[0].1[3])
             .fold(f64::MIN, f64::max);
-        let base = cur[0].0[0].base;
+        let g = &cur[0].0[0];
+        let turned = g.turn != Turn::Right;
+        let sideways = matches!(g.turn, Turn::Down | Turn::Up);
+        let side = |i: usize| words.iter().map(move |w| w.rects[0].1[i]);
+        let height = if sideways {
+            side(2).fold(f64::MIN, f64::max) - side(0).fold(f64::MAX, f64::min)
+        } else {
+            bot - top
+        };
+        let base = if turned { bot } else { g.base };
         lines.push(Line {
             words,
             top,
             bot,
             base,
+            height,
+            turned,
         });
         cur.clear();
     };
@@ -521,13 +644,15 @@ fn lines_of(gs: &[G], page: u32) -> Vec<Line> {
         if let Some(p) = prev {
             let em = p.em.max(g.em);
             let dy = g.base - p.base;
+            let ((g0, _), (p0, p1)) = (g.along(), p.along());
             let new_line = g.image.is_some()
                 || p.image.is_some()
+                || g.turn != p.turn
                 || dy.abs() > em
-                || (g.x0 < p.x0 - em && dy.abs() > 0.2 * em);
-            let gap = g.x0 - p.x1;
+                || (g0 < p0 - em && dy.abs() > 0.2 * em);
+            let gap = g0 - p1;
             let new_word =
-                new_line || dy.abs() > 0.05 * em || gap > 0.15 * em || g.x0 < p.x0 - 0.1 * em;
+                new_line || dy.abs() > 0.05 * em || gap > 0.15 * em || g0 < p0 - 0.1 * em;
             if new_word && !word.is_empty() {
                 push_word(&mut cur, std::mem::take(&mut word), glued);
                 glued = !new_line && gap <= 0.15 * em;
@@ -816,7 +941,7 @@ pub(super) fn finish(glyph_pages: Vec<GlyphPage>) -> Doc {
     let apart = |lines: &[Line], li: usize, top: bool| -> bool {
         let mut heights: Vec<f64> = lines
             .iter()
-            .map(|l| l.bot - l.top)
+            .map(|l| l.height)
             .filter(|&h| h > 0.0)
             .collect();
         if lines.len() < 2 || heights.is_empty() {
@@ -835,17 +960,23 @@ pub(super) fn finish(glyph_pages: Vec<GlyphPage>) -> Doc {
     // page, line, normalised text, baseline, at the top, apart
     let mut candidates: Vec<(usize, usize, String, i64, bool, bool)> = Vec::new();
     for (pi, lines) in pages.iter().enumerate() {
+        let text = |l: &Line| l.words.iter().all(|w| w.image.is_none());
+        if lines.iter().filter(|l| text(l)).count() < 2 {
+            continue;
+        }
+        // (A page of turned lines keeps its head and foot upright.)
         let text_lines: Vec<usize> = (0..lines.len())
-            .filter(|&i| lines[i].words.iter().all(|w| w.image.is_none()))
+            .filter(|&i| text(&lines[i]) && !lines[i].turned)
             .collect();
-        if text_lines.len() < 2 {
+        if text_lines.is_empty() {
             continue;
         }
         let top = lines.iter().map(|l| l.top).fold(f64::MAX, f64::min);
         let bot = lines.iter().map(|l| l.bot).fold(f64::MIN, f64::max);
         let first = text_lines[0];
         let last = *text_lines.last().unwrap_or(&first);
-        if lines[first].top <= top + 0.5 {
+        let at_top = lines[first].top <= top + 0.5;
+        if at_top {
             let far = apart(lines, first, true);
             candidates.push((
                 pi,
@@ -856,7 +987,7 @@ pub(super) fn finish(glyph_pages: Vec<GlyphPage>) -> Doc {
                 far,
             ));
         }
-        if last != first && lines[last].bot >= bot - 0.5 {
+        if (last != first || !at_top) && lines[last].bot >= bot - 0.5 {
             let far = apart(lines, last, false);
             candidates.push((
                 pi,
@@ -1012,6 +1143,7 @@ mod tests {
             bot: base + 2.0,
             base,
             em: 10.0,
+            turn: Turn::Right,
             image: None,
         }
     }
@@ -1056,6 +1188,62 @@ mod tests {
             join(&lines[0].words.iter().collect::<Vec<_>>()),
             "吾輩は猫である。ABC 名"
         );
+    }
+
+    /// "Axis label" and a second line under it, set in each direction: read
+    /// alike, and boxed where they are drawn.
+    #[test]
+    fn a_turned_line_is_read_along_its_direction() {
+        for (turn, m) in [
+            (Turn::Right, [10.0, 0.0, 0.0, 10.0]),
+            (Turn::Up, [0.0, 10.0, -10.0, 0.0]),
+            (Turn::Left, [-10.0, 0.0, 0.0, -10.0]),
+            (Turn::Down, [0.0, -10.0, 10.0, 0.0]),
+        ] {
+            let mut gs = Vec::new();
+            for (n, line) in ["Axis label", "re-read"].iter().enumerate() {
+                let mut u = 0.0;
+                for c in line.chars() {
+                    if c != ' ' {
+                        // `u` along the line and 1.2 em down for each line
+                        let v = -1.2 * n as f64;
+                        let (x, y) = (u * m[0] + v * m[2], u * m[1] + v * m[3]);
+                        let at = [m[0], m[1], m[2], m[3], 100.0 + x, 100.0 + y];
+                        let p = place(&at, 200.0, 0.5, (0.7, 0.2), false);
+                        assert_eq!(p.turn, turn);
+                        let [x0, top, x1, bot] = p.rect;
+                        gs.push(G {
+                            text: c.to_string(),
+                            mark: None,
+                            x0,
+                            x1,
+                            top,
+                            bot,
+                            base: p.base,
+                            em: p.em,
+                            turn: p.turn,
+                            image: None,
+                        });
+                    }
+                    u += if c == ' ' { 0.3 } else { 0.5 };
+                }
+            }
+            let lines = lines_of(&gs, 0);
+            assert_eq!(texts(&lines), [vec!["Axis", "label"], vec!["re-read"]]);
+            // "Axis": 20 along the line from (100, 100), 7 up and 2 down.
+            let want = match turn {
+                Turn::Right => [100.0, 93.0, 120.0, 102.0],
+                Turn::Up => [93.0, 80.0, 102.0, 100.0],
+                Turn::Left => [80.0, 98.0, 100.0, 107.0],
+                Turn::Down => [98.0, 100.0, 107.0, 120.0],
+            };
+            let got = lines[0].words[0].rects[0].1;
+            assert!(
+                got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9),
+                "{turn:?}: {got:?}"
+            );
+            assert!((lines[0].height - 9.0).abs() < 1e-9);
+        }
     }
 
     #[test]

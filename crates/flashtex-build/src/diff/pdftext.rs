@@ -15,13 +15,15 @@
 //!   and drawn size; a form XObject is read for its text, and one with no
 //!   text (a vector figure, an included PDF page of drawing only) is one
 //!   word keyed the same way.
-//! - Refused, with a message: vertical writing (`Identity-V`), and content
+//! - Vertical writing (`Identity-V`): each glyph placed by its `/W2` entry
+//!   or `/DW2` (PDF 1.7 §9.7.4.3), its line running down its text space.
+//! - Refused, with a message: a font with another encoding, and content
 //!   that cannot be decoded.
 //!
 //! Malformed input is an error or is skipped, never a panic: a stream is
 //! read by bounded loops over its bytes, every number is checked.
 
-use super::words::{GlyphPage, G};
+use super::words::{place, GlyphPage, Turn, G};
 use flashtex_pdf::reader::{Obj, PdfFile};
 use std::collections::{BTreeMap, HashMap};
 
@@ -484,6 +486,40 @@ pub(super) fn parse_cid_widths(w: &[Obj], file: &PdfFile) -> HashMap<u32, f64> {
     out
 }
 
+/// A CID font's `/W2`: `c [w1y vx vy ...]` and `c_first c_last w1y vx vy`,
+/// as each code's vertical advance `w1y` (its position vector places the
+/// glyph across its line, which is not compared).
+pub(super) fn parse_cid_vertical(w: &[Obj], file: &PdfFile) -> HashMap<u32, f64> {
+    let num = |o: Option<&Obj>| number(file, o);
+    let code = |o: Option<&Obj>| {
+        num(o)
+            .filter(|v| (0.0..=65535.0).contains(v))
+            .map(|v| v as u32)
+    };
+    let mut out = HashMap::new();
+    let mut i = 0;
+    while i < w.len() {
+        let Some(first) = code(w.get(i)) else {
+            i += 1;
+            continue;
+        };
+        if let Some(Obj::Array(ws)) = w.get(i + 1).map(|o| file.resolve(o)) {
+            for (k, x) in ws.chunks(3).take(MAX_CMAP).enumerate() {
+                if let Some(v) = num(x.first()) {
+                    out.insert(first + k as u32, v);
+                }
+            }
+            i += 2;
+        } else {
+            if let (Some(last), Some(v)) = (code(w.get(i + 1)), num(w.get(i + 2))) {
+                out.extend((first..=last).map(|c| (c, v)));
+            }
+            i += 5;
+        }
+    }
+    out
+}
+
 // ----------------------------------------------------------------- fonts
 
 /// What text extraction needs of a font.
@@ -495,6 +531,9 @@ pub(super) struct Font {
     /// Code → advance, in text space units per unit of font size.
     widths: HashMap<u32, f64>,
     default_width: Option<f64>,
+    /// A vertical font (`Identity-V`): its codes' advances down the line
+    /// (negative), in the same units, and the default one.
+    vertical: Option<(HashMap<u32, f64>, f64)>,
     to_unicode: HashMap<u32, String>,
     /// Code → glyph name, from the encoding's `/Differences` (simple fonts).
     names: HashMap<u32, String>,
@@ -535,6 +574,7 @@ impl Font {
             two_bytes: false,
             widths: HashMap::new(),
             default_width: None,
+            vertical: None,
             to_unicode,
             names: HashMap::new(),
             standard: false,
@@ -554,17 +594,17 @@ impl Font {
         };
         if subtype == "Type0" {
             let enc = file.get(d, "Encoding");
+            let mut vertical = false;
             match enc.and_then(Obj::as_name) {
                 Some("Identity-H") => f.two_bytes = true,
                 Some("Identity-V") => {
-                    return Err(format!(
-                        "font {}: vertical writing (Identity-V) is not compared",
-                        f.name
-                    ))
+                    f.two_bytes = true;
+                    vertical = true;
+                    f.vertical = Some((HashMap::new(), -1.0));
                 }
                 other => {
                     return Err(format!(
-                        "font {}: encoding {} is not read (only Identity-H)",
+                        "font {}: encoding {} is not read (only Identity-H and Identity-V)",
                         f.name,
                         other.unwrap_or("(an embedded CMap)")
                     ))
@@ -582,6 +622,20 @@ impl Font {
                         .into_iter()
                         .map(|(c, v)| (c, v / 1000.0))
                         .collect();
+                }
+                if vertical {
+                    let default = file
+                        .get(cid, "DW2")
+                        .and_then(Obj::as_array)
+                        .and_then(|a| number(file, a.get(1)))
+                        .unwrap_or(-1000.0);
+                    let own = file
+                        .get(cid, "W2")
+                        .and_then(Obj::as_array)
+                        .map(|w| parse_cid_vertical(w, file))
+                        .unwrap_or_default();
+                    let own = own.into_iter().map(|(c, v)| (c, v / 1000.0)).collect();
+                    f.vertical = Some((own, default / 1000.0));
                 }
                 descriptor(cid.get("FontDescriptor"), &mut f);
             }
@@ -659,6 +713,13 @@ impl Font {
             Some(w) => (w, true),
             None => (0.5, false),
         }
+    }
+
+    /// A code's advance down the line, for a vertical font (`w1y`,
+    /// negative as a rule).
+    fn drop(&self, code: u32) -> Option<f64> {
+        let (own, default) = self.vertical.as_ref()?;
+        Some(own.get(&code).copied().unwrap_or(*default))
     }
 
     /// A code's text, and whether the PDF says what it is.
@@ -1033,8 +1094,11 @@ impl Reader<'_> {
                     for p in parts {
                         match p {
                             Tok::Num(k) => {
-                                let tx = -k / 1000.0 * gs.size * gs.scale;
-                                tm = mul(&[1.0, 0.0, 0.0, 1.0, tx, 0.0], &tm);
+                                let t = -k / 1000.0 * gs.size;
+                                let down =
+                                    gs.font.is_some_and(|f| self.fonts[f].vertical.is_some());
+                                let (tx, ty) = if down { (0.0, t) } else { (t * gs.scale, 0.0) };
+                                tm = mul(&[1.0, 0.0, 0.0, 1.0, tx, ty], &tm);
                             }
                             Tok::Str(s) => self.show(&s, &gs, &mut tm),
                             _ => {}
@@ -1061,6 +1125,7 @@ impl Reader<'_> {
         for code in codes {
             let f = &self.fonts[fi];
             let (w, measured) = f.width(code);
+            let drop = f.drop(code);
             let visible = !matches!(gs.render, 3 | 7);
             if visible && self.out.len() < MAX_GLYPHS {
                 let (text, mapped) = f.text(code);
@@ -1074,11 +1139,11 @@ impl Reader<'_> {
                     &mul(&[gs.size * gs.scale, 0.0, 0.0, gs.size, 0.0, gs.rise], tm),
                     &gs.ctm,
                 );
-                let (ox, oy) = apply(&trm, 0.0, 0.0);
-                let (ex, _) = apply(&trm, w, 0.0);
-                let em = (trm[2] * trm[2] + trm[3] * trm[3]).sqrt().max(0.01);
-                let base = self.page_h - oy;
-                let (x0, x1) = if ex >= ox { (ox, ex) } else { (ex, ox) };
+                let p = match drop {
+                    Some(d) => place(&trm, self.page_h, -d, (w / 2.0, w / 2.0), true),
+                    None => place(&trm, self.page_h, w, (f.ascent, f.descent), false),
+                };
+                let [x0, top, x1, bot] = p.rect;
                 let mut chars = text.chars();
                 let mark = match (chars.next(), chars.next()) {
                     (Some(c), None) if combining(c) => Some(c),
@@ -1089,10 +1154,11 @@ impl Reader<'_> {
                     mark,
                     x0,
                     x1,
-                    top: base - f.ascent * em,
-                    bot: base + f.descent * em,
-                    base,
-                    em,
+                    top,
+                    bot,
+                    base: p.base,
+                    em: p.em,
+                    turn: p.turn,
                     image: None,
                 });
             }
@@ -1101,8 +1167,11 @@ impl Reader<'_> {
             } else {
                 0.0
             };
-            let tx = (w * gs.size + gs.char_space + space) * gs.scale;
-            *tm = mul(&[1.0, 0.0, 0.0, 1.0, tx, 0.0], tm);
+            let (tx, ty) = match drop {
+                Some(d) => (0.0, d * gs.size + gs.char_space + space),
+                None => ((w * gs.size + gs.char_space + space) * gs.scale, 0.0),
+            };
+            *tm = mul(&[1.0, 0.0, 0.0, 1.0, tx, ty], tm);
         }
     }
 
@@ -1210,6 +1279,7 @@ impl Reader<'_> {
             bot,
             base: bot,
             em: 10.0,
+            turn: Turn::Right,
             image: Some((key, label)),
         });
     }
@@ -1346,14 +1416,18 @@ mod tests {
     /// A small Unicode-mode-like PDF: a Type 0 font with /W and a
     /// ToUnicode CMap, text placed with Td and TJ, an inline image.
     fn sample(content: &str) -> Vec<u8> {
+        sample_font("Identity-H", "/DW 500/W[1[600]3 3 400]", content)
+    }
+
+    fn sample_font(encoding: &str, widths: &str, content: &str) -> Vec<u8> {
         let cmap = "begincmap 1 beginbfchar <0001> <0063> endbfchar 1 beginbfrange <0002> <0003> <0061> endbfrange endcmap";
         let objs = [
             "<</Type/Catalog/Pages 2 0 R>>".to_string(),
             "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_string(),
             "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R>>".to_string(),
             format!("<</Length {}>>\nstream\n{content}\nendstream", content.len() + 1),
-            "<</Type/Font/Subtype/Type0/BaseFont/ABCDEF+Test/Encoding/Identity-H/DescendantFonts[6 0 R]/ToUnicode 7 0 R>>".to_string(),
-            "<</Type/Font/Subtype/CIDFontType0/DW 500/W[1[600]3 3 400]>>".to_string(),
+            format!("<</Type/Font/Subtype/Type0/BaseFont/ABCDEF+Test/Encoding/{encoding}/DescendantFonts[6 0 R]/ToUnicode 7 0 R>>"),
+            format!("<</Type/Font/Subtype/CIDFontType0{widths}>>"),
             format!("<</Length {}>>\nstream\n{cmap}\nendstream", cmap.len() + 1),
         ];
         let mut out = b"%PDF-1.7\n".to_vec();
@@ -1382,8 +1456,35 @@ mod tests {
         assert!((gs[0].base - 50.0).abs() < 1e-9);
     }
 
+    /// A vertical font as xdvipdfmx writes it: turned to run along a line
+    /// (`0 1 -1 0`), and the page turned to run it down.
+    #[test]
+    fn vertical_writing() {
+        let widths = "/DW 1000/DW2[880 -900]/W2[1 1 -800 500 880 2[-700 500 880]]";
+        let content =
+            "BT /F1 10 Tf 0 1 -1 0 20 50 Tm [<00010002>-1000<0003>]TJ ET 0 -1 1 0 100 90 cm BT /F1 10 Tf 0 1 -1 0 0 0 Tm <00010002> Tj ET";
+        let f = PdfFile::parse(&sample_font("Identity-V", widths, content)).unwrap();
+        let r = read(&f, &[(3, 0)]).unwrap();
+        let gs = &r.pages[0].glyphs;
+        let want = [
+            ("c", Turn::Right, [20.0, 45.0, 28.0, 55.0]),
+            ("a", Turn::Right, [28.0, 45.0, 35.0, 55.0]),
+            // -1000 in the array moves the pen back up the line
+            ("b", Turn::Right, [25.0, 45.0, 34.0, 55.0]),
+            ("c", Turn::Down, [95.0, 10.0, 105.0, 18.0]),
+            ("a", Turn::Down, [95.0, 18.0, 105.0, 25.0]),
+        ];
+        assert_eq!(gs.len(), want.len());
+        for (g, (text, turn, rect)) in gs.iter().zip(want) {
+            assert_eq!((g.text.as_str(), g.turn), (text, turn));
+            for (a, b) in [g.x0, g.top, g.x1, g.bot].iter().zip(rect) {
+                assert!((a - b).abs() < 1e-9, "{g:?}");
+            }
+        }
+    }
+
     /// A legacy TFM font with no ToUnicode: its `/Differences` names, else
-    /// ASCII letters and digits; a vertical font is refused.
+    /// ASCII letters and digits; an encoding not read is refused.
     #[test]
     fn simple_fonts_and_refusals() {
         let f = empty_pdf();
@@ -1407,18 +1508,13 @@ mod tests {
         assert_eq!(font.width(11), (0.64, true));
         assert_eq!(font.width(13), (0.5, false));
         assert_eq!(font.codes(b"ab"), [97, 98]);
-        for (enc, why) in [
-            ("Identity-V", "vertical"),
-            ("UniJIS-UCS2-H", "only Identity-H"),
-        ] {
-            let e = Font::read(
-                &f,
-                &dict(&format!("<</Subtype/Type0/BaseFont/X/Encoding/{enc}>>")),
-            )
-            .err()
-            .unwrap();
-            assert!(e.contains(why), "{e}");
-        }
+        let e = Font::read(
+            &f,
+            &dict("<</Subtype/Type0/BaseFont/X/Encoding/UniJIS-UCS2-V>>"),
+        )
+        .err()
+        .unwrap();
+        assert!(e.contains("only Identity-H"), "{e}");
     }
 
     #[test]
