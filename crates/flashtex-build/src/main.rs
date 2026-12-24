@@ -471,8 +471,7 @@ impl Host {
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
         leftovers::unblock_signals_in_child(&mut cmd);
-        let child = cmd.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
-        leftovers::add(leftovers::Item::Process(child.id()));
+        let child = leftovers::start(&mut cmd).map_err(|e| format!("{}: {e}", exe.display()))?;
         leftovers::add(leftovers::Item::File(socket.clone()));
         Ok(Host { child, socket })
     }
@@ -538,26 +537,56 @@ mod leftovers {
         Process(u32),
     }
 
-    static ITEMS: Mutex<Vec<Item>> = Mutex::new(Vec::new());
+    /// None: the clean-up is done, and the program about to end.
+    static ITEMS: List = List(Mutex::new(Some(Vec::new())));
+
+    struct List(Mutex<Option<Vec<Item>>>);
+
+    impl List {
+        fn start(&self, cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+            let mut list = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(list) = &mut *list else {
+                return Err(std::io::Error::other("the program is ending"));
+            };
+            let child = cmd.spawn()?;
+            list.push(Item::Process(child.id()));
+            Ok(child)
+        }
+
+        fn take(&self) -> Vec<Item> {
+            let mut list = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            list.take().unwrap_or_default()
+        }
+    }
+
+    /// Starts a program that `clean_up` ends. Started and listed under one
+    /// lock, and not at all once `clean_up` has run: a host started by one
+    /// thread while another ended this program was left behind, and as it
+    /// never saw its parent (`--once`), waited its ten minutes out.
+    pub fn start(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+        ITEMS.start(cmd)
+    }
 
     pub fn add(i: Item) {
-        if let Ok(mut v) = ITEMS.lock() {
-            v.push(i);
+        if let Ok(mut v) = ITEMS.0.lock() {
+            if let Some(v) = &mut *v {
+                v.push(i);
+            }
         }
     }
 
     pub fn remove(i: &Item) {
-        if let Ok(mut v) = ITEMS.lock() {
-            v.retain(|x| x != i);
+        if let Ok(mut v) = ITEMS.0.lock() {
+            if let Some(v) = &mut *v {
+                v.retain(|x| x != i);
+            }
         }
     }
 
-    /// Kills the host, then removes the files and directories.
+    /// Kills the host, then removes the files and directories. Nothing is
+    /// started after it.
     pub fn clean_up() {
-        let items = ITEMS
-            .lock()
-            .map(|mut v| std::mem::take(&mut *v))
-            .unwrap_or_default();
+        let items = ITEMS.take();
         for i in &items {
             if let Item::Process(pid) = i {
                 kill(*pid);
@@ -666,6 +695,20 @@ mod leftovers {
 
     #[cfg(not(any(unix, windows)))]
     pub fn unblock_signals_in_child(_cmd: &mut std::process::Command) {}
+
+    #[cfg(all(test, unix))]
+    #[test]
+    fn what_is_started_is_listed_and_nothing_starts_after_the_clean_up() {
+        let list = List(Mutex::new(Some(Vec::new())));
+        let mut child = list
+            .start(std::process::Command::new("sleep").arg("60"))
+            .unwrap();
+        let had = list.take();
+        assert_eq!(had, [Item::Process(child.id())]);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(list.start(&mut std::process::Command::new("true")).is_err());
+    }
 
     /// The pid in a leftover's name: `flashtex-build-<pid>-…` (a work
     /// directory), `flashtex-v3-<pid>-…` (a work directory of this program

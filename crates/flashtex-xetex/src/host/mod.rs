@@ -146,6 +146,10 @@ impl Opts {
 /// The program's entry point: the engine when invoked as `xetex` or
 /// `xelatex`, else the host.
 pub fn main(argv: Vec<String>) -> i32 {
+    // `--once`: the process that started this host, so that the host goes
+    // when it goes: taken before the formats are made ready, which can take
+    // seconds, in which it may already have gone.
+    let parent = std::os::unix::process::parent_id();
     let name = argv
         .first()
         .map(|a| flashtex_engine::system::program_name_from_argv0(a))
@@ -196,7 +200,7 @@ pub fn main(argv: Vec<String>) -> i32 {
     flashtex_engine::fswatch::enable();
     let (texmf, formats) = prepare(&exe, &opts, &children);
     println!("flashtex-host-unicode: {texmf}");
-    serve(&exe, &opts, texmf, formats, children)
+    serve(&exe, &opts, parent, texmf, formats, children)
 }
 
 /// `--list-fonts` / `--list-math-fonts`: the families a `\setmainfont{…}`
@@ -294,6 +298,7 @@ fn prepare(exe: &Path, opts: &Opts, children: &proc::Children) -> (Json, HashMap
 fn serve(
     exe: &Path,
     opts: &Opts,
+    parent: u32,
     texmf: Json,
     formats: HashMap<String, PathBuf>,
     children: proc::Children,
@@ -324,7 +329,6 @@ fn serve(
         "flashtex-host-unicode: listening on {}",
         opts.socket.display()
     );
-    let parent = std::os::unix::process::parent_id();
     let started = Instant::now();
     let host = Arc::new(Host {
         exe: exe.to_path_buf(),
