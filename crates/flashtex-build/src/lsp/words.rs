@@ -101,6 +101,86 @@ pub fn want(before: &str) -> Option<(Want, usize)> {
     Some((what, open + 1 + start + blank))
 }
 
+/// The files a text names, each with what it is and where its name is.
+pub fn files(t: &str) -> Vec<(Want, usize, usize)> {
+    let mut out = Vec::new();
+    for (i, _) in t.match_indices('\\') {
+        let rest = &t[i + 1..];
+        let name = &rest[..rest.bytes().take_while(u8::is_ascii_alphabetic).count()];
+        let start = i + 1 + name.len();
+        if !FILES.contains(&name)
+            || comment(&t[t[..i].rfind('\n').map_or(0, |n| n + 1)..i]).is_some()
+        {
+            continue;
+        }
+        // (`\includegraphics*[…]{`)
+        let mut at = start;
+        let open = loop {
+            let r = &t[at..];
+            at += r.len() - r.trim_start_matches(['*', ' ']).len();
+            match t.as_bytes().get(at) {
+                Some(b'[') => match t[at..].find(']') {
+                    Some(n) => at += n + 1,
+                    None => break None,
+                },
+                Some(b'{') => break Some(at + 1),
+                _ => break None,
+            }
+        };
+        let Some(open) = open else { continue };
+        let Some(end) = t[open..]
+            .find(['}', '{'])
+            .filter(|n| t[open + n..].starts_with('}'))
+        else {
+            continue;
+        };
+        let Some((what, _)) = want(&t[..open]) else {
+            continue;
+        };
+        let list = &t[open..open + end];
+        let mut from = open;
+        for one in list.split(|c| c == ',' && what != Want::Picture) {
+            let (lead, one_) = (one.len() - one.trim_start().len(), one.trim());
+            if !one_.is_empty() && !one_.contains('\\') {
+                out.push((what, from + lead, from + lead + one_.len()));
+            }
+            from += one.len() + 1;
+        }
+    }
+    out
+}
+
+const FILES: [&str; 12] = [
+    "input",
+    "include",
+    "includeonly",
+    "subfile",
+    "subfileinclude",
+    "includegraphics",
+    "includesvg",
+    "includepdf",
+    "bibliography",
+    "addbibresource",
+    "usepackage",
+    "RequirePackage",
+];
+
+/// The folders `\graphicspath` adds to where pictures are.
+pub fn graphics_paths(t: &str) -> Vec<&str> {
+    let of = |(i, _): (usize, &str)| {
+        let rest = t[i + "\\graphicspath".len()..]
+            .trim_start()
+            .strip_prefix('{')?;
+        let rest = &rest[..rest.find("}}").or_else(|| rest.find("} }"))? + 1];
+        Some(
+            rest.split('{')
+                .skip(1)
+                .filter_map(|p| Some(p.split_once('}')?.0.trim())),
+        )
+    };
+    (t.match_indices("\\graphicspath").filter_map(of).flatten()).collect()
+}
+
 /// Where a line's comment starts.
 pub fn comment(line: &str) -> Option<usize> {
     let b = line.as_bytes();
@@ -426,6 +506,18 @@ mod tests {
         ] {
             assert_eq!(wanted(t), w, "{t:?}");
         }
+    }
+
+    #[test]
+    fn the_files_named_are_found() {
+        let t = "\\input{a} % \\input{no}
+\\includegraphics*[width=3cm]{b,c.png}
+\\usepackage[x]{d, e}\\input\\file \\input{\\jobname.x}
+\\graphicspath{{img/}{ ../p }}";
+        let told: Vec<_> = files(t).iter().map(|(_, a, b)| &t[*a..*b]).collect();
+        assert_eq!(told, ["a", "b,c.png", "d", "e"]);
+        assert_eq!(files(t)[1].0, Want::Picture);
+        assert_eq!(graphics_paths(t), ["img/", "../p"]);
     }
 
     #[test]

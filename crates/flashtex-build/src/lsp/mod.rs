@@ -20,6 +20,7 @@
 //! the project but by `flashtex.build`, which writes the PDF.
 
 mod fixes;
+mod folds;
 mod index;
 pub(crate) mod mirror;
 mod rpc;
@@ -203,6 +204,8 @@ impl Server {
             }
             "textDocument/formatting" | "textDocument/rangeFormatting" => self.format(p),
             "textDocument/documentSymbol" => self.outline(p),
+            "textDocument/foldingRange" => self.folds(p),
+            "textDocument/documentLink" => self.links(p),
             "workspace/symbol" => Ok(self.find(p.str_field("query").unwrap_or(""))),
             "workspace/executeCommand" => self.command(p),
             _ => {
@@ -277,6 +280,8 @@ impl Server {
                 obj([("codeActionKinds", list(&["quickfix"]))]),
             ),
             ("documentSymbolProvider", yes()),
+            ("foldingRangeProvider", yes()),
+            ("documentLinkProvider", obj([])),
             ("documentFormattingProvider", yes()),
             ("documentRangeFormattingProvider", yes()),
             ("workspaceSymbolProvider", yes()),
@@ -727,7 +732,8 @@ impl Server {
         let sym = w.index.symbol_at(name, at);
         let mut told = sym.as_ref().and_then(|s| self.about(w, s));
         let mut range = sym.map(|s| (s.source.start_byte, s.source.end_byte));
-        let picture = self.pictures.then(|| self.formula(w, name, at)).flatten();
+        let formula = self.pictures.then(|| self.formula(w, name, at)).flatten();
+        let picture = formula.or_else(|| self.figure(w, name, at));
         match (&mut told, &picture) {
             (None, Some((_, place))) => range = *place,
             // (what a reference is to: its picture says what its source does)
@@ -863,24 +869,100 @@ impl Server {
         }
         // A file's name goes to the file.
         let t = w.index.text(name).ok_or("no text")?;
-        let ends: &[&str] = match words::want(&t[..at]) {
-            Some((Want::Source, _)) => &["", ".tex"],
-            Some((Want::Bibliography, _)) => &["", ".bib"],
-            Some((Want::Package, _)) => &[".sty"],
-            Some((Want::Picture, _)) => &["", ".pdf", ".png", ".jpg", ".jpeg", ".eps"],
-            _ => return Ok(Json::Null),
-        };
-        let from = words::want(&t[..at]).map_or(at, |(_, f)| f);
-        let to = at + t[at..].find([',', '}', '\n']).unwrap_or(0);
-        let file = (ends.iter())
-            .map(|e| w.index.root.join(format!("{}{e}", t[from..to].trim())))
-            .find_map(|p| real(&p).filter(|p| p.is_file()));
+        let file = file_at(t, at).and_then(|(what, from, to)| self.file(w, what, &t[from..to]));
         Ok(file.map_or(Json::Null, |p| {
             obj([
                 ("uri", s(uri_of(&self.uris, &p))),
                 ("range", text::range("", 0, 0)),
             ])
         }))
+    }
+
+    /// The file that LaTeX would read for the name `written`.
+    fn file(&self, w: &Work, what: Want, written: &str) -> Option<PathBuf> {
+        let ends: &[&str] = match what {
+            Want::Source => &["", ".tex"],
+            Want::Bibliography => &["", ".bib"],
+            Want::Package => &[".sty"],
+            Want::Picture => &["", ".pdf", ".png", ".jpg", ".jpeg", ".eps"],
+            _ => return None,
+        };
+        let mut dirs = vec![w.index.root.clone()];
+        if what == Want::Picture {
+            let more = w
+                .index
+                .sources()
+                .flat_map(|(_, t)| words::graphics_paths(t));
+            dirs.extend(more.map(|d| w.index.root.join(d)));
+        }
+        (dirs.iter())
+            .flat_map(|d| ends.iter().map(move |e| d.join(format!("{written}{e}"))))
+            .find_map(|p| real(&p).filter(|p| p.is_file()))
+    }
+
+    /// The names of files, to go to them.
+    fn links(&mut self, p: &Json) -> Answer {
+        let uri = p.get("textDocument").and_then(|d| d.str_field("uri"));
+        let path = uri.and_then(named).ok_or("no file")?;
+        self.follow(&path);
+        let (Some(open), Some(w)) = (self.open.get(&path), self.works.last()) else {
+            return Ok(Json::Null);
+        };
+        let t = Lines::of(&open.text);
+        let link = |(what, from, to): (Want, usize, usize)| {
+            let file = self.file(w, what, &open.text[from..to])?;
+            Some(obj([
+                ("range", t.range(from, to)),
+                ("target", s(uri_of(&self.uris, &file))),
+            ]))
+        };
+        let all = words::files(&open.text).into_iter().filter_map(link);
+        Ok(Json::Arr(all.collect()))
+    }
+
+    fn folds(&mut self, p: &Json) -> Answer {
+        let uri = p.get("textDocument").and_then(|d| d.str_field("uri"));
+        let Some(open) = uri.and_then(named).and_then(|p| self.open.get(&p)) else {
+            return Ok(Json::Null);
+        };
+        let fold = |f: folds::Fold| {
+            let mut o = vec![
+                ("startLine".to_string(), Json::Int(f.from as i64)),
+                ("endLine".to_string(), Json::Int(f.to as i64)),
+            ];
+            if f.comment {
+                o.push(("kind".into(), s("comment")));
+            }
+            Json::Obj(o)
+        };
+        Ok(Json::Arr(
+            folds::folds(&open.text).into_iter().map(fold).collect(),
+        ))
+    }
+
+    /// The picture file named at a place, or the first one of the figure
+    /// that a reference there is to: its size, and how it looks.
+    fn figure(&self, w: &Work, name: &str, at: usize) -> Option<(String, Option<(usize, usize)>)> {
+        let told = |t: &str, (_, from, to): (Want, usize, usize)| {
+            let file = self.file(w, Want::Picture, &t[from..to])?;
+            let look = preview::look(&file)?;
+            let picture = match look.picture {
+                Some(p) if self.pictures => format!("\n\n![]({p})"),
+                _ => String::new(),
+            };
+            Some(format!("{}{picture}", look.size))
+        };
+        let t = w.index.text(name)?;
+        if let Some(f) = file_at(t, at).filter(|f| f.0 == Want::Picture) {
+            return Some((told(t, f)?, Some((f.1, f.2))));
+        }
+        let sym = (w.index.symbol_at(name, at)).filter(|s| s.kind.category() == Category::Label)?;
+        let label = w.index.defined(Category::Label).remove(&sym.name)?;
+        let (t, at) = (w.index.text(&label.source.file)?, label.source.start_byte);
+        let (from, to) = float(&index::outline(t), at)?;
+        let f = (words::files(t).into_iter())
+            .find(|f| f.0 == Want::Picture && from <= f.1 && f.2 <= to)?;
+        Some((told(t, f)?, None))
     }
 
     fn references(&self, w: &Work, name: &str, at: usize, own: bool) -> Answer {
@@ -1448,6 +1530,26 @@ fn about<'a>(t: &'a str, at: usize, parts: &[Part]) -> (String, &'a str) {
         parts = &p.inside;
     }
     (name.to_string(), line_of(t, at))
+}
+
+/// The name of a file at a place: what it is, and where it is written.
+fn file_at(t: &str, at: usize) -> Option<(Want, usize, usize)> {
+    let line = t[..at].rfind('\n').map_or(0, |n| n + 1);
+    let named = |f: &(Want, usize, usize)| f.1 <= at && at <= f.2;
+    // (a name and its command are seldom far apart: a part of the text do)
+    let from = t[..line].rfind("\n\n").map_or(0, |n| n + 2);
+    let found = words::files(&t[from..text::line_start(&t[line..], 2) + line]);
+    (found.into_iter())
+        .map(|(w, a, b)| (w, a + from, b + from))
+        .find(named)
+}
+
+/// The float a place is in.
+fn float(parts: &[Part], at: usize) -> Option<(usize, usize)> {
+    parts.iter().find_map(|p| match p.kind {
+        Kind::Float if p.line.0 <= at && at < p.end => Some((p.line.0, p.end)),
+        _ => float(&p.inside, at),
+    })
 }
 
 fn line_of(t: &str, at: usize) -> &str {

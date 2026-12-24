@@ -240,13 +240,16 @@ pub fn shadow(root: &Path, entries: &[Entry], into: &Path) -> Result<PathBuf, St
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     struct Dir(PathBuf);
+    #[cfg(unix)]
     impl Drop for Dir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
+    #[cfg(unix)]
     fn dir(name: &str) -> Dir {
         let d = std::env::temp_dir().join(format!(
             "flashtex-overlay-{name}-{}-{}",

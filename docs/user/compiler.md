@@ -138,12 +138,16 @@ also gives:
   misspelled command, environment, label or citation key to the one that was
   meant, write `\_` for a `_` in the text;
 - **hover** on a reference, a citation or a command to see what it is, and on
-  a formula or a reference to one to see it typeset, where the editor shows
-  pictures (VS Code; another client asks for them with the initialization
+  a formula or a reference to one to see it typeset, or on a picture's file
+  name or a reference to its figure to see the picture and its size, where
+  the editor shows pictures (VS Code; another client asks for them with the initialization
   option `"pictures": true`);
 - **go to definition**, **find references** and **rename** for labels and
   citation keys, across all files of the document;
-- an **outline** of sections, figures, tables and slides;
+- an **outline** of sections, figures, tables and slides, and **folding** of
+  the preamble, sections, environments and long comments;
+- **links** from the names of files (chapters, pictures, bibliographies, your
+  own packages) to the files;
 - the **live preview**, in the browser as with `flashtex preview`, but
   following what you type and not only what you save. A double click on the
   page goes to the place in the editor.

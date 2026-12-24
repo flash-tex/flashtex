@@ -521,8 +521,7 @@ pub fn outline(t: &str) -> Vec<Part> {
                 let float = ["figure", "table", "algorithm", "listing"]
                     .contains(&env.trim_end_matches('*'));
                 let inner = &body[..stop.map_or(0, |e| e - (t.len() - body.len()))];
-                if env.starts_with("verbatim") || ["lstlisting", "minted", "comment"].contains(&env)
-                {
+                if is_verbatim(env) {
                     verbatim = Some(env.to_string());
                     break;
                 }
@@ -565,6 +564,11 @@ pub fn outline(t: &str) -> Vec<Part> {
     }
     end(&mut open, &mut done, 0, t.len());
     done
+}
+
+/// Whether an environment's text is not read as LaTeX.
+pub fn is_verbatim(env: &str) -> bool {
+    env.starts_with("verbatim") || ["lstlisting", "minted", "comment"].contains(&env)
 }
 
 fn after_options(t: &str) -> &str {
