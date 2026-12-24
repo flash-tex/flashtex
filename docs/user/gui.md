@@ -268,6 +268,32 @@ without leaving the app, or open an existing `.tex` file.
   find bar's own field do the same); **⌘E** sets the
   current selection as the search string, **⌘J** re-centers it in view. The
   find bar searches the active file only.
+- **Find in Project** (⇧⌘F, *Edit › Find › Find in Project…*, also in the
+  command palette): searches every open document — its unsaved text, not the
+  copy on disk — and every other `.tex`, `.bib`, `.sty`, `.cls` (and `.ltx`,
+  `.dtx`, `.bst`, …) file under the project folder; generated files such as
+  `.bbl` and `.aux`, hidden folders and `build/`, `out/`, `output/`,
+  `node_modules/` are not searched. The toggles next to the field are
+  **Match Case**, **Whole Word** (Unicode letters: `über` is not found in
+  `überall`) and **Regular Expression**. Results are grouped by file, each
+  with its line number and the line, the match highlighted; ↑/↓ move through
+  them and Return or a click opens the file at the match. The search runs in
+  the background as you type and stops at 2,000 matches, saying "First 2000
+  matches shown" when there are more; a file that is not UTF-8 text or is
+  over 8 MB is named as not searched. An invalid regular expression shows
+  why under the field.
+  The **Replace** toggle adds a replacement field and a checkbox on every
+  match and file: each row then shows the change (the match tinted red,
+  the new text in green), and **Replace All** / **Replace N Ticked** (⌘Return)
+  applies the ticked ones. In regular-expression mode `$1`…`$99` insert a
+  group, `$&` (or `$0`) the whole match and `$$` a dollar sign; a backslash
+  is always literal, so `\textit{$1}` means what it says. Open documents get
+  one undoable edit each (⌘Z in that document undoes the whole replace);
+  files that are not open are rewritten on disk, which ⌘Z cannot undo. A file
+  that changed since the search — edited in the meantime, or on disk — is
+  skipped and named, never overwritten; run the search again. In a Live Share
+  session, files that are not open open as tabs so the change reaches the
+  session, and a viewer cannot replace.
 - **Environments**: a caret on `\begin{X}` or `\end{X}` highlights both ends
   like a bracket pair (nesting of the same name and stray `\end`s are
   tolerated). **⌘⇧A** (*Navigate › Select Environment*) selects the innermost
@@ -292,7 +318,10 @@ without leaving the app, or open an existing `.tex` file.
   `\NewDocumentCommand` (for `\begin{X}`: `\newenvironment`/`\newtheorem`)
   definition in whichever open document holds it, else in a file the
   document includes (`\input`/`\include`), which opens as a tab. Hovering a user command
-  peeks its definition body under the standard documentation.
+  peeks its definition body under the standard documentation. On a citation
+  key — of any natbib or biblatex cite command (`\citep[see][p.~3]{a,b}`,
+  `\parencite`, `\textcite`, `\cites(…)[…]{a}{b}`, `\nocite`, …), or a
+  `crossref` in a `.bib` — it opens the `.bib` entry.
 - **Go to symbol** (⌘⇧T): a fuzzy picker over every heading, environment and
   label of the open documents and the files they include (an unopened one
   opens as a tab); Return goes there.
@@ -301,8 +330,21 @@ without leaving the app, or open an existing `.tex` file.
   or on a command defined by `\newcommand`/`\def`, *Plan Rename* lists the
   occurrences per open document (word-boundary aware — `\foo` never touches
   `\foobar` — comments and verbatim skipped; a name that already exists is
-  refused) and *Apply* rewrites them: one undoable edit per document.
-  Buffer-only: files that are not open are not touched.
+  refused) and *Apply* rewrites them: one undoable edit per document. Files
+  of the `\input`/`\include` tree that are not open open as tabs and are
+  renamed there (skipped, and named, if they changed on disk since the plan).
+  With the caret on a **citation key** — in any cite command (optional
+  arguments and several keys included, `\nocite` too), on a `\bibitem`, or on
+  an entry's key in a `.bib` file — it renames the citation instead: *Plan
+  Rename* lists every file of the project that uses or defines the key, open
+  or not, and *Apply* changes the `.bib` entry, its `crossref`/`xref`/`xdata`/
+  `related`/`entryset` mentions and every use (one undoable edit per open
+  document; files that are not open are rewritten on disk unless they changed
+  since the plan). A new key that is already a citation key (compared without
+  case, as BibTeX does) or that holds a space or one of
+  `" # % ' ( ) , = { } \` is refused. Keys in `%` comments and verbatim are
+  left as they are, as with labels, and so is a spelling that differs only in
+  case (`Knuth84` for `knuth84`).
 - **Outline** (sidebar): parts, chapters, sections and subsections nest by
   depth; theorem-like environments and figures/tables show their caption or
   first line; the row of the caret's section is highlighted and clicking any
@@ -606,17 +648,19 @@ you trust.
 | Tab / ⇧Tab | Otherwise: indent / outdent the touched line(s) |
 | ⌘⇧Space | Signature help for the command whose argument the caret is in |
 | ⌘F / ⌘⌥F | Find… / Find and Replace… (native find bar in the editor) |
+| ⌘⇧F | Find in Project… (all open documents and project files; Match Case, Whole Word, Regular Expression; Replace with a preview of each change) |
+| ⌘Return | In Find in Project: replace the ticked matches |
 | ⌘G / ⌘⇧G | Find next / previous match of the find bar's search |
 | ⌘E / ⌘J | Use selection for Find / jump to (center) the current selection |
 | ⌘/ | Comment or uncomment the selected lines |
 | ⌘-click / ⌘⇧D | Go to matching `\label`↔`\ref`, `\begin`↔`\end`, open `\input` file |
-| ⌘-click / ⌃⌘J | Go to definition of a `\newcommand`/`\def`/`\DeclareMathOperator`/`\newenvironment` symbol |
+| ⌘-click / ⌃⌘J | Go to definition of a `\newcommand`/`\def`/`\DeclareMathOperator`/`\newenvironment` symbol, or of a citation key (its `.bib` entry) |
 | ⌘⇧T | Go to symbol… (fuzzy picker over headings, environments and labels of the open and included documents) |
 | ⌘⇧A | Select environment (innermost `\begin`…`\end` around the caret; again widens) |
 | ⌘⇧W | Wrap selection in environment… |
 | ⌘⇧B / ⌘I / ⌘U | Bold / emphasize / underline: wrap the selection in `\textbf{}` / `\emph{}` / `\underline{}` (`\mathbf` / `\mathit` in math mode) |
 | ⌘⌥W | Wrap selection in command… |
-| ⌘⇧R | Rename symbol (`\label` key or user command, across the open documents) |
+| ⌘⇧R | Rename symbol (`\label` key or user command across the open documents and the include tree; a citation key across the project's files) |
 | ⌘⇧] / ⌘⇧[ | Next / previous diagnostic |
 | ⌘⌥] / ⌘⌥[ | Next / previous occurrence within the selected Problems group |
 | ⌘⇧M | Toggle Problems panel |
@@ -683,10 +727,9 @@ as you type it; the caret is a block outside insert mode.
 
 ## Not yet supported
 
-- Project-wide search and replace, citation-key rename, durable (ledger)
-  undo history and `\cite` navigation: they needed the preview-controller
-  helper, which the app no longer runs. The find bar searches one file;
-  *Rename Symbol* covers labels and user commands in the open documents.
+- Durable (ledger) undo history: it needed the preview-controller helper,
+  which the app no longer runs. ⌘Z undoes within a session only, and a
+  Find in Project replace in files that were not open has no undo.
 - Notarization: the app is ad-hoc signed, hence the right-click › Open step on
   first launch of a browser download.
 - Capture-conversion providers other than xAI (the provider seam is documented

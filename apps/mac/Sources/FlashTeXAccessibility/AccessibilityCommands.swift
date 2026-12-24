@@ -22,7 +22,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
     case boldSelection, emphasizeSelection, underlineSelection, wrapInCommand
     case selectPreviewItemSource
     case accessibilityHelp
-    case find, findAndReplace, findNext, findPrevious, useSelectionForFind, jumpToSelection
+    case find, findAndReplace, findInProject, findNext, findPrevious, useSelectionForFind, jumpToSelection
 
     public struct Entry: Equatable {
         public var command: AccessibilityCommand
@@ -271,7 +271,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Go to Matching \\begin/\\end or \\label/\\ref")
         case .goToDefinition:
             return Entry(command: self, title: "Go to definition", shortcuts: ["⌃⌘J"], menu: "Navigate",
-                         description: "Selects the \\newcommand/\\def/\\DeclareMathOperator/\\newenvironment definition of the command or environment under the caret (in any open document; ⌘-click does the same); labels, citations and files keep their Go to Matching routes.",
+                         description: "Selects the \\newcommand/\\def/\\DeclareMathOperator/\\newenvironment definition of the command or environment under the caret (in any open document; ⌘-click does the same); on a citation key, its .bib entry; labels and files keep their Go to Matching routes.",
                          menuItem: "Go to Definition")
         case .goToSymbol:
             return Entry(command: self, title: "Go to symbol", shortcuts: ["⌘⇧T"], menu: "Navigate",
@@ -315,7 +315,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Expand Abbreviation or Edit Structure…")
         case .renameSymbol:
             return Entry(command: self, title: "Rename symbol", shortcuts: ["⌘⇧R"], menu: "Navigate",
-                         description: "Renames the \\label key (every \\ref/\\eqref/\\pageref/\\autoref/\\cref use) or the user command (every \\foo, word-boundary aware, comments and verbatim skipped) under the caret across the open documents: Plan shows the per-file counts, Apply is one undoable edit per document.",
+                         description: "Renames the \\label key (every \\ref/\\eqref/\\pageref/\\autoref/\\cref use) or the user command (every \\foo, word-boundary aware, comments and verbatim skipped) under the caret across the open documents: Plan shows the per-file counts, Apply is one undoable edit per document. On a citation key (any \\cite-family command, \\nocite, a \\bibitem or a .bib entry) it renames the entry and every use across the project's files, refusing a key that exists or that BibTeX does not allow.",
                          menuItem: "Rename Symbol…")
         case .nextDiagnostic:
             return Entry(command: self, title: "Next diagnostic", shortcuts: ["⌘⇧]"], menu: "Navigate",
@@ -375,6 +375,10 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
             return Entry(command: self, title: "Find and Replace", shortcuts: ["⌘⌥F"], menu: "Edit",
                          description: "Opens the find bar already showing its Replace row; a replacement goes through the editor's normal undoable edit path, so ⌘Z undoes it and the preview recompiles.",
                          menuItem: "Find and Replace…")
+        case .findInProject:
+            return Entry(command: self, title: "Find in project", shortcuts: ["⌘⇧F"], menu: "Edit",
+                         description: "Searches every open document (unsaved text included) and the project's .tex, .bib, .sty and .cls files, with Match Case, Whole Word and Regular Expression toggles; results are grouped by file with the line number and the line, ↑/↓ move, Return or a click opens the file at the match. Replace (⌘Return) changes every ticked match, previewed in its row ($1 inserts a regular-expression group): one undoable edit per open document; files that are not open are rewritten on disk, never when they changed since the search.",
+                         menuItem: "Find in Project…")
         case .findNext:
             return Entry(command: self, title: "Find Next", shortcuts: ["⌘G"], menu: "Edit",
                          description: "Selects the next find-bar match in the focused editor, from the text or from the find bar's search field (where Return does the same).",

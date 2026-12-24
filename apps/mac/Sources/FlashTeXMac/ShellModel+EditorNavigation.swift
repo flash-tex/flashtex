@@ -133,10 +133,13 @@ extension ShellModel {
     // MARK: rename symbol
 
     /// ⌘⇧R: the symbol under the caret becomes the rename sheet's subject.
+    /// On a citation key (a cite command's key, a `\bibitem` or a `.bib`
+    /// entry) the citation rename sheet opens instead (ShellModel+ProjectEdits.swift).
     func presentRenameSymbol() {
+        if let cite = citationKeyAtCaret() { citationRename.present(key: cite.key); return }
         let text = activeText as NSString
         guard let symbol = EditorNavigation.symbol(at: min(caretUTF16, text.length), in: text) else {
-            navigationNote = "Caret is not on a \\label/\\ref key or a command."; return
+            navigationNote = "Caret is not on a \\label/\\ref key, a citation key or a command."; return
         }
         if case .command(let name) = symbol, definition(ofCommand: name) == nil {
             navigationNote = "\\\(name) has no \\newcommand/\\def definition in the project; only user-defined commands are renamed."; return
@@ -253,6 +256,12 @@ extension ShellModel {
     func goToDefinition() {
         let text = activeText as NSString
         let caret = min(caretUTF16, text.length)
+        // Any natbib/biblatex cite command (options, several keys, `\cites`)
+        // and a `.bib` crossref: the entry (CitationKeys, FlashTeXEditorCore).
+        if let cite = citationKeyAtCaret(), cite.role == .cite || cite.role == .entryReference {
+            goToCitation(cite.key)
+            return
+        }
         switch EditorIntelligence.definitionTarget(in: text, at: caret) {
         case .command(let name)?: goToDefinition(ofCommand: name)
         case .environment(let name)?:
@@ -477,6 +486,8 @@ struct EditorNavigationSheets: ViewModifier {
         @Bindable var model = model
         content
             .sheet(isPresented: $model.editorNavigation.renameShown) { RenameSymbolSheet().environment(model) }
+            .sheet(isPresented: Binding(get: { model.citationRename.shown }, set: { model.citationRename.shown = $0 })) { CitationRenameSheet().environment(model) } // ShellModel+ProjectEdits.swift
+            .sheet(isPresented: Binding(get: { model.projectSearch.shown }, set: { model.projectSearch.shown = $0 })) { ProjectSearchSheet().environment(model) } // Find in Project (ProjectSearchPanel.swift)
             .sheet(isPresented: $model.editorNavigation.wrapShown) { WrapEnvironmentSheet().environment(model) }
             .sheet(isPresented: $model.editorNavigation.wrapCommandShown) { WrapCommandSheet().environment(model) }
             .sheet(isPresented: $model.editorNavigation.changeShown) { ChangeEnvironmentSheet().environment(model) }

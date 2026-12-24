@@ -102,6 +102,13 @@ let package = Package(
             name: "FlashTeXProtocolTests",
             dependencies: ["FlashTeXProtocol"]
         ),
+        // Find in Project and citation-key rename (FlashTeXEditorCore's
+        // ProjectSearch and CitationKeys): the search, replacement templates,
+        // edit validation and the citation scanners, headless.
+        .testTarget(
+            name: "EditorCoreSearchTests",
+            dependencies: ["FlashTeXEditorCore"]
+        ),
         // TeXpand (docs/texpand/): the abbreviation engine in
         // FlashTeXEditorCore, tested headlessly -- no app, no window, no
         // AppKit.
