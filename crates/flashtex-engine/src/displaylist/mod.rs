@@ -2449,6 +2449,7 @@ impl Globals {
     /// replaces the earlier one). pgf writes its ExtGState dictionary at
     /// the end of the document, after the pages that use it.
     pub fn dl_obj(&mut self, n: i32, s: i32) {
+        self.note_raw_object();
         if !enabled() || n <= 0 || n as usize >= self.obj_tab.len() {
             return;
         }
