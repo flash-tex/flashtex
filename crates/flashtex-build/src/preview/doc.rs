@@ -283,6 +283,35 @@ impl Doc {
         Some((page as usize, at.x, at.y))
     }
 
+    /// The letters typed between two places (a line, a byte column) of a
+    /// file: the first page that has them, and where each starts on it.
+    pub fn letters(
+        &self,
+        file: &Path,
+        from: (u32, usize),
+        to: (u32, usize),
+    ) -> Option<(usize, Vec<Point>)> {
+        let k = &self.seen;
+        let ids: Vec<u32> = (k.files.iter())
+            .filter(|(_, f)| super::super::same_file(f, file))
+            .map(|(id, _)| *id)
+            .collect();
+        let line = |s: &Spot| {
+            let (f, l) = k.spans.get(&s.span)?;
+            (ids.contains(f) && (from.0..=to.0).contains(l)).then_some(*l)
+        };
+        let within = |s: &Spot| {
+            line(s).is_some_and(|l| {
+                s.column != NO_COLUMN && (from..to).contains(&(l, s.column as usize))
+            })
+        };
+        let (page, held) = (k.pages.iter()).find(|(_, p)| p.spots.iter().any(within))?;
+        let to_page = self.pages.get(*page as usize)?.to_page;
+        let letters = held.spots.iter().filter(|s| within(s));
+        let at = |s: &Spot| to_page * Point::new(s.x as f64, s.y as f64);
+        Some((*page as usize, letters.map(at).collect()))
+    }
+
     /// Where link `n` of a page goes in the document: a page and a height on it.
     pub fn target(&self, page: usize, n: usize) -> Option<(usize, f64)> {
         let link = self.seen.pages.get(&(page as u32))?.links.get(n)?;

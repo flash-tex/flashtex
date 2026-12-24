@@ -512,6 +512,79 @@ fn a_chapter_finds_its_document() {
     e.end();
 }
 
+/// A message that has a fix, and a formula as it is typeset.
+#[test]
+fn mistakes_are_put_right_and_formulas_shown() {
+    let Some(host) = ready() else { return };
+    let main = "\\documentclass{article}
+\\begin{document}
+\\begin{equation}\\label{eq:one} a = \\frac{b}{c} \\end{equation}
+See \\ref{eq:one}.
+
+\\end{document}
+";
+    let mut e = Editor::start("fixes", Some(&host), &[("main.tex", main)]);
+    e.ask(
+        "initialize",
+        json(
+            r#"{"capabilities":{"textDocument":{"codeAction":{"codeActionLiteralSupport":{}}}},"initializationOptions":{"pictures":true}}"#,
+        ),
+    );
+    e.open("main.tex");
+    e.edit("main.tex", 4, 0, 0, "É \\ahpla \\toprule");
+    let bad = e.told("main.tex", |l| l.len() == 2);
+    let undefined = "Undefined control sequence.";
+    assert_eq!(
+        bad,
+        [format!("4:2-8 {undefined}"), format!("4:9-17 {undefined}")]
+    );
+    let mut fixes = |from: usize, to: usize| {
+        let range = format!(
+            r#"{{"start":{{"line":4,"character":{from}}},"end":{{"line":4,"character":{to}}}}}"#
+        );
+        let list = e.ask(
+            "textDocument/codeAction",
+            json(&format!(
+                r#"{{"textDocument":{{"uri":"{}"}},"range":{range},"context":{{"diagnostics":[{{"range":{range},"code":"tex/undefined-control-sequence","message":""}}]}}}}"#,
+                e.uri("main.tex")
+            )),
+        );
+        let list = list.as_array().unwrap().to_vec();
+        let edits = |f: &Json| match f.get("edit").and_then(|e| e.get("changes")) {
+            Some(Json::Obj(files)) => files[0].1.as_array().unwrap().to_vec(),
+            _ => panic!("{f}"),
+        };
+        let one = |f: &Json| {
+            let made = edits(f);
+            let to = made[0].str_field("newText").unwrap();
+            let title = f.str_field("title").unwrap();
+            format!("{title} | {} {to}", span(made[0].get("range").unwrap()))
+        };
+        list.iter().map(one).collect::<Vec<_>>()
+    };
+    assert!(fixes(2, 8).contains(&"Change to \\alpha | 4:3-8 alpha".to_string()));
+    assert_eq!(
+        fixes(9, 17),
+        ["Add \\usepackage{booktabs} | 1:0-0 \\usepackage{booktabs}\n"]
+    );
+
+    e.edit("main.tex", 4, 0, 17, "");
+    e.told("main.tex", <[_]>::is_empty);
+    // (at the formula itself, and at what refers to it)
+    for (line, letter) in [(2, 40), (3, 11)] {
+        let at = e.at("main.tex", line, letter);
+        let hover = e.ask("textDocument/hover", at);
+        let said = hover.get("contents").unwrap().str_field("value").unwrap();
+        assert!(
+            said.contains("](data:image/svg+xml;base64,PHN2Zy"),
+            "{said}"
+        );
+    }
+    let at = e.at("main.tex", 3, 1);
+    assert_eq!(e.ask("textDocument/hover", at), Json::Null);
+    e.end();
+}
+
 #[test]
 fn the_files_on_disk_are_followed() {
     let Some(host) = ready() else { return };

@@ -129,7 +129,13 @@ also gives:
 - **completion** of labels (with the section or caption they stand for),
   citation keys (with author, year and title), commands and environments of
   LaTeX, of the packages you load and of your own, files and packages;
-- **hover** on a reference, a citation or a command to see what it is;
+- **quick fixes**: load the package a command or environment is of, change a
+  misspelled command, environment, label or citation key to the one that was
+  meant, write `\_` for a `_` in the text;
+- **hover** on a reference, a citation or a command to see what it is, and on
+  a formula or a reference to one to see it typeset, where the editor shows
+  pictures (VS Code; another client asks for them with the initialization
+  option `"pictures": true`);
 - **go to definition**, **find references** and **rename** for labels and
   citation keys, across all files of the document;
 - an **outline** of sections, figures, tables and slides;

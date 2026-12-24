@@ -23,7 +23,7 @@ use hayro_svg::hayro_interpret::{
 use hayro_svg::{RenderCache, SvgRenderSettings};
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{DynamicImage, ImageBuffer};
-use kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Rect};
+use kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
@@ -52,45 +52,113 @@ pub fn size(page: &Page) -> (f64, f64) {
     (w as f64, h as f64)
 }
 
-pub fn draw(page: &Page) -> Drawn {
+fn write(page: &Page, d: &mut Writer) {
     let (w, h) = size(page);
-    let cache = RenderCache::new();
-    let settings = InterpreterSettings::default();
     let interpreter = Default::default();
     let mut context = Context::new(
         page.initial_transform(true).to_kurbo(),
         Rect::new(0.0, 0.0, w, h),
         &interpreter,
         page.xref(),
-        settings.clone(),
+        InterpreterSettings::default(),
     );
-    let mut d = Writer::default();
-    interpret_page(page, &mut context, &mut d);
+    interpret_page(page, &mut context, d);
     d.end_run();
+}
+
+pub fn draw(page: &Page) -> Drawn {
+    let (w, h) = size(page);
+    let mut d = Writer::default();
+    write(page, &mut d);
     let svg = if d.beyond {
         hayro_svg::convert(
             page,
-            &cache,
-            &settings,
+            &RenderCache::new(),
+            &InterpreterSettings::default(),
             &SvgRenderSettings {
                 bg_color: [255, 255, 255, 255],
             },
         )
     } else {
-        // (`xlink:href`: what the outlines and images are named by in every
-        // browser an `<img>` may be shown in)
-        format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
-             viewBox=\"0 0 {w} {h}\" width=\"{w}\" height=\"{h}\"><defs>{}</defs>\
-             <rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>{}</svg>",
-            d.defs, d.body
-        )
+        d.svg(Rect::new(0.0, 0.0, w, h), 1.0)
     };
     d.rows.retain_mut(|r| {
         r.words.retain(|w| !w.2.trim().is_empty());
         !r.words.is_empty()
     });
     Drawn { svg, rows: d.rows }
+}
+
+/// Only the letters that start at these places of the page, and the lines
+/// that go with them (a fraction's, a root's), a little larger.
+pub fn cut(page: &Page, letters: &[Point]) -> Option<String> {
+    let cut = |area, measured| Writer {
+        cut: Some(Cut {
+            letters: letters.to_vec(),
+            area,
+            measured,
+            inside: false,
+        }),
+        ..Writer::default()
+    };
+    let mut d = cut(None, false);
+    write(page, &mut d);
+    let area = d.cut.take()?.area?;
+    let mut d = cut(Some(area), true);
+    write(page, &mut d);
+    let area = d.cut.take()?.area?;
+    (!d.beyond).then(|| d.svg(area.inflate(5.0, 5.0), 1.6))
+}
+
+/// A part of a page being cut out.
+struct Cut {
+    letters: Vec<Point>,
+    /// What the letters cover; the lines too, once `measured`.
+    area: Option<Rect>,
+    measured: bool,
+    /// One of the letters is being drawn (a bitmap or Type 3 one is made of
+    /// pictures and paths).
+    inside: bool,
+}
+
+impl Cut {
+    fn add(&mut self, r: Rect) {
+        self.area = Some(self.area.map_or(r, |a| a.union(r)));
+    }
+
+    /// Whether a letter at `m` is one of them.
+    fn letter(&mut self, m: Affine, outline: Option<&BezPath>) -> bool {
+        let c = m.as_coeffs();
+        let at = Point::new(c[4], c[5]);
+        // (a PDF's own numbers are rounded)
+        let near = |p: &Point| (p.x - at.x).abs() < 0.06 && (p.y - at.y).abs() < 0.06;
+        if !self.letters.iter().any(near) {
+            return false;
+        }
+        let shape = match outline {
+            Some(o) if o.is_empty() => return true,
+            Some(o) => o.bounding_box(),
+            None => Rect::new(0.0, 0.0, 600.0, 700.0),
+        };
+        self.add(m.transform_rect_bbox(shape));
+        true
+    }
+
+    /// Whether a path goes with them: a formula's lines stick out no more
+    /// than a `\boxed`'s.
+    fn path(&mut self, r: Rect) -> bool {
+        if self.inside {
+            return true;
+        }
+        let near = self.area.is_some_and(|a| {
+            let a = a.inflate(6.0, 6.0);
+            a.x0 <= r.x0 && a.y0 <= r.y0 && r.x1 <= a.x1 && r.y1 <= a.y1
+        });
+        if near && self.measured {
+            self.add(r);
+        }
+        near && self.measured
+    }
 }
 
 /// The id of a letter with no shape.
@@ -109,6 +177,8 @@ struct Writer {
     pen: Option<(Point, [f64; 4])>,
     /// Something drawn is not for this writer.
     beyond: bool,
+    /// Only a part of the page is written.
+    cut: Option<Cut>,
 }
 
 /// `x` with `places` decimals and no more than it needs.
@@ -178,6 +248,24 @@ fn paint_of(name: &str, c: [u8; 4]) -> String {
 }
 
 impl Writer {
+    /// What was written, as a picture of this part of the page.
+    fn svg(&self, area: Rect, scale: f64) -> String {
+        let [x, y, w, h] = [area.x0, area.y0, area.width(), area.height()].map(|v| {
+            let mut n = String::new();
+            num(&mut n, v, 3);
+            n
+        });
+        let (wide, high) = (area.width() * scale, area.height() * scale);
+        // (`xlink:href`: what the outlines and images are named by in every
+        // browser an `<img>` may be shown in)
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
+             viewBox=\"{x} {y} {w} {h}\" width=\"{wide}\" height=\"{high}\"><defs>{}</defs>\
+             <rect x=\"{x}\" y=\"{y}\" width=\"100%\" height=\"100%\" fill=\"#fff\"/>{}</svg>",
+            self.defs, self.body
+        )
+    }
+
     fn color(&mut self, p: &Paint) -> [u8; 4] {
         match p {
             Paint::Color(c) => c.to_rgba().to_rgba8(),
@@ -333,7 +421,7 @@ fn uxy(row: &Row) -> (f64, f64) {
     (c, s)
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for c in bytes.chunks(3) {
@@ -400,15 +488,24 @@ fn rgba(image: ImageData, alpha: Option<LumaData>) -> Option<DynamicImage> {
 
 impl<'a> Device<'a> for Writer {
     fn set_soft_mask(&mut self, mask: Option<SoftMask<'a>>) {
-        self.beyond |= mask.is_some();
+        self.beyond |= mask.is_some() && self.cut.is_none();
     }
 
     fn set_blend_mode(&mut self, mode: BlendMode) {
-        self.beyond |= mode != BlendMode::Normal;
+        self.beyond |= mode != BlendMode::Normal && self.cut.is_none();
     }
 
     fn draw_path(&mut self, path: &BezPath, t: Affine, paint: &Paint<'a>, mode: &PathDrawMode) {
         self.end_run();
+        if let Some(c) = &mut self.cut {
+            let pen = match mode {
+                PathDrawMode::Stroke(s) => s.line_width as f64 / 2.0,
+                PathDrawMode::Fill(_) => 0.0,
+            };
+            if !c.path(t.transform_rect_bbox(path.bounding_box().inflate(pen, pen))) {
+                return;
+            }
+        }
         let color = self.color(paint);
         let n = places(t);
         let how = match mode {
@@ -453,7 +550,7 @@ impl<'a> Device<'a> for Writer {
         mode: BlendMode,
     ) {
         self.end_run();
-        self.beyond |= mask.is_some() || mode != BlendMode::Normal;
+        self.beyond |= (mask.is_some() || mode != BlendMode::Normal) && self.cut.is_none();
         if opacity < 1.0 {
             let _ = write!(self.body, "<g opacity=\"{opacity:.3}\">");
         } else {
@@ -467,6 +564,39 @@ impl<'a> Device<'a> for Writer {
     }
 
     fn draw_glyph(
+        &mut self,
+        glyph: &Glyph<'a>,
+        t: Affine,
+        glyph_t: Affine,
+        paint: &Paint<'a>,
+        mode: &GlyphDrawMode,
+    ) {
+        let m = t * glyph_t;
+        if let Some(c) = &mut self.cut {
+            let outline = match glyph {
+                Glyph::Outline(g) => Some(g.outline()),
+                Glyph::Type3(_) => None,
+            };
+            if !c.inside && !c.letter(m, outline.as_ref()) {
+                return;
+            }
+            c.inside = true;
+        }
+        self.glyph(glyph, t, glyph_t, paint, mode);
+        if let Some(c) = &mut self.cut {
+            c.inside = false;
+        }
+    }
+
+    fn draw_image(&mut self, image: Image<'a, '_>, t: Affine) {
+        if self.cut.as_ref().is_none_or(|c| c.inside) {
+            self.image(image, t);
+        }
+    }
+}
+
+impl Writer {
+    fn glyph<'a>(
         &mut self,
         glyph: &Glyph<'a>,
         t: Affine,
@@ -537,7 +667,7 @@ impl<'a> Device<'a> for Writer {
         }
     }
 
-    fn draw_image(&mut self, image: Image<'a, '_>, t: Affine) {
+    fn image(&mut self, image: Image<'_, '_>, t: Affine) {
         self.end_run();
         // (`cache_key` is of the image's dictionary only: two letters of a
         // bitmap font may share theirs)
@@ -638,6 +768,10 @@ mod tests {
     /// A PDF of one 200 by 100 page with this content and these resources
     /// (objects from 5 on).
     fn page(content: &str, resources: &str, more: &[&str]) -> Drawn {
+        draw(&pdf(content, resources, more).pages()[0])
+    }
+
+    fn pdf(content: &str, resources: &str, more: &[&str]) -> Pdf {
         let mut objects = vec![
             "<</Type/Catalog/Pages 2 0 R>>".to_string(),
             "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
@@ -660,8 +794,7 @@ mod tests {
             "trailer<</Root 1 0 R/Size {}>>\nstartxref\n{xref}\n%%EOF\n",
             at.len() + 1
         ));
-        let pdf = Pdf::new(pdf.into_bytes()).unwrap();
-        draw(&pdf.pages()[0])
+        Pdf::new(pdf.into_bytes()).unwrap()
     }
 
     const HELV: &str = "/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>";
@@ -685,6 +818,25 @@ mod tests {
         assert_eq!(words, [vec!["abab", "a", "cab"], vec!["b"]]);
         assert!((d.rows[0].x - 20.0).abs() < 1e-3 && (d.rows[0].y - 50.0).abs() < 1e-3);
         assert!((d.rows[0].size - 10.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_part_is_cut_out_with_its_lines() {
+        let content = "BT /F 10 Tf 20 50 Td (abc) Tj 100 0 Td (d) Tj ET \
+                       20 46 5 1 re f 0 0 200 100 re f 150 46 5 1 re f";
+        let pdf = pdf(content, HELV, &[]);
+        let page = &pdf.pages()[0];
+        let svg = cut(page, &[Point::new(20.0, 50.0)]).unwrap();
+        assert_eq!(svg.matches("<use").count(), 1, "{svg}");
+        // (the line under it: not one elsewhere, nor the page's ground)
+        assert_eq!(svg.matches("<path d=").count(), 1, "{svg}");
+        let size = svg.split("viewBox=\"").nth(1).unwrap();
+        let size: Vec<f64> = (size.split('"').next().unwrap().split(' '))
+            .map(|n| n.parse().unwrap())
+            .collect();
+        assert!(size[0] > 14.0 && size[1] < 42.0, "{size:?}");
+        assert!(size[2] < 17.0 && size[1] + size[3] >= 59.0, "{size:?}");
+        assert_eq!(cut(page, &[Point::new(21.0, 50.0)]), None);
     }
 
     #[test]

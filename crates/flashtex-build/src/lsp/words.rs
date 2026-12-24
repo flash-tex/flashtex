@@ -109,6 +109,89 @@ pub fn comment(line: &str) -> Option<usize> {
     })
 }
 
+/// The formula the byte `at` is in, with what begins and ends it.
+pub fn formula(t: &str, at: usize) -> Option<(usize, usize)> {
+    const DISPLAYS: [&str; 13] = [
+        "math",
+        "displaymath",
+        "equation",
+        "align",
+        "gather",
+        "multline",
+        "flalign",
+        "alignat",
+        "xalignat",
+        "eqnarray",
+        "dmath",
+        "dgroup",
+        "IEEEeqnarray",
+    ];
+    // No formula goes on over an empty line.
+    let mut from = 0;
+    let mut start = 0;
+    for l in t.split_inclusive('\n') {
+        if start > at {
+            break;
+        }
+        start += l.len();
+        if l.trim().is_empty() {
+            from = start;
+        }
+    }
+    /// What ends the formula that begins here, and how long its beginning is.
+    fn begins(t: &str) -> Option<(String, usize)> {
+        let displays = |n: &&str| DISPLAYS.contains(&n.trim_end_matches('*'));
+        for (begin, end) in [("$$", "$$"), ("$", "$"), ("\\(", "\\)"), ("\\[", "\\]")] {
+            if t.starts_with(begin) {
+                return Some((end.into(), begin.len()));
+            }
+        }
+        let name = t.strip_prefix("\\begin{")?.split_once('}')?.0;
+        displays(&name).then(|| (format!("\\end{{{name}}}"), name.len() + 8))
+    }
+    let mut open: Option<(usize, String)> = None;
+    let mut i = from.min(at);
+    while i <= at || open.is_some() {
+        let rest = &t[i..];
+        let c = rest.chars().next()?;
+        if c == '%' {
+            i += rest.find('\n')?;
+            continue;
+        }
+        if c == '\n'
+            && i >= at
+            && rest[1..]
+                .lines()
+                .next()
+                .is_some_and(|l| l.trim().is_empty())
+        {
+            return None;
+        }
+        match &open {
+            Some((from, end)) if rest.starts_with(end.as_str()) => {
+                i += end.len();
+                if at < i {
+                    return Some((*from, i));
+                }
+                open = None;
+                continue;
+            }
+            None => {
+                if let Some((end, long)) = begins(rest) {
+                    open = Some((i, end));
+                    i += long;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        // (`\$` is a dollar)
+        let next = rest.strip_prefix('\\').and_then(|r| r.chars().next());
+        i += c.len_utf8() + next.map_or(0, char::len_utf8);
+    }
+    None
+}
+
 /// A word of LaTeX's or a package's.
 pub struct Word {
     /// `c`ommand, `e`nvironment or `p`ackage.
@@ -138,6 +221,42 @@ e\taxis\t\t\tpgfplots\t\t
 c\tframetitle\t{title}\t\tbeamer\t\t
 c\tpause\t\t\tbeamer\t\t
 c\tlstinputlisting\t[options]{file}\t\tlistings\t\t
+c\tlstinline\t[options]{code}\t\tlistings\t\t
+c\tlstset\t{options}\t\tlistings\t\t
+c\tmintinline\t{language}{code}\t\tminted\t\t
+c\tnum\t[options]{number}\t\tsiunitx\t\t
+c\tqty\t[options]{number}{unit}\t\tsiunitx\t\t
+c\tunit\t[options]{unit}\t\tsiunitx\t\t
+c\tSI\t[options]{number}{unit}\t\tsiunitx\t\t
+c\tsi\t[options]{unit}\t\tsiunitx\t\t
+c\tsisetup\t{options}\t\tsiunitx\t\t
+c\ttodo\t[options]{note}\t\ttodonotes\t\t
+c\tlistoftodos\t\t\ttodonotes\t\t
+c\tincludepdf\t[options]{file}\t\tpdfpages\t\t
+c\tFloatBarrier\t\t\tplaceins\t\t
+c\tcancel\t{expression}\t\tcancel\t1\t
+c\tbcancel\t{expression}\t\tcancel\t1\t
+c\tslashed\t{symbol}\t\tslashed\t1\t
+c\tblindtext\t[repetitions]\t\tblindtext\t\t
+c\tmakeglossaries\t\t\tglossaries\t\t
+c\tprintglossaries\t\t\tglossaries\t\t
+c\tnewacronym\t{key}{short}{long}\t\tglossaries\t\t
+c\tnewglossaryentry\t{key}{fields}\t\tglossaries\t\t
+c\tgls\t{key}\t\tglossaries\t\t
+c\tGls\t{key}\t\tglossaries\t\t
+c\tglspl\t{key}\t\tglossaries\t\t
+c\taddbibresource\t{file}\t\tbiblatex\t\t
+c\tprintbibliography\t[options]\t\tbiblatex\t\t
+c\ttextcite\t[prenote][postnote]{key}\t\tbiblatex\t\t
+c\tparencite\t[prenote][postnote]{key}\t\tbiblatex\t\t
+c\tautocite\t[prenote][postnote]{key}\t\tbiblatex\t\t
+c\tnewtcolorbox\t[init]{name}{options}\t\ttcolorbox\t\t
+c\ttcbox\t[options]{text}\t\ttcolorbox\t\t
+e\ttcolorbox\t\t\ttcolorbox\t\t
+e\tmdframed\t\t\tmdframed\t\t
+e\ttikzcd\t\t\ttikz-cd\t\t
+e\tadjustbox\t\t\tadjustbox\t\t
+e\tforest\t\t\tforest\t\t
 ";
 
 pub fn all() -> &'static [Word] {
@@ -306,6 +425,31 @@ mod tests {
             ("é{π", None),
         ] {
             assert_eq!(wanted(t), w, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn the_formula_round_a_place_is_found() {
+        for (t, want) in [
+            ("a $x|+y$ b", Some("$x+y$")),
+            ("a |$x$", Some("$x$")),
+            ("a $x$| b", None),
+            ("$a$ b| $c$", None),
+            ("$a$$b|$", Some("$b$")),
+            ("$$a|$$", Some("$$a$$")),
+            ("5\\$ \\(a|\\)", Some("\\(a\\)")),
+            ("$ lost\n\n\\[ é| \\]", Some("\\[ é \\]")),
+            ("$ lost|\n \nx$", None),
+            ("% $\n$a %$\n|b$", Some("$a %$\nb$")),
+            (
+                "\\begin{align*}\n a &= \\text{b|} \\\\\n\\end{align*} c",
+                Some("\\begin{align*}\n a &= \\text{b} \\\\\n\\end{align*}"),
+            ),
+            ("\\begin{itemize} a|", None),
+        ] {
+            let at = t.find('|').unwrap();
+            let t = t.replace('|', "");
+            assert_eq!(formula(&t, at).map(|(a, b)| &t[a..b]), want, "{t:?}");
         }
     }
 
