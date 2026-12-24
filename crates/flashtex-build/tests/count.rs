@@ -38,6 +38,7 @@ Four $x$ five.\\footnote{A note.}
 \\appendix
 \\section{Proofs}
 \\import{more/}{a}
+\\begin{tabular}{ll}A & B\\end{tabular}
 \\begin{code}
 not these words
 \\end{code}
@@ -78,37 +79,38 @@ fn a_paper_is_counted_by_section() {
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(
         out,
-        "19  words
+        "21  words
 11    in the text
+ 2    in tables
  4    in headings
  2    in captions
  2    in footnotes
  3  in the abstract (of these)
- 3  in the appendix (of these)
+ 5  in the appendix (of these)
  1  formula
 
  9  First
  5    Inside
  4  Second
- 3  Proofs
+ 5  Proofs
 "
     );
     assert_eq!(
         err,
-        "flashtex: main.tex:19: gone is not counted: it cannot be read\n"
+        "flashtex: main.tex:20: gone is not counted: it cannot be read\n"
     );
 }
 
 #[test]
 fn a_limit_is_kept() {
     let d = paper("limit");
-    let (code, out, _) = count(&d.0, &["--limit", "19"]);
+    let (code, out, _) = count(&d.0, &["--limit", "21"]);
     assert_eq!(code, Some(0));
-    assert!(out.ends_with("\n0 left of 19.\n"), "{out}");
-    let (code, out, _) = count(&d.0, &["main.tex", "--limit", "15"]);
+    assert!(out.ends_with("\n0 left of 21.\n"), "{out}");
+    let (code, out, _) = count(&d.0, &["main.tex", "--limit", "17"]);
     assert_eq!(code, Some(1));
-    assert!(out.ends_with("\n4 more than 15.\n"), "{out}");
-    let all = "headings,captions,footnotes,abstract,appendix";
+    assert!(out.ends_with("\n4 more than 17.\n"), "{out}");
+    let all = "tables,headings,captions,footnotes,abstract,appendix";
     let (code, out, _) = count(&d.0, &["--without", all, "--limit", "6", "-q"]);
     assert_eq!((code, out.as_str()), (Some(0), "6\n"));
     let (code, _, err) = count(&d.0, &["--without", "titles"]);
@@ -125,15 +127,16 @@ fn json_says_it_all() {
     assert_eq!(code, Some(0));
     let j = Json::parse(&out).unwrap();
     for (k, n) in [
-        ("words", 19),
+        ("words", 21),
         ("text", 11),
+        ("tables", 2),
         ("headings", 4),
         ("captions", 2),
         ("footnotes", 2),
         ("formulas", 1),
         ("displayed", 0),
         ("abstract", 3),
-        ("appendix", 3),
+        ("appendix", 5),
     ] {
         assert_eq!(j.int_field(k), Some(n), "{k}");
     }

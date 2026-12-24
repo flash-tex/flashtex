@@ -1,7 +1,7 @@
 //! The words of a LaTeX source, by what they are part of, read from the
 //! source alone: nothing is typeset.
 //!
-//! What prints as prose counts: text, headings, captions, footnotes. What
+//! What prints as prose counts: text, tables, headings, captions, footnotes. What
 //! does not is passed over: the preamble, comments, formulas (counted as
 //! such), listings, drawings, the bibliography, and the arguments of
 //! commands that set something (`\label`, `\vspace`, `\begin{tabular}{lcc}`).
@@ -21,6 +21,8 @@ const MOST: usize = 2000;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     pub text: usize,
+    /// In the cells of tables.
+    pub tables: usize,
     pub headings: usize,
     pub captions: usize,
     pub footnotes: usize,
@@ -31,11 +33,12 @@ pub struct Counts {
 
 impl Counts {
     pub fn words(&self) -> usize {
-        self.text + self.headings + self.captions + self.footnotes
+        self.text + self.tables + self.headings + self.captions + self.footnotes
     }
 
     pub fn add(&mut self, o: &Counts) {
         self.text += o.text;
+        self.tables += o.tables;
         self.headings += o.headings;
         self.captions += o.captions;
         self.footnotes += o.footnotes;
@@ -76,7 +79,7 @@ pub struct Found {
     pub total: Counts,
     /// Of `total`'s words, those of the abstract, and of what is after
     /// `\appendix`.
-    pub abstract_: usize,
+    pub abstract_: Counts,
     pub appendix: Counts,
     pub sections: Vec<Section>,
     pub files: Vec<String>,
@@ -112,6 +115,8 @@ struct Scan<'a, 'r> {
     mark: Option<char>,
     last: char,
     in_abstract: bool,
+    /// How many tables are open.
+    in_tables: usize,
     after_appendix: bool,
     inside: Vec<String>,
     /// `\end{document}`
@@ -130,6 +135,7 @@ pub fn count(name: &str, src: &[u8], rules: Rules, read: Option<&mut Reader>) ->
         mark: None,
         last: ' ',
         in_abstract: false,
+        in_tables: 0,
         after_appendix: false,
         inside: Vec::new(),
         over: false,
@@ -253,6 +259,26 @@ fn passed_over(env: &str) -> bool {
             | "CCSXML"
             | "filecontents*"
     )
+}
+
+/// Environments of cells.
+fn is_table(env: &[u8]) -> bool {
+    let env = env.strip_suffix(b"*").unwrap_or(env);
+    [
+        &b"tabular"[..],
+        b"tabularx",
+        b"tabulary",
+        b"tabu",
+        b"tblr",
+        b"longtable",
+        b"longtblr",
+        b"xltabular",
+        b"xtabular",
+        b"supertabular",
+        b"mpsupertabular",
+        b"NiceTabular",
+    ]
+    .contains(&env)
 }
 
 /// How many arguments an environment starts with that do not print.
@@ -512,20 +538,23 @@ impl Scan<'_, '_> {
         if self.after_appendix {
             f(&mut self.found.appendix);
         }
+        if self.in_abstract {
+            f(&mut self.found.abstract_);
+        }
         if let Some(s) = self.found.sections.last_mut() {
             f(&mut s.counts);
         }
     }
 
     fn one_word(&mut self) {
-        let part = self.part;
+        let (part, in_table) = (self.part, self.in_tables > 0);
         self.each(|c| match part {
+            Part::Text if in_table => c.tables += 1,
             Part::Text => c.text += 1,
             Part::Heading => c.headings += 1,
             Part::Caption => c.captions += 1,
             Part::Footnote => c.footnotes += 1,
         });
-        self.found.abstract_ += usize::from(self.in_abstract);
     }
 
     fn formula(&mut self, displayed: bool) {
@@ -731,6 +760,7 @@ impl Scan<'_, '_> {
                 match env {
                     b"document" => self.over = true,
                     b"abstract" => self.in_abstract = false,
+                    _ if is_table(env) => self.in_tables = self.in_tables.saturating_sub(1),
                     _ => {}
                 }
                 return e;
@@ -823,6 +853,7 @@ impl Scan<'_, '_> {
         if self.rules.is_verbatim(env) {
             return to_end(i);
         }
+        self.in_tables += usize::from(is_table(env));
         let env = String::from_utf8_lossy(env);
         if formula(&env) {
             self.formula(env != "math");
@@ -974,9 +1005,9 @@ mod tests {
     }
 
     fn text(body: &str) -> usize {
-        let f = of(body);
-        assert_eq!(f.total.words(), f.total.text, "{body}");
-        f.total.text
+        let c = of(body).total;
+        assert_eq!(c.words(), c.text + c.tables, "{body}");
+        c.words()
     }
 
     /// What stands in a document's text, and its words. The Mac app's own
@@ -1006,7 +1037,7 @@ mod tests {
         let f = of("\\begin{abstract}One two.\\end{abstract}\n\\section[Short]{A \\emph{long} title\\label{x}}\nText\\footnote{A note {here}.} more.\n\\begin{figure}\\caption[s]{What it \\textbf{is}}\\end{figure}\n\\captionof{table}{Too}\n\\subsection*{B}\nx\n\\appendix\n\\section{C}\ny z");
         let c = f.total;
         assert_eq!((c.text, c.headings, c.captions, c.footnotes), (7, 5, 4, 3));
-        assert_eq!((f.abstract_, f.appendix.words()), (2, 3));
+        assert_eq!((f.abstract_.words(), f.appendix.words()), (2, 3));
         let s: Vec<_> = (f.sections.iter())
             .map(|s| (&*s.title, s.level, s.line, s.counts.words(), s.appendix))
             .collect();
@@ -1018,6 +1049,13 @@ mod tests {
                 ("C", 2, 11, 3, true)
             ]
         );
+    }
+
+    #[test]
+    fn tables_are_told_apart() {
+        let f = of("a \\begin{table}\\caption{b c}\\begin{tabular}{lc} d & \\begin{tabular}{l}e\\end{tabular} \\\\ f\\footnote{g} & $x$ \\end{tabular}\\end{table} h \\end{tabular} i");
+        let c = f.total;
+        assert_eq!((c.text, c.tables, c.captions, c.footnotes), (3, 3, 2, 1));
     }
 
     #[test]

@@ -17,11 +17,12 @@ use scan::{Asked, Counts, Found, Section};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-pub const USAGE: &str = "flashtex count [<main.tex>|<dir>] [--limit N] [--without headings,captions,footnotes,abstract,appendix] [--json] [-q]\n         (exit 0: counted, 1: more words than the limit, 2: trouble)";
+pub const USAGE: &str = "flashtex count [<main.tex>|<dir>] [--limit N] [--without tables,headings,captions,footnotes,abstract,appendix] [--json] [-q]\n         (exit 0: counted, 1: more words than the limit, 2: trouble)";
 
 /// What `--without` can leave out.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Without {
+    tables: bool,
     headings: bool,
     captions: bool,
     footnotes: bool,
@@ -56,13 +57,14 @@ impl CountOpts {
                     let list = args.get(i).ok_or("--without needs a list")?;
                     for w in list.split(',') {
                         *match w.trim() {
+                            "tables" => &mut o.without.tables,
                             "headings" => &mut o.without.headings,
                             "captions" => &mut o.without.captions,
                             "footnotes" => &mut o.without.footnotes,
                             "abstract" => &mut o.without.abstract_,
                             "appendix" => &mut o.without.appendix,
                             w => return Err(format!(
-                                "--without {w:?}: it is one or more of headings, captions, footnotes, abstract and appendix"
+                                "--without {w:?}: it is one or more of tables, headings, captions, footnotes, abstract and appendix"
                             )),
                         } = true;
                     }
@@ -186,6 +188,7 @@ fn file(root: &Path, a: &Asked) -> Option<(String, Vec<u8>)> {
 /// The words of these counts without those that are not wanted.
 fn wanted(c: &Counts, w: Without) -> usize {
     c.text
+        + if w.tables { 0 } else { c.tables }
         + if w.headings { 0 } else { c.headings }
         + if w.captions { 0 } else { c.captions }
         + if w.footnotes { 0 } else { c.footnotes }
@@ -197,7 +200,7 @@ fn left(f: &Found, w: Without) -> usize {
         n -= wanted(&f.appendix, w);
     }
     if w.abstract_ {
-        n = n.saturating_sub(f.abstract_);
+        n = n.saturating_sub(wanted(&f.abstract_, w));
     }
     n
 }
@@ -233,6 +236,7 @@ fn table(f: &Found, words: usize, w: Without) -> String {
     if words != all.text {
         rows.push((grouped(all.text), "  in the text".into()));
         for (n, what, out) in [
+            (all.tables, "in tables", w.tables),
             (all.headings, "in headings", w.headings),
             (all.captions, "in captions", w.captions),
             (all.footnotes, "in footnotes", w.footnotes),
@@ -244,9 +248,12 @@ fn table(f: &Found, words: usize, w: Without) -> String {
         }
     }
     let among = |out: bool| if out { "left out" } else { "of these" };
-    if f.abstract_ > 0 {
+    if f.abstract_.words() > 0 {
         let how = among(w.abstract_);
-        rows.push((grouped(f.abstract_), format!("in the abstract ({how})")));
+        rows.push((
+            grouped(f.abstract_.words()),
+            format!("in the abstract ({how})"),
+        ));
     }
     if f.appendix.words() > 0 {
         let how = among(w.appendix);
@@ -297,8 +304,8 @@ fn quoted(s: &str) -> String {
 fn json(f: &Found, words: usize) -> String {
     let counts = |c: &Counts| {
         format!(
-            "\"text\":{},\"headings\":{},\"captions\":{},\"footnotes\":{},\"formulas\":{},\"displayed\":{}",
-            c.text, c.headings, c.captions, c.footnotes, c.formulas, c.displayed
+            "\"text\":{},\"tables\":{},\"headings\":{},\"captions\":{},\"footnotes\":{},\"formulas\":{},\"displayed\":{}",
+            c.text, c.tables, c.headings, c.captions, c.footnotes, c.formulas, c.displayed
         )
     };
     let sections: Vec<String> = (f.sections.iter().zip(with_inside(&f.sections)))
@@ -319,7 +326,7 @@ fn json(f: &Found, words: usize) -> String {
     format!(
         "{{\"words\":{words},{},\"abstract\":{},\"appendix\":{},\"sections\":[{}],\"files\":[{}]}}",
         counts(&f.total),
-        f.abstract_,
+        f.abstract_.words(),
         f.appendix.words(),
         sections.join(","),
         files.join(",")

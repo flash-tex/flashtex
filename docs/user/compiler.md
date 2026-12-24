@@ -522,23 +522,24 @@ stderr.
 
 ```sh
 flashtex count                      # the paper in this folder
-flashtex count main.tex --limit 8000 --without captions,appendix
+flashtex count main.tex --limit 8000 --without tables,captions,appendix
 ```
 
 ```text
-19  words
+21  words
 11    in the text
+ 2    in tables
  4    in headings
  2    in captions
  2    in footnotes
  3  in the abstract (of these)
- 3  in the appendix (of these)
+ 5  in the appendix (of these)
  1  formula
 
  9  First
  5    Inside
  4  Second
- 3  Proofs
+ 5  Proofs
 ```
 
 The sources are read and nothing is typeset, so no TeX is needed. Files that
@@ -552,12 +553,13 @@ drawings; the bibliography; and what a command only sets, such as `\label`,
 `\vspace` or the columns of a table. What your own commands are given counts
 once, whatever they do with it. `don't`, `well-known`, `3.14` and `G\"odel` are
 one word each, and every Chinese, Japanese or Korean character is one, as
-texcount has it.
+texcount has it. (texcount leaves tables out unless told otherwise; here they
+count, and `--without tables` leaves them out.)
 
-`--without` leaves out any of `headings`, `captions`, `footnotes`, `abstract`
-and `appendix` (all that is after `\appendix`). With `--limit N` the exit
+`--without` leaves out any of `tables`, `headings`, `captions`, `footnotes`,
+`abstract` and `appendix` (all that is after `\appendix`). With `--limit N` the exit
 status is 1 when there are more words than that. `-q` prints the one number,
-and `--json` one object: `words`, `text`, `headings`, `captions`, `footnotes`,
+and `--json` one object: `words`, `text`, `tables`, `headings`, `captions`, `footnotes`,
 `formulas`, `displayed`, `abstract`, `appendix`, `sections` (each with its
 `title`, `level`, `file`, `line` and `words`) and `files`.
 
