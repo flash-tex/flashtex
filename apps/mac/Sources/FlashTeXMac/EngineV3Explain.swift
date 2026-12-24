@@ -19,8 +19,10 @@ enum EngineV3Explain {
     /// TeX's message (not the row's, which may carry the recovered mark).
     /// `labelSites`: every `\label` of `texts` by key (`EngineV3DiagPresent.labelSites`),
     /// made once for a compile's rows; nil searches the texts for this row's key.
-    static func apply(_ row: RuntimeV1.Diagnostic, code: String, message: String, texts: [String: String]?,
+    static func apply(_ row: RuntimeV1.Diagnostic, code reported: String, message: String, texts: [String: String]?,
                       undefinedName: String? = nil, labelSites: [String: [EngineV3DiagPresent.Site]]? = nil) -> RuntimeV1.Diagnostic {
+        // natbib says the same as LaTeX under its own name.
+        let code = reported == "package/natbib/undefined-citation" ? "latex/undefined-citation" : reported
         var d = row
         // What a known package defines: that is the explanation, loading it the fix.
         if let hint = packageHint(code: code, message: message, name: undefinedName) {
@@ -127,6 +129,11 @@ enum EngineV3Explain {
         guard let a = message.range(of: prefix), let b = message[a.upperBound...].firstIndex(of: "'") else { return nil }
         let key = String(message[a.upperBound ..< b])
         return key.isEmpty ? nil : key
+    }
+
+    /// The key in "Citation `a' on page 1 undefined"; biblatex writes 'a'.
+    static func citationKey(_ message: String) -> String? {
+        quoted(message, after: "Citation `") ?? quoted(message, after: "Citation '")
     }
 
     /// `\X` of a message, or "a command" for LaTeX's internal names (`\@xdblarg`, `\text@command`).
@@ -240,7 +247,7 @@ enum EngineV3Explain {
         case "latex/undefined-reference":
             return "No \\label{\(quoted(message, after: "Reference `") ?? "…")} exists, so the reference prints ??. Check the key."
         case "latex/undefined-citation":
-            return "No bibliography entry has the key \(quoted(message, after: "Citation `") ?? "…"), so the citation prints ?. Check the key against your .bib file or \\bibitem list."
+            return "No bibliography entry has the key \(citationKey(message) ?? "…"), so the citation prints ?. Check the key against your .bib file or \\bibitem list."
         case "latex/multiply-defined-label":
             return "Two \\label commands use the same key, so \\ref can only point at one of them. Give one of them another key."
         case "latex/rerun":
@@ -340,7 +347,7 @@ enum EngineV3Explain {
             // entry ({key} or one of {a,key,b}), replaced by the one close
             // label or bibliography key of the texts.
             let cite = code == "latex/undefined-citation"
-            guard let key = quoted(message, after: cite ? "Citation `" : "Reference `"), let texts else { return nil }
+            guard let key = cite ? citationKey(message) : quoted(message, after: "Reference `"), let texts else { return nil }
             let known = cite ? EngineV3DiagPresent.citeKeys(in: texts) : EngineV3DiagPresent.labels(in: texts)
             let close = EngineV3Fixes.closestCommands(key, vocabulary: known)
             guard close.count == 1, let at = keyRange(key, in: marked) else { return nil }

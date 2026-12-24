@@ -91,6 +91,7 @@ enum EngineV3DiagPresent {
     static func folds(_ diags: [DL3Diag], kept: Set<Int>) -> [Int: Int] {
         let summaries: [String: [String]] = [
             "latex/there-were-undefined-references": ["latex/undefined-reference", "latex/undefined-citation"],
+            "package/natbib/there-were-undefined-citations": ["package/natbib/undefined-citation"],
             "latex/there-were-multiply-defined-labels": ["latex/multiply-defined-label"],
             "latex-font/some-font-shapes-were-not-available-defaults-substituted": ["latex-font/font-shape-undefined"],
         ]
