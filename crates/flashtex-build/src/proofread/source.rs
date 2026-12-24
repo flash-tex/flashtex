@@ -149,7 +149,7 @@ fn hide(out: &mut [u8], from: usize, to: usize) {
     }
 }
 
-fn letters(src: &[u8], i: usize) -> usize {
+pub(crate) fn letters(src: &[u8], i: usize) -> usize {
     src.get(i..).map_or(0, |s| {
         s.iter()
             .take_while(|b| b.is_ascii_alphabetic() || **b == b'@')

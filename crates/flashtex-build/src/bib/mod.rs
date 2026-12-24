@@ -311,7 +311,7 @@ fn names(value: &str) -> Option<&'static str> {
 }
 
 /// The key that was meant by `key`, which is none.
-fn meant<'a>(key: &str, all: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+pub(crate) fn meant<'a>(key: &str, all: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     let key: Vec<char> = key.to_lowercase().chars().collect();
     // (every key of one letter is near every other)
     let most = if key.len() < 2 {
