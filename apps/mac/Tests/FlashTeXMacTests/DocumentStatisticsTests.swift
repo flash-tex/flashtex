@@ -174,6 +174,58 @@ final class DocumentStatisticsTests: XCTestCase {
         XCTAssertEqual(r.counts.totalWords, 0)
     }
 
+    /// The cases of `flashtex count` (`crates/flashtex-build`), so that the
+    /// app and the command line give the same number.
+    func testTheCasesOfFlashtexCount() throws {
+        // …/apps/mac/Tests/FlashTeXMacTests/this file
+        let root = ProcessInfo.processInfo.environment["FLASHTEX_REPO"].map { URL(fileURLWithPath: $0) }
+            ?? (0..<5).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let data = try Data(contentsOf: root.appendingPathComponent("crates/flashtex-build/tests/word-count.json"))
+        let cases = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[Any]])
+        XCTAssertGreaterThan(cases.count, 30)
+        for c in cases {
+            let text = try XCTUnwrap(c.first as? String), words = try XCTUnwrap(c.last as? Int)
+            XCTAssertEqual(DocumentStatistics.analyze(doc(text)).counts.totalWords, words, text)
+        }
+    }
+
+    func testEachPartHasItsOwnCount() {
+        let r = DocumentStatistics.analyze(doc("""
+        \\section[Short]{A \\emph{long} title\\label{x}}
+        Text\\footnote{A note {here}.} more.
+        \\begin{table}[ht]\\caption[s]{What it \\textbf{is}}\\begin{tabular}{l@{ x }c}a & b \\\\[2pt] c\\footnote{d}\\end{tabular}\\end{table}
+        \\subsection*{G\\"odel's \\'Etude \\& {\\ss}}
+        x
+        """))
+        let c = r.counts
+        XCTAssertEqual([c.bodyWords, c.tableWords, c.headerWords, c.captionWords, c.footnoteWords], [3, 3, 6, 3, 4])
+        XCTAssertEqual(r.sections.map(\.title), ["A long title", "G\u{F6}del's \u{C9}tude & \u{DF}"])
+        XCTAssertEqual(r.sections.map(\.counts.totalWords), [15, 4], "a heading's words are its own section's")
+    }
+
+    func testIncludedFilesCountWhereTheyAreRead() {
+        let main = "\\input{macros}\n" + doc("\\section{A}\nx\n\\input{one}\ny\n% \\input{two}\n\\input{fig.tikz}\\input{one}")
+        let files = [
+            ("main.tex", main), ("macros.tex", "no words"), ("one.tex", "a \\input{one}\\section{B} b"), ("two.tex", "c d"),
+            ("fig.tikz", "\\draw (0,0);"),
+        ].map { (path: $0.0, text: $0.1) }
+        let project = DocumentStatistics.analyze(documents: files, isProject: true)
+        XCTAssertEqual(project.total.bodyWords, 6)
+        XCTAssertEqual(project.sections.map(\.title), ["A", "B", "B"])
+        XCTAssertEqual(project.sections.map(\.documentPath), ["main.tex", "one.tex", "one.tex"])
+        XCTAssertEqual(project.sections.map(\.counts.bodyWords), [2, 3, 1], "what follows is the last heading's")
+        // Open documents: those that nothing reads are added.
+        XCTAssertEqual(DocumentStatistics.analyze(documents: files).total.bodyWords, 10)
+    }
+
+    func testBrokenSourcesEnd() {
+        for t in ["\\", "{", "}", "}}a", "$", "$$a", "\\(", "\\[a", "\\begin", "\\begin{", "\\begin{align}", "\\section", "\\section{a",
+                  "\\textcolor{a", "\\verb", "\\verb|", "\\input", "\\input{", "\\def\\x", "\\let", "\\tikz", "\\item[", "\\\\[", "\\only<",
+                  "\\iffalse", "\\hskip", "%", "\\'", "\\import{a}", "\\c", "\u{E9}\\", "\\cite[", "{\\", "\\end{tabular}"] {
+            for all in [t, "a \(t)", t + " b", t + "\u{E9}", doc(t)] { _ = DocumentStatistics.analyze(all) }
+        }
+    }
+
     // MARK: real-world fixture (evidence for the GH68 gate: does not regress on HW1-sized docs)
 
     /// Perf evidence for the GH68 gate ("must not regress typing latency"):
@@ -205,9 +257,12 @@ final class DocumentStatisticsTests: XCTestCase {
         let hw1Ms = bestOf(5) { _ = DocumentStatistics.analyze(hw1) }
 
         // Repeat HW1's own content (real LaTeX shape: prose, math, sections,
-        // comments, macros) out to ~500 KB rather than synthetic filler.
-        var big = hw1
-        while big.utf8.count < 500_000 { big += hw1 }
+        // comments, macros) out to ~500 KB rather than synthetic filler; one
+        // document, as nothing after `\end{document}` is scanned.
+        let begin = try XCTUnwrap(hw1.range(of: "\\begin{document}")), end = try XCTUnwrap(hw1.range(of: "\\end{document}"))
+        var big = String(hw1[..<begin.upperBound])
+        while big.utf8.count < 500_000 { big += hw1[begin.upperBound..<end.lowerBound] }
+        big += "\\end{document}\n"
         let bigMs = bestOf(5) { _ = DocumentStatistics.analyze(big) }
 
         print("[DocumentStatistics perf] HW1 (\(hw1.utf8.count) bytes): \(String(format: "%.2f", hw1Ms)) ms; "

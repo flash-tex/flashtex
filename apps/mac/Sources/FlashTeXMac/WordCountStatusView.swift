@@ -90,8 +90,10 @@ struct WordCountPopover: View {
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 2) {
                     statRow("Words", "\(total.totalWords)")
                     statRow("  body", "\(total.bodyWords)")
+                    if total.tableWords > 0 { statRow("  tables", "\(total.tableWords)") }
                     statRow("  headers", "\(total.headerWords)")
                     statRow("  captions", "\(total.captionWords)")
+                    if total.footnoteWords > 0 { statRow("  footnotes", "\(total.footnoteWords)") }
                     statRow("Inline math", "\(total.inlineMath)")
                     statRow("Display math", "\(total.displayMath)")
                 }
