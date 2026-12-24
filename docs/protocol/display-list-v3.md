@@ -426,6 +426,20 @@ rounded x, y). A map entry's SlantFont and ExtendFont stay in the font's
 them into the text matrix. So its glyphs, rules, paths and images draw as
 its PDF does (lanes UNICODE-PREVIEW-QA, UNICODE-PREVIEW-POSITIONS).
 
+A glyph of a **vertical** native font (loaded `:vertical`, #2349) is
+written as xdvipdfmx writes it: an `/Identity-V` Type 0 font, the text
+matrix turned (`0 1 -1 0`, with ExtendFont and SlantFont `slant 1 -extend
+0`). A viewer draws such a glyph with its vertical origin at the text
+position (PDF 32000-1 §9.7.4.3): the glyph's own (horizontal) origin is
+the text position less its position vector v, (vx, vy) of its `/W2` entry,
+or else half its `/W` width and `/DW2`'s first number, in thousandths of
+the size; after it the text position moves along text space's y by w1y
+(its `/W2` entry, else `/DW2`'s second number), and a `TJ` number n moves
+it along y by −n/1000 · Tfs. Its ORIGINS entry and (x, y) are that
+horizontal origin, `trm` applied to (−vx/1000 · Tfs · Th, Ts − vy/1000 ·
+Tfs), and its glyph matrix is the turned text rendering matrix, so a
+client draws it as any other glyph: at its origin, through its matrix.
+
 **Paths** (`\pdfliteral` graphics: TikZ/pgf, `\pdfsetmatrix`, colour
 boxes, …):
 
