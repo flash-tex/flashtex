@@ -15,7 +15,8 @@
 
 use super::fixed::{Fx, Mat};
 use flashtex_display_list::page::{
-    flags, paint, Color, Item, Page, Path, RuleKind, Seg, StreamKind, Stroke, NO_COLUMN,
+    flags, paint, Color, FillPattern, Item, Page, Path, RuleKind, Seg, StreamKind, Stroke,
+    NO_COLUMN,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -954,11 +955,13 @@ impl<'a, E: Env> Interp<'a, E> {
         }
         if self.gs.fill != self.gs.told_fill {
             if let Some(p) = self.gs.fill.pat.clone() {
-                self.page.items.push(Item::FillPattern {
-                    dict: p.dict.clone(),
-                    content: p.content.clone(),
-                    color: self.gs.fill.v.iter().map(|x| x.to_f64()).collect(),
-                });
+                self.page
+                    .items
+                    .push(Item::FillPattern(Box::new(FillPattern {
+                        dict: p.dict.clone(),
+                        content: p.content.clone(),
+                        color: self.gs.fill.v.iter().map(|x| x.to_f64()).collect(),
+                    })));
             } else if self.gs.fill.n == 0
                 || self.gs.fill.n == INHERITED
                 || self.gs.fill.space.is_some()
@@ -1487,7 +1490,9 @@ impl<'a, E: Env> Interp<'a, E> {
                                 // apart.
                                 let pen = self.image_pen();
                                 if reads & state::PEN != 0 && pen != self.gs.told_image_pen {
-                                    self.page.items.push(Item::ImageLineState(pen.clone()));
+                                    self.page
+                                        .items
+                                        .push(Item::ImageLineState(Box::new(pen.clone())));
                                     self.gs.told_image_pen = pen;
                                 }
                             }
@@ -1950,7 +1955,7 @@ impl<'a, E: Env> Interp<'a, E> {
             match self.glyph_pen() {
                 Some(pen) => {
                     if pen != self.gs.told_pen {
-                        self.page.items.push(Item::LineState(pen.clone()));
+                        self.page.items.push(Item::LineState(Box::new(pen.clone())));
                         self.gs.told_pen = pen;
                     }
                 }
@@ -2567,7 +2572,10 @@ mod tests {
             cap: 1,
             ..default_pen()
         };
-        assert!(items[..k].contains(&Item::ImageLineState(pen)), "{items:?}");
+        assert!(
+            items[..k].contains(&Item::ImageLineState(Box::new(pen))),
+            "{items:?}"
+        );
         // A page that cannot be drawn from what is told gets no IMAGE_LINE_STATE.
         let out = run("1 Tc 4 w", 1);
         assert_eq!(out.page.flags & flags::IMAGE_STATE, 0);
@@ -2986,14 +2994,14 @@ mod tests {
                 .filter(|i| matches!(i, Item::LineState(_) | Item::ImageLineState(_)))
                 .collect::<Vec<_>>()
         };
-        let glyphs = Item::LineState(Stroke {
+        let glyphs = Item::LineState(Box::new(Stroke {
             width: 6.0,
             ..default_pen()
-        });
-        let page = Item::ImageLineState(Stroke {
+        }));
+        let page = Item::ImageLineState(Box::new(Stroke {
             width: 3.0,
             ..default_pen()
-        });
+        }));
         let text = "BT /F1 10 Tf 0 0 Td (o) Tj ET";
         assert_eq!(
             pens(format!("2 0 0 2 0 0 cm 3 w 1 Tr {text} /Im1 Do {text}").as_bytes()),
@@ -3084,10 +3092,10 @@ mod tests {
         let red = Item::FillColor(Color(vec![1.0, 0.0, 0.0]));
         let blue = Item::StrokeColor(Color(vec![0.0, 0.0, 1.0]));
         let pen = |w: f64| {
-            Item::ImageLineState(Stroke {
+            Item::ImageLineState(Box::new(Stroke {
                 width: w,
                 ..default_pen()
-            })
+            }))
         };
         let none: Vec<String> = vec![];
         // Nothing it reads differs: nothing told, not flagged.
@@ -3904,11 +3912,11 @@ mod tests {
             "{:?}",
             out.page.unsupported
         );
-        let pat = Item::FillPattern {
+        let pat = Item::FillPattern(Box::new(FillPattern {
             dict: b"<< /PatternType 1 >>".to_vec(),
             content: b"0 0 1 1 re f".to_vec(),
             color: vec![0.5, 0.25, 1.0],
-        };
+        }));
         assert_eq!(out.page.items.iter().filter(|i| **i == pat).count(), 1);
         // the rectangle stays a PATH (a RULE has no pattern)
         assert_eq!(
@@ -3931,7 +3939,7 @@ mod tests {
             .page
             .items
             .iter()
-            .any(|i| matches!(i, Item::FillPattern { color, .. } if color.is_empty())));
+            .any(|i| matches!(i, Item::FillPattern(p) if p.color.is_empty())));
         // A pattern v3 does not carry, a glyph or a rule in one, a stroke
         // in a pattern space: as before.
         for s in [

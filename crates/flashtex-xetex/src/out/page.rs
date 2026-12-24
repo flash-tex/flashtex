@@ -21,7 +21,7 @@
 //! scaled points for the display list (spec §4.2).
 
 use super::doc::{
-    Annot, Built, Col, ColorWrite, DevFont, DevGlyph, DevRule, Doc, Paint, Phantom, Raw,
+    Annot, Built, Col, ColorWrite, DevFont, DevGlyph, DevRule, Doc, Look, Paint, Phantom, Raw,
     Supplement, XtxRun,
 };
 use super::fonts::{
@@ -385,7 +385,7 @@ impl Stream {
                 }
             };
             if self.gs.told_line.as_ref() != Some(&st) {
-                self.push(Item::LineState(st.clone()));
+                self.push(Item::LineState(Box::new(st.clone())));
                 self.gs.told_line = Some(st);
             }
         }
@@ -481,7 +481,10 @@ impl Stream {
         self.sup.background = Some((bg, at));
     }
 
-    pub fn finish(self) -> Built {
+    pub fn finish(mut self) -> Built {
+        // (kept to the document's end: no spare room)
+        self.dl.items.shrink_to_fit();
+        self.sup.glyphs.shrink_to_fit();
         Built {
             dl: self.dl,
             sup: self.sup,
@@ -1104,17 +1107,20 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 col: here.1,
             });
             let (xpos, ypos, ctm) = self.dev_place(self.r.h, self.r.v);
-            let g = DevGlyph {
-                font: self.doc.fonts.dev_font(k),
-                xpos,
-                ypos,
-                width: dw,
+            let look = self.cur().sup.look(Look {
                 size: tsize,
                 extend: 1.0,
                 slant: 0.0,
                 bold: 0.0,
                 vertical: false,
                 ctm,
+            });
+            let g = DevGlyph {
+                font: self.doc.fonts.dev_font(k),
+                xpos,
+                ypos,
+                width: dw,
+                look,
                 after_special: std::mem::take(&mut self.after_special),
                 angle_reset: std::mem::take(&mut self.angle_reset),
             };
@@ -1437,17 +1443,20 @@ impl<'a, M: Metrics> Builder<'a, M> {
             };
             let (xpos, ypos, ctm) =
                 self.dev_place(self.r.h.wrapping_add(dx), self.r.v.wrapping_add(dy));
-            let dg = DevGlyph {
-                font: self.doc.fonts.dev_font(k),
-                xpos,
-                ypos,
-                width,
+            let look = self.cur().sup.look(Look {
                 size: n.size,
                 extend,
                 slant,
                 bold: embolden,
                 vertical,
                 ctm,
+            });
+            let dg = DevGlyph {
+                font: self.doc.fonts.dev_font(k),
+                xpos,
+                ypos,
+                width,
+                look,
                 after_special: std::mem::take(&mut self.after_special),
                 angle_reset: std::mem::take(&mut self.angle_reset),
             };
