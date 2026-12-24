@@ -1517,6 +1517,57 @@ fn audit_file_renamed() {
     t.oracle();
 }
 
+/// A main file, a chapter and a database with spaces in their names (`my
+/// paper.tex`), its first line quoted as web2c quotes it: edits, the
+/// passes' files, and bibtex and makeindex run by the host.
+#[test]
+fn audit_spaces_in_names() {
+    let main = format!(
+        "{PRE}\\usepackage{{makeidx}}\\makeindex\n\\begin{{document}}\nJob \\jobname.\\index{{job}}\n\
+         \\tableofcontents\n{}\\section{{S}}\\label{{s}}See \\pageref{{s}} and \\cite{{k}}.\n\
+         \\input{{my parts/part one}}\n\\bibliographystyle{{plain}}\\bibliography{{refs}}\n\
+         \\printindex\n\\end{{document}}\n",
+        prose(1, 8)
+    );
+    for (name, out, focus) in [
+        ("sp-in", None, None),
+        ("sp-out", Some("out"), None),
+        ("sp-foc", Some("out"), Some(vec!["nothing".to_string()])),
+    ] {
+        let files: &[(&str, &[u8])] = &[
+            ("my paper.tex", main.as_bytes()),
+            (
+                "my parts/part one.tex",
+                b"\\section{Part}Its text.\\index{part}\n",
+            ),
+            (
+                "refs.bib",
+                b"@book{k,author={A. B.},title={T},publisher={P},year=2001}\n",
+            ),
+        ];
+        let Some(mut t) = Audit::new(name, files, out) else {
+            return;
+        };
+        t.main = "my paper.tex".into();
+        t.includeonly = focus;
+        t.tools = Some("auto".into());
+        let d = t.compile(vec![]);
+        assert_eq!(d.str_field("status"), Some("ok"), "{d}");
+        t.check_with("open", true);
+        let bbl = t.out_dir(&t.a).join("my paper.bbl");
+        let bbl = std::fs::read_to_string(bbl).expect("bibtex ran");
+        assert!(bbl.contains("\\bibitem{k}"), "{bbl}");
+        let ind = t.out_dir(&t.a).join("my paper.ind");
+        assert!(ind.is_file(), "makeindex ran");
+        let e = t.splice("my paper.tex", "Paragraph 1.3 ", "Paragraph 1.3 again ");
+        t.compile(vec![e]);
+        t.check_with("an edit in the main file", true);
+        let e = t.splice("my parts/part one.tex", "{Part}", "{Part, renamed}");
+        t.compile(vec![e]);
+        t.check_with("a section renamed in the part", true);
+    }
+}
+
 /// The job name changes between compiles of the same document.
 #[test]
 fn audit_jobname_switch() {

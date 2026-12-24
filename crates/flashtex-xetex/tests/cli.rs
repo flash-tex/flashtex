@@ -83,3 +83,44 @@ fn pdftex_only_options_are_unrecognized() {
     );
     assert!(out.starts_with("XeTeX "), "{out}");
 }
+
+/// texmfmp.c quotes pdfTeX's `-jobname`, not XeTeX's: TeX Live's xetex
+/// writes `my paper.log` for `-jobname='my paper'` and `"q w".log` for
+/// `-jobname='"q w"'`; the port wrote `"my paper".log` for the first.
+/// `\jobname` is `"my paper"` either way.
+#[test]
+fn a_jobname_with_a_space_names_the_files() {
+    let dir = std::env::temp_dir().join(format!("flashtex-xetex-jobname-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("my paper.tex"),
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\message{[\\jobname]}\\end\n",
+    )
+    .unwrap();
+    for (args, log) in [
+        (vec!["-ini", "my paper.tex"], "my paper.log"),
+        (
+            vec!["-ini", "-jobname=my paper", "my paper.tex"],
+            "my paper.log",
+        ),
+        (
+            vec!["-ini", "-jobname=\"q w\"", "my paper.tex"],
+            "\"q w\".log",
+        ),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
+            .args(&args)
+            .env("FLASHTEX_RESOLVER", "cwd")
+            .current_dir(&dir)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(dir.join(log).is_file(), "{args:?}: no {log}\n{text}");
+        if !args.contains(&"-jobname=\"q w\"") {
+            assert!(text.contains("[\"my paper\"]"), "{args:?}: {text}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
