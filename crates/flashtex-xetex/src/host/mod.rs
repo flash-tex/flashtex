@@ -847,7 +847,7 @@ fn run_job(
     loop {
         let keep = held.begin(job);
         if !job.settle || passes == 0 {
-            started(out, job, &host.exe, keep);
+            started(out, job, &host.exe, keep, cause);
         }
         for (sev, m) in notes.drain(..) {
             send_json(
@@ -976,32 +976,40 @@ fn export_staging(job: &Job) -> Result<Option<PathBuf>, String> {
     Ok(Some(dir))
 }
 
-fn started(out: &Out, job: &Job, exe: &Path, keep: bool) {
+/// A compile's `STARTED`; `cause`: "tools" when what the tools made asks for
+/// it, whereupon a client drops what the compile before it reported.
+fn started(out: &Out, job: &Job, exe: &Path, keep: bool, cause: Option<&str>) {
     let mut argv = job.argv();
     argv[0] = exe.to_string_lossy().into_owned();
-    send_json(
-        out,
-        kind::STARTED,
-        &obj([
-            ("id", Json::Int(job.id)),
-            ("pid", Json::Int(std::process::id() as i64)),
-            ("argv", Json::Arr(argv.into_iter().map(js).collect())),
-            (
-                "output_dir",
-                js(job.output_dir.to_string_lossy().into_owned()),
-            ),
-            (
-                "mode",
-                js(match (job.export, job.settle) {
-                    (_, true) => flashtex_engine::host::SETTLED_EXPORT,
-                    (true, _) => "export",
-                    _ => "resident",
-                }),
-            ),
-            ("keep", Json::Bool(keep)),
-            ("incremental", Json::Bool(job.incremental && !job.export)),
-        ]),
-    );
+    let mut f = vec![
+        ("id".to_string(), Json::Int(job.id)),
+        ("pid".to_string(), Json::Int(std::process::id() as i64)),
+        (
+            "argv".to_string(),
+            Json::Arr(argv.into_iter().map(js).collect()),
+        ),
+        (
+            "output_dir".to_string(),
+            js(job.output_dir.to_string_lossy().into_owned()),
+        ),
+        (
+            "mode".to_string(),
+            js(match (job.export, job.settle) {
+                (_, true) => flashtex_engine::host::SETTLED_EXPORT,
+                (true, _) => "export",
+                _ => "resident",
+            }),
+        ),
+        ("keep".to_string(), Json::Bool(keep)),
+        (
+            "incremental".to_string(),
+            Json::Bool(job.incremental && !job.export),
+        ),
+    ];
+    if let Some(c) = cause {
+        f.push(("cause".into(), js(c)));
+    }
+    send_json(out, kind::STARTED, &Json::Obj(f));
 }
 
 /// The compile's `DONE`. Its `pages` is the document's page count as the

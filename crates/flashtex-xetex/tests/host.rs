@@ -1104,6 +1104,24 @@ fn bibtex_and_makeindex_are_built_in() {
         ev.iter().filter(|e| matches!(e, Event::Done(_))).count() >= 2,
         "no follow-up compile"
     );
+    // a client drops the first compile's messages at the second's start
+    // (spec §6.4: `"cause": "tools"`, in `STARTED` as in `DONE`)
+    let causes = |of: fn(&Event) -> Option<&Json>| -> Vec<Option<String>> {
+        (ev.iter().filter_map(of))
+            .map(|j| j.str_field("cause").map(String::from))
+            .collect()
+    };
+    let started = causes(|e| match e {
+        Event::Started(j) => Some(j),
+        _ => None,
+    });
+    let done = causes(|e| match e {
+        Event::Done(j) => Some(j),
+        _ => None,
+    });
+    assert_eq!(started, done);
+    assert_eq!(started[0], None);
+    assert!(started[1..].iter().all(|c| c.as_deref() == Some("tools")));
     let ran: Vec<(String, String)> = ev
         .iter()
         .filter_map(|e| match e {
