@@ -4398,7 +4398,13 @@ fn end_kept(
         .files
         .get(a.reads.0..b.reads.0)
         .ok_or("the journal lacks the end's reads")?;
-    if let Some(f) = reads.iter().find(|f| f.stamp.is_some()) {
+    // (`\pdffilemoddate`: the date the old run read is the one a run now
+    // would, unless the file's time moved or a run writes it. LaTeX's tagging
+    // attaches a style sheet of the distribution's at the end, with its date)
+    if let Some(f) = reads.iter().find(|f| {
+        f.stamp
+            .is_some_and(|t| written(&f.path) || system::mtime_secs(&f.path) != Some(t))
+    }) {
         return Err(format!("the end reads the date of {}", f.path));
     }
     // (a file looked for and not found that is there now: one the new run
@@ -5712,6 +5718,7 @@ impl Session {
         let g = self.g.as_mut().unwrap();
         g.checkpoint_every_shipout(true);
         g.layer().timed_s = self.opts.timed_s;
+        g.layer().timed_at_objects = false;
         g.checkpoint_segments(self.opts.segment_s);
         g.layer().preamble_line_s = self.opts.preamble_line_s;
         g.layer().segment_hold = self.opts.segment_hold;
@@ -9521,6 +9528,7 @@ impl Session {
         g.aux_point_at_arm(self.opts.aux_point);
         g.checkpoint_every_shipout(true);
         g.layer().timed_s = self.opts.timed_s;
+        g.layer().timed_at_objects = false;
         g.checkpoint_segments(self.opts.segment_s);
         g.layer().preamble_line_s = self.opts.preamble_line_s;
         g.layer().segment_hold = self.opts.segment_hold;
@@ -9934,6 +9942,7 @@ impl Session {
         obs.protect_edit = self.pass == 1 && self.protect_edit;
         g.checkpoint_every_shipout(true);
         g.layer().timed_s = self.opts.timed_s;
+        g.layer().timed_at_objects = false;
         g.checkpoint_segments(self.opts.segment_s);
         g.layer().preamble_line_s = self.opts.preamble_line_s;
         // Segment checkpoints (DESIGN.md §5.2) before the edited page only
@@ -10885,6 +10894,7 @@ impl Session {
             o2.preempt = self.preempt.clone();
             o2.cancel = self.cancel.clone();
             let g = self.g.as_mut().unwrap();
+            g.layer().timed_at_objects = o2.in_end;
             g.layer().observer = Some(Box::new(o2));
             drop(busy_jump);
             let st = g.resume_to_end().inspect_err(|_| {

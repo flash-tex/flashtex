@@ -2,6 +2,7 @@
 //! place on them was typed as, and TeX's messages.
 
 use super::svg;
+use super::talk::Marks;
 use flashtex_display_list::border::{style, LinkBorder};
 use flashtex_display_list::client::Event;
 use flashtex_display_list::json::{obj, s, Json};
@@ -57,12 +58,12 @@ pub enum Update {
 }
 
 impl Update {
-    pub fn of(e: Event, compile: u64) -> Option<Update> {
+    pub fn of(e: &Event, compile: u64) -> Option<Update> {
         match e {
             Event::Started(j) => {
                 (j.get("keep").and_then(Json::as_bool) != Some(true)).then_some(Update::Afresh)
             }
-            Event::Sources(sources) => Some(Update::Sources(sources)),
+            Event::Sources(sources) => Some(Update::Sources(sources.clone())),
             Event::Page(p) => Some(Update::Page(p.index, held(p, compile))),
             Event::Pages(j) if j.get("complete").and_then(Json::as_bool) == Some(true) => {
                 j.int_field("count").map(Update::Count)
@@ -95,6 +96,27 @@ impl Kept {
 
     pub fn len(&self) -> usize {
         self.pages.len()
+    }
+
+    /// How much of each page comes from each line of the sources.
+    pub fn marks(&self) -> Vec<Marks> {
+        let of = |p: &Arc<Held>| {
+            let mut spans: HashMap<u32, usize> = HashMap::new();
+            for s in &p.spots {
+                *spans.entry(s.span).or_default() += 1;
+            }
+            let mut marks = Marks::new();
+            for (span, n) in spans {
+                let Some((file, line)) = self.spans.get(&span) else {
+                    continue;
+                };
+                if let Some(file) = self.files.get(file) {
+                    *marks.entry((file.clone(), *line)).or_default() += n;
+                }
+            }
+            marks
+        };
+        self.pages.values().map(of).collect()
     }
 
     /// The file and line `(x, y)` of the page was typed in (the PDF's
@@ -153,7 +175,7 @@ impl Kept {
     }
 }
 
-fn held(p: Page, compile: u64) -> Held {
+fn held(p: &Page, compile: u64) -> Held {
     let [left, bottom, _, top] = p.pdf_box;
     let (mut span, mut forms) = (0, false);
     let mut spots = Vec::new();
@@ -196,9 +218,9 @@ fn held(p: Page, compile: u64) -> Held {
         sent: compile,
         area: p.pdf_box,
         spots,
-        links: p.links,
-        borders: p.link_borders,
-        dests: p.dests,
+        links: p.links.clone(),
+        borders: p.link_borders.clone(),
+        dests: p.dests.clone(),
     }
 }
 

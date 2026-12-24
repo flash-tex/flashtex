@@ -641,6 +641,11 @@ pub struct Layer {
     /// Take a checkpoint when this much engine time has passed without
     /// one (checked when a line is read: `system::input_ln`); 0 = never.
     pub timed_s: f64,
+    /// Ask whether one is due at each raw object written too
+    /// (`note_raw_object`): set for a run of `\end{document}` alone, where
+    /// LaTeX's tagging writes the structure of the whole document without
+    /// reading a line.
+    pub timed_at_objects: bool,
     /// When the last checkpoint was taken.
     pub last_checkpoint: Option<std::time::Instant>,
     /// When the last timed checkpoint due was held back
@@ -707,6 +712,18 @@ pub struct Layer {
     s0_polling: bool,
     /// `\@nodocument`'s control sequence, once looked up.
     nodoc_cs: Option<Option<i32>>,
+}
+
+impl Layer {
+    /// Whether `timed_s` of engine time has passed since the last checkpoint
+    /// (or since the last timed one held back).
+    fn timed_due(&self) -> bool {
+        self.timed_s > 0.0
+            && self
+                .last_checkpoint
+                .max(self.timed_held_at)
+                .is_some_and(|t| t.elapsed().as_secs_f64() >= self.timed_s)
+    }
 }
 
 /// Where the time of `checkpoint` goes, and how much of the word space each
@@ -3152,17 +3169,26 @@ impl Globals {
         let span = crate::boxmemo::span_recording(self);
         let l = self.layer();
         l.lines += 1;
-        if l.timed_s > 0.0
-            && !span
-            && l.last_checkpoint
-                .max(l.timed_held_at)
-                .is_some_and(|t| t.elapsed().as_secs_f64() >= l.timed_s)
-        {
+        if !span && l.timed_due() {
             self.ckpt_request = REQ_TIMED;
             return;
         }
         if self.ckpt_request == 0 && self.layer().preamble_line_pending {
             self.ckpt_request = REQ_PREAMBLE_LINE;
+        }
+    }
+
+    /// From `pdf_write_obj` (`dl_obj`): a raw object (`\pdfobj`) was
+    /// written. In a run of the end alone (`Layer::timed_at_objects`), a
+    /// timed checkpoint when one is due, so that the next compile's end goes
+    /// on from after most of the structure LaTeX's tagging writes there.
+    pub fn note_raw_object(&mut self) {
+        if self.layer_ref().is_some_and(|l| l.timed_at_objects)
+            && self.request_free()
+            && !crate::boxmemo::span_recording(self)
+            && self.layer().timed_due()
+        {
+            self.ckpt_request = REQ_TIMED;
         }
     }
 

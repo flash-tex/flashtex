@@ -140,6 +140,8 @@ pub struct Supplement {
     /// By `GLYPH` item, in order: the glyph as dvipdfmx's text
     /// positioning takes it (`super::pdfdev`).
     pub glyphs: Vec<DevGlyph>,
+    /// What the glyphs are set with ([`DevGlyph::look`]).
+    pub looks: Vec<Look>,
     /// Pages at `\mag` 1000: dvipdfmx's origin (`1 0 0 1 x y cm`), bp.
     pub origin: Option<(f64, f64)>,
     /// Pages: the colour stack's top at the page's start (fill, stroke),
@@ -232,6 +234,21 @@ pub struct ColorWrite {
 }
 
 impl Supplement {
+    /// The index of `look` in [`Supplement::looks`], put there if the last
+    /// glyphs' are others.
+    pub fn look(&mut self, look: Look) -> u32 {
+        // (a line goes back and forth between a few fonts)
+        let near = self.looks.len().saturating_sub(8);
+        let i = match self.looks[near..].iter().rposition(|l| *l == look) {
+            Some(i) => near + i,
+            None => {
+                self.looks.push(look);
+                self.looks.len() - 1
+            }
+        };
+        i as u32
+    }
+
     /// `k` items were put in at index `at`: what is noted by the index of
     /// an item at or after it moves with it.
     pub fn shift_items(&mut self, at: usize, k: usize) {
@@ -292,9 +309,8 @@ pub struct DevRule {
 }
 
 /// A glyph as `pdf_dev_set_string` takes it: its position in dvipdfmx's
-/// user space (DVI units) and its advance (DVI units), its font's size (DVI units)
-/// and a native font's `extend`, `slant` and `embolden` (a TFM font's
-/// come from the font map).
+/// user space (DVI units) and its advance (DVI units). A document's pages
+/// are kept to its end, so what a run of glyphs shares is in a [`Look`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DevGlyph {
     /// The DVI font's device font ([`super::fonts::Fonts::dev_font`]).
@@ -302,6 +318,21 @@ pub struct DevGlyph {
     pub xpos: i32,
     pub ypos: i32,
     pub width: i32,
+    /// Its entry in [`Supplement::looks`].
+    pub look: u32,
+    /// A special came since the glyph before (dvipdfmx ends the text
+    /// object for every special, `dvi_do_special`'s `graphics_mode`).
+    pub after_special: bool,
+    /// A DVI `pop` came, with dvipdfmx's text object ended, since the
+    /// glyph before (or the page began): `pdf_dev_set_dirmode(0)`.
+    pub angle_reset: bool,
+}
+
+/// What a [`DevGlyph`] is set with: its font's size (DVI units), a native
+/// font's `extend`, `slant` and `embolden` (a TFM font's come from the font
+/// map), and the transformation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
     pub size: i32,
     pub extend: f64,
     pub slant: f64,
@@ -313,12 +344,6 @@ pub struct DevGlyph {
     /// positions being less `pdf:bcontent`'s origin (dvi.c's
     /// `compensation`).
     pub ctm: Option<[f64; 6]>,
-    /// A special came since the glyph before (dvipdfmx ends the text
-    /// object for every special, `dvi_do_special`'s `graphics_mode`).
-    pub after_special: bool,
-    /// A DVI `pop` came, with dvipdfmx's text object ended, since the
-    /// glyph before (or the page began): `pdf_dev_set_dirmode(0)`.
-    pub angle_reset: bool,
 }
 
 /// A page or form as built.
@@ -333,9 +358,9 @@ pub struct Built {
     /// Its `PAGE`/`FORM` body (`out::encode`), once made: a resident run
     /// restarted after this page sends it again (`Output::resume`).
     pub frame: std::sync::OnceLock<Vec<u8>>,
-    /// Where FlashTeX's PDF draws its glyphs and rules
-    /// (`out::geometry`), once read: the frame places them so.
-    pub geometry: std::sync::OnceLock<super::viewer::Seen>,
+    /// The digest of where FlashTeX's PDF draws its glyphs and rules
+    /// (`viewer::Seen::digest`), once read: the frame places them so.
+    pub geometry: std::sync::OnceLock<[u64; 2]>,
     /// The digest of `frame` (`out::digest`), once made: what an
     /// incremental client is known to hold is compared with it
     /// (`out::FrameDigests`).

@@ -1336,6 +1336,7 @@ impl<'a> Writer<'a> {
                     font, code, x, y, ..
                 } => {
                     let dg = sup.glyphs.get(glyph_no).copied();
+                    let look = dg.and_then(|g| sup.looks.get(g.look as usize).copied());
                     glyph_no += 1;
                     // the PDF font (an alias's, a TrueType variant's own)
                     let pf = doc.fonts.pdf_font(*font, dg.map(|g| g.font));
@@ -1357,8 +1358,8 @@ impl<'a> Writer<'a> {
                         code & 0xFF
                     };
                     // the transformation, if any (an invertible one)
-                    let ctm = dg
-                        .and_then(|g| g.ctm)
+                    let ctm = look
+                        .and_then(|l| l.ctm)
                         .filter(|m| m[0] * m[3] - m[1] * m[2] != 0.0);
                     // (on a page, the specials' transformations are in
                     // the stream as dvipdfmx writes them)
@@ -1366,9 +1367,10 @@ impl<'a> Writer<'a> {
                         ctm.filter(|m| !dpx_page && *m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
                     let dev_font = dg
                         .filter(|_| ctm.is_some() && sup.origin.is_some())
-                        .and_then(|g| {
+                        .zip(look)
+                        .and_then(|(g, l)| {
                             let (extend, slant) = match fr.map(|r| &r.kind) {
-                                Some(ResKind::Native { .. }) => (g.extend, g.slant),
+                                Some(ResKind::Native { .. }) => (l.extend, l.slant),
                                 Some(
                                     ResKind::Type1 { slant, extend, .. }
                                     | ResKind::TrueType { slant, extend, .. }
@@ -1384,16 +1386,16 @@ impl<'a> Writer<'a> {
                                 _ => (1.0, 0.0),
                             };
                             // dvipdfmx's own render mode for the font
-                            let tr = if g.bold > 0.0 { 2 } else { 0 };
-                            (st.want_tr == tr && g.size != 0 && extend != 0.0).then_some(DevFont {
+                            let tr = if l.bold > 0.0 { 2 } else { 0 };
+                            (st.want_tr == tr && l.size != 0 && extend != 0.0).then_some(DevFont {
                                 id: g.font,
                                 res: doc.fonts.name(pf),
-                                size: g.size,
+                                size: l.size,
                                 extend,
                                 slant,
-                                bold: g.bold,
+                                bold: l.bold,
                                 composite: two_byte,
-                                vertical: g.vertical,
+                                vertical: l.vertical,
                             })
                         });
                     if let (Some(g), Some(f)) = (dg, dev_font) {
@@ -1574,7 +1576,7 @@ impl<'a> Writer<'a> {
                         .insert(name.clone(), format!("<</{key} {}>>", n(*a, 5)));
                     let _ = writeln!(Bytes(&mut c), "/{name} gs");
                 }
-                Item::LineState(l) => st.want_line = Some(l.clone()),
+                Item::LineState(l) => st.want_line = Some((**l).clone()),
                 Item::Span(_) => {}
                 Item::Save if matches!(sup.xtx.get(&idx), Some(XtxRun::Begin { .. })) => {
                     let Some(XtxRun::Begin { rgb, alpha, font }) = sup.xtx.get(&idx) else {

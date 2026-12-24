@@ -60,13 +60,13 @@ mod align;
 mod git;
 mod glyphs;
 pub(crate) mod overlay;
-mod pdfdoc;
+pub(crate) mod pdfdoc;
 pub(crate) mod pdftext;
 mod words;
 
 pub use words::Capture;
 
-use crate::{compile, progress, Opts, Project, Session, WorkDir};
+use crate::{compile, progress, Keep, Opts, Project, Session, WorkDir};
 use flashtex_display_list::json::{write_str, Json};
 use pdfdoc::{Mark, Pdf, Style};
 use std::collections::{HashMap, HashSet};
@@ -212,14 +212,20 @@ fn typeset(
     // list: its words are read from the PDF it writes (`pdftext`).
     let from_pdf = s.mode.mode == crate::mode::Mode::Unicode;
     let mut cap = Capture::default();
+    fn keep(cap: &mut Capture, from_pdf: bool) -> Keep<'_> {
+        match from_pdf {
+            true => Keep::Nothing,
+            false => Keep::Words(cap),
+        }
+    }
     let req = s.request(o.tools, false);
-    let first = compile(&mut s.client, &req, &p, (!from_pdf).then_some(&mut cap))
+    let first = compile(&mut s.client, &req, &p, keep(&mut cap, from_pdf))
         .map_err(|e| format!("{label}: {e}"))?;
     let errors = first.diags.iter().filter(|d| crate::is_error(d)).count();
     cap.pages.clear();
     cap.forms.clear();
     let req = s.request(false, true);
-    let export = compile(&mut s.client, &req, &p, (!from_pdf).then_some(&mut cap))
+    let export = compile(&mut s.client, &req, &p, keep(&mut cap, from_pdf))
         .map_err(|e| format!("{label}: {e}"))?;
     let wrote = matches!(export.status.as_str(), "ok" | "error");
     let pdf_path = export.pdf.filter(|f| wrote && f.is_file()).ok_or_else(|| {

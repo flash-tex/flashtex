@@ -58,6 +58,8 @@
 //! host notices its parent is gone, removes its socket and exits; once
 //! connected, the connection's end ends it.
 
+mod access;
+mod bib;
 mod count;
 mod diff;
 mod fmt;
@@ -81,7 +83,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().cloned() else {
         return usage(
-            "a command: build, check, watch, preview, web, diff, pack, proofread, count or fmt",
+            "a command: build, check, watch, preview, web, diff, pack, proofread, accessible, bib, count or fmt",
         );
     };
     if matches!(cmd.as_str(), "-h" | "--help" | "help") {
@@ -114,6 +116,16 @@ fn main() -> ExitCode {
         leftovers::on_signal_clean_up();
         leftovers::sweep();
         return proofread::run(&args[1..]);
+    }
+    if cmd == "accessible" {
+        leftovers::on_signal_clean_up();
+        leftovers::sweep();
+        return access::run(&args[1..]);
+    }
+    if cmd == "bib" {
+        leftovers::on_signal_clean_up();
+        leftovers::sweep();
+        return bib::run(&args[1..]);
     }
     if cmd == "count" {
         return count::run(&args[1..]);
@@ -149,7 +161,7 @@ fn main() -> ExitCode {
         "watch" => watch(&opts, &p),
         other => {
             return usage(&format!(
-            "unknown command {other:?} (use build, check, watch, preview, web, lsp, diff, pack, proofread, count, fmt or licenses)"
+            "unknown command {other:?} (use build, check, watch, preview, web, lsp, diff, pack, proofread, accessible, bib, count, fmt or licenses)"
         ))
         }
     };
@@ -163,7 +175,7 @@ fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex preview [<main.tex>|<dir>] [--open] [--port N] [--editor CMD] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex web [<main.tex>|<dir>] [-o paper.html] [--title TITLE] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (one web page, to put anywhere)\n       flashtex lsp [--preview] [--port N] [--no-tools] [--host PATH] [--mode classic|unicode]   (a language server, for editors)\n       flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]   (exit 0 same, 1 different, 2 trouble)\n       flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]... [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex proofread [<main.tex>|<dir>] [--dpi N] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (exit 0 nothing found, 1 something, 2 trouble)\n       flashtex count [<main.tex>|<dir>] [--limit N] [--without headings,captions,footnotes,abstract,appendix] [--json] [-q]   (words, by section; exit 1 over the limit)\n       flashtex fmt [FILE|DIR]... [--check] [--indent N|tab] [-q]   (- : standard input to standard output)\n       flashtex licenses [--third-party]   (the licences and the GPL source offer)\n       flashtex --version";
+const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex preview [<main.tex>|<dir>] [--open] [--port N] [--editor CMD] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex web [<main.tex>|<dir>] [-o paper.html] [--title TITLE] [--notes] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (one web page, to put anywhere)\n       flashtex lsp [--preview] [--port N] [--no-tools] [--host PATH] [--mode classic|unicode]   (a language server, for editors)\n       flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]   (exit 0 same, 1 different, 2 trouble)\n       flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]... [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex proofread [<main.tex>|<dir>] [--dpi N] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (exit 0 nothing found, 1 something, 2 trouble)\n       flashtex accessible [<main.tex>|<dir>] [-o out.pdf] [--lang TAG] [--title TITLE] [--header-rows N] [--standard ua-1|ua-2] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (a PDF for screen readers, and what is left to do; exit 0 nothing, 1 something, 2 trouble)\n       flashtex bib [<main.tex>|<dir>] [-o cited.bib] [--unused] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (what is wrong with the works cited; -o: a database of just those)\n       flashtex bib FILE.bib... [--json] [-q]\n       flashtex count [<main.tex>|<dir>] [--limit N] [--without headings,captions,footnotes,abstract,appendix] [--json] [-q]   (words, by section; exit 1 over the limit)\n       flashtex fmt [FILE|DIR]... [--check] [--indent N|tab] [-q]   (- : standard input to standard output)\n       flashtex licenses [--third-party]   (the licences and the GPL source offer)\n       flashtex --version";
 
 fn usage(why: &str) -> ExitCode {
     eprintln!("flashtex: {why}\n{USAGE}");
@@ -823,16 +835,24 @@ fn rerun_warned(log: Option<&Path>) -> bool {
         .is_some_and(|l| l.contains("Rerun to get") || l.contains("Rerun LaTeX"))
 }
 
+/// What `compile` keeps of what the host says of the pages.
+enum Keep<'a> {
+    Nothing,
+    /// `diff`: the fonts' encodings, the images, and the export's pages and
+    /// forms.
+    Words(&'a mut diff::Capture),
+    /// `web`: the pages' links and where they go.
+    Pages(&'a mut preview::doc::Kept),
+}
+
 /// Sends `req` and reads to its `DONE`; with external tools, on to the
 /// cycle's `settled` (the follow-up compiles report under the same id).
 /// `p` is told what the messages say (it shows them only when it is on).
-/// `cap`: `diff` keeps the fonts' encodings, the images, and the export's
-/// pages and forms.
 fn compile(
     c: &mut Client,
     req: &CompileRequest,
     p: &Progress,
-    mut cap: Option<&mut diff::Capture>,
+    mut keep: Keep,
 ) -> Result<Outcome, String> {
     c.compile(req).map_err(|e| format!("{HOST_LOST}{e}"))?;
     let mut out = Outcome::default();
@@ -843,6 +863,11 @@ fn compile(
         let Some(ev) = c.next_event().map_err(|e| format!("{HOST_LOST}{e}"))? else {
             return Err(format!("{HOST_LOST}the host closed the connection"));
         };
+        if let Keep::Pages(kept) = &mut keep {
+            if let Some(u) = preview::doc::Update::of(&ev, 1) {
+                kept.apply(u);
+            }
+        }
         match ev {
             Event::Started(j) if j.int_field("id") == Some(req.id) => {
                 let follow_up = j.str_field("cause") == Some("tools");
@@ -869,23 +894,23 @@ fn compile(
                 }
             }
             Event::Font(f) => {
-                if let Some(cap) = cap.as_deref_mut() {
+                if let Keep::Words(cap) = &mut keep {
                     cap.font(f);
                 }
             }
             Event::Image(j) => {
-                if let Some(cap) = cap.as_deref_mut() {
+                if let Keep::Words(cap) = &mut keep {
                     cap.image(j);
                 }
             }
             Event::Page(page) if req.export => {
                 p.export_page();
-                if let Some(cap) = cap.as_deref_mut() {
+                if let Keep::Words(cap) = &mut keep {
                     cap.page(page);
                 }
             }
             Event::Form(form) if req.export => {
-                if let Some(cap) = cap.as_deref_mut() {
+                if let Keep::Words(cap) = &mut keep {
                     cap.forms.insert(form.index, form);
                 }
             }
@@ -1068,13 +1093,13 @@ impl Session {
         let off = std::env::var("FLASHTEX_SETTLED_EXPORT").is_ok_and(|v| v == "off");
         if self.host_takes("settled-export") && !off {
             (r.export, r.settle) = (true, true);
-            return compile(&mut self.client, &r, p, None);
+            return compile(&mut self.client, &r, p, Keep::Nothing);
         }
-        let first = compile(&mut self.client, &r, p, None)?;
+        let first = compile(&mut self.client, &r, p, Keep::Nothing)?;
         r.id = self.next_id;
         self.next_id += 1;
         (r.export, r.external_tools) = (true, None);
-        let export = compile(&mut self.client, &r, p, None)?;
+        let export = compile(&mut self.client, &r, p, Keep::Nothing)?;
         Ok(Outcome {
             status: export.status,
             pdf: export.pdf,
@@ -1094,9 +1119,9 @@ impl Session {
 
     /// The resident compile, with the tools; what went wrong is printed.
     /// (`web` needs the pages, which a settled export does not send.)
-    fn settle(&mut self, o: &Opts, p: &Progress) -> Result<Outcome, String> {
+    fn settle(&mut self, o: &Opts, p: &Progress, keep: Keep) -> Result<Outcome, String> {
         let req = self.request(o.tools, false);
-        let first = compile(&mut self.client, &req, p, None)?;
+        let first = compile(&mut self.client, &req, p, keep)?;
         self.say_what_went_wrong(&first, p);
         Ok(first)
     }
@@ -1199,7 +1224,7 @@ impl Session {
     /// `check`: one resident compile, its diagnostics and tool failures printed.
     fn check(&mut self, o: &Opts, p: &Progress) -> Result<ExitCode, String> {
         let req = self.request(o.tools, false);
-        let out = compile(&mut self.client, &req, p, None);
+        let out = compile(&mut self.client, &req, p, Keep::Nothing);
         p.end();
         let out = out?;
         let mut errors = 0;

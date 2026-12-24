@@ -135,6 +135,66 @@ pub struct Seen {
     pub painted: Vec<PlacedSeen>,
 }
 
+impl Seen {
+    /// 128 bits of two multiply-rotate hashes over all of it (`out::digest`'s,
+    /// at memory speed): a kept page is compared by this, as the glyphs' 96
+    /// bytes each are too much to keep for every page.
+    pub fn digest(&self) -> [u64; 2] {
+        const K: [u64; 2] = [0x9E37_79B9_7F4A_7C15, 0xC2B2_AE3D_27D4_EB4F];
+        let mut h = [0x5851_F42D_4C95_7F2D, 0x1656_67B1_9E37_79F9];
+        let mut put = |w: u64| {
+            for (h, k) in h.iter_mut().zip(K) {
+                *h = (*h ^ w).wrapping_mul(k).rotate_left(29);
+            }
+        };
+        macro_rules! fx {
+            ($($x:expr),*) => { for x in [$($x),*] { put(x.0 as u64); put((x.0 >> 64) as u64); } };
+        }
+        for n in [
+            self.glyphs.len(),
+            self.rules.len(),
+            self.placed.len(),
+            self.painted.len(),
+        ] {
+            put(n as u64);
+        }
+        for g in &self.glyphs {
+            put(g.item as u64);
+            fx!(g.exact.0, g.exact.1);
+            for v in g.origin.iter().chain(&g.matrix) {
+                put(v.to_bits());
+            }
+            put(g.line_width.to_bits());
+        }
+        for r in &self.rules {
+            put(r.item as u64);
+            match r.shape {
+                Shape::Fill([a, b, c, d]) => {
+                    put(0);
+                    fx!(a, b, c, d);
+                }
+                Shape::Line([a, b, c, d], w) => {
+                    put(1);
+                    fx!(a, b, c, d, w);
+                }
+            }
+            for x in r.ctm.0 {
+                fx!(x);
+            }
+            for v in r.ctm_f {
+                put(v.to_bits());
+            }
+        }
+        for p in self.placed.iter().chain(&self.painted) {
+            put(p.item as u64);
+            for v in p.ctm {
+                put(v.to_bits());
+            }
+        }
+        h.map(|h| h ^ (h >> 31))
+    }
+}
+
 /// What [`read`] is told of a glyph's PDF font.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GlyphFont {

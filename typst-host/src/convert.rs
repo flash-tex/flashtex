@@ -1038,7 +1038,7 @@ impl<'a> Walker<'a, '_> {
                     self.gate("stroked text (display-list-v3.3 E4)");
                     if self.line.as_ref() != Some(&line) {
                         self.line = Some(line.clone());
-                        self.page.items.push(Item::LineState(line));
+                        self.page.items.push(Item::LineState(Box::new(line)));
                     }
                 }
                 _ => {

@@ -17,8 +17,10 @@ flashtex lsp                            # a language server: FlashTeX in VS Code
 flashtex diff old.tex new.tex [-o d.pdf] # what changed, marked on the new PDF; exit 0 same, 1 different
 flashtex diff --git HEAD~3 [main.tex]   # a revision against the working tree, the repository untouched
 flashtex web main.tex                   # the paper as one web page, main.html
+flashtex accessible main.tex            # a tagged PDF for screen readers, and what is left for you to do
+flashtex bib main.tex [-o cited.bib]     # what is wrong with the works it cites; a .bib of just those
 flashtex count [main.tex]               # how many words, by section; no TeX needed
-flashtex fmt [main.tex|dir] [--check]   # indent and tidy the source, without changing the PDF
+flashtex fmt [main.tex|refs.bib|dir] [--check]   # indent and tidy the source, without changing the PDF
 flashtex build main.tex --no-progress   # no progress line (also: --progress, -q/--quiet)
 flashtex licenses                       # the licences and the engine's GPL source offer
 flashtex --version
@@ -69,6 +71,8 @@ subcommands, its `--font-dir`, `--v2`, `--timing` and `--strict` flags, its
   it; see [Packing a paper for submission](#packing-a-paper-for-submission).
 - `proofread` lists what to look at before a paper goes out that TeX does
   not say; see [Proofreading a paper](#proofreading-a-paper).
+- `accessible` writes a PDF that a screen reader can read; see
+  [An accessible PDF](#an-accessible-pdf).
 - `count` counts the words, by section; see
   [Counting words](#counting-words).
 - `fmt` indents and tidies `.tex` files in place; see
@@ -83,8 +87,8 @@ The target is a `.tex` file, a directory (its one file with
 
 Exit status: 0 on success, 1 on a TeX error or when no PDF was written, 2
 for a usage error. `diff` follows diff(1) instead: 0 when the versions are
-the same, 1 when they differ, 2 for trouble; `fmt --check` and `proofread`
-likewise: 1 when a file would change, or when something was found; `count`
+the same, 1 when they differ, 2 for trouble; `fmt --check`, `proofread`
+and `accessible` likewise: 1 when a file would change, or when something was found; `count`
 gives 1 when there are more words than `--limit`.
 
 ### A live preview in the browser
@@ -146,11 +150,44 @@ the sections. Printing it gives the document's own pages.
 
 The file holds everything it needs: it loads nothing over the network, and
 it works where scripts are turned off. It is larger than the PDF (a page of
-text is 70 to 150 KB, a third of that as web servers send it). The title is
+text is 50 to 110 KB, a third of that as web servers send it). The title is
 the PDF's own (`pdftitle`), else what `\title` says, else the file's name.
+The page also says which language it is in, so that screen readers pronounce
+it right and browsers offer to translate it: hyperref's `pdflang`, else the
+main language you load with babel, polyglossia or ctex.
 
 To put a paper on GitHub Pages, for instance, run
 `flashtex web paper.tex -o docs/index.html` and commit the file.
+
+**A talk** (pages wider than high, as beamer makes them) has a **Present**
+button: one slide at a time, full screen, in any browser, with nothing to
+install and no network. Links between slides work, a presenter's remote does,
+and so do taps and swipes on a phone. `talk.html#slide-5` opens the show at
+the fifth slide.
+
+| Key | |
+|---|---|
+| Space, →, ↓, Page Down, Return, click | Next |
+| ⇧Space, ←, ↑, Page Up, Delete, right click | Previous |
+| Home / End | First / last slide |
+| a number, then Return | Go to that slide |
+| B or . / W or , | Black / white screen; the next key brings the slide back |
+| S | Open or close the speaker's window |
+| T / R | Pause / reset its clock |
+| F | Full screen on or off |
+| Esc | End the show |
+
+The speaker's window has this slide, the next one, a clock and your notes.
+With a projector: press S, drag the window with the slides to the projector
+and press F there; the keys work in both windows. The notes are the
+`\note{…}`s in the source, matched to slides as in the
+[Mac app](gui.md#presenting-slides), and are in the file only when you ask:
+whoever has the page could read them.
+
+```sh
+flashtex web talk.tex                  # to give away: no notes in it
+flashtex web talk.tex --notes -o my-talk.html   # to speak from
+```
 
 ### In your editor
 
@@ -163,7 +200,7 @@ also gives:
   citation keys (with author, year and title), commands and environments of
   LaTeX, of the packages you load and of your own, files and packages;
 - **format document** (and selection): what `flashtex fmt` does, by the
-  editor's own indentation settings;
+  editor's own indentation settings, in `.bib` files too;
 - **quick fixes**: load the package a command or environment is of, change a
   misspelled command, environment, label or citation key to the one that was
   meant, write `\_` for a `_` in the text;
@@ -173,7 +210,10 @@ also gives:
   `"quotes"` that print the wrong way round are marked, each with a quick
   fix; figures the text never mentions and notes left in are only hinted at,
   as a paper being written has some. The initialization option
-  `"proofread": false` turns it off;
+  `"proofread": false` turns it off, and this too:
+- **the bibliography checked as you write it**: in the `.bib` files, what
+  [`flashtex bib`](#checking-the-bibliography) finds, with quick fixes for a missing
+  comma, a bare `&` and `et al.`;
 - **hover** on a reference, a citation or a command to see what it is, and on
   a formula or a reference to one to see it typeset, or on a picture's file
   name or a reference to its figure to see the picture and its size, where
@@ -518,6 +558,104 @@ reads some files' unsaved text, as `diff` does, and `--progress` prints
 `flashtex: proofread: typesetting` and `flashtex: proofread: reading` on
 stderr.
 
+### An accessible PDF
+
+```sh
+flashtex accessible paper.tex       # paper-accessible.pdf
+flashtex accessible paper.tex -o out.pdf --title "On trees" --header-rows 1
+```
+
+An ordinary PDF is only marks on a page. In a *tagged* one each heading, list,
+table, formula and picture is named as what it is, so that a screen reader can
+read the paper out in order and jump about in it. Many universities, funders and
+public bodies ask for one, usually by the name of the standard, PDF/UA.
+
+LaTeX can write such a PDF, when a paper opens with the right
+`\DocumentMetadata`. `accessible` typesets the paper so from a private copy: the
+paper itself is not changed. It marks the lines that LaTeX leaves without a tag
+(in tables, over footnotes) as decoration, writes the PDF, and lists what only
+you can give:
+
+```text
+the PDF has no title, which is what a reader hears first: \title{…} and \maketitle give it one, or --title
+paper.tex:31: plot.pdf has no description: \includegraphics[alt={what it shows}]… (or artifact, when it is only decoration)
+page 2: a heading of level 3 right after one of level 1: a reader who goes by headings looks for the missing one
+pages 3 and 4: nothing says which cells of this table are its headings: --header-rows 1 when each table's first row is
+4 things left to do.
+```
+
+- **Pictures** need a description in words, `alt={…}`, for `\includegraphics` and
+  for `\begin{tikzpicture}` alike. It stays in the paper; an ordinary build
+  ignores it. `artifact` in its place says that a picture is only decoration.
+- **Tables**: `--header-rows N` says that the first N rows of every table are its
+  headings.
+- **The language** is the one the paper gives to babel or polyglossia, else
+  English; `--lang en-GB` says another. A reader's voice depends on it.
+- It also names errors that only this PDF has (some packages do not know of tags
+  yet), text or drawings left without a tag, and fonts that are not embedded or
+  do not say which characters they have.
+
+A paper that has a `\DocumentMetadata` of its own is typeset as that says, and
+then `--lang`, `--title`, `--header-rows` and `--standard` belong there. The PDF
+is meant for PDF/UA-1; `--standard ua-2` is the newer standard, for PDF 2.0.
+LaTeX spaces some things a little differently with tags on, so lines and pages
+can break elsewhere than in the ordinary PDF.
+
+No program can tell whether a description is a good one, or whether the order
+makes sense, so an empty list does not prove that a PDF is accessible. A checker
+such as veraPDF or PAC says whether it keeps to the standard. This takes TeX Live
+2025 or later, or FlashTeX's own packages, and Beamer's slides cannot be tagged yet.
+
+`--json` prints one object a line: `kind`, `message`, and where it is known
+`file` and `line`, or `page`. The kinds are `error`, `no-title`,
+`no-description`, `heading-level`, `table-headings`, `untagged`,
+`font-not-embedded` and `font-without-text`. The exit status is 0 when nothing
+is left to do, 1 when something is, and 2 when no PDF was written.
+
+### Checking the bibliography
+
+```sh
+flashtex bib                      # the paper in this folder
+flashtex bib paper.tex -o cited.bib
+flashtex bib refs.bib             # a database alone; no TeX needed
+```
+
+With a paper, `bib` typesets it as `build` does, so that TeX itself says what
+is cited, and looks at the works in the `.bib` files the paper reads:
+
+```text
+paper.tex:7: knuht84 is cited and in no database: is it knuth84?
+refs.bib:12: a comma is missing after the title of lamport94
+refs.bib:20: jones01 and jones2001 are the same work
+refs.bib:31: smith99 has no journal and no year
+refs.bib:42: the title of hopper52 has a bare &: write \&
+80 works, 68 of them cited; 5 things to look at.
+```
+
+- works cited that no database has, with the key that was probably meant, and
+  a key cited in two spellings (`Knuth84` and `knuth84`), of which BibTeX takes
+  one; and works that a `crossref` names and no database has;
+- what cannot be read: a comma, a brace or a value that is missing, or a `%`
+  comment inside an entry, which stops BibTeX (Biber reads past it);
+- a key that is there twice, also in two files, and one work under two keys:
+  the same DOI, or the same kind, title, authors and year;
+- in the works cited: fields that both BibTeX's styles and biblatex need for a
+  work of that kind; `&`, `%`, `#`, `_` or `^` without a backslash in what is
+  printed; and lists of names with `et al.` or commas in place of `and`.
+
+`-o FILE` writes a database of just the works the paper cites, for a
+co-author or a journal: each as it is typed and in the same order, with the
+works they refer to (`crossref`, `xref`, `xdata`, `related`) and the
+`@string`s and `@preamble`s they need. The paper's own files are never changed,
+and a database it reads is refused as `FILE`. `--unused` lists the works that
+are not cited, which are no fault and do not count as one.
+
+`--json` prints one object a line: `kind`, `message`, and where it is known
+`file` and `line`. The kinds are `undefined`, `syntax`, `missing-comma`,
+`key-twice`, `same-work`, `missing-field`, `special-character`, `names` and
+`unused`. The exit status is 0 when nothing was found, 1 when something was, and
+2 in trouble.
+
 ### Counting words
 
 ```sh
@@ -574,6 +712,7 @@ flashtex fmt main.tex chapters     # these files and folders
 flashtex fmt --check               # writes nothing; exit 1 if a file would change (for CI)
 flashtex fmt --indent 4            # 4 spaces a step, or `tab`; 2 unless said
 flashtex fmt - < in.tex > out.tex  # as a filter
+flashtex fmt refs.bib              # a bibliography
 ```
 
 It names each file it changes. Only white space that TeX does not read is
@@ -591,6 +730,14 @@ made of such ones (`\lstnewenvironment`, `\newtcblisting`,
 `.cls` file that makes them is in the file's folder or the one above. A file
 that changes what a space means (`\obeyspaces`, `\catcode`) is left as it is,
 and `fmt` says so. Files are UTF-8 or any other encoding that has ASCII in it.
+
+A `.bib` file is formatted when it is named, not with its folder, as Zotero
+and other programs write theirs anew in their own way. Each field gets a line
+of its own, `=` signs that are in line with one another stay so, and of
+several blank lines between two entries one stays. Only white space that
+BibTeX and Biber do not read is changed: the values stay as they stand, and so
+does an entry that cannot be read or has a `%` comment in it
+([`flashtex bib`](#checking-the-bibliography) says what is wrong with those).
 
 In an editor, [the language server](#in-your-editor) does the same for Format
 Document.

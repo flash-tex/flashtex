@@ -19,7 +19,7 @@
 //! at, 2 trouble.
 
 mod bib;
-mod pdf;
+pub(crate) mod pdf;
 pub(crate) mod source;
 
 use crate::diff::overlay;
@@ -118,7 +118,7 @@ impl Finding {
     }
 }
 
-fn quoted(s: &str) -> String {
+pub(crate) fn quoted(s: &str) -> String {
     let mut out = String::new();
     flashtex_display_list::json::write_str(&mut out, s);
     out
@@ -267,7 +267,7 @@ fn reported(paper: &Typeset, root: &Path) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::new();
     for d in &paper.diags {
         let mut message = d.message.trim_end_matches('.').to_string();
-        let kind = match d.code.as_str() {
+        let kind = match code(d) {
             "latex/undefined-reference" => {
                 if let Some(n) = named(&message) {
                     message = format!("the reference {n} is not defined: it prints as ??");
@@ -321,9 +321,22 @@ fn reported(paper: &Typeset, root: &Path) -> Vec<Finding> {
     out
 }
 
+/// A message's code. Of a citation that is not defined it is LaTeX's,
+/// whoever says so: natbib does under its own name, and biblatex between
+/// other quotation marks (`Citation 'a' on page 1 undefined`).
+pub(crate) fn code(d: &flashtex_display_list::diag::Diag) -> &str {
+    const CITATION: &str = "latex/undefined-citation";
+    let biblatex = || d.message.contains(" Citation '") && d.message.contains(" undefined");
+    match d.code.as_str() {
+        "package/natbib/undefined-citation" => CITATION,
+        c if c.starts_with("latex/citation-") && biblatex() => CITATION,
+        c => c,
+    }
+}
+
 /// The name in LaTeX's quotes: `` Reference `fig:a' on page 1 undefined ``.
-fn named(message: &str) -> Option<&str> {
-    let (_, rest) = message.split_once('`')?;
+pub(crate) fn named(message: &str) -> Option<&str> {
+    let (_, rest) = (message.split_once('`')).or_else(|| message.split_once("Citation '"))?;
     rest.split_once('\'')
         .map(|(n, _)| n)
         .filter(|n| !n.is_empty())
@@ -349,7 +362,7 @@ fn databases(root: &Path, report: &str) -> Vec<bib::Database> {
 
 /// The project's own files the paper read: its sources, in the order TeX
 /// came to them, and its pictures.
-fn files(root: &Path, paper: &Typeset) -> (Vec<Source>, Vec<pdf::Picture>) {
+pub(crate) fn files(root: &Path, paper: &Typeset) -> (Vec<Source>, Vec<pdf::Picture>) {
     let (mut sources, mut pictures) = (Vec::new(), Vec::new());
     // (TeX's record can have a file twice: `a.tex` and `./a.tex`)
     let mut seen = std::collections::BTreeSet::new();
@@ -413,6 +426,7 @@ mod tests {
             Some("fig:a")
         );
         assert_eq!(named("Label `it's' multiply"), Some("it"));
+        assert_eq!(named("LaTeX Warning: Citation 'b' on page 1"), Some("b"));
         for none in ["There were undefined references", "`", "`'", "'a`"] {
             assert_eq!(named(none), None, "{none}");
         }

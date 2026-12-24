@@ -30,8 +30,9 @@ mod notes;
 pub(crate) mod numbers;
 mod rpc;
 mod text;
-mod words;
+pub(crate) mod words;
 
+use crate::bib::layout;
 use crate::count::{grouped, scan, with_inside};
 use crate::pack::strip::Rules;
 use crate::preview::{self, files, Job, Live, Message, Options, Shared};
@@ -1141,7 +1142,8 @@ impl Server {
     fn format(&mut self, p: &Json) -> Answer {
         let uri = p.get("textDocument").and_then(|d| d.str_field("uri"));
         let path = uri.and_then(named).ok_or("no file")?;
-        if !fmt::is_latex(&path) {
+        let bib = fmt::is_bib(&path);
+        if !bib && !fmt::is_latex(&path) {
             return Ok(Json::Null);
         }
         self.follow(&path);
@@ -1155,12 +1157,16 @@ impl Server {
                 _ => " ".repeat(o.int_field("tabSize").unwrap_or(2).clamp(0, 16) as usize),
             }
         });
-        let mut rules = fmt::learn_near(&path);
-        for (_, t) in self.works.last().iter().flat_map(|w| w.index.sources()) {
-            rules.learn(t.as_bytes());
-        }
-        let why = "This file changes what a space or a % means, so it is left as it is.";
-        let mut edits = fmt::edits(t.as_bytes(), &rules, &step).ok_or(why)?;
+        let mut edits = if bib {
+            layout::edits(t.as_bytes(), &step)
+        } else {
+            let mut rules = fmt::learn_near(&path);
+            for (_, t) in self.works.last().iter().flat_map(|w| w.index.sources()) {
+                rules.learn(t.as_bytes());
+            }
+            let why = "This file changes what a space or a % means, so it is left as it is.";
+            fmt::edits(t.as_bytes(), &rules, &step).ok_or(why)?
+        };
         if let Some(r) = p.get("range") {
             let place = |k| text::at(t, r.get(k)?);
             let (Some(from), Some(to)) = (place("start"), place("end")) else {

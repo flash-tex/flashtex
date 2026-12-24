@@ -42,7 +42,7 @@ const NOT_PROSE: &[&str] = &[
 /// `src` with everything that is not text (and all after `\end{document}`)
 /// made spaces, line ends kept, so that positions still hold.
 /// `math`: formulas too.
-fn mask(src: &[u8], rules: &Rules, math: bool) -> Vec<u8> {
+pub(crate) fn mask(src: &[u8], rules: &Rules, math: bool) -> Vec<u8> {
     let mut out = src.to_vec();
     let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
         for b in &mut out[from..to] {
@@ -453,7 +453,7 @@ fn leftovers(text: &[u8], prose: &[u8], start: usize, out: &mut Found) {
 }
 
 /// `[…]` at `i` (after spaces), and where to go on.
-fn bracket(src: &[u8], i: usize) -> (&[u8], usize) {
+pub(crate) fn bracket(src: &[u8], i: usize) -> (&[u8], usize) {
     let at = i + src[i..]
         .iter()
         .take_while(|b| b.is_ascii_whitespace())
@@ -466,14 +466,14 @@ fn bracket(src: &[u8], i: usize) -> (&[u8], usize) {
     (&[], i)
 }
 
-fn options(src: &[u8], i: usize) -> Vec<String> {
+pub(crate) fn options(src: &[u8], i: usize) -> Vec<String> {
     String::from_utf8_lossy(bracket(src, i).0)
         .split(',')
         .map(|o| o.trim().to_string())
         .collect()
 }
 
-fn find(src: &[u8], what: &[u8]) -> Vec<usize> {
+pub(crate) fn find(src: &[u8], what: &[u8]) -> Vec<usize> {
     crate::pack::strip::find_all(src, what)
 }
 

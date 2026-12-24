@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html{LANG}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -28,9 +28,10 @@ header {
 }
 h1 { flex: 1; min-width: 0; margin: 0; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 header > span { color: var(--soft); white-space: nowrap; }
-summary { list-style: none; cursor: pointer; padding: 4px 10px; border-radius: 6px; }
+summary, button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 4px 10px; border-radius: 6px; white-space: nowrap; }
+summary { list-style: none; }
 summary::-webkit-details-marker { display: none; }
-summary:hover, details[open] summary { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+summary:hover, button:hover, details[open] summary { background: color-mix(in srgb, var(--ink) 8%, transparent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 nav {
   position: absolute; right: 12px; top: 43px; width: min(420px, 100vw - 24px); max-height: min(70vh, 640px);
@@ -58,8 +59,53 @@ section p::selection { background: #2b6fd64d; }
 section a { position: absolute; border-radius: 1px; }
 section a:hover { background: #2b6fd61f; }
 section i { position: absolute; left: 0; }
+[hidden] { display: none !important; }
+#bar { display: none; }
+/* One slide at a time. Its neighbours lie under it, so that they are drawn
+   when their turn comes. */
+@media screen {
+  .show { overflow: hidden; background: #000; }
+  .show header { display: none; }
+  .show main { position: fixed; inset: 0; padding: 0; cursor: none; touch-action: manipulation; }
+  .show.moved main { cursor: default; }
+  .show section {
+    display: none; position: absolute; inset: 0; margin: auto; box-shadow: none; outline: none;
+    width: min(100vw, 100vh * var(--w) / var(--h));
+  }
+  .show section.near { display: block; }
+  .show section.on { display: block; z-index: 1; box-shadow: 0 0 0 100vmax #000; }
+  .show section p { pointer-events: none; }
+  .show main::after { content: ""; position: fixed; inset: 0; z-index: 2; display: none; }
+  .show.black main::after { display: block; background: #000; }
+  .show.white main::after { display: block; background: #fff; }
+  .show #bar {
+    position: fixed; z-index: 3; left: 50%; bottom: 14px; translate: -50% 0; display: flex; align-items: center; gap: 2px;
+    padding: 4px; color: #f3f1ed; background: #1c1b1ae6; border-radius: 10px; opacity: 0; pointer-events: none; transition: opacity .15s;
+  }
+  .show.moved #bar, .show #bar:focus-within { opacity: 1; pointer-events: auto; }
+  #bar button:hover { background: #fff2; }
+  #bar span { min-width: 9ch; text-align: center; font-variant-numeric: tabular-nums; }
+}
+@supports (height: 100dvh) { .show section { width: min(100vw, 100dvh * var(--w) / var(--h)); } }
+@media (hover: none) { #bar .far { display: none; } }
+@media (prefers-reduced-motion: reduce) { .show #bar { transition: none; } }
+/* The speaker's window. */
+.speaker { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 3fr) minmax(0, 2fr); height: 100vh; background: var(--back); }
+.speaker > div { container-type: size; margin: 16px; position: relative; }
+.speaker section { position: absolute; left: 0; top: 0; margin: 0; width: min(100cqw, 100cqh * var(--w) / var(--h)); }
+.speaker section p, .speaker section a { pointer-events: none; }
+.speaker > aside { display: grid; grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); margin: 16px 16px 16px 0; gap: 16px; min-height: 0; }
+.speaker aside > div { container-type: size; position: relative; }
+.speaker aside > article { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 20px; line-height: 1.45; }
+.speaker footer {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: var(--bar);
+  border-top: 1px solid var(--line); font-size: 18px; font-variant-numeric: tabular-nums;
+}
+.speaker footer b { min-width: 5ch; font-size: 26px; font-weight: 600; }
+.speaker footer b.still { color: var(--soft); }
+.speaker footer span:last-child { margin-left: auto; color: var(--soft); }
 @media print {
-  header { display: none; }
+  header, #bar { display: none; }
   main { padding: 0; }
   section { width: 100%; margin: 0; box-shadow: none; break-after: page; }
   section:last-child { break-after: auto; }
@@ -67,9 +113,16 @@ section i { position: absolute; left: 0; }
 </style>
 </head>
 <body>
-<header><h1>{TITLE}</h1><span>{COUNT}</span>{CONTENTS}</header>
+<header><h1>{TITLE}</h1><span lang="en">{COUNT}</span>{CONTENTS}<button id="present" lang="en" title="One slide at a time, full screen" hidden>Present</button></header>
 <main>
 {PAGES}</main>
+<div id="bar" lang="en" role="toolbar" aria-label="Presentation">
+<button data-do="back" aria-label="Previous slide">‹</button><span id="at"></span><button data-do="on" aria-label="Next slide">›</button>
+<button data-do="speaker" class="far" title="The next slide, a clock and the notes, in a window of their own (S)">Speaker</button>
+<button data-do="full" class="far" title="Full screen (F)">Full screen</button>
+<button data-do="end" title="End the show (Esc)">End</button>
+</div>
+<script id="notes" type="application/json">{NOTES}</script>
 <script>
 "use strict";
 // The words lie over the letters of the drawing: made as wide as those.
@@ -84,6 +137,197 @@ if (menu) {
   document.addEventListener("click", e => { if (!e.target.closest("summary")) menu.open = false; });
   document.addEventListener("keydown", e => { if (e.key === "Escape") menu.open = false; });
 }
+
+/* The pages as slides: #slide-3 is the third of them. */
+const $ = id => document.getElementById(id), root = document.documentElement, look = root.classList;
+const slides = [...document.querySelectorAll("section")], notes = JSON.parse($("notes").textContent);
+let at = -1, typed = "", leaving = false, awake = null, resting = 0;
+let desk = null, clock = { run: 0, since: 0 };       // (the speaker's window)
+const full = () => document.fullscreenElement || document.webkitFullscreenElement;
+const enlarge = () => {
+  const ask = root.requestFullscreen || root.webkitRequestFullscreen;
+  if (ask) Promise.resolve(ask.call(root)).catch(() => {});
+};
+const reduce = () => (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+function place(hash) {
+  // (a page in someone's frame may not name its place)
+  try { history.replaceState(null, "", hash || location.pathname + location.search); } catch {}
+}
+const cover = c => { look.toggle("black", c === "black"); look.toggle("white", c === "white"); };
+
+function show(n) {
+  n = Math.max(0, Math.min(n, slides.length - 1));
+  if (at < 0) {
+    look.add("show");
+    clock = { run: 0, since: Date.now() };
+    navigator.wakeLock?.request("screen").then(l => { awake = l; }, () => {});
+  }
+  at = n; typed = "";
+  cover("");
+  slides.forEach((s, i) => {
+    s.classList.toggle("on", i === n);
+    s.classList.toggle("near", Math.abs(i - n) === 1);
+  });
+  slides[n].tabIndex = -1;
+  slides[n].focus({ preventScroll: true });
+  $("at").textContent = `${n + 1} / ${slides.length}`;
+  place(`#slide-${n + 1}`);
+  tell();
+}
+function end() {
+  if (at < 0) return;
+  const s = slides[at];
+  at = -1;
+  look.remove("show", "moved");
+  cover("");
+  slides.forEach(s => { s.classList.remove("on", "near"); s.removeAttribute("tabindex"); });
+  if (full()) reduce();
+  awake?.release(); awake = null;
+  desk?.close(); desk = null;
+  place("");
+  s.scrollIntoView({ block: "center" });
+}
+
+/* What a key or a button does. */
+function act(what) {
+  const covered = look.contains("black") || look.contains("white");
+  if (covered && ["on", "back", "enter"].includes(what)) return cover("");
+  if (what === "enter") what = typed ? "typed" : "on";
+  ({
+    on: () => { if (at < slides.length - 1) show(at + 1); },
+    back: () => { if (at > 0) show(at - 1); },
+    first: () => show(0),
+    last: () => show(slides.length - 1),
+    typed: () => show(parseInt(typed, 10) - 1),
+    black: () => cover(look.contains("black") ? "" : "black"),
+    white: () => cover(look.contains("white") ? "" : "white"),
+    full: () => { if (full()) { leaving = true; reduce(); } else enlarge(); },
+    speaker, end,
+    pause: () => { clock = clock.since ? { run: gone(), since: 0 } : { run: clock.run, since: Date.now() }; tick(); },
+    reset: () => { clock = { run: 0, since: Date.now() }; tick(); },
+  })[what]();
+}
+const KEYS = {
+  " ": "on", ArrowRight: "on", ArrowDown: "on", PageDown: "on", Enter: "enter",
+  ArrowLeft: "back", ArrowUp: "back", PageUp: "back", Backspace: "back", Home: "first", End: "last",
+  b: "black", ".": "black", w: "white", ",": "white", f: "full", s: "speaker", t: "pause", r: "reset", Escape: "end",
+};
+function key(e) {
+  if (at < 0 || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (/^[0-9]$/.test(e.key)) { typed = (typed + e.key).slice(-4); return; }
+  let what = KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+  if (!what) return;
+  // (a button that has the focus is pressed by these)
+  if (e.target.closest?.("button") && (e.key === " " || e.key === "Enter")) return;
+  if (e.key === " " && e.shiftKey) what = "back";
+  e.preventDefault();
+  act(what);
+}
+document.addEventListener("keydown", key);
+
+function moved() {
+  look.add("moved");
+  clearTimeout(resting);
+  resting = setTimeout(() => look.remove("moved"), 2000);
+}
+document.addEventListener("mousemove", e => { if (at >= 0 && (e.movementX || e.movementY)) moved(); });
+$("bar").addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (b) { act(b.dataset.do); moved(); if (at >= 0) slides[at].focus({ preventScroll: true }); }
+});
+const main = document.querySelector("main");
+let from = null, swiped = false;
+main.addEventListener("touchstart", e => { from = e.touches.length === 1 ? e.touches[0] : null; swiped = false; }, { passive: true });
+main.addEventListener("touchend", e => {
+  if (at < 0 || !from) return;
+  const to = e.changedTouches[0], x = to.clientX - from.clientX, y = to.clientY - from.clientY;
+  swiped = Math.hypot(x, y) > 40;
+  if (swiped && Math.abs(x) > Math.abs(y)) act(x < 0 ? "on" : "back");
+  moved();
+}, { passive: true });
+main.addEventListener("click", e => {
+  if (at < 0) return;
+  const a = e.target.closest("a"), to = a && /^#p(\d+)-/.exec(a.getAttribute("href"));
+  if (a && !to) { a.target = "_blank"; a.rel = "noopener"; return; }
+  e.preventDefault();
+  if (swiped) { swiped = false; return; }
+  if (to) return show(to[1] - 1);
+  const touch = matchMedia("(hover: none)").matches;
+  act(touch && e.clientX < innerWidth / 4 ? "back" : "on");
+});
+main.addEventListener("contextmenu", e => { if (at >= 0 && !e.target.closest("a")) { e.preventDefault(); act("back"); } });
+/* Esc leaves the full screen and is no key then: the show ends with it. */
+for (const e of ["fullscreenchange", "webkitfullscreenchange"]) document.addEventListener(e, () => {
+  if (full()) return;
+  if (!leaving) end();
+  leaving = false;
+});
+document.addEventListener("visibilitychange", () => {
+  if (at >= 0 && !document.hidden) navigator.wakeLock?.request("screen").then(l => { awake = l; }, () => {});
+});
+
+/* The speaker's window: this slide, the next, the notes and a clock. */
+const gone = () => clock.run + (clock.since ? Date.now() - clock.since : 0);
+function speaker() {
+  if (desk && !desk.closed) { desk.close(); desk = null; return; }
+  // (a browser leaves the full screen for a new window)
+  leaving = !!full();
+  setTimeout(() => { leaving = false; }, 1000);
+  desk = open("", "", "popup,width=1100,height=700");
+  if (!desk) { leaving = false; $("at").textContent = "Allow pop-ups"; return; }
+  const d = desk.document;
+  d.title = document.title;
+  d.documentElement.lang = "en";
+  d.head.append(d.importNode(document.querySelector("style"), true));
+  d.body.className = "speaker";
+  d.body.innerHTML = `<div id="now"></div><aside><div id="next"></div><article></article></aside>
+    <footer><b></b><button data-do="pause"></button><button data-do="reset">Reset</button><span id="hour"></span><span></span></footer>`;
+  d.addEventListener("keydown", key);
+  d.addEventListener("click", e => { const b = e.target.closest("button"); if (b) { act(b.dataset.do); b.blur(); } });
+  const timer = desk.setInterval(tick, 250);
+  desk.addEventListener("pagehide", () => clearInterval(timer));
+  tell();
+}
+function tell() {
+  if (!desk || desk.closed || at < 0) return;
+  const d = desk.document, copy = n => {
+    if (!slides[n]) return [];
+    const s = d.importNode(slides[n], true);
+    s.className = ""; s.removeAttribute("id");
+    return [s];
+  };
+  d.getElementById("now").replaceChildren(...copy(at));
+  d.getElementById("next").replaceChildren(...copy(at + 1));
+  const a = d.querySelector("article");
+  a.textContent = notes[at] || ""; a.scrollTop = 0; a.lang = root.lang;
+  d.querySelector("footer span:last-child").textContent = `${at + 1} / ${slides.length}`;
+  tick();
+}
+function tick() {
+  if (!desk || desk.closed) return;
+  const s = Math.floor(gone() / 1000), two = n => String(n).padStart(2, "0"), d = desk.document;
+  const b = d.querySelector("b");
+  b.textContent = s < 3600 ? `${Math.floor(s / 60)}:${two(s % 60)}` : `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+  b.className = clock.since ? "" : "still";
+  d.querySelector("[data-do=pause]").textContent = clock.since ? "Pause" : "Resume";
+  d.getElementById("hour").textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+addEventListener("pagehide", () => desk?.close());
+
+/* Pages wider than high are slides. */
+const wide = slides[0]?.style;
+$("present").hidden = !(wide && +wide.getPropertyValue("--w") > +wide.getPropertyValue("--h"));
+$("present").onclick = () => { show(reading()); enlarge(); };
+function reading() {
+  const n = slides.findIndex(s => s.getBoundingClientRect().bottom > innerHeight / 2);
+  return n < 0 ? slides.length - 1 : n;
+}
+function named() {
+  const n = /^#slide-(\d+)$/.exec(location.hash);
+  if (n) show(n[1] - 1);
+}
+addEventListener("hashchange", named);
+named();
 </script>
 </body>
 </html>

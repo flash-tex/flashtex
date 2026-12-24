@@ -677,6 +677,26 @@ fn a_file_is_laid_out_by_whitespace_alone() {
     e.end();
 }
 
+#[test]
+fn a_database_is_laid_out_in_the_editor() {
+    let bib = "@book{a, title={T},\n  year=1984}\n";
+    let mut e = Editor::start(
+        "format-bib",
+        None,
+        &[("main.tex", "x\n"), ("refs.bib", bib)],
+    );
+    e.open("refs.bib");
+    let asked = format!(
+        r#"{{"textDocument":{{"uri":"{}"}},"options":{{"tabSize":2,"insertSpaces":true}}}}"#,
+        e.uri("refs.bib")
+    );
+    let edits = e.ask("textDocument/formatting", json(&asked));
+    let texts = edits.as_array().unwrap().iter();
+    let texts: Vec<_> = texts.map(|j| j.str_field("newText").unwrap()).collect();
+    assert_eq!(texts, ["\n  ", " ", " ", " ", " ", "\n"]);
+    e.end();
+}
+
 /// A message that has a fix, and a formula as it is typeset.
 #[test]
 fn mistakes_are_put_right_and_formulas_shown() {
@@ -863,6 +883,67 @@ the \"best\" one. TODO
     );
     assert!(fixed(1).contains("{fig:a}, the \"best\" one"));
     assert!(fixed(2).contains("the ``best'' one"));
+    e.end();
+}
+
+/// `flashtex bib`'s checks, of the databases as they are typed.
+#[test]
+fn a_bibliography_is_checked_while_it_is_written() {
+    let Some(host) = ready() else { return };
+    let main = "\\documentclass{article}\n\\begin{document}\nA \\cite[p.~3]{one}.\n\
+        \\bibliographystyle{plain}\\bibliography{refs}\n\\end{document}\n";
+    let refs = "@book{one,\n  author = {Å. One et al.},\n  title = {R & D},\n  publisher = {P},\n  year = 2001\n}\n\
+        @book{two, title={Nobody cites it}}\n@misc{One, title={x}}\n";
+    let files = [("main.tex", main), ("refs.bib", refs)];
+    let mut e = Editor::start("bib", Some(&host), &files);
+    let can = r#""capabilities":{"textDocument":{"codeAction":{"codeActionLiteralSupport":{}}}}"#;
+    e.ask("initialize", json(&format!("{{{can}}}")));
+    // (that the main file is found by its database, too)
+    e.open("refs.bib");
+    let said = e.told("refs.bib", |l| !l.is_empty());
+    assert_eq!(
+        said,
+        [
+            "1:18-25 the author of one: “et al.” is no name: write “and others”",
+            "2:13-14 the title of one has a bare &: write \\&",
+            "7:6-9 One is there already (line 1): only that one counts",
+        ]
+    );
+    // Typed, not saved.
+    e.edit("refs.bib", 2, 10, 17, "{T}");
+    let said = e.told("refs.bib", |l| l.len() == 2);
+    assert!(said[1].starts_with("7:"), "{said:?}");
+    e.edit("refs.bib", 2, 13, 14, "");
+    let said = e.told("refs.bib", |l| l.iter().any(|m| m.contains("comma")));
+    let at = "2:12-13 a comma is missing after the title of one";
+    assert!(said.contains(&at.to_string()), "{said:?}");
+    let uri = e.uri("refs.bib");
+    let mut fix = |from: (i32, i32), to: (i32, i32), code: &str| {
+        let place = |p: (i32, i32)| format!(r#"{{"line":{},"character":{}}}"#, p.0, p.1);
+        let range = format!(r#"{{"start":{},"end":{}}}"#, place(from), place(to));
+        let list = e.ask(
+            "textDocument/codeAction",
+            json(&format!(
+                r#"{{"textDocument":{{"uri":"{uri}"}},"range":{range},"context":{{"diagnostics":[{{"range":{range},"code":"{code}","message":""}}]}}}}"#
+            )),
+        );
+        let [f] = list.as_array().unwrap() else {
+            panic!("{list}")
+        };
+        let Some(Json::Obj(files)) = f.get("edit").and_then(|e| e.get("changes")) else {
+            panic!("{f}")
+        };
+        let made = &files[0].1.as_array().unwrap()[0];
+        format!(
+            "{} {}",
+            span(made.get("range").unwrap()),
+            made.str_field("newText").unwrap()
+        )
+    };
+    assert_eq!(fix((2, 12), (2, 13), "bib/missing-comma"), "2:13-13 ,");
+    assert_eq!(fix((1, 18), (1, 25), "bib/names"), "1:18-25  and others");
+    let saved = std::fs::read_to_string(e.dir.join("doc/refs.bib")).unwrap();
+    assert_eq!(saved, refs, "nothing is written");
     e.end();
 }
 

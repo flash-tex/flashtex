@@ -94,7 +94,12 @@ impl Pdf {
     }
 }
 
-fn walk(f: &PdfFile, node: &Obj, out: &mut Vec<(u32, u16)>, depth: usize) -> Result<(), String> {
+pub(crate) fn walk(
+    f: &PdfFile,
+    node: &Obj,
+    out: &mut Vec<(u32, u16)>,
+    depth: usize,
+) -> Result<(), String> {
     if depth > 64 {
         return Err("page tree deeper than 64".into());
     }
@@ -194,7 +199,7 @@ fn name(n: &str) -> String {
 }
 
 /// An object as PDF syntax (the reader's model back to bytes).
-fn write_obj(o: &Obj, out: &mut String) {
+pub(crate) fn write_obj(o: &Obj, out: &mut String) {
     match o {
         Obj::Null => out.push_str("null"),
         Obj::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -372,22 +377,7 @@ pub fn annotate(bytes: &[u8], doc: &Pdf, marks: &[Mark]) -> Result<Vec<u8>, Stri
     if marks.is_empty() {
         return Ok(bytes.to_vec());
     }
-    let trailer = &doc.file.trailer;
-    if trailer.contains_key("Encrypt") {
-        return Err("the PDF is encrypted".into());
-    }
-    let root = trailer.get("Root").ok_or("no /Root in the trailer")?;
-    let size = trailer
-        .get("Size")
-        .and_then(Obj::as_usize)
-        .ok_or("no /Size in the trailer")?;
-    let prev = last_startxref(bytes).ok_or("no startxref")?;
-    let mut out = bytes.to_vec();
-    if out.last() != Some(&b'\n') {
-        out.push(b'\n');
-    }
-    let mut next = size as u32;
-    let mut entries: Vec<(u32, u16, usize)> = Vec::new();
+    let mut up = Update::new(bytes, &doc.file)?;
     let mut by_page: BTreeMap<usize, Vec<&Mark>> = BTreeMap::new();
     for m in marks {
         by_page.entry(m.page).or_default().push(m);
@@ -410,92 +400,155 @@ pub fn annotate(bytes: &[u8], doc: &Pdf, marks: &[Mark]) -> Result<Vec<u8>, Stri
         for m in ms {
             serial += 1;
             let (annot, ap, content) = mark_objects(m, serial);
-            let (an, apn) = (next, next + 1);
-            next += 2;
-            entries.push((apn, 0, out.len()));
-            out.extend_from_slice(format!("{apn} 0 obj\n{ap}\nstream\n").as_bytes());
-            out.extend_from_slice(content.as_bytes());
-            out.extend_from_slice(b"\nendstream\nendobj\n");
-            entries.push((an, 0, out.len()));
+            let (an, apn) = (up.fresh(), up.fresh());
+            up.stream(apn, &ap, content.as_bytes());
             let annot = annot.replace("{AP}", &format!("{apn} 0 R"));
             let annot = annot.replacen("/Type/Annot", &format!("/Type/Annot/P {pnum} {pgen} R"), 1);
-            out.extend_from_slice(format!("{an} 0 obj\n{annot}\nendobj\n").as_bytes());
+            up.object((an, 0), &annot);
             annots.push(Obj::Ref(an, 0));
         }
         let mut d = dict.clone();
         d.insert("Annots".into(), Obj::Array(annots));
         let mut text = String::new();
         write_obj(&Obj::Dict(d), &mut text);
-        entries.push((pnum, pgen, out.len()));
-        out.extend_from_slice(format!("{pnum} {pgen} obj\n{text}\nendobj\n").as_bytes());
+        up.object((pnum, pgen), &text);
     }
-    let mut tail = String::new();
-    let mut keys = String::new();
-    write_obj(root, &mut keys);
-    let mut more = format!("/Root {keys}");
-    for k in ["Info", "ID"] {
-        if let Some(v) = trailer.get(k) {
-            let mut s = String::new();
-            write_obj(v, &mut s);
-            let _ = write!(more, "/{k} {s}");
+    up.finish()
+}
+
+/// Objects appended to a PDF, none of whose own bytes change: new ones,
+/// and new versions of those it has.
+pub(crate) struct Update<'a> {
+    file: &'a PdfFile,
+    out: Vec<u8>,
+    prev: usize,
+    next: u32,
+    entries: Vec<(u32, u16, usize)>,
+}
+
+impl<'a> Update<'a> {
+    /// `file` is `bytes`, parsed.
+    pub(crate) fn new(bytes: &[u8], file: &'a PdfFile) -> Result<Update<'a>, String> {
+        if file.trailer.contains_key("Encrypt") {
+            return Err("the PDF is encrypted".into());
         }
+        let size = (file.trailer.get("Size"))
+            .and_then(Obj::as_usize)
+            .ok_or("no /Size in the trailer")?;
+        let prev = last_startxref(bytes).ok_or("no startxref")?;
+        let mut out = bytes.to_vec();
+        if out.last() != Some(&b'\n') {
+            out.push(b'\n');
+        }
+        Ok(Update {
+            file,
+            out,
+            prev,
+            next: size as u32,
+            entries: Vec::new(),
+        })
     }
-    if doc.file.features.xref_stream {
-        let xn = next;
-        next += 1;
-        let at = out.len();
-        entries.push((xn, 0, at));
-        entries.sort_unstable();
-        let mut index = String::new();
-        let mut data: Vec<u8> = Vec::new();
-        let mut i = 0;
-        while i < entries.len() {
-            let mut j = i;
-            while j + 1 < entries.len() && entries[j + 1].0 == entries[j].0 + 1 {
-                j += 1;
+
+    /// The number of an object to come.
+    pub(crate) fn fresh(&mut self) -> u32 {
+        self.next += 1;
+        self.next - 1
+    }
+
+    pub(crate) fn object(&mut self, (num, gen): (u32, u16), text: &str) {
+        self.entries.push((num, gen, self.out.len()));
+        let text = format!("{num} {gen} obj\n{text}\nendobj\n");
+        self.out.extend_from_slice(text.as_bytes());
+    }
+
+    /// `dict` has the stream's `/Length`.
+    pub(crate) fn stream(&mut self, num: u32, dict: &str, content: &[u8]) {
+        self.entries.push((num, 0, self.out.len()));
+        let head = format!("{num} 0 obj\n{dict}\nstream\n");
+        self.out.extend_from_slice(head.as_bytes());
+        self.out.extend_from_slice(content);
+        self.out.extend_from_slice(b"\nendstream\nendobj\n");
+    }
+
+    /// The PDF: with the cross-reference section, of the kind the file has.
+    pub(crate) fn finish(self) -> Result<Vec<u8>, String> {
+        let Update {
+            file,
+            mut out,
+            prev,
+            mut next,
+            mut entries,
+        } = self;
+        let trailer = &file.trailer;
+        let root = trailer.get("Root").ok_or("no /Root in the trailer")?;
+        let mut tail = String::new();
+        let mut keys = String::new();
+        write_obj(root, &mut keys);
+        let mut more = format!("/Root {keys}");
+        for k in ["Info", "ID"] {
+            if let Some(v) = trailer.get(k) {
+                let mut s = String::new();
+                write_obj(v, &mut s);
+                let _ = write!(more, "/{k} {s}");
             }
-            let _ = write!(index, "{} {} ", entries[i].0, j - i + 1);
-            for e in &entries[i..=j] {
-                data.push(1);
-                data.extend_from_slice(&(e.2 as u32).to_be_bytes());
-                data.extend_from_slice(&e.1.to_be_bytes());
-            }
-            i = j + 1;
         }
-        let head = format!(
+        if file.features.xref_stream {
+            let xn = next;
+            next += 1;
+            let at = out.len();
+            entries.push((xn, 0, at));
+            entries.sort_unstable();
+            let mut index = String::new();
+            let mut data: Vec<u8> = Vec::new();
+            let mut i = 0;
+            while i < entries.len() {
+                let mut j = i;
+                while j + 1 < entries.len() && entries[j + 1].0 == entries[j].0 + 1 {
+                    j += 1;
+                }
+                let _ = write!(index, "{} {} ", entries[i].0, j - i + 1);
+                for e in &entries[i..=j] {
+                    data.push(1);
+                    data.extend_from_slice(&(e.2 as u32).to_be_bytes());
+                    data.extend_from_slice(&e.1.to_be_bytes());
+                }
+                i = j + 1;
+            }
+            let head = format!(
             "{xn} 0 obj\n<</Type/XRef/Size {next}/Index[{}]/W[1 4 2]/Prev {prev}{more}/Length {}>>\nstream\n",
             index.trim_end(),
             data.len()
         );
-        out.extend_from_slice(head.as_bytes());
-        out.extend_from_slice(&data);
-        let _ = write!(tail, "\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n");
-    } else {
-        entries.sort_unstable();
-        let at = out.len();
-        tail.push_str("xref\n");
-        let mut i = 0;
-        while i < entries.len() {
-            let mut j = i;
-            while j + 1 < entries.len() && entries[j + 1].0 == entries[j].0 + 1 {
-                j += 1;
+            out.extend_from_slice(head.as_bytes());
+            out.extend_from_slice(&data);
+            let _ = write!(tail, "\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n");
+        } else {
+            entries.sort_unstable();
+            let at = out.len();
+            tail.push_str("xref\n");
+            let mut i = 0;
+            while i < entries.len() {
+                let mut j = i;
+                while j + 1 < entries.len() && entries[j + 1].0 == entries[j].0 + 1 {
+                    j += 1;
+                }
+                let _ = writeln!(tail, "{} {}", entries[i].0, j - i + 1);
+                for e in &entries[i..=j] {
+                    let _ = write!(tail, "{:010} {:05} n\r\n", e.2, e.1);
+                }
+                i = j + 1;
             }
-            let _ = writeln!(tail, "{} {}", entries[i].0, j - i + 1);
-            for e in &entries[i..=j] {
-                let _ = write!(tail, "{:010} {:05} n\r\n", e.2, e.1);
-            }
-            i = j + 1;
+            let _ = write!(
+                tail,
+                "trailer\n<</Size {next}/Prev {prev}{more}>>\nstartxref\n{at}\n%%EOF\n"
+            );
         }
-        let _ = write!(
-            tail,
-            "trailer\n<</Size {next}/Prev {prev}{more}>>\nstartxref\n{at}\n%%EOF\n"
-        );
+        out.extend_from_slice(tail.as_bytes());
+        if (out.len() as u64) > u32::MAX as u64 {
+            return Err("the PDF is larger than 4 GB".into());
+        }
+        Ok(out)
     }
-    out.extend_from_slice(tail.as_bytes());
-    if (out.len() as u64) > u32::MAX as u64 {
-        return Err("the PDF is larger than 4 GB".into());
-    }
-    Ok(out)
 }
 
 /// The offset after the last `startxref`.

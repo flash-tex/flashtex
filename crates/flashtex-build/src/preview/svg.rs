@@ -3,10 +3,12 @@
 //!
 //! hayro reads the page and says what it draws; this file writes that with
 //! each letter's outline once and its places as `<use>`s (hayro's own SVG
-//! has an outline a place: 2.9 MB for a page of text, 200 KB here). What
-//! this file does not draw (shadings, patterns, soft masks, blend modes)
-//! makes the page hayro's own SVG instead, whole.
+//! has an outline a place: 2.9 MB for a page of text, 120 KB here), and
+//! shadings as gradients (`shade.rs`). What this file does not draw (a
+//! stencil or a line painted with an unusual pattern) makes the page
+//! hayro's own SVG instead, whole.
 
+use super::shade;
 use hayro_svg::hayro_interpret::font::Glyph;
 use hayro_svg::hayro_interpret::hayro_cmap::BfString;
 use hayro_svg::hayro_interpret::hayro_syntax::object::dict::keys::{
@@ -15,9 +17,10 @@ use hayro_svg::hayro_interpret::hayro_syntax::object::dict::keys::{
 use hayro_svg::hayro_interpret::hayro_syntax::object::{Name, Object};
 use hayro_svg::hayro_interpret::hayro_syntax::page::Page;
 use hayro_svg::hayro_interpret::hayro_syntax::{Filter, Pdf};
+use hayro_svg::hayro_interpret::pattern::Pattern;
 use hayro_svg::hayro_interpret::{
     interpret_page, BlendMode, CacheKey, ClipPath, Context, Device, FillRule, GlyphDrawMode, Image,
-    ImageData, InterpreterSettings, LumaData, Paint, PathDrawMode, SoftMask, StrokeProps,
+    ImageData, InterpreterSettings, LumaData, MaskType, Paint, PathDrawMode, SoftMask, StrokeProps,
     TransformExt,
 };
 use hayro_svg::{RenderCache, SvgRenderSettings};
@@ -47,6 +50,9 @@ pub struct Row {
 pub struct Drawn {
     pub svg: String,
     pub rows: Vec<Row>,
+    /// It is hayro's.
+    #[cfg(test)]
+    beyond: bool,
 }
 
 /// The page as shown: turned and cropped as a viewer does.
@@ -57,6 +63,7 @@ pub fn size(page: &Page) -> (f64, f64) {
 
 fn write(page: &Page, d: &mut Writer) {
     let (w, h) = size(page);
+    d.page = Rect::new(0.0, 0.0, w, h);
     let interpreter = Default::default();
     let mut context = Context::new(
         page.initial_transform(true).to_kurbo(),
@@ -89,7 +96,12 @@ pub fn draw(page: &Page) -> Drawn {
         r.words.retain(|w| !w.2.trim().is_empty());
         !r.words.is_empty()
     });
-    Drawn { svg, rows: d.rows }
+    Drawn {
+        svg,
+        rows: d.rows,
+        #[cfg(test)]
+        beyond: d.beyond,
+    }
 }
 
 /// Only the letters that start at these places of the page, and the lines
@@ -164,6 +176,10 @@ impl Cut {
     }
 }
 
+/// What a thing is drawn through: a mask's id, and how it mixes with what is
+/// under it.
+type Through = (Option<usize>, BlendMode);
+
 /// The id of a letter with no shape.
 const BLANK: usize = usize::MAX;
 
@@ -173,8 +189,19 @@ struct Writer {
     body: String,
     /// What `defs` holds, by its content's key: its id.
     ids: HashMap<u128, usize>,
-    /// The open group of letters: their matrix (but for the place) and paint.
-    run: Option<([f64; 4], [u8; 4])>,
+    /// The open group of letters: their matrix (but for the place), paint,
+    /// and what they are drawn through.
+    run: Option<([f64; 4], [u8; 4], Through)>,
+    /// Its letters: which, and where in the group's own space.
+    letters: Vec<(usize, f64, f64)>,
+    through: Through,
+    /// A mask or a pattern's tile is being drawn: its letters are no text.
+    aside: bool,
+    /// Something mixes with what is under it.
+    blends: bool,
+    /// The open transparency groups.
+    groups: Vec<Through>,
+    page: Rect,
     rows: Vec<Row>,
     /// Where the last letter ended, and its text matrix.
     pen: Option<(Point, [f64; 4])>,
@@ -185,7 +212,7 @@ struct Writer {
 }
 
 /// `x` with `places` decimals and no more than it needs.
-fn num(out: &mut String, x: f64, places: usize) {
+pub(super) fn num(out: &mut String, x: f64, places: usize) {
     let at = out.len();
     let _ = write!(out, "{x:.places$}");
     if out[at..].contains('.') {
@@ -198,38 +225,103 @@ fn num(out: &mut String, x: f64, places: usize) {
 }
 
 /// The decimals that keep a number a thousandth of a point exact under `t`.
-fn places(t: Affine) -> usize {
+pub(super) fn places(t: Affine) -> usize {
     let c = t.as_coeffs();
     let scale = c[..4].iter().fold(0.0f64, |m, v| m.max(v.abs()));
     (scale.max(1e-9).log10().ceil() + 3.0).clamp(0.0, 9.0) as usize
 }
 
+/// An outline, each point from the one before it (letters are half as long
+/// so), at places rounded as if each were written whole.
 fn path_data(path: &BezPath, places: usize) -> String {
+    let k = 10f64.powi(places as i32);
+    let round = |p: Point| Point::new((p.x * k).round(), (p.y * k).round());
     let mut out = String::new();
-    let mut put = |c: char, points: &[Point]| {
-        out.push(c);
-        for (i, p) in points.iter().enumerate() {
-            if i > 0 {
-                out.push(' ');
+    let (mut at, mut start, mut last) = (Point::ZERO, Point::ZERO, ' ');
+    let mut put = |c: char, numbers: &[f64]| {
+        // (a command again needs no letter)
+        let mut apart = c == last && !numbers.is_empty();
+        if !apart {
+            out.push(c);
+        }
+        last = if c == 'm' { ' ' } else { c };
+        for v in numbers {
+            let from = out.len();
+            num(&mut out, v / k, places);
+            if out[from..].starts_with("0.") {
+                out.remove(from);
+            } else if out[from..].starts_with("-0.") {
+                out.remove(from + 1);
             }
-            num(&mut out, p.x, places);
-            out.push(' ');
-            num(&mut out, p.y, places);
+            if apart && !out[from..].starts_with('-') {
+                out.insert(from, ' ');
+            }
+            apart = true;
         }
     };
-    for e in path.elements() {
+    for (i, e) in path.elements().iter().enumerate() {
+        // Now and then whole: a browser adds in single precision, and a
+        // plot's line may have thousands of points.
+        let from = if i % 32 == 0 { Point::ZERO } else { at };
+        let case = |c: char| {
+            if i % 32 == 0 {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            }
+        };
+        let d = |p: Point| (p.x - from.x, p.y - from.y);
         match *e {
-            PathEl::MoveTo(p) => put('M', &[p]),
-            PathEl::LineTo(p) => put('L', &[p]),
-            PathEl::QuadTo(a, p) => put('Q', &[a, p]),
-            PathEl::CurveTo(a, b, p) => put('C', &[a, b, p]),
-            PathEl::ClosePath => put('Z', &[]),
+            PathEl::MoveTo(p) => {
+                let p = round(p);
+                let (x, y) = d(p);
+                put(case('m'), &[x, y]);
+                (at, start) = (p, p);
+            }
+            PathEl::LineTo(p) => {
+                let p = round(p);
+                let (x, y) = d(p);
+                match (p.x == at.x, p.y == at.y) {
+                    (false, true) => put(case('h'), &[x]),
+                    (true, false) => put(case('v'), &[y]),
+                    _ => put(case('l'), &[x, y]),
+                }
+                at = p;
+            }
+            PathEl::QuadTo(a, p) => {
+                let p = round(p);
+                let ((ax, ay), (x, y)) = (d(round(a)), d(p));
+                put(case('q'), &[ax, ay, x, y]);
+                at = p;
+            }
+            PathEl::CurveTo(a, b, p) => {
+                let p = round(p);
+                let ((ax, ay), (bx, by), (x, y)) = (d(round(a)), d(round(b)), d(p));
+                put(case('c'), &[ax, ay, bx, by, x, y]);
+                at = p;
+            }
+            PathEl::ClosePath => {
+                put('z', &[]);
+                at = start;
+            }
         }
     }
     out
 }
 
-fn matrix(t: Affine) -> String {
+/// What a letter's outline is called: `a` to `Z`, then two letters.
+fn name(id: usize) -> String {
+    const LETTERS: &[u8; 52] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let mut out = String::new();
+    let mut n = id + 1;
+    while n > 0 {
+        out.insert(0, LETTERS[(n - 1) % 52] as char);
+        n = (n - 1) / 52;
+    }
+    out
+}
+
+pub(super) fn matrix(t: Affine) -> String {
     let c = t.as_coeffs();
     let mut out = String::from("matrix(");
     for (i, v) in c.iter().enumerate() {
@@ -259,13 +351,18 @@ impl Writer {
             n
         });
         let (wide, high) = (area.width() * scale, area.height() * scale);
-        // (`xlink:href`: what the outlines and images are named by in every
-        // browser an `<img>` may be shown in)
+        // (a page is drawn on nothing, and only then put on paper)
+        let body = if self.blends {
+            format!("<g style=\"isolation:isolate\">{}</g>", self.body)
+        } else {
+            String::new()
+        };
+        let body = if self.blends { &body } else { &self.body };
         format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" \
              viewBox=\"{x} {y} {w} {h}\" width=\"{wide}\" height=\"{high}\"><defs>{}</defs>\
              <rect x=\"{x}\" y=\"{y}\" width=\"100%\" height=\"100%\" fill=\"#fff\"/>{}</svg>",
-            self.defs, self.body
+            self.defs, body
         )
     }
 
@@ -280,9 +377,253 @@ impl Writer {
     }
 
     fn end_run(&mut self) {
-        if self.run.take().is_some() {
+        let Some((.., through)) = self.run.take() else {
+            return;
+        };
+        // (the letters of a line share its height)
+        for line in self.letters.chunk_by(|a, b| a.2 == b.2) {
+            let y = line[0].2;
+            let once = line.len() > 3 && y != 0.0;
+            if once {
+                self.body.push_str("<g transform=\"translate(0 ");
+                num(&mut self.body, y, 0);
+                self.body.push_str(")\">");
+            }
+            for (id, x, _) in line {
+                let _ = write!(self.body, "<use href=\"#{}\" x=\"", name(*id));
+                num(&mut self.body, *x, 0);
+                if !once && y != 0.0 {
+                    self.body.push_str("\" y=\"");
+                    num(&mut self.body, y, 0);
+                }
+                self.body.push_str("\"/>");
+            }
+            if once {
+                self.body.push_str("</g>");
+            }
+        }
+        self.letters.clear();
+        self.body.push_str("</g>");
+        self.close(through);
+    }
+
+    fn open(&mut self, (mask, mode): Through) {
+        if mask.is_none() && mode == BlendMode::Normal {
+            return;
+        }
+        self.body.push_str("<g");
+        if let Some(id) = mask {
+            let _ = write!(self.body, " mask=\"url(#{})\"", name(id));
+        }
+        if mode != BlendMode::Normal {
+            self.blends = true;
+            let _ = write!(self.body, " style=\"mix-blend-mode:{}\"", blend(mode));
+        }
+        self.body.push('>');
+    }
+
+    fn close(&mut self, through: Through) {
+        if through != Through::default() {
             self.body.push_str("</g>");
         }
+    }
+
+    /// What `draw` draws, not on the page.
+    fn aside(&mut self, draw: impl FnOnce(&mut Self)) -> String {
+        self.end_run();
+        let body = std::mem::take(&mut self.body);
+        let through = std::mem::take(&mut self.through);
+        let was = std::mem::replace(&mut self.aside, true);
+        draw(self);
+        self.end_run();
+        (self.aside, self.through) = (was, through);
+        std::mem::replace(&mut self.body, body)
+    }
+
+    fn mask(&mut self, mask: Option<SoftMask<'_>>) -> Option<usize> {
+        let mask = mask.filter(|_| self.cut.is_none())?;
+        let alpha = mask.mask_type() == MaskType::Alpha;
+        let key = mask.cache_key() ^ if alpha { 0x3 } else { 0x4 };
+        if let Some(id) = self.ids.get(&key) {
+            return Some(*id);
+        }
+        let ground = mask.background_color().to_rgba().to_rgba8();
+        let content = self.aside(|w| {
+            if ground[..3] != [0, 0, 0] {
+                let how = paint_of("fill", ground);
+                let _ = write!(w.body, "<rect width=\"100%\" height=\"100%\"{how}/>");
+            }
+            mask.interpret(w);
+        });
+        let kind = if alpha {
+            " style=\"mask-type:alpha\""
+        } else {
+            ""
+        };
+        Some(self.define(key, |id| {
+            let id = name(id);
+            format!("<mask id=\"{id}\" maskUnits=\"userSpaceOnUse\"{kind}>{content}</mask>")
+        }))
+    }
+
+    fn clip(&mut self, key: u128, path: &BezPath, fill: FillRule) -> usize {
+        let rule = match fill {
+            FillRule::NonZero => "",
+            FillRule::EvenOdd => " clip-rule=\"evenodd\"",
+        };
+        self.define(key ^ 0x2u128, |id| {
+            format!(
+                "<clipPath id=\"{}\"><path d=\"{}\"{rule}/></clipPath>",
+                name(id),
+                path_data(path, 3)
+            )
+        })
+    }
+
+    /// The paint `p` of what `t` puts on the page, as the attribute `attr`;
+    /// None: it is no paint an SVG has.
+    fn paint(&mut self, attr: &str, p: &Paint<'_>, t: Affine) -> Option<String> {
+        let pattern = match p {
+            Paint::Color(c) => return Some(paint_of(attr, c.to_rgba().to_rgba8())),
+            Paint::Pattern(p) => p,
+        };
+        let back = if t == Affine::IDENTITY {
+            t
+        } else {
+            t.inverse()
+        };
+        match &**pattern {
+            Pattern::Shading(s) => {
+                let gradient = shade::gradient(s, back)?;
+                let id = self.define(shade::key(&gradient), |id| {
+                    gradient.replace("{ID}", &name(id))
+                });
+                let mut out = format!(" {attr}=\"url(#{})\"", name(id));
+                if s.opacity < 1.0 {
+                    let _ = write!(out, " {attr}-opacity=\"{:.3}\"", s.opacity);
+                }
+                Some(out)
+            }
+            Pattern::Tiling(p) => {
+                let [xs, ys] = [p.x_step, p.y_step].map(|s| s.abs() as f64);
+                // A tile larger than its step also reaches into the next ones.
+                let more = |size: f64, step: f64| ((size / step - 1e-3).ceil().max(1.0)) as usize;
+                let (nx, ny) = (more(p.bbox.width(), xs), more(p.bbox.height(), ys));
+                if nx * ny > 16 {
+                    return None;
+                }
+                let c = p.matrix.as_coeffs();
+                let k = c[..4].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+                if !(1e-6..1e6).contains(&k) {
+                    return None;
+                }
+                // (browsers draw no part of a tile left of or above zero)
+                let corner = Affine::translate((p.bbox.x0, p.bbox.y0));
+                let to_tile = Affine::scale(k) * corner.inverse();
+                let mut tile = self.aside(|w| {
+                    p.interpret(w, to_tile, attr == "stroke");
+                });
+                if nx * ny > 1 {
+                    let id = self.define(shade::key(&tile), |id| {
+                        format!("<g id=\"{}\">{tile}</g>", name(id))
+                    });
+                    tile.clear();
+                    for (i, j) in (0..nx * ny).map(|n| (n % nx, n / nx)) {
+                        let _ = write!(tile, "<use href=\"#{}\" x=\"", name(id));
+                        num(&mut tile, -(i as f64) * xs * k, 3);
+                        tile.push_str("\" y=\"");
+                        num(&mut tile, -(j as f64) * ys * k, 3);
+                        tile.push_str("\"/>");
+                    }
+                }
+                let mut whole =
+                    String::from("<pattern id=\"{ID}\" patternUnits=\"userSpaceOnUse\"");
+                for (what, v) in [("width", xs), ("height", ys)] {
+                    let _ = write!(whole, " {what}=\"");
+                    num(&mut whole, v * k, 4);
+                    whole.push('"');
+                }
+                let at = matrix(back * p.matrix * to_tile.inverse());
+                let _ = write!(whole, " patternTransform=\"{at}\">{tile}</pattern>");
+                let id = self.define(shade::key(&whole), |id| {
+                    whole.replacen("{ID}", &name(id), 1)
+                });
+                Some(format!(" {attr}=\"url(#{})\"", name(id)))
+            }
+        }
+    }
+
+    fn path(&mut self, path: &BezPath, t: Affine, paint: &Paint<'_>, mode: &PathDrawMode) {
+        self.end_run();
+        // A shading's own clip (its /BBox) is in the page's places.
+        let shading = match paint {
+            Paint::Pattern(p) => match &**p {
+                Pattern::Shading(s) => Some(s),
+                Pattern::Tiling(_) => None,
+            },
+            Paint::Color(_) => None,
+        };
+        let within = shading.and_then(|s| s.shading.clip_path.as_ref()).map(|c| {
+            let c = path_data(c, 3);
+            self.define(shade::key(&c) ^ 0x2, |id| {
+                format!("<clipPath id=\"{}\"><path d=\"{c}\"/></clipPath>", name(id))
+            })
+        });
+        // (what is filled with a pattern goes where the pattern is)
+        let on_page;
+        let (path, t) = match (paint, mode) {
+            (Paint::Pattern(_), PathDrawMode::Fill(_)) => {
+                on_page = t * path.clone();
+                (&on_page, Affine::IDENTITY)
+            }
+            _ => (path, t),
+        };
+        let n = places(t);
+        let attr = match mode {
+            PathDrawMode::Fill(_) => "fill",
+            PathDrawMode::Stroke(_) => "stroke",
+        };
+        let how = self.paint(attr, paint, t);
+        let through = self.through;
+        self.open(through);
+        if let Some(id) = within {
+            let _ = write!(self.body, "<g clip-path=\"url(#{})\">", name(id));
+        }
+        match (how, mode, shading) {
+            (Some(how), ..) => {
+                let how = match mode {
+                    PathDrawMode::Fill(FillRule::NonZero) => how,
+                    PathDrawMode::Fill(FillRule::EvenOdd) => how + " fill-rule=\"evenodd\"",
+                    PathDrawMode::Stroke(s) => self.stroke(s, how, n),
+                };
+                let at = if t == Affine::IDENTITY {
+                    String::new()
+                } else {
+                    format!(" transform=\"{}\"", matrix(t))
+                };
+                let _ = write!(self.body, "<path d=\"{}\"{how}{at}/>", path_data(path, n));
+            }
+            // A shading that is no gradient, dot by dot.
+            (None, PathDrawMode::Fill(rule), Some(s)) => {
+                if let Some((image, at)) = shade::dots(s, path.bounding_box().intersect(self.page))
+                {
+                    let key = shade::key(&path_data(path, 3));
+                    let clip = self.clip(
+                        key ^ if *rule == FillRule::EvenOdd { 0x5 } else { 0 },
+                        path,
+                        *rule,
+                    );
+                    let size = (image.width(), image.height());
+                    let _ = write!(self.body, "<g clip-path=\"url(#{})\"><image width=\"{}\" height=\"{}\" transform=\"{}\" href=\"{}\"/></g>",
+                        name(clip), size.0, size.1, matrix(at), png(image, size).unwrap_or_default());
+                }
+            }
+            _ => self.beyond = true,
+        }
+        if within.is_some() {
+            self.body.push_str("</g>");
+        }
+        self.close(through);
     }
 
     /// The id of what `key` names, written into `defs` the first time.
@@ -296,9 +637,9 @@ impl Writer {
         id
     }
 
-    fn stroke(&self, s: &StrokeProps, color: [u8; 4], places: usize) -> String {
+    fn stroke(&self, s: &StrokeProps, paint: String, places: usize) -> String {
         let mut out = String::from(" fill=\"none\"");
-        out.push_str(&paint_of("stroke", color));
+        out.push_str(&paint);
         // (a hairline is the thinnest line a device has: here a tenth of a point)
         let thinnest = 10f64.powi(2 - places as i32);
         let mut set = |name: &str, v: f64| {
@@ -338,6 +679,9 @@ impl Writer {
 
     /// One letter's text, at `m` (its 1000-unit em to the page).
     fn text(&mut self, m: Affine, advance: Option<f32>, text: Option<BfString>) {
+        if self.aside {
+            return;
+        }
         let c = m.as_coeffs();
         let linear = [c[0], c[1], c[2], c[3]];
         let start = Point::new(c[4], c[5]);
@@ -406,16 +750,40 @@ impl Writer {
             };
             self.define(key, |id| {
                 format!(
-                    "<image id=\"g{id}\" width=\"{w}\" height=\"{h}\" preserveAspectRatio=\"none\"{how} xlink:href=\"{url}\"/>"
+                    "<image id=\"{}\" width=\"{w}\" height=\"{h}\" preserveAspectRatio=\"none\"{how} href=\"{url}\"/>",
+                    name(id)
                 )
             });
         }
         let id = self.ids[&key];
         let _ = write!(
             self.body,
-            "<use xlink:href=\"#g{id}\" transform=\"{}\"/>",
+            "<use href=\"#{}\" transform=\"{}\"/>",
+            name(id),
             matrix(t)
         );
+    }
+}
+
+/// A PDF's blend mode as CSS calls it.
+fn blend(mode: BlendMode) -> &'static str {
+    match mode {
+        BlendMode::Normal => "normal",
+        BlendMode::Multiply => "multiply",
+        BlendMode::Screen => "screen",
+        BlendMode::Overlay => "overlay",
+        BlendMode::Darken => "darken",
+        BlendMode::Lighten => "lighten",
+        BlendMode::ColorDodge => "color-dodge",
+        BlendMode::ColorBurn => "color-burn",
+        BlendMode::HardLight => "hard-light",
+        BlendMode::SoftLight => "soft-light",
+        BlendMode::Difference => "difference",
+        BlendMode::Exclusion => "exclusion",
+        BlendMode::Hue => "hue",
+        BlendMode::Saturation => "saturation",
+        BlendMode::Color => "color",
+        BlendMode::Luminosity => "luminosity",
     }
 }
 
@@ -569,15 +937,16 @@ fn rgba(image: ImageData, alpha: Option<LumaData>) -> Option<DynamicImage> {
 
 impl<'a> Device<'a> for Writer {
     fn set_soft_mask(&mut self, mask: Option<SoftMask<'a>>) {
-        self.beyond |= mask.is_some() && self.cut.is_none();
+        self.through.0 = self.mask(mask);
     }
 
     fn set_blend_mode(&mut self, mode: BlendMode) {
-        self.beyond |= mode != BlendMode::Normal && self.cut.is_none();
+        if self.cut.is_none() {
+            self.through.1 = mode;
+        }
     }
 
     fn draw_path(&mut self, path: &BezPath, t: Affine, paint: &Paint<'a>, mode: &PathDrawMode) {
-        self.end_run();
         if let Some(c) = &mut self.cut {
             let pen = match mode {
                 PathDrawMode::Stroke(s) => s.line_width as f64 / 2.0,
@@ -587,36 +956,13 @@ impl<'a> Device<'a> for Writer {
                 return;
             }
         }
-        let color = self.color(paint);
-        let n = places(t);
-        let how = match mode {
-            PathDrawMode::Fill(FillRule::NonZero) => paint_of("fill", color),
-            PathDrawMode::Fill(FillRule::EvenOdd) => {
-                paint_of("fill", color) + " fill-rule=\"evenodd\""
-            }
-            PathDrawMode::Stroke(s) => self.stroke(s, color, n),
-        };
-        let at = if t == Affine::IDENTITY {
-            String::new()
-        } else {
-            format!(" transform=\"{}\"", matrix(t))
-        };
-        let _ = write!(self.body, "<path d=\"{}\"{how}{at}/>", path_data(path, n));
+        self.path(path, t, paint, mode);
     }
 
     fn push_clip_path(&mut self, clip: &ClipPath) {
         self.end_run();
-        let rule = match clip.fill {
-            FillRule::NonZero => "",
-            FillRule::EvenOdd => " clip-rule=\"evenodd\"",
-        };
-        let id = self.define(clip.cache_key() ^ 0x2u128, |id| {
-            format!(
-                "<clipPath id=\"g{id}\"><path d=\"{}\"{rule}/></clipPath>",
-                path_data(&clip.path, 3)
-            )
-        });
-        let _ = write!(self.body, "<g clip-path=\"url(#g{id})\">");
+        let id = self.clip(clip.cache_key(), &clip.path, clip.fill);
+        let _ = write!(self.body, "<g clip-path=\"url(#{})\">", name(id));
     }
 
     fn pop_clip_path(&mut self) {
@@ -631,7 +977,14 @@ impl<'a> Device<'a> for Writer {
         mode: BlendMode,
     ) {
         self.end_run();
-        self.beyond |= (mask.is_some() || mode != BlendMode::Normal) && self.cut.is_none();
+        let mode = if self.cut.is_none() {
+            mode
+        } else {
+            BlendMode::Normal
+        };
+        let through = (self.mask(mask), mode);
+        self.open(through);
+        self.groups.push(through);
         if opacity < 1.0 {
             let _ = write!(self.body, "<g opacity=\"{opacity:.3}\">");
         } else {
@@ -642,6 +995,8 @@ impl<'a> Device<'a> for Writer {
     fn pop_transparency_group(&mut self) {
         self.end_run();
         self.body.push_str("</g>");
+        let through = self.groups.pop().unwrap_or_default();
+        self.close(through);
     }
 
     fn draw_glyph(
@@ -695,6 +1050,10 @@ impl Writer {
                         let mode = PathDrawMode::Stroke(s.clone());
                         return self.draw_path(&(glyph_t * g.outline()), t, paint, &mode);
                     }
+                    GlyphDrawMode::Fill if matches!(paint, Paint::Pattern(_)) => {
+                        let mode = PathDrawMode::Fill(FillRule::NonZero);
+                        return self.path(&(glyph_t * g.outline()), t, paint, &mode);
+                    }
                     GlyphDrawMode::Fill => {}
                 }
                 let color = self.color(paint);
@@ -712,31 +1071,31 @@ impl Writer {
                             self.ids.insert(key, BLANK);
                             BLANK
                         } else {
-                            self.define(key, |id| format!("<path id=\"g{id}\" d=\"{path}\"/>"))
+                            self.define(key, |id| {
+                                format!("<path id=\"{}\" d=\"{path}\"/>", name(id))
+                            })
                         }
                     }
                 };
                 if id == BLANK {
                     return;
                 }
-                if self.run != Some((linear, color)) {
+                let run = Some((linear, color, self.through));
+                if self.run != run {
                     self.end_run();
+                    self.open(self.through);
                     let _ = write!(
                         self.body,
                         "<g transform=\"{}\"{}>",
                         matrix(Affine::new([c[0], c[1], c[2], c[3], 0.0, 0.0])),
                         paint_of("fill", color)
                     );
-                    self.run = Some((linear, color));
+                    self.run = run;
                 }
                 // The place, in the group's own space (a thousandth of an em).
                 let at = Affine::new([c[0], c[1], c[2], c[3], 0.0, 0.0]).inverse()
                     * Point::new(c[4], c[5]);
-                let _ = write!(self.body, "<use xlink:href=\"#g{id}\" x=\"");
-                num(&mut self.body, at.x, 0);
-                self.body.push_str("\" y=\"");
-                num(&mut self.body, at.y, 0);
-                self.body.push_str("\"/>");
+                self.letters.push((id, at.x.round(), at.y.round()));
             }
             Glyph::Type3(g) => {
                 self.text(m, None, g.as_unicode());
@@ -941,18 +1300,226 @@ mod tests {
         assert_eq!(d.svg.matches("<use").count(), 3, "{}", d.svg);
     }
 
+    /// Shadings along a line and round, by this function, going on beyond
+    /// their ends or not.
+    fn shadings(function: &str, on: bool) -> String {
+        format!(
+            "/Shading<</L<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 200 0]/Extend[{on} {on}]/Function {function}>>\
+             /R<</ShadingType 3/ColorSpace/DeviceRGB/Coords[50 50 10 50 50 30]/Extend[{on} {on}]/Function {function}>>\
+             /O<</ShadingType 3/ColorSpace/DeviceRGB/Coords[20 50 10 90 50 10]/Function {function}>>>>"
+        )
+    }
+
+    const RED_TO_BLUE: &str = "<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>";
+
     #[test]
-    fn what_is_beyond_this_writer_is_drawn_whole() {
-        let shading = "/Shading<</S<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 200 0]\
-                       /Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>>>>>";
-        let d = page("/S sh 0 0 10 10 re f", shading, &[]);
+    fn shadings_are_gradients() {
+        let d = page("/L sh /R sh", &shadings(RED_TO_BLUE, true), &[]);
+        assert!(!d.beyond, "{}", d.svg);
+        assert!(!d.svg.contains("<image"), "{}", d.svg);
+        // (as many colours as it takes: two; the inner circle is the point
+        // that it would shrink to)
+        let line = "x1=\"0\" y1=\"0\" x2=\"200\" y2=\"0\" gradientTransform=\"matrix(1 0 0 -1 0 100)\">\
+                    <stop offset=\"0\" stop-color=\"#ff0000\"/><stop offset=\"1\" stop-color=\"#0000ff\"/><";
+        assert!(d.svg.contains(line), "{}", d.svg);
+        let round = "cx=\"50\" cy=\"50\" r=\"30\" gradientTransform=\"matrix(1 0 0 -1 0 100)\">\
+                     <stop offset=\"0.33333\" stop-color=\"#ff0000\"/><stop offset=\"1\" stop-color=\"#0000ff\"/><";
+        assert!(d.svg.contains(round), "{}", d.svg);
+        // Nothing is where a shading ends and does not go on.
+        let d = page("/L sh", &shadings(RED_TO_BLUE, false), &[]);
+        assert_eq!(d.svg.matches("stop-opacity=\"0\"").count(), 2, "{}", d.svg);
+        // The same one again is written once.
+        let d = page("/L sh /L sh", &shadings(RED_TO_BLUE, true), &[]);
+        assert_eq!(d.svg.matches("<linearGradient").count(), 1, "{}", d.svg);
+        assert_eq!(d.svg.matches("<path d").count(), 2, "{}", d.svg);
+    }
+
+    #[test]
+    fn a_colour_that_jumps_does_so_in_the_gradient() {
+        let one = |c: &str| format!("<</FunctionType 2/Domain[0 1]/C0[{c}]/C1[{c}]/N 1>>");
+        let jump = format!(
+            "<</FunctionType 3/Domain[0 1]/Bounds[.3]/Encode[0 1 0 1]/Functions[{}{}]>>",
+            one("1 0 0"),
+            one("0 0 1")
+        );
+        let d = page("/L sh", &shadings(&jump, true), &[]);
+        let at: Vec<f64> = (d.svg.split("offset=\"").skip(1))
+            .map(|t| t.split('"').next().unwrap().parse().unwrap())
+            .collect();
+        assert!(at.len() <= 6 && at.is_sorted(), "{at:?}");
+        for t in &at[1..at.len() - 1] {
+            assert!((t - 0.3).abs() < 0.001, "{at:?}");
+        }
+    }
+
+    #[test]
+    fn a_shading_that_is_no_gradient_is_a_picture() {
+        // (neither circle is in the other)
+        let d = page("/O sh", &shadings(RED_TO_BLUE, true), &[]);
+        assert!(!d.beyond && !d.svg.contains("Gradient"), "{}", d.svg);
+        assert_eq!(d.svg.matches("<image").count(), 1, "{}", d.svg);
+        assert!(d.svg.contains("<g clip-path"), "{}", d.svg);
+    }
+
+    /// A hatch whose tile, 5 a side, is larger than its step of 3.
+    fn hatch(paint: &str) -> String {
+        let t = "0 0 m 3.1 3.1 l S";
+        format!("<</PatternType 1/PaintType {paint}/TilingType 1/BBox[-1 -1 4 4]/XStep 3/YStep 3/Resources<<>>/Length {}>>stream\n{t}\nendstream", t.len())
+    }
+
+    #[test]
+    fn a_pattern_repeats_by_its_step() {
+        let r = "/Pattern<</P 5 0 R>>/ColorSpace<</C[/Pattern/DeviceRGB]>>";
+        let d = page(
+            "/C cs 1 0 0 /P scn 10 10 50 50 re f 0 0 1 /P scn 70 10 50 50 re f",
+            r,
+            &[&hatch("2")],
+        );
+        assert!(!d.beyond, "{}", d.svg);
+        let [red, blue]: [&str; 2] = (d.svg.split("<pattern").skip(1).collect::<Vec<_>>())
+            .try_into()
+            .unwrap();
+        assert!(d.svg.contains("stroke=\"#ff0000\"") && d.svg.contains("stroke=\"#0000ff\""));
+        for p in [red, blue] {
+            assert!(p.contains(" width=\"3\" height=\"3\""), "{p}");
+            // (what sticks out of the tiles to the left and below is in this one)
+            assert_eq!(
+                p.split("</pattern>")
+                    .next()
+                    .unwrap()
+                    .matches("<use")
+                    .count(),
+                4,
+                "{p}"
+            );
+        }
+        // Letters have it too, and those in a tile are no text.
+        let text = page(
+            "/Pattern cs /P scn BT /F 10 Tf 20 50 Td (ab) Tj ET",
+            &format!("{r}{HELV}"),
+            &[&hatch("1")],
+        );
+        assert!(!text.beyond, "{}", text.svg);
+        assert_eq!(text.svg.matches("fill=\"url(#").count(), 2, "{}", text.svg);
+        assert_eq!(text.rows.len(), 1);
+    }
+
+    #[test]
+    fn a_soft_mask_and_a_blend_mode_are_kept() {
+        let r = format!(
+            "{}/ExtGState<</M<</SMask<</S/Luminosity/G 5 0 R>>>>/N<</SMask/None>>/B<</BM/Multiply>>>>{HELV}",
+            shadings(RED_TO_BLUE, true)
+        );
+        let form = format!(
+            "<</Type/XObject/Subtype/Form/BBox[0 0 200 100]/Group<</S/Transparency/CS/DeviceGray>>/Resources<<{}{HELV}>>/Length 40>>stream\n{:40}\nendstream",
+            shadings(RED_TO_BLUE, true),
+            "/L sh BT /F 9 Tf 5 5 Td (no) Tj ET"
+        );
+        let d = page(
+            "/M gs 0 0 9 9 re f BT /F 10 Tf 20 50 Td (ab) Tj ET /N gs 20 0 9 9 re f",
+            &r,
+            &[&form],
+        );
+        assert!(!d.beyond, "{}", d.svg);
+        assert_eq!(d.svg.matches("<mask ").count(), 1, "{}", d.svg);
+        // (the letters in one go, and nothing after it)
+        assert_eq!(d.svg.matches(" mask=\"url(#").count(), 2, "{}", d.svg);
+        let words: Vec<_> = d
+            .rows
+            .iter()
+            .flat_map(|r| &r.words)
+            .map(|w| &*w.2)
+            .collect();
+        assert_eq!(words, ["ab"]);
+        assert_eq!(d.svg.matches("<g").count(), d.svg.matches("</g>").count());
+        assert!(!d.svg.contains("isolation"));
+        let d = page("/B gs 0 0 9 9 re f", &r, &[&form]);
         assert!(
-            d.svg.contains("Gradient") || d.svg.contains("<image"),
+            d.svg.contains("<g style=\"mix-blend-mode:multiply\"><path"),
             "{}",
             d.svg
         );
-        // …and the page's ink outside it is still there
+        assert!(d.svg.contains("isolation:isolate"), "{}", d.svg);
+    }
+
+    #[test]
+    fn what_is_beyond_this_writer_is_drawn_whole() {
+        // A line painted with a shading that is no gradient.
+        let r = format!("/Pattern<</P<</PatternType 2/Shading<</ShadingType 3/ColorSpace/DeviceRGB/Coords[20 50 10 90 50 10]/Function {RED_TO_BLUE}>>>>>>");
+        let d = page(
+            "/Pattern CS /P SCN 9 w 20 50 m 90 50 l S 0 0 10 10 re f",
+            &r,
+            &[],
+        );
+        assert!(d.beyond && d.svg.contains("<image"), "{}", d.svg);
+        // …and the page's other ink is still there
         assert!(d.svg.contains("<path"), "{}", d.svg);
+    }
+
+    #[test]
+    fn letters_of_a_line_share_its_height() {
+        let d = page("BT /F 10 Tf 20 50 Td (abab) Tj 5 Ts (cc) Tj ET", HELV, &[]);
+        assert_eq!(d.svg.matches("<use").count(), 6, "{}", d.svg);
+        assert_eq!(
+            d.svg.matches("<g transform=\"translate(0 ").count(),
+            1,
+            "{}",
+            d.svg
+        );
+        assert_eq!(d.svg.matches("\" y=\"").count(), 1 + 2, "{}", d.svg);
+        assert_eq!(d.svg.matches("<g").count(), d.svg.matches("</g>").count());
+        assert_eq!(
+            [0, 25, 26, 51, 52, 53, 103, 104, 2755].map(name).join(" "),
+            "a z A Z aa ab aZ ba ZZ"
+        );
+    }
+
+    #[test]
+    fn an_outline_goes_from_point_to_point() {
+        let of = |t: &str, n| path_data(&BezPath::from_svg(t).unwrap(), n);
+        assert_eq!(
+            of("M10 10L20 10L20 5L22 7ZM1 1L2 3", 0),
+            "M10 10h10v-5l2 2zm-9-9l1 2"
+        );
+        assert_eq!(
+            of("M0 0C1 2 3 4 5 6C6 5 8 9 9 9Q1 1 0 0", 1),
+            "M0 0c1 2 3 4 5 6 1-1 3 3 4 3q-8-8-9-9"
+        );
+        // Rounded where it is, not step by step.
+        assert_eq!(of("M0 0L.4 0L.8 0L1.2 0L1.6 0", 0), "M0 0l0 0h1l0 0h1");
+        assert_eq!(
+            of("M.25 -.25L.5 .5", 2),
+            "M.25-.25l.25.75".replace(".25.75", ".25 .75")
+        );
+        // Whatever it is written as, it is the same outline.
+        let mut long = BezPath::new();
+        long.move_to((3.0, 4.0));
+        for i in 0..200 {
+            let f = i as f64;
+            match i % 5 {
+                0 => long.line_to((f * 1.37, f.sin() * 90.0)),
+                1 => long.quad_to((f, 2.0), (f.cos() * 7.0, -f)),
+                2 => long.curve_to((f, 1.0), (-f, 9.5), (f * 0.01, 0.01 * f)),
+                3 => long.close_path(),
+                _ => long.move_to((f, f)),
+            }
+        }
+        let back = BezPath::from_svg(&path_data(&long, 3)).unwrap();
+        assert_eq!(back.elements().len(), long.elements().len());
+        let near = |a: Point, b: Point| a.distance(b) < 1e-3;
+        for (a, b) in long.elements().iter().zip(back.elements()) {
+            let same = match (*a, *b) {
+                (PathEl::MoveTo(a), PathEl::MoveTo(b)) | (PathEl::LineTo(a), PathEl::LineTo(b)) => {
+                    near(a, b)
+                }
+                (PathEl::QuadTo(a, p), PathEl::QuadTo(b, q)) => near(a, b) && near(p, q),
+                (PathEl::CurveTo(a, p, c), PathEl::CurveTo(b, q, d)) => {
+                    near(a, b) && near(p, q) && near(c, d)
+                }
+                (a, b) => a == b,
+            };
+            assert!(same, "{a:?} {b:?}");
+        }
     }
 
     #[test]

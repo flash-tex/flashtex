@@ -4603,6 +4603,108 @@ fn the_end_goes_on_from_the_old_run_when_the_aux_is_the_same() {
     }
 }
 
+/// LaTeX's tagging writes the structure of the whole document as raw objects
+/// at the very end, with no line read in between, and reads the date of a
+/// style sheet it attaches. The kept end (`end_kept`) goes on from after
+/// those objects (`Globals::note_raw_object`), and a date read is no
+/// obstacle while the file's time is what the old run read. Once the time
+/// moves, or the text has another page, the end re-runs. Every compile
+/// equals scratch runs, the PDF byte for byte.
+#[test]
+fn the_kept_end_goes_on_after_the_objects_written_at_the_end() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("end-objects");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    const OBJECTS: usize = 300;
+    let doc = |word: &str, extra: usize| -> String {
+        let mut s = format!(
+            "\\documentclass{{article}}\n\\newcount\\objs\\newcount\\root\n\
+             \\pdfobj reserveobjnum\\root=\\pdflastobj\n\
+             \\pdfcatalog{{/Things \\the\\root\\space 0 R}}\n\
+             \\def\\one{{\\advance\\objs 1 \\immediate\\pdfobj{{<</N \\the\\objs\\space\
+             /Of (\\pdffilemoddate{{style.css}})/Page \\the\\value{{page}}>>}}\\ifnum\\objs<{OBJECTS} \
+             \\expandafter\\one\\fi}}\n\
+             \\AddToHook{{enddocument/end}}{{\\one\\immediate\\pdfobj useobjnum\\root\
+             {{<</Last \\the\\pdflastobj\\space 0 R>>}}}}\n\\begin{{document}}\n"
+        );
+        for k in 0..60 + extra {
+            let w = if k == 5 { word } else { "alpha" };
+            s.push_str(&para(k, w));
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    let css = dir.join("style.css");
+    std::fs::write(&css, "p { color: black }\n").unwrap();
+    let date = |t: u64| {
+        let f = std::fs::File::options().write(true).open(&css).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(t))
+            .unwrap();
+    };
+    date(1_600_000_000);
+    // (every command a timed checkpoint, as above, and none where a page is
+    // built: one may stand after the objects here, where a paper has none)
+    let err = dir.with_extension("err");
+    let mut h = Host::start_full(
+        &e,
+        &dir,
+        &[],
+        &[
+            ("FLASHTEX_TIMED_S", "0.0000001"),
+            ("FLASHTEX_DENSE", "1"),
+            ("FLASHTEX_SEGMENT_S", "off"),
+            ("FLASHTEX_INCR_DEBUG", "1"),
+        ],
+        Stdio::from(std::fs::File::create(&err).unwrap()),
+    );
+    // How many checkpoints of the old run's end the last compile that
+    // converged went on after; 0 where the end re-ran.
+    let skipped = || -> usize {
+        let log = std::fs::read_to_string(&err).unwrap();
+        let l = log.lines().rfind(|l| l.starts_with("[incr] the end "));
+        let l = l.unwrap_or_else(|| panic!("no end: {log}"));
+        let ids = l
+            .strip_prefix("[incr] the end goes on from the old run's ")
+            .and_then(|r| r.split_once(", not "));
+        ids.map_or(0, |(new, old)| {
+            new.parse::<usize>().unwrap() - old.parse::<usize>().unwrap()
+        })
+    };
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("alpha", 0))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    for (word, extra, time, objects, what) in [
+        // (what the end took in the cold run depends on its length)
+        ("alphxa", 0, 0, None, "a letter"),
+        ("alpha", 0, 0, Some(true), "the letter deleted"),
+        ("alphxa", 0, 0, Some(true), "the letter again"),
+        ("alpha", 0, 1_600_000_100, Some(false), "the sheet touched"),
+        ("alphxa", 0, 0, Some(true), "a letter after it"),
+        ("alphxa", 40, 0, None, "more pages at the end"),
+        ("alpha", 40, 0, None, "a letter before them"),
+        ("alphxa", 40, 0, Some(true), "the letter back"),
+    ] {
+        if time != 0 {
+            date(time);
+        }
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word, extra))], what);
+        assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
+        if let Some(objects) = objects {
+            assert_ne!(field(&r, "converged_at"), "null", "{what}: {r}");
+            assert_eq!(field(&r, "end_kept"), objects.to_string(), "{what}: {r}");
+            let n = skipped();
+            assert_eq!(n >= OBJECTS, objects, "{what}: {n} skipped: {r}");
+        }
+    }
+}
+
 /// Review of #2859: after a run stopped at the requested page and kept by
 /// the next compile (`settle_paused`), the run that converges with it goes
 /// on to the rest of the document, not to `\end{document}` alone. It took a
