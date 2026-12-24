@@ -764,7 +764,8 @@ Deviations and follow-ups (not in P1):
 - The IME rule waits for the commit. The 2 s partial-apply bound of §2.4 is not implemented.
 - Not done yet: accessibility of remote carets (the rotor entry, the "Bob edited line 42" coalescing),
   follow mode, and per-file avatars in tabs.
-- New files, renames and deletes made during a session are not shared; the file map supports them.
+- New files, renames and deletes made by the host during a session: built (§10.5). A guest's are not
+  shared.
 - Not measured: the 30-minute ledger soak and LAN latency.
 
 Security review of P1 (fixed before merge):
@@ -871,3 +872,34 @@ had not been run when this was written.
 
 Not done: figures added by a guest, figures in a folder reached only through a link, and a
 per-figure progress bar. A large figure is held in memory while it arrives (at most 50 MiB).
+
+### 10.5 P2 project files: built (Mac), host to guests
+
+What is in (collab-v1 §7.8). The host's folder decides which text sources a session has. The project
+watcher's events start a link-free walk off the main thread (`CollabSources.scan`), and a pure
+tracker (`CollabSourceTracker`) compares what it finds with what is shared: files renamed (the same
+file on disk under another name, or the only copy of its text), deleted (missing for a second, since
+many programs save by removing the file and writing another), added, there again, or changed on disk
+while no editor shows them. The last was a gap before: a `git pull` on the host did not reach the
+session, and the next remote edit overwrote it. Renames made in the app are told to the session at
+once, so the tab never stops being shared. An open file's text, rename and deletion stay the app's
+business, as outside a session.
+
+A guest's copy follows: files move together, so two can swap names; tabs move with their files; a
+deleted file leaves with its tab. A file of the guest's own that stands in the way is renamed to
+`name (my copy).tex`, tab included: a tab bound to another file would send its text as an edit.
+
+Security: file-map operations from guests are still dropped (§10.3), and the host still writes only
+to paths its own disk gave it, now also only while a file is there, so an edit racing a deletion
+does not bring the file back. A guest holds every later name to the rules its copy was opened with
+(no dotfile, no `.toml`, no link on the path, no case or normalisation twin, the same caps); a name
+that fails is a file no longer shared. The main file is never removed from the copy, no other file
+takes its name, and it is only renamed within its folder.
+
+Limits: a file changed on the host's disk and by a guest in the same moment keeps the guest's text;
+nothing is shared from a folder reached through a link; the main file moved to another folder keeps
+its place for guests.
+
+Tests: 15 platform-free and session tests (`CollabSourcesTests`) and 7 controller tests
+(`LiveShareFilesTests`). When this was written both had passed on Linux, the controller's against
+stand-ins for the app's window and project types, and none had yet run on a Mac.

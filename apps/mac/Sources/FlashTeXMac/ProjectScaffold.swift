@@ -722,6 +722,7 @@ extension ProjectDocuments {
     func changeRefusal(for path: String) -> String? {
         if path == entryPath { return "\(path) is the entry document" }
         if let why = readOnlyNote(for: path) { return why }
+        if let why = model.liveShareChangeRefusal(for: path) { return why }
         if isDirty(path) { return "\(path) has unsaved edits; save them first (⌘S)" }
         return nil
     }
@@ -849,7 +850,7 @@ extension ProjectDocuments {
     // MARK: status
 
     private func noteCreate(_ o: CreateOutcome) -> CreateOutcome {
-        switch o { case .created(let p): noteStatus("created \(p)"); case .refused(let why): noteStatus(why) }
+        switch o { case .created(let p): noteStatus("created \(p)" + model.liveShareNewFileNote); case .refused(let why): noteStatus(why) }
         FlashTeXLog.write("project: " + status)
         return o
     }
