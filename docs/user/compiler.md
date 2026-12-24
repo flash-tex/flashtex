@@ -18,6 +18,7 @@ flashtex diff old.tex new.tex [-o d.pdf] # what changed, marked on the new PDF; 
 flashtex diff --git HEAD~3 [main.tex]   # a revision against the working tree, the repository untouched
 flashtex web main.tex                   # the paper as one web page, main.html
 flashtex accessible main.tex            # a tagged PDF for screen readers, and what is left for you to do
+flashtex image main.tex --figure fig:a -o a.svg  # one figure, a formula or a page as SVG or PNG
 flashtex bib main.tex [-o cited.bib]     # what is wrong with the works it cites; a .bib of just those
 flashtex count [main.tex]               # how many words, by section; no TeX needed
 flashtex fmt [main.tex|refs.bib|dir] [--check]   # indent and tidy the source, without changing the PDF
@@ -63,6 +64,8 @@ subcommands, its `--font-dir`, `--v2`, `--timing` and `--strict` flags, its
   is built next, and a host that crashes is started again at the next build.
 - `preview` shows the document in a web browser and updates it as you save;
   see [A live preview in the browser](#a-live-preview-in-the-browser).
+- `image` makes pictures of pages, figures and formulas; see
+  [As a picture](#a-page-a-figure-or-a-formula-as-a-picture).
 - `lsp` is for editors to start, not people; see
   [In your editor](#in-your-editor).
 - `diff` typesets two versions and shows what changed on the pages; see
@@ -193,6 +196,38 @@ when you ask: whoever has the page could read them.
 flashtex web talk.tex                  # to give away: no notes in it
 flashtex web talk.tex --notes -o my-talk.html   # to speak from
 ```
+
+### A page, a figure or a formula as a picture
+
+```sh
+flashtex image paper.tex --figure fig:setup -o setup.svg
+flashtex image --math '\int_0^\infty e^{-x^2}\,dx' -o integral.png
+flashtex image talk.tex --pages 1,4-6 -o slide.png
+flashtex image plot.pdf -o plot.svg
+```
+
+For slides, a web page, a poster or a message. The ending of `-o` says what to
+write. An **SVG** has the letters as shapes, so it needs no fonts and is sharp at
+any size. A **PNG** has 300 dots an inch, or `--dpi N`, and says so in the file, so
+that a word processor shows it as large as on paper. `--transparent` leaves out
+the white behind it.
+
+- `--figure LABEL` takes one figure or table of the paper, by its `\label`, without
+  its caption. A part of a figure (`subfigure`) can have its own.
+- `--math FORMULA` and `--tex LATEX` typeset what you give them. In a paper's folder,
+  or after its name, they do so with its packages, macros and fonts; elsewhere
+  with amsmath, amssymb, graphicx and xcolor. Write `'…'` around it, not `"…"`, so
+  that the shell leaves the backslashes alone.
+- Otherwise it takes the pages, all or `--pages 1,4-6`, each in a file of its own
+  when there are several: `slide-01.png`. `--crop` leaves out the empty space
+  around what a page has; its page number is part of that. A PDF that is there
+  needs no TeX.
+
+A figure or a formula is typeset by itself, after the paper's preamble: what the
+paper defines or counts after `\begin{document}` is not known there, so a `\ref`
+or `\cite` inside it is not resolved. When TeX finds an error in it, no picture is
+written. The paper itself is never changed. The exit status is 0, or 1 when
+there was an error.
 
 ### In your editor
 

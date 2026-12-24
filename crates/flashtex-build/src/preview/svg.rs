@@ -90,7 +90,7 @@ pub fn draw(page: &Page) -> Drawn {
             },
         )
     } else {
-        d.svg(Rect::new(0.0, 0.0, w, h), 1.0)
+        d.svg(Rect::new(0.0, 0.0, w, h), 1.0, true)
     };
     d.rows.retain_mut(|r| {
         r.words.retain(|w| !w.2.trim().is_empty());
@@ -102,6 +102,38 @@ pub fn draw(page: &Page) -> Drawn {
         #[cfg(test)]
         beyond: d.beyond,
     }
+}
+
+/// A part of the page as a picture of its own, as large as on paper (a point
+/// is 4/3 of a browser's pixels). `paper`: white behind it, else nothing.
+pub fn picture(page: &Page, area: Rect, paper: bool) -> String {
+    const SCALE: f64 = 4.0 / 3.0;
+    let mut d = Writer::default();
+    write(page, &mut d);
+    if !d.beyond {
+        return d.svg(area, SCALE, paper);
+    }
+    let (w, h) = size(page);
+    let whole = hayro_svg::convert(
+        page,
+        &RenderCache::new(),
+        &InterpreterSettings::default(),
+        &SvgRenderSettings {
+            bg_color: [255, 255, 255, if paper { 255 } else { 0 }],
+        },
+    );
+    if area == Rect::new(0.0, 0.0, w, h) {
+        return whole;
+    }
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\" width=\"{}\" height=\"{}\">{whole}</svg>",
+        area.x0,
+        area.y0,
+        area.width(),
+        area.height(),
+        area.width() * SCALE,
+        area.height() * SCALE,
+    )
 }
 
 /// Only the letters that start at these places of the page, and the lines
@@ -122,7 +154,7 @@ pub fn cut(page: &Page, letters: &[Point]) -> Option<String> {
     let mut d = cut(Some(area), true);
     write(page, &mut d);
     let area = d.cut.take()?.area?;
-    (!d.beyond).then(|| d.svg(area.inflate(5.0, 5.0), 1.6))
+    (!d.beyond).then(|| d.svg(area.inflate(5.0, 5.0), 1.6, true))
 }
 
 /// A part of a page being cut out.
@@ -344,7 +376,7 @@ fn paint_of(name: &str, c: [u8; 4]) -> String {
 
 impl Writer {
     /// What was written, as a picture of this part of the page.
-    fn svg(&self, area: Rect, scale: f64) -> String {
+    fn svg(&self, area: Rect, scale: f64, paper: bool) -> String {
         let [x, y, w, h] = [area.x0, area.y0, area.width(), area.height()].map(|v| {
             let mut n = String::new();
             num(&mut n, v, 3);
@@ -358,10 +390,16 @@ impl Writer {
             String::new()
         };
         let body = if self.blends { &body } else { &self.body };
+        let paper = match paper {
+            true => {
+                format!("<rect x=\"{x}\" y=\"{y}\" width=\"100%\" height=\"100%\" fill=\"#fff\"/>")
+            }
+            false => String::new(),
+        };
         format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" \
              viewBox=\"{x} {y} {w} {h}\" width=\"{wide}\" height=\"{high}\"><defs>{}</defs>\
-             <rect x=\"{x}\" y=\"{y}\" width=\"100%\" height=\"100%\" fill=\"#fff\"/>{}</svg>",
+             {paper}{}</svg>",
             self.defs, body
         )
     }

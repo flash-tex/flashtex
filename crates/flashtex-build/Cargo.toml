@@ -27,6 +27,9 @@ flashtex-project-manifest = { path = "../project-manifest" }
 # `flashtex preview`: PDF pages as SVG for the browser (all MIT OR
 # Apache-2.0; the same reader typst-host/ has through Typst).
 hayro-svg = "0.7.0"
+# `flashtex image`: pages as pixels, by the same reader.
+hayro = "0.7.1"
+png = "0.18"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 kurbo = "0.13"
 # `flashtex diff` reads the PDFs it compares (fonts' widths, the page tree)
