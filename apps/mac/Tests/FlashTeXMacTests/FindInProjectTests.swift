@@ -185,7 +185,9 @@ final class FindInProjectTests: XCTestCase {
         XCTAssertNil(m.pendingEdit)
         XCTAssertEqual(m.documents[0].text, "one two")
         XCTAssertEqual(state.note, "The search changed: check the new matches, then replace.")
-        _ = await state.searchNow()
+        // The refusal started that search; its matches can then be replaced.
+        for _ in 0 ..< 500 where state.searching || state.results?.query.text != "two" { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(state.hits.count, 1)
         await m.replaceInProject()
         XCTAssertEqual(m.pendingEdit?.nsRange, NSRange(location: 4, length: 3))
     }
