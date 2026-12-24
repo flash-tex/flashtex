@@ -365,10 +365,12 @@ class LogPipe:
 
     The pipe is an anonymous one and `path` a symbolic link to `/dev/fd/N`,
     its write end `wfd`, which the engine must inherit under that number
-    (`run_engine(pass_fds=(pipe.wfd,))`). It was a FIFO: on hosted Macs, 18
-    runs in 29 lost some of a log's 4,096-byte writes, pdfTeX's as often as
-    the engine's, though every write had succeeded, and P-T1 failed for it.
-    Another process that opens `path` now gets nothing of the log.
+    (`run_engine(pass_fds=(pipe.wfd,))`). It was a FIFO: on hosted Macs,
+    18 runs in 29 lost whole 4,096-byte blocks of a log, pdfTeX's as often
+    as the engine's, and P-T1 failed for it. Side by side on three of them,
+    six rounds each of the 91 fixtures, the FIFO failed 8 documents and this
+    pipe none. Why the FIFO loses them is not known; no other process was
+    seen with it open.
 
     The harness holds a write end of its own until the engine has exited
     (`__exit__`), so the reader sees the end of the log only then, whether
