@@ -2145,7 +2145,7 @@ fn new_cs_first_in_place(ops: &mut Vec<Op>) {
 /// refuses everything else a group could leave (an `\aftergroup` token,
 /// output, tracing).
 ///
-/// A global value from the state ([`by_value`]: a `\\let`'s meaning, a
+/// A global value from the state ([`by_value`]: a `\let`'s meaning, a
 /// shared glue) is the one where the group was when nothing in the group
 /// assigned what it reads before it; it is then made there, before what
 /// the group assigns after it. A group is replayed as recorded (its own
@@ -2175,49 +2175,154 @@ fn sa_loc(t: i32, n: i32) -> i32 {
 fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
     /// A group's `net`: its effect, or `None`.
     enum Net {
-        Done(Vec<Op>, IntSet),
+        Done(Vec<Op>),
         Failed,
     }
-    // (each `Begin`'s `End`; and, for each location a value from the
-    // state reads, where those operations are, in order: `walk`'s `kept`
-    // asks of an assignment whether one is in its group, not by a set made
-    // of the group's operations, which a picture's nested groups cost
-    // their depth times over, §19.18)
+    /// What the walks ask of the log, by where in it (§19.22).
+    struct Log<'a> {
+        ops: &'a [Op],
+        /// Each `Begin`'s `End` (`usize::MAX`: none).
+        end: Vec<usize>,
+        /// Of each location a value from the state reads: where.
+        at: IntMap<At>,
+        /// Whether each operation assigns one of those.
+        read: Vec<bool>,
+        /// Where each box register is assigned (when the log has a
+        /// `BoxDim`, which changes the box a register holds then).
+        boxes: IntMap<Vec<usize>>,
+        sparse: bool,
+    }
+    /// One location's operations, in order.
+    #[derive(Default)]
+    struct At {
+        /// The values from the state that read it.
+        reads: Vec<usize>,
+        /// Its assignments.
+        writes: Vec<usize>,
+        /// A `\let` is among `reads`.
+        by_let: bool,
+    }
+    /// Whether one of the positions `at` is past `b` and before `e`.
+    fn between(at: &[usize], b: usize, e: usize) -> bool {
+        at.get(at.partition_point(|&j| j <= b))
+            .is_some_and(|&j| j < e)
+    }
+    impl Log<'_> {
+        /// Whether an operation between `b` and `i` assigns `p`, a
+        /// location some value from the state reads.
+        fn assigned(&self, p: i32, b: usize, i: usize) -> bool {
+            self.at.get(&p).is_some_and(|a| between(&a.writes, b, i))
+        }
+        /// (a value from the state is the group's entry state's when nothing
+        /// in the group assigned what it reads before it: it is then made
+        /// where the group was, before what the group assigns after it)
+        fn from_entry(&self, v: &Val, b: usize, i: usize) -> bool {
+            match v {
+                Val::LetCs(q) => !self.assigned(*q, b, i),
+                Val::GlueFrom(a, _) => *a > 0 && !self.assigned(*a, b, i),
+                _ => true,
+            }
+        }
+        /// `o`, at `i` in the group ops[b] begins, by a value that is not
+        /// the group's own; `None` when it has none.
+        fn resolve(&self, o: &Op, b: usize, i: usize, cur: &IntMap<(i32, Val)>) -> Option<Op> {
+            let Op::Def { p, kind, v, .. } = o else {
+                return Some(o.clone());
+            };
+            if self.from_entry(v, b, i) {
+                return Some(o.clone());
+            }
+            let Val::LetCs(q) = v else {
+                return None;
+            };
+            if !self.sparse {
+                return None;
+            }
+            let (t, v) = cur.get(q)?;
+            self.from_entry(v, b, i).then(|| Op::Def {
+                p: *p,
+                t: *t,
+                v: v.clone(),
+                kind: *kind,
+            })
+        }
+        /// Whether a `\let` reads `p`.
+        fn by_let(&self, p: i32) -> bool {
+            self.at.get(&p).is_some_and(|a| a.by_let)
+        }
+    }
+    // (`walk`'s `kept` and a group's `net` ask of a location whether an
+    // operation between two others reads or assigns it: by its positions,
+    // not by a set made of each group's operations, which a picture's
+    // nested groups cost their depth times over, §19.18. Only locations
+    // that a value from the state reads are ever asked about, few of a
+    // log's, §19.22)
     let n = ops.len();
-    let mut end = vec![usize::MAX; n];
+    let mut log = Log {
+        ops,
+        end: vec![usize::MAX; n],
+        at: IntMap::default(),
+        read: vec![false; n],
+        boxes: IntMap::default(),
+        sparse,
+    };
     let mut stack = vec![];
-    let mut reads: IntMap<Vec<usize>> = IntMap::default();
+    let mut box_dims = false;
     for (i, o) in ops.iter().enumerate() {
         match o {
             Op::Begin(_) => stack.push(i),
             Op::End => {
                 if let Some(b) = stack.pop() {
-                    end[b] = i;
+                    log.end[b] = i;
                 }
             }
             Op::Def {
                 v: Val::LetCs(q), ..
-            } => reads.entry(*q).or_default().push(i),
+            } => {
+                let a = log.at.entry(*q).or_default();
+                a.reads.push(i);
+                a.by_let = true;
+            }
             Op::Def {
                 v: Val::GlueFrom(a, _),
                 ..
-            } if *a > 0 => reads.entry(*a).or_default().push(i),
+            } if *a > 0 => log.at.entry(*a).or_default().reads.push(i),
+            Op::BoxDim { .. } => box_dims = true,
             _ => {}
         }
     }
+    if !log.at.is_empty() || box_dims {
+        for (i, o) in ops.iter().enumerate() {
+            match o {
+                Op::Def { p, .. } => {
+                    if let Some(a) = log.at.get_mut(p) {
+                        a.writes.push(i);
+                        log.read[i] = true;
+                    }
+                    if box_dims && (BOX_BASE..BOX_BASE + 256).contains(p) {
+                        log.boxes.entry(*p - BOX_BASE).or_default().push(i);
+                    }
+                }
+                Op::Sa { t, n, .. } if box_dims && *t == BOX_VAL => {
+                    log.boxes.entry(*n).or_default().push(i);
+                }
+                _ => {}
+            }
+        }
+    }
+    let log = &log;
     // The net global assignments of the group ops[b] begins, in the order
-    // of their last assignment, and every location it assigned; `None`
-    // when it is replayed as recorded. Each group's is made once (§19.15):
+    // of their last assignment; `None` when it is replayed as recorded. Each group's is made once (§19.15):
     // `memo` keeps a group's until the group around it takes it, or, where
     // that one is replayed as recorded, until `walk` does; and every group
     // found `None`. (Made again at each level, a picture's groups inside
     // one replayed as recorded cost their depth times over.)
-    fn net(ops: &[Op], end: &[usize], b: usize, sparse: bool, memo: &mut IntMap<Net>) -> bool {
+    fn net(log: &Log, b: usize, memo: &mut IntMap<Net>) -> bool {
         if let Some(m) = memo.get(&(b as i32)) {
-            return matches!(m, Net::Done(..));
+            return matches!(m, Net::Done(_));
         }
         let mut inner = vec![];
-        let r = net_of(ops, end, b, sparse, memo, &mut inner);
+        let r = net_of(log, b, memo, &mut inner);
         let done = r.is_some();
         if done {
             // (taken: `walk` never reads inside a group taken by its effect)
@@ -2225,24 +2330,16 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                 memo.remove(&(i as i32));
             }
         }
-        memo.insert(
-            b as i32,
-            match r {
-                Some((v, t)) => Net::Done(v, t),
-                None => Net::Failed,
-            },
-        );
+        memo.insert(b as i32, r.map_or(Net::Failed, Net::Done));
         done
     }
     fn net_of(
-        ops: &[Op],
-        end: &[usize],
+        log: &Log,
         b: usize,
-        sparse: bool,
         memo: &mut IntMap<Net>,
         inner: &mut Vec<usize>,
-    ) -> Option<(Vec<Op>, IntSet)> {
-        let e = end[b];
+    ) -> Option<Vec<Op>> {
+        let e = log.end[b];
         if e == usize::MAX {
             return None;
         }
@@ -2251,25 +2348,11 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         // makes 10^5 assignments to a few thousand locations)
         let mut last: Vec<Option<Op>> = vec![];
         let mut at: IntMap<usize> = IntMap::default();
-        // (a value from the state is the group's entry state's when nothing
-        // in the group assigned what it reads before it: it is then made
-        // where the group was, before what the group assigns after it)
-        let mut touched = IntSet::default();
-        let from_entry = |o: &Op, touched: &IntSet| match o {
-            Op::Def {
-                v: Val::LetCs(q), ..
-            } => !touched.contains(q),
-            Op::Def {
-                v: Val::GlueFrom(a, _),
-                ..
-            } => *a > 0 && !touched.contains(a),
-            _ => true,
-        };
-        let put = |p: i32, o: &Op, last: &mut Vec<Option<Op>>, at: &mut IntMap<usize>| {
+        let put = |p: i32, o: Op, last: &mut Vec<Option<Op>>, at: &mut IntMap<usize>| {
             if let Some(i) = at.insert(p, last.len()) {
                 last[i] = None;
             }
-            last.push(Some(o.clone()));
+            last.push(Some(o));
         };
         // (a span's, §19.5: `cur` holds what each control sequence the
         // group assigned holds now, as a value; a `\let` from one of them
@@ -2277,60 +2360,31 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         // it has then. Two locations that shared a token list then hold
         // equal lists: a memory difference only, DESIGN.md §1.1. pgfplots'
         // `\global\let`s of macros its group defined kept every plot's
-        // outermost group whole)
-        let mut cur: IntMap<Op> = IntMap::default();
-        let resolve = |o: &Op, touched: &IntSet, cur: &IntMap<Op>| -> Option<Op> {
-            if from_entry(o, touched) {
-                return Some(o.clone());
-            }
-            let Op::Def {
-                p,
-                kind,
-                v: Val::LetCs(q),
-                ..
-            } = o
-            else {
-                return None;
-            };
-            if !sparse {
-                return None;
-            }
-            let Some(Op::Def { t, v, .. }) = cur.get(q) else {
-                return None;
-            };
-            let r = Op::Def {
-                p: *p,
-                t: *t,
-                v: v.clone(),
-                kind: *kind,
-            };
-            from_entry(&r, touched).then_some(r)
-        };
+        // outermost group whole. Only what a `\let` reads is held)
+        let mut cur: IntMap<(i32, Val)> = IntMap::default();
         // (does the group assign box register `n`? a `BoxDim` changes the
         // box it holds then)
-        let assigns_box = |n: i32| {
-            ops[b + 1..e].iter().any(|o| match o {
-                Op::Def { p, .. } => n < 256 && *p == BOX_BASE + n,
-                Op::Sa { t, n: m, .. } => *t == BOX_VAL && *m == n,
-                _ => false,
-            })
-        };
+        let assigns_box = |n: i32| log.boxes.get(&n).is_some_and(|w| between(w, b, e));
         let mut i = b + 1;
         while i < e {
-            match &ops[i] {
+            match &log.ops[i] {
                 Op::Begin(_) => {
-                    if !net(ops, end, i, sparse, memo) {
+                    if !net(log, i, memo) {
                         return None;
                     }
                     inner.push(i);
-                    let Some(Net::Done(v, t)) = memo.get(&(i as i32)) else {
+                    let Some(Net::Done(v)) = memo.get(&(i as i32)) else {
                         unreachable!()
                     };
+                    // (what the inner group assigns only locally holds
+                    // again what it held before it)
                     for o in v {
-                        let o = resolve(o, &touched, &cur)?;
+                        let o = log.resolve(o, b, i, &cur)?;
                         let p = match &o {
-                            Op::Def { p, .. } => {
-                                cur.insert(*p, o.clone());
+                            Op::Def { p, t, v, .. } => {
+                                if log.sparse && log.by_let(*p) {
+                                    cur.insert(*p, (*t, v.clone()));
+                                }
                                 *p
                             }
                             Op::Sa { t, n, .. } => sa_loc(*t, *n),
@@ -2338,58 +2392,50 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                                 if assigns_box(*n) {
                                     return None;
                                 }
-                                last.push(Some(o.clone()));
+                                last.push(Some(o));
                                 continue;
                             }
                             _ => unreachable!(),
                         };
-                        put(p, &o, &mut last, &mut at);
+                        put(p, o, &mut last, &mut at);
                     }
-                    // (a location the inner group assigned only locally
-                    // holds again what it held before it)
-                    touched.extend(t.iter().copied());
-                    i = end[i] + 1;
+                    i = log.end[i] + 1;
                     continue;
                 }
+                // (a local assignment to what no value from the state reads:
+                // the group's end takes it back)
+                Op::Def { kind, .. } if *kind <= 1 && !log.read[i] => {}
                 Op::Def { p, kind, t, v } => {
-                    // (a list made here: named by where, for its sharers)
-                    let made;
-                    let o = match v {
-                        Val::FreshList(l) if sparse => {
-                            made = Op::Def {
-                                p: *p,
-                                t: *t,
-                                v: Val::Shared(i as u32, l.clone()),
-                                kind: *kind,
-                            };
-                            &made
-                        }
-                        _ => &ops[i],
+                    let r = match v {
+                        // (a list made here: named by where, for its sharers)
+                        Val::FreshList(l) if log.sparse => Some(Op::Def {
+                            p: *p,
+                            t: *t,
+                            v: Val::Shared(i as u32, l.clone()),
+                            kind: *kind,
+                        }),
+                        _ => log.resolve(&log.ops[i], b, i, &cur),
                     };
-                    let r = resolve(o, &touched, &cur);
+                    if log.sparse && log.read[i] && log.by_let(*p) {
+                        match &r {
+                            Some(Op::Def { t, v, .. }) => {
+                                cur.insert(*p, (*t, v.clone()));
+                            }
+                            _ => {
+                                cur.remove(p);
+                            }
+                        }
+                    }
                     if *kind > 1 {
-                        put(*p, r.as_ref()?, &mut last, &mut at);
+                        put(*p, r?, &mut last, &mut at);
                     }
-                    match r {
-                        Some(r) if sparse => {
-                            cur.insert(*p, r);
-                        }
-                        _ => {
-                            cur.remove(p);
-                        }
-                    }
-                    touched.insert(*p);
                 }
-                Op::Sa { t, n, v, kind } if sparse => {
-                    if *kind > 1 {
-                        if !by_value(v) {
-                            return None;
-                        }
-                        put(sa_loc(*t, *n), &ops[i], &mut last, &mut at);
+                Op::Sa { t, n, v, kind } if *kind > 1 => {
+                    if !log.sparse || !by_value(v) {
+                        return None;
                     }
-                    touched.insert(sa_loc(*t, *n));
+                    put(sa_loc(*t, *n), log.ops[i].clone(), &mut last, &mut at);
                 }
-                Op::Sa { kind, .. } if *kind > 1 => return None,
                 Op::Sa { .. } => {}
                 Op::BoxDim { n, .. } => {
                     // (no group takes it back: it stays, in its order
@@ -2398,66 +2444,48 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                     if assigns_box(*n) {
                         return None;
                     }
-                    last.push(Some(ops[i].clone()));
+                    last.push(Some(log.ops[i].clone()));
                 }
                 Op::NewCs { .. } | Op::End | Op::AfterGroup(_) => return None,
             }
             i += 1;
         }
-        Some((last.into_iter().flatten().collect(), touched))
+        Some(last.into_iter().flatten().collect())
     }
     // `kept`: inside a group replayed as recorded, the group (its `Begin`
     // and its `End`; `None` at the call's level). There a local assignment
     // to a location no value from the state reads anywhere in the group is
     // left out: the group's `unsave` takes it back, and nothing in the
     // group reads it.
-    #[allow(clippy::too_many_arguments)]
     fn walk(
-        ops: &[Op],
-        end: &[usize],
-        reads: &IntMap<Vec<usize>>,
+        log: &Log,
         from: usize,
         to: usize,
         kept: Option<(usize, usize)>,
         out: &mut Vec<Op>,
-        sparse: bool,
         memo: &mut IntMap<Net>,
     ) {
         let mut i = from;
         while i < to {
-            match &ops[i] {
-                Op::Begin(_) if end[i] != usize::MAX => {
-                    net(ops, end, i, sparse, memo);
+            match &log.ops[i] {
+                Op::Begin(_) if log.end[i] != usize::MAX => {
+                    let e = log.end[i];
+                    net(log, i, memo);
                     match memo.remove(&(i as i32)) {
-                        Some(Net::Done(v, _)) => out.extend(v),
+                        Some(Net::Done(v)) => out.extend(v),
                         _ => {
-                            out.push(ops[i].clone());
-                            walk(
-                                ops,
-                                end,
-                                reads,
-                                i + 1,
-                                end[i],
-                                Some((i, end[i])),
-                                out,
-                                sparse,
-                                memo,
-                            );
+                            out.push(log.ops[i].clone());
+                            walk(log, i + 1, e, Some((i, e)), out, memo);
                             out.push(Op::End);
                         }
                     }
-                    i = end[i] + 1;
+                    i = e + 1;
                     continue;
                 }
                 Op::Def { p, kind, .. }
                     if *kind <= 1
                         && kept.is_some_and(|(b, e)| {
-                            // (no read of `p` between the group's `Begin`
-                            // and its `End`)
-                            reads.get(p).is_none_or(|at| {
-                                let k = at.partition_point(|&j| j <= b);
-                                k == at.len() || at[k] >= e
-                            })
+                            !log.read[i] || log.at.get(p).is_none_or(|a| !between(&a.reads, b, e))
                         }) => {}
                 o => out.push(o.clone()),
             }
@@ -2466,23 +2494,23 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
     }
     let mut out = Vec::with_capacity(n);
     let mut memo = IntMap::default();
-    walk(ops, &end, &reads, 0, n, None, &mut out, sparse, &mut memo);
+    walk(log, 0, n, None, &mut out, &mut memo);
     if sparse {
         // (a list only one operation holds is its own)
-        let mut uses: HashMap<u32, u32> = HashMap::new();
+        let mut uses: IntMap<u32> = IntMap::default();
         for o in &out {
             if let Op::Def {
                 v: Val::Shared(id, _),
                 ..
             } = o
             {
-                *uses.entry(*id).or_default() += 1;
+                *uses.entry(*id as i32).or_default() += 1;
             }
         }
         for o in &mut out {
             if let Op::Def { v, .. } = o {
                 if let Val::Shared(id, l) = v {
-                    if uses[id] == 1 {
+                    if uses[&(*id as i32)] == 1 {
                         *v = Val::FreshList(l.clone());
                     }
                 }
@@ -5244,7 +5272,7 @@ impl Globals {
     /// from a parameter of the macro the call is in (`\\let#1= ` as the
     /// body's end, called as `\\measure\\x#1`, expl3's `\\cs_set_eq:NN`): its
     /// `out_param` pushes the argument's list at the body's old level, and
-    /// the recording took the value `\\let` read there as its own (lane
+    /// the recording took the value `\let` read there as its own (lane
     /// AUDIT-MATH).
     #[cold]
     #[inline(never)]
@@ -6486,7 +6514,7 @@ impl Globals {
 
     /// Whether every token left in the input levels from the body's on is a
     /// control sequence that means `\\fi` now (a primitive's location, or a
-    /// `\\let` of it), and no level is a file or an alignment template.
+    /// `\let` of it), and no level is a file or an alignment template.
     fn bm_only_fis_left(&self, base: i32) -> bool {
         (base..=self.input_ptr).all(|j| {
             let l = if j == self.input_ptr {

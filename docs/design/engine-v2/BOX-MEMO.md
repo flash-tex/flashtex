@@ -2571,7 +2571,8 @@ in 4,477, 188, 75 and 532 entries verified (40, 26, 54 and 0 of them spans).
 **Candidates** (each under about 3% of a first key, or a large rewrite of the log):
 - `compress_groups_with`: 0.46 G of DSP's remaining 2.30 G extra (20%, 3.8% of the first key),
   0.22 of M3P21's 0.75, 0.52 of tikz4n's 2.14: the touched sets and per-group maps of `net_of`.
-  Making it cheaper means compressing as the log is made, the rewrite §19.20 dropped.
+  Making it cheaper means compressing as the log is made, the rewrite §19.20 dropped. (Halved
+  without it: §19.22.)
 - What remains per token: skipped text through `get_next` (`pass_text` +0.30 G on DSP) and the
   slow hook (0.35 G, K3's meanings 0.21 G of it).
 - The registered calls' K3 meanings (`bm_meaning`'s vectors grown by push): about 1%.
@@ -2581,6 +2582,33 @@ Tests:
 - `the_read_set_locations_are_the_list_sorted_down_as_before`
 - `a_registers_key_names_it_alone`
 - `a_list_made_at_its_size_holds_what_bm_tokens_reads`
+
+### 19.22 A span's log compressed without a set per group (2026-12-24)
+
+`net_of` made two things for each group of a log: the set of every location the group assigned
+(taken over by the group around it), and a map of what each holds now. Both are only ever asked
+about a location that some value from the state reads: a `\let`'s source, or a glue's. Those are
+few, and known from one pass over the log. So now:
+- each such location's reads and assignments are listed by position once for the log, and "did this
+  group assign it before here?" is a binary search in that list;
+- the map of what a location holds is kept only for a `\let`'s sources;
+- a local assignment to any other location, most of a picture's log, is passed over with one test;
+- which box registers a group assigns is asked the same way (it was a scan of the whole group for
+  each `BoxDim`).
+
+The log it gives is the same operation for operation: `groups_compress_as_before_their_nets_were_kept`
+compares it with the pre-§19.15 function on 20,000 random logs, sparse and not.
+
+`compress_groups_with` on the DSP lecture's first key: 0.47 → 0.24 G instructions. First key at
+the first place, spans on, driven and counted as in §19.21 (less the noise named there):
+
+| | DSP | M3P21 | tikz4n | ra |
+|---|---|---|---|---|
+| before | 11.60 | 3.72 | 7.84 | 0.96 |
+| after | 11.37 (−1.9%) | 3.60 (−3.2%) | 7.53 (−4.0%) | 0.95 (−0.1%) |
+
+At the second place DSP's first key costs 1.6% less and M3P21's 3.5%; DSP's first revert 1.5%.
+Every other compile moves by at most 0.1%, except tikz4n's, of 0.25 G each: −0.8% to +0.8%.
 
 ## 20. Review 2026-11-01: four state reads no key held (lane REVIEW-BOXMEMO)
 
