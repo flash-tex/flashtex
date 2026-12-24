@@ -604,7 +604,9 @@ fn typeset(
         }
         st.old = !pdf.is_some_and(|b| st.doc.show(b));
         st.took = began.elapsed();
-        st.messages.clone_from(&messages);
+        // (what the next pass may put right is said when there is none)
+        let said = (messages.iter()).filter(|m| settled || !m.passes());
+        st.messages = said.cloned().collect();
         st.edited = (places.iter()).find_map(|(f, line, col)| st.doc.shown(f, *line, *col));
         st.asked = false;
         st.after = after;
@@ -662,6 +664,13 @@ impl Message {
             place,
             until: d.range.and_then(|r| usize::try_from(r.1).ok()),
         })
+    }
+
+    /// Whether another pass of TeX can put it right by itself.
+    fn passes(&self) -> bool {
+        ["latex/undefined-reference", "latex/undefined-citation"].contains(&self.code.as_str())
+            || self.text.contains("There were undefined")
+            || self.text.contains("may have changed")
     }
 
     pub fn plain(text: String) -> Message {

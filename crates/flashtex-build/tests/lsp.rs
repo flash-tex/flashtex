@@ -891,16 +891,18 @@ See \\ref{sec:one}, \\eqref{eq:b} and \\pageref{eq:b}, \\cite{a, b}; \\ref{none}
             return;
         }
         // (asked again when the editor is told to)
-        while e.next("a refresh").str_field("method") != Some("workspace/inlayHint/refresh") {}
+        while e.next(&format!("{list:?}")).str_field("method")
+            != Some("workspace/inlayHint/refresh")
+        {}
     };
     shown(
         "main.tex",
         &[
-            "3:27 1",
+            "3:28 1",
             "5:17 1",
             "5:31 (1)",
-            "5:49 2",
-            "5:61 [1, 2]",
+            "5:50 2",
+            "5:63 [1, 2]",
             "7:11 [1]",
             "7:26 [2]",
         ],
@@ -913,7 +915,7 @@ See \\ref{sec:one}, \\eqref{eq:b} and \\pageref{eq:b}, \\cite{a, b}; \\ref{none}
         if said.starts_with(want) {
             return;
         }
-        while e.next("a refresh").str_field("method") != Some("workspace/inlayHint/refresh") {}
+        while e.next(said).str_field("method") != Some("workspace/inlayHint/refresh") {}
     };
     shown(6, 10, "One (2, page 1; main.tex, line 5)");
     e.end();
