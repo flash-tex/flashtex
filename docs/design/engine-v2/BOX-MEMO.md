@@ -2462,7 +2462,7 @@ Tests:
 - `the_stores_lists_are_held_once`
 - `a_log_is_given_up_where_it_was_with_vectors`
 
-### 19.21 The first key at a picture: what it costs and four cuts (2026-12-24)
+### 19.21 The first key at a picture: what it costs, and three changes (2026-12-24)
 
 A first key at a new place records the pictures it re-typesets (§19.14, and the tail's, §19.17): on
 §19.17's M3P21 it took 4.86 G instructions against 3.28 spans off (1.48×). Measured in the socket

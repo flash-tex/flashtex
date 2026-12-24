@@ -443,7 +443,7 @@ impl LocSet {
         if self.bits.is_empty() {
             self.list.push(p);
             if self.list.len() >= Self::LIST {
-                self.to_bits();
+                self.spill();
             }
             return;
         }
@@ -458,8 +458,9 @@ impl LocSet {
         }
     }
 
+    /// The list, past [`LocSet::LIST`] values, becomes the bit set.
     #[cold]
-    fn to_bits(&mut self) {
+    fn spill(&mut self) {
         self.bits = vec![0; (k::eqtb_top as usize + 1).div_ceil(64)];
         for p in std::mem::take(&mut self.list) {
             self.set(p);
@@ -9840,7 +9841,7 @@ mod tests {
             MAX_LIST + 9,
         ] {
             for i in 0..n {
-                let q = (base + i) as usize;
+                let q = base + i;
                 g.mem[q].set_hh_lh(0x100 + (i as i32 % 5000));
                 g.mem[q].set_hh_rh(if i + 1 < n { (base + i + 1) as i32 } else { 0 });
             }
