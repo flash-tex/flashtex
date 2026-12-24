@@ -337,8 +337,8 @@ fn outline(pdf: &Pdf) -> Vec<(usize, String, Vec<u8>)> {
 /// A PDF's text string.
 fn text(b: &[u8]) -> String {
     if let Some(wide) = b.strip_prefix(&[0xfe, 0xff]) {
-        let units: Vec<u16> = (wide.chunks_exact(2))
-            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+        let units: Vec<u16> = (wide.as_chunks().0.iter())
+            .map(|c| u16::from_be_bytes(*c))
             .collect();
         return String::from_utf16_lossy(&units);
     }
