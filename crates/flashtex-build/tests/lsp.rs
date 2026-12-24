@@ -498,6 +498,32 @@ trailer <</Root 1 0 R>>
 }
 
 #[test]
+fn the_outline_has_each_sections_words() {
+    let main = "\\documentclass{article}
+\\begin{document}
+\\section{Two words}\\label{sec:a}
+Now $x$ three here.
+\\subsection{B}
+\\end{document}
+";
+    let mut e = Editor::start("words", None, &[("main.tex", main)]);
+    e.open("main.tex");
+    let file = json(&format!(
+        r#"{{"textDocument":{{"uri":"{}"}}}}"#,
+        e.uri("main.tex")
+    ));
+    let parts = e.ask("textDocument/documentSymbol", file);
+    let a = &parts.as_array().unwrap()[0];
+    assert_eq!(a.str_field("name"), Some("Two words"));
+    assert_eq!(a.str_field("detail"), Some("6 words"));
+    let inside = a.get("children").and_then(Json::as_array).unwrap();
+    let said: Vec<_> = inside.iter().map(|p| p.str_field("detail")).collect();
+    // (a label has none)
+    assert_eq!(said, [Some(""), Some("1 word")]);
+    e.end();
+}
+
+#[test]
 fn what_is_typed_is_typeset_and_never_written() {
     let Some(host) = ready() else { return };
     let mut e = Editor::start("typed", Some(&host), &FILES);
