@@ -849,7 +849,7 @@ class Corpus(unittest.TestCase):
                 return 0, False
             try:
                 capture.run_engine, capture.MAX_LOG_BYTES = engine, 1000
-                for stream in (False, "pipe", "fingerprint"):  # a file, then a named pipe the stub writes into
+                for stream in (False, "pipe", "fingerprint"):  # a file, then a pipe the stub writes into
                     cap = capture.capture(os.path.join(d, "main.tex"), "/stub", d, stream=stream)
                     self.assertEqual((cap.log, cap.boxes, cap.complete), (None, None, True))
                     self.assertGreater(cap.size, 5000)
@@ -1332,7 +1332,7 @@ class PTSummary(unittest.TestCase):
             tiers.oracle = lambda *a, **k: ({"ok": True, "log_chars": 50 << 30}, None, "ref.pdf")
             self.assertIsNone(parity.pt1_skip_reason(doc, cfg))  # too big to hold is no reason to skip
             stream, timeout = parity.pt1_plan(doc, cfg, None)
-            self.assertEqual(stream, "fingerprint")  # the candidate's log: a named pipe, streamed from byte 0
+            self.assertEqual(stream, "fingerprint")  # the candidate's log: a pipe, streamed from byte 0
             self.assertEqual(timeout, (50 << 30) // tiers.PT1_MIN_RATE + 1)  # the limit grows with the log
             skip = parity.pt1_skip_reason(doc, dict(cfg, pt1_skip=["arxiv/d"]))
             self.assertEqual(skip, {"why": "not evaluated: listed in --pt1-skip", "traced_oracle": False})
@@ -1361,6 +1361,9 @@ class PTSummary(unittest.TestCase):
         pt = {"P-T1": False, "pt1": {"boxes_equal": False, "first_shipout": 3, "shipouts": [4, 4],
                                      "box_line": {"line": 9}}}
         self.assertEqual(parity.pt_where(pt), "P-T1: shipout 3 of [4, 4], box line 9")
+        self.assertEqual(parity.pt_lines(pt), [])  # no text recorded
+        pt["pt1"]["box_line"].update(oracle="a\\b", candidate="<end of log>")
+        self.assertEqual(parity.pt_lines(pt), [r"oracle: 'a\\\\b'", "candidate: '<end of log>'"])
 
 
 PDFTEX = tiers.DEFAULT_ORACLE if os.path.isfile(tiers.DEFAULT_ORACLE) else None
@@ -2581,7 +2584,7 @@ class PTStream(unittest.TestCase):
         p = os.path.join(d, "main.log")
         with pt1stream.LogPipe(p, d, budget) as pipe:
             subprocess.run([sys.executable, "-c", "import os, sys\np = sys.argv[1]\n" + body, p], check=True,
-                           timeout=120)
+                           timeout=120, pass_fds=(pipe.wfd,))
         return pipe, p
 
     def test_log_pipe_reads_what_the_engine_writes(self):
@@ -2604,6 +2607,19 @@ class PTStream(unittest.TestCase):
             pipe, p = self.pipe_run(d, "os.remove(p); open(p, 'w').write('**x\\n')", 4096)
             self.assertTrue(pipe.replaced)  # a file where the pipe was: the capture reads the file
             self.assertTrue(os.path.isfile(p))
+
+    def test_nobody_else_can_take_the_log(self):
+        # Hosted Macs lost whole writes of a log that was a FIFO, which any process may open by its name.
+        with tempfile.TemporaryDirectory() as d:
+            p, text = os.path.join(d, "main.log"), b"".join(b"line %d\n" % i for i in range(200000))
+            code = ("import sys\nf = open(sys.argv[1], 'wb', 0)\nfor i in range(0, 200000, 100):\n"
+                    "    f.write(b''.join(b'line %d\\n' % j for j in range(i, i + 100)))\n")
+            reader = "import sys\ntry: print(len(open(sys.argv[1], 'rb').read()))\nexcept OSError: print(0)"
+            with pt1stream.LogPipe(p, d, 0) as pipe:
+                other = subprocess.Popen([sys.executable, "-c", reader, p], stdout=subprocess.PIPE)
+                subprocess.run([sys.executable, "-c", code, p], check=True, timeout=120, pass_fds=(pipe.wfd,))
+                self.assertEqual(other.communicate(timeout=60)[0].strip(), b"0")
+            self.assertEqual(bytes(pipe.raw), text)
 
 
 class PTStreamTexmfvar(unittest.TestCase):
@@ -2751,7 +2767,7 @@ class PTStreamTexmfvar(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("FLASHTEX_PT1_BIG_GB"), "set FLASHTEX_PT1_BIG_GB=N to stream two N GB logs")
 class PTStreamBig(unittest.TestCase):
-    """Multi-gigabyte synthetic logs through a real named pipe, in constant
+    """Multi-gigabyte synthetic logs through a real pipe, in constant
     memory (measure it: /usr/bin/time -l python3 -m unittest
     test_parity.PTStreamBig). Nothing is written to disk."""
 

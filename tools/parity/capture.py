@@ -728,19 +728,21 @@ def engine_env(link, extra_env=None):
     return env
 
 
-def run_engine(engine_bin, fmt, args, workdir, extra_env=None, timeout=TIMEOUT):
+def run_engine(engine_bin, fmt, args, workdir, extra_env=None, timeout=TIMEOUT, pass_fds=()):
     """One run: argv[0] is exactly `pdftex` (pdfTeX prints argv[0] as given,
     e.g. `pdfTeX warning: ./x (file ...)`, so a path would differ per engine),
     executed through the engine's link, with the one shell-escape setting and
     the format. `timeout` is CPU seconds (`cpu_preexec`), with WALL_FACTOR
-    times as many wall-clock seconds as a backstop. Returns (exit code or
-    None, timed out)."""
+    times as many wall-clock seconds as a backstop. `pass_fds`: descriptors
+    the engine inherits (`LogPipe`'s). Returns (exit code or None, timed
+    out)."""
     link = engine_link(engine_bin)
     argv = [PROGRAM] + ([SHELL_ESCAPE] if SHELL_ESCAPE else []) + ([f"-fmt={fmt}"] if fmt else []) + list(args)
     try:
         p = subprocess.run(argv, executable=link, cwd=workdir, env=engine_env(link, extra_env),
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=WALL_FACTOR * timeout, check=False, preexec_fn=cpu_preexec(timeout))
+                           timeout=WALL_FACTOR * timeout, check=False, preexec_fn=cpu_preexec(timeout),
+                           pass_fds=pass_fds)
         if cpu_stopped(p.returncode):
             return None, True
         return p.returncode, False
@@ -755,7 +757,7 @@ def first_line(tex, trace=False):
 
 
 def _capture_standin(tex_path, engine_bin, workdir, *, fmt=None, extra_env=None, stream=False, timeout=None):
-    """One traced pass. With `stream`, its log is a named pipe that
+    """One traced pass. With `stream`, its log is a pipe that
     pt1stream reads while the engine runs, so no byte of it reaches the disk:
     "pipe" keeps it in memory up to the budget and streams it past that (the
     oracle, whose size is not known yet); "fingerprint" streams it from the
@@ -773,7 +775,8 @@ def _capture_standin(tex_path, engine_bin, workdir, *, fmt=None, extra_env=None,
     raw = None
     if stream:
         with pt1stream.LogPipe(logp, workdir, None if stream == "fingerprint" else MAX_LOG_BYTES) as pipe:
-            _, timed_out = run_engine(engine_bin, fmt, args, workdir, extra_env, timeout=timeout)
+            _, timed_out = run_engine(engine_bin, fmt, args, workdir, extra_env, timeout=timeout,
+                                      pass_fds=(pipe.wfd,))
         pdf = pdf if os.path.isfile(pdf) else None
         if pipe.replaced:  # the engine put a file where the pipe was: read that instead
             stream = False

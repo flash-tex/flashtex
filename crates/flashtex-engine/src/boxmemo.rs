@@ -416,6 +416,100 @@ thread_local! {
     static LISTS: RefCell<(HashSet<List>, usize)> = RefCell::new((HashSet::new(), 0));
 }
 
+/// A set of locations, read out in increasing order: a list while it is
+/// short; past [`LocSet::LIST`] values, a bit for each of `eqtb`'s
+/// locations (any other value, which no location is, kept aside). (A bit
+/// set costs its size to clear and to read, more than sorting a short list:
+/// a registered call's recording assigns a few locations.)
+struct LocSet {
+    list: Vec<i32>,
+    bits: Vec<u64>,
+    other: Vec<i32>,
+}
+
+impl LocSet {
+    const LIST: usize = 4096;
+
+    fn new() -> LocSet {
+        LocSet {
+            list: vec![],
+            bits: vec![],
+            other: vec![],
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, p: i32) {
+        if self.bits.is_empty() {
+            self.list.push(p);
+            if self.list.len() >= Self::LIST {
+                self.spill();
+            }
+            return;
+        }
+        self.set(p);
+    }
+
+    #[inline]
+    fn set(&mut self, p: i32) {
+        match self.bits.get_mut((p as u32 as usize) >> 6) {
+            Some(w) if p >= 0 => *w |= 1 << (p & 63),
+            _ => self.other.push(p),
+        }
+    }
+
+    /// The list, past [`LocSet::LIST`] values, becomes the bit set.
+    #[cold]
+    fn spill(&mut self) {
+        self.bits = vec![0; (k::eqtb_top as usize + 1).div_ceil(64)];
+        for p in std::mem::take(&mut self.list) {
+            self.set(p);
+        }
+    }
+
+    fn remove(&mut self, p: i32) {
+        if self.bits.is_empty() {
+            self.list.retain(|&q| q != p);
+            return;
+        }
+        match self.bits.get_mut((p as u32 as usize) >> 6) {
+            Some(w) if p >= 0 => *w &= !(1 << (p & 63)),
+            _ => self.other.retain(|&q| q != p),
+        }
+    }
+
+    /// Each location once, in increasing order, without spare room.
+    fn into_sorted(self) -> Vec<i32> {
+        if self.bits.is_empty() {
+            let mut v = self.list;
+            v.sort_unstable();
+            v.dedup();
+            v.shrink_to_fit();
+            return v;
+        }
+        let n = self
+            .bits
+            .iter()
+            .map(|w| w.count_ones() as usize)
+            .sum::<usize>();
+        let mut v = Vec::with_capacity(n + self.other.len());
+        for (i, &w) in self.bits.iter().enumerate() {
+            let mut w = w;
+            while w != 0 {
+                v.push((i * 64) as i32 + w.trailing_zeros() as i32);
+                w &= w - 1;
+            }
+        }
+        if !self.other.is_empty() {
+            v.extend(self.other);
+            v.sort_unstable();
+            v.dedup();
+            v.shrink_to_fit();
+        }
+        v
+    }
+}
+
 /// The lists of `ops` and the names of `k3` ([`Meaning::Name`]), shared
 /// with the pool's equal ones.
 fn intern_lists(ops: &mut [Op], k3: &mut [(i32, Meaning)]) {
@@ -586,6 +680,19 @@ fn insert_entry(s: &mut State, cs: i32, entry: Entry) {
 enum RegId {
     Eqtb(i32),
     Sa(i32, i32),
+}
+
+impl RegId {
+    /// One word naming the register, for the recording's sets of them (one
+    /// hash step, not a `SipHash` of the enum; a register read is checked
+    /// against them, 10^5 times a picture): an `eqtb` location in the low
+    /// half, a sparse register's type (0 to `tok_val`) plus one in the high.
+    fn key(self) -> u64 {
+        match self {
+            RegId::Eqtb(p) => u64::from(p as u32),
+            RegId::Sa(t, n) => ((u64::from(t as u32) + 1) << 32) | u64::from(n as u32),
+        }
+    }
 }
 
 /// A control sequence's meaning as the key keeps it.
@@ -1169,13 +1276,17 @@ struct Rec {
     /// [`Meaning::Name`]s: whether it holds one already, without a search
     /// (a span reads thousands, §19.14).
     k3_tokens: IntSet,
-    k3_names: HashSet<(i32, Vec<i32>), IntHash>,
+    /// (By location: a name `id_lookup` finds at `p` is `text(p)`'s, the
+    /// same at every look-up, so `(p, name)` pairs are told by `p`.)
+    k3_names: IntSet,
     absent: Vec<Vec<i32>>,
     voids: Vec<i32>,
     kr: Vec<(RegId, Vec<i32>)>,
+    /// The registers `kr` holds ([`RegId::key`]), without a search.
+    kr_ids: HashSet<u64, IntHash>,
     /// Registers the call assigned globally: read after that, they hold
-    /// what the call put there.
-    gwritten: HashSet<RegId>,
+    /// what the call put there ([`RegId::key`]).
+    gwritten: HashSet<u64, IntHash>,
     line_read: bool,
     /// The call ran the page builder (`flashtex_bm_build_page`), and
     /// whether contributions waited at the call (`Entry::contrib`).
@@ -1367,8 +1478,15 @@ struct Fruit {
 /// - stamp`, one of [`SEEN_READ`], [`SEEN_TOKEN`], [`SEEN_WRITTEN`]; any
 /// other value: nothing yet), so that `get_next`'s hook costs a load and a
 /// compare. `stamp` moves on by 4 at each recording.
-#[derive(Default)]
-struct Fast {
+///
+/// It is the engine's (`Globals::host`, outside the word space, which no
+/// checkpoint restores, as no restore touched the thread's copy it was
+/// before), so that the hook's test of a token that changes nothing is
+/// made where `get_next` reads it ([`Globals::flashtex_bm_next`]), with no
+/// call and no thread-local look-up: some 10^7 tokens a first key at a
+/// picture, a third of what recording it cost (BOX-MEMO.md §19.21).
+#[derive(Default, Debug)]
+pub struct Fast {
     base: i32,
     /// A span's file level (`base - 1`), else -1: the one level below the
     /// body the recording may read (§19).
@@ -1401,7 +1519,6 @@ type KeyByLoc = Vec<(i32, Vec<i32>)>;
 thread_local! {
     /// Debugging misses: the key by location of the last recording, per macro.
     static LAST_KEY: RefCell<HashMap<i32, KeyByLoc>> = RefCell::new(HashMap::new());
-    static FAST: RefCell<Fast> = RefCell::new(Fast::default());
     static CONFIG: RefCell<Option<Config>> = const { RefCell::new(None) };
     static ST: RefCell<State> = RefCell::new(State::default());
 }
@@ -2538,7 +2655,7 @@ fn pop_used_up(g: &mut Globals) {
 /// (`SPAN_FORWARD`): else the replay alone asks for one, a difference of
 /// the whole-state verifier's (`ckpt_request`, §19.12).
 pub fn span_recording(g: &Globals) -> bool {
-    (g.bm_rec_on && FAST.with(|f| f.borrow().span_f >= 0)) || SPAN_FORWARD.with(|c| c.get())
+    (g.bm_rec_on && g.host.bm.span_f >= 0) || SPAN_FORWARD.with(|c| c.get())
 }
 
 thread_local! {
@@ -2772,6 +2889,31 @@ impl Globals {
             p = self.bm_link(p);
         }
         true
+    }
+
+    /// [`Self::bm_tokens`] of `p` as a [`List`], made at its size (counted
+    /// first, then filled in one allocation; a vector grown token by token
+    /// and then copied was 6 % of a first key's cost at a pgfplots axis,
+    /// BOX-MEMO.md §19.21); `None` where `bm_tokens` gives `false`.
+    fn bm_list(&self, p: i32) -> Option<List> {
+        let (mut n, mut q) = (0, p);
+        while q != 0 {
+            if n > MAX_LIST {
+                return None;
+            }
+            n += 1;
+            q = self.bm_link(q);
+        }
+        let mut q = p;
+        Some(
+            (0..n)
+                .map(|_| {
+                    let t = self.bm_info(q);
+                    q = self.bm_link(q);
+                    t
+                })
+                .collect(),
+        )
     }
 
     /// A token list value (its reference count node `e`), by its tokens.
@@ -3288,7 +3430,7 @@ impl Globals {
     /// before holds the call's own value: not an input).
     fn bm_note_reg(&mut self, r: RegId) {
         let known = self
-            .bm_with_rec(|rec| rec.gwritten.contains(&r) || rec.kr.iter().any(|(x, _)| *x == r))
+            .bm_with_rec(|rec| rec.gwritten.contains(&r.key()) || rec.kr_ids.contains(&r.key()))
             .unwrap_or(true);
         if known {
             return;
@@ -3303,7 +3445,10 @@ impl Globals {
         if toks && v == [-2] {
             return self.bm_abort("Long");
         }
-        self.bm_with_rec(|rec| rec.kr.push((r, v)));
+        self.bm_with_rec(|rec| {
+            rec.kr_ids.insert(r.key());
+            rec.kr.push((r, v));
+        });
     }
 
     /// `\count`-like register `n` of type `t` (`int_val` .. `tok_val`)
@@ -4738,11 +4883,12 @@ impl Globals {
             k4,
             k3: vec![],
             k3_tokens: IntSet::default(),
-            k3_names: HashSet::default(),
+            k3_names: IntSet::default(),
             absent: vec![],
             voids: vec![],
             kr: vec![],
-            gwritten: HashSet::new(),
+            kr_ids: HashSet::default(),
+            gwritten: HashSet::default(),
             line_read: false,
             job_read: false,
             names: vec![],
@@ -4774,8 +4920,8 @@ impl Globals {
         // the macro's own meaning is part of K1; mark it seen
         let base = self.input_ptr;
         let size = (k::eqtb_top + 1) as usize;
-        FAST.with(|f| {
-            let mut f = f.borrow_mut();
+        {
+            let f = &mut self.host.bm;
             f.base = base;
             f.span_f = span_f;
             f.stamp = f.stamp.wrapping_add(4);
@@ -4787,7 +4933,7 @@ impl Globals {
             f.seen[call as usize] = st + SEEN_READ;
             f.pre.clear();
             f.written_first = 0;
-        });
+        }
         ST.with(|s| {
             let mut s = s.borrow_mut();
             s.stats.recordings += 1;
@@ -4975,12 +5121,9 @@ impl Globals {
         }
     }
 
-    fn bm_set_seen(p: i32, state: u32) {
-        FAST.with(|f| {
-            let mut f = f.borrow_mut();
-            let st = f.stamp;
-            f.seen[p as usize] = st + state;
-        });
+    fn bm_set_seen(&mut self, p: i32, state: u32) {
+        let f = &mut self.host.bm;
+        f.seen[p as usize] = f.stamp + state;
     }
 
     /// The recording reads control sequence `p`'s meaning: in full, or only
@@ -4992,10 +5135,8 @@ impl Globals {
         if !Self::bm_is_cs(p) {
             return;
         }
-        let d = FAST.with(|f| {
-            let f = f.borrow();
-            f.seen[p as usize].wrapping_sub(f.stamp)
-        });
+        let f = &self.host.bm;
+        let d = f.seen[p as usize].wrapping_sub(f.stamp);
         self.bm_note_cs_seen(p, token, d);
     }
 
@@ -5008,7 +5149,7 @@ impl Globals {
         let (t, e) = (w.b0(), w.rh());
         if d == SEEN_WRITTEN {
             // the call's own value, unless it is the one from before
-            let back = FAST.with(|f| f.borrow().pre.get(&p).is_some_and(|x| *x == (t, e)));
+            let back = self.host.bm.pre.get(&p).is_some_and(|x| *x == (t, e));
             if !back {
                 return;
             }
@@ -5029,7 +5170,7 @@ impl Globals {
                 });
                 return;
             }
-            Self::bm_set_seen(p, SEEN_TOKEN);
+            self.bm_set_seen(p, SEEN_TOKEN);
             self.bm_with_rec(|r| {
                 r.k3_tokens.insert(p);
                 r.k3.push((p, Meaning::Token));
@@ -5038,7 +5179,7 @@ impl Globals {
         }
         match self.bm_meaning(p) {
             Some(m) => {
-                Self::bm_set_seen(p, SEEN_READ);
+                self.bm_set_seen(p, SEEN_READ);
                 self.bm_with_rec(|r| {
                     r.k3.push((p, m));
                 });
@@ -5063,24 +5204,22 @@ impl Globals {
     /// `\usebeamercolor`, a miss at every offer.
     fn bm_note_cs_write(&mut self, p: i32, fin: bool) {
         let w = self.bm_eq(p).hh();
-        FAST.with(|f| {
-            let mut f = f.borrow_mut();
-            let st = f.stamp;
-            let d = f.seen[p as usize].wrapping_sub(st);
-            if d == SEEN_READ {
-                return;
-            }
-            if d != SEEN_WRITTEN {
-                f.written_first += 1;
-            }
-            if fin {
-                f.seen[p as usize] = st + SEEN_WRITTEN;
-                f.pre.remove(&p);
-            } else if d != SEEN_WRITTEN {
-                f.seen[p as usize] = st + SEEN_WRITTEN;
-                f.pre.insert(p, (w.b0(), w.rh()));
-            }
-        });
+        let f = &mut self.host.bm;
+        let st = f.stamp;
+        let d = f.seen[p as usize].wrapping_sub(st);
+        if d == SEEN_READ {
+            return;
+        }
+        if d != SEEN_WRITTEN {
+            f.written_first += 1;
+        }
+        if fin {
+            f.seen[p as usize] = st + SEEN_WRITTEN;
+            f.pre.remove(&p);
+        } else if d != SEEN_WRITTEN {
+            f.seen[p as usize] = st + SEEN_WRITTEN;
+            f.pre.insert(p, (w.b0(), w.rh()));
+        }
     }
 
     /// `get_next` popped a used-up token list, during a recording. When it
@@ -5144,21 +5283,65 @@ impl Globals {
     }
 
     /// The end of `get_next`, during a recording.
-    #[cold]
-    #[inline(never)]
+    ///
+    /// Most tokens a recording reads change nothing here: a character or a
+    /// control sequence whose meaning the key already holds
+    /// ([`SEEN_READ`]), from a token list at the body's level or above.
+    /// That test is made in place (9 of 10 tokens, a first key at a
+    /// picture); every other token takes [`Self::bm_next_slow`], which makes
+    /// it again. It answers "nothing to do" only where `bm_next_slow` would:
+    /// `input_ptr >= base` and a token list (no `Level`, no `File`), and
+    /// either no control sequence or one that is not a mark whose `seen` is
+    /// the recording's stamp (`d == SEEN_READ`; a location that is not a
+    /// control sequence has no such `seen`, and `bm_next_slow` returns for
+    /// it too).
+    #[inline(always)]
     pub fn flashtex_bm_next(&mut self) {
         let p = self.cur_cs;
-        // the body's level, the span's file level, and (one borrow) what the
-        // recording did with `p`
-        let (base, span_f, d) = FAST.with(|f| {
-            let f = f.borrow();
-            let d = if Self::bm_is_cs(p) {
-                f.seen[p as usize].wrapping_sub(f.stamp)
-            } else {
-                SEEN_READ
-            };
-            (f.base, f.span_f, d)
-        });
+        let f = &self.host.bm;
+        if self.input_ptr >= f.base
+            && self.cur_input.state_field == TOKEN_LIST
+            && (p == 0
+                || (self.cur_cmd != k::top_bot_mark && f.seen.get(p as usize) == Some(&f.stamp)))
+        {
+            return;
+        }
+        self.bm_next_slow();
+    }
+
+    /// Token `t`, next in the current token list, is one that
+    /// [`Self::flashtex_bm_next`] would let pass with nothing to do once
+    /// `get_next` had read it (`cur_cs` its control sequence or 0,
+    /// `cur_cmd` its `eq_type`, the token list still the current level):
+    /// changes/throughput.ch's loops that read a token list's tokens in
+    /// place ([5] [6] [7]) read it so during a recording too, and give
+    /// every other token to `get_next` (changes/boxmemo.ch; [5] and [7]
+    /// run a copy of their loop during a recording, so that the one
+    /// outside it is as it was).
+    #[inline(always)]
+    pub fn flashtex_bm_quiet(&self, t: i32) -> bool {
+        let f = &self.host.bm;
+        self.input_ptr >= f.base
+            && (t < k::cs_token_flag || {
+                let p = t - k::cs_token_flag;
+                f.seen.get(p as usize) == Some(&f.stamp) && self.bm_eq(p).hh_b0() != k::top_bot_mark
+            })
+    }
+
+    /// [`Self::flashtex_bm_next`] for a token that may change something.
+    #[cold]
+    #[inline(never)]
+    fn bm_next_slow(&mut self) {
+        let p = self.cur_cs;
+        // the body's level, the span's file level, and what the recording
+        // did with `p`
+        let f = &self.host.bm;
+        let d = if Self::bm_is_cs(p) {
+            f.seen[p as usize].wrapping_sub(f.stamp)
+        } else {
+            SEEN_READ
+        };
+        let (base, span_f) = (f.base, f.span_f);
         if self.input_ptr < base {
             // a span reads its file level (§19): its lines are the key's
             if self.input_ptr != span_f
@@ -5207,14 +5390,14 @@ impl Globals {
             // the name leads to `p` (part of the key), and `p`'s meaning;
             // not for a name the call entered itself (`Op::NewCs`: an offer
             // checks that it is absent and lands at `p`)
-            let name: Vec<i32> = (j..j + l).map(|i| self.buffer[i as usize]).collect();
-            self.bm_with_rec(|r| {
-                let key = (p, name);
-                if !r.created.contains(&p) && !r.k3_names.contains(&key) {
-                    r.k3.push((p, Meaning::Name(key.1.as_slice().into())));
-                    r.k3_names.insert(key);
-                }
-            });
+            let new = self.bm_with_rec(|r| !r.created.contains(&p) && !r.k3_names.contains(&p));
+            if new == Some(true) {
+                let name: List = (j..j + l).map(|i| self.buffer[i as usize]).collect();
+                self.bm_with_rec(|r| {
+                    r.k3.push((p, Meaning::Name(name)));
+                    r.k3_names.insert(p);
+                });
+            }
             return self.bm_note_cs(p, false);
         }
         let name: Vec<i32> = (j..j + l).map(|i| self.buffer[i as usize]).collect();
@@ -5367,11 +5550,10 @@ impl Globals {
         }
         if (CALL..=LONG_OUTER_CALL).contains(&t) && e != 0 {
             if self.bm_info(e) == 0 {
-                let mut v = vec![];
-                if !self.bm_tokens(self.bm_link(e), &mut v) {
-                    return Err("LongList");
-                }
-                return Ok(Val::FreshList(v.into()));
+                return match self.bm_list(self.bm_link(e)) {
+                    Some(l) => Ok(Val::FreshList(l)),
+                    None => Err("LongList"),
+                };
             }
             let src = self.cur_cs;
             if src != 0 {
@@ -5525,7 +5707,7 @@ impl Globals {
             self.bm_note_cs_write(p, global || outer);
         } else if global || outer {
             if Self::bm_is_register(p) {
-                self.bm_with_rec(|r| r.gwritten.insert(RegId::Eqtb(p)));
+                self.bm_with_rec(|r| r.gwritten.insert(RegId::Eqtb(p).key()));
             }
         } else if Self::bm_is_register(p) {
             self.bm_note_reg(RegId::Eqtb(p));
@@ -5580,7 +5762,7 @@ impl Globals {
             return;
         }
         if global || outer {
-            self.bm_with_rec(|r| r.gwritten.insert(RegId::Sa(t, n)));
+            self.bm_with_rec(|r| r.gwritten.insert(RegId::Sa(t, n).key()));
         } else {
             self.bm_note_reg(RegId::Sa(t, n));
         }
@@ -7143,33 +7325,30 @@ impl Globals {
                     .collect()
             };
             let rs_locs = {
-                let mut v: Vec<i32> = rec.k3.iter().map(|(p, _)| *p).collect();
-                v.push(rec.call);
                 // (a pgfplots axis's log assigns a few thousand locations
-                // some 10^5 times: sorted down as it goes, the list stays
-                // near twice the locations, not one per assignment, §19.18)
-                let mut bound = 2 * v.len() + 4096;
+                // some 10^5 times: each is marked in a bit set of `eqtb`'s
+                // locations, read out in order; sorted down as it went, as
+                // before, the list was 4 % of a first key's cost, §19.21.
+                // The same sorted list, of each location once.)
+                let mut bits = LocSet::new();
+                for (p, _) in &rec.k3 {
+                    bits.insert(*p);
+                }
+                bits.insert(rec.call);
                 for o in &rec.ops {
                     if let Op::Def { p, v: val, .. } = o {
-                        v.push(*p);
+                        bits.insert(*p);
                         if let Val::LetCs(s) = val {
-                            v.push(*s);
-                        }
-                        if v.len() >= bound {
-                            v.sort_unstable();
-                            v.dedup();
-                            bound = 2 * v.len() + 4096;
+                            bits.insert(*s);
                         }
                     }
                 }
-                v.sort_unstable();
-                v.dedup();
                 // (the ones it entered: the replay's `id_lookup` tells the
                 // read-set, as the normal path's did, once they exist)
-                v.retain(|p| !rec.created.contains(p));
-                // (it was one per assignment before `dedup`: a pgfplots
-                // axis's hundreds of thousands, kept as room, §19.18)
-                v.shrink_to_fit();
+                for p in &rec.created {
+                    bits.remove(*p);
+                }
+                let v = bits.into_sorted();
                 bytes += 4 * v.len();
                 v
             };
@@ -7292,7 +7471,7 @@ impl Globals {
             insert_entry(&mut s, rec.cs, entry);
             s.stats.committed += 1;
             s.stats.k3_tokens += tokens;
-            s.stats.k3_written_first += FAST.with(|f| f.borrow().written_first) as u64;
+            s.stats.k3_written_first += self.host.bm.written_first as u64;
         });
         write_stats(false);
     }
@@ -9562,5 +9741,118 @@ mod tests {
                 Op::End
             ]
         );
+    }
+
+    #[test]
+    fn the_read_set_locations_are_the_list_sorted_down_as_before() {
+        // (§19.21) the bit set gives the list the old code made: the
+        // locations sorted, each once, less those the call entered; with
+        // values no location is (negative, past `eqtb_top`) among them
+        let old = |vals: &[i32], created: &[i32]| {
+            let mut v: Vec<i32> = vec![];
+            let mut bound = 4096;
+            for &p in vals {
+                v.push(p);
+                if v.len() >= bound {
+                    v.sort_unstable();
+                    v.dedup();
+                    bound = 2 * v.len() + 4096;
+                }
+            }
+            v.sort_unstable();
+            v.dedup();
+            v.retain(|p| !created.contains(p));
+            v
+        };
+        let mut x = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move |m: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % m
+        };
+        for round in 0..200 {
+            let n = next(if round % 10 == 0 { 50_000 } else { 300 }) as usize;
+            let span = 1 + next(k::eqtb_top as u64 + 200);
+            let vals: Vec<i32> = (0..n)
+                .map(|_| match next(50) {
+                    0 => -(next(5) as i32) - 1,
+                    1 => k::eqtb_top + next(70) as i32 - 3,
+                    _ => next(span) as i32,
+                })
+                .collect();
+            let created: Vec<i32> = (0..next(6))
+                .map(|_| match vals.len() {
+                    0 => 7,
+                    l => vals[next(l as u64) as usize],
+                })
+                .collect();
+            let mut set = LocSet::new();
+            for &p in &vals {
+                set.insert(p);
+            }
+            for &p in &created {
+                set.remove(p);
+            }
+            let v = set.into_sorted();
+            assert_eq!(v, old(&vals, &created), "round {round}");
+            assert_eq!(v.capacity(), v.len(), "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_registers_key_names_it_alone() {
+        // (§19.21) `RegId::key` is one to one over the registers a
+        // recording reads: `eqtb` locations and sparse registers of each
+        // type
+        let mut seen = std::collections::HashMap::new();
+        let mut regs = vec![];
+        for p in (0..=k::eqtb_top).step_by(97).chain([0, 1, k::eqtb_top]) {
+            regs.push(RegId::Eqtb(p));
+        }
+        for t in 0..=TOK_VAL {
+            for n in (0..=65535).step_by(61).chain([0, 255, 256, 32767, 65535]) {
+                regs.push(RegId::Sa(t, n));
+            }
+        }
+        for r in regs {
+            if let Some(q) = seen.insert(r.key(), r) {
+                assert_eq!(q, r, "{q:?} and {r:?} share a key");
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_made_at_its_size_holds_what_bm_tokens_reads() {
+        // (§19.21) `bm_list` against `bm_tokens`: the same tokens, and
+        // `None` exactly where `bm_tokens` gives up (a list longer than
+        // `MAX_LIST + 1`)
+        let mut g = Globals::new();
+        let base = 1000;
+        for n in [
+            0,
+            1,
+            2,
+            7,
+            1000,
+            MAX_LIST,
+            MAX_LIST + 1,
+            MAX_LIST + 2,
+            MAX_LIST + 9,
+        ] {
+            for i in 0..n {
+                let q = base + i;
+                g.mem[q].set_hh_lh(0x100 + (i as i32 % 5000));
+                g.mem[q].set_hh_rh(if i + 1 < n { (base + i + 1) as i32 } else { 0 });
+            }
+            let p = if n == 0 { 0 } else { base as i32 };
+            let mut v = vec![];
+            let ok = g.bm_tokens(p, &mut v);
+            let l = g.bm_list(p);
+            assert_eq!(ok, l.is_some(), "{n}");
+            if let Some(l) = l {
+                assert_eq!(&l[..], &v[..], "{n}");
+            }
+        }
     }
 }

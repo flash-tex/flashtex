@@ -2,7 +2,7 @@
 
     fingerprint = Stream(workdir).feed(bytes)... .close()
     fingerprint_file(path, workdir), fingerprint_gz(path), fingerprint_text(log)
-    with LogPipe(path, workdir, budget) as pipe: <run the engine>   # a named pipe
+    with LogPipe(path, workdir, budget) as pipe: <run the engine>   # a pipe
 
 `capture.py`'s in-memory P-T1 holds a whole traced log. A `\\tracingall` log
 of an arXiv e-print runs to 25 GB, so over the traced-log budget
@@ -420,11 +420,18 @@ def dumps_diff(limit=6):
 
 
 class LogPipe:
-    """The traced pass's log as a named pipe at `path`, read by a thread
+    """The traced pass's log as a pipe at `path`, read by a thread
     while the engine writes it, so the log never reaches the disk. Up to
     `budget` bytes (0: no limit) are kept (`raw`) for the in-memory P-T1;
     past that they are dropped and the log is streamed (`fingerprint`).
     `budget` None streams it from the first byte.
+
+    The pipe is an anonymous one and `path` a symbolic link to `/dev/fd/N`,
+    its write end `wfd`, which the engine must inherit under that number
+    (`run_engine(pass_fds=(pipe.wfd,))`). It was a FIFO: on hosted Macs, 18
+    runs in 29 lost some of a log's 4,096-byte writes, pdfTeX's as often as
+    the engine's, though every write had succeeded, and P-T1 failed for it.
+    Another process that opens `path` now gets nothing of the log.
 
     The harness holds a write end of its own until the engine has exited
     (`__exit__`), so the reader sees the end of the log only then, whether
@@ -446,10 +453,8 @@ class LogPipe:
     def __enter__(self):
         if os.path.lexists(self.path):
             os.remove(self.path)
-        os.mkfifo(self.path, 0o600)
-        self._rfd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)  # a reader first, so...
-        self._wfd = os.open(self.path, os.O_WRONLY | os.O_NONBLOCK)  # ...our writer's open succeeds
-        os.set_blocking(self._rfd, True)
+        self._rfd, self.wfd = os.pipe()  # neither is inherited unless passed on
+        os.symlink(f"/dev/fd/{self.wfd}", self.path)
         self._thread = threading.Thread(target=self._read, name="pt1-log-pipe", daemon=True)
         self._thread.start()
         return self
@@ -485,14 +490,14 @@ class LogPipe:
             self._buf = None
 
     def __exit__(self, *exc):
-        os.close(self._wfd)  # the engine has exited: the log ends when its writers are gone
+        os.close(self.wfd)  # the engine has exited: the log ends when its writers are gone
         self._thread.join(JOIN_S)
         if self.tee is not None:
             self.tee.close()
         if self._thread.is_alive():
             self.error = self.error or f"the traced log was still open {JOIN_S} s after the engine exited"
         try:
-            self.replaced = not stat.S_ISFIFO(os.lstat(self.path).st_mode)
+            self.replaced = not stat.S_ISLNK(os.lstat(self.path).st_mode)
         except FileNotFoundError:
             pass
         if not self.replaced and os.path.lexists(self.path):

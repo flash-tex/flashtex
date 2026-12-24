@@ -487,7 +487,7 @@ def pt1_skip_reason(doc, cfg):
 
 def pt1_plan(doc, cfg, skip):
     """How the TeX candidate's traced pass runs: (stream, time limit). Its
-    log is always a named pipe, like the oracle's, so no byte of it reaches
+    log is always a pipe, like the oracle's, so no byte of it reaches
     the disk: a candidate that traces far more than the oracle (a runaway
     loop until the time limit, at 27-40 MiB/s) once wrote tens of GB into
     the work directory. When the oracle's log is over the in-memory budget,
@@ -1261,6 +1261,15 @@ def summarize_pt(measured):
     return out
 
 
+def pt_lines(pt):
+    """The two lines `pt_where` names for a failed P-T1, for the run's log (a streamed one keeps no text)."""
+    p1 = pt.get("pt1") or {}
+    d = (p1.get("log_line") if p1.get("boxes_equal") else p1.get("box_line")) or {}
+    if pt.get("P-T1") is not False or p1.get("streamed") or "oracle" not in d:
+        return []
+    return [f"{k}: {d.get(k)!r}" for k in ("oracle", "candidate")]
+
+
 def pt_where(pt):
     """One-line first difference of a document's P-T record, P-T1 first."""
     if pt.get("excluded"):
@@ -1861,6 +1870,8 @@ def main(argv=None):
         log(f"[{done[0]}/{len(jobs)}] {t}/{d['id']}: {ptxt} {lvl} ({r.get('seconds', '?')} s)")
         if pt and False in (pt.get("P-T1"), pt.get("P-T2")):
             log(f"    {t}/{d['id']}: {pt_where(pt)}")  # (a run whose level holds prints no other trace of it)
+            for line in pt_lines(pt):
+                log(f"      {line}")
 
     died = run_jobs(jobs, cfg, args.jobs, report, initargs=(args.shell_escape_flag, max_log, args.pt1_timeout, kpse, True,
                                                              not args.no_halt_on_error),
