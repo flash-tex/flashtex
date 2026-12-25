@@ -68,6 +68,9 @@ final class CompareState {
     /// The marked PDF's bytes (the file itself is already gone).
     var pdf: Data?
     var selectedChange: Int?
+    /// The paper the answer is of (its main file), and where its changes are.
+    @ObservationIgnored private var paper: URL?
+    @ObservationIgnored private var places = FindingPlaces()
     /// What the last run compared with ("the last commit", "commit abc1234").
     var baselineTitle = ""
 
@@ -113,10 +116,16 @@ final class CompareState {
 
     // MARK: opening and closing
 
-    /// File › Compare With…: the sheet, on the choices, Git looked up.
+    /// File › Compare With…: the sheet, on the choices, Git looked up; on
+    /// the changes again after one of them was gone to.
     func open() {
         guard let model else { return }
         if isRunning { shown = true; return }
+        if case .different = phase, paper == AccessiblePDFState.mainURL(model), Self.refusalReason(for: model) == nil {
+            shown = true
+            refreshGit()
+            return
+        }
         phase = .choosing
         note = nil
         warnings = []
@@ -130,6 +139,7 @@ final class CompareState {
     /// The sheet closes (Done, Escape, the window): any run stops.
     func close() {
         cancel()
+        guard shown else { return } // gone to a change: the answer stays
         shown = false
         pdf = nil
         selectedChange = nil
@@ -306,6 +316,8 @@ final class CompareState {
             generation += 1
             let generation = self.generation
             baselineTitle = baseline.title
+            paper = AccessiblePDFState.mainURL(model)
+            places = FindingPlaces(of: model, main: main)
             warnings = []
             note = nil
             pdf = nil
@@ -352,6 +364,20 @@ final class CompareState {
     }
 
     // MARK: the answer
+
+    func canGo(to change: VersionCompare.Change?) -> Bool {
+        guard let model, let finding = change?.finding else { return false }
+        return places.canGo(to: finding, in: model)
+    }
+
+    /// Closes the sheet and selects the change's line in the editor (its
+    /// file opened if it is not); Compare With… shows the changes again.
+    func go(to change: VersionCompare.Change?) {
+        guard let model, let change, let finding = change.finding, places.canGo(to: finding, in: model) else { return }
+        selectedChange = change.id
+        shown = false
+        places.go(to: finding, in: model)
+    }
 
     /// Saves the marked PDF where the user chooses (never into the project
     /// unasked: the panel opens beside the project folder).
@@ -849,6 +875,7 @@ struct CompareChooser: View {
 struct CompareResults: View {
     @Bindable var state: CompareState
     let changes: [VersionCompare.Change]
+    private var selected: VersionCompare.Change? { changes.first { $0.id == state.selectedChange } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -856,7 +883,7 @@ struct CompareResults: View {
                 list.frame(width: DS.Layout.compareListWidth)
                 Divider()
                 if let pdf = state.pdf {
-                    ComparePDFView(data: pdf, change: changes.first { $0.id == state.selectedChange })
+                    ComparePDFView(data: pdf, change: selected)
                         .accessibilityLabel("The PDF with the changes marked")
                 } else {
                     Text("No marked PDF").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
@@ -872,6 +899,9 @@ struct CompareResults: View {
                     }
                 }
                 Spacer()
+                Button("Go to Source") { state.go(to: selected) }
+                    .disabled(!state.canGo(to: selected))
+                    .accessibilityIdentifier(CompareSheet.identifier + ".go")
                 Button("Save Marked PDF…") { state.saveMarkedPDF() }
                     .disabled(state.pdf == nil)
                     .accessibilityIdentifier(CompareSheet.identifier + ".save")
@@ -895,6 +925,13 @@ struct CompareResults: View {
             }
         }
         .listStyle(.plain)
+        // (a double-click goes too)
+        .contextMenu(forSelectionType: Int.self) { ids in
+            let one = changes.first { ids.contains($0.id) }
+            Button("Go to Source") { state.go(to: one) }.disabled(!state.canGo(to: one))
+        } primaryAction: { ids in
+            state.go(to: changes.first { ids.contains($0.id) })
+        }
         .accessibilityLabel("Changes: \(VersionCompare.summary(changes))")
         .accessibilityIdentifier(CompareSheet.identifier + ".changes")
     }

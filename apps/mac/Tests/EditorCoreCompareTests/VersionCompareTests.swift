@@ -228,7 +228,7 @@ final class VersionCompareTests: XCTestCase {
     // MARK: the answer
 
     static let json = """
-    {"kind":"changed","page":2,"boxes":[{"page":2,"rect":[308.18,704.69,335.24,714.54]}],"old":"lazy","new":"sleepy","old_page":2}
+    {"kind":"changed","page":2,"boxes":[{"page":2,"rect":[308.18,704.69,335.24,714.54]}],"old":"lazy","new":"sleepy","old_page":2,"file":"ch/two.tex","line":7}
     {"kind":"renumbered","page":3,"boxes":[{"page":3,"rect":[100,200,110,210]},{"page":4,"rect":[1,2,3,4]}],"old":"(3)","new":"(4)","old_page":3}
     {"kind":"added","page":1,"boxes":[{"page":1,"rect":[50,60,40,30]}],"old":"","new":"A new\\nsentence.","old_page":1}
     {"kind":"teleported","page":1,"boxes":[],"old":"","new":"x"}
@@ -254,6 +254,8 @@ final class VersionCompareTests: XCTestCase {
         XCTAssertEqual(cs[5].pageLabel, "Page 1 (was 2)")
         XCTAssertEqual(cs[0].pageLabel, "Page 2")
         XCTAssertEqual(cs[0].accessibilityLabel, "Changed, page 2: lazy changed to sleepy")
+        XCTAssertEqual(cs[0].finding, Proofread.Finding(id: 0, kind: "changed", message: "Changed: lazy → sleepy", file: "ch/two.tex", line: 7))
+        XCTAssertNil(cs[1].finding, "an older command line, or what a class made: no place")
         XCTAssertTrue(VC.parseChanges(Data()).isEmpty)
     }
 
