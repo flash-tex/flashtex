@@ -1,5 +1,5 @@
 //! makeglossaries in-process (#2704): what TeX Live 2026's `makeglossaries`
-//! (the glossaries package's Perl script, version 4.53 of 2023-09-29,
+//! (the glossaries package's Perl script, version 4.7 of 2025-05-14,
 //! `texmf-dist/scripts/glossaries/makeglossaries`) does in its makeindex
 //! mode, with the engine's own makeindex (`crate::makeindex`), so a
 //! document using `\makeglossaries` needs neither Perl nor a TeX Live
@@ -43,7 +43,7 @@
 use std::path::{Path, PathBuf};
 
 /// The version this follows, as the script prints it.
-pub const VERSION: &[u8] = b"4.53 (2023-09-29)";
+pub const VERSION: &[u8] = b"4.7 (2025-05-14)";
 
 /// The result of [`run`] when the script would never end: a repair that
 /// keeps finding what to mend.
@@ -389,30 +389,49 @@ impl Mg<'_> {
         }
         let arg = files.pop().unwrap_or_default();
         // m/^(.*?)(?:\.([^\.]*))?$/: the extension is what follows the
-        // last `.`
-        let (name, ext) = match arg.iter().rposition(|&c| c == b'.') {
+        // last `.`, `aux` when there is none (4.7)
+        let (mut name, ext) = match arg.iter().rposition(|&c| c == b'.') {
             Some(i) => (arg[..i].to_vec(), arg[i + 1..].to_vec()),
             None => (arg.clone(), vec![]),
         };
-        let ext = if truthy(&ext) { ext } else { vec![] };
+        let mut ext = if truthy(&ext) { ext } else { b"aux".to_vec() };
+        // 4.7: dots in the base name, and `.aux` given. `$name=~m/\.aux$/i`
+        // names the .aux itself; otherwise a `NAME.aux` that is missing
+        // where `ARG.aux` is there takes ARG whole as the base name
+        // (`thesis.v2`)
+        let auxname = if arg.len() >= 4 && arg[arg.len() - 4..].eq_ignore_ascii_case(b".aux") {
+            arg.clone()
+        } else {
+            let aux = cat(&[&name, b".aux"]);
+            let whole = cat(&[&arg, b".aux"]);
+            if plain(&name) && !self.exists(&aux) && plain(&arg) && self.exists(&whole) {
+                name = arg.clone();
+                ext = b"aux".to_vec();
+                whole
+            } else {
+                aux
+            }
+        };
         if ext.eq_ignore_ascii_case(b"tex") {
             let m = cat(&[
                 b"Don't pass the tex file to makeglossaries:\n\
-                  either omit the extension to make all the glossaries, \
+                  either omit the extension or use aux to make all the glossaries, \
                   or specify one of the glossary files, e.g. ",
                 &arg,
                 b".glo, to make just that glossary.\n",
             ]);
             return self.die(255, &m);
         }
+        // (`$ext`: none for `aux`, compared as written)
+        let ext = if ext == b"aux" { vec![] } else { ext };
         if !plain(&name) {
             return self.refuse(&name);
         }
         let aux = cat(&[&name, b".aux"]);
-        if !self.exists(&aux) {
+        if !self.exists(&auxname) {
             let m = cat(&[
                 b"Auxiliary file '",
-                &aux,
+                &auxname,
                 b"' doesn't exist. Have you run LaTeX?\n",
             ]);
             return self.die(2, &m);
@@ -1670,6 +1689,56 @@ mod tests {
             "\nmakeglossaries diagnostic messages:\nStyle file not found. (Have you used \\noist by mistake?)\n"
         ), "{glg}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 4.7, TeX Live 2026's script: a base name with a dot (`my.paper`,
+    /// whose `.aux` is `my.paper.aux`, not `my.aux`), and the `.aux` named
+    /// itself, make every glossary.
+    #[test]
+    fn a_base_name_with_a_dot_or_the_aux_named_makes_the_glossaries() {
+        let ok = || {
+            (
+                b"Generating output file x....done (1 lines written, 0 warnings).\n".to_vec(),
+                b"clean\n".to_vec(),
+                0,
+            )
+        };
+        let mut h = fake(
+            "dotted",
+            &[
+                ("my.paper.aux", AUX),
+                ("my.paper.glo", b"\\glossaryentry{x?\\glossentry{x}|a}{1}\n"),
+                ("my.paper.acn", b""),
+            ],
+            vec![ok(), ok()],
+        );
+        let (st, term) = run(&["my.paper".into()], &mut h);
+        let term = String::from_utf8_lossy(&term).into_owned();
+        assert_eq!(st, 0, "{term}");
+        assert!(
+            term.starts_with("makeglossaries version 4.7 (2025-05-14)\n"),
+            "{term}"
+        );
+        let w = |v: &[&str]| v.iter().map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>();
+        let cmd = w(&[
+            "-l",
+            "-s",
+            "main.ist",
+            "-t",
+            "my.paper.glg",
+            "-o",
+            "my.paper.gls",
+            "my.paper.glo",
+        ]);
+        assert_eq!(h.calls, vec![cmd.clone()]);
+        assert_eq!(
+            std::fs::read(h.dir.join("my.paper.acr")).unwrap(),
+            b"\\null\n"
+        );
+        let (st, term) = run(&["my.paper.aux".into()], &mut h);
+        assert_eq!(st, 0, "{}", String::from_utf8_lossy(&term));
+        assert_eq!(h.calls, vec![cmd.clone(), cmd]);
+        let _ = std::fs::remove_dir_all(&h.dir);
     }
 
     #[test]
