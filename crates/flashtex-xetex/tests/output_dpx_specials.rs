@@ -297,6 +297,28 @@ fn a_reserved_name_an_image_loads_is_that_image() {
     assert_eq!(subtype, Some("Image"));
 }
 
+/// A second `pdf:image @name` of a file already loaded names nothing:
+/// `pdf_ximage_load_image` returns the loaded entry as it is, its ident
+/// the first load's, so `pdf:uxobj @j` reserves a form of that name
+/// (`/Fm1`, never made) and draws it without a size. TeX Live 2026's
+/// xetex + xdvipdfmx for this input.
+#[test]
+fn a_name_given_to_an_image_loaded_before_names_nothing() {
+    let input = r#"\catcode`\{=1 \catcode`\}=2
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\shipout\hbox{\special{pdf:image @i width 10bp (a.png)}\special{pdf:image @j height 20bp (a.png)}%
+\special{pdf:uxobj @j width 3bp}\special{pdf:uxobj @i}}
+\end
+"#;
+    assert_eq!(
+        page_content("image-loaded-before", input),
+        concat!(
+            " q 1 0 0 1 72 720 cm 0 G 0 g q 10 0 0 10 0 0 cm /Im0 Do Q",
+            " q 20 0 0 20 0 0 cm /Im0 Do Q q /Fm1 Do Q q 2 0 0 2 0 0 cm /Im0 Do Q Q\n"
+        )
+    );
+}
+
 /// The third page of [`RESERVED_IMAGE_INPUT`]: a name reserved and never
 /// made is written as `null` (review of #2674), not as an empty form.
 #[test]
