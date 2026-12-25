@@ -2,6 +2,7 @@ import AppKit
 import ObjectiveC
 import Observation
 import FlashTeXProtocol
+import FlashTeXEditorCore
 
 /// Creating a multi-file project from scratch inside the IDE (lane
 /// `mac-new-project`): File › New Project… (templates), New File… in the
@@ -25,9 +26,24 @@ import FlashTeXProtocol
 /// the members it `\input`s / `\include`s, so the sidebar shows the include
 /// tree the moment the entry document opens.
 enum ProjectTemplate: String, CaseIterable, Identifiable {
-    case blankArticle, articleWithSections, reportWithChapters, homeworkSheet, thesis, lectureNotes, beamerPresentation
+    case blankArticle, articleWithSections, exampleArticle, conferencePaper, reportWithChapters, thesis, homeworkSheet, lectureNotes, beamerPresentation, poster, letter, cv
 
     var id: String { rawValue }
+
+    /// The template of `flashtex new` that this one is (PaperTemplates.swift).
+    var sharedName: String? {
+        switch self {
+        case .blankArticle, .articleWithSections, .reportWithChapters, .homeworkSheet: nil
+        case .exampleArticle: "article"
+        case .conferencePaper: "conference"
+        case .thesis: "thesis"
+        case .lectureNotes: "notes"
+        case .beamerPresentation: "talk"
+        case .poster: "poster"
+        case .letter: "letter"
+        case .cv: "cv"
+        }
+    }
 
     var title: String {
         switch self {
@@ -38,6 +54,11 @@ enum ProjectTemplate: String, CaseIterable, Identifiable {
         case .thesis: "Thesis"
         case .lectureNotes: "Lecture notes"
         case .beamerPresentation: "Beamer presentation"
+        case .exampleArticle: "Article with examples"
+        case .conferencePaper: "Conference paper"
+        case .poster: "Poster"
+        case .letter: "Letter"
+        case .cv: "CV"
         }
     }
 
@@ -47,9 +68,14 @@ enum ProjectTemplate: String, CaseIterable, Identifiable {
         case .articleWithSections: "main.tex with \\input{sections/introduction} and \\input{sections/methods}."
         case .reportWithChapters: "main.tex (report class) with \\include{chapters/introduction} and \\include{chapters/background}."
         case .homeworkSheet: "main.tex with the problem-sheet preamble (geometry, amsmath, amssymb, enumitem) and a \\problem macro."
-        case .thesis: "main.tex (report class) with chapters, a title page, and a bibliography stub."
-        case .lectureNotes: "main.tex with two lecture sections and date/topic placeholders."
-        case .beamerPresentation: "main.tex (beamer class) with a title frame and two example frames."
+        case .thesis: "main.tex (report class) with a file for each chapter, a title page, contents, an appendix and refs.bib."
+        case .lectureNotes: "main.tex with a section for each lecture, and theorems, definitions and examples."
+        case .beamerPresentation: "main.tex (beamer class) with example slides and notes for the speaker."
+        case .exampleArticle: "main.tex and refs.bib, with an equation, a table and a citation to change or delete."
+        case .conferencePaper: "main.tex and refs.bib: two columns, in IEEE's class."
+        case .poster: "main.tex: A1 upright, in two columns of boxes."
+        case .letter: "main.tex: one page, with both addresses."
+        case .cv: "main.tex: experience, education and publications on one page."
         }
     }
 
@@ -159,85 +185,11 @@ enum ProjectTemplate: String, CaseIterable, Identifiable {
             \\end{document}
 
             """)]
-        case .thesis:
-            return [(Self.entryPath, """
-            \\documentclass{report}
-            \\usepackage[margin=1in]{geometry}
-            \\usepackage{amsmath,amssymb}
-
-            \\title{\(title)}
-            \\author{}
-            \\date{\\today}
-
-            \\begin{document}
-            \\maketitle
-            \\tableofcontents
-
-            \\include{chapters/introduction}
-            \\include{chapters/background}
-
-            \\begin{thebibliography}{9}
-            \\bibitem{example} Author, \\emph{Reference title}. Publisher, year.
-            \\end{thebibliography}
-
-            \\end{document}
-
-            """),
-                    ("chapters/introduction.tex", "\\chapter{Introduction}\n\n"),
-                    ("chapters/background.tex", "\\chapter{Background}\n\n")]
-        case .lectureNotes:
-            return [(Self.entryPath, """
-            \\documentclass{article}
-            \\usepackage[margin=1in]{geometry}
-            \\usepackage{amsmath,amssymb}
-
-            \\title{\(title)}
-            \\author{}
-            \\date{}
-
-            \\begin{document}
-            \\maketitle
-
-            \\section{Lecture 1: [Topic]}
-            Date: [Date]
-
-            Notes for this lecture.
-
-            \\section{Lecture 2: [Topic]}
-            Date: [Date]
-
-            Notes for this lecture.
-
-            \\end{document}
-
-            """)]
-        case .beamerPresentation:
-            return [(Self.entryPath, """
-            \\documentclass{beamer}
-
-            \\title{\(title)}
-            \\author{}
-            \\date{\\today}
-
-            \\begin{document}
-            \\begin{frame}
-            \\titlepage
-            \\end{frame}
-
-            \\begin{frame}{Overview}
-            \\begin{itemize}
-                \\item First idea
-                \\item Second idea
-            \\end{itemize}
-            \\end{frame}
-
-            \\begin{frame}{Next steps}
-            Add the next result here.
-            \\end{frame}
-
-            \\end{document}
-
-            """)]
+        case .exampleArticle, .conferencePaper, .thesis, .lectureNotes, .beamerPresentation, .poster, .letter, .cv:
+            return (PaperTemplates.all[sharedName ?? ""] ?? []).map { file in
+                (file.path, file.text.replacingOccurrences(of: "{{title}}", with: title)
+                    .replacingOccurrences(of: "{{author}}", with: "Your Name"))
+            }
         }
     }
 
