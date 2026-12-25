@@ -1928,12 +1928,14 @@ impl<'a, M: Metrics> Builder<'a, M> {
             .color_current()
             .unwrap_or((Col::black(), Col::black()));
         let (f, s) = (dpx_rounded(f), dpx_rounded(s));
+        let spot = self.doc.color_spot();
         let st = self.cur();
         let at = st.dl.items.len();
         st.sup.color_writes.push(ColorWrite {
             at,
             fill: f.0.clone(),
             stroke: s.0.clone(),
+            spot,
         });
         // The writer's display-list colour is the written one from here
         // (pdf.rs `color_writes!`): tell the reader too, so that what it
