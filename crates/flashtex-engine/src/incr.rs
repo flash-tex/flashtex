@@ -1452,6 +1452,12 @@ impl Obs {
                 self.pages_so_far(),
                 line_barrier.as_ref().map(|b| b.0)
             );
+            if let Some((k, r)) = &line_barrier {
+                eprintln!(
+                    "[incr]   the line barrier: {r:?} after old page {:?}",
+                    self.old_page_of(g, *k)
+                );
+            }
         }
         // the C parts (OBJ-RENUMBER, `crate::objrows`: but for `avl`
         // entries of renumbered objects, put in by the jump)
@@ -1671,7 +1677,8 @@ impl Obs {
                                         .map(|d| d.show())
                                         .collect();
                                     eprintln!(
-                                        "[incr]   touched there: rows {hit_rows:?}, keys {hit_keys:?}{}",
+                                        "[incr]   touched after old page {:?}: rows {hit_rows:?}, keys {hit_keys:?}{}",
+                                        self.old_page_of(g, k),
                                         if o.binary_search(&crate::objrows::POOL_BREAK).is_ok() {
                                             ", the pool boundary"
                                         } else {
@@ -1739,9 +1746,10 @@ impl Obs {
                             if self.debug {
                                 eprintln!(
                                     "[incr] page {}: shifted registers {:?}, first touched in the \
-                                     old run at {touch:?}",
+                                     old run at {touch:?} (after old page {:?})",
                                     self.pages_so_far(),
-                                    v
+                                    v,
+                                    touch.and_then(|k| self.old_page_of(g, k))
                                 );
                             }
                             self.reg_jump = Some(v);
@@ -2327,6 +2335,25 @@ impl Obs {
                     .find(|x| self.shifts.iter().any(|s| s.moves(x)))
                     .map(|x| (k, x.clone()))
             })
+    }
+
+    /// Debug output: how many of the old run's pages its checkpoint at
+    /// place `k` of `Globals::pending_lines` follows.
+    fn old_page_of(&self, g: &Globals, k: usize) -> Option<usize> {
+        let id = g.pending_lines().get(k)?.0;
+        let ids = g.pending_ids();
+        let at = ids.iter().position(|&i| i == id)?;
+        // the last page checkpoint at or before it
+        self.old_pages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                p.ckpt
+                    .and_then(|c| ids.iter().position(|&i| i == c))
+                    .is_some_and(|j| j <= at)
+            })
+            .map(|(n, _)| n + 1)
+            .last()
     }
 
     /// Whether the old run's last page checkpoint (where `\end{document}`
