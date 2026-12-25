@@ -30,10 +30,13 @@ use crate::{is_error, progress, usage, Opts, Progress, Project, Session, WorkDir
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::page::Page;
 use hayro::hayro_syntax::Pdf;
+use hayro::vello_cpu::color::PremulRgba8;
 use hayro::{RenderCache, RenderSettings};
 use kurbo::Rect;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The most dots a side of a PNG may have.
 const MOST: f64 = 20_000.0;
@@ -188,7 +191,9 @@ fn images(o: &ImageOpts, p: &Progress) -> Result<(String, usize), String> {
         }
         None => typeset_for(o, p)?,
     };
-    let pdf = Pdf::new(bytes).map_err(|e| format!("reading the PDF: {e:?}"))?;
+    let bytes = Arc::new(bytes);
+    let read = || Pdf::new(bytes.clone()).map_err(|e| format!("reading the PDF: {e:?}"));
+    let pdf = read()?;
     let pages = pdf.pages();
     let chosen: Vec<usize> = match &o.pages {
         None => (0..pages.len()).collect(),
@@ -205,21 +210,62 @@ fn images(o: &ImageOpts, p: &Progress) -> Result<(String, usize), String> {
             count(pages.len(), "page")
         ));
     }
-    let cache = RenderCache::new();
-    let (mut size, mut names) = (String::new(), Vec::new());
-    for &n in &chosen {
-        let target = match chosen.len() {
-            1 => o.out.clone(),
-            _ => numbered(&o.out, n + 1, pages.len()),
-        };
-        let made;
-        (made, size) = image(&pages[n], &cache, o).map_err(|e| match &o.alone {
-            Some(_) => format!("it {e}"),
-            None => format!("page {} {e}", n + 1),
-        })?;
-        std::fs::write(&target, made).map_err(|e| format!("{}: {e}", target.display()))?;
-        names.push(target);
+    let names: Vec<PathBuf> = match chosen.len() {
+        1 => vec![o.out.clone()],
+        _ => (chosen.iter())
+            .map(|n| numbered(&o.out, n + 1, pages.len()))
+            .collect(),
+    };
+    let size = Mutex::new(String::new());
+    let next = AtomicUsize::new(0);
+    let failed: Mutex<Option<(usize, String)>> = Mutex::new(None);
+    // Each takes the next page there is, until one fails.
+    let draw = |pdf: &Pdf| {
+        let cache = RenderCache::new();
+        while lock(&failed).is_none() {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let (Some(&n), Some(target)) = (chosen.get(i), names.get(i)) else {
+                break;
+            };
+            let made = image(&pdf.pages()[n], &cache, o)
+                .map_err(|e| match &o.alone {
+                    Some(_) => format!("it {e}"),
+                    None => format!("page {} {e}", n + 1),
+                })
+                .and_then(|(made, size)| {
+                    let written = std::fs::write(target, made);
+                    written.map_err(|e| format!("{}: {e}", target.display()))?;
+                    Ok(size)
+                });
+            match made {
+                Ok(s) => *lock(&size) = s,
+                Err(e) => {
+                    let mut failed = lock(&failed);
+                    if failed.as_ref().is_none_or(|f| i < f.0) {
+                        *failed = Some((i, e));
+                    }
+                }
+            }
+        }
+    };
+    let largest = chosen.iter().map(|n| dots_of(&pages[*n], o)).max();
+    std::thread::scope(|s| {
+        for _ in 1..workers(chosen.len(), largest.unwrap_or(0)) {
+            // (the others do its pages when there is no room for it)
+            let _ = std::thread::Builder::new()
+                .stack_size(8 << 20)
+                .spawn_scoped(s, || {
+                    if let Ok(pdf) = read() {
+                        draw(&pdf);
+                    }
+                });
+        }
+        draw(&pdf);
+    });
+    if let Some((_, e)) = lock(&failed).take() {
+        return Err(e);
     }
+    let size = lock(&size).clone();
     let mut said = match names.as_slice() {
         [one] => format!("wrote {} ({size})", one.display()),
         [first, .., last] => format!(
@@ -234,6 +280,35 @@ fn images(o: &ImageOpts, p: &Progress) -> Result<(String, usize), String> {
         said.push_str(&format!(", {}", count(errors, "error")));
     }
     Ok((said, errors))
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How many pages are drawn at once: a dot takes some five bytes meanwhile,
+/// so that all of them together take half a gigabyte at most, or one does.
+fn workers(pages: usize, dots: usize) -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let room = 100_000_000 / dots.max(1);
+    cores.min(8).min(pages).min(room).max(1)
+}
+
+/// How many dots a page is drawn with.
+fn dots_of(page: &Page<'_>, o: &ImageOpts) -> usize {
+    let (w, h) = svg::size(page);
+    let scale = match o.format {
+        Format::Png => o.dpi / 72.0,
+        Format::Svg if o.crop => crop_scale(w, h),
+        Format::Svg => 0.0,
+    };
+    (w * scale * h * scale) as usize
+}
+
+/// An SVG's page is drawn to see where something is: a quarter of a point is
+/// near enough.
+fn crop_scale(w: f64, h: f64) -> f64 {
+    (8000.0 / w.max(h)).min(4.0)
 }
 
 fn count(n: usize, what: &str) -> String {
@@ -378,8 +453,7 @@ fn image<'a>(
         Format::Svg => {
             let mut area = Rect::new(0.0, 0.0, w, h);
             if o.crop {
-                // Drawn to see where: a quarter of a point is near enough.
-                let scale = (8000.0 / w.max(h)).min(4.0);
+                let scale = crop_scale(w, h);
                 let drawn = Dots::of(page, cache, scale)?;
                 let (x, y, wide, high) = drawn.ink().ok_or("has nothing on it")?;
                 let [x, y, wide, high] = [x, y, wide, high].map(|v| v as f64 / scale);
@@ -403,11 +477,11 @@ fn image<'a>(
     }
 }
 
-/// A drawn page: four bytes a dot, on nothing.
+/// A drawn page, on nothing; the colours are multiplied by what is there.
 struct Dots {
     wide: usize,
     high: usize,
-    rgba: Vec<u8>,
+    dots: Vec<PremulRgba8>,
 }
 
 impl Dots {
@@ -428,23 +502,22 @@ impl Dots {
             ..RenderSettings::default()
         };
         let drawn = hayro::render(page, cache, &InterpreterSettings::default(), &settings);
-        let rgba = drawn.take_unpremultiplied();
         Ok(Dots {
             wide: wide as usize,
             high: high as usize,
-            rgba: rgba.iter().flat_map(|c| [c.r, c.g, c.b, c.a]).collect(),
+            dots: drawn.take(),
         })
     }
 
     /// Where there is something to see on white: x, y, width and height.
     fn ink(&self) -> Option<(usize, usize, usize, usize)> {
-        let seen = |c: &[u8]| c[3] > 0 && c[..3] != [255; 3];
+        let seen = |c: &PremulRgba8| [c.r, c.g, c.b] != [c.a; 3];
         let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0, usize::MAX, 0);
-        for (y, row) in self.rgba.chunks(4 * self.wide).enumerate() {
-            let Some(first) = row.chunks(4).position(seen) else {
+        for (y, row) in self.dots.chunks(self.wide).enumerate() {
+            let Some(first) = row.iter().position(seen) else {
                 continue;
             };
-            let last = row.chunks(4).rposition(seen).unwrap_or(first);
+            let last = row.iter().rposition(seen).unwrap_or(first);
             (x0, x1) = (x0.min(first), x1.max(last));
             (y0, y1) = (y0.min(y), y);
         }
@@ -452,14 +525,11 @@ impl Dots {
     }
 
     fn part(&self, (x, y, wide, high): (usize, usize, usize, usize)) -> Dots {
-        let rows = self.rgba.chunks(4 * self.wide).skip(y).take(high);
+        let rows = self.dots.chunks(self.wide).skip(y).take(high);
         Dots {
             wide,
             high,
-            rgba: rows
-                .flat_map(|r| &r[4 * x..4 * (x + wide)])
-                .copied()
-                .collect(),
+            dots: rows.flat_map(|r| &r[x..x + wide]).copied().collect(),
         }
     }
 
@@ -473,26 +543,31 @@ impl Dots {
             yppu: metre,
             unit: png::Unit::Meter,
         }));
-        let on_white = |c: &[u8]| {
-            let a = c[3] as u32;
-            [c[0], c[1], c[2]].map(|v| ((v as u32 * a + 255 * (255 - a) + 127) / 255) as u8)
-        };
-        let data = match transparent {
-            true => {
-                e.set_color(png::ColorType::Rgba);
-                self.rgba.clone()
-            }
-            false => {
-                let rgb: Vec<[u8; 3]> = self.rgba.chunks(4).map(on_white).collect();
-                // (most pages: a third of the file)
-                if rgb.iter().all(|c| c[0] == c[1] && c[1] == c[2]) {
-                    e.set_color(png::ColorType::Grayscale);
-                    rgb.iter().map(|c| c[0]).collect()
-                } else {
-                    e.set_color(png::ColorType::Rgb);
-                    rgb.concat()
-                }
-            }
+        // On a page of text rows pack best as they are, and with less effort;
+        // a photograph or a shading needs both.
+        let white = self
+            .dots
+            .iter()
+            .filter(|c| c.r == c.a && c.g == c.a && c.b == c.a);
+        if 5 * white.count() > 4 * self.dots.len() {
+            e.set_filter(png::Filter::NoFilter);
+            e.set_deflate_compression(png::DeflateCompression::Level(4));
+        }
+        let data: Vec<u8> = if transparent {
+            e.set_color(png::ColorType::Rgba);
+            let own = |v: u8, a: u8| ((v as u32 * 255 + a as u32 / 2) / a.max(1) as u32) as u8;
+            (self.dots.iter())
+                .flat_map(|c| [own(c.r, c.a), own(c.g, c.a), own(c.b, c.a), c.a])
+                .collect()
+        } else if self.dots.iter().all(|c| c.r == c.g && c.g == c.b) {
+            // (most pages: a third of the file)
+            e.set_color(png::ColorType::Grayscale);
+            self.dots.iter().map(|c| c.r + (255 - c.a)).collect()
+        } else {
+            e.set_color(png::ColorType::Rgb);
+            (self.dots.iter())
+                .flat_map(|c| [c.r, c.g, c.b].map(|v| v + (255 - c.a)))
+                .collect()
         };
         let say = |e: png::EncodingError| format!("could not be written: {e}");
         let mut w = e.write_header().map_err(say)?;
@@ -553,6 +628,13 @@ mod tests {
     }
 
     #[test]
+    fn large_pages_are_drawn_one_at_a_time() {
+        assert_eq!(workers(1, 1000), 1);
+        assert_eq!(workers(500, 200_000_000), 1);
+        assert!((1..=8).contains(&workers(500, 8_000_000)));
+    }
+
+    #[test]
     fn what_is_alone_follows_the_preamble() {
         let text = b"\\documentclass{book}\n% \\begin{document}\n\\newcommand\\R{r}\n\\begin{document}Text";
         let made = document(Some(text), &Alone::Math("\\R % note".into())).unwrap();
@@ -564,17 +646,21 @@ mod tests {
         assert!(document(Some(b"no document"), &Alone::Math("x".into())).is_none());
     }
 
+    fn dot([r, g, b, a]: [u8; 4]) -> PremulRgba8 {
+        PremulRgba8 { r, g, b, a }
+    }
+
     /// A 4 by 3 picture on nothing with a red dot at (2, 1), half a black
     /// one at (1, 1), and a white one in the corner.
     fn dots() -> Dots {
-        let mut rgba = vec![0; 4 * 12];
-        rgba[..4].copy_from_slice(&[255; 4]);
-        rgba[20..24].copy_from_slice(&[0, 0, 0, 128]);
-        rgba[24..28].copy_from_slice(&[255, 0, 0, 255]);
+        let mut dots = vec![dot([0; 4]); 12];
+        dots[0] = dot([255; 4]);
+        dots[5] = dot([0, 0, 0, 128]);
+        dots[6] = dot([255, 0, 0, 255]);
         Dots {
             wide: 4,
             high: 3,
-            rgba,
+            dots,
         }
     }
 
@@ -583,11 +669,11 @@ mod tests {
         let d = dots();
         assert_eq!(d.ink(), Some((1, 1, 2, 1)));
         let part = d.part((1, 1, 2, 1));
-        assert_eq!(part.rgba, [0, 0, 0, 128, 255, 0, 0, 255]);
+        assert_eq!(part.dots, [dot([0, 0, 0, 128]), dot([255, 0, 0, 255])]);
         let blank = Dots {
             wide: 1,
             high: 1,
-            rgba: vec![255; 4],
+            dots: vec![dot([255; 4])],
         };
         assert_eq!(blank.ink(), None);
     }
@@ -607,8 +693,14 @@ mod tests {
         let (color, data, dots) = read(part.png(300.0, false).unwrap());
         assert_eq!(color, png::ColorType::Rgb);
         assert_eq!((data, dots), (vec![127, 127, 127, 255, 0, 0], 11811));
-        let (color, data, _) = read(part.png(72.0, true).unwrap());
-        assert_eq!((color, data), (png::ColorType::Rgba, part.rgba.clone()));
+        let half = Dots {
+            wide: 2,
+            high: 1,
+            dots: vec![dot([64, 0, 0, 128]), dot([0; 4])],
+        };
+        let (color, data, _) = read(half.png(72.0, true).unwrap());
+        assert_eq!(color, png::ColorType::Rgba);
+        assert_eq!(data, [128, 0, 0, 128, 0, 0, 0, 0]);
         let (color, data, _) = read(part.part((0, 0, 1, 1)).png(72.0, false).unwrap());
         assert_eq!((color, data), (png::ColorType::Grayscale, vec![127]));
     }
