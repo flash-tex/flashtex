@@ -1,0 +1,62 @@
+\documentclass[11pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=0.9in]{geometry}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlist[itemize]{nosep, leftmargin=1.2em, topsep=2pt}
+\titleformat{\section}{\large\bfseries}{}{0pt}{}[\titlerule]
+\titlespacing*{\section}{0pt}{14pt}{8pt}
+
+% \entry{what}{when}{where}
+\newcommand{\entry}[3]{%
+  \textbf{#1}\hfill #2\par
+  \emph{#3}\par
+}
+
+\begin{document}
+
+\begin{center}
+  {\LARGE\bfseries {{author}}\par}
+  \vspace{4pt}
+  \href{mailto:name@example.org}{name@example.org} $\cdot$
+  \href{https://example.org}{example.org} $\cdot$
+  City, Country
+\end{center}
+
+\section{Experience}
+
+\entry{What you were}{2022--now}{Where, City}
+\begin{itemize}
+  \item What you did, and what came of it.
+  \item A number says more than an adjective.
+\end{itemize}
+
+\medskip
+\entry{What you were before}{2019--2022}{Where, City}
+\begin{itemize}
+  \item What you did, and what came of it.
+\end{itemize}
+
+\section{Education}
+
+\entry{Degree, Subject}{2015--2019}{University, City}
+
+\section{Publications}
+
+\begin{itemize}
+  \item {{author}}. \emph{The title of the paper}. Journal, 2024.
+\end{itemize}
+
+\section{Skills}
+
+\textbf{Languages:} English, \dots\\
+\textbf{Programs:} \LaTeX, \dots
+
+\end{document}

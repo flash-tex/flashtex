@@ -1,0 +1,69 @@
+\documentclass[11pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage[shortlabels]{enumitem}
+\usepackage{fancyhdr}
+
+\newcommand{\N}{\mathbb{N}}
+\newcommand{\Z}{\mathbb{Z}}
+\newcommand{\Q}{\mathbb{Q}}
+\newcommand{\R}{\mathbb{R}}
+
+% \begin{problem} numbers itself; \begin{problem}[3.14] has the book's number.
+\newcounter{problem}
+\newenvironment{problem}[1][]{%
+  \refstepcounter{problem}%
+  \if\relax\detokenize{#1}\relax
+  \subsection*{Problem \theproblem}%
+  \else
+  \subsection*{Problem #1}%
+  \fi
+}{}
+\newenvironment{solution}{\begin{proof}[Solution]}{\end{proof}}
+
+\title{{{title}}}
+\author{{{author}}}
+\date{\today}
+
+\pagestyle{fancy}
+\setlength{\headheight}{14pt}
+\lhead{{{author}}}
+\rhead{{{title}}}
+
+\begin{document}
+
+\maketitle
+
+\begin{problem}
+  Show that the sum of two even numbers is even.
+\end{problem}
+
+\begin{solution}
+  Let $a = 2m$ and $b = 2n$ with $m, n \in \Z$. Then
+  \begin{align*}
+    a + b &= 2m + 2n \\
+    &= 2(m + n) ,
+  \end{align*}
+  which is even, since $m + n \in \Z$.
+\end{solution}
+
+\begin{problem}
+  Let $f \colon \R \to \R$ be given by $f(x) = x^2$.
+  \begin{enumerate}[(a)]
+    \item Is $f$ continuous?
+    \item Is $f$ injective?
+  \end{enumerate}
+\end{problem}
+
+\begin{solution}
+  \begin{enumerate}[(a)]
+    \item Yes.
+    \item No: $f(-1) = f(1)$. \qedhere
+  \end{enumerate}
+\end{solution}
+
+\end{document}

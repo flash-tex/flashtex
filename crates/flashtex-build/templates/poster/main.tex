@@ -1,0 +1,87 @@
+\documentclass{article}
+
+% A1 upright; for A0: paperwidth=841mm, paperheight=1189mm and fontsize=34pt.
+\usepackage[paperwidth=594mm,paperheight=841mm,margin=30mm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[fontsize=24.88pt]{scrextend}
+\usepackage[nopatch=footnote]{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multicol}
+\usepackage{tcolorbox}
+
+% (sums and brackets grow with the text)
+\DeclareFontFamily{OMX}{lmex}{}
+\DeclareFontShape{OMX}{lmex}{m}{n}{<-> lmex10}{}
+
+\definecolor{main}{HTML}{1F4E79}
+
+\renewcommand{\familydefault}{\sfdefault}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.5em}
+\setlength{\columnsep}{20mm}
+
+% \begin{panel}{heading}: one box of the poster
+\newtcolorbox{panel}[1]{
+  colback=white, colframe=main, coltitle=white, title={\strut #1},
+  fonttitle=\Large\bfseries, arc=4mm, boxrule=1.5pt,
+  left=10mm, right=10mm, top=8mm, bottom=8mm, toptitle=3mm, bottomtitle=3mm,
+  before skip=0pt, after skip=15mm,
+}
+
+\begin{document}
+
+\begin{tcolorbox}[
+  colback=main, colframe=main, coltext=white, arc=4mm, halign=center,
+  top=15mm, bottom=15mm, after skip=20mm,
+  ]
+  {\fontsize{64}{76}\selectfont\bfseries {{title}}\par}
+  \vspace{10mm}
+  {\LARGE {{author}}\par}
+  \vspace{4mm}
+  {\Large Department, University\par}
+\end{tcolorbox}
+
+\begin{multicols}{2}
+
+  \begin{panel}{The question}
+    What is it, and why does it matter? Someone who walks past reads this and
+    the title.
+  \end{panel}
+
+  \begin{panel}{What we did}
+    \begin{itemize}
+      \item Say it in a few short points.
+      \item A picture says more than a paragraph.
+    \end{itemize}
+    \[
+    \bar{x} = \frac{1}{n} \sum_{i=1}^{n} x_i
+    \]
+  \end{panel}
+
+  \begin{panel}{What we found}
+    \centering
+    \begin{tabular}{lrr}
+      \toprule
+      Group & $n$ & Mean \\
+      \midrule
+      First & 12 & 3.4 \\
+      Second & 15 & 2.9 \\
+      \bottomrule
+    \end{tabular}
+
+    % \includegraphics[width=\linewidth]{figure.pdf}
+  \end{panel}
+
+  \begin{panel}{What to remember}
+    The one thing they should take home.
+
+    \texttt{name@example.org}
+  \end{panel}
+
+\end{multicols}
+
+\end{document}

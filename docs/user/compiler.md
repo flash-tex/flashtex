@@ -6,6 +6,7 @@ default (the PDF it writes is the one pdflatex writes) and
 XeLaTeX-compatible in Unicode mode.
 
 ```sh
+flashtex new article my-paper           # a paper to start from; flashtex new alone lists the templates
 flashtex build main.tex                 # main.pdf next to it: the PDF pdflatex writes
 flashtex build paper -o out.pdf         # a directory: its one file with \documentclass, or main.tex
 flashtex build main.tex --mode unicode  # Unicode mode (XeTeX): fontspec, unicode-math, system fonts
@@ -46,6 +47,8 @@ subcommands, its `--font-dir`, `--v2`, `--timing` and `--strict` flags, its
 
 ## What each command does
 
+- `new` makes a folder with a paper to start from; see
+  [Starting a paper](#starting-a-paper).
 - `build` compiles as latexmk would. It runs bibtex, biber and makeindex
   when the document needs them, and as many passes as the `.aux` asks for.
   The PDF is byte-identical to pdflatex's apart from the dates and the
@@ -94,6 +97,30 @@ for a usage error. `diff` follows diff(1) instead: 0 when the versions are
 the same, 1 when they differ, 2 for trouble; `fmt --check`, `proofread`
 and `accessible` likewise: 1 when a file would change, or when something was found; `count`
 gives 1 when there are more words than `--limit`.
+
+### Starting a paper
+
+```sh
+flashtex new                            # what there is to start from
+flashtex new talk my-talk
+flashtex new thesis ~/thesis --title 'On X' --author 'Ada Müller'
+flashtex new ~/group-template my-paper  # a folder of your own
+```
+
+The templates are `article`, `conference` (two columns, in IEEE's class),
+`thesis` (a file for each chapter), `homework`, `notes`, `talk` (Beamer),
+`poster` (A1), `letter` and `cv`. Each is a short document that typesets
+without a warning, with one of each thing you are likely to need, such as an
+equation, a table and a citation, to change or delete. With no template named
+it is an `article`. The title is the folder's name unless `--title` says another.
+
+A template can also be a folder of your own, such as your group's: all its
+files are copied but those that start with a point (`.git`). In its `.tex`,
+`.bib`, `.sty` and `.cls` files, `{{title}}` and `{{author}}` become the title
+and the name.
+
+Nothing is ever written over: when one of the files is there already, `new`
+says which and writes none.
 
 ### A live preview in the browser
 

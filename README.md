@@ -282,6 +282,7 @@ Full details: [Getting started](docs/user/README.md) and
 flashtex build main.tex                 # main.pdf next to it: the PDF pdflatex writes (bibtex/makeindex run as needed)
 flashtex build main.tex --mode unicode  # Unicode mode (XeTeX): fontspec, unicode-math, system fonts
 flashtex check main.tex --json          # TeX's diagnostics; exit 1 on an error
+flashtex new talk my-talk               # a paper, talk, thesis, poster, letter… to start from (flashtex new: the list)
 flashtex watch main.tex                 # rebuild on every change, one warm engine; Ctrl-C stops
 flashtex preview main.tex --open        # the pages in a web browser, updated each time you save; double-click to find the source
 flashtex lsp                            # a language server: errors, completion and the live preview in VS Code, Neovim, Helix, Emacs…
