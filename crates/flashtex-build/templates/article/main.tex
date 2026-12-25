@@ -1,0 +1,71 @@
+\documentclass[11pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage[round]{natbib}
+\usepackage[hidelinks]{hyperref}
+
+\title{{{title}}}
+\author{{{author}}}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+  Say in a few sentences what the question is, what you did, and what you
+  found.
+\end{abstract}
+
+\section{Introduction}\label{sec:introduction}
+
+What is the question, and why does it matter? A work is cited in the text as
+\citet{knuth1984}, or in brackets \citep{knuth1984}. The works themselves are in
+\texttt{refs.bib}.
+
+\section{Methods}\label{sec:methods}
+
+An equation gets a number, and a label to refer to it by:
+\begin{equation}\label{eq:mean}
+  \bar{x} = \frac{1}{n} \sum_{i=1}^{n} x_i .
+\end{equation}
+
+\section{Results}\label{sec:results}
+
+Table~\ref{tab:results} has the means of Equation~\eqref{eq:mean}. For a figure,
+put the picture next to this file and take the percent signs away below.
+
+\begin{table}[ht]
+  \centering
+  \caption{What the table shows.}\label{tab:results}
+  \begin{tabular}{lrr}
+    \toprule
+    Group & $n$ & Mean \\
+    \midrule
+    First & 12 & 3.4 \\
+    Second & 15 & 2.9 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+% \begin{figure}[ht]
+%   \centering
+%   \includegraphics[width=0.7\textwidth]{figure.pdf}
+%   \caption{What the figure shows.}\label{fig:results}
+% \end{figure}
+
+\section{Conclusion}\label{sec:conclusion}
+
+What follows from Section~\ref{sec:results}, and what is still open?
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\end{document}
