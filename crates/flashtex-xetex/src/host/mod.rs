@@ -893,6 +893,7 @@ fn run_job(
                     host.tool_timeout,
                     &host.children,
                     running,
+                    accept.diag,
                 )
                 .1;
             if running.lock().unwrap().cancelled {
@@ -935,6 +936,7 @@ fn run_job(
             host.tool_timeout,
             &host.children,
             running,
+            accept.diag,
         );
         ran_any |= ran;
         if !changed || rounds >= compile::MAX_ROUNDS || running.lock().unwrap().cancelled {

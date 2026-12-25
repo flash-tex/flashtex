@@ -90,10 +90,13 @@ final class EngineV3Session {
     /// The external tools' state for the pane and the status bar ("Running
     /// bibtex paper…", a failure, or why one did not run); nil when settled.
     private(set) var toolNote: String?
-    /// DIAGNOSTICs from bibtex/biber/makeindex (`source`) of the latest tool
-    /// cycle: kept apart from the TeX run's, which a follow-up compile's
-    /// STARTED resets, and shown with them.
-    @ObservationIgnored private var toolDiagnostics: [DL3JSON] = []
+    /// What bibtex/biber/makeindex said in the latest tool cycle (DIAGs of
+    /// theirs, or DIAGNOSTICs with a `source`), each with the run that said
+    /// it: kept apart from the TeX run's, which a follow-up compile's STARTED
+    /// resets, and shown with them.
+    @ObservationIgnored private var toolDiagnostics: [(run: String, row: DL3JSON)] = []
+    /// The tool run under way or last seen: the tool and its file.
+    @ObservationIgnored private var toolRun = ""
     /// The manifest rows the Problems panel was last given (`manifestChanged`).
     @ObservationIgnored private var shownManifestRows: [DL3JSON] = []
     /// The reads an untrusted project's confined host refused (its
@@ -2193,7 +2196,7 @@ final class EngineV3Session {
                                  announce: Bool = false, scanPackages: Bool = false) {
         problemsOwed = false
         let job = EngineV3ProblemsPipeline.Job(
-            tex: tex, clearTeX: problemsClearTeX, tools: model.manifest.problemDiagnostics + toolDiagnostics, // flashtex.toml's own (#2820)
+            tex: tex, clearTeX: problemsClearTeX, tools: model.manifest.problemDiagnostics + toolDiagnostics.map(\.row), // flashtex.toml's own (#2820)
             blocked: Self.blockedReadProblems(blockedReads),
             documents: tex?.documents ?? model.documentTexts, roots: tex?.roots ?? Self.copyRoots(project?.root),
             texts: tex?.texts ?? model.compiledDocuments, documentOrder: model.chrome.listing.map(\.path),
@@ -2260,6 +2263,8 @@ final class EngineV3Session {
             guard id >= newestClientStartedID else { break }
             toolsCycleID = max(toolsCycleID ?? id, id)
             if id != toolCycleID { toolCycleID = id; toolDiagnostics = [] } // a new cycle's runs replace the last one's rows
+            toolRun = "\(name) \(j["file"]?.string ?? "")"
+            toolDiagnostics.removeAll { $0.run == toolRun } // and a second run (an entry that cites another) its own
             toolNote = "Running \(name)\(file)…"
         case "done":
             let status = j["status"]?.string ?? "?"
@@ -2419,13 +2424,15 @@ final class EngineV3Session {
             }
             // The host's "current" is about the pages it sent, never a stored one.
             markStale(stale.union(newStale))
+        case .diag(let d) where d.isFromTool:
+            toolDiagnostics.append((toolRun, d.toolRow))
         case .diag(let d):
             diags.append(d)
             if EngineV3ErrorPolicy.isFatal(d) { compileFatal = true }
             // (an error can change how the ones before it read: recount, bounded: `recountSoon`)
             if d.severity == "error" { recountSoon() } else if d.severity == "warning" { pendingWarnings += 1 }
         case .diagnostic(let j) where j["source"]?.string != nil:
-            toolDiagnostics.append(j) // bibtex/biber/makeindex (3.2), published at the tool's done
+            toolDiagnostics.append((toolRun, j)) // bibtex/biber/makeindex (3.2), published at the tool's done
         case .diagnostic(let j):
             diagnostics.append(j)
             if j["severity"]?.string == "error" {

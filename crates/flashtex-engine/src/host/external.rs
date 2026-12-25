@@ -77,6 +77,7 @@
 use super::server::{self, Conn};
 use crate::persist::hash128;
 use crate::system::ReadLog;
+use flashtex_display_list::diag::{Diag, Severity};
 use flashtex_display_list::json::{obj, s as js, Json};
 use flashtex_display_list::kind;
 use std::collections::HashMap;
@@ -1611,30 +1612,7 @@ impl Job {
                 // `DIAG`s, never `DIAGNOSTIC`s; a tool's say where the
                 // program said, at best (`exact: false`)
                 let tool = r.key.tool.name();
-                let file = d.file.as_ref().map(|f| {
-                    let p = Path::new(f);
-                    if p.is_absolute() {
-                        p.display().to_string()
-                    } else {
-                        self.snap.root.join(p).display().to_string()
-                    }
-                });
-                let v = flashtex_display_list::diag::Diag {
-                    id: self.id,
-                    seq: k as i64,
-                    severity: Some(if d.error {
-                        flashtex_display_list::diag::Severity::Error
-                    } else {
-                        flashtex_display_list::diag::Severity::Warning
-                    }),
-                    code: format!("{tool}/{}", super::diag::slug(&d.message)),
-                    origin: tool.to_string(),
-                    message: d.message.clone(),
-                    file,
-                    line: d.line,
-                    exact: false,
-                    ..Default::default()
-                };
+                let v = d.diag(self.id, k as i64, tool, &self.snap.root);
                 server::send(&self.conn.out, kind::DIAG, &v.encode());
                 continue;
             }
@@ -1894,6 +1872,34 @@ pub struct Message {
     pub message: String,
     pub file: Option<String>,
     pub line: Option<i64>,
+}
+
+impl Message {
+    /// The `DIAG` of message `seq` of a run of `tool` (spec §6.7), a
+    /// relative file being in `root`. Its place is where the program said, at
+    /// best (`exact: false`).
+    pub fn diag(&self, id: i64, seq: i64, tool: &str, root: &Path) -> Diag {
+        Diag {
+            id,
+            seq,
+            severity: Some(if self.error {
+                Severity::Error
+            } else {
+                Severity::Warning
+            }),
+            code: format!("{tool}/{}", super::diag::slug(&self.message)),
+            origin: tool.to_string(),
+            message: self.message.clone(),
+            // (an absolute one replaces the root)
+            file: self
+                .file
+                .as_ref()
+                .map(|f| root.join(f).display().to_string()),
+            line: self.line,
+            exact: false,
+            ..Default::default()
+        }
+    }
 }
 
 /// bibtex's `.blg`: `Warning--...` lines (with the `--line N of file F`

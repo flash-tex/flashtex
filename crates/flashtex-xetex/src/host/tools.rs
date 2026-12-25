@@ -15,7 +15,7 @@
 //! its last run on this connection, or its output is missing.
 
 use super::compile::Running;
-use super::compile::{send_json, Job, Out};
+use super::compile::{send, send_json, Job, Out};
 use super::proc::{kill_group, Children};
 use flashtex_display_list::json::{obj, s as js, Json};
 use flashtex_display_list::kind;
@@ -502,6 +502,8 @@ fn run(
 
 /// After a compile: run what is due (policy `auto`) or say what would have
 /// run (`off`). True when an output changed (a follow-up compile is due).
+/// What the programs said goes as `DIAG`s to a client that takes them
+/// (`diag`, spec §6.7).
 #[allow(clippy::too_many_arguments)]
 pub fn after_compile(
     job: &Job,
@@ -512,6 +514,7 @@ pub fn after_compile(
     timeout: Duration,
     children: &Children,
     running: &Arc<Mutex<Running>>,
+    diag: bool,
 ) -> (bool, bool) {
     let (mut ran, mut changed) = (false, false);
     for r in rules(job) {
@@ -664,7 +667,12 @@ pub fn after_compile(
             Some(0) => "ok",
             Some(_) => "error",
         };
-        for m in &msgs {
+        for (k, m) in msgs.iter().enumerate() {
+            if diag {
+                let d = m.diag(job.id, k as i64, r.tool, &job.root);
+                send(out, kind::DIAG, &d.encode());
+                continue;
+            }
             let mut j = vec![
                 ("id".to_string(), Json::Int(job.id)),
                 (
