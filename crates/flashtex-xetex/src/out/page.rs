@@ -2216,7 +2216,7 @@ fn first_page_config(bytes: &[u8]) -> (i64, (f64, f64)) {
 /// dpxutil.c's `dpx_util_read_length` with no magnification: a decimal
 /// number and an optional unit (`true` allowed before it), in bp; `None`
 /// for no number or an unknown unit.
-fn read_length(s: &str) -> Option<f64> {
+pub(super) fn read_length(s: &str) -> Option<f64> {
     let s = s.trim_start();
     let n = s
         .char_indices()
