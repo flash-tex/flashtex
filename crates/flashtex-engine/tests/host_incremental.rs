@@ -6946,6 +6946,136 @@ fn a_reopen_sends_the_kept_pages_and_runs_no_fills() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane REOPEN-2 (review of #3064): kept pages a reopen did not confirm
+/// (a save that wrote its rungs and then not its pages: here the earlier
+/// pages put back) stay stale until the fills ship the pages again. An
+/// idle save before the fills have run (the tools' deferral; here
+/// FLASHTEX_S1_FILL=off) kept them under the loaded rungs' frames, and the
+/// next reopen confirmed them: it showed the pages from before the edit
+/// as current.
+#[test]
+fn stale_kept_pages_are_not_kept_again_before_the_fills() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1kpstale");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store_env(
+        &proj,
+        &out,
+        &cache,
+        "s1kpta",
+        &[("FLASHTEX_S1_LADDER", "3")],
+    );
+    // the kept pages of the first run, set aside
+    let kept_files = || -> Vec<PathBuf> {
+        std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "s1p" || x == "s1q"))
+            .collect()
+    };
+    let first: Vec<(PathBuf, Vec<u8>)> = kept_files()
+        .into_iter()
+        .map(|p| {
+            let b = std::fs::read(&p).unwrap();
+            (p, b)
+        })
+        .collect();
+    assert_eq!(first.len(), 2, "no pages kept");
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+    ];
+    // (whether the idle save kept pages: its S₁ line, then a few seconds
+    // for the pages' writer, whose line may come after it)
+    let wait = |notes: &std::sync::mpsc::Receiver<String>, what: &str| -> bool {
+        let mut deadline = Instant::now() + Duration::from_secs(600);
+        let mut tail = false;
+        while Instant::now() < deadline {
+            match notes.recv_timeout(Duration::from_millis(200)) {
+                Ok(l) if l.contains(what) => return true,
+                Ok(l) if !tail && (l.contains("\"saved_s1\"") || l.contains("\"no_s1\"")) => {
+                    tail = true;
+                    deadline = Instant::now() + Duration::from_secs(5);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return false,
+                _ => {}
+            }
+        }
+        false
+    };
+    let open = |name: &str, env: &[(&str, &str)]| {
+        let (tx, notes) = std::sync::mpsc::channel();
+        let host = start_host_lines(name, env, Some(tx));
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        let o = compile(&mut c, &mut view, &r);
+        assert!(o.done.get("s1_error").is_none(), "{}", o.done);
+        (host, c, view, notes, o)
+    };
+    // an edit on page 2 after a reopen; its save keeps the new pages
+    let (host, mut c, mut view, notes, _) = open("s1kptb", &env);
+    let at = main.find("\\section{Part 2}").unwrap() + "\\section{Part 2}".len() + 2;
+    let mut r = req(2, &proj, &out, "main.tex");
+    r.viewport = Some(S1_VIEW);
+    r.edits = vec![Edit {
+        path: "main.tex".into(),
+        offset: at as u64,
+        delete: 0,
+        insert: "Tiny words, enough of them to move a line or two along. ".repeat(6),
+    }];
+    let o = compile(&mut c, &mut view, &r);
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    assert!(
+        wait(&notes, "\"saved_pages\""),
+        "no pages kept after the edit"
+    );
+    let _ = c.bye();
+    drop(host);
+    // the pages before the edit put back, as a save that stopped after its
+    // rungs leaves them
+    for (p, b) in &first {
+        std::fs::write(p, b).unwrap();
+    }
+    // a reopen that does not confirm them, idle before its fills
+    let mut no_fill = env.to_vec();
+    no_fill.push(("FLASHTEX_S1_FILL", "off"));
+    let (host, mut c, _view, notes, o) = open("s1kptc", &no_fill);
+    assert!(o.done.get("s1_kept_pages").is_none(), "{}", o.done);
+    let saved_again = wait(&notes, "\"saved_pages\"");
+    let _ = c.bye();
+    drop(host);
+    assert!(!saved_again, "the stale pages were kept again");
+    // and the next reopen shows what a scratch compile does
+    let scratch = start_host("s1kpts");
+    let (host, mut c, view, _notes, o) = open("s1kptd", &env);
+    let (p2, o2) = snapshot(&base, &proj, &out, "kd");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        &format!("the reopen after it ({})", o.done),
+    );
+    let _ = c.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Lane REOPEN: a reopen loads a ladder's rungs as the old run's
 /// checkpoints, with nothing run between them, so each rung must bring the
 /// old run's line journals of its interval (`host::s1::Input::lines`). An

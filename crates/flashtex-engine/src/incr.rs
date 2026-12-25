@@ -6834,6 +6834,14 @@ impl Session {
         self.paused.is_some()
     }
 
+    /// A reopen loaded a stored S₁ or ladder and the fills from it have not
+    /// run (nor were they skipped for kept pages it confirmed): the pages
+    /// before its last rung are not this process's yet, and the host may
+    /// hold stale ones (`resident::show_kept_pages`).
+    pub fn s1_fills_pending(&self) -> bool {
+        self.s1_open.is_some() && !self.s1_fills_skipped
+    }
+
     /// Compile the document as it is now. With `stop_at`, stop once that
     /// page has been shipped (L4); `finish` continues. A run that changed a
     /// file it read (the `.aux` its `\end{document}` rewrote, the `.toc`)

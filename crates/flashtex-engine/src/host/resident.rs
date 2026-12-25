@@ -717,7 +717,11 @@ fn confirm_kept_pages(
                 "flashtex-host: kept pages stale: kept before page {}, the ladder loaded {}{}",
                 kept.0,
                 at.0,
-                if kept.0 == at.0 { " of another run" } else { "" }
+                if kept.0 == at.0 {
+                    " of another run"
+                } else {
+                    ""
+                }
             );
         }
         return false;
@@ -752,6 +756,14 @@ fn save_pages(
     };
     if session.is_paused() || session.pages.len() < l {
         return refuse("the run is not complete");
+    }
+    // (kept pages a reopen showed and did not confirm are still the host's
+    // until the fills ship the pages again: never kept under this run's
+    // frames, which a later reopen would confirm them by -- an idle save
+    // while the fills wait, the tools' deferral, after a save that wrote
+    // its rungs and not its pages)
+    if session.s1_fills_pending() {
+        return refuse("the fills from the stored rungs have not run");
     }
     let live = live.borrow();
     let Some(page_list) = live.pages.get(..l).and_then(|v| {
