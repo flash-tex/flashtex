@@ -2100,10 +2100,13 @@ impl<M: Metrics> Builder<'_, M> {
                 return;
             }
         };
+        // `pdf_ximage_load_image` gives a file it has loaded its entry as
+        // it is: the name is an image's only when this load makes it
+        let first = !self.doc.image_names.contains_key(&id);
         // a name a `pdf:uxobj` reserved: the image is that entry, with its
         // number (`pdf_ximage_load_image`), and what placed it draws it
         if let Some(n) = &name {
-            if !self.doc.image_names.contains_key(&id) {
+            if first {
                 if let Some((form, x)) = self.doc.reserved_forms.remove(n) {
                     let pdf = self
                         .doc
@@ -2117,7 +2120,7 @@ impl<M: Metrics> Builder<'_, M> {
             }
         }
         self.name_image(id);
-        if let Some(n) = name {
+        if let Some(n) = name.filter(|_| first) {
             self.doc.named.insert(n, Named::Image(id));
         }
         if draw && !t.hide {

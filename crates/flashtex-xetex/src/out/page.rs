@@ -2003,19 +2003,33 @@ impl<'a, M: Metrics> Builder<'a, M> {
         // (else as the display list reads it, without those bytes).
         // (after the colours forced at its start, `begin_form`, which
         // `dpx_form` writes too)
+        // A colour special's write is written among them, after the
+        // specials before it (`pdf_dev_reset_color` writes into the form):
+        // the colour items it made are its.
         let n = f.dl.items.len();
-        let mut covered = 2;
+        let items = &f.dl.items;
+        let mut writes = f.sup.color_writes.iter().map(|w| w.at).peekable();
+        let mut past_writes = |mut at: usize| {
+            while let Some(w) = writes.next_if(|&w| w <= at) {
+                if w == at {
+                    while matches!(
+                        items.get(at),
+                        Some(Item::FillColor(_) | Item::StrokeColor(_))
+                    ) {
+                        at += 1;
+                    }
+                }
+            }
+            at
+        };
+        let mut covered = past_writes(2);
         for d in &f.sup.dpx {
             if d.start > covered {
                 break;
             }
-            covered = covered.max(d.end);
+            covered = past_writes(covered.max(d.end));
         }
-        if self.mag == 1000
-            && covered >= n
-            && !f.sup.dpx.is_empty()
-            && f.sup.color_writes.is_empty()
-        {
+        if self.mag == 1000 && covered >= n && !f.sup.dpx.is_empty() {
             let (fill, stroke) = f.form_colors.clone();
             f.sup.dpx_form = Some(super::doc::DpxForm {
                 fill,
