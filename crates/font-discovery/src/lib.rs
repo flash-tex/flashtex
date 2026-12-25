@@ -14,13 +14,16 @@
 //! **Platform-free by construction.** Nothing here calls a platform font
 //! API (Core Text, fontconfig, DirectWrite); the only OS-specific code is
 //! [`default_dirs`], one function with `cfg(target_os)` arms listing where
-//! each OS keeps its fonts. The engine crates that depend on this therefore
+//! each OS keeps its fonts (on Linux, also where fontconfig's configuration
+//! says they are, `fontconfig.rs`). The engine crates that depend on this therefore
 //! run unchanged on macOS, Linux, Windows and, given a directory list,
 //! anywhere else. The directories actually scanned are always explicit
 //! ([`FontIndex::scan`]) -- `FLASHTEX_FONT_DIRS`, the project's `fonts/`
 //! directory and the defaults are composed by [`scan_dirs`], never applied
 //! silently by a lookup.
 
+#[cfg(any(target_os = "linux", all(unix, test)))]
+pub mod fontconfig;
 pub mod json;
 pub mod sfnt;
 
@@ -525,6 +528,8 @@ pub fn default_dirs() -> Vec<PathBuf> {
         }
         dirs.push(PathBuf::from("/usr/share/fonts"));
         dirs.push(PathBuf::from("/usr/local/share/fonts"));
+        // (what is there already is dropped by `scan_dirs`)
+        dirs.extend(fontconfig::dirs(&fontconfig::Places::of_env()));
     }
     #[cfg(target_os = "windows")]
     {
