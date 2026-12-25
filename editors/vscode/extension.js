@@ -2,6 +2,7 @@
 // its live preview in a panel.
 
 const { execFile } = require("node:child_process");
+const { homedir } = require("node:os");
 const vscode = require("vscode");
 const { LanguageClient, State } = require("vscode-languageclient/node");
 
@@ -40,6 +41,68 @@ async function missing(command) {
   }
 }
 
+function program() {
+  return vscode.workspace.getConfiguration("flashtex").get("path") || "flashtex";
+}
+
+/** What `flashtex …` prints; why not, when it fails. */
+function printed(...args) {
+  return new Promise((done, fail) => {
+    execFile(program(), args, { timeout: 30000 }, (e, out, err) => {
+      if (e?.code === "ENOENT") {
+        return fail(new Error(`there is no "${program()}"`));
+      }
+      // (what an older program does not know, it answers with all it does)
+      const why = err.includes("usage: ") ? "the flashtex program is too old for this" : err;
+      return e ? fail(new Error(why.replace(/^flashtex: (new: )?/, "").trim() || e.message)) : done(out);
+    });
+  });
+}
+
+/** A paper to start from, in a folder that is asked for. */
+async function newPaper() {
+  const own = { label: "A folder of your own…", description: "a copy of its files" };
+  const items = JSON.parse(await printed("new", "--json")).map(({ name, title, about }) => ({
+    label: title,
+    description: about,
+    name,
+  }));
+  const chosen = await vscode.window.showQuickPick([...items, own], { title: "New Paper", placeHolder: "What is it?" });
+  if (!chosen) {
+    return;
+  }
+  let template = chosen.name;
+  if (chosen === own) {
+    const from = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, openLabel: "Copy It" });
+    if (!from) {
+      return;
+    }
+    template = from[0].fsPath;
+  }
+  const place = vscode.workspace.workspaceFolders?.[0]?.uri ?? vscode.Uri.file(homedir());
+  const folder = await vscode.window.showSaveDialog({
+    title: "A folder for the paper",
+    saveLabel: "Make It",
+    defaultUri: vscode.Uri.joinPath(place, `my-${chosen.name ?? "paper"}`),
+  });
+  if (!folder) {
+    return;
+  }
+  await printed("new", template, folder.fsPath);
+  const files = (await vscode.workspace.fs.readDirectory(folder)).map(([name]) => name);
+  const main = files.includes("main.tex") ? "main.tex" : files.find((name) => name.endsWith(".tex"));
+  if (main) {
+    await vscode.window.showTextDocument(vscode.Uri.joinPath(folder, main));
+  }
+  if (!vscode.workspace.getWorkspaceFolder(folder)) {
+    const open = "Open Its Folder";
+    const what = await vscode.window.showInformationMessage(`FlashTeX made ${folder.fsPath}.`, open);
+    if (what === open) {
+      await vscode.commands.executeCommand("vscode.openFolder", folder);
+    }
+  }
+}
+
 async function start() {
   const settings = vscode.workspace.getConfiguration("flashtex");
   const args = ["lsp"];
@@ -50,7 +113,7 @@ async function start() {
   if (settings.get("tools") === false) {
     args.push("--no-tools");
   }
-  const command = settings.get("path") || "flashtex";
+  const command = program();
   if (!(await answers(command))) {
     // (not waited for: a restart would wait for the answer too)
     void missing(command);
@@ -310,6 +373,7 @@ function activate(context) {
     command("flashtex.openInBrowser", told(openInBrowser)),
     command("flashtex.buildPdf", told(buildPdf)),
     ...Object.entries(EXPORTS).map(([name, [to, title]]) => command(name, told(() => exportAs(to, title)))),
+    command("flashtex.newPaper", told(newPaper)),
     command("flashtex.restart", restart),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("flashtex")) {

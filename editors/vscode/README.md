@@ -21,6 +21,7 @@ LaTeX typeset as you type, by [FlashTeX](https://github.com/flash-tex/flashtex)'
 
 | Command | Keys |
 | --- | --- |
+| **New Paper…** | an article, a conference paper, a thesis, a talk, a poster, a letter… to start from, or a copy of a folder of your own |
 | **Open Preview to the Side** | <kbd>Ctrl/⌘</kbd> <kbd>K</kbd>, <kbd>V</kbd>, or the button above the editor |
 | **Show This Place in the Preview** | <kbd>Ctrl/⌘</kbd> <kbd>Alt/⌥</kbd> <kbd>J</kbd> |
 | **Open Preview in the Browser** | where **Present** gives a talk full screen, with the next slide, a clock and your notes in a window of their own |

@@ -26,6 +26,11 @@
   "contributes": {
     "commands": [
       {
+        "command": "flashtex.newPaper",
+        "title": "New Paper…",
+        "category": "FlashTeX"
+      },
+      {
         "command": "flashtex.openPreview",
         "title": "Open Preview to the Side",
         "category": "FlashTeX",
