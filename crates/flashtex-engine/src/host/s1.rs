@@ -44,15 +44,18 @@ use std::collections::HashMap;
 /// v1: the first; v2: the configuration (#2058); v3: the S₀ file's content
 /// by hash (`Head::s0_data`); v4: the records hold the error count
 /// (`ExtRecord::errors`); v5: and the warning count
-/// (`ExtRecord::warnings`).
-pub const MAGIC: &[u8] = b"flashtex S1 v5";
+/// (`ExtRecord::warnings`); v6 (lane REOPEN-2): the chunks back to back
+/// (`S0Image::dense`), and the font map's parsed table out of the header,
+/// in a file of its own named by its hash ([`map_path`]), which the magic
+/// is followed by.
+pub const MAGIC: &[u8] = b"flashtex S1 v6";
 
 /// Lane REOPEN: a ladder's rung stored over the rung before it: the chunks
 /// that differ from that rung's, and its header as a difference from that
 /// rung's header ([`delta`]). After the magic: the rung before's page count
-/// (`File::base`), [`RUNG_SAME_MAP`]'s flags, the header's hash, the
-/// difference; then the chunk lists, as an S₁ file's.
-pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v1";
+/// (`File::base`), the font map's hash (as [`MAGIC`]'s), the header's hash,
+/// the difference; then the chunk lists, as an S₁ file's (v2: dense).
+pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v2";
 
 /// One step of a header stored as a difference ([`delta`]): copy `len`
 /// bytes from `off` in the header before (`lit` empty), or put `lit`.
@@ -138,19 +141,175 @@ pub struct RungBase<'a> {
     pub id: CheckpointId,
     pub pages: usize,
     pub head: &'a [u8],
+    /// Lane REOPEN-2: the side table is stored as the entries that differ
+    /// from that rung's (`Head::side_over`), which this process's arena
+    /// gives as that rung's file holds them: not for a rung another
+    /// process stored (a reopen's), whose table it took with its own S₀,
+    /// where an entry the same as S₀'s there is blank (`prepare`).
+    pub side_over: bool,
 }
 
-/// A rung's flag: the font map's parsed table (`mapfile::State::fms`, 8 MB
-/// encoded, most of a rung's header) is the rung's before, and left out.
-pub const RUNG_SAME_MAP: u8 = 1;
+/// Lane REOPEN-2: the font map's parsed table (`mapfile::State::fms`) as
+/// an S₁ or a rung leaves it out of its header: 8.3 MB of an arXiv paper's
+/// 9 MB header, the same in every save. Its compact form
+/// (`FmTable::encode_compact`) is stored once, in a file named by its hash
+/// beside S₁'s ([`map_path`]); the header names the hash (`[0, 0]`: an
+/// empty table, no file).
+pub struct MapTable {
+    pub hash: [u64; 2],
+    pub bytes: Vec<u8>,
+}
 
-/// The parsed font map table as encoded (entries and both trees).
-fn fms_bytes(t: &crate::pdftex::fmtable::FmTable) -> Vec<u8> {
-    let mut v = vec![];
-    t.entries().enc(&mut v);
-    t.tfm_tree().enc(&mut v);
-    t.ps_tree().enc(&mut v);
-    v
+impl MapTable {
+    fn of(t: &crate::pdftex::fmtable::FmTable) -> MapTable {
+        if t.is_empty() {
+            return MapTable {
+                hash: [0, 0],
+                bytes: vec![],
+            };
+        }
+        let mut bytes = vec![];
+        t.encode_compact(&mut bytes);
+        MapTable {
+            hash: crate::persist::hash128(&bytes),
+            bytes,
+        }
+    }
+}
+
+const MAP_MAGIC: &[u8] = b"flashtex S1 map v1";
+
+/// The file of the font map table `hash` beside S₁'s at `s1`
+/// (`HASH.s1mXXXXXXXXXXXXXXXX`, the hash's first word: part of the
+/// document's entry in the cache, `s0cache`).
+pub fn map_path(s1: &std::path::Path, hash: [u64; 2]) -> std::path::PathBuf {
+    s1.with_extension(format!("s1m{:016x}", hash[0]))
+}
+
+/// Whether the map file at `p` holds the table `hash` (its header says so;
+/// a reopen checks the bytes).
+pub fn map_stored(p: &std::path::Path, hash: [u64; 2]) -> bool {
+    use std::io::Read as _;
+    let mut want = vec![];
+    MAP_MAGIC.to_vec().enc(&mut want);
+    hash.enc(&mut want);
+    let mut got = vec![0u8; want.len()];
+    std::fs::File::open(p)
+        .and_then(|mut f| f.read_exact(&mut got))
+        .is_ok()
+        && got == want
+}
+
+/// Store the map table `m` at `p` (a temporary file and a rename: `p` is
+/// always a whole table or what it was).
+pub fn write_map(p: &std::path::Path, m: &MapTable) -> Result<(), String> {
+    use std::io::Write as _;
+    let mut h = vec![];
+    MAP_MAGIC.to_vec().enc(&mut h);
+    m.hash.enc(&mut h);
+    let tmp = p.with_extension(format!(
+        "s1m.{}.{}.tmp",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let r = std::fs::File::create(&tmp)
+        .and_then(|mut f| {
+            f.write_all(&h)?;
+            f.write_all(&m.bytes)?;
+            f.sync_all()
+        })
+        .and_then(|_| std::fs::rename(&tmp, p));
+    if let Err(e) = r {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{}: {e}", p.display()));
+    }
+    Ok(())
+}
+
+/// The font map hash the S₁ or rung file at `p` names (`None`: no such
+/// file, or another).
+pub fn file_map_hash(p: &std::path::Path) -> Option<[u64; 2]> {
+    use std::io::Read as _;
+    let mut b = vec![0u8; 256];
+    let n = std::fs::File::open(p)
+        .and_then(|mut f| f.read(&mut b))
+        .ok()?;
+    let mut r = Reader::new(b.get(8..n)?);
+    let magic = Vec::<u8>::dec(&mut r).ok()?;
+    if magic == RUNG_MAGIC {
+        u64::dec(&mut r).ok()?;
+    } else if magic != MAGIC {
+        return None;
+    }
+    <[u64; 2]>::dec(&mut r).ok()
+}
+
+/// A stored S₁ (not a rung) at `p`, by its header alone: its pages, its
+/// run's page count, the S₀ file's content hash it was stored over and the
+/// font map hash it names (lane REOPEN-2: a reopen from the ladder, which
+/// does not load S₁, keeps it as stored, `resident::adopt_s1`).
+pub fn stored_s1(p: &std::path::Path) -> Option<(usize, usize, [u64; 2], [u64; 2])> {
+    let map = MappedFile::open(&p.to_string_lossy()).ok()?;
+    let bytes = map.bytes();
+    let hlen = u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?) as usize;
+    let mut r = Reader::new(bytes.get(8..8usize.checked_add(hlen)?)?);
+    if Vec::<u8>::dec(&mut r).ok()? != MAGIC {
+        return None;
+    }
+    let map_hash = <[u64; 2]>::dec(&mut r).ok()?;
+    let head = Head::dec(&mut r).ok()?;
+    Some((
+        head.pages as usize,
+        head.total as usize,
+        head.s0_data,
+        map_hash,
+    ))
+}
+
+/// Remove the font map files beside S₁'s at `s1` whose hash is not in
+/// `keep` (the files of this document's S₁ and rungs name those).
+pub fn remove_maps_except(s1: &std::path::Path, keep: &[[u64; 2]]) {
+    let (Some(dir), Some(stem)) = (s1.parent(), s1.file_stem().and_then(|s| s.to_str())) else {
+        return;
+    };
+    let pre = format!("{stem}.s1m");
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(name) = e.file_name().into_string() else {
+            continue;
+        };
+        let Some(h) = name.strip_prefix(&pre) else {
+            continue;
+        };
+        if h.len() != 16 || !h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            continue;
+        }
+        if !keep.iter().any(|k| format!("{:016x}", k[0]) == h) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// The map table `hash` stored beside S₁'s at `s1`, read and checked.
+fn read_map(
+    s1: &std::path::Path,
+    hash: [u64; 2],
+) -> Result<crate::pdftex::fmtable::FmTable, String> {
+    if hash == [0, 0] {
+        return Ok(Default::default());
+    }
+    let p = map_path(s1, hash);
+    let b = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let mut r = Reader::new(&b);
+    if Vec::<u8>::dec(&mut r)? != MAP_MAGIC || <[u64; 2]>::dec(&mut r)? != hash {
+        return Err("the stored font map is another".into());
+    }
+    let rest = b[r.pos..].to_vec();
+    if crate::persist::hash128(&rest) != hash {
+        return Err("the stored font map does not make up".into());
+    }
+    crate::pdftex::fmtable::FmTable::from_compact(rest)
 }
 
 /// A read of the journal between S₀ and S₁: `system::FileRead` without its
@@ -196,9 +355,16 @@ pub struct Head {
     pub lookups: Vec<(String, u8, Option<bool>, Option<String>)>,
     pub outs: Vec<String>,
     /// The side table's places, and its nonzero entries at S₁ (byte offset
-    /// in the space, place).
+    /// in the space, place). Lane REOPEN-2: a ladder's rung stored over the
+    /// one before holds the entries that differ from that rung's (a removed
+    /// one's place [`SIDE_REMOVED`]) and their places only; `side_hash`
+    /// is its whole table's ([`side_hash`]), which a reopen checks.
     pub places: Vec<(Vec<u8>, u32, u32)>,
     pub side: Vec<(u64, u32)>,
+    pub side_hash: [u64; 2],
+    /// `side` holds the entries that differ from the rung before's (else
+    /// the whole table).
+    pub side_over: bool,
     /// The position corrections S₁ owes (`incr::Reloc`'s pieces and
     /// overrides), applied after it is loaded.
     pub reloc: RelocParts,
@@ -223,8 +389,107 @@ crate::codec_struct!(Head {
     side,
     reloc,
     sizes,
-    s0_data
+    s0_data,
+    side_hash,
+    side_over
 });
+
+/// [`Head::side`]: an entry of the rung before that this rung has not.
+pub const SIDE_REMOVED: u32 = u32::MAX;
+
+/// A side-table entry's place: file name, line, column.
+pub type Place = (Vec<u8>, u32, u32);
+
+/// Each place's file name hashed ([`side_hash`]).
+fn name_hashes(places: &[Place]) -> Vec<u64> {
+    places
+        .iter()
+        .map(|p| crate::persist::hash128(&p.0)[0])
+        .collect()
+}
+
+/// A side table's hash by place: each entry's offset, line, column and file
+/// name (`names`: [`name_hashes`]), whatever the places' numbering.
+fn side_hash(side: &[(u64, u32)], places: &[Place], names: &[u64]) -> [u64; 2] {
+    let mut b = Vec::with_capacity(side.len() * 24);
+    for &(off, p) in side {
+        let (Some((_, line, col)), Some(n)) = (places.get(p as usize), names.get(p as usize))
+        else {
+            return [0, 0];
+        };
+        b.extend_from_slice(&off.to_le_bytes());
+        b.extend_from_slice(&line.to_le_bytes());
+        b.extend_from_slice(&col.to_le_bytes());
+        b.extend_from_slice(&n.to_le_bytes());
+    }
+    crate::persist::hash128(&b)
+}
+
+/// The entries of `new` that differ from `old` (both by offset, ascending,
+/// with one numbering of places), and `old`'s that `new` has not, as
+/// [`SIDE_REMOVED`].
+fn side_delta(old: &[(u64, u32)], new: &[(u64, u32)]) -> Vec<(u64, u32)> {
+    let mut d = vec![];
+    let (mut i, mut j) = (0, 0);
+    while i < new.len() || j < old.len() {
+        match (new.get(i), old.get(j)) {
+            (Some(&(o, p)), Some(&(ob, pb))) if o == ob => {
+                if p != pb {
+                    d.push((o, p));
+                }
+                i += 1;
+                j += 1;
+            }
+            (Some(&(o, p)), Some(&(ob, _))) if o < ob => {
+                d.push((o, p));
+                i += 1;
+            }
+            (Some(&(o, p)), None) => {
+                d.push((o, p));
+                i += 1;
+            }
+            (_, Some(&(ob, _))) => {
+                d.push((ob, SIDE_REMOVED));
+                j += 1;
+            }
+            (None, None) => unreachable!(),
+        }
+    }
+    d
+}
+
+/// `old` with [`side_delta`]'s `d` applied.
+fn side_apply(old: &[(u64, u32)], d: &[(u64, u32)]) -> Vec<(u64, u32)> {
+    let mut out = Vec::with_capacity(old.len() + d.len());
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() || j < d.len() {
+        match (old.get(i), d.get(j)) {
+            (Some(&(o, _)), Some(&(od, pd))) if o == od => {
+                if pd != SIDE_REMOVED {
+                    out.push((od, pd));
+                }
+                i += 1;
+                j += 1;
+            }
+            (Some(&(o, p)), Some(&(od, _))) if o < od => {
+                out.push((o, p));
+                i += 1;
+            }
+            (Some(&(o, p)), None) => {
+                out.push((o, p));
+                i += 1;
+            }
+            (_, Some(&(od, pd))) => {
+                if pd != SIDE_REMOVED {
+                    out.push((od, pd));
+                }
+                j += 1;
+            }
+            (None, None) => unreachable!(),
+        }
+    }
+    out
+}
 
 /// The image table's encoding.
 fn img_enc(c: &crate::pdftex::CState) -> Vec<u8> {
@@ -379,13 +644,17 @@ fn region(g: &Globals, name: &str) -> std::ops::Range<usize> {
 
 /// Take S₁ out of the engine for writing (`super::s0write` writes it), on
 /// the engine's thread. `Err` says why there is none.
-pub fn prepare(g: &mut Globals, i: Input) -> Result<S0Image, String> {
-    prepare_with_head(g, i).map(|(img, _)| img)
+pub fn prepare(g: &mut Globals, i: Input) -> Result<(S0Image, MapTable), String> {
+    prepare_with_head(g, i).map(|(img, _, map)| (img, map))
 }
 
 /// [`prepare`], with the header as encoded (a ladder's next rung is stored
-/// as a difference from it: `RungBase::head`).
-pub fn prepare_with_head(g: &mut Globals, i: Input) -> Result<(S0Image, Vec<u8>), String> {
+/// as a difference from it: `RungBase::head`) and the font map table it
+/// names ([`MapTable`]), which the caller stores unless it is there.
+pub fn prepare_with_head(
+    g: &mut Globals,
+    i: Input,
+) -> Result<(S0Image, Vec<u8>, MapTable), String> {
     let rec0 = g.record_of(i.s0_id)?;
     let mut rec = g.record_of(i.id)?;
     if let Some(l) = i.lines {
@@ -593,6 +862,58 @@ pub fn prepare_with_head(g: &mut Globals, i: Input) -> Result<(S0Image, Vec<u8>)
     let mut bbuf = [0u8; CHUNK_BYTES];
     let mut places: Vec<(Vec<u8>, u32, u32)> = vec![];
     let mut place_at: HashMap<(Vec<u8>, u32, u32), u32> = HashMap::new();
+    // (a side-table word's place, by the word: most words share theirs)
+    let mut by_word: HashMap<u64, u32> = HashMap::new();
+    // The place of side-table word `v` at `off` of chunk `c` (`None`: a
+    // blank entry, kept blank).
+    let mut place_of = |c: usize, off: usize, v: u64| -> Result<Option<u32>, String> {
+        let lo = c * CHUNK_BYTES;
+        let at_s0 = side_s0
+            .get(&c)
+            .map(|d| &d[off - lo..off - lo + 8])
+            .map(|b| u64::from_le_bytes(b.try_into().unwrap()));
+        if v == 0 || at_s0 == Some(v) {
+            return Ok(None);
+        }
+        if let Some(&p) = by_word.get(&v) {
+            return Ok(Some(p));
+        }
+        // (a column without a span names no place: blank)
+        let Some((name, line, col)) = crate::displaylist::entry_place(v) else {
+            if v >> 16 != 0 {
+                return Err("a source span this process does not know".into());
+            }
+            return Ok(None);
+        };
+        let k = (name, line, col as u32);
+        let n = places.len() as u32;
+        let p = *place_at.entry(k.clone()).or_insert_with(|| {
+            places.push(k);
+            n
+        });
+        by_word.insert(v, p);
+        Ok(Some(p))
+    };
+    // Lane REOPEN-2: a rung over the one before stores the side table's
+    // entries that differ from that rung's (`Head::side`), whose own come
+    // from the arena as when it was taken.
+    let mut base_side: Vec<(u64, u32)> = vec![];
+    let side_over = i.base.as_ref().is_some_and(|b| b.side_over);
+    if let Some(bv) = base_view.as_ref().filter(|_| side_over) {
+        for c in side_r.start / CHUNK_BYTES..side_r.end.div_ceil(CHUNK_BYTES) {
+            if c >= g.arena.chunks() || !g.arena.touched(c) {
+                continue;
+            }
+            let (lo, hi) = (c * CHUNK_BYTES, (c + 1) * CHUNK_BYTES);
+            let d = bv.chunk(c);
+            for off in (side_r.start.max(lo)..side_r.end.min(hi)).step_by(8) {
+                let v = u64::from_le_bytes(d[off - lo..off - lo + 8].try_into().unwrap());
+                if let Some(p) = place_of(c, off, v)? {
+                    base_side.push((off as u64, p));
+                }
+            }
+        }
+    }
     let mut side: Vec<(u64, u32)> = vec![];
     let mut chunks: Vec<u32> = vec![];
     let mut buf = [0u8; CHUNK_BYTES];
@@ -616,29 +937,9 @@ pub fn prepare_with_head(g: &mut Globals, i: Input) -> Result<(S0Image, Vec<u8>)
             for off in (a..b).step_by(8) {
                 let w = &mut buf[off - lo..off - lo + 8];
                 let v = u64::from_le_bytes(w.try_into().unwrap());
-                let at_s0 = side_s0
-                    .get(&c)
-                    .map(|d| &d[off - lo..off - lo + 8])
-                    .map(|b| u64::from_le_bytes(b.try_into().unwrap()));
-                if v == 0 || at_s0 == Some(v) {
-                    w.fill(0);
-                    continue;
+                if let Some(p) = place_of(c, off, v)? {
+                    side.push((off as u64, p));
                 }
-                // (a column without a span names no place: blank)
-                let Some((name, line, col)) = crate::displaylist::entry_place(v) else {
-                    if v >> 16 != 0 {
-                        return Err("a source span this process does not know".into());
-                    }
-                    w.fill(0);
-                    continue;
-                };
-                let k = (name, line, col as u32);
-                let n = places.len() as u32;
-                let p = *place_at.entry(k.clone()).or_insert_with(|| {
-                    places.push(k);
-                    n
-                });
-                side.push((off as u64, p));
                 w.fill(0);
             }
         }
@@ -675,16 +976,33 @@ pub fn prepare_with_head(g: &mut Globals, i: Input) -> Result<(S0Image, Vec<u8>)
     }
     drop(view);
     drop(base_view);
-    // (a rung over the one before: the font map's table left out when it
-    // is that rung's)
-    let mut flags = 0u8;
-    if let Some(b) = &i.base {
-        let rb = g.record_of(b.id)?;
-        if fms_bytes(&rb.cstate.fonts.map.fms) == fms_bytes(&rec.cstate.fonts.map.fms) {
-            rec.cstate.fonts.map.fms = Default::default();
-            flags |= RUNG_SAME_MAP;
-        }
-    }
+    let side_hash = side_hash(&side, &places, &name_hashes(&places));
+    // (a rung over the one before: the entries that differ from that
+    // rung's, removed ones as `SIDE_REMOVED`, and only their places)
+    let (side, places) = if side_over {
+        let delta = side_delta(&base_side, &side);
+        let mut own: Vec<(Vec<u8>, u32, u32)> = vec![];
+        let mut remap: HashMap<u32, u32> = HashMap::new();
+        let delta = delta
+            .into_iter()
+            .map(|(off, p)| {
+                if p == SIDE_REMOVED {
+                    return (off, p);
+                }
+                let n = *remap.entry(p).or_insert_with(|| {
+                    own.push(places[p as usize].clone());
+                    own.len() as u32 - 1
+                });
+                (off, n)
+            })
+            .collect();
+        (delta, own)
+    } else {
+        (side, places)
+    };
+    // (the font map's table by hash, in a file of its own: `MapTable`)
+    let map = MapTable::of(&rec.cstate.fonts.map.fms);
+    rec.cstate.fonts.map.fms = Default::default();
     // (as S₀'s: a process that opens S₁ has its own read-set, empty; the
     // run it took from S₀ is another, `Dorm::epoch` 0)
     rec.rs = 0;
@@ -706,6 +1024,8 @@ pub fn prepare_with_head(g: &mut Globals, i: Input) -> Result<(S0Image, Vec<u8>)
         outs,
         places,
         side,
+        side_hash,
+        side_over,
         reloc: i.reloc,
         sizes: (g.arena.len_bytes() as u64, g.arena.scalar_bytes() as u64),
     };
@@ -716,12 +1036,13 @@ pub fn prepare_with_head(g: &mut Globals, i: Input) -> Result<(S0Image, Vec<u8>)
         Some(b) => {
             RUNG_MAGIC.to_vec().enc(&mut h);
             (b.pages as u64).enc(&mut h);
-            flags.enc(&mut h);
+            map.hash.enc(&mut h);
             crate::persist::hash128(&hb).enc(&mut h);
             self::delta(b.head, &hb).enc(&mut h);
         }
         None => {
             MAGIC.to_vec().enc(&mut h);
+            map.hash.enc(&mut h);
             h.extend_from_slice(&hb);
         }
     }
@@ -748,11 +1069,12 @@ pub fn prepare_with_head(g: &mut Globals, i: Input) -> Result<(S0Image, Vec<u8>)
             sz(&|v| hd.side.enc(v)),
         );
         eprintln!(
-            "flashtex-host: S1 at page {}: header {} bytes, {} chunks, over {:?}, flags {flags}",
+            "flashtex-host: S1 at page {}: header {} bytes, {} chunks, over {:?}, map {} bytes",
             i.pages,
             h.len(),
             chunks.len(),
-            i.base.as_ref().map(|b| b.pages)
+            i.base.as_ref().map(|b| b.pages),
+            map.bytes.len()
         );
     }
     Ok((
@@ -762,8 +1084,10 @@ pub fn prepare_with_head(g: &mut Globals, i: Input) -> Result<(S0Image, Vec<u8>)
             chunks,
             data,
             all: true,
+            dense: true,
         },
         hb,
+        map,
     ))
 }
 
@@ -849,9 +1173,8 @@ pub fn remove_ladder_after(s1: &std::path::Path, page: usize) {
 }
 
 /// The ladder stored beside S₁'s at `s1`, read (`None`: there is none).
-/// A rung whose font map table is its rung before's takes it from there;
-/// one whose rung before is not read ends the ladder (it and those after:
-/// each is stored over the one before).
+/// A rung whose rung before is not read ends the ladder (it and those
+/// after: each is stored over the one before).
 pub fn read_ladder(s1: &std::path::Path) -> Option<Result<Vec<File>, String>> {
     let v = ladder_files(s1);
     if v.is_empty() {
@@ -859,26 +1182,75 @@ pub fn read_ladder(s1: &std::path::Path) -> Option<Result<Vec<File>, String>> {
     }
     let mut out: Vec<File> = Vec::with_capacity(v.len());
     let mut prev: Option<Vec<u8>> = None;
+    let mut maps = Maps::default();
+    // (every rung's places, in one numbering: each rung's side table, its
+    // own entries over the rung before's, names them there)
+    let mut all: Vec<Place> = vec![];
+    let mut names: Vec<u64> = vec![];
     for (_, p) in &v {
         let base = out.last().map(|b| b.head.pages).zip(prev.as_deref());
-        let (mut f, hb) = match File::read_over(&p.to_string_lossy(), base) {
+        let (mut f, hb) = match File::read_over(&p.to_string_lossy(), base, &mut maps) {
             Ok(x) => x,
             Err(e) if out.is_empty() => return Some(Err(e)),
-            Err(_) => break,
-        };
-        prev = Some(hb);
-        if f.map_owed {
-            match out.last().filter(|b| b.head.pages == f.base && !b.map_owed) {
-                Some(b) => {
-                    f.head.rec.cstate.fonts.map.fms = b.head.rec.cstate.fonts.map.fms.clone();
-                    f.map_owed = false;
+            Err(e) => {
+                if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
+                    eprintln!("flashtex-host: the ladder ends before {}: {e}", p.display());
                 }
-                None => break,
+                break;
             }
+        };
+        let at = all.len() as u32;
+        let own = std::mem::take(&mut f.head.places);
+        names.extend(name_hashes(&own));
+        all.extend(own);
+        let mine = std::mem::take(&mut f.head.side)
+            .into_iter()
+            .map(|(o, p)| (o, if p == SIDE_REMOVED { p } else { p + at }));
+        f.side = match out.last().filter(|_| f.head.side_over) {
+            Some(b) => side_apply(&b.side, &mine.collect::<Vec<_>>()),
+            None => mine.collect(),
+        };
+        if side_hash(&f.side, &all, &names) != f.head.side_hash {
+            if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
+                eprintln!(
+                    "flashtex-host: the ladder ends before {}: its side table",
+                    p.display()
+                );
+            }
+            if out.is_empty() {
+                return Some(Err("an S1 rung's side table does not make up".into()));
+            }
+            break;
         }
+        f.head_bytes = hb.clone();
+        prev = Some(hb);
         out.push(f);
     }
+    let all = std::sync::Arc::new(all);
+    for f in &mut out {
+        f.places = all.clone();
+    }
     Some(Ok(out))
+}
+
+/// The font map tables read for one reopen, by hash (each read once, the
+/// rungs' copies sharing it).
+#[derive(Default)]
+pub struct Maps(Vec<([u64; 2], crate::pdftex::fmtable::FmTable)>);
+
+impl Maps {
+    fn get(
+        &mut self,
+        s1: &std::path::Path,
+        hash: [u64; 2],
+    ) -> Result<crate::pdftex::fmtable::FmTable, String> {
+        if let Some((_, t)) = self.0.iter().find(|(h, _)| *h == hash) {
+            return Ok(t.clone());
+        }
+        let t = read_map(s1, hash)?;
+        self.0.push((hash, t.clone()));
+        Ok(t)
+    }
 }
 
 /// An S₁ file, read and mapped.
@@ -890,40 +1262,54 @@ pub struct File {
     /// Lane REOPEN: 0, or a ladder's rung stored over the rung of `base`
     /// pages before it (`RUNG_MAGIC`).
     pub base: u64,
-    /// `RUNG_SAME_MAP`: its font map table is still to be taken from the
-    /// rung before (`read_ladder`).
-    map_owed: bool,
+    /// Lane REOPEN-2: its font map table's hash ([`MapTable`]).
+    pub map_hash: [u64; 2],
+    /// Its whole side table (`Head::side`, a rung's over the rung before's
+    /// as `read_ladder` makes it) and the places it names.
+    side: Vec<(u64, u32)>,
+    places: std::sync::Arc<Vec<Place>>,
+    /// A ladder's rung: its header as encoded, which the next rung a save
+    /// writes over it is a difference from (`RungBase::head`).
+    pub head_bytes: Vec<u8>,
 }
 
 impl File {
     pub fn read(path: &str) -> Result<File, String> {
-        Self::read_over(path, None).map(|(f, _)| f)
+        let (mut f, _) = Self::read_over(path, None, &mut Maps::default())?;
+        f.side = std::mem::take(&mut f.head.side);
+        f.places = std::sync::Arc::new(std::mem::take(&mut f.head.places));
+        Ok(f)
     }
 
     /// [`read`](Self::read), for a ladder (lane REOPEN): `base`, the rung
     /// before's pages and header as encoded, over which this rung's
     /// header is stored (`RUNG_MAGIC`; `None`: the first rung, stored
     /// whole). With this rung's header as encoded, for the next.
-    pub fn read_over(path: &str, base: Option<(u64, &[u8])>) -> Result<(File, Vec<u8>), String> {
+    pub fn read_over(
+        path: &str,
+        base: Option<(u64, &[u8])>,
+        maps: &mut Maps,
+    ) -> Result<(File, Vec<u8>), String> {
         let map = MappedFile::open(path)?;
-        let (head, present, pages, data_off, base, flags, hb) = {
+        let (mut head, present, data_off, base, map_hash, hb) = {
             let bytes = map.bytes();
             let hlen =
                 u64::from_le_bytes(bytes.get(..8).ok_or("not an S1 file")?.try_into().unwrap())
                     as usize;
             let mut r = Reader::new(bytes.get(8..8 + hlen).ok_or("S1 file truncated")?);
             let magic = Vec::<u8>::dec(&mut r)?;
-            let (b, flags, head, hb) = if magic == MAGIC {
+            let (b, map_hash, head, hb) = if magic == MAGIC {
+                let map_hash = <[u64; 2]>::dec(&mut r)?;
                 let start = r.pos;
                 let head = Head::dec(&mut r)?;
                 let hb = match base {
                     Some(_) => return Err("a ladder's rung stored whole after the first".into()),
                     None => r.buf[start..r.pos].to_vec(),
                 };
-                (0, 0, head, hb)
+                (0, map_hash, head, hb)
             } else if magic == RUNG_MAGIC {
                 let b = u64::dec(&mut r)?;
-                let flags = u8::dec(&mut r)?;
+                let map_hash = <[u64; 2]>::dec(&mut r)?;
                 let hash = <[u64; 2]>::dec(&mut r)?;
                 let ops = Vec::<DeltaOp>::dec(&mut r)?;
                 let (bp, bh) = base.ok_or("an S1 rung without the rung before")?;
@@ -939,20 +1325,26 @@ impl File {
                 if hr.pos != hb.len() {
                     return Err("an S1 rung's header is longer than its record".into());
                 }
-                (b, flags, head, hb)
+                (b, map_hash, head, hb)
             } else {
                 return Err("not an S1 file".into());
             };
             let base = b;
             let present = Vec::<u32>::dec(&mut r)?;
-            let pages = Vec::<u32>::dec(&mut r)?;
+            // (dense: the chunks back to back, `S0Image::dense`)
+            if !Vec::<u32>::dec(&mut r)?.is_empty() {
+                return Err("an S1 file with pages".into());
+            }
             let data_off = (8 + hlen).next_multiple_of(S0_PAGE);
-            if bytes.len() < data_off + pages.len() * S0_PAGE {
+            if bytes.len() < data_off + present.len() * CHUNK_BYTES {
                 return Err("S1 file truncated".into());
             }
-            (head, present, pages, data_off, base, flags, hb)
+            (head, present, data_off, base, map_hash, hb)
         };
-        let at = chunk_offsets(&present, &pages, data_off)?;
+        head.rec.cstate.fonts.map.fms = maps.get(std::path::Path::new(path), map_hash)?;
+        let at = (0..present.len())
+            .map(|i| data_off + i * CHUNK_BYTES)
+            .collect();
         Ok((
             File {
                 map,
@@ -960,7 +1352,10 @@ impl File {
                 present,
                 at,
                 base,
-                map_owed: flags & RUNG_SAME_MAP != 0,
+                map_hash,
+                side: vec![],
+                places: Default::default(),
+                head_bytes: vec![],
             },
             hb,
         ))
@@ -1033,7 +1428,7 @@ impl File {
         s0: CheckpointId,
         pdf: bool,
     ) -> Result<(), String> {
-        if self.base != 0 || self.map_owed {
+        if self.base != 0 {
             return Err("an S1 rung stored over another, loaded alone".into());
         }
         let bytes = self.map.bytes();
@@ -1078,8 +1473,8 @@ impl File {
         for &(c, d) in chunks {
             g.arena.write_through(c as usize * CHUNK_BYTES, d);
         }
-        for &(off, p) in &h.side {
-            let (name, line, col) = h
+        for &(off, p) in &self.side {
+            let (name, line, col) = self
                 .places
                 .get(p as usize)
                 .ok_or("S1 file: a side-table entry without its place")?;
@@ -1137,9 +1532,6 @@ impl File {
         pdf: bool,
     ) -> Result<(), String> {
         let last = chain.last().ok_or("no rung")?;
-        if chain.iter().any(|f| f.map_owed) {
-            return Err("a rung whose font map table was not taken from the one before".into());
-        }
         if chain[0].base != 0 || chain.windows(2).any(|w| w[1].base != w[0].head.pages) {
             return Err("a ladder whose rungs are not stored each over the one before".into());
         }
@@ -1176,7 +1568,10 @@ impl File {
         if h.s0_tag != p.s0_tag || h.s0_data != p.s0_data || h.key.build != p.key.build {
             return Err("a rung over another S0".into());
         }
-        if h.total != p.total || h.pages <= p.pages {
+        // (not the run's page count: a save keeps the rungs no edit since
+        // the last reached, `resident::save_s1`, whatever the edits did to
+        // the count after them; the frames and journals say the rest)
+        if h.pages <= p.pages {
             return Err("a rung of another run".into());
         }
         if h.frames.get(..p.frames.len()) != Some(&p.frames[..]) {
@@ -1292,7 +1687,39 @@ impl File {
 
 #[cfg(test)]
 mod delta_tests {
-    use super::{delta, undelta};
+    use super::{delta, side_apply, side_delta, undelta, SIDE_REMOVED};
+
+    /// A rung's side table stored as the entries that differ from the rung
+    /// before's makes up its whole table again (lane REOPEN-2).
+    #[test]
+    fn a_side_table_difference_makes_up_the_table() {
+        let mut x: u64 = 0x2545f4914f6cdd1d;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let table = |rnd: &mut dyn FnMut() -> u64, n: u64| -> Vec<(u64, u32)> {
+            let mut v = vec![];
+            for o in 0..n * 3 {
+                if rnd().is_multiple_of(3) {
+                    v.push((o * 8, (rnd() % 5) as u32));
+                }
+            }
+            v
+        };
+        for case in 0..200 {
+            let old = table(&mut rnd, case);
+            let n = case + rnd() % 7;
+            let new = table(&mut rnd, n);
+            let d = side_delta(&old, &new);
+            assert_eq!(side_apply(&old, &d), new, "case {case}");
+            assert!(d
+                .iter()
+                .all(|&(o, p)| p == SIDE_REMOVED || !old.contains(&(o, p))));
+        }
+    }
 
     /// A header stored as a difference makes up the header again, whatever
     /// the edits between the two (insertions shift every later byte).

@@ -39,3 +39,6 @@ Preconditions:
 - Identical diagnostics are grouped into one row with a count. Match on the message, not the row count.
 - The row's message is TeX's own, so compare with `pdflatex recovery-demo.tex` from TeX Live 2026.
 - Diagnostics with no source location appear only in the panel, not inline.
+- In a multi-file project (2026-12-25, thesis-multi) the rows were not in the accessibility walk:
+  `app_ax_find` found none. Click a row by its screenshot position: one click expands its notes,
+  a double-click jumps to the source (status bar "This item has no source mapping." when it can't).

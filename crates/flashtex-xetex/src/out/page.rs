@@ -1928,12 +1928,14 @@ impl<'a, M: Metrics> Builder<'a, M> {
             .color_current()
             .unwrap_or((Col::black(), Col::black()));
         let (f, s) = (dpx_rounded(f), dpx_rounded(s));
+        let spot = self.doc.color_spot();
         let st = self.cur();
         let at = st.dl.items.len();
         st.sup.color_writes.push(ColorWrite {
             at,
             fill: f.0.clone(),
             stroke: s.0.clone(),
+            spot,
         });
         // The writer's display-list colour is the written one from here
         // (pdf.rs `color_writes!`): tell the reader too, so that what it
@@ -2040,6 +2042,9 @@ impl<'a, M: Metrics> Builder<'a, M> {
             f.sup.dpx.clear();
             f.sup.dpx_saves.clear();
             f.sup.dpx_restores.clear();
+            if self.mag == 1000 {
+                f.sup.form_ref = Some(f.form_ref);
+            }
         }
         let name = f.form_name.clone().unwrap_or_default();
         let form_ximage = f.form_ximage;
@@ -2216,7 +2221,7 @@ fn first_page_config(bytes: &[u8]) -> (i64, (f64, f64)) {
 /// dpxutil.c's `dpx_util_read_length` with no magnification: a decimal
 /// number and an optional unit (`true` allowed before it), in bp; `None`
 /// for no number or an unknown unit.
-fn read_length(s: &str) -> Option<f64> {
+pub(super) fn read_length(s: &str) -> Option<f64> {
     let s = s.trim_start();
     let n = s
         .char_indices()

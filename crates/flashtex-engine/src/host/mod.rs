@@ -1244,6 +1244,11 @@ pub struct S0Image {
     /// Keep the chunks that are all zero too (S₁'s, which are written over
     /// S₀'s: `s1`); S₀'s space starts zero, and leaves them out.
     all: bool,
+    /// Lane REOPEN-2: the chunks back to back after the header (S₁'s and a
+    /// ladder's rungs, whose chunks a reopen copies, never maps: `s1`),
+    /// not in whole `S0_PAGE` pages (an S₁ of 2,375 scattered chunks took
+    /// 5.1 MB of pages for 2.4 MB of chunks). The list of pages is empty.
+    dense: bool,
 }
 
 /// A buffer of its own pages (`os::alloc_zeroed`), given back to the system
@@ -1414,6 +1419,7 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
         chunks,
         data,
         all: false,
+        dense: false,
     })
 }
 
@@ -1438,6 +1444,7 @@ impl S0Image {
             chunks,
             data,
             all,
+            dense,
         } = self;
         tail(&mut head);
         let nonzero = |d: &[u8]| {
@@ -1458,7 +1465,10 @@ impl S0Image {
         // offset, so that a process opening S₀ maps them into its space
         // instead of copying them (`Arena::map_pages`; lane MEM-BASELINE).
         let per = (S0_PAGE / CHUNK_BYTES) as u32;
-        let mut pages: Vec<u32> = present.iter().map(|&c| c / per).collect();
+        let mut pages: Vec<u32> = match dense {
+            true => vec![],
+            false => present.iter().map(|&c| c / per).collect(),
+        };
         pages.dedup();
         pages.enc(&mut head);
         // What the file holds, by hash (`data_hash`): an S1 written over
@@ -1505,6 +1515,17 @@ impl S0Image {
             .and_then(|_| f.write_all(&head))
             .and_then(|_| f.write_all(&pad))
             .map_err(|e| gone(format!("{tmp}: {e}")))?;
+        // (dense: the present chunks, in index order, back to back)
+        if dense {
+            for (k, &i) in at.iter().enumerate() {
+                if k % 1024 == 0 && cancelled() {
+                    drop(f);
+                    return Err(gone("superseded".into()));
+                }
+                f.write_all(&data[i * CHUNK_BYTES..(i + 1) * CHUNK_BYTES])
+                    .map_err(|e| gone(format!("{tmp}: {e}")))?;
+            }
+        }
         // The pages, in index order: present chunks, zeros for the rest.
         let zero = [0u8; CHUNK_BYTES];
         let mut next = present.iter().zip(&at).peekable();
@@ -1759,8 +1780,9 @@ pub fn read_s0(
 // their table, file names once, `diag::SitesSnapshot`; v12: the records
 // hold the error count, `ExtRecord::errors`; v13: the calendar day the run
 // took, `Key::day`; v14: the records hold the warning count,
-// `ExtRecord::warnings`)
-const MAGIC: &[u8] = b"flashtex S0 v14";
+// `ExtRecord::warnings`; v15: the kept forms hold what they read,
+// `KeptForm::reads`)
+const MAGIC: &[u8] = b"flashtex S0 v15";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).
