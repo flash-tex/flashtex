@@ -924,6 +924,7 @@ mod tests {
             Duration::from_secs(20),
             &children,
             &running,
+            false,
         );
         let made = std::fs::read_to_string(out.join("main.bbl")).ok();
         let _ = std::fs::remove_dir_all(&base);
@@ -1007,6 +1008,7 @@ mod tests {
             Duration::from_secs(20),
             &children,
             &running,
+            false,
         );
         let ran = std::fs::read_to_string(out.join("ran.txt")).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&base);
@@ -1210,6 +1212,7 @@ mod tests {
                     Duration::from_secs(1),
                     &children,
                     &running,
+                    false,
                 );
                 let _ = tx.send(r);
             });
