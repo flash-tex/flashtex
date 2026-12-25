@@ -1862,7 +1862,16 @@ impl<'a> Writer<'a> {
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
                     nl!();
                     c.extend_from_slice(b"q ");
-                    write_matrix(&mut c, &off(p.matrix(*mk)));
+                    let mut m = p.matrix(*mk);
+                    // a rotated page's form has xdvipdfmx's /Matrix, which
+                    // moves the box's corner; the display list's has not
+                    // (special.rs `place_image`)
+                    if let Some(i) = doc.images.get(*id).filter(|i| i.kind == Kind::Pdf && i.rotate != 0) {
+                        let (x, y) = (i.bbox[0], i.bbox[1]);
+                        m[4] -= x * m[0] + y * m[2];
+                        m[5] -= x * m[1] + y * m[3];
+                    }
+                    write_matrix(&mut c, &off(m));
                     let _ = write!(Bytes(&mut c), " cm /{name} ");
                     if let Some(m) = marks.as_deref_mut() {
                         m.push(Mark::place(c.len(), idx));
@@ -2069,14 +2078,15 @@ impl<'a> Writer<'a> {
         let x = match img.kind {
             Kind::Png => flashtex_pdf::images::from_png(&data),
             Kind::Jpeg => flashtex_pdf::images::from_jpeg(&data),
-            // xdvipdfmx's box (`set_bounding_box`); the placement
-            // (special.rs `place_image`) makes up for /Matrix's convention
-            // names' raw high bytes dropped, as dvipdfmx's parser drops them
+            // xdvipdfmx's box (`set_bounding_box`) and /Matrix
+            // (`set_transform_matrix`); names' raw high bytes dropped, as
+            // dvipdfmx's parser drops them
             Kind::Pdf => flashtex_pdf::images::from_pdf_page_box(
                 &data,
                 img.page.max(1) as u32,
                 Some(img.bbox),
                 flashtex_pdf::reader::HighNameBytes::Drop,
+                true,
             ),
             Kind::Bmp => unreachable!("BMP images are written above"),
         };

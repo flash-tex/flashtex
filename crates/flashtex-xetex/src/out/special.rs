@@ -2207,10 +2207,11 @@ impl<M: Metrics> Builder<'_, M> {
         };
         // image space -> user space with the reference point at (0, 0)
         let place = dev_concat(Mat(m1.map(fx)).then(&Mat(ti.matrix.map(fx))));
-        // The form's /Matrix is flashtex_pdf's (`from_pdf_page_box`):
-        // xdvipdfmx's (`set_transform_matrix`) less (llx, lly) for a
-        // rotated page, made up here; the clip and the link box are in
-        // xdvipdfmx's space.
+        // The display list's image is flashtex_pdf's form
+        // (`from_pdf_page`), whose /Matrix for a rotated page is
+        // xdvipdfmx's (`set_transform_matrix`, the PDF's form) less (llx,
+        // lly): made up here; the clip and the link box are in xdvipdfmx's
+        // space.
         let draw = if !raster && img.rotate != 0 {
             Mat::translate(fx(img.bbox[0]), fx(img.bbox[1])).then(&place)
         } else {
@@ -2222,12 +2223,8 @@ impl<M: Metrics> Builder<'_, M> {
         let ctm = self.cur_ref().gs.ctm;
         let to_stream = place.then(&Mat::translate(x, y)).then(&ctm);
         let clip = ti.clip;
-        // (a BMP is an image XObject too, as main writes it; a rotated
-        // page's form is xdvipdfmx's when its box is at the origin, as the
-        // two /Matrix conventions then agree)
-        let put = (raster || img.rotate == 0 || (img.bbox[0] == 0.0 && img.bbox[1] == 0.0))
-            .then(|| self.doc.image_names.get(&id).cloned())
-            .flatten();
+        // (a BMP is an image XObject too, as main writes it)
+        let put = self.doc.image_names.get(&id).cloned();
         let s = self.cur();
         if clip {
             s.save();

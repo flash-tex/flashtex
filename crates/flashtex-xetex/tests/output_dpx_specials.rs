@@ -158,11 +158,34 @@ const ROTATED_PDF_EXPECTED: &str = concat!(
 
 /// A one-page PDF, 20 by 10 bp at the origin, `/Rotate 90`.
 fn rotated_pdf() -> Vec<u8> {
+    rotated_pdf_at("0 0 20 10", 90, "0 0 m 20 10 l S")
+}
+
+/// A rotated page 20 by 10 bp, its box away from the origin.
+const ROTATED_AWAY_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{A\special{pdf:btrans rotate 90}\special{pdf:image width 20bp (r90.pdf)}\special{pdf:etrans}A\special{pdf:image width 20bp (r180.pdf)}A\special{pdf:image width 20bp (r270.pdf)}}
+\end
+"#;
+
+const ROTATED_AWAY_EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g BT /F1 9.9626 Tf 0 -10.122 Td[<001b>]TJ ET",
+    " q 0 1 -1 0 -4.892 -15.352 cm q 1.17647 0 0 1.17647 5.23 -10.122 cm /Fm0 Do Q Q 0 G 0 g",
+    " BT /F1 9.9626 Tf 5.23 -10.122 Td[<001b>]TJ ET q 1 0 0 1 10.461 -10.122 cm /Fm1 Do Q",
+    " BT /F1 9.9626 Tf 10.461 -10.122 Td[<001b>]TJ ET q 1.17647 0 0 1.17647 15.691 -10.122 cm /Fm2 Do Q Q\n",
+);
+
+/// A one-page PDF with the box `media`, `/Rotate rotate` and `content`.
+fn rotated_pdf_at(media: &str, rotate: u32, content: &str) -> Vec<u8> {
+    let page = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [{media}] /Rotate {rotate} /Resources << >> /Contents 4 0 R >>"
+    );
+    let stream = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
     let objs: [&[u8]; 4] = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 10] /Rotate 90 /Resources << >> /Contents 4 0 R >>",
-        b"<< /Length 15 >>\nstream\n0 0 m 20 10 l S\nendstream",
+        page.as_bytes(),
+        stream.as_bytes(),
     ];
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
@@ -580,6 +603,40 @@ fn a_literals_restore_restores_the_text_render_mode() {
     assert_eq!(page_content("fakebold", FAKEBOLD_INPUT), FAKEBOLD_EXPECTED);
 }
 
+/// Rotated pages whose box is away from the origin (`[5 7 25 17]`, at
+/// 90, 180 and 270 degrees): their forms' `/Matrix` is pdfdoc.c's
+/// `set_transform_matrix` (`[0 -1 1 0 -2 32]`, `[-1 0 0 -1 30 24]`,
+/// `[0 1 -1 0 22 2]`) and each is put as dvipdfmx puts it. TeX Live 2026
+/// xetex + xdvipdfmx (`-z 0`, MacTeX 2026, 2026-12-25) for this input, at
+/// A4's origin. The writer wrote flashtex_pdf's `/Matrix` (less the box's
+/// corner) and put such a page as the display list reads it.
+#[test]
+fn a_rotated_page_away_from_the_origin_is_put_as_xdvipdfmx_puts_it() {
+    let bytes = pdf_bytes("rotated-away", ROTATED_AWAY_INPUT);
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    let pages = pdf.pages().unwrap();
+    let content = String::from_utf8(pdf.page_content(pages[0]).unwrap()).unwrap();
+    assert_eq!(content, ROTATED_AWAY_EXPECTED);
+    let xo = pdf
+        .page_attr(pages[0], "Resources")
+        .and_then(|r| r.as_dict())
+        .and_then(|r| pdf.get(r, "XObject"))
+        .and_then(|x| x.as_dict())
+        .unwrap();
+    let matrix = |name: &str| -> Vec<String> {
+        let d = pdf.resolve(&xo[name]).as_dict().unwrap();
+        pdf.get(d, "Matrix")
+            .and_then(|m| m.as_array())
+            .unwrap()
+            .iter()
+            .map(|v| v.as_number().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(matrix("Fm0"), ["0", "-1", "1", "0", "-2", "32"]);
+    assert_eq!(matrix("Fm1"), ["-1", "0", "0", "-1", "30", "24"]);
+    assert_eq!(matrix("Fm2"), ["0", "1", "-1", "0", "22", "2"]);
+}
+
 #[test]
 fn a_rotated_page_at_the_origin_is_put_as_xdvipdfmx_puts_it() {
     assert_eq!(
@@ -647,6 +704,13 @@ fn pdf_bytes(tag: &str, input: &str) -> Vec<u8> {
     std::fs::copy(&font, dir.join("lmmono10-regular.otf")).unwrap();
     std::fs::write(dir.join("a.png"), PNG).unwrap();
     std::fs::write(dir.join("r.pdf"), rotated_pdf()).unwrap();
+    for r in [90, 180, 270] {
+        std::fs::write(
+            dir.join(format!("r{r}.pdf")),
+            rotated_pdf_at("5 7 25 17", r, "5 7 m 25 17 l S"),
+        )
+        .unwrap();
+    }
     std::fs::write(dir.join("e.tex"), input).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
         .current_dir(&dir)
