@@ -1027,3 +1027,138 @@ See \\ref{sec:one}, \\eqref{eq:b} and \\pageref{eq:b}, \\cite{a, b}; \\ref{none}
     shown(6, 10, "One (2, page 1; main.tex, line 5)");
     e.end();
 }
+
+#[test]
+fn a_paper_is_exported_as_it_is_typed() {
+    let Some(host) = ready() else { return };
+    let main = "\\documentclass{article}
+\\usepackage{graphicx}
+\\begin{document}
+Saved words.
+\\begin{tabular}{ll}Head&Two\\\\a&b\\end{tabular}
+\\end{document}
+";
+    let talk = "\\documentclass{beamer}\\begin{document}\\frame{x}\\end{document}\n";
+    let files = [("main.tex", main), ("talk.tex", talk)];
+    let mut e = Editor::start("export", Some(&host), &files);
+    e.open("main.tex");
+    e.edit("main.tex", 3, 0, 5, "Typed");
+    let asked = |e: &Editor, file: &str, to: &str| {
+        json(&format!(
+            r#"{{"command":"flashtex.export","arguments":["{}",{{"to":"{to}"}}]}}"#,
+            e.uri(file)
+        ))
+    };
+    let made = |e: &Editor, name: &str| std::fs::read(e.dir.join("doc").join(name)).unwrap();
+    for to in ["web", "pages"] {
+        let a = asked(&e, "main.tex", to);
+        let a = e.ask("workspace/executeCommand", a);
+        assert_eq!(a.str_field("uri"), Some(&*e.uri("main.html")));
+        assert_eq!(a.get("said"), Some(&Json::Arr(vec![])), "{a}");
+        let html = String::from_utf8(made(&e, "main.html")).unwrap();
+        assert!(html.contains("Typed words."), "{to}");
+    }
+    let a = asked(&e, "main.tex", "epub");
+    e.ask("workspace/executeCommand", a);
+    assert!(made(&e, "main.epub").starts_with(b"PK"));
+
+    // What is left to do, with its place.
+    e.edit("main.tex", 3, 0, 0, "\\nosuch ");
+    let a = asked(&e, "main.tex", "accessible");
+    let a = e.ask("workspace/executeCommand", a);
+    assert_eq!(a.str_field("uri"), Some(&*e.uri("main-accessible.pdf")));
+    let left = a.get("left").and_then(Json::as_array).unwrap();
+    let error = left.iter().find(|l| l.get("line").is_some()).unwrap();
+    assert_eq!(error.int_field("line"), Some(3));
+    assert_eq!(error.str_field("uri"), Some(&*e.uri("main.tex")));
+    assert!(made(&e, "main-accessible.pdf").starts_with(b"%PDF"));
+    let table = |left: &[Json]| {
+        left.iter()
+            .any(|l| l.str_field("kind") == Some("table-headings"))
+    };
+    assert!(table(left), "{a}");
+    let mut a = asked(&e, "main.tex", "accessible");
+    if let Some(Json::Arr(l)) = match &mut a {
+        Json::Obj(o) => o.iter_mut().map(|(_, v)| v).nth(1),
+        _ => None,
+    } {
+        l[1] = json(r#"{"to":"accessible","headerRows":1}"#);
+    }
+    let a = e.ask("workspace/executeCommand", a);
+    assert!(
+        !table(a.get("left").and_then(Json::as_array).unwrap()),
+        "{a}"
+    );
+    assert_eq!(made(&e, "main.tex"), main.as_bytes());
+
+    // What changed since the file as it is saved, and the source to submit.
+    let ask = |e: &Editor, what: &str| {
+        json(&format!(
+            r#"{{"command":"flashtex.export","arguments":["{}",{what}]}}"#,
+            e.uri("main.tex")
+        ))
+    };
+    let a = ask(&e, r#"{"to":"compare","with":"main.tex"}"#);
+    let a = e.ask("workspace/executeCommand", a);
+    assert_eq!(a.str_field("uri"), Some(&*e.uri("main-diff.pdf")));
+    let changes = a.get("changes").and_then(Json::as_array).unwrap();
+    let one = &changes[0];
+    assert_eq!(one.str_field("old"), Some("Saved"), "{a}");
+    assert_eq!(one.str_field("new"), Some("Typed"));
+    assert_eq!(one.str_field("uri"), Some(&*e.uri("main.tex")));
+    assert_eq!(one.int_field("line"), Some(3));
+    let a = ask(&e, r#"{"to":"compare","since":"HEAD"}"#);
+    let no = e.asked("workspace/executeCommand", a);
+    let no = no.get("error").unwrap().str_field("message").unwrap();
+    assert!(no.contains("Git"), "{no}");
+    e.edit("main.tex", 3, 0, 0, "% a remark\n");
+    let a = ask(&e, r#"{"to":"pack"}"#);
+    let a = e.ask("workspace/executeCommand", a);
+    assert_eq!(a.str_field("uri"), Some(&*e.uri("main.zip")));
+    let kinds = |a: &Json| -> Vec<String> {
+        let left = a.get("left").and_then(Json::as_array).unwrap();
+        (left.iter().filter_map(|l| l.str_field("kind")))
+            .map(String::from)
+            .collect()
+    };
+    assert_eq!(kinds(&a), ["warning", "comments", "unused"], "{a}");
+    assert!(made(&e, "main.zip").starts_with(b"PK"));
+    let a = ask(&e, r#"{"to":"pack","stripComments":true}"#);
+    let a = e.ask("workspace/executeCommand", a);
+    assert_eq!(kinds(&a), ["warning", "unused"], "{a}");
+
+    // One that cannot be, one that is none, and one that is stopped.
+    e.open("talk.tex");
+    let why = |m: &Json| {
+        let error = m.get("error").unwrap();
+        (
+            error.int_field("code").unwrap(),
+            error.str_field("message").unwrap().to_string(),
+        )
+    };
+    let a = asked(&e, "talk.tex", "web");
+    let no = e.asked("workspace/executeCommand", a);
+    assert!(why(&no).1.contains("Beamer"), "{no}");
+    let a = asked(&e, "talk.tex", "docx");
+    let no = e.asked("workspace/executeCommand", a);
+    assert!(why(&no).1.contains("docx"), "{no}");
+    e.count += 1;
+    let id = Json::Int(e.count);
+    let a = asked(&e, "talk.tex", "pages");
+    e.send(obj([
+        ("jsonrpc", s("2.0")),
+        ("id", id.clone()),
+        ("method", s("workspace/executeCommand")),
+        ("params", a),
+    ]));
+    e.tell("$/cancelRequest", obj([("id", id.clone())]));
+    let no = loop {
+        let m = e.next("cancel");
+        if m.get("method").is_none() && m.get("id") == Some(&id) {
+            break m;
+        }
+    };
+    assert_eq!(why(&no).0, -32800);
+    assert!(!e.dir.join("doc/talk.html").exists());
+    e.end();
+}

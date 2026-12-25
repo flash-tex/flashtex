@@ -121,7 +121,7 @@ impl Kept {
 
     /// The file and line `(x, y)` of the page was typed in (the PDF's
     /// points), and the column when it is known.
-    fn typed(&self, page: u32, at: Point) -> Option<(&Path, u32, Option<u16>)> {
+    pub(crate) fn typed(&self, page: u32, at: Point) -> Option<(&Path, u32, Option<u16>)> {
         let p = self.pages.get(&page)?;
         // What is under the point, or the nearest to it: along the line
         // first (a click in the space after a word means the word).

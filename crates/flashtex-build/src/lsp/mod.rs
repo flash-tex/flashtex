@@ -20,8 +20,10 @@
 //! - What references and citations print is shown after them (`numbers.rs`).
 //!
 //! TeX reads a mirror of the project (`mirror.rs`): nothing is written into
-//! the project but by `flashtex.build`, which writes the PDF.
+//! the project but by `flashtex.build`, which writes the PDF, and
+//! `flashtex.export` (`export.rs`).
 
+mod export;
 mod fixes;
 mod folds;
 pub(crate) mod index;
@@ -37,6 +39,7 @@ use crate::count::{grouped, scan, with_inside};
 use crate::pack::strip::Rules;
 use crate::preview::{self, files, Job, Live, Message, Options, Shared};
 use crate::{declares_class, fmt, leftovers, usage, Opts, Project, WorkDir};
+use export::{Exports, Kind as ExportKind};
 use flashtex_display_list::json::{obj, s, Json};
 use flashtex_project_index::{Category, Symbol};
 use index::{Index, Kind, Part};
@@ -154,6 +157,7 @@ struct Server {
     /// editor can be told that it changed.
     numbers: bool,
     refresh: bool,
+    exports: Exports,
 }
 
 /// An answer, or why there is none.
@@ -176,6 +180,7 @@ impl Server {
             proofread: true,
             numbers: true,
             refresh: false,
+            exports: Exports::default(),
         }
     }
 
@@ -186,8 +191,19 @@ impl Server {
         let none = Json::Null;
         let p = m.get("params").unwrap_or(&none);
         let Some(id) = m.get("id") else {
+            if let ("$/cancelRequest", Some(id)) = (method, p.get("id")) {
+                return self.exports.stop(id);
+            }
             return self.told(method, p);
         };
+        if (method, p.str_field("command")) == ("workspace/executeCommand", Some("flashtex.export"))
+        {
+            // (answered when it is made)
+            if let Err(why) = self.export(id, p) {
+                self.out.refuse(id, -32803, &why);
+            }
+            return;
+        }
         let done = match method {
             "initialize" => Ok(self.initialize(p)),
             "textDocument/completion" => self.at(p, Server::complete),
@@ -316,6 +332,7 @@ impl Server {
                         "flashtex.preview",
                         "flashtex.showInPreview",
                         "flashtex.build",
+                        "flashtex.export",
                     ]),
                 )]),
             ),
@@ -1278,25 +1295,83 @@ impl Server {
         Json::Arr(out)
     }
 
+    /// The file a command is about: a URI, or an object that has one, as
+    /// clients give them; or none: the document used last.
+    fn meant(&self, first: Option<&Json>) -> Result<PathBuf, String> {
+        let document = first.and_then(|f| f.get("textDocument")).or(first);
+        let uri = document.and_then(|d| d.as_str().or(d.str_field("uri")));
+        match uri {
+            Some(u) => named(u).ok_or("no such file".into()),
+            None => {
+                let w = self.works.last().ok_or("no document is open")?;
+                Ok(w.main
+                    .clone()
+                    .ok_or("no main file is found for this document")?)
+            }
+        }
+    }
+
+    /// `flashtex.export`: the document, and `{"to": "web"}` (or `pages`,
+    /// `epub`; `accessible`, which takes `headerRows` too; `compare`, with
+    /// `since`, a revision of Git's, or `with`, a file; and `pack`, with
+    /// `stripComments`).
+    fn export(&mut self, id: &Json, p: &Json) -> Result<(), String> {
+        let given = (p.get("arguments").and_then(Json::as_array)).unwrap_or_default();
+        let path = self.meant(given.first())?;
+        let o = given.get(1);
+        let to = o.and_then(|o| o.str_field("to")).unwrap_or("web");
+        let kind = ExportKind::named(to).ok_or_else(|| format!("{to}: no such export"))?;
+        self.follow(&path);
+        let w = self.works.last().ok_or("no document")?;
+        let main = w.main.clone();
+        let main = main.ok_or("no main file is found for this document")?;
+        let mut unsaved = Vec::new();
+        for (path, open) in &self.open {
+            if !w.index.has(path) || files::text(path).is_some_and(|t| t == open.text) {
+                continue;
+            }
+            let name = w.index.name(path).unwrap_or_default();
+            if name.starts_with('^') {
+                let name = w.index.shown(&name);
+                return Err(format!(
+                    "save {name} first: it is not in the paper's folder"
+                ));
+            }
+            unsaved.push((name, open.text.clone()));
+        }
+        let tell = o.and_then(|o| o.get("tell")).and_then(Json::as_bool);
+        let since = match o.and_then(|o| o.str_field("with")) {
+            Some(with) => export::Since::File(match with.contains("://") {
+                true => text::path(with).ok_or_else(|| format!("{with}: not a file"))?,
+                false => main.parent().unwrap_or(&main).join(with),
+            }),
+            None => {
+                let since = o.and_then(|o| o.str_field("since"));
+                export::Since::Revision(since.unwrap_or("HEAD").to_string())
+            }
+        };
+        let strip = o.and_then(|o| o.get("stripComments"));
+        let rows = o.and_then(|o| o.int_field("headerRows")).unwrap_or(0);
+        let asked = export::Asked {
+            id: id.clone(),
+            kind,
+            main: &main,
+            unsaved,
+            header_rows: rows.clamp(0, 9) as u8,
+            since,
+            strip_comments: strip.and_then(Json::as_bool) == Some(true),
+            tell: tell != Some(false),
+        };
+        self.exports.begin(asked, &self.options.build, &self.out)
+    }
+
     fn command(&mut self, p: &Json) -> Answer {
         let given = p
             .get("arguments")
             .and_then(Json::as_array)
             .unwrap_or_default();
-        // A URI, or an object that has one, as clients give them; or none:
-        // the document used last.
         let first = given.first();
-        let document = first.and_then(|f| f.get("textDocument")).or(first);
-        let uri = document.and_then(|d| d.as_str().or(d.str_field("uri")));
-        let path = match uri {
-            Some(u) => named(u).ok_or("no such file")?,
-            None => {
-                let w = self.works.last().ok_or("no document is open")?;
-                w.main
-                    .clone()
-                    .ok_or("no main file is found for this document")?
-            }
-        };
+        let path = self.meant(first)?;
         let after = given.get(1);
         match p.str_field("command") {
             Some("flashtex.preview") => {
@@ -1377,6 +1452,7 @@ impl Server {
     }
 
     fn end(&mut self) {
+        self.exports.stop_all();
         for w in self.works.drain(..) {
             w.end();
         }

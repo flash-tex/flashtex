@@ -26,6 +26,11 @@
   "contributes": {
     "commands": [
       {
+        "command": "flashtex.newPaper",
+        "title": "New Paper…",
+        "category": "FlashTeX"
+      },
+      {
         "command": "flashtex.openPreview",
         "title": "Open Preview to the Side",
         "category": "FlashTeX",
@@ -44,6 +49,36 @@
       {
         "command": "flashtex.buildPdf",
         "title": "Build PDF",
+        "category": "FlashTeX"
+      },
+      {
+        "command": "flashtex.exportWeb",
+        "title": "Export as a Web Page",
+        "category": "FlashTeX"
+      },
+      {
+        "command": "flashtex.exportEbook",
+        "title": "Export as an E-Book",
+        "category": "FlashTeX"
+      },
+      {
+        "command": "flashtex.exportPages",
+        "title": "Export the Pages as a Web Page",
+        "category": "FlashTeX"
+      },
+      {
+        "command": "flashtex.exportAccessible",
+        "title": "Export an Accessible PDF",
+        "category": "FlashTeX"
+      },
+      {
+        "command": "flashtex.compare",
+        "title": "Compare With an Earlier Version…",
+        "category": "FlashTeX"
+      },
+      {
+        "command": "flashtex.pack",
+        "title": "Package for Submission",
         "category": "FlashTeX"
       },
       {
@@ -82,6 +117,30 @@
         },
         {
           "command": "flashtex.buildPdf",
+          "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
+        },
+        {
+          "command": "flashtex.exportWeb",
+          "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
+        },
+        {
+          "command": "flashtex.exportEbook",
+          "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
+        },
+        {
+          "command": "flashtex.exportPages",
+          "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
+        },
+        {
+          "command": "flashtex.exportAccessible",
+          "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
+        },
+        {
+          "command": "flashtex.compare",
+          "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
+        },
+        {
+          "command": "flashtex.pack",
           "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
         }
       ]
