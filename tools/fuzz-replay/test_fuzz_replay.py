@@ -107,6 +107,26 @@ class LogicTest(unittest.TestCase):
         m.sub, m.sig = "bm", "x"
         self.assertEqual(m.run(), {"t.tex": "a\nb\nc\n"})
 
+    def test_paths_resolved(self):
+        # the engine runs in each case's directory: a relative --pool is made
+        # absolute, and one that names no file stops the run (it used to
+        # fail every run alike and report no findings)
+        old = os.getcwd()
+        with tempfile.TemporaryDirectory() as d:
+            os.chdir(d)
+            try:
+                open("x.pool", "w").close()
+                ap = fr.argparse.ArgumentParser()
+                a = fr.argparse.Namespace(engine=sys.executable, pool="x.pool")
+                fr.resolve_paths(ap, a)
+                self.assertEqual(a.pool, os.path.join(os.getcwd(), "x.pool"))
+                with self.assertRaises(SystemExit):
+                    fr.main(["run", "--engine", sys.executable, "--pool", "missing.pool",
+                             "--seeds", "0", "--out", "out"])
+                self.assertFalse(os.path.exists("out"))
+            finally:
+                os.chdir(old)
+
     def test_seeds(self):
         self.assertEqual(fr.parse_seeds("1-3,7"), [1, 2, 3, 7])
 
