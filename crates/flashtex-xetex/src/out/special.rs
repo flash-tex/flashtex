@@ -1637,7 +1637,7 @@ impl<M: Metrics> Builder<'_, M> {
             if cat == b"Dests" {
                 match v {
                     Obj::Array(a) => self.add_dest(k, &a),
-                    o => self.doc.dests.push((k, o)),
+                    o => std::sync::Arc::make_mut(&mut self.doc.dests).push((k, o)),
                 }
                 continue;
             }

@@ -478,8 +478,10 @@ pub struct Fonts {
     /// file).
     vf_files: HashMap<Vec<u8>, Option<Arc<Vf>>>,
     tfm_files: HashMap<Vec<u8>, Result<Arc<Tfm>, String>>,
-    /// Resources, by id - 1.
-    pub res: Vec<FontRes>,
+    /// Resources, by id - 1. (Shared by the copies a resident run keeps
+    /// at its page checkpoints until one adds a font: a resource's `info`
+    /// is a tree, and copying them all was most of copying a document.)
+    pub res: Arc<Vec<FontRes>>,
     by_key: HashMap<[u8; 32], u16>,
     map: Option<FontMap>,
     /// Map lines from `x:fontmapline`/`pdf:mapline`, applied once the map
@@ -643,11 +645,13 @@ impl Fonts {
                 })*
             };
         }
+        if !(Arc::ptr_eq(res, &old.res) || **res == *old.res) {
+            return Err("fonts: res");
+        }
         same!(
             defined,
             located,
             vfs,
-            res,
             by_key,
             pending_lines,
             widths,
@@ -1038,7 +1042,7 @@ impl Fonts {
             return id;
         }
         let id = u16::try_from(self.res.len() + 1).unwrap_or(u16::MAX);
-        self.res.push(FontRes {
+        Arc::make_mut(&mut self.res).push(FontRes {
             id,
             key,
             info,

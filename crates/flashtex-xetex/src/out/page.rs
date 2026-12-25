@@ -1879,7 +1879,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 zoom,
             });
         }
-        self.doc.dests.push((name, Obj::Array(arr.to_vec())));
+        std::sync::Arc::make_mut(&mut self.doc.dests).push((name, Obj::Array(arr.to_vec())));
     }
 
     // ---- colours -------------------------------------------------------------

@@ -400,7 +400,7 @@ impl DocKeys {
     /// encodes alike in both.
     pub fn agree(&self, doc: &Doc) -> bool {
         let (f, i) = (&doc.fonts.res, &doc.images.res);
-        self.fonts.iter().zip(f).all(|(k, r)| *k == r.key)
+        self.fonts.iter().zip(f.iter()).all(|(k, r)| *k == r.key)
             && self.images.iter().zip(i).all(|(k, r)| *k == r.key)
     }
 }
@@ -488,7 +488,7 @@ pub struct Doc {
     pub names: Dict,
     /// Named destinations, in order: the name and the destination array
     /// (with `@page<n>` for its page).
-    pub dests: Vec<(Vec<u8>, Obj)>,
+    pub dests: std::sync::Arc<Vec<(Vec<u8>, Obj)>>,
     /// `pdf:names` entries of the other name trees, by category (the
     /// first entry of a key is kept).
     pub name_trees: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, Obj>>,
