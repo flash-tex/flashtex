@@ -8033,6 +8033,46 @@ fn a_fatal_pdftex_error_after_a_restore_leaves_no_old_end_in_the_log() {
     }
 }
 
+/// A compile after one that stopped on a fatal error reads the files that
+/// run cut short (#2815): here the `.toc`, which `\tableofcontents` opened
+/// and the stopped run never wrote. A user's edit then took the
+/// provisional pass (#2897), which reads the last run's own outputs as that
+/// run had read them: it restarted at the edit on page 4, kept the contents
+/// page with its three entries, and stopped on the same fatal error, so no
+/// pass after it read the empty `.toc`. A scratch compile's contents page
+/// has none (edit fuzz, lane fuzz-3: cref-include, seed 3003).
+#[test]
+fn an_edit_after_a_fatal_compile_reads_the_toc_it_cut_short() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let src = common::fresh_dir("flashtex-toc-fatal");
+    let body =
+        "Some words of the section, enough of them to fill a few lines of text on the page. "
+            .repeat(6);
+    let mut t =
+        String::from("\\documentclass{article}\n\\begin{document}\n\\tableofcontents\n\\newpage\n");
+    for n in ["One", "Two", "Three"] {
+        t += &format!("\\section{{{n}}}\n{body}\n\\newpage\n");
+    }
+    t += "\\end{document}\n";
+    std::fs::write(src.join("main.tex"), &t).unwrap();
+    // the `\end{document}` deleted (no legal `\end` found: fatal), then a
+    // letter typed on page 4
+    let end = t.find("\\end{document}").unwrap();
+    let typed = t.rfind("Some words").unwrap() + 5;
+    let steps = format!(
+        "{{\"file\":\"main.tex\",\"at\":{end},\"delete\":14,\"insert\":\"\",\"wire\":true}}\n\
+         {{\"file\":\"main.tex\",\"at\":{typed},\"delete\":0,\"insert\":\"x\",\"wire\":true}}\n"
+    );
+    let r = edit_fuzz::replay(&PdftexFuzz, &src, "main.tex", &steps);
+    let _ = std::fs::remove_dir_all(&src);
+    if let Err(e) = r {
+        panic!("{e}");
+    }
+}
+
 /// A compile with nothing changed reports the status the kept run ended
 /// with: a document with an error is still in error, as a run from scratch
 /// says (`status`, `exit_code`). It said `ok` (edit fuzz, lane fuzz-3: the
