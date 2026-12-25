@@ -6818,6 +6818,134 @@ fn an_edit_after_a_reopen_from_an_s1_ladder_converges_at_the_next_rung() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane REOPEN-2: an idle save keeps the host's pages before the ladder's
+/// last rung (`host::pages`). A reopen whose rungs hold sends them at once
+/// and runs no fills; every page the client holds then equals a scratch
+/// compile's, and so does the client's view after an edit, and after a
+/// second reopen from what the save after that edit kept.
+#[test]
+fn a_reopen_sends_the_kept_pages_and_runs_no_fills() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1kp");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store_env(&proj, &out, &cache, "s1kpa", &[("FLASHTEX_S1_LADDER", "3")]);
+    let kept = |ext: &str| {
+        std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().ends_with(ext))
+    };
+    assert!(kept(".s1p") && kept(".s1q"), "no pages kept");
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+    ];
+    let scratch = start_host("s1kps");
+    let edit_at = |main: &str, id: i64, mark: &str, text: &str| {
+        let at = main.find(mark).unwrap() + mark.len() + 2;
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        r.edits = vec![Edit {
+            path: "main.tex".into(),
+            offset: at as u64,
+            delete: 0,
+            insert: text.into(),
+        }];
+        r
+    };
+    let reopen = |name: &str, tag: &str| {
+        let (tx, notes) = std::sync::mpsc::channel();
+        let host = start_host_lines(name, &env, Some(tx));
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        let o = compile(&mut c, &mut view, &r);
+        assert!(o.done.get("s1_error").is_none(), "{}", o.done);
+        let n = o.done.int_field("s1_pages").expect("a ladder loaded");
+        assert_eq!(o.done.int_field("s1_kept_pages"), Some(n), "{}", o.done);
+        // (the open's run alone: no fill)
+        assert_eq!(o.done.int_field("passes"), Some(1), "{}", o.done);
+        let (p2, o2) = snapshot(&base, &proj, &out, tag);
+        compare_with_scratch(
+            &scratch.1,
+            &view,
+            &proj,
+            &out,
+            &p2,
+            &o2,
+            "main.tex",
+            "the reopen from kept pages",
+        );
+        (host, c, view, notes)
+    };
+    let (host, mut c, mut view, notes) = reopen("s1kpb", "k0");
+    let main1 = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    let o = compile(
+        &mut c,
+        &mut view,
+        &edit_at(&main1, 2, "\\section{Part 3}", "Tiny "),
+    );
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "k1");
+    compare_with_scratch(
+        &scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", "the edit",
+    );
+    // the save after the edit: the pages that changed and the manifest
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let mut saved = None;
+    while saved.is_none() && Instant::now() < deadline {
+        if let Ok(l) = notes.recv_timeout(Duration::from_millis(200)) {
+            if l.contains("\"saved_pages\"") {
+                saved = Some(l);
+            }
+        }
+    }
+    let saved = saved.expect("no pages kept after the edit");
+    eprintln!("kept after the edit: {saved}");
+    let _ = c.bye();
+    drop(host);
+    // a second reopen, from what that save kept
+    let (host, mut c, mut view, _notes) = reopen("s1kpc", "k2");
+    let main2 = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    let o = compile(
+        &mut c,
+        &mut view,
+        &edit_at(&main2, 2, "\\section{Part 5}", "Small "),
+    );
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "k3");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the edit after the second reopen",
+    );
+    let (pdf, log) = (
+        std::fs::read(out.join("main.pdf")).unwrap(),
+        std::fs::read(out.join("main.log")).unwrap(),
+    );
+    let _ = c.bye();
+    drop(host);
+    let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+    assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
+    assert!(log == log0, "the log differs from a scratch compile's");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Lane REOPEN: a reopen loads a ladder's rungs as the old run's
 /// checkpoints, with nothing run between them, so each rung must bring the
 /// old run's line journals of its interval (`host::s1::Input::lines`). An
