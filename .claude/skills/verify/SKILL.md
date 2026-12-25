@@ -41,7 +41,9 @@ Only one verification instance runs at a time.
 
 ```sh
 S=.claude/skills/verify/scripts/fv.sh
-$S build                                  # release flashtex-host, flashtex-bridge, FlashTeXMac (minutes the first time)
+$S build                                  # release flashtex-host, the bridge, project-files and edit-ledger
+                                          # helpers, FlashTeXMac (minutes the first time)
+$S build --unicode                        # also flashtex-host-unicode, for XeTeX documents
 $S launch --doc demo --frame 80,80,1400,900
 # RUN=20261225T013657
 # READY after 5s: engine-v3: DONE ...
@@ -61,9 +63,16 @@ Other options:
 - `--capture 1,2` turns on the app's page capture (`FLASHTEX_V3_CAPTURE_*`, see
   `apps/mac/Sources/FlashTeXMac/EngineV3PageCapture.swift`). It writes `capture.json` and
   `page-000N.png` of what the pane drew.
-- `--keep-cache DIR` reuses an engine cache, which saves the first format build (about 5 s).
+- `--keep-cache DIR` reuses an engine cache, which saves the first format build (about 5 s). Keep
+  `DIR` outside the run folder (`stop` deletes the run folder); a second launch with the same `DIR`
+  is the "reopen with a warm cache" case.
+- `--entry FILE` picks the file to open in a folder `--doc`, relative to it. Without it the first
+  top-level `.tex` holding `\documentclass` wins, which in a folder of variants may be the wrong one.
 
-A large real document such as infdesc-x2 takes minutes to settle. Give it a larger `FV_READY_S`.
+A large real document such as infdesc-x2 takes minutes to settle. Give it a larger `FV_READY_S`
+(`FV_READY_S=300`): its cold open was 3 passes, 3,446 typeset pages, 124 s on 2026-12-25 with the
+Mac under load. `python3 tools/incr-bench/mkbook.py infdesc-x2` with `INCR_BENCH_DIR` set to a
+lane folder makes it; launch with `--doc <that>/docs/infdesc-x2 --entry infdesc-x2.tex`.
 
 ## Doctor
 
@@ -117,6 +126,36 @@ shows these lines:
 
 Feature recipes: [features/README.md](features/README.md). A proof that drives one convenient entry
 point is incomplete when the feature file lists others.
+
+### Typing key by key, and its latency
+
+`app_type` writes the whole text in one accessibility edit (one compile). To type like a user, click
+the editor to place the caret, then send one `app_key` per character (`"q"`, `"space"`,
+`"return"`) in one `app_batch`: these go as real key events to the focused editor, so every key is
+its own edit and compile, and the vim handler sees them. Keys arrive about 10-15 per second.
+
+The app's own latency probe is an os_signpost interval `keystroke-to-pixels` (category
+`EngineV3Latency`, `apps/mac/Sources/FlashTeXMac/EngineV3Latency.swift`). Record it for this run's
+pid only, so the owner's FlashTeX is not mixed in:
+
+```sh
+pid=$(cat ~/.cache/flashtex-agents/verify/runs/$RUN/pid)
+log stream --signpost --style ndjson \
+  --predicate "subsystem == \"tech.jay3332.flashtex.mac\" AND processIdentifier == $pid" > <lane>/sp-$RUN.ndjson &
+```
+
+Pair each `begin` with its `end` by `signpostID` for the per-key milliseconds. Each DONE line in
+`fv.sh log` carries the host side: `first_page_ms`, `edited_page`, `typeset_pages`, `run_ms` and
+`status` (`cancelled` when the next key superseded it). Kill the `log stream` when you stop.
+
+### What background control cannot reach
+
+- The command palette (View › Command Palette…) is a sheet whose rows ignore background clicks and
+  whose search field takes no background arrow, Return or Escape. Close it with the same menu item.
+  Open files from the Project tree instead: a click on a folder's disclosure triangle expands it, a
+  click on a file row opens it as a tab.
+- The full screenshot coordinate frame is the window's points; with `scale: 0.6` divide the image
+  position by 0.6 before clicking.
 
 ## Evidence
 
