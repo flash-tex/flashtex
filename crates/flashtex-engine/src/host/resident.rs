@@ -2597,6 +2597,11 @@ impl Engine {
             }
         };
         store_map(&map, &mut maps_used);
+        // (and the one the S₁ there names, until the write below replaces
+        // it: a crash before then leaves that S₁ whole)
+        if let Some(h) = super::s1::file_map_hash(&p1) {
+            maps_used.push(h);
+        }
         super::s1::remove_maps_except(&p1, &maps_used);
         doc.s1_last = s0_data.map(|s0_data| S1Last {
             page,
