@@ -59,9 +59,10 @@ subcommands, its `--font-dir`, `--v2`, `--timing` and `--strict` flags, its
   `-o`, else next to the main file.
 - `check` compiles and prints TeX's diagnostics (`diag-v1`) as
   `file:line:col: severity: message`, or one JSON object a line with
-  `--json`. It also reports the external tools: a failed bibtex, biber or
-  makeindex is an error, a tool the document needs but that could not run
-  (its database is missing) a warning.
+  `--json`. It also reports the external tools: what bibtex, biber or
+  makeindex found (`I didn't find a database entry for "knuth"`), a failed one
+  as an error, and one the document needs but that could not run (its database
+  is missing) as a warning.
 - `watch` keeps one warm host for the session and builds again when a
   source changes (checked every `--interval` ms, default 500, settled for
   200 ms); the PDF it writes is not a source. A save made while a build runs

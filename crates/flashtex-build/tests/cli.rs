@@ -227,6 +227,42 @@ fn build_runs_bibtex_as_latexmk_would() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What bibtex warns of is said once, though the document is typeset again
+/// after it and it runs a second time (an entry that cites another); an
+/// overfull box is reported where it is, not where its paragraph starts.
+#[test]
+fn check_says_what_bibtex_found_and_where_a_box_is() {
+    let Some(host) = host() else {
+        skip("no flashtex-host");
+        return;
+    };
+    if pdflatex().is_none() {
+        skip("no TeX Live");
+        return;
+    }
+    let doc = "\\documentclass{article}\n\\begin{document}\nAs in~\\cite{a} and \\cite{nokey},\nwith\\linebreak\n\\mbox{\\hskip 500pt x}\nand more.\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n";
+    let bib = "@book{a, author={A. A}, title={After \\cite{b}}, publisher={P}, year=2020}\n@article{b, author={B. B}, title={T}, year=2020}\n";
+    let dir = project("toolwarn", &[("main.tex", doc), ("refs.bib", bib)]);
+    let out = cli()
+        .args(["check", &dir.to_string_lossy(), "--host"])
+        .arg(&host)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
+    for said in ["entry for \"nokey\"", "empty journal in b"] {
+        let n = stdout.lines().filter(|l| l.contains(said)).count();
+        assert_eq!(n, 1, "{said}: {stdout}");
+    }
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.starts_with("main.tex:5:") && l.contains("Overfull \\hbox")),
+        "{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A tool that fails (bibtex, on a broken database) is reported by `check`
 /// and makes it fail, even when TeX itself had no error; a tool the host
 /// does not run (its database is missing) is reported as a warning.

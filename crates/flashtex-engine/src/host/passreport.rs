@@ -21,12 +21,17 @@ use crate::persist::{Codec, Reader};
 use crate::system::{self, FileRead, ReadLog, StatSig};
 use flashtex_display_list::json::Json;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// The report's file; set by the host only.
 pub const ENV: &str = "FLASHTEX_PASS_REPORT";
+
+/// With [`ENV`]: the boxes' diagnostics name their places, as when the pages
+/// are drawn (`FLASHTEX_DISPLAY_LIST`); no page is sent.
+pub const PLACES_ENV: &str = "FLASHTEX_PASS_PLACES";
 
 /// Before a heartbeat's JSON, at the start of a line of stdout.
 pub const HEARTBEAT: &str = "\u{1}flashtex-pass ";
@@ -38,6 +43,9 @@ static ON: AtomicBool = AtomicBool::new(false);
 thread_local! {
     static STATE: std::cell::RefCell<Option<(PathBuf, Option<Instant>)>> =
         const { std::cell::RefCell::new(None) };
+    /// What the host asked this run for, as it asked.
+    static ASKED: std::cell::RefCell<Vec<(&'static str, OsString)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// What changed since the run read it.
@@ -100,7 +108,17 @@ pub fn start_from_env() {
         return;
     };
     // (this run's, not a program's it runs: a `\\write18{pdflatex fig}`)
-    std::env::remove_var(ENV);
+    let asked: Vec<_> = [ENV, PLACES_ENV, flashtex_display_list::endpoint::ENV]
+        .into_iter()
+        .filter_map(|k| std::env::var_os(k).map(|v| (k, v)))
+        .collect();
+    for (k, _) in &asked {
+        std::env::remove_var(k);
+    }
+    if asked.iter().any(|(k, _)| *k == PLACES_ENV) && !crate::displaylist::enabled() {
+        crate::displaylist::init_for_places();
+    }
+    ASKED.with(|a| *a.borrow_mut() = asked);
     STATE.with(|s| *s.borrow_mut() = Some((p.into(), None)));
     ON.store(true, Ordering::Relaxed);
     system::capture_terminal(true);
@@ -113,10 +131,10 @@ pub(super) fn object(kv: Vec<(&str, Json)>) -> Json {
     Json::Obj(kv.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
-/// The report's file, for the run that starts over in place of this one
-/// (`crate::capacity`).
-pub fn asked_for() -> Option<PathBuf> {
-    STATE.with(|s| s.borrow().as_ref().map(|x| x.0.clone()))
+/// The variables that ask for this run's report and pages, for the run that
+/// starts over in place of this one (`crate::capacity`).
+pub fn asked_for() -> Vec<(&'static str, OsString)> {
+    ASKED.with(|a| a.borrow().clone())
 }
 
 /// A page is being shipped: a heartbeat, at most every 250 ms.

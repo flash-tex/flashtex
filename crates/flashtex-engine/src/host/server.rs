@@ -221,7 +221,7 @@ pub(crate) struct Conn {
 impl Conn {
     /// The capability-gated items the client accepted, as
     /// `FLASHTEX_DISPLAY_LIST_ACCEPT` lists them for an export's engine.
-    fn accepts(&self) -> String {
+    pub(crate) fn accepts(&self) -> String {
         use flashtex_display_list::accept::{
             ALPHA, FORM_STATE, IMAGE_STATE, LINE_STATE, PATTERN, SHADING, SHADING_PATTERN,
             SOFT_MASK,
@@ -850,6 +850,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     // the log (`flashtex pack`).
     "recorder",
     super::passes::CAPABILITY,
+    super::passes::PAGES_CAPABILITY,
     flashtex_display_list::diag::CAPABILITY,
     flashtex_display_list::PROGRESS_CAPABILITY,
     // HELLO `profile` and the PROFILE message: performance modes (spec §6.9).
