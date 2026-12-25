@@ -982,7 +982,11 @@ pub(crate) fn letters(file: &PdfFile, pages: &[(u32, u16)]) -> Result<Letters, S
         out.pages.push(
             page.map(|(g, s)| Letter {
                 mark: s.mark,
-                text: g.text,
+                // (what the PDF does not say is no name of a glyph here)
+                text: match g.text.starts_with('⟨') && g.text.chars().count() > 1 {
+                    true => "\u{fffd}".to_string(),
+                    false => g.text,
+                },
                 accent: g.mark,
                 x0: g.x0,
                 x1: g.x1,

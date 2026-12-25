@@ -127,6 +127,7 @@ struct Writer<'a> {
     out: String,
     /// The elements that something links to.
     targets: HashSet<Id>,
+    goals: &'a HashMap<Id, Option<Id>>,
     /// Where the last letter ended: page, x, baseline and size.
     pen: Option<(usize, f64, f64, f64)>,
     /// A space is due before the next letter.
@@ -166,6 +167,39 @@ struct Writer<'a> {
 }
 
 pub fn write(p: &Paper) -> Made {
+    let mut within: HashMap<Id, Id> = HashMap::new();
+    let mut linked = HashSet::new();
+    p.tagged.each(&p.tagged.kids, &mut |n| {
+        for k in &p.tagged.nodes[n].kids {
+            match k {
+                Kid::Node(k) => drop(within.insert(*k, n)),
+                Kid::Link(Goal::Node(to)) => drop(linked.insert(*to)),
+                _ => {}
+            }
+        }
+    });
+    // A link to what is no element of its own here (a list's label) goes to
+    // what that is in.
+    let mut goals: HashMap<Id, Option<Id>> = linked.iter().map(|to| (*to, Some(*to))).collect();
+    loop {
+        let made = written(p, &goals);
+        let mut found = true;
+        for to in goals.values_mut() {
+            if let Some(n) = *to {
+                if !made.html.contains(&format!(" id=\"{}\"", name(n))) {
+                    *to = within.get(&n).copied();
+                    found = false;
+                }
+            }
+        }
+        if found {
+            return made;
+        }
+    }
+}
+
+/// `goals`: where to go for each element linked to; none: nowhere.
+fn written(p: &Paper, goals: &HashMap<Id, Option<Id>>) -> Made {
     let mut marks: HashMap<(usize, i32), Vec<&Letter>> = HashMap::new();
     let mut sizes: HashMap<i64, usize> = HashMap::new();
     for (i, page) in p.letters.pages.iter().enumerate() {
@@ -177,11 +211,8 @@ pub fn write(p: &Paper) -> Made {
         }
     }
     let size = sizes.iter().max_by_key(|(s, n)| (**n, **s));
-    let mut targets = HashSet::new();
+    let mut targets: HashSet<Id> = goals.values().flatten().copied().collect();
     p.tagged.each(&p.tagged.kids, &mut |n| {
-        if let Some(Goal::Node(to)) = p.tagged.link(n) {
-            targets.insert(*to);
-        }
         targets.extend(&p.tagged.nodes[n].refs);
     });
     let mut w = Writer {
@@ -191,6 +222,7 @@ pub fn write(p: &Paper) -> Made {
         size: size.map_or(10.0, |(s, _)| *s as f64 / 10.0),
         out: String::new(),
         targets,
+        goals,
         pen: None,
         space: false,
         accent: None,
@@ -1208,7 +1240,10 @@ impl<'a> Writer<'a> {
                 Some(Goal::Web(to)) if safe(to) => {
                     (format!("<a{id} href=\"{}\">", escaped(to)), "</a>")
                 }
-                Some(Goal::Node(to)) => (format!("<a{id} href=\"#{}\">", name(*to)), "</a>"),
+                Some(Goal::Node(to)) => match self.goals.get(to) {
+                    Some(Some(to)) => (format!("<a{id} href=\"#{}\">", name(*to)), "</a>"),
+                    _ => (format!("<span{id}>"), "</span>"),
+                },
                 _ => (String::new(), ""),
             },
             ("Em", _) | (_, "Em") => (format!("<em{id}>"), "</em>"),

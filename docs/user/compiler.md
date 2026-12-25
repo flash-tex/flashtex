@@ -17,6 +17,7 @@ flashtex lsp                            # a language server: FlashTeX in VS Code
 flashtex diff old.tex new.tex [-o d.pdf] # what changed, marked on the new PDF; exit 0 same, 1 different
 flashtex diff --git HEAD~3 [main.tex]   # a revision against the working tree, the repository untouched
 flashtex web main.tex                   # the paper as one web page, main.html
+flashtex web main.tex --reflow          # as text that fits the screen; -o main.epub: an e-book
 flashtex accessible main.tex            # a tagged PDF for screen readers, and what is left for you to do
 flashtex image main.tex --figure fig:a -o a.svg  # one figure, a formula or a page as SVG or PNG
 flashtex bib main.tex [-o cited.bib]     # what is wrong with the works it cites; a .bib of just those
@@ -196,6 +197,39 @@ when you ask: whoever has the page could read them.
 flashtex web talk.tex                  # to give away: no notes in it
 flashtex web talk.tex --notes -o my-talk.html   # to speak from
 ```
+
+### A page that reflows, and an e-book
+
+```sh
+flashtex web paper.tex --reflow        # paper.html: text as wide as the screen
+flashtex web paper.tex -o paper.epub   # an e-book, for a reader or a phone
+```
+
+On a phone the pages of a PDF are too wide to read. `--reflow` writes the
+paper as an ordinary web page: the text fills the screen at any size, the
+reader's browser makes the letters larger, and it is dark where the reader's
+system is. It is one file, as above, that loads nothing. An output that ends in
+`.epub` is an e-book (EPUB 3) with a file for each chapter or section.
+
+- Headings, lists, theorems, tables, footnotes, listings, algorithms, contents
+  and references are what they are in the paper, since LaTeX itself says so:
+  the paper is typeset with its tags, as
+  [`accessible`](#an-accessible-pdf) does, and your own macros need no
+  translation. The paper itself is not changed.
+- **Formulas and pictures** are drawn as in the PDF, as large as the text around
+  them. Copying some text from the web page copies its formulas as LaTeX, and a
+  screen reader is given the same.
+- **Figures and tables** stand after the paragraph that first mentions them,
+  footnotes at the end with a link back.
+- What the paper fixes to a page's look is left to the reader: the fonts, page
+  breaks, page numbers and hyphens. A reference by page (`\pageref`) still says
+  the PDF's page.
+- The language is the paper's own, or `--lang TAG`, and the title as for the pages.
+
+It needs what `accessible` needs, TeX Live 2025 or later, and cannot take
+Beamer's slides. LaTeX's tags take time: a paper with many formulas is
+typeset several times slower than by `build`. Packages that do not know of tags
+yet may lose their text or report an error; `web` says so, with the page.
 
 ### A page, a figure or a formula as a picture
 
@@ -621,7 +655,8 @@ the PDF has no title, which is what a reader hears first: \title{…} and \maket
 paper.tex:31: plot.pdf has no description: \includegraphics[alt={what it shows}]… (or artifact, when it is only decoration)
 page 2: a heading of level 3 right after one of level 1: a reader who goes by headings looks for the missing one
 pages 3 and 4: nothing says which cells of this table are its headings: --header-rows 1 when each table's first row is
-4 things left to do.
+pages 1, 2 and 5: “Knuth, 1984” is #00ff00 on white, a contrast of 1.3 to 1, and small text needs 4.5: #008a00 has it
+5 things left to do.
 ```
 
 - **Pictures** need a description in words, `alt={…}`, for `\includegraphics` and
@@ -631,6 +666,12 @@ pages 3 and 4: nothing says which cells of this table are its headings: --header
   headings.
 - **The language** is the one the paper gives to babel or polyglossia, else
   English; `--lang en-GB` says another. A reader's voice depends on it.
+- **Colours**: text must stand out from what is behind it for people who see
+  less well, or read in the sun. The contrast is counted as the web's rules
+  (WCAG 2, level AA) do, from 1 to 21: text needs 4.5, and large text 3. All text
+  from 14 points on counts as large here; the rules say so of bold text only, and
+  of other text from 18 points on. Links are often the culprits: `\hypersetup{citecolor=…}`. Text on a picture or
+  a shading is not judged, nor is a watermark.
 - It also names errors that only this PDF has (some packages do not know of tags
   yet), text or drawings left without a tag, and fonts that are not embedded or
   do not say which characters they have.
@@ -645,11 +686,18 @@ No program can tell whether a description is a good one, or whether the order
 makes sense, so an empty list does not prove that a PDF is accessible. A checker
 such as veraPDF or PAC says whether it keeps to the standard. This takes TeX Live
 2025 or later, or FlashTeX's own packages, and Beamer's slides cannot be tagged yet.
+LaTeX keeps all the tags of a paper in TeX's memory, which is too small for a book of
+some hundred pages full of formulas; its chapters fit, one at a time (`\includeonly`).
+
+Some things that fail with LaTeX's tags are made to work: `\begin{enumerate}[(a)]`
+and enumitem's `shortlabels`, commutative diagrams (tikz-cd) in a displayed
+formula, a `proof` environment that ntheorem defines, and siunitx's `S` columns, whose
+numbers were read out with a line from elsewhere.
 
 `--json` prints one object a line: `kind`, `message`, and where it is known
 `file` and `line`, or `page`. The kinds are `error`, `no-title`,
 `no-description`, `heading-level`, `table-headings`, `untagged`,
-`font-not-embedded` and `font-without-text`. The exit status is 0 when nothing
+`font-not-embedded`, `font-without-text` and `low-contrast`. The exit status is 0 when nothing
 is left to do, 1 when something is, and 2 when no PDF was written. `--overlay
 LIST` reads some files' unsaved text, as `diff` does, and `--progress` prints
 `flashtex: accessible: typesetting` and `flashtex: accessible: reading` on
@@ -797,7 +845,9 @@ The mode picks the host, highest first:
    XeTeX's format, `pdflatex` Classic;
 5. Unicode, when the preamble needs it: it loads fontspec, unicode-math,
    polyglossia, xeCJK or another package that stops under pdfTeX, itself or in a
-   class, package or `\input` file of the project's own. This is the Mac app's rule;
+   class, package or `\input` file of the project's own. This is the Mac app's rule.
+   When it is a class of TeX Live's that loads one, `flashtex` says to add
+   `--mode unicode`;
 6. Classic.
 
 Classic runs `flashtex-host` with the `pdflatex` format; Unicode runs

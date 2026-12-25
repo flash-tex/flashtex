@@ -363,6 +363,36 @@ fn check_reports_errors_with_their_place_and_fails() {
     let _ = std::fs::remove_dir_all(&clean);
 }
 
+/// A class of TeX Live's that needs XeTeX is seen by the error it stops with.
+#[test]
+fn a_paper_that_needs_unicode_mode_says_how() {
+    let Some(host) = host() else {
+        skip("no flashtex-host");
+        return;
+    };
+    if pdflatex().is_none() {
+        skip("no TeX Live");
+        return;
+    }
+    let text = "\\documentclass{article}\n\\begin{document}\n\\errmessage{XeTeX is required to compile this document}\n\\end{document}\n";
+    let dir = project("needs-unicode", &[("main.tex", text)]);
+    for command in ["build", "check"] {
+        let out = cli()
+            .arg(command)
+            .arg(&dir)
+            .arg("--host")
+            .arg(&host)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains("needs Unicode mode: --mode unicode"),
+            "{said}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A fresh directory for a run's temporary files (its `TMPDIR`), so what a
 /// run leaves there can be listed.
 #[cfg(unix)]

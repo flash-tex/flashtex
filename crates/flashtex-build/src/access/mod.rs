@@ -17,11 +17,13 @@
 //!    decoration (`pdf::mark`);
 //! 2. what only the author can give is listed: a title, a description for
 //!    each picture, which cells of a table are its headings, headings that
-//!    skip a level, fonts whose characters cannot be told.
+//!    skip a level, fonts whose characters cannot be told, text too pale to
+//!    read easily (`contrast.rs`).
 //!
 //! The PDF goes to `-o`, else `<job>-accessible.pdf` next to the main file.
 //! Exit status: 0 nothing left to do, 1 something for the author, 2 trouble.
 
+mod contrast;
 mod language;
 pub(crate) mod pdf;
 
@@ -50,6 +52,7 @@ enum Kind {
     Untagged,
     NotEmbedded,
     MuteFont,
+    Faint,
 }
 
 impl Kind {
@@ -64,6 +67,7 @@ impl Kind {
             Kind::Untagged => "untagged",
             Kind::NotEmbedded => "font-not-embedded",
             Kind::MuteFont => "font-without-text",
+            Kind::Faint => "low-contrast",
         }
     }
 }
@@ -448,7 +452,8 @@ pub(crate) fn tagged(o: &AccessOpts, more: &str, p: &Progress) -> Result<Tagged,
     let mut s = Session::open(&build, false, p)?;
     let project = s.project.clone();
     let out = s.work.out();
-    let paper = typeset(&mut s, p, &project.root, &project.main, &out, o.build.tools)?;
+    let paper = typeset(&mut s, p, &project.root, &project.main, &out, o.build.tools)
+        .map_err(too_large)?;
     if let Some(d) =
         (paper.diags.iter()).find(|d| d.message.contains("not compatible with \\DocumentMetadata"))
     {
@@ -484,6 +489,18 @@ pub(crate) fn tagged(o: &AccessOpts, more: &str, p: &Progress) -> Result<Tagged,
     })
 }
 
+/// Why there is no PDF, where it is that TeX's memory is full of tags.
+fn too_large(e: String) -> String {
+    if !e.contains("[main memory size=") {
+        return e;
+    }
+    format!(
+        "{e}\nLaTeX keeps all of a paper's tags until its end, and TeX's memory is too small for \
+         those of this one (pdfLaTeX's as well). Its chapters fit: \\includeonly in the paper, \
+         one at a time"
+    )
+}
+
 fn accessible(o: &AccessOpts, p: &Progress) -> Result<(Vec<Finding>, String), String> {
     let t = tagged(o, "", p)?;
     let (paper, mine, language) = (&t.paper, &t.mine, &t.language);
@@ -494,6 +511,7 @@ fn accessible(o: &AccessOpts, p: &Progress) -> Result<(Vec<Finding>, String), St
         found.extend(undescribed(f, &t.rules));
     }
     found.extend(told(paper, &t.tree, &pages.left)?);
+    found.extend(faint(contrast::faint(pages.bytes.clone())));
     found.sort_by_key(|f| f.kind);
     let target = (o.build.out.clone())
         .unwrap_or_else(|| mine.root.join(format!("{}-accessible.pdf", mine.jobname())));
@@ -563,6 +581,17 @@ fn undescribed(f: &source::Source, rules: &Rules) -> Vec<Finding> {
             file: Some(f.name.clone()),
             line: Some(1 + f.text[..at].iter().filter(|c| **c == b'\n').count()),
             page: None,
+        })
+        .collect()
+}
+
+/// Text that is hard to read, by its colours: with the same words on each of
+/// its pages, for `together`.
+fn faint(all: Vec<contrast::Faint>) -> Vec<Finding> {
+    (all.iter())
+        .map(|f| {
+            let first = all.iter().find(|g| g.like(f)).unwrap_or(f);
+            Finding::on(Kind::Faint, Some(f.page), f.message(first))
         })
         .collect()
 }
@@ -655,8 +684,11 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(o.build.out, Some(PathBuf::from("--title")));
+        let line = opening(&o, "pt-BR");
+        // (all on the paper's own first line: its lines keep their numbers)
+        assert!(!line.contains('\n') && line.contains("\\SimpleBlockEnv"));
         assert_eq!(
-            opening(&o, "pt-BR"),
+            line.split("\\ExplSyntaxOn").next().unwrap(),
             "\\DocumentMetadata{lang=pt-BR,pdfversion=2.0,pdfstandard=ua-2,tagging=on}\
              \\AddToHook{class/after}{\\tagpdfsetup{table/header-rows={1,2}}}\
              \\AddToHook{begindocument/before}{\\csname keys_set:nn\\endcsname{hyp}{pdftitle={{A 50\\% rise}}}}"

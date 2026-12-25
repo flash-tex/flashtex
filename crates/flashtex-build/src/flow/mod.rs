@@ -118,6 +118,13 @@ pub fn write(
         for e in t.paper.errors.iter().take(5) {
             eprintln!("flashtex: {e}");
         }
+        let unknown = read.made.html.matches('\u{fffd}').count();
+        if unknown > 0 {
+            eprintln!(
+                "flashtex: {unknown} character(s) shown as \u{fffd}: \
+                 their font has none, or does not say which they are"
+            );
+        }
         for line in left(&pdf::pages(&t.paper.bytes, file)?.left) {
             eprintln!("flashtex: {line}");
         }
@@ -312,5 +319,157 @@ mod tests {
         let odd = list(&[h(3, "a"), h(1, "b"), h(3, "c"), h(2, "d")]);
         assert_eq!(odd.matches('(').count(), odd.matches(')').count());
         assert_eq!(contents(&[], |id| id.into()), "");
+    }
+
+    /// The text of a one-page PDF with these elements (objects 6 on, the
+    /// first one the root's) and this content; its letters are half an em.
+    fn text(elements: &[&str], content: &str) -> String {
+        let widths = "500 ".repeat(96);
+        let mut objs = vec![
+            "<</Type/Catalog/Pages 2 0 R/StructTreeRoot<</Type/StructTreeRoot/K 6 0 R>>>>".into(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Font<</F1 5 0 R/F2 <</Type/Font/Subtype/Type1/BaseFont/Test-Bold/ToUnicode 41 0 R/FirstChar 32/LastChar 127/Widths 4 0 R>>>>>>/Contents 40 0 R>>".into(),
+            format!("[{widths}]"),
+            "<</Type/Font/Subtype/Type1/BaseFont/Test/ToUnicode 41 0 R/FirstChar 32/LastChar 127/Widths 4 0 R>>".to_string(),
+        ];
+        objs.extend(elements.iter().map(|e| e.to_string()));
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut put = |n: usize, o: &str| {
+            out.extend_from_slice(format!("{n} 0 obj\n{o}\nendobj\n").as_bytes());
+        };
+        for (i, o) in objs.iter().enumerate() {
+            put(i + 1, o);
+        }
+        put(
+            40,
+            &format!(
+                "<</Length {}>>\nstream\n{content}\nendstream",
+                content.len() + 1
+            ),
+        );
+        let map = "begincmap 1 beginbfrange <20> <7e> <0020> endbfrange endcmap";
+        put(
+            41,
+            &format!("<</Length {}>>\nstream\n{map}\nendstream", map.len() + 1),
+        );
+        out.extend_from_slice(b"trailer\n<</Root 1 0 R>>\n%%EOF\n");
+        let file = flashtex_pdf::reader::PdfFile::parse(&out).unwrap();
+        made(&out, &file).unwrap().0.html
+    }
+
+    /// `text` at a place, marked.
+    fn at(mark: usize, font: &str, x: u32, y: u32, text: &str) -> String {
+        format!("/X <</MCID {mark}>> BDC BT /{font} 10 Tf {x} {y} Td ({text}) Tj ET EMC\n")
+    }
+
+    #[test]
+    fn a_heading_a_paragraph_and_a_list() {
+        let content = [
+            at(0, "F2", 10, 180, "One"),
+            // (a word broken by the page's width, one line that is full and
+            // one that something ended)
+            at(1, "F1", 10, 150, "The first of the lines here"),
+            at(1, "F1", 10, 138, "is short"),
+            at(1, "F1", 10, 126, "and next"),
+            at(2, "F1", 10, 100, "a."),
+            at(3, "F1", 30, 100, "item <1>"),
+            // decoration: a page number
+            "/Artifact BMC BT /F1 10 Tf 90 10 Td (7) Tj ET EMC".into(),
+        ]
+        .concat();
+        let html = text(
+            &[
+                "<</S/Document/Pg 3 0 R/K[7 0 R 8 0 R 9 0 R]>>",
+                "<</S/H1/P 6 0 R/Pg 3 0 R/K 0>>",
+                "<</S/P/P 6 0 R/Pg 3 0 R/K 1>>",
+                "<</S/L/P 6 0 R/K 10 0 R>>",
+                "<</S/LI/P 9 0 R/K[11 0 R 12 0 R]>>",
+                "<</S/Lbl/P 10 0 R/Pg 3 0 R/K 2>>",
+                "<</S/LBody/P 10 0 R/K 13 0 R>>",
+                "<</S/P/P 12 0 R/Pg 3 0 R/K 3>>",
+            ],
+            &content,
+        );
+        assert!(html.contains(">One</h2>"), "{html}");
+        assert!(
+            html.contains("The first of the lines here is short<br/>and next</p>"),
+            "{html}"
+        );
+        assert!(html.contains("<span class=\"label\">a.</span>"), "{html}");
+        assert!(html.contains("item &lt;1&gt;"), "{html}");
+        assert!(!html.contains('7'), "{html}");
+    }
+
+    /// Text claimed twice is in it once, and a link is one to the web.
+    #[test]
+    fn a_table_and_links() {
+        let content = [
+            at(0, "F1", 10, 180, "here"),
+            at(1, "F1", 40, 180, "there"),
+            at(2, "F1", 10, 150, "a"),
+            at(3, "F1", 60, 150, "12"),
+            at(4, "F1", 10, 138, "b"),
+            at(5, "F1", 65, 138, "3"),
+        ]
+        .concat();
+        let html = text(
+            &[
+                "<</S/Document/Pg 3 0 R/K[7 0 R 8 0 R]>>",
+                "<</S/P/P 6 0 R/Pg 3 0 R/K[9 0 R 10 0 R]>>",
+                "<</S/Table/P 6 0 R/K[13 0 R 14 0 R]>>",
+                "<</S/Link/P 7 0 R/Pg 3 0 R/K[0 <</Type/OBJR/Obj 11 0 R>>]>>",
+                "<</S/Link/P 7 0 R/Pg 3 0 R/K[1 <</Type/OBJR/Obj 12 0 R>>]>>",
+                "<</Type/Annot/Subtype/Link/A<</S/URI/URI(https://example.org/?a&b)>>>>",
+                "<</Type/Annot/Subtype/Link/A<</S/URI/URI(javascript:alert)>>>>",
+                "<</S/TR/P 8 0 R/K[15 0 R 16 0 R]>>",
+                "<</S/TR/P 8 0 R/K[17 0 R 18 0 R]>>",
+                "<</S/TH/P 13 0 R/Pg 3 0 R/K 2>>",
+                "<</S/TD/P 13 0 R/Pg 3 0 R/K 3>>",
+                "<</S/TD/P 14 0 R/Pg 3 0 R/K 4>>",
+                "<</S/TD/P 14 0 R/Pg 3 0 R/K[5 0]>>",
+            ],
+            &content,
+        );
+        assert_eq!(html.matches("here").count(), 2, "{html}");
+        assert!(
+            html.contains("href=\"https://example.org/?a&amp;b\""),
+            "{html}"
+        );
+        assert!(!html.contains("javascript"), "{html}");
+        assert!(html.contains("<th>a</th>"), "{html}");
+        assert_eq!(html.matches("class=\"r\"").count(), 2, "{html}");
+    }
+
+    /// A program's lines are set in, and a frame drawn around text is a box.
+    #[test]
+    fn steps_and_boxes() {
+        let content = [
+            at(0, "F1", 10, 180, "for x do"),
+            at(1, "F1", 25, 168, "y = x"),
+            at(2, "F1", 25, 156, "z = y"),
+            at(3, "F1", 10, 144, "end"),
+            "/X <</MCID 4>> BDC 5 60 100 40 re S ".into(),
+            at(5, "F1", 10, 80, "in it"),
+            "EMC ".into(),
+        ]
+        .concat();
+        let html = text(
+            &[
+                "<</S/Document/Pg 3 0 R/K[7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R]>>",
+                "<</S/P/P 6 0 R/Pg 3 0 R/K 0>>",
+                "<</S/P/P 6 0 R/Pg 3 0 R/K 1>>",
+                "<</S/P/P 6 0 R/Pg 3 0 R/K 2>>",
+                "<</S/P/P 6 0 R/Pg 3 0 R/K 3>>",
+                "<</S/Figure/P 6 0 R/Pg 3 0 R/K 4>>",
+                "<</S/P/P 6 0 R/Pg 3 0 R/K 5>>",
+            ],
+            &content,
+        );
+        assert_eq!(html.matches("margin-left:1.5em").count(), 2, "{html}");
+        assert!(
+            html.contains("<div class=\"box\"><p>in it</p></div>"),
+            "{html}"
+        );
+        assert!(!html.contains("<svg"), "{html}");
     }
 }

@@ -4,13 +4,15 @@
 //! flashtex web [<main.tex>|<dir>] [-o paper.html] [--title TITLE]
 //!              [--notes] [--no-tools] [--host PATH]
 //!              [--mode classic|unicode] [-q]
+//! flashtex web [<main.tex>|<dir>] --reflow|-o paper.epub [--lang TAG] …
 //! ```
 //!
 //! The pages look as in the PDF: each is a drawing made from the very PDF
 //! `flashtex build` writes (`svg.rs`), with its words over it, to find and
 //! copy, and its links. The file needs nothing else, asks for nothing over
 //! the network and works without scripts (they fit the words to the letters
-//! they lie on, and show slides one at a time).
+//! they lie on, and show slides one at a time). With `--reflow` it is text
+//! that fits the screen instead (`flow/`), and an `.epub` is an e-book.
 
 use super::doc::{Doc, Kept};
 use super::{escaped, svg, talk, with_show};

@@ -185,7 +185,7 @@ fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex preview [<main.tex>|<dir>] [--open] [--port N] [--editor CMD] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex web [<main.tex>|<dir>] [-o paper.html] [--title TITLE] [--notes] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (one web page, to put anywhere)\n       flashtex image [<main.tex>|<dir>|FILE.pdf] -o FILE.svg|FILE.png [--pages 1,3-5] [--crop] [--dpi N] [--transparent] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex image [<main.tex>|<dir>] --figure LABEL|--math FORMULA|--tex LATEX -o FILE.svg|FILE.png [...]   (one figure, or a formula with the document's macros)\n       flashtex lsp [--preview] [--port N] [--no-tools] [--host PATH] [--mode classic|unicode]   (a language server, for editors)\n       flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]   (exit 0 same, 1 different, 2 trouble)\n       flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]... [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex proofread [<main.tex>|<dir>] [--dpi N] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (exit 0 nothing found, 1 something, 2 trouble)\n       flashtex accessible [<main.tex>|<dir>] [-o out.pdf] [--lang TAG] [--title TITLE] [--header-rows N] [--standard ua-1|ua-2] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (a PDF for screen readers, and what is left to do; exit 0 nothing, 1 something, 2 trouble)\n       flashtex bib [<main.tex>|<dir>] [-o cited.bib] [--unused] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (what is wrong with the works cited; -o: a database of just those)\n       flashtex bib FILE.bib... [--json] [-q]\n       flashtex count [<main.tex>|<dir>] [--limit N] [--without headings,captions,footnotes,abstract,appendix] [--json] [-q]   (words, by section; exit 1 over the limit)\n       flashtex fmt [FILE|DIR]... [--check] [--indent N|tab] [-q]   (- : standard input to standard output)\n       flashtex licenses [--third-party]   (the licences and the GPL source offer)\n       flashtex --version";
+const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex preview [<main.tex>|<dir>] [--open] [--port N] [--editor CMD] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex web [<main.tex>|<dir>] [-o paper.html] [--title TITLE] [--notes] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (one web page, to put anywhere)\n       flashtex web [<main.tex>|<dir>] --reflow|-o paper.epub [--title TITLE] [--lang TAG] [...]   (text that fits the screen; an e-book)\n       flashtex image [<main.tex>|<dir>|FILE.pdf] -o FILE.svg|FILE.png [--pages 1,3-5] [--crop] [--dpi N] [--transparent] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex image [<main.tex>|<dir>] --figure LABEL|--math FORMULA|--tex LATEX -o FILE.svg|FILE.png [...]   (one figure, or a formula with the document's macros)\n       flashtex lsp [--preview] [--port N] [--no-tools] [--host PATH] [--mode classic|unicode]   (a language server, for editors)\n       flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]   (exit 0 same, 1 different, 2 trouble)\n       flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]... [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex proofread [<main.tex>|<dir>] [--dpi N] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (exit 0 nothing found, 1 something, 2 trouble)\n       flashtex accessible [<main.tex>|<dir>] [-o out.pdf] [--lang TAG] [--title TITLE] [--header-rows N] [--standard ua-1|ua-2] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (a PDF for screen readers, and what is left to do; exit 0 nothing, 1 something, 2 trouble)\n       flashtex bib [<main.tex>|<dir>] [-o cited.bib] [--unused] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (what is wrong with the works cited; -o: a database of just those)\n       flashtex bib FILE.bib... [--json] [-q]\n       flashtex count [<main.tex>|<dir>] [--limit N] [--without headings,captions,footnotes,abstract,appendix] [--json] [-q]   (words, by section; exit 1 over the limit)\n       flashtex fmt [FILE|DIR]... [--check] [--indent N|tab] [-q]   (- : standard input to standard output)\n       flashtex licenses [--third-party]   (the licences and the GPL source offer)\n       flashtex --version";
 
 fn usage(why: &str) -> ExitCode {
     eprintln!("flashtex: {why}\n{USAGE}");
@@ -1146,6 +1146,19 @@ impl Session {
         for d in out.diags.iter().filter(|d| is_error(d)) {
             p.eprintln(&line_of(d, &self.project.root));
         }
+        if let Some(tip) = self.unicode_tip(out) {
+            p.eprintln(tip);
+        }
+    }
+
+    /// What to do when a package stopped Classic mode.
+    fn unicode_tip(&self, out: &Outcome) -> Option<&'static str> {
+        let errors = out.diags.iter().filter(|d| is_error(d));
+        let told = unicode_need::told(errors.map(|d| d.message.as_str()));
+        (told && self.mode.mode == mode::Mode::Classic).then_some(
+            "flashtex: this paper needs Unicode mode: --mode unicode, or mode = \"unicode\" \
+             under [project] in its flashtex.toml",
+        )
     }
 
     fn build_with(&mut self, o: &Opts, p: &Progress) -> Result<ExitCode, String> {
@@ -1288,6 +1301,9 @@ impl Session {
         }
         if !o.json && !o.quiet {
             eprintln!("flashtex: {} · {errors} error(s)", out.status);
+            if let Some(tip) = self.unicode_tip(&out) {
+                eprintln!("{tip}");
+            }
         }
         Ok(if errors > 0 || out.status == "failed" {
             ExitCode::from(1)
