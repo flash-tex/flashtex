@@ -299,7 +299,7 @@ pub enum FontRef {
 
 /// A virtual font at a size (vf.c's `struct vf`: xdvipdfmx has one for
 /// each size a VF file is used at).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct VfLoaded {
     pub name: Vec<u8>,
     /// The size (DVI units) the packets' fix words are scaled by.
@@ -328,7 +328,7 @@ pub enum Locate {
 }
 
 /// What the page builder needs of a defined font.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Loaded {
     pub def: FontDef,
     /// What xdvipdfmx makes of it ([`Locate`]).
@@ -385,7 +385,7 @@ pub fn fix2d(f: i32) -> f64 {
 }
 
 /// One display-list `FONT` resource.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FontRes {
     pub id: u16,
     pub key: [u8; 32],
@@ -394,7 +394,7 @@ pub struct FontRes {
     pub kind: ResKind,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ResKind {
     /// A face of an OpenType/TrueType file.
     Native {
@@ -558,6 +558,120 @@ fn find_suffixed(name: &str, suffix: &str, format: Format) -> Option<String> {
 pub const VARIANT: u16 = 0x8000;
 
 impl Fonts {
+    /// Whether a page built after `self` or after `old` reads the same and
+    /// leaves the same, as far as the fonts go ([`super::doc::Doc::alike`];
+    /// `Err`: the first field found to differ). Every field is named: one
+    /// added later must be judged here.
+    pub fn alike(&self, old: &Fonts) -> Result<(), &'static str> {
+        let Fonts {
+            defined,
+            located,
+            vfs,
+            vf_files,
+            tfm_files,
+            res,
+            by_key,
+            map,
+            pending_lines,
+            programs,
+            widths,
+            // (a resident engine's cache, shared by its runs)
+            cache: _,
+            // (functions of a program's bytes, keyed by them)
+            faces: _,
+            width_tables: _,
+            code_widths: _,
+            vf_loading,
+            names,
+            dpx_selected,
+            dpx_loaded,
+            dpx_idents,
+            dev_idents,
+            dev_font,
+            dpx_count,
+            dpx_loaded_n,
+            dpx_vfs,
+            dev_located,
+            pdf_alias,
+            dev_variant,
+            variants,
+            vertical,
+            shares_cid,
+            need_vmetrics,
+        } = self;
+        // The files looked up and read by name: a page that finds one
+        // already read does not look it up again, so the same names (and
+        // the same answers) are needed for the same lookups later.
+        fn same_keys<K: Eq + std::hash::Hash, V>(
+            a: &HashMap<K, V>,
+            b: &HashMap<K, V>,
+            same: impl Fn(&V, &V) -> bool,
+        ) -> bool {
+            a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| same(v, w)))
+        }
+        let same_vf = |a: &Option<Arc<Vf>>, b: &Option<Arc<Vf>>| match (a, b) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            (None, None) => true,
+            _ => false,
+        };
+        let same_tfm = |a: &Result<Arc<Tfm>, String>, b: &Result<Arc<Tfm>, String>| match (a, b) {
+            (Ok(a), Ok(b)) => Arc::ptr_eq(a, b) || a == b,
+            (Err(a), Err(b)) => a == b,
+            _ => false,
+        };
+        if !same_keys(vf_files, &old.vf_files, same_vf) {
+            return Err("fonts: vf_files");
+        }
+        if !same_keys(tfm_files, &old.tfm_files, same_tfm) {
+            return Err("fonts: tfm_files");
+        }
+        if !same_keys(programs, &old.programs, |a, b| a.1 == b.1) {
+            return Err("fonts: programs");
+        }
+        let same_map = match (map, &old.map) {
+            (Some(a), Some(b)) => a.alike(b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_map {
+            return Err("fonts: map");
+        }
+        macro_rules! same {
+            ($($f:ident),*) => {
+                $(if *$f != old.$f {
+                    return Err(concat!("fonts: ", stringify!($f)));
+                })*
+            };
+        }
+        same!(
+            defined,
+            located,
+            vfs,
+            res,
+            by_key,
+            pending_lines,
+            widths,
+            vf_loading,
+            names,
+            dpx_selected,
+            dpx_loaded,
+            dpx_idents,
+            dev_idents,
+            dev_font,
+            dpx_count,
+            dpx_loaded_n,
+            dpx_vfs,
+            dev_located,
+            pdf_alias,
+            dev_variant,
+            variants,
+            vertical,
+            shares_cid,
+            need_vmetrics
+        );
+        Ok(())
+    }
+
     /// Define DVI font `k`; a redefinition with the same parameters keeps
     /// the existing entry.
     pub fn define(&mut self, k: i32, def: FontDef) {
