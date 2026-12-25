@@ -396,6 +396,20 @@ fn user_cnf_paths(r: &mut dyn FileResolver, prog: &str) -> Vec<(Format, String, 
     out
 }
 
+/// Every `fmtutil.cnf` there is, in precedence order (`kpsewhich -all
+/// fmtutil.cnf`). Debian and Ubuntu keep TeX Live's own in
+/// `texmf-dist/web2c`, which only their build of kpathsea has in its search
+/// path (texmf.cnf cannot say where texmf.cnf is); there it comes last.
+pub fn fmtutil_files(r: &mut dyn FileResolver) -> Vec<PathBuf> {
+    let mut files = r.find_all("fmtutil.cnf", Format::Cnf);
+    let dist = r.config_var("TEXMFDIST").filter(|d| !d.is_empty());
+    let dist = dist.map(|d| Path::new(&d).join("web2c/fmtutil.cnf"));
+    if let Some(own) = dist.filter(|f| f.is_file() && !files.contains(f)) {
+        files.push(own);
+    }
+    files
+}
+
 /// The line that builds `fmt` with this engine (`pdftex`), from the
 /// resolver's `fmtutil.cnf` files, and its command line.
 pub fn fmtutil_line_for(
@@ -403,7 +417,7 @@ pub fn fmtutil_line_for(
     r: &mut dyn FileResolver,
 ) -> Result<(FmtutilLine, Vec<String>), FormatError> {
     let mut files = vec![];
-    for p in r.find_all("fmtutil.cnf", Format::Cnf) {
+    for p in fmtutil_files(r) {
         if let Ok(t) = fs::read_to_string(&p) {
             files.push((p, t));
         }
@@ -1300,6 +1314,44 @@ mod tests {
         assert!(!mp.enabled);
         assert_eq!(fmtutil_command(mp).unwrap()[2], "-progname=context");
         assert!(!m.contains_key(&("short".to_string(), "pdftex".to_string())));
+    }
+
+    /// Debian's layout: kpathsea finds the few lines of its own file only,
+    /// and TeX Live's own are in `texmf-dist/web2c`.
+    #[test]
+    fn debians_fmtutil_cnf_is_joined_by_tex_lives_own() {
+        struct Debian(PathBuf);
+        impl FileResolver for Debian {
+            fn find(&mut self, _: &str, _: Format) -> Option<PathBuf> {
+                Some(self.0.join("texmf/web2c/fmtutil.cnf"))
+            }
+            fn describe(&self) -> String {
+                String::new()
+            }
+            fn config_var(&mut self, var: &str) -> Option<String> {
+                (var == "TEXMFDIST").then(|| self.0.join("dist").to_string_lossy().into_owned())
+            }
+        }
+        let d = std::env::temp_dir().join(format!("flashtex-fmtutil-{}", std::process::id()));
+        for (tree, text) in [
+            ("texmf", "#! etex pdftex language.def *etex.ini\n"),
+            (
+                "dist",
+                "etex pdftex language.def *etex.ini\npdflatex pdftex language.dat *pdflatex.ini\n",
+            ),
+        ] {
+            fs::create_dir_all(d.join(tree).join("web2c")).unwrap();
+            fs::write(d.join(tree).join("web2c/fmtutil.cnf"), text).unwrap();
+        }
+        let mut r = Debian(d.clone());
+        assert_eq!(fmtutil_files(&mut r).len(), 2);
+        let (line, _) = fmtutil_line_for("pdflatex", &mut r).unwrap();
+        assert_eq!(line.origin, d.join("dist/web2c/fmtutil.cnf"));
+        // The administrator's own file still decides.
+        assert!(fmtutil_line_for("etex", &mut r).is_err());
+        fs::remove_dir_all(d.join("dist")).unwrap();
+        assert_eq!(fmtutil_files(&mut r).len(), 1);
+        let _ = fs::remove_dir_all(d);
     }
 
     #[test]

@@ -102,7 +102,10 @@ fn write_str(s: &str, out: &mut String) {
 }
 
 pub fn parse(text: &str) -> Result<Value, String> {
-    let mut p = Parser { b: text.as_bytes(), at: 0 };
+    let mut p = Parser {
+        b: text.as_bytes(),
+        at: 0,
+    };
     let v = p.value()?;
     p.ws();
     if p.at != p.b.len() {
@@ -198,7 +201,12 @@ impl Parser<'_> {
             }
             Some(_) => {
                 let start = self.at;
-                while self.at < self.b.len() && matches!(self.b[self.at], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
+                while self.at < self.b.len()
+                    && matches!(
+                        self.b[self.at],
+                        b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
+                    )
+                {
                     self.at += 1;
                 }
                 std::str::from_utf8(&self.b[start..self.at])
@@ -214,12 +222,16 @@ impl Parser<'_> {
         self.eat(b'"')?;
         let mut out = String::new();
         loop {
-            let Some(&c) = self.b.get(self.at) else { return Err("unterminated string".into()) };
+            let Some(&c) = self.b.get(self.at) else {
+                return Err("unterminated string".into());
+            };
             self.at += 1;
             match c {
                 b'"' => return Ok(out),
                 b'\\' => {
-                    let Some(&e) = self.b.get(self.at) else { return Err("unterminated escape".into()) };
+                    let Some(&e) = self.b.get(self.at) else {
+                        return Err("unterminated escape".into());
+                    };
                     self.at += 1;
                     match e {
                         b'"' => out.push('"'),
@@ -233,7 +245,11 @@ impl Parser<'_> {
                         b'u' => {
                             let hex = self.b.get(self.at..self.at + 4).ok_or("short \\u escape")?;
                             self.at += 4;
-                            let n = u32::from_str_radix(std::str::from_utf8(hex).map_err(|e| e.to_string())?, 16).map_err(|e| e.to_string())?;
+                            let n = u32::from_str_radix(
+                                std::str::from_utf8(hex).map_err(|e| e.to_string())?,
+                                16,
+                            )
+                            .map_err(|e| e.to_string())?;
                             out.push(char::from_u32(n).unwrap_or('\u{fffd}'));
                         }
                         _ => return Err(format!("bad escape at byte {}", self.at)),
@@ -244,7 +260,9 @@ impl Parser<'_> {
                     let start = self.at - 1;
                     let len = utf8_len(c);
                     let end = (start + len).min(self.b.len());
-                    out.push_str(std::str::from_utf8(&self.b[start..end]).map_err(|e| e.to_string())?);
+                    out.push_str(
+                        std::str::from_utf8(&self.b[start..end]).map_err(|e| e.to_string())?,
+                    );
                     self.at = end;
                 }
             }
@@ -268,7 +286,14 @@ mod tests {
     #[test]
     fn round_trips() {
         let mut m = BTreeMap::new();
-        m.insert("a".into(), Value::Arr(vec![Value::Num(1.0), Value::Bool(true), Value::Str("x\"y\\z\n é".into())]));
+        m.insert(
+            "a".into(),
+            Value::Arr(vec![
+                Value::Num(1.0),
+                Value::Bool(true),
+                Value::Str("x\"y\\z\n é".into()),
+            ]),
+        );
         m.insert("b".into(), Value::Null);
         let v = Value::Obj(m);
         let mut s = String::new();

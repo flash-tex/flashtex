@@ -14,13 +14,16 @@
 //! **Platform-free by construction.** Nothing here calls a platform font
 //! API (Core Text, fontconfig, DirectWrite); the only OS-specific code is
 //! [`default_dirs`], one function with `cfg(target_os)` arms listing where
-//! each OS keeps its fonts. The engine crates that depend on this therefore
+//! each OS keeps its fonts (on Linux, also where fontconfig's configuration
+//! says they are, `fontconfig.rs`). The engine crates that depend on this therefore
 //! run unchanged on macOS, Linux, Windows and, given a directory list,
 //! anywhere else. The directories actually scanned are always explicit
 //! ([`FontIndex::scan`]) -- `FLASHTEX_FONT_DIRS`, the project's `fonts/`
 //! directory and the defaults are composed by [`scan_dirs`], never applied
 //! silently by a lookup.
 
+#[cfg(any(target_os = "linux", all(unix, test)))]
+pub mod fontconfig;
 pub mod json;
 pub mod sfnt;
 
@@ -42,7 +45,11 @@ impl FontFile {
     /// The `name` the pipeline gives a loaded face: the file stem, plus the
     /// face index for a collection member (`Helvetica#2`).
     pub fn display_name(&self) -> String {
-        let stem = self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let stem = self
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
         if self.face_index == 0 {
             stem
         } else {
@@ -137,7 +144,11 @@ impl FontIndex {
                 match sfnt::read_faces(path) {
                     Ok(faces) => {
                         for (i, info) in faces.into_iter().enumerate() {
-                            index.files.push(FontFile { path: path.to_path_buf(), face_index: i as u32, info });
+                            index.files.push(FontFile {
+                                path: path.to_path_buf(),
+                                face_index: i as u32,
+                                info,
+                            });
                         }
                     }
                     Err(e) => index.errors.push((path.to_path_buf(), e)),
@@ -190,7 +201,12 @@ impl FontIndex {
     /// which macOS keeps out of every font menu; they stay findable by
     /// exact name through [`FontIndex::find`].
     pub fn families(&self) -> Vec<String> {
-        let set: BTreeSet<&str> = self.files.iter().map(|f| f.info.family.as_str()).filter(|f| !f.starts_with('.')).collect();
+        let set: BTreeSet<&str> = self
+            .files
+            .iter()
+            .map(|f| f.info.family.as_str())
+            .filter(|f| !f.starts_with('.'))
+            .collect();
         set.into_iter().map(str::to_string).collect()
     }
 
@@ -224,7 +240,11 @@ impl FontIndex {
         if wanted.is_empty() {
             return None;
         }
-        let mut candidates: Vec<&FontFile> = self.files.iter().filter(|f| normalize(&f.info.family) == wanted).collect();
+        let mut candidates: Vec<&FontFile> = self
+            .files
+            .iter()
+            .filter(|f| normalize(&f.info.family) == wanted)
+            .collect();
         if candidates.is_empty() {
             candidates = self
                 .files
@@ -240,13 +260,30 @@ impl FontIndex {
             return None;
         }
         let style_ok = candidates.iter().any(|f| f.info.italic == italic);
-        let pool: Vec<&FontFile> = if style_ok { candidates.into_iter().filter(|f| f.info.italic == italic).collect() } else { candidates };
+        let pool: Vec<&FontFile> = if style_ok {
+            candidates
+                .into_iter()
+                .filter(|f| f.info.italic == italic)
+                .collect()
+        } else {
+            candidates
+        };
         let key = |f: &FontFile| {
             let w = f.info.weight;
             let dist = w.abs_diff(weight);
             // Direction on a tie: lighter first at or below 500, heavier above.
-            let tie = if weight <= 500 { w > weight } else { w < weight };
-            (dist, tie, f.info.width.abs_diff(5), f.path.clone(), f.face_index)
+            let tie = if weight <= 500 {
+                w > weight
+            } else {
+                w < weight
+            };
+            (
+                dist,
+                tie,
+                f.info.width.abs_diff(5),
+                f.path.clone(),
+                f.face_index,
+            )
         };
         let best = pool.into_iter().min_by_key(|f| key(f))?;
         Some(Match {
@@ -300,10 +337,13 @@ impl FontIndex {
                         o.insert("italic".into(), Value::Bool(i.italic));
                         o.insert("bold".into(), Value::Bool(i.bold));
                         o.insert("math".into(), Value::Bool(i.has_math));
-                        o.insert("outlines".into(), s(match i.outlines {
-                            Outlines::Glyf => "glyf",
-                            Outlines::Cff => "cff",
-                        }));
+                        o.insert(
+                            "outlines".into(),
+                            s(match i.outlines {
+                                Outlines::Glyf => "glyf",
+                                Outlines::Cff => "cff",
+                            }),
+                        );
                         o.insert("units_per_em".into(), n(u64::from(i.units_per_em)));
                         o.insert("revision".into(), n(u64::from(i.revision)));
                         Value::Obj(o)
@@ -328,7 +368,12 @@ impl FontIndex {
             .get("dirs")?
             .as_arr()?
             .iter()
-            .map(|d| Some((PathBuf::from(d.get("path")?.as_str()?), d.get("mtime")?.as_u64()?)))
+            .map(|d| {
+                Some((
+                    PathBuf::from(d.get("path")?.as_str()?),
+                    d.get("mtime")?.as_u64()?,
+                ))
+            })
             .collect::<Option<Vec<_>>>()?;
         let files = root
             .get("faces")?
@@ -363,7 +408,12 @@ impl FontIndex {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(FontIndex { files, dirs, errors: Vec::new(), woff: Vec::new() })
+        Some(FontIndex {
+            files,
+            dirs,
+            errors: Vec::new(),
+            woff: Vec::new(),
+        })
     }
 }
 
@@ -396,25 +446,38 @@ fn dir_mtime(dir: &Path) -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn walk(dir: &Path, depth: usize, budget: &mut usize, woff: bool, on_dir: &mut dyn FnMut(&Path), visit: &mut dyn FnMut(&Path)) {
+fn walk(
+    dir: &Path,
+    depth: usize,
+    budget: &mut usize,
+    woff: bool,
+    on_dir: &mut dyn FnMut(&Path),
+    visit: &mut dyn FnMut(&Path),
+) {
     if depth > MAX_DEPTH || *budget == 0 {
         return;
     }
     on_dir(dir);
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     paths.sort();
     for path in paths {
         if *budget == 0 {
             return;
         }
-        let hidden = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+        let hidden = path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with('.'));
         if hidden {
             continue;
         }
         // `metadata` follows symlinks, so a linked font directory (Homebrew
         // casks, a project's `fonts -> ../shared`) is walked.
-        let Ok(meta) = std::fs::metadata(&path) else { continue };
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
         if meta.is_dir() {
             walk(&path, depth + 1, budget, woff, on_dir, visit);
         } else if meta.is_file() && (is_font_file(&path) || (woff && is_woff(&path))) {
@@ -425,7 +488,9 @@ fn walk(dir: &Path, depth: usize, budget: &mut usize, woff: bool, on_dir: &mut d
 }
 
 fn is_woff(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("woff"))
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("woff"))
 }
 
 fn is_font_file(path: &Path) -> bool {
@@ -440,7 +505,11 @@ fn is_font_file(path: &Path) -> bool {
 /// itself resolves it. `$HOME`/`%WINDIR%`/`%LOCALAPPDATA%` are read from
 /// the environment; an unset variable drops its entries.
 pub fn default_dirs() -> Vec<PathBuf> {
-    let var = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| !p.as_os_str().is_empty());
+    let var = |k: &str| {
+        std::env::var_os(k)
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+    };
     let mut dirs = Vec::new();
     #[cfg(target_os = "macos")]
     {
@@ -459,6 +528,8 @@ pub fn default_dirs() -> Vec<PathBuf> {
         }
         dirs.push(PathBuf::from("/usr/share/fonts"));
         dirs.push(PathBuf::from("/usr/local/share/fonts"));
+        // (what is there already is dropped by `scan_dirs`)
+        dirs.extend(fontconfig::dirs(&fontconfig::Places::of_env()));
     }
     #[cfg(target_os = "windows")]
     {
@@ -478,10 +549,15 @@ pub fn default_dirs() -> Vec<PathBuf> {
 
 /// `FLASHTEX_FONT_DIRS` (colon separated; semicolons on Windows), in order.
 pub fn env_dirs() -> Vec<PathBuf> {
-    let Some(v) = std::env::var_os("FLASHTEX_FONT_DIRS") else { return Vec::new() };
+    let Some(v) = std::env::var_os("FLASHTEX_FONT_DIRS") else {
+        return Vec::new();
+    };
     let v = v.to_string_lossy();
     let sep = if cfg!(windows) { ';' } else { ':' };
-    v.split(sep).filter(|s| !s.is_empty()).map(PathBuf::from).collect()
+    v.split(sep)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// The directory list a document's fonts are found in, in precedence
@@ -515,11 +591,18 @@ mod tests {
     impl Staged {
         fn new(tag: &str, files: &[&str]) -> Staged {
             let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/mac/Fonts");
-            let dir = std::env::temp_dir().join(format!("flashtex-font-discovery-{tag}-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!(
+                "flashtex-font-discovery-{tag}-{}",
+                std::process::id()
+            ));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("nested")).unwrap();
             for f in files {
-                let dst = if f.starts_with("lmsans") { dir.join("nested").join(f) } else { dir.join(f) };
+                let dst = if f.starts_with("lmsans") {
+                    dir.join("nested").join(f)
+                } else {
+                    dir.join(f)
+                };
                 std::fs::copy(src.join(f), dst).unwrap_or_else(|e| panic!("{f}: {e}"));
             }
             std::fs::write(dir.join("notes.txt"), "not a font").unwrap();
@@ -552,17 +635,42 @@ mod tests {
         assert_eq!(index.files().len(), 8, "{:?}", index.errors());
         assert_eq!(index.errors().len(), 1, "{:?}", index.errors());
         assert!(index.errors()[0].0.ends_with("broken.otf"));
-        let reg = index.files().iter().find(|f| f.path.ends_with("lmroman10-regular.otf")).unwrap();
+        let reg = index
+            .files()
+            .iter()
+            .find(|f| f.path.ends_with("lmroman10-regular.otf"))
+            .unwrap();
         assert_eq!(reg.info.family, "Latin Modern Roman");
         assert_eq!(reg.info.postscript_name, "LMRoman10-Regular");
-        assert_eq!((reg.info.weight, reg.info.italic, reg.info.bold), (400, false, false));
+        assert_eq!(
+            (reg.info.weight, reg.info.italic, reg.info.bold),
+            (400, false, false)
+        );
         assert_eq!(reg.info.outlines, Outlines::Cff);
         assert_eq!(reg.info.units_per_em, 1000);
-        let bi = index.files().iter().find(|f| f.path.ends_with("lmroman10-bolditalic.otf")).unwrap();
-        assert_eq!((bi.info.weight, bi.info.italic, bi.info.bold), (700, true, true));
+        let bi = index
+            .files()
+            .iter()
+            .find(|f| f.path.ends_with("lmroman10-bolditalic.otf"))
+            .unwrap();
+        assert_eq!(
+            (bi.info.weight, bi.info.italic, bi.info.bold),
+            (700, true, true)
+        );
         // Families are deduplicated and sorted; the math face is found.
-        assert_eq!(index.families(), vec!["Latin Modern Math", "Latin Modern Roman", "Latin Modern Sans"]);
-        let math: Vec<_> = index.math_fonts().iter().map(|f| f.info.postscript_name.clone()).collect();
+        assert_eq!(
+            index.families(),
+            vec![
+                "Latin Modern Math",
+                "Latin Modern Roman",
+                "Latin Modern Sans"
+            ]
+        );
+        let math: Vec<_> = index
+            .math_fonts()
+            .iter()
+            .map(|f| f.info.postscript_name.clone())
+            .collect();
         assert_eq!(math, vec!["LatinModernMath-Regular"]);
     }
 
@@ -570,21 +678,52 @@ mod tests {
     fn matching_is_case_insensitive_then_style_then_nearest_weight() {
         let s = Staged::new("match", &LM);
         let index = FontIndex::scan(std::slice::from_ref(&s.0));
-        let ps = |m: Option<Match<'_>>| m.map(|m| (m.file.info.postscript_name.clone(), m.exact_weight, m.exact_style));
-        assert_eq!(ps(index.find_match("latin modern roman", 400, false)), Some(("LMRoman10-Regular".into(), true, true)));
-        assert_eq!(ps(index.find_match("LATIN  Modern Roman", 700, true)), Some(("LMRoman10-BoldItalic".into(), true, true)));
+        let ps = |m: Option<Match<'_>>| {
+            m.map(|m| {
+                (
+                    m.file.info.postscript_name.clone(),
+                    m.exact_weight,
+                    m.exact_style,
+                )
+            })
+        };
+        assert_eq!(
+            ps(index.find_match("latin modern roman", 400, false)),
+            Some(("LMRoman10-Regular".into(), true, true))
+        );
+        assert_eq!(
+            ps(index.find_match("LATIN  Modern Roman", 700, true)),
+            Some(("LMRoman10-BoldItalic".into(), true, true))
+        );
         // Semibold: nearest is bold (700) for 600.
-        assert_eq!(ps(index.find_match("Latin Modern Roman", 600, false)), Some(("LMRoman10-Bold".into(), false, true)));
+        assert_eq!(
+            ps(index.find_match("Latin Modern Roman", 600, false)),
+            Some(("LMRoman10-Bold".into(), false, true))
+        );
         // No italic sans: the upright is used and the mismatch reported.
-        assert_eq!(ps(index.find_match("Latin Modern Sans", 400, true)), Some(("LMSans10-Regular".into(), true, false)));
-        assert_eq!(ps(index.find_match("Latin Modern Sans", 700, false)), Some(("LMSans10-Bold".into(), true, true)));
+        assert_eq!(
+            ps(index.find_match("Latin Modern Sans", 400, true)),
+            Some(("LMSans10-Regular".into(), true, false))
+        );
+        assert_eq!(
+            ps(index.find_match("Latin Modern Sans", 700, false)),
+            Some(("LMSans10-Bold".into(), true, true))
+        );
         // Full and PostScript names resolve too (fontspec's `BoldFont=`).
-        assert_eq!(ps(index.find_match("LMRoman10-Bold", 400, false)), Some(("LMRoman10-Bold".into(), false, true)));
-        assert!(index.find("Helvetica Neue Ultra Light Extended", 400, false).is_none());
+        assert_eq!(
+            ps(index.find_match("LMRoman10-Bold", 400, false)),
+            Some(("LMRoman10-Bold".into(), false, true))
+        );
+        assert!(index
+            .find("Helvetica Neue Ultra Light Extended", 400, false)
+            .is_none());
         assert!(index.find("", 400, false).is_none());
         // Two regular faces at 400 (10 and 12 pt designs): the tie is
         // broken by path, deterministically.
-        assert_eq!(index.find("Latin Modern Roman", 400, false).unwrap().path, index.find("Latin Modern Roman", 400, false).unwrap().path);
+        assert_eq!(
+            index.find("Latin Modern Roman", 400, false).unwrap().path,
+            index.find("Latin Modern Roman", 400, false).unwrap().path
+        );
     }
 
     #[test]
@@ -621,10 +760,19 @@ mod tests {
         std::fs::create_dir_all(s.0.join("fonts")).unwrap();
         let dirs = scan_dirs(Some(&s.0));
         let (fonts, env) = (s.0.join("fonts"), env_dirs());
-        assert_eq!(dirs.first(), if env.is_empty() { Some(&fonts) } else { env.first() });
+        assert_eq!(
+            dirs.first(),
+            if env.is_empty() {
+                Some(&fonts)
+            } else {
+                env.first()
+            }
+        );
         assert!(dirs.contains(&s.0.join("fonts")));
         // Without a `fonts/` directory the project contributes nothing.
-        assert!(!scan_dirs(Some(&s.0.join("nested"))).iter().any(|d| d.starts_with(&s.0)));
+        assert!(!scan_dirs(Some(&s.0.join("nested")))
+            .iter()
+            .any(|d| d.starts_with(&s.0)));
         let d = default_dirs();
         if cfg!(target_os = "macos") {
             assert!(d.contains(&PathBuf::from("/System/Library/Fonts/Supplemental")));

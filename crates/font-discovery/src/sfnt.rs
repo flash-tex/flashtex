@@ -84,7 +84,9 @@ pub fn read_faces(path: &Path) -> Result<Vec<FaceInfo>, String> {
         let n = u32::from_be_bytes([head[8], head[9], head[10], head[11]]).min(MAX_TTC_FACES);
         let mut buf = vec![0u8; 4 * n as usize];
         f.read_exact(&mut buf).map_err(|e| e.to_string())?;
-        buf.chunks(4).map(|c| u64::from(u32::from_be_bytes([c[0], c[1], c[2], c[3]]))).collect()
+        buf.chunks(4)
+            .map(|c| u64::from(u32::from_be_bytes([c[0], c[1], c[2], c[3]])))
+            .collect()
     } else {
         vec![0]
     };
@@ -98,7 +100,8 @@ pub fn read_faces(path: &Path) -> Result<Vec<FaceInfo>, String> {
 fn read_at(f: &mut File, off: u64, len: usize) -> Result<Vec<u8>, String> {
     f.seek(SeekFrom::Start(off)).map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; len];
-    f.read_exact(&mut buf).map_err(|e| format!("short read at {off}: {e}"))?;
+    f.read_exact(&mut buf)
+        .map_err(|e| format!("short read at {off}: {e}"))?;
     Ok(buf)
 }
 
@@ -107,7 +110,12 @@ fn u16_at(b: &[u8], at: usize) -> Option<u16> {
 }
 
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes([*b.get(at)?, *b.get(at + 1)?, *b.get(at + 2)?, *b.get(at + 3)?]))
+    Some(u32::from_be_bytes([
+        *b.get(at)?,
+        *b.get(at + 1)?,
+        *b.get(at + 2)?,
+        *b.get(at + 3)?,
+    ]))
 }
 
 fn read_face(f: &mut File, dir: u64) -> Result<FaceInfo, String> {
@@ -165,9 +173,19 @@ fn read_face(f: &mut File, dir: u64) -> Result<FaceInfo, String> {
             let weight = w.clamp(1, 1000);
             let width = u16_at(&t, 6).unwrap().clamp(1, 9);
             let sel = u16_at(&t, 62).unwrap();
-            (weight, width, sel & 0x0001 != 0 || sel & 0x0200 != 0, sel & 0x0020 != 0)
+            (
+                weight,
+                width,
+                sel & 0x0001 != 0 || sel & 0x0200 != 0,
+                sel & 0x0020 != 0,
+            )
         }
-        _ => (if mac_style & 1 != 0 { 700 } else { 400 }, 5, mac_style & 2 != 0, mac_style & 1 != 0),
+        _ => (
+            if mac_style & 1 != 0 { 700 } else { 400 },
+            5,
+            mac_style & 2 != 0,
+            mac_style & 1 != 0,
+        ),
     };
     Ok(FaceInfo {
         family: family16.clone().unwrap_or_else(|| family1.clone()),
@@ -201,14 +219,23 @@ impl<'a> NameTable<'a> {
         let mut records = Vec::with_capacity(count);
         for i in 0..count {
             let r = 6 + 12 * i;
-            let (Some(p), Some(e), Some(l), Some(id), Some(len), Some(off)) =
-                (u16_at(data, r), u16_at(data, r + 2), u16_at(data, r + 4), u16_at(data, r + 6), u16_at(data, r + 8), u16_at(data, r + 10))
-            else {
+            let (Some(p), Some(e), Some(l), Some(id), Some(len), Some(off)) = (
+                u16_at(data, r),
+                u16_at(data, r + 2),
+                u16_at(data, r + 4),
+                u16_at(data, r + 6),
+                u16_at(data, r + 8),
+                u16_at(data, r + 10),
+            ) else {
                 break;
             };
             records.push((p, e, l, id, usize::from(len), usize::from(off)));
         }
-        NameTable { data, storage, records }
+        NameTable {
+            data,
+            storage,
+            records,
+        }
     }
 
     /// The string for `id` in the most useful encoding available: Windows
@@ -217,7 +244,9 @@ impl<'a> NameTable<'a> {
     /// symbol-encoded fonts (3/0) count as Unicode too.
     fn get(&self, id: u16) -> Option<String> {
         let pick = |pred: &dyn Fn(u16, u16, u16) -> bool| {
-            self.records.iter().find(|(p, e, l, i, _, _)| *i == id && pred(*p, *e, *l))
+            self.records
+                .iter()
+                .find(|(p, e, l, i, _, _)| *i == id && pred(*p, *e, *l))
         };
         let rec = pick(&|p, e, l| p == 3 && (e == 1 || e == 10 || e == 0) && l == 0x409)
             .or_else(|| pick(&|p, e, _| p == 3 && (e == 1 || e == 10 || e == 0)))
@@ -234,7 +263,12 @@ impl<'a> NameTable<'a> {
             // Latin letters that do occur.
             bytes.iter().map(|&b| b as char).collect::<String>()
         } else {
-            let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|&c| u16::from_be_bytes(c)).collect();
+            let units: Vec<u16> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&c| u16::from_be_bytes(c))
+                .collect();
             String::from_utf16_lossy(&units)
         };
         let s = s.trim().to_string();

@@ -945,6 +945,11 @@ fn compile(
                 out.pdf = j.str_field("pdf").map(PathBuf::from);
                 out.log = j.str_field("log").map(PathBuf::from);
                 out.pages = j.int_field("pages").map(|n| n.max(0) as usize);
+                let told = out.diags.iter().any(is_error)
+                    || (out.plain.iter()).any(|j| j.str_field("severity") == Some("error"));
+                if !told {
+                    out.diags.extend(never_started(&c.hello, req, &j));
+                }
             }
             Event::Tool(j) if j.int_field("id") == Some(req.id) => match j.str_field("event") {
                 Some("run") => {
@@ -987,6 +992,42 @@ fn compile(
         out.tool_failures.extend(run.failure);
     }
     Ok(out)
+}
+
+/// The error of a compile that ended (`done`) with nothing typeset and no
+/// error said: TeX did not start. The host's HELLO says when that is because
+/// it has no TeX files, or no format to start from.
+fn never_started(hello: &Json, req: &CompileRequest, done: &Json) -> Option<Diag> {
+    let status = done.str_field("status");
+    if !matches!(status, Some("error" | "failed")) || done.int_field("pages") != Some(0) {
+        return None;
+    }
+    let texmf = hello.get("texmf");
+    let without = |what| texmf.and_then(|t| t.get(what)) == Some(&Json::Null);
+    let no_files = (without("texlive") && without("bundle"))
+        .then(|| "there is no TeX Live on this computer, and no TeX bundle".to_string());
+    let formats = texmf.and_then(|t| t.get("formats"));
+    let formats = formats.and_then(Json::as_array).unwrap_or_default();
+    let no_format = formats.iter().find_map(|f| {
+        let error = f.str_field("error")?;
+        let its = f.str_field("name") == Some(req.format.as_str());
+        (its && f.str_field("status") == Some("failed")).then(|| error.trim().to_string())
+    });
+    let said = done.str_field("stderr").unwrap_or_default().lines();
+    let last = said.map(str::trim).rfind(|l| !l.is_empty());
+    let why = no_files
+        .or(no_format)
+        .or_else(|| last.map(String::from))
+        .unwrap_or_else(|| "it ended without saying why".into());
+    Some(Diag {
+        id: req.id,
+        severity: Some(flashtex_display_list::diag::Severity::Error),
+        code: "engine/not-started".into(),
+        origin: "engine".into(),
+        message: format!("TeX did not start: {why}"),
+        fatal: true,
+        ..Diag::default()
+    })
 }
 
 /// A bibliography or index program's run on one file.
@@ -1862,6 +1903,36 @@ mod tests {
         assert_eq!(leftovers::owner("flashtex-v3-test-watch-1-2"), None);
         assert_eq!(leftovers::owner("flashtex-build-"), None);
         assert_eq!(leftovers::owner("flashtex-host-lifetime-fmt"), None);
+    }
+
+    /// A compile that ends with nothing typeset and nothing said is an error
+    /// that says why, as far as the host tells.
+    #[test]
+    fn a_tex_that_did_not_start_is_an_error() {
+        let req = CompileRequest::new(7, "/p", "main.tex");
+        let json = |t: &str| Json::parse(t).unwrap();
+        let why = |hello: &str, done: &str| {
+            never_started(&json(hello), &req, &json(done)).map(|d| {
+                assert!(is_error(&d) && d.id == 7);
+                d.message.replace("TeX did not start: ", "")
+            })
+        };
+        let failed = r#""formats":[{"name":"pdflatex","status":"failed","error":"no line"}]"#;
+        let here = format!(r#"{{"texmf":{{"texlive":"/t","bundle":null,{failed}}}}}"#);
+        let none = format!(r#"{{"texmf":{{"texlive":null,"bundle":null,{failed}}}}}"#);
+        let ended = r#"{"id":7,"status":"error","pages":0}"#;
+        assert_eq!(why(&here, ended).unwrap(), "no line");
+        assert!(why(&none, ended).unwrap().starts_with("there is no TeX"));
+        let crashed = r#"{"id":7,"status":"failed","pages":0,"stderr":"a\nout of memory\n\n"}"#;
+        assert_eq!(why("{}", crashed).unwrap(), "out of memory");
+        assert_eq!(why("{}", ended).unwrap(), "it ended without saying why");
+        for fine in [
+            r#"{"status":"ok","pages":0}"#,
+            r#"{"status":"cancelled","pages":0}"#,
+            r#"{"status":"error","pages":3}"#,
+        ] {
+            assert_eq!(why(&here, fine), None, "{fine}");
+        }
     }
 
     #[test]
