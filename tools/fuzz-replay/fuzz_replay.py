@@ -59,6 +59,19 @@ def parse_stats(text):
     return out
 
 
+def resolve_paths(ap, a):
+    """Make --engine and --pool absolute, or stop with an error. The engine
+    runs in each case's directory, so a relative path would name nothing
+    there: every run would fail alike in all three modes, and the fuzzer
+    would report no findings."""
+    eng = shutil.which(a.engine) if os.sep not in a.engine else a.engine
+    if not eng or not os.access(eng, os.X_OK) or os.path.isdir(eng):
+        ap.error(f"--engine {a.engine}: no such executable")
+    if not os.path.isfile(a.pool):
+        ap.error(f"--pool {a.pool}: no such file")
+    a.engine, a.pool = os.path.abspath(eng), os.path.abspath(a.pool)
+
+
 def run_one(engine, pool, d, sub, mode, timeout=TIMEOUT):
     var, names, stats_var, other = SUBSYSTEMS[sub]
     d = os.path.abspath(d)  # the engine runs in d: the statistics path must not be relative
@@ -404,6 +417,7 @@ def main(argv=None):
     c.add_argument("--pool", default=DEFAULT_POOL)
     c.add_argument("dir")
     a = ap.parse_args(argv)
+    resolve_paths(ap, a)
     return cmd_run(a) if a.cmd == "run" else cmd_check(a)
 
 

@@ -17,6 +17,17 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn pages(name: &str, input: &str) -> Vec<String> {
+    let bytes = pdf_bytes(name, input);
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    pdf.pages()
+        .unwrap()
+        .into_iter()
+        .map(|p| String::from_utf8(pdf.page_content(p).unwrap()).unwrap())
+        .collect()
+}
+
+/// The PDF of `input` run by `flashtex-xetex -ini`.
+fn pdf_bytes(name: &str, input: &str) -> Vec<u8> {
     let dir = std::env::temp_dir().join(format!(
         "flashtex-xetex-color-writes-{name}-{}",
         std::process::id()
@@ -39,15 +50,8 @@ fn pages(name: &str, input: &str) -> Vec<String> {
     let bytes = std::fs::read(dir.join("c.pdf")).unwrap_or_else(|_| {
         panic!("no PDF: {}", String::from_utf8_lossy(&out.stderr));
     });
-    let pdf = PdfFile::parse(&bytes).unwrap();
-    let r = pdf
-        .pages()
-        .unwrap()
-        .into_iter()
-        .map(|p| String::from_utf8(pdf.page_content(p).unwrap()).unwrap())
-        .collect();
     let _ = std::fs::remove_dir_all(&dir);
-    r
+    bytes
 }
 
 /// The non-stroking colour operator in effect before the token `at`
@@ -117,4 +121,45 @@ fn a_literal_colour_on_the_next_page_is_not_overridden() {
     assert_eq!(fill_before(&toks, re), "0 g", "{}", p[1]);
     let tj = toks.iter().position(|t| t.ends_with("TJ")).expect("B");
     assert_eq!(fill_before(&toks, tj), "0 g", "{}", p[1]);
+}
+
+/// A native font's colour with an alpha: its run's ExtGState has the
+/// opacity as `pdf_new_number(a/255.0)` writes it, eight decimals (TeX
+/// Live 2026's xdvipdfmx: `/ca 0.50196078` for 80, `0.00392157` for 01,
+/// `0.2` for 33). It had five.
+#[test]
+fn a_fonts_opacity_has_xdvipdfmxs_eight_decimals() {
+    let input = format!(
+        "{HEAD}\\font\\a=\"[lmroman10-regular.otf]:color=FF000080\"\n\
+         \\font\\b=\"[lmroman10-regular.otf]:color=00FF0001\"\n\
+         \\font\\c=\"[lmroman10-regular.otf]:color=0000FF33\"\n\
+         \\shipout\\hbox{{\\a A\\b B\\c C}}\n\\end\n"
+    );
+    let bytes = pdf_bytes("alpha", &input);
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    let page = pdf.pages().unwrap()[0];
+    let gs = pdf
+        .page_attr(page, "Resources")
+        .and_then(|r| r.as_dict())
+        .and_then(|r| pdf.get(r, "ExtGState"))
+        .and_then(|g| g.as_dict())
+        .expect("the page's ExtGState");
+    let opacity: Vec<(String, String)> = gs
+        .values()
+        .map(|g| {
+            let d = pdf.resolve(g).as_dict().expect("an ExtGState");
+            let n = |k| {
+                pdf.get(d, k)
+                    .and_then(|v| v.as_number())
+                    .unwrap()
+                    .to_string()
+            };
+            (n("ca"), n("CA"))
+        })
+        .collect();
+    let want: Vec<(String, String)> = ["0.50196078", "0.00392157", "0.2"]
+        .iter()
+        .map(|a| (a.to_string(), a.to_string()))
+        .collect();
+    assert_eq!(opacity, want);
 }
