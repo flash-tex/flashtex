@@ -208,6 +208,264 @@ pub fn distill(gs_in: &[u8], version: (u32, u32)) -> Result<String, String> {
     Ok(out.to_string_lossy().into_owned())
 }
 
+/// epdf.c's `pdf_copy_clip(fp, 1, 0, 0)` on a page's `content`: its
+/// path operators, the points through `m` (the inverse of dvipdfmx's CTM)
+/// and the page's own `cm`s, written as a clip: ` `, then each operator as
+/// ` x y ... op` (`re` as ` x y w h re` while `m` is upright, else as four
+/// lines), and each painting operator as ` W n` (` W* n` for the even-odd
+/// ones, ` h` before for those that close). Nothing inside a nested `q` is
+/// read. The bytes, and whether an operator lacked its numbers (dvipdfmx
+/// stops there: "Failed to parse the clipping path.", what it wrote kept).
+pub fn copy_clip(content: &[u8], m: &[f64; 6]) -> (Vec<u8>, bool) {
+    // pdfparse.c's `parse_ident` characters (and NUL, which C's `strchr`
+    // finds too)
+    const IDENT: &[u8] =
+        b"!\"#$&'*+,-.0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ\\^_`abcdefghijklmnopqrstuvwxyz|~\0";
+    #[derive(Clone, Copy, PartialEq)]
+    enum Act {
+        Discard,
+        Path(usize),
+        Rect,
+        Trans,
+        Clip,
+        Save,
+        Restore,
+    }
+    let action = |t: &[u8]| match t {
+        b"b*" | b"B*" | b"f*" | b"b" | b"B" | b"f" | b"F" | b"s" | b"S" => Act::Clip,
+        b"cm" => Act::Trans,
+        b"re" => Act::Rect,
+        b"W*" | b"h" | b"n" | b"W" => Act::Path(0),
+        b"c" => Act::Path(6),
+        b"l" | b"m" => Act::Path(2),
+        b"v" | b"y" => Act::Path(4),
+        b"q" => Act::Save,
+        b"Q" => Act::Restore,
+        _ => Act::Discard,
+    };
+    let white = |c: u8| matches!(c, b' ' | b'\t' | b'\x0c' | b'\r' | b'\n' | 0);
+    let skip_white = |p: &mut usize| {
+        while *p < content.len() && (white(content[*p]) || content[*p] == b'%') {
+            if content[*p] == b'%' {
+                while *p < content.len() && !matches!(content[*p], b'\r' | b'\n') {
+                    *p += 1;
+                }
+            } else {
+                *p += 1;
+            }
+        }
+    };
+    let ident = |p: &mut usize| -> Option<Vec<u8>> {
+        let s = *p;
+        while *p < content.len() && IDENT.contains(&content[*p]) {
+            *p += 1;
+        }
+        (*p > s).then(|| content[s..*p].to_vec())
+    };
+    let mut m = *m;
+    let tr = |m: &[f64; 6], x: f64, y: f64| (x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]);
+    let coord = |b: &mut Vec<u8>, (x, y): (f64, f64)| {
+        b.push(b' ');
+        super::pdfdev::p_dtoa(x, 3, b);
+        b.push(b' ');
+        super::pdfdev::p_dtoa(y, 3, b);
+    };
+    // the operand stack: numbers, and `None` for any other object
+    let mut stack: Vec<Option<f64>> = Vec::new();
+    let pop = |stack: &mut Vec<Option<f64>>, n: usize| -> Option<Vec<f64>> {
+        let mut v = vec![0.0; n];
+        for i in (0..n).rev() {
+            v[i] = stack.pop()??;
+        }
+        Some(v)
+    };
+    let mut out = b" ".to_vec();
+    let mut depth = 0i32;
+    let mut p = 0;
+    skip_white(&mut p);
+    while p < content.len() {
+        if depth > 1 {
+            match content[p] {
+                b'q' => depth += 1,
+                b'Q' => depth -= 1,
+                _ => {}
+            }
+            // (dvipdfmx loops for ever on a byte no identifier starts with)
+            if ident(&mut p).is_none() {
+                p += 1;
+            }
+            skip_white(&mut p);
+            continue;
+        }
+        let c = content[p];
+        let obj = match c {
+            b'-' | b'+' | b'.' | b'0'..=b'9' => {
+                let s = p;
+                let mut q = p + usize::from(matches!(c, b'-' | b'+'));
+                let mut dot = false;
+                while q < content.len()
+                    && (content[q].is_ascii_digit() || (content[q] == b'.' && !dot))
+                {
+                    dot |= content[q] == b'.';
+                    q += 1;
+                }
+                std::str::from_utf8(&content[s..q])
+                    .ok()
+                    .and_then(|t| t.parse::<f64>().ok())
+                    .map(|v| {
+                        p = q;
+                        Some(v)
+                    })
+            }
+            b'[' | b'(' | b'<' | b'/' => {
+                p = skip_object(content, p);
+                Some(None)
+            }
+            _ => None,
+        };
+        if let Some(o) = obj {
+            skip_white(&mut p);
+            stack.push(o);
+            continue;
+        }
+        let Some(token) = ident(&mut p) else { break };
+        skip_white(&mut p);
+        let mut b = Vec::new();
+        match action(&token) {
+            Act::Rect => {
+                let Some(v) = pop(&mut stack, 4) else {
+                    return (out, true);
+                };
+                if m[1] == 0.0 && m[2] == 0.0 {
+                    coord(&mut b, tr(&m, v[0], v[1]));
+                    b.push(b' ');
+                    super::pdfdev::p_dtoa(m[0] * v[2], 3, &mut b);
+                    b.push(b' ');
+                    super::pdfdev::p_dtoa(m[3] * v[3], 3, &mut b);
+                    b.extend_from_slice(b" re");
+                } else {
+                    let (x0, y0, x1, y1) = (v[0], v[1], v[0] + v[2], v[1] + v[3]);
+                    coord(&mut b, tr(&m, x0, y0));
+                    b.extend_from_slice(b" m");
+                    coord(&mut b, tr(&m, x1, y0));
+                    b.extend_from_slice(b" l");
+                    coord(&mut b, tr(&m, x1, y1));
+                    b.extend_from_slice(b" l");
+                    coord(&mut b, tr(&m, x0, y1));
+                    b.extend_from_slice(b" l h");
+                }
+            }
+            Act::Path(n) => {
+                let Some(v) = pop(&mut stack, n) else {
+                    return (out, true);
+                };
+                for xy in v.chunks(2) {
+                    coord(&mut b, tr(&m, xy[0], xy[1]));
+                }
+                b.push(b' ');
+                b.extend_from_slice(&token);
+            }
+            Act::Trans => {
+                let Some(v) = pop(&mut stack, 6) else {
+                    return (out, true);
+                };
+                // pdf_concatmatrix(&M, &T)
+                let [a, bb, c, d, _, _] = m;
+                m = [
+                    v[0] * a + v[1] * c,
+                    v[0] * bb + v[1] * d,
+                    v[2] * a + v[3] * c,
+                    v[2] * bb + v[3] * d,
+                    m[4] + v[4] * a + v[5] * c,
+                    m[5] + v[4] * bb + v[5] * d,
+                ];
+            }
+            Act::Clip => {
+                if token[0].is_ascii_lowercase() {
+                    b.extend_from_slice(b" h");
+                }
+                b.extend_from_slice(if token.get(1) == Some(&b'*') {
+                    b" W* n"
+                } else {
+                    b" W n"
+                });
+            }
+            Act::Save => depth += 1,
+            Act::Restore => depth -= 1,
+            Act::Discard => stack.clear(),
+        }
+        out.extend_from_slice(&b);
+    }
+    (out, false)
+}
+
+/// The end of the object at `p` (an array, a string, a dictionary or a
+/// name), which the clip copy keeps as no number.
+fn skip_object(s: &[u8], mut p: usize) -> usize {
+    let delim = |c: u8| b" \t\r\n\x0c\0()<>[]{}/%".contains(&c);
+    match s[p] {
+        b'/' => {
+            p += 1;
+            while p < s.len() && !delim(s[p]) {
+                p += 1;
+            }
+            p
+        }
+        b'(' => {
+            let mut depth = 0;
+            while p < s.len() {
+                match s[p] {
+                    b'\\' => p += 1,
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return p + 1;
+                        }
+                    }
+                    _ => {}
+                }
+                p += 1;
+            }
+            p
+        }
+        b'<' if s.get(p + 1) != Some(&b'<') => {
+            while p < s.len() && s[p] != b'>' {
+                p += 1;
+            }
+            (p + 1).min(s.len())
+        }
+        _ => {
+            // `[`, `<<`: to the bracket closing it, past strings
+            let mut depth = 0;
+            while p < s.len() {
+                match s[p] {
+                    b'(' => {
+                        p = skip_object(s, p);
+                        continue;
+                    }
+                    b'[' => depth += 1,
+                    b'<' if s.get(p + 1) == Some(&b'<') => {
+                        depth += 1;
+                        p += 1;
+                    }
+                    b']' => depth -= 1,
+                    b'>' if s.get(p + 1) == Some(&b'>') => {
+                        depth -= 1;
+                        p += 1;
+                    }
+                    _ => {}
+                }
+                p += 1;
+                if depth == 0 {
+                    return p;
+                }
+            }
+            p
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,6 +482,24 @@ mod tests {
             Some(vec![1.0, 0.0, 0.0, 1.0, 2.5, -3.0])
         );
         assert_eq!(scan_numbers(b"Error: /undefined\n", 2), None);
+    }
+
+    /// Ghostscript's page for a stroked path (`0.1 0 0 0.1 0 0 cm`, its
+    /// line width, the path, ` S`) as the clip dvipdfmx copies, under the
+    /// inverse of the page origin's CTM; a nested `q` is skipped, `re` is
+    /// kept upright, and `f*` closes and clips even-odd.
+    #[test]
+    fn a_stroked_page_is_copied_as_a_clip() {
+        let m = [1.0, 0.0, 0.0, 1.0, -72.0, -720.0];
+        let page = b"q 0.1 0 0 0.1 0 0 cm\n4.98 w\n820 7200 m 1120 7350 l\n1120 7200 l\nS\n\
+                     q 1 0 0 1 5 5 cm 0 0 m 9 9 l S Q\n100 200 300 400 re f*\n[3] 0 d\nQ\n";
+        let (b, err) = copy_clip(page, &m);
+        assert!(!err);
+        assert_eq!(
+            String::from_utf8(b).unwrap(),
+            "  10 0 m 40 15 l 40 0 l W n -62 -700 30 40 re h W* n"
+        );
+        assert!(copy_clip(b"1 m", &m).1);
     }
 
     #[test]
