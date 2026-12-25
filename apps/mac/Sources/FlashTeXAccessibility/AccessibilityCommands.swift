@@ -8,7 +8,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
     case editorPreferences, checkForUpdates
     case openLaTeXFile, newProject, newWindow, newFile, moveFile, projectFonts, save, saveAs, showInFinder
     case compile, stopCompile
-    case exportPDF, exportAccessiblePDF, printDocument, printSource, compareWith, versionHistory, checkBeforeSubmitting, packageForSubmission
+    case exportPDF, exportAccessiblePDF, exportWebPage, printDocument, printSource, compareWith, versionHistory, checkBeforeSubmitting, packageForSubmission
     case pinInsertionPoint, openCaptureProposal, submitSampleCapture, convertCapture, nearbyCompanion
     case restoreDiscardedBuffer
     case undo
@@ -114,6 +114,11 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Saves the paper as it is in the editor as a tagged PDF (PDF/UA), which a screen reader can read in order and by headings, and lists what only its author can give: descriptions of the pictures, a title, tables' headings, headings that skip a level. Return on one goes to its line, or its page in the preview; the list is kept for the next. The paper is not changed.",
                          requires: "a saved document",
                          menuItem: "Export Accessible PDF…")
+        case .exportWebPage:
+            return Entry(command: self, title: "Export as web page or e-book", shortcuts: ["File > Export as Web Page or E-Book…"], menu: "File",
+                         description: "Saves the paper as it is in the editor as a file to read on a screen: a web page whose text fits a phone as well as a wide window, an e-book (EPUB), or a web page with the PDF's pages as they are, from which slides can be shown. Each is one file that needs nothing else. The paper is not changed.",
+                         requires: "a saved document",
+                         menuItem: "Export as Web Page or E-Book…")
         case .printDocument:
             return Entry(command: self, title: "Print", shortcuts: ["⌘P"], menu: "File",
                          description: "Prints the compiled document PDF — the same exact bytes Export PDF… writes — through the system print panel; page size follows the PDF.",

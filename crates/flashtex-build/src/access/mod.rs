@@ -134,9 +134,10 @@ pub(crate) struct AccessOpts {
     /// PDF/UA-2, for PDF 2.0; else PDF/UA-1.
     two: bool,
     /// `--overlay LIST`: files of the project replaced, as `diff` has it.
-    overlay: Option<PathBuf>,
-    /// `--progress`: a line on stderr when a stage begins.
-    stages: bool,
+    pub overlay: Option<PathBuf>,
+    /// `--progress`: a line on stderr when a stage begins, which names this
+    /// command.
+    pub stages: Option<&'static str>,
 }
 
 /// `--lang`'s value.
@@ -182,7 +183,7 @@ impl AccessOpts {
                 }
                 "--overlay" => o.overlay = Some(v.ok_or("--overlay needs a list file")?.into()),
                 "--progress" => {
-                    o.stages = true;
+                    o.stages = Some("accessible");
                     i += 1;
                     continue;
                 }
@@ -205,8 +206,8 @@ impl AccessOpts {
     }
 
     fn stage(&self, what: &str) {
-        if self.stages && !self.build.quiet {
-            eprintln!("flashtex: accessible: {what}");
+        if let Some(command) = self.stages.filter(|_| !self.build.quiet) {
+            eprintln!("flashtex: {command}: {what}");
         }
     }
 
@@ -379,7 +380,7 @@ pub(crate) struct Tagged {
     /// The author's project.
     pub mine: Project,
     /// The one typeset: a private copy of it, or itself.
-    root: PathBuf,
+    pub root: PathBuf,
     /// The language's tag; none: the paper's own `\DocumentMetadata` says it.
     pub lang: Option<String>,
     /// How the language is known, for the user.

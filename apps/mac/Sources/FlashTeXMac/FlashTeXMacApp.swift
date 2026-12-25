@@ -457,6 +457,9 @@ struct ProjectCommands: Commands {
             // The paper as a tagged PDF for screen readers (AccessiblePDFSheet.swift).
             Button("Export Accessible PDF…") { model.exportAccessiblePDF() }
                 .disabled(!model.accessiblePDFAvailable)
+            // The paper to read on a screen (WebExportSheet.swift).
+            Button("Export as Web Page or E-Book…") { model.exportWebPage() }
+                .disabled(!model.webExportAvailable)
             // The editor's text against an earlier version, marked (CompareVersions.swift).
             Button("Compare With…") { model.compareWith() }
                 .disabled(!model.compareAvailable)

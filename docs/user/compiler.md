@@ -231,6 +231,11 @@ Beamer's slides. LaTeX's tags take time: a paper with many formulas is
 typeset several times slower than by `build`. Packages that do not know of tags
 yet may lose their text or report an error; `web` says so, with the page.
 
+For an editor, `--overlay LIST` takes some files' text as it is not saved yet,
+as for [`diff`](#comparing-two-versions), with or without
+`--reflow`, and `--progress` prints a line as each stage begins
+(`flashtex: web: typesetting`, `… reading`).
+
 ### A page, a figure or a formula as a picture
 
 ```sh
