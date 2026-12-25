@@ -181,6 +181,16 @@ class RunClock(unittest.TestCase):
         self.assertEqual(latex.accept_run_clock_lines(la, lb, self.W), 2)
         self.assertEqual(la, lb)
 
+    def test_instance_id_after_a_date(self):
+        iid = b"<xmpMM:InstanceID>uuid:%s</xmpMM:InstanceID>"
+        u1, u2 = b"882675f2-6c46-47fd-9333-e46205fdcef2", b"ea333959-005f-47fd-8ef2-b1d182bb62bb"
+        a = b"<xmp:CreateDate>2026-12-25T19:54:37</xmp:CreateDate>" + iid % u1
+        b = b"<xmp:CreateDate>2026-12-25T19:54:41</xmp:CreateDate>" + iid % u2
+        self.assertEqual(latex.accept_run_clock(a, b, self.W), (a, 2))
+        # with no date taken, an InstanceID that differs stays
+        a, b = iid % u1, iid % u2
+        self.assertEqual(latex.accept_run_clock(a, b, self.W), (b, 0))
+
     def test_other_differences_kept(self):
         for a, b in (
             # outside the run: SOURCE_DATE_EPOCH's date, a fixed date

@@ -183,10 +183,15 @@ def accept_unreadable_font_paths(a, b):
 # manual, ltximg, rec-thy, zennote); tagpdf's `ex-AF-file` embeds a file
 # its first pass writes, with that file's ModDate. FORCE_SOURCE_DATE does
 # not pin a file's time (texmfmp.c's `getfilemoddate` only prints it in
-# UTC), and the two engines run seconds apart. XMP (`2026-12-25T19:54:37Z`)
-# and PDF (`D:20261225195437Z`) spellings, in UTC (the pinned TZ).
+# UTC), and the two engines run seconds apart. XMP (`2026-12-25T19:54:37Z`,
+# hyperxmp's CreateDate without the `Z`) and PDF (`D:20261225195437Z`)
+# spellings, in UTC (the pinned TZ). hyperxmp seeds its InstanceID's
+# random numbers with that date (`\hyxmp@def@InstanceID`), so an
+# `xmpMM:InstanceID` is taken too, once a date of the same file has been.
 CLOCK_RE = re.compile(rb"D:(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)Z"
-                      rb"|(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)Z")
+                      rb"|(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)Z?")
+INSTANCE_RE = re.compile(rb"<xmpMM:InstanceID>uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
+                         rb"[0-9a-f]{4}-[0-9a-f]{12}</xmpMM:InstanceID>")
 
 
 def _clock_time(m):
@@ -218,6 +223,12 @@ def accept_run_clock(a, b, window):
             continue
         out[i:j] = a[i:j]
         n += 1
+    if n:
+        for m in INSTANCE_RE.finditer(a):
+            i, j = m.span()
+            if out[i:j] != a[i:j] and INSTANCE_RE.fullmatch(bytes(out[i:j])):
+                out[i:j] = a[i:j]
+                n += 1
     return bytes(out), n
 
 
