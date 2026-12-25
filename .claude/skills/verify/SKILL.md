@@ -185,7 +185,8 @@ Pair each `begin` with its `end` by `signpostID` for the per-key milliseconds. E
 
 The compile's own PDF is named in every DONE line (`"pdf": ...string("…/out/<job>.pdf")`); copy the
 last one for a `pdftotext` comparison with pdflatex without going through Export (whose save panel
-cannot save into the hidden run folder from the background):
+cannot save into the hidden run folder from the background). Run the oracle until it settles: a
+table of contents that is pages long needs three pdflatex/xelatex passes, and the app does them all.
 
 ```sh
 pdf=$($S log $RUN 3000 | grep 'engine-v3: DONE' | tail -1 | grep -oE '"pdf": [A-Za-z0-9.]+\("[^"]*"' | sed -E 's/.*\("//; s/"$//')
