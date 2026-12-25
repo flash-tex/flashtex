@@ -2334,6 +2334,9 @@ impl Globals {
                     self.flashtex_bm_reg_loc(l, e);
                 }
             }
+            if e {
+                self.rs_reg_cmd(l, q, a);
+            }
             if (q == register) {
                 self.scan_optional_equals();
             } else {
@@ -2457,17 +2460,22 @@ impl Globals {
                 }
             }
             if (p < glue_val) {
-                if e {
-                    if (a >= 4i32) {
-                        self.gsa_w_def(l, self.cur_val);
-                    } else {
-                        self.sa_w_def(l, self.cur_val);
+                {
+                    if e {
+                        self.rs_reg_set(l, q, a, self.cur_val);
                     }
-                } else {
-                    if (a >= 4i32) {
-                        self.geq_word_define(l, self.cur_val);
+                    if e {
+                        if (a >= 4i32) {
+                            self.gsa_w_def(l, self.cur_val);
+                        } else {
+                            self.sa_w_def(l, self.cur_val);
+                        }
                     } else {
-                        self.eq_word_define(l, self.cur_val);
+                        if (a >= 4i32) {
+                            self.geq_word_define(l, self.cur_val);
+                        } else {
+                            self.eq_word_define(l, self.cur_val);
+                        }
                     }
                 }
             } else {

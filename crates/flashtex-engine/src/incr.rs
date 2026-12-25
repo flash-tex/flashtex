@@ -677,6 +677,9 @@ struct Obs {
     /// OBJ-RENUMBER (`crate::objrows`): the renumbered objects' rows and
     /// `avl` entries the jump puts in.
     obj_jump: Option<crate::objrows::Jump>,
+    /// REG-SHIFT (`crate::regshift`): the shifted registers the jump puts
+    /// in.
+    reg_jump: Option<Vec<crate::regshift::Shift>>,
     /// The converging test compared string pools that differ (#2851's
     /// strings rule): the jump marks the boundary (`objrows::POOL_BREAK`).
     pool_break: bool,
@@ -1496,21 +1499,31 @@ impl Obs {
         });
         let mut objs: Option<crate::objrows::Aside> = None;
         POOLS_DIFFER.with(|c| c.set(false));
-        let r = crate::lineshift::with_active(active, || {
-            same_words(
-                g,
-                old,
-                last_byte_dead,
-                dest_dims_dead,
-                self.relabel,
-                self.debug,
-                stop,
-                &mut char_or,
-                aside.as_mut(),
-                Some(&mut objs),
-                Some(&mut hist),
-            )
-        });
+        self.reg_jump = None;
+        let words = || {
+            crate::lineshift::with_active(active, || {
+                same_words(
+                    g,
+                    old,
+                    last_byte_dead,
+                    dest_dims_dead,
+                    self.relabel,
+                    self.debug,
+                    stop,
+                    &mut char_or,
+                    aside.as_mut(),
+                    Some(&mut objs),
+                    Some(&mut hist),
+                )
+            })
+        };
+        // REG-SHIFT (`crate::regshift`): a sparse `\count`'s value and its
+        // marks' digits are collected, for the rule below to decide
+        let (r, regs) = if crate::regshift::enabled() {
+            crate::iso::with_regshift(&o.lines.regs.taints, &new.lines.regs.taints, words)
+        } else {
+            (words(), Default::default())
+        };
         // READ-TRACK: equal but for a dormant line: the old run's pages are
         // the new run's up to its last page checkpoint before it reads the
         // line, prints a line or opens a level (`dormant::jump_point`),
@@ -1657,12 +1670,74 @@ impl Obs {
             }
             r => r,
         };
+        // REG-SHIFT (`crate::regshift`, REG-SHIFT.md): equal but for
+        // sparse `\count`s shifted by a constant whose marks' digits follow.
+        // The old run's pages are the new run's up to its last page
+        // checkpoint before it first reads one in another way, or gives one
+        // a value the shift cannot carry; the jump puts the shift in.
+        let r = match r {
+            Ok(n) if !regs.sa.is_empty() || regs.marks.iter().any(|m| m.1 != m.2) => {
+                let shifts =
+                    crate::regshift::analyze(&regs, &o.lines.regs.taints, &new.lines.regs.taints);
+                let recs = g.pending_lines();
+                match (shifts, recs.iter().position(|(i, _)| *i == old)) {
+                    (Err(e), _) => Err(format!("registers differ: {e}")),
+                    (Ok(v), _) if v.is_empty() => Ok(n),
+                    (Ok(_), _) if self.dormant.is_some() => {
+                        Err("shifted registers past a dormant line".to_string())
+                    }
+                    (Ok(_), None) => {
+                        Err("shifted registers: no record of the old checkpoint".to_string())
+                    }
+                    (Ok(v), Some(at)) => {
+                        let touch = crate::regshift::first_touch(&recs, at, &v);
+                        let ok = match touch {
+                            None => Ok(()),
+                            Some(k) => {
+                                let lines = Some(line_barrier.as_ref().map_or(k, |b| b.0.min(k)));
+                                match self.rerun_point(g, old, o.effects_len, written_idx, lines) {
+                                    Some(m) => {
+                                        let ids = g.pending_ids();
+                                        let pos =
+                                            |c: CheckpointId| ids.iter().position(|&i| i == c);
+                                        rerun_from = match rerun_from {
+                                            Some(r0) if pos(r0) <= pos(m) => Some(r0),
+                                            _ => Some(m),
+                                        };
+                                        Ok(())
+                                    }
+                                    None => Err(format!(
+                                        "shifted registers ({}): the old run reads one before \
+                                         its next page",
+                                        v.len()
+                                    )),
+                                }
+                            }
+                        };
+                        ok.map(|()| {
+                            if self.debug {
+                                eprintln!(
+                                    "[incr] page {}: shifted registers {:?}, first touched in the \
+                                     old run at {touch:?}",
+                                    self.pages_so_far(),
+                                    v
+                                );
+                            }
+                            self.reg_jump = Some(v);
+                            n
+                        })
+                    }
+                }
+            }
+            r => r,
+        };
         // (the old run's pages from here to its end are kept, and its
         // states are this run's: lane REVIEW)
         let r = r.and_then(|n| carry_garbage(g, &o, self.old_unset_reads_end).map(|()| n));
         self.pool_break = r.is_ok() && POOLS_DIFFER.with(|c| c.get());
         if r.is_err() {
             self.obj_jump = None;
+            self.reg_jump = None;
         }
         if r.is_ok() {
             let n = crate::iso::last_dead_cells();
@@ -9372,6 +9447,7 @@ impl Session {
             dormant: None,
             dormant_off: false,
             obj_jump: None,
+            reg_jump: None,
             pool_break: false,
             probe: None,
             probe_result: None,
@@ -10693,6 +10769,16 @@ impl Session {
                         "[incr] pools differ at the jump: break before {:?}",
                         at.and_then(|a| chain.get(a + 1))
                     );
+                }
+            }
+            // REG-SHIFT (`crate::regshift`): the shifted registers' values
+            // and their marks' digits, and the old run's marked lists at the
+            // convergence point (the record there is the new run's)
+            match &obs.reg_jump {
+                Some(v) => crate::regshift::apply(g, old, &rec_old.lines.regs, v)?,
+                None => {
+                    let t = rec_old.lines.regs.taints.clone();
+                    g.patch_record(old, &mut |r| r.lines.regs.taints = t.clone());
                 }
             }
             if let Some(oj) = &obs.obj_jump {

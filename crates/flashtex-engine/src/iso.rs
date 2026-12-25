@@ -63,6 +63,10 @@ thread_local! {
     static SKIP_ROWS: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
     static RENUMBER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RENAMED: std::cell::RefCell<Renamed> = std::cell::RefCell::new(Renamed::default());
+    /// REG-SHIFT (`with_regshift`): the marked lists of each state by
+    /// head, and what the walk found.
+    static REGSHIFT: std::cell::RefCell<Option<RegShift>> = const { std::cell::RefCell::new(None) };
+    static REGSHIFT_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The differing mem words the last `Iso::check` found only in dead
     /// cells (`garbage`).
     static DEAD_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -540,6 +544,49 @@ pub(crate) fn with_renumber<R>(rows: &[i32], f: impl FnOnce() -> R) -> (R, Renam
     RENUMBER.with(|c| c.set(false));
     SKIP_ROWS.with(|c| c.borrow_mut().clear());
     (r, RENAMED.with(|c| std::mem::take(&mut *c.borrow_mut())))
+}
+
+/// REG-SHIFT's part of the walk (`with_regshift`).
+struct RegShift {
+    o: std::collections::HashMap<i32, std::sync::Arc<crate::regshift::Taint>>,
+    n: std::collections::HashMap<i32, std::sync::Arc<crate::regshift::Taint>>,
+    found: crate::regshift::Found,
+}
+
+/// Run `f` under REG-SHIFT (`crate::regshift`): a sparse `\count`'s value
+/// that differs is collected, not a difference, and so are the digits of a
+/// mark (of the marked lists `o` of the old state and `n` of the new) where
+/// the paired lists have the same marks. `crate::regshift::analyze` decides
+/// whether what was found is a shift.
+pub(crate) fn with_regshift<R>(
+    o: &[std::sync::Arc<crate::regshift::Taint>],
+    n: &[std::sync::Arc<crate::regshift::Taint>],
+    f: impl FnOnce() -> R,
+) -> (R, crate::regshift::Found) {
+    REGSHIFT.with(|c| {
+        *c.borrow_mut() = Some(RegShift {
+            o: o.iter().map(|t| (t.head, t.clone())).collect(),
+            n: n.iter().map(|t| (t.head, t.clone())).collect(),
+            found: Default::default(),
+        })
+    });
+    REGSHIFT_ON.with(|c| c.set(true));
+    let r = f();
+    REGSHIFT_ON.with(|c| c.set(false));
+    let found = REGSHIFT
+        .with(|c| c.borrow_mut().take())
+        .map(|x| x.found)
+        .unwrap_or_default();
+    (r, found)
+}
+
+fn regshift_on() -> bool {
+    REGSHIFT_ON.with(|c| c.get())
+}
+
+/// Whether token `t` is a decimal digit (`other_char`).
+fn digit_tok(t: i32) -> bool {
+    (0x0c30..=0x0c39).contains(&t)
 }
 
 fn skipped_row(k: i32) -> bool {
@@ -2326,7 +2373,91 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
         self.cover(a, b, 1);
         let (x, y) = (self.o.mem(a), self.n.mem(b));
         self.eq("token list reference count", lh(x), lh(y));
+        if regshift_on() {
+            if let Some(spans) = self.marked(a, b) {
+                return self.chain_marked(rh(x), rh(y), &spans);
+            }
+        }
         self.chain_from(rh(x), rh(y));
+    }
+
+    /// REG-SHIFT: lists `a` and `b` (paired) where either is marked: the
+    /// token spans whose digits may differ (the marks both have in the
+    /// same places), the values collected. `None`: neither is marked, or
+    /// their marks are not in the same places (then the walk compares
+    /// every token, and a shift is refused, `regshift::analyze`).
+    fn marked(&mut self, a: i32, b: i32) -> Option<Vec<(i32, i32)>> {
+        REGSHIFT.with(|c| {
+            let mut c = c.borrow_mut();
+            let c = c.as_mut()?;
+            let (to, tn) = (c.o.get(&a).cloned(), c.n.get(&b).cloned());
+            if to.is_none() && tn.is_none() {
+                return None;
+            }
+            c.found.visited.push((a, b));
+            let (mo, mn) = match (&to, &tn) {
+                (Some(x), Some(y)) => (&x.marks, &y.marks),
+                _ => {
+                    c.found.mismatch.get_or_insert_with(|| {
+                        format!("token list {a}/{b} is marked in one state only")
+                    });
+                    return None;
+                }
+            };
+            let same = mo.len() == mn.len()
+                && mo
+                    .iter()
+                    .zip(mn.iter())
+                    .all(|(x, y)| (x.off, x.reg, x.nodes.len()) == (y.off, y.reg, y.nodes.len()));
+            if !same {
+                c.found
+                    .mismatch
+                    .get_or_insert_with(|| format!("token list {a}/{b}: marks in other places"));
+                return None;
+            }
+            for (x, y) in mo.iter().zip(mn.iter()) {
+                c.found.marks.push((x.reg, x.val, y.val));
+            }
+            Some(
+                mo.iter()
+                    .map(|m| (m.off, m.off + m.nodes.len() as i32))
+                    .collect(),
+            )
+        })
+    }
+
+    /// `chain_from` for a marked list: token `i` (0: the first) in one of
+    /// `spans` may be another digit in each state.
+    fn chain_marked(&mut self, mut a: i32, mut b: i32, spans: &[(i32, i32)]) {
+        let mut i = 0;
+        loop {
+            if a == NULL && b == NULL {
+                return;
+            }
+            if a == NULL || b == NULL {
+                fail!(self, "a token list is longer in one state");
+            }
+            match self.pair(a, b) {
+                None => fail!(self, "token {a}/{b} paired inconsistently"),
+                Some(false) => return,
+                Some(true) => {}
+            }
+            self.cover(a, b, 1);
+            let (x, y) = (self.o.mem(a), self.n.mem(b));
+            if lh(x) != lh(y)
+                && !(digit_tok(lh(x))
+                    && digit_tok(lh(y))
+                    && spans.iter().any(|&(lo, hi)| (lo..hi).contains(&i)))
+            {
+                self.eq("token", lh(x), lh(y));
+            }
+            if self.dead_tok(lh(x)) {
+                fail!(self, "a token names a control sequence whose name differs");
+            }
+            a = rh(x);
+            b = rh(y);
+            i += 1;
+        }
     }
 
     fn chain(&mut self, a: i32, b: i32) {
@@ -2544,7 +2675,15 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             self.cover(a, b, WORD_NODE_SIZE);
             self.eq("sa register number", rh(x), rh(y));
             let (x, y) = w(self, 2);
-            if int(x) != int(y) {
+            if int(x) != int(y) && i < 0x10 && regshift_on() {
+                // REG-SHIFT: collected (`with_regshift`)
+                let r = rh(w(self, 1).0);
+                REGSHIFT.with(|c| {
+                    if let Some(c) = c.borrow_mut().as_mut() {
+                        c.found.sa.push((r, a, int(x), int(y)));
+                    }
+                });
+            } else if int(x) != int(y) {
                 // (the register by its number: which one a document's
                 // package allocated it as is for `\meaning` to say)
                 let kind = if i < 0x10 { "count" } else { "dimen" };

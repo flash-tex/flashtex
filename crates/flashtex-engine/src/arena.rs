@@ -3326,11 +3326,39 @@ impl Arena {
         self.rewrite_from(from, &[off], &|_, v| f(v), "map_from")
     }
 
+    /// `map_from` for the states at checkpoints `from` to `to` (later in
+    /// the live chain, or `from` itself) only: the checkpoints before
+    /// `from` and after `to` keep their values (REG-SHIFT,
+    /// `crate::regshift`: a token list's words, rewritten for as long as
+    /// the list lives). When `to` is the newest checkpoint the live state
+    /// counts as one of them. One pass for all the words.
+    pub fn map_span(
+        &mut self,
+        from: CheckpointId,
+        to: CheckpointId,
+        offs: &[usize],
+        f: &dyn Fn(usize, u64) -> u64,
+    ) -> Result<usize, String> {
+        self.rewrite_span(from, Some(to), offs, f, "map_span")
+    }
+
     /// `or_from` and `set_from`: every copy of word `offs[i]` from `from`
     /// on, and the live word, becomes `f(i, itself)`.
     fn rewrite_from(
         &mut self,
         from: CheckpointId,
+        offs: &[usize],
+        f: &dyn Fn(usize, u64) -> u64,
+        what: &str,
+    ) -> Result<usize, String> {
+        self.rewrite_span(from, None, offs, f, what)
+    }
+
+    /// `rewrite_from`, up to checkpoint `to` when not `None` (`map_span`).
+    fn rewrite_span(
+        &mut self,
+        from: CheckpointId,
+        to: Option<CheckpointId>,
         offs: &[usize],
         f: &dyn Fn(usize, u64) -> u64,
         what: &str,
@@ -3352,6 +3380,19 @@ impl Arena {
         let k = core
             .index_of(from)
             .ok_or_else(|| format!("{what}: checkpoint {from} is not in the live chain"))?;
+        // the last log rewritten, when not the open one (and the live word)
+        let upto = match to {
+            None => None,
+            Some(t) => {
+                let k2 = core
+                    .index_of(t)
+                    .ok_or_else(|| format!("{what}: checkpoint {t} is not in the live chain"))?;
+                if k2 < k {
+                    return Err(format!("{what}: checkpoint {t} is before {from}"));
+                }
+                (k2 + 1 < core.logs.len()).then_some(k2)
+            }
+        };
         core.history_gen += 1;
         // each word's chunk and place in it
         let pos: Vec<(u32, usize)> = offs
@@ -3403,8 +3444,40 @@ impl Arena {
                 core.sealed_bytes = core.sealed_bytes + prev.sealed_bytes() - before;
             }
         }
+        // The checkpoints after `to` keep the words too: the log out of
+        // `to` (sealed) must hold their values at `to`, which are their
+        // values at the next checkpoint unless that interval wrote them.
+        if let Some(k2) = upto {
+            let live = |cc: u32| core.chunk_ptr(cc as usize) as *const u64;
+            let at = rewound(core.nchunks, &cs, &live, &core.logs[k2 + 1..]);
+            let last = &mut core.logs[k2];
+            if !last.entries.is_empty() {
+                return Err(format!(
+                    "{what}: the log after the last checkpoint is not sealed"
+                ));
+            }
+            let missing: Vec<(u32, usize, u64)> = pos
+                .iter()
+                .filter(|&&(c, w)| !last.deltas.iter().any(|d| held_in(d, c, w)))
+                .map(|&(c, w)| {
+                    let ci = cs.binary_search(&c).expect("a chunk of the words");
+                    (c, w, at[ci * CHUNK_WORDS + w])
+                })
+                .collect();
+            if !missing.is_empty() {
+                let before = last.sealed_bytes();
+                for &(c, w, v) in &missing {
+                    last.edit_chunk(c, |mask, vals| {
+                        vals.insert(place(mask, w), v);
+                        mask[w / 64] |= 1u64 << (w % 64);
+                    });
+                }
+                core.sealed_bytes = core.sealed_bytes + last.sealed_bytes() - before;
+            }
+        }
+        let end = upto.map_or(core.logs.len(), |k2| k2 + 1);
         let mut n = 0;
-        for log in &mut core.logs[k..] {
+        for log in &mut core.logs[k..end] {
             for &(cc, p) in &log.entries {
                 if cs.binary_search(&cc).is_err() {
                     continue;
@@ -3442,6 +3515,9 @@ impl Arena {
             if edited {
                 core.sealed_bytes = core.sealed_bytes + log.sealed_bytes() - before;
             }
+        }
+        if upto.is_some() {
+            return Ok(n);
         }
         for (i, &off) in offs.iter().enumerate() {
             // SAFETY: inside the mapping, 8-byte aligned.
@@ -5559,6 +5635,62 @@ mod tests {
             for i in [3usize, 6, 7, 12, 19, 0] {
                 let br = a.restore_branch(ids[i]).unwrap();
                 assert!(arr[..] == expect(&copies[i], i)[..], "restore to {i}");
+                a.converge(br, ids[i]).unwrap();
+            }
+            a.restore_discard(ids[10]).unwrap();
+            assert!(arr[..] == expect(&copies[10], 10)[..]);
+        }
+    }
+
+    /// `map_span`: the states from the first checkpoint named to the second
+    /// get the map, those before and after keep their values; to the newest,
+    /// the live state too.
+    #[test]
+    fn map_span_rewrites_a_stretch_of_the_history() {
+        for (from, to) in [(7usize, 12usize), (7, 7), (0, 3), (15, 19)] {
+            let (mut a, mut arr) = space(200_000);
+            scribble(&mut arr, 1, 5000);
+            let mut ids = vec![];
+            let mut copies = vec![];
+            for k in 0..20 {
+                ids.push(a.checkpoint());
+                copies.push(arr.to_vec());
+                scribble(&mut arr, 100 + k, 3000);
+            }
+            let end = arr.to_vec();
+            // a word written inside the stretch and after it, and one none
+            // write
+            let w = (0..arr.len())
+                .find(|&i| copies[9][i] != copies[8][i] && copies[16][i] != copies[13][i])
+                .unwrap();
+            let quiet = (0..arr.len())
+                .find(|&i| copies.iter().all(|c| c[i] == end[i]) && i != w)
+                .unwrap();
+            let off = |i: usize| (&arr[i] as *const u64 as usize) - (a.bytes().as_ptr() as usize);
+            let f = |_: usize, v: u64| v ^ 0x00ff_0000_0000_0001;
+            a.map_span(ids[from], ids[to], &[off(w), off(quiet)], &f)
+                .unwrap();
+            let live = to == 19;
+            let expect = |c: &Vec<u64>, k: usize| {
+                let mut c = c.clone();
+                if (from..=to).contains(&k) {
+                    c[w] = f(0, c[w]);
+                    c[quiet] = f(1, c[quiet]);
+                }
+                c
+            };
+            let mut end_now = end.clone();
+            if live {
+                end_now[w] = f(0, end[w]);
+                end_now[quiet] = f(1, end[quiet]);
+            }
+            assert!(arr[..] == end_now[..], "{from}..={to}: the live state");
+            for i in [0usize, 3, 6, 7, 8, 12, 13, 15, 19] {
+                let br = a.restore_branch(ids[i]).unwrap();
+                assert!(
+                    arr[..] == expect(&copies[i], i)[..],
+                    "{from}..={to}: restore to {i}"
+                );
                 a.converge(br, ids[i]).unwrap();
             }
             a.restore_discard(ids[10]).unwrap();
