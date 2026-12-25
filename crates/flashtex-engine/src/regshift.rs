@@ -406,6 +406,7 @@ impl Globals {
     #[inline(always)]
     pub fn rs_tail(&mut self, t: i32) {
         self.host.rs.tail = (t, self.def_ref);
+        self.host.rs.direct = (0, 0, 0);
     }
 
     /// `do_register_command` on `\count` element `l` (command `q`, prefix

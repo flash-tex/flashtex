@@ -641,6 +641,9 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
     path run without timed checkpoints (#2866).
   - XeTeX: [INCREMENTAL.md §6](../xetex/INCREMENTAL.md#6-state-that-differs-but-is-never-read-again-in-prs-2864-and-2868),
     state that differs but is never read again (in PRs #2864, #2868).
+  - [REG-SHIFT.md](REG-SHIFT.md): sparse `\count`s that differ by a constant, such as pgf's
+    picture counter after a page break moves, and the digits of their values copied into
+    definitions (#2834).
   - Earlier rules: [READ-TRACK.md](READ-TRACK.md), [REVALIDATE.md](REVALIDATE.md).
 
 ### 5.4 L4: viewport first
