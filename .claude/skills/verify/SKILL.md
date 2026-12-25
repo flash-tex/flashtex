@@ -143,9 +143,12 @@ pid only, so the owner's FlashTeX is not mixed in:
 
 ```sh
 pid=$(cat ~/.cache/flashtex-agents/verify/runs/$RUN/pid)
-log stream --signpost --style ndjson \
-  --predicate "subsystem == \"tech.jay3332.flashtex.mac\" AND processIdentifier == $pid" > <lane>/sp-$RUN.ndjson &
+/usr/bin/log stream --signpost --style ndjson \
+  --predicate "subsystem == \"tech.jay3332.flashtex.mac\" AND processIdentifier == $pid" > <lane>/sp-$RUN.ndjson
 ```
+
+Write `/usr/bin/log`: in zsh a bare `log` is a shell builtin and fails with "too many arguments". Run it
+as a background job of its own (a `( … & )` subshell lets it die with the shell), and stop it by pid.
 
 Pair each `begin` with its `end` by `signpostID` for the per-key milliseconds. Each DONE line in
 `fv.sh log` carries the host side: `first_page_ms`, `edited_page`, `typeset_pages`, `run_ms` and
