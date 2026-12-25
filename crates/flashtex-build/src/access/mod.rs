@@ -452,8 +452,8 @@ pub(crate) fn tagged(o: &AccessOpts, more: &str, p: &Progress) -> Result<Tagged,
     let mut s = Session::open(&build, false, p)?;
     let project = s.project.clone();
     let out = s.work.out();
-    let paper = typeset(&mut s, p, &project.root, &project.main, &out, o.build.tools)
-        .map_err(too_large)?;
+    let paper =
+        typeset(&mut s, p, &project.root, &project.main, &out, o.build.tools).map_err(too_large)?;
     if let Some(d) =
         (paper.diags.iter()).find(|d| d.message.contains("not compatible with \\DocumentMetadata"))
     {
