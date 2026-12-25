@@ -251,11 +251,24 @@ struct ProjectSection: View {
                 tooltip: "\\\(n.reference.kind.rawValue){\(n.reference.argument)} from \(n.from) — click to open",
                 accessibilityLabel: "\(name), not open, included from \(n.from); activate to open")))
         }
+        let openPaths = Set(listing.map(\.path))
+        // The bibliographies the project declares (#3055), not open: one
+        // click opens the `.bib` as a tab, as Go to Definition on a `\cite` does.
+        for bib in closure.bibliographies where !openPaths.contains(bib) {
+            let style = FileTypeStyle.of(path: bib, bibliography: true)
+            files.append(.init(path: bib, row: SidebarTree.Row(
+                id: "bib:\(bib)",
+                icon: style.systemImage,
+                iconColor: style.nsColor,
+                title: bib,
+                dimmed: true,
+                tooltip: "Bibliography of this project — click to open",
+                accessibilityLabel: "\(bib), bibliography, not open; activate to open")))
+        }
         // Package inputs (ProjectManifest.swift) that are not open: the
         // `.sty`/`.cls` files next to the entry and under the manifest's
         // `texinputs`, with the class/style icon. One outside the root is
         // shown where it comes from but cannot be opened as a member.
-        let openPaths = Set(listing.map(\.path))
         for p in packages where !openPaths.contains(p.path) && p.source == nil {
             let style = FileTypeStyle.of(path: p.path)
             files.append(.init(path: p.path, row: SidebarTree.Row(
@@ -305,6 +318,9 @@ struct ProjectSection: View {
             let name = String(id.dropFirst("closed:".count))
             let from = closure.nodes.first { ($0.resolvedPath ?? $0.reference.argument) == name && $0.state == .available }?.from ?? model.chrome.entryPath
             Task { await model.openAndSwitch(name, role: .included(from: from)) { model.captureNote = $0 } }
+        } else if id.hasPrefix("bib:") {
+            let path = String(id.dropFirst("bib:".count))
+            Task { await model.openAndSwitch(path, role: .opened) { model.captureNote = $0 } }
         } else if id.hasPrefix("package:") {
             let path = String(id.dropFirst("package:".count))
             if let row = model.projectPackages.rows.first(where: { $0.path == path }), let source = row.source {
