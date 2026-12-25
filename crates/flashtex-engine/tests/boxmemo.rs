@@ -3004,10 +3004,16 @@ fn spans_copy_taken_apart_keeps_its_glue_shared() {
     ]
     .concat();
     let d = scratch("span-copyglue");
-    let (s, log) = check_in(&d, "span-copyglue", &[("p.tex", pic), ("t.tex", &src)], "pic");
+    let (s, log) = check_in(
+        &d,
+        "span-copyglue",
+        &[("p.tex", pic), ("t.tex", &src)],
+        "pic",
+    );
     assert_eq!(stat(&s, "span_hits"), 2, "{s}");
     assert_eq!(
-        log.matches("{reassigning \\skip3=1.0pt plus 1.0fil}").count(),
+        log.matches("{reassigning \\skip3=1.0pt plus 1.0fil}")
+            .count(),
         1,
         "{log}"
     );
