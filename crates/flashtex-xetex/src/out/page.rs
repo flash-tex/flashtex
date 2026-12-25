@@ -568,6 +568,10 @@ pub struct Builder<'a, M: Metrics> {
     pub dpx_buf: Option<Vec<u8>>,
     /// The special resets dvipdfmx's fonts after its bytes.
     pub dpx_reset_fonts: bool,
+    /// The colour writes before the special's bytes, where the special
+    /// wrote some itself before them (a MetaPost picture's load,
+    /// `pdf_doc_end_grabbing`); else those before the special.
+    pub dpx_cw: Option<usize>,
 }
 
 /// dvipdfmx's default page origin: one inch from the left and from the
@@ -625,6 +629,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             angle_reset: false,
             dpx_buf: None,
             dpx_reset_fonts: false,
+            dpx_cw: None,
         };
         // dvipdfmx's MediaBox is the size to 0.01 bp; its content starts
         // with `q 1 0 0 1 72 H-72 cm`, H the size itself (measured).

@@ -462,6 +462,12 @@ pub struct Doc {
     /// cache gets them: by image id, and by form id.
     pub image_names: HashMap<u32, String>,
     pub form_names: HashMap<u32, String>,
+    /// The MetaPost pictures loaded, by the name as the special wrote it,
+    /// page and box (`pdf_ximage_findresource`'s key): the colour stack's
+    /// top (fill, stroke) its first load grabbed (`mps_include_page` runs
+    /// once per image, in `pdf_doc_begin_grabbing`), which every later
+    /// use of the picture draws.
+    pub mps_colors: HashMap<(String, i32, i32), (Vec<f64>, Vec<f64>)>,
     pub ximages: u32,
     pub named: HashMap<Vec<u8>, Named>,
     /// Forms a `pdf:uxobj` used before their `pdf:bxobj` (dvipdfmx's

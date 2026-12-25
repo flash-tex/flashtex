@@ -180,3 +180,71 @@ fn a_metapost_picture_is_drawn_as_xdvipdfmx_draws_it() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A MetaPost picture is one form for each name, page and box, as
+/// `pdf_ximage_findresource` finds it, drawn in the colour its first load
+/// grabbed: `mps_include_page` runs once, between `pdf_doc_begin_grabbing`
+/// and `pdf_doc_end_grabbing`, which writes the colour stack's top into
+/// the page again before the picture is placed. TeX Live 2026's xetex +
+/// xdvipdfmx (`-z 0`, MacTeX 2026, 2026-12-25) on this input: one form,
+/// blue, drawn three times (the `pdf:image` of the same name too). The
+/// writer converted the picture at each load in the colour of the moment:
+/// a second form, black, and no write after the first load.
+#[test]
+fn a_metapost_picture_is_one_form_in_its_first_loads_colour() {
+    let dir = std::env::temp_dir().join(format!("flashtex-xetex-mps1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("t.tex"),
+        r#"\catcode`\{=1 \catcode`\}=2
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\shipout\hbox{\special{color push rgb 0 0 1}\special{PSfile="r.mps" llx=10 lly=20 urx=30 ury=30 rwi=400}\special{color pop}\special{PSfile="r.mps" llx=10 lly=20 urx=30 ury=30 rwi=200}\special{pdf:image width 20bp (r.mps)}}
+\end
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("r.mps"),
+        "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 10 20 30 30\n%%Creator: MetaPost 2.02\n\
+         %%EndComments\n\
+         newpath 10 20 moveto 30 20 lineto 30 30 lineto 10 30 lineto closepath fill\n\
+         showpage\n%%EOF\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
+        .current_dir(&dir)
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .env("FLASHTEX_RESOLVER", "cwd")
+        .args(["-ini", "-interaction=nonstopmode", "t.tex"])
+        .output()
+        .expect("run flashtex-xetex");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let bytes = std::fs::read(dir.join("t.pdf")).unwrap();
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    let pages = pdf.pages().unwrap();
+    let content = String::from_utf8(pdf.page_content(pages[0]).unwrap()).unwrap();
+    assert_eq!(
+        content,
+        concat!(
+            " q 1 0 0 1 72 720 cm 0 G 0 g 0 0 1 RG 0 0 1 rg 0 0 1 RG 0 0 1 rg",
+            " q 2 0 0 2 -20 -40 cm /Fm0 Do Q 0 G 0 g q 1 0 0 1 -10 -20 cm /Fm0 Do Q",
+            " q /Fm0 Do Q Q\n"
+        ),
+        "{stdout}"
+    );
+    let res = pdf
+        .page_attr(pages[0], "Resources")
+        .and_then(|o| o.as_dict())
+        .expect("resources");
+    let xo = pdf
+        .get(res, "XObject")
+        .and_then(|o| o.as_dict())
+        .expect("XObject");
+    assert_eq!(xo.len(), 1, "one form");
+    let f = xo.values().next().expect("the form");
+    let data = String::from_utf8(pdf.decode_stream(f).unwrap()).unwrap();
+    assert_eq!(data.trim_end(), " 0 0 1 RG 0 0 1 rg n 10 20 20 10 re f");
+    let _ = std::fs::remove_dir_all(&dir);
+}
