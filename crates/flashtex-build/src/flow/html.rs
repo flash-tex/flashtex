@@ -383,7 +383,7 @@ impl<'a> Writer<'a> {
             .letters(&rest)
             .iter()
             .fold(f64::MAX, |x, l| x.min(l.1.x0));
-        self.left = Some(left).filter(|_| !table);
+        self.left = (!table).then_some(left);
         self.blocks(&rest, "div");
         self.left = None;
         if !table {

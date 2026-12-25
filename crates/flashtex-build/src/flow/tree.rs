@@ -55,8 +55,8 @@ pub struct Tagged {
 pub fn text(b: &[u8]) -> String {
     match b {
         [0xfe, 0xff, rest @ ..] => {
-            let units = rest.chunks_exact(2);
-            char::decode_utf16(units.map(|c| u16::from_be_bytes([c[0], c[1]])))
+            let units = rest.as_chunks::<2>().0;
+            char::decode_utf16(units.iter().map(|c| u16::from_be_bytes(*c)))
                 .map(|c| c.unwrap_or('\u{fffd}'))
                 .collect()
         }
