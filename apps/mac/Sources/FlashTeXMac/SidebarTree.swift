@@ -595,6 +595,32 @@ final class TreeOutlineView: NSOutlineView {
         updateHover()
     }
 
+    // MARK: disclosure triangles
+
+    /// A folder's disclosure triangle opens and closes it at once, as a click
+    /// on the folder's row does. AppKit's own triangle slid the rows in from
+    /// under the folder (~0.25 s); meanwhile every row below sat a row or more
+    /// above its place, so a click aimed at one just after the expand landed
+    /// on the row below. The IntelliJ tree this one is styled after has no
+    /// slide either.
+    override func makeView(withIdentifier identifier: NSUserInterfaceItemIdentifier, owner: Any?) -> NSView? {
+        let view = super.makeView(withIdentifier: identifier, owner: owner)
+        if identifier == NSOutlineView.disclosureButtonIdentifier, let button = view as? NSButton {
+            button.target = self
+            button.action = #selector(disclosureClicked(_:))
+        }
+        return view
+    }
+
+    /// Option-click opens or closes every folder inside too (AppKit's own
+    /// triangle does the same).
+    @objc private func disclosureClicked(_ sender: NSButton) {
+        let index = row(for: sender)
+        guard index >= 0, let item = item(atRow: index) else { return }
+        let all = NSApp.currentEvent?.modifierFlags.contains(.option) ?? false
+        if isItemExpanded(item) { collapseItem(item, collapseChildren: all) } else { expandItem(item, expandChildren: all) }
+    }
+
     override func expandItem(_ item: Any?, expandChildren: Bool) {
         super.expandItem(item, expandChildren: expandChildren)
         updateHover()
