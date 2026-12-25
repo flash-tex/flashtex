@@ -413,6 +413,7 @@ impl Globals {
         }
         self.print(1862i32);
         self.print(s2);
+        self.dg_pdf_warning();
         self.print_ln();
         self.show_context();
     }
@@ -4378,6 +4379,7 @@ impl Globals {
             }
         }
         self.print(1209i32);
+        self.dg_pdf_warning();
         self.print_ln();
         self.print_ln();
         self.pdf_begin_obj(k, 1i32);
@@ -4447,6 +4449,7 @@ impl Globals {
             }
         }
         self.print(1212i32);
+        self.dg_pdf_warning();
         self.print_ln();
         self.print_ln();
     }

@@ -254,9 +254,11 @@ impl Globals {
         }
         self.print(660i32);
         self.print(p);
-        self.dg_pdf_warning();
         if append_nl {
-            self.print_ln();
+            {
+                self.dg_pdf_warning();
+                self.print_ln();
+            }
         }
         self.dg_warning();
         if (self.history == spotless) {
