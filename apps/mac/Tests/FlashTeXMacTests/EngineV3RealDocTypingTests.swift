@@ -313,8 +313,11 @@ final class EngineV3RealDocTypingTests: XCTestCase {
         // converging (`FLASHTEX_REALDOC_CONVERGING=N`, N keys; off by default): typing at the late
         // page while the open still converges, in its pass from the start after the tools (DESIGN.md
         // §5.4, the hold of the old run): once the first pass has sent its pages and the next one
-        // has sent 50 again (it re-sends them all), each key timed to its pixels.
-        if let n = Int(e["FLASHTEX_REALDOC_CONVERGING"] ?? ""), n > 0 {
+        // has sent 50 again (it re-sends them all), each key timed to its pixels. N is made odd:
+        // the keys insert a letter and delete it in turn, so an even N's last compile leaves the
+        // page as the open's first pass made it, and no page changes until the passes after it.
+        if let wanted = Int(e["FLASHTEX_REALDOC_CONVERGING"] ?? ""), wanted > 0 {
+            let n = wanted | 1
             var settledAt: (count: Int, installs: Int, at: Date)?
             let until = Date().addingTimeInterval(900)
             while true {

@@ -702,12 +702,15 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   app's real-document gate missed it: its late keys come after the open has settled (92–110 ms
   to pixels with or without the hold). It now holds the old run like the passes above. Measured
   on this Mac, loaded (`dl3-keys --during-open-ms 3000 --interval-ms 1000`, 8 keys at page 887
-  while that pass runs): to the edited page p50 25.9 s → 0.75 s, max 28.9 s → 0.89 s. The hold
+  while that pass runs): to the edited page p50 25.9 s → 0.75 s, max 28.9 s → 0.89 s. In the
+  app (`EngineV3RealDocTypingTests` with `FLASHTEX_REALDOC_CONVERGING=5`, fresh cache, 5 keys
+  50 ms apart 3 s into that pass): keystroke to pixels p50 45.5 s → 0.73 s, max 45.6 s →
+  0.83 s; the late phase unchanged (p50 128 → 149 ms, load noise), the stall gate passed. The hold
   kept every 8th page's checkpoint, 167 MB of the old run's 435 MB, chosen in 0.6 s at the pass's
   start; the host's peak memory footprint 974 → 1,140 MB over the open. `mem_gate.sh` typing
   peak RSS: full-1000 516 → 618 MB, plain-1000 372 → 444 MB (limit 1.0 GB). Host test:
   `a_key_during_the_opens_own_next_pass_abandons_it_and_gets_its_page_first` (fails before:
-  "settled"). The app test measures it with `FLASHTEX_REALDOC_CONVERGING=N`.
+  "settled").
 - **Page-count shifts:** an edit that adds a page changes `\c@page` for the rest of
   the document, so the state never converges. That common case is handled by viewport
   first, not by convergence.
