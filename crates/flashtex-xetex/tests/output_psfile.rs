@@ -248,3 +248,61 @@ fn a_metapost_picture_is_one_form_in_its_first_loads_colour() {
     assert_eq!(data.trim_end(), " 0 0 1 RG 0 0 1 rg n 10 20 20 10 re f");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `skip_prolog` skips the picture's prolog only up to `%%EndProlog`: a
+/// `%%Page:` before any stops the search and the whole file is read
+/// (`*start = save`). TeX Live 2026's xetex + xdvipdfmx (`-z 0`, MacTeX
+/// 2026, 2026-12-25) on this input: both triangles in the form. The writer
+/// skipped to the `%%Page:` line and drew only the second.
+#[test]
+fn a_metapost_picture_without_endprolog_is_read_from_its_start() {
+    let dir = std::env::temp_dir().join(format!("flashtex-xetex-mps2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("t.tex"),
+        r#"\catcode`\{=1 \catcode`\}=2
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\shipout\hbox{\special{PSfile="r.mps" llx=0 lly=0 urx=10 ury=10 rwi=100}}
+\end
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("r.mps"),
+        "%!PS\n%%BoundingBox: 0 0 10 10\n%%Creator: MetaPost\n\
+         newpath 0 0 moveto 5 0 lineto 5 5 lineto closepath fill\n\
+         %%Page: 1 1\n\
+         newpath 0 0 moveto 10 0 lineto 10 10 lineto closepath fill\n\
+         showpage\n%%EOF\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
+        .current_dir(&dir)
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .env("FLASHTEX_RESOLVER", "cwd")
+        .args(["-ini", "-interaction=nonstopmode", "t.tex"])
+        .output()
+        .expect("run flashtex-xetex");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let bytes = std::fs::read(dir.join("t.pdf")).unwrap();
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    let pages = pdf.pages().unwrap();
+    let res = pdf
+        .page_attr(pages[0], "Resources")
+        .and_then(|o| o.as_dict())
+        .expect("resources");
+    let xo = pdf
+        .get(res, "XObject")
+        .and_then(|o| o.as_dict())
+        .expect("XObject");
+    let f = xo.values().next().expect("the form");
+    let data = String::from_utf8(pdf.decode_stream(f).unwrap()).unwrap();
+    assert_eq!(
+        data.trim_end(),
+        " 0 G 0 g n 0 0 m 5 0 l 5 5 l h f n 0 0 m 10 0 l 10 10 l h f",
+        "{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
