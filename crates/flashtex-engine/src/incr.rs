@@ -6898,7 +6898,22 @@ impl Session {
         // `Session::hold_old` -- is taken as abandoned here, as before
         // `paused_how` said which it was.)
         let complete_run = paused_how.is_empty() || abandoning;
-        if user && complete_run && self.on_provisional.is_some() && self.paused.is_none() {
+        // (Not after a compile that stopped on a fatal error: the files it
+        // cut short are what the next compile reads, as a run from scratch
+        // on the directory does (#2815), and no pass after a fatal one
+        // would take up the change a provisional pass leaves for the next:
+        // a contents page kept from before the stop, the `.toc` empty since;
+        // edit fuzz, lane fuzz-3.)
+        let after_fatal = self
+            .g
+            .as_ref()
+            .is_some_and(|g| g.history == FATAL_ERROR_STOP);
+        if user
+            && complete_run
+            && !after_fatal
+            && self.on_provisional.is_some()
+            && self.paused.is_none()
+        {
             if let Some(j) = self.journal.as_ref() {
                 if paused_how.is_empty() {
                     self.fixed_before =
