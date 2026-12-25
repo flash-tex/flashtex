@@ -785,6 +785,12 @@ impl Globals {
         // (its reference count says more references than the fragment
         // makes) cannot be rebuilt as the fragment's own.
         for (&q, &i) in &s.spec_ix {
+            // (one the state held where the recording began, now held by
+            // the fragment alone: its sharing is the state's, which the key
+            // does not hold)
+            if self.bm_spec_from_state(q) {
+                return Err("StateGlue");
+            }
             let refs = self.mem[q as usize].hh().rh() as i64 + 1;
             if refs != s.frag.specs[i].1 as i64 {
                 if std::env::var_os("FLASHTEX_BOXMEMO_DEBUG").is_some() {
