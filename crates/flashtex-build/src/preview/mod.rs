@@ -39,8 +39,8 @@ pub(crate) use doc::Message;
 
 use crate::lsp::{mirror::Mirror, numbers::Numbers};
 use crate::{
-    compile, is_error, never_started, progress, relative, usage, Keep, Opts, Progress, Project,
-    Session, HOST_LOST,
+    compile, is_error, missing, never_started, progress, relative, usage, Keep, Opts, Progress,
+    Project, Session, HOST_LOST,
 };
 use doc::{Doc, Update};
 use flashtex_display_list::client::Event;
@@ -562,7 +562,13 @@ fn typeset(
                 messages.clear();
                 shared.busy(Some(String::new()));
             }
-            Event::Diag(d) if d.id == req.id => messages.extend(Message::of(d)),
+            Event::Diag(d) if d.id == req.id => {
+                let mut said = Message::of(d);
+                if let (Some(m), Some(tip)) = (&mut said, missing::tip(&s.client.hello, d)) {
+                    m.text = format!("{}. {tip}", m.text.trim_end_matches('.'));
+                }
+                messages.extend(said);
+            }
             Event::Other(kind::PROGRESS, body) => {
                 let j = std::str::from_utf8(body)
                     .ok()

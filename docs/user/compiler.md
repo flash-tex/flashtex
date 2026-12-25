@@ -23,6 +23,7 @@ flashtex accessible main.tex            # a tagged PDF for screen readers, and w
 flashtex image main.tex --figure fig:a -o a.svg  # one figure, a formula or a page as SVG or PNG
 flashtex bib main.tex [-o cited.bib]     # what is wrong with the works it cites; a .bib of just those
 flashtex count [main.tex]               # how many words, by section; no TeX needed
+flashtex missing [main.tex] [--install] # packages it loads that this TeX Live lacks, and what installs them
 flashtex fmt [main.tex|refs.bib|dir] [--check]   # indent and tidy the source, without changing the PDF
 flashtex build main.tex --no-progress   # no progress line (also: --progress, -q/--quiet)
 flashtex licenses                       # the licences and the engine's GPL source offer
@@ -310,7 +311,8 @@ also gives:
   editor's own indentation settings, in `.bib` files too;
 - **quick fixes**: load the package a command or environment is of, change a
   misspelled command, environment, label or citation key to the one that was
-  meant, write `\_` for a `_` in the text;
+  meant, write `\_` for a `_` in the text, and in VS Code
+  [install what is missing](#installing-what-is-missing);
 - **proofreading as you write**: of what
   [`flashtex proofread`](#proofreading-a-paper) finds, all that the text
   itself shows. A word written twice, a `\label` before its `\caption` and
@@ -841,6 +843,49 @@ and `--json` one object: `words`, `text`, `tables`, `headings`, `captions`, `foo
 In an editor, [the language server](#in-your-editor) shows each section's
 words in the outline.
 
+### Installing what is missing
+
+```sh
+flashtex missing                    # the paper in this folder
+flashtex missing main.tex --install
+```
+
+```text
+main.tex needs 4 files that this TeX does not have:
+
+  IEEEtran.cls            ieeetran
+  siunitx.sty             siunitx
+  tikzlibrarycd.code.tex  tikz-cd
+  lab-macros.sty          (of no TeX Live package)
+
+To install them:
+
+  sudo apt install texlive-publishers texlive-science texlive-pictures
+```
+
+TeX stops at the first file it cannot find. This names them all at once, with
+the TeX Live package that has each: classes, packages, bibliography styles,
+TikZ and pgfplots libraries, beamer themes and babel's languages, in the paper
+and in the project's own files it reads. When nothing of that is missing the
+paper is typeset, for what a package itself loads or a font it needs. What the
+paper looks for first with `\IfFileExists` is left out.
+
+The command is the one for the TeX Live in use: `tlmgr install`, with `sudo`
+where the installation is not yours to change (TeX Live, MacTeX, BasicTeX);
+`apt` on Debian and Ubuntu, `dnf` on Fedora, `zypper` on openSUSE and `pacman`
+on Arch. `--install` runs it, and looks again until nothing is missing. On
+NixOS the packages to add are named.
+
+`--json` prints one object: `missing` (each with its `file`, `package` and
+`collection`, `null` where no package has it) and `install`, the command as a
+list of words or `null`. The exit status is 0 when nothing is missing, 1 when
+something is, and 2 in trouble.
+
+`build`, `check`, `preview` and the [language server](#in-your-editor) name the
+package and the command with the error of a missing file. Which package has
+which file is a table in the program, made from TeX Live 2026 and Ubuntu's
+index: nothing is looked up on the network.
+
 ### Formatting the source
 
 ```sh
@@ -1063,5 +1108,6 @@ support (`apps/mac/scripts/gen-supported-latex.py`, RQ5).
 | `flashtex-host-unicode not found …` in Unicode mode | Build or install Unicode mode's host (above), or set `FLASHTEX_HOST_UNICODE` |
 | No TeX Live and no bundle | Install TeX Live (MacTeX on macOS), or set `FLASHTEX_BUNDLE_ALLOW_FETCH=1` to download the pinned bundle |
 | `error: TeX did not start: …` | What the host needs first, such as TeX Live or its `pdflatex` format; nothing is wrong with the document |
+| ``File `x.sty' not found`` | `flashtex missing` says which package has it, and all else the paper lacks |
 | `file:line:col: error: …` from `check` | TeX's own error, as pdflatex would report it; the `.log` is not kept, so `check` is the way to read them |
 | A warning that LaTeX asks for another run | `build` ran its pass limit and cross-references may still be off; run `build` again |
