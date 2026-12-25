@@ -351,7 +351,12 @@ another file: with a second argument `{"to": "web"}` a
 [page that reflows](#a-page-that-reflows-and-an-e-book), with `epub` an e-book,
 with `pages` a [web page of the pages](#as-a-web-page), and with `accessible` an
 [accessible PDF](#an-accessible-pdf) (`"headerRows": 1` when each table's first
-row is its headings), each of the text as it is in the editor.
+row is its headings). `{"to": "compare"}` marks
+[what changed](#comparing-two-versions) since the last commit, or since
+`"since"`, a commit, tag or branch, or `"with"`, another main file, and answers
+with the changes and their lines; `{"to": "pack"}` makes the
+[archive to submit](#packing-a-paper-for-submission), `"stripComments": true`
+without the comments. Each is of the text as it is in the editor.
 Nothing else is ever written into your project. The options are those of `build` (`--mode`,
 `--no-tools`, `--host`), `--port N` for the preview's port, and `--preview`
 to open the preview with each document.
@@ -439,23 +444,26 @@ they can be hidden, listed or removed like any reviewer's comments:
   b.png`), with a caret where one was removed.
 
 The summary on stdout gives the number of changes, then one line a change
-(its page, the old text and the new, shortened):
+(its page, its file and line in the new version, the old text and the new,
+shortened):
 
 ```text
 4 changes: 2 changed, 1 removed, 1 figure changed
-page 1: removed: "This sentence will be deleted entirely from the text."
-page 1: changed: "+" → "−"
-page 1: changed: "7" → "9"
-page 1: figure changed: img-a.png → img-b.png
+page 1, main.tex:12: removed: "This sentence will be deleted entirely from the text."
+page 1, main.tex:15: changed: "+" → "−"
+page 1, results.tex:7: changed: "7" → "9"
+page 1, results.tex:18: figure changed: img-a.png → img-b.png
 ```
 
 Renumbered lines come last, at most ten of them. Passages that only moved
 (a float or a footnote placed elsewhere, the same words) are counted in a
 note and not marked. `--json` prints one object a line instead:
-`{"kind","page","boxes":[{"page","rect":[x0,y0,x1,y1]}],"old","new","old_page"}`,
+`{"kind","page","boxes":[{"page","rect":[x0,y0,x1,y1]}],"old","new","old_page","file","line"}`,
 with `kind` one of `added`, `removed`, `changed`, `renumbered`, `moved`,
 `figure added`, `figure removed`, `figure changed`. Boxes are in PDF points
-from the page's lower-left corner, the way annotation rectangles are.
+from the page's lower-left corner, the way annotation rectangles are. A
+change in what a class or a tool makes, such as the table of contents, has no
+`file` and `line`.
 
 What is compared, and what is not:
 

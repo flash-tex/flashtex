@@ -854,8 +854,8 @@ fn rerun_warned(log: Option<&Path>) -> bool {
 enum Keep<'a> {
     Nothing,
     /// `diff`: the fonts' encodings, the images, and the export's pages and
-    /// forms.
-    Words(&'a mut diff::Capture),
+    /// forms; and as `Pages`, when that is wanted too.
+    Words(&'a mut diff::Capture, Option<&'a mut preview::doc::Kept>),
     /// `web`: the pages' links and where they go.
     Pages(&'a mut preview::doc::Kept),
 }
@@ -878,7 +878,7 @@ fn compile(
         let Some(ev) = c.next_event().map_err(|e| format!("{HOST_LOST}{e}"))? else {
             return Err(format!("{HOST_LOST}the host closed the connection"));
         };
-        if let Keep::Pages(kept) = &mut keep {
+        if let Keep::Pages(kept) | Keep::Words(_, Some(kept)) = &mut keep {
             if let Some(u) = preview::doc::Update::of(&ev, 1) {
                 kept.apply(u);
             }
@@ -909,23 +909,23 @@ fn compile(
                 }
             }
             Event::Font(f) => {
-                if let Keep::Words(cap) = &mut keep {
+                if let Keep::Words(cap, _) = &mut keep {
                     cap.font(f);
                 }
             }
             Event::Image(j) => {
-                if let Keep::Words(cap) = &mut keep {
+                if let Keep::Words(cap, _) = &mut keep {
                     cap.image(j);
                 }
             }
             Event::Page(page) if req.export => {
                 p.export_page();
-                if let Keep::Words(cap) = &mut keep {
+                if let Keep::Words(cap, _) = &mut keep {
                     cap.page(page);
                 }
             }
             Event::Form(form) if req.export => {
-                if let Keep::Words(cap) = &mut keep {
+                if let Keep::Words(cap, _) = &mut keep {
                     cap.forms.insert(form.index, form);
                 }
             }

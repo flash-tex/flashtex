@@ -1091,6 +1091,42 @@ Saved words.
     );
     assert_eq!(made(&e, "main.tex"), main.as_bytes());
 
+    // What changed since the file as it is saved, and the source to submit.
+    let ask = |e: &Editor, what: &str| {
+        json(&format!(
+            r#"{{"command":"flashtex.export","arguments":["{}",{what}]}}"#,
+            e.uri("main.tex")
+        ))
+    };
+    let a = ask(&e, r#"{"to":"compare","with":"main.tex"}"#);
+    let a = e.ask("workspace/executeCommand", a);
+    assert_eq!(a.str_field("uri"), Some(&*e.uri("main-diff.pdf")));
+    let changes = a.get("changes").and_then(Json::as_array).unwrap();
+    let one = &changes[0];
+    assert_eq!(one.str_field("old"), Some("Saved"), "{a}");
+    assert_eq!(one.str_field("new"), Some("Typed"));
+    assert_eq!(one.str_field("uri"), Some(&*e.uri("main.tex")));
+    assert_eq!(one.int_field("line"), Some(3));
+    let a = ask(&e, r#"{"to":"compare","since":"HEAD"}"#);
+    let no = e.asked("workspace/executeCommand", a);
+    let no = no.get("error").unwrap().str_field("message").unwrap();
+    assert!(no.contains("Git"), "{no}");
+    e.edit("main.tex", 3, 0, 0, "% a remark\n");
+    let a = ask(&e, r#"{"to":"pack"}"#);
+    let a = e.ask("workspace/executeCommand", a);
+    assert_eq!(a.str_field("uri"), Some(&*e.uri("main.zip")));
+    let kinds = |a: &Json| -> Vec<String> {
+        let left = a.get("left").and_then(Json::as_array).unwrap();
+        (left.iter().filter_map(|l| l.str_field("kind")))
+            .map(String::from)
+            .collect()
+    };
+    assert_eq!(kinds(&a), ["warning", "comments", "unused"], "{a}");
+    assert!(made(&e, "main.zip").starts_with(b"PK"));
+    let a = ask(&e, r#"{"to":"pack","stripComments":true}"#);
+    let a = e.ask("workspace/executeCommand", a);
+    assert_eq!(kinds(&a), ["warning", "unused"], "{a}");
+
     // One that cannot be, one that is none, and one that is stopped.
     e.open("talk.tex");
     let why = |m: &Json| {

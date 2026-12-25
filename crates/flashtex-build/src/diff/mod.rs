@@ -37,16 +37,18 @@
 //!   was removed in one place and added unchanged in another (a float or
 //!   a footnote that moved with the page breaks) is `moved`, listed in
 //!   `--json` only and not marked.
+//! - Each change's place in the new version's sources (`placed`), by what
+//!   the display list says of where its words were typed.
 //! - `pdfdoc`: the marks, as standard annotations appended in an
 //!   incremental update (the pages' content and links are untouched):
 //!   a highlight over new and changed words whose note holds the old text,
 //!   a red caret where words were removed whose note holds them, a frame
 //!   round a changed figure.
 //!
-//! Output: the summary on stdout (a line per change: page, old → new), or
-//! with `--json` one object per change: `kind`, `page`, `boxes` (each
-//! `{"page", "rect": [x0, y0, x1, y1]}` in PDF points, y up), `old`, `new`,
-//! `old_page`. The PDF goes to `-o`, else `<job>-diff.pdf` next to the new
+//! Output: the summary on stdout (a line per change: page, file and line,
+//! old → new), or with `--json` one object per change: `kind`, `page`,
+//! `boxes` (each `{"page", "rect": [x0, y0, x1, y1]}` in PDF points, y up),
+//! `old`, `new`, `old_page`, and `file` and `line` in the new version. The PDF goes to `-o`, else `<job>-diff.pdf` next to the new
 //! main file. Exit status as diff(1): 0 no difference, 1 differences, 2
 //! trouble (a usage error, a version that does not compile, Git).
 //!
@@ -66,8 +68,11 @@ mod words;
 
 pub use words::Capture;
 
-use crate::{compile, progress, Keep, Opts, Project, Session, WorkDir};
+use crate::pack::of_the_distribution;
+use crate::preview::doc::Kept;
+use crate::{compile, progress, relative, Keep, Opts, Project, Session, WorkDir};
 use flashtex_display_list::json::{write_str, Json};
+use kurbo::Point;
 use pdfdoc::{Mark, Pdf, Style};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -182,6 +187,8 @@ struct Version {
     pdf_bytes: Vec<u8>,
     pdf: Pdf,
     doc: Doc,
+    /// Where its words were typed.
+    typed: Kept,
     errors: usize,
     /// Typesetting (both compiles), in ms.
     ms: u128,
@@ -211,22 +218,16 @@ fn typeset(
     // Unicode mode's export is a run of XeTeX's own that sends no display
     // list: its words are read from the PDF it writes (`pdftext`).
     let from_pdf = s.mode.mode == crate::mode::Mode::Unicode;
-    let mut cap = Capture::default();
-    fn keep(cap: &mut Capture, from_pdf: bool) -> Keep<'_> {
-        match from_pdf {
-            true => Keep::Nothing,
-            false => Keep::Words(cap),
-        }
-    }
+    let (mut cap, mut typed) = (Capture::default(), Kept::default());
     let req = s.request(o.tools, false);
-    let first = compile(&mut s.client, &req, &p, keep(&mut cap, from_pdf))
-        .map_err(|e| format!("{label}: {e}"))?;
+    let keep = Keep::Words(&mut cap, Some(&mut typed));
+    let first = compile(&mut s.client, &req, &p, keep).map_err(|e| format!("{label}: {e}"))?;
     let errors = first.diags.iter().filter(|d| crate::is_error(d)).count();
     cap.pages.clear();
     cap.forms.clear();
     let req = s.request(false, true);
-    let export = compile(&mut s.client, &req, &p, keep(&mut cap, from_pdf))
-        .map_err(|e| format!("{label}: {e}"))?;
+    let keep = Keep::Words(&mut cap, None);
+    let export = compile(&mut s.client, &req, &p, keep).map_err(|e| format!("{label}: {e}"))?;
     let wrote = matches!(export.status.as_str(), "ok" | "error");
     let pdf_path = export.pdf.filter(|f| wrote && f.is_file()).ok_or_else(|| {
         let first_error = first
@@ -267,6 +268,7 @@ fn typeset(
         pdf_bytes,
         pdf,
         doc,
+        typed,
         errors,
         ms,
     })
@@ -311,6 +313,8 @@ struct Change {
     new: String,
     /// Where it is on the new version's pages (top-left coordinates).
     rects: Vec<(u32, Rect)>,
+    /// The new version's file and line it is in (1-based).
+    place: Option<(String, u32)>,
     /// The new version's word index it is at (moves are paired by it).
     at: usize,
     /// Its words' keys (moves are paired by them).
@@ -558,6 +562,7 @@ fn changes(old: &Doc, new: &Doc) -> Vec<Change> {
                 old: oldtext,
                 new: w.image.clone().unwrap_or_default(),
                 rects: w.rects.clone(),
+                place: None,
                 at,
                 keys: vec![w.key.clone()],
             });
@@ -572,6 +577,7 @@ fn changes(old: &Doc, new: &Doc) -> Vec<Change> {
                 old: o.image.clone().unwrap_or_default(),
                 new: String::new(),
                 rects: vec![(page, r)],
+                place: None,
                 at: h.b0,
                 keys: vec![o.key.clone()],
             });
@@ -613,6 +619,7 @@ fn changes(old: &Doc, new: &Doc) -> Vec<Change> {
             old: old_text,
             new: new_text,
             rects,
+            place: None,
             at: h.b0,
             keys: keys.iter().map(|w| w.key.clone()).collect(),
         });
@@ -675,6 +682,26 @@ fn changes(old: &Doc, new: &Doc) -> Vec<Change> {
         )
     });
     kept
+}
+
+/// Finds each change's place in the sources of `new`: the project's own, or
+/// the user's elsewhere; not a class's, nor what a tool made.
+fn placed(cs: &mut [Change], new: &Version) {
+    for c in cs {
+        let Some(&(page, r)) = c.rects.first() else {
+            continue;
+        };
+        let height = new.doc.heights.get(page as usize).copied();
+        // (inside its first letter, by the line it stands on)
+        let y = height.unwrap_or(792.0) - r[3] + 0.25 * (r[3] - r[1]);
+        let at = Point::new(r[0] + 0.5, y);
+        let Some((file, line, _)) = new.typed.typed(page, at) else {
+            continue;
+        };
+        let name = relative(&file.to_string_lossy(), &new.project.root);
+        let own = !Path::new(&name).is_absolute() || (file.is_file() && !of_the_distribution(file));
+        c.place = (own && line > 0).then(|| (name.replace('\\', "/"), line));
+    }
 }
 
 /// Rectangles of one line merged; in PDF space (y up), padded.
@@ -810,6 +837,11 @@ fn json_line(c: &Change, heights: &[f64]) -> String {
     if let Some(p) = c.old_page {
         s.push_str(&format!(",\"old_page\":{}", p + 1));
     }
+    if let Some((file, line)) = &c.place {
+        s.push_str(",\"file\":");
+        write_str(&mut s, file);
+        s.push_str(&format!(",\"line\":{line}"));
+    }
     s.push('}');
     s
 }
@@ -824,7 +856,8 @@ fn summary_line(c: &Change) -> String {
         Kind::FigureAdded | Kind::FigureChanged => c.new.clone(),
         Kind::FigureRemoved => c.old.clone(),
     };
-    format!("page {}: {}: {what}", c.page + 1, c.kind.name())
+    let place = (c.place.as_ref()).map_or(String::new(), |(f, l)| format!(", {f}:{l}"));
+    format!("page {}{place}: {}: {what}", c.page + 1, c.kind.name())
 }
 
 /// The summary: a count, then a line per change (renumberings after the
@@ -991,7 +1024,8 @@ fn diff(o: &DiffOpts) -> Result<bool, String> {
         }
     }
     o.stage("comparing");
-    let cs = changes(&old.doc, &new.doc);
+    let mut cs = changes(&old.doc, &new.doc);
+    placed(&mut cs, &new);
     o.stage("marking");
     let ms = marks(&cs, &new.doc.heights);
     let annotated = pdfdoc::annotate(&new.pdf_bytes, &new.pdf, &ms)

@@ -30,11 +30,13 @@ LaTeX typeset as you type, by [FlashTeX](https://github.com/flash-tex/flashtex)'
 | **Export as an E-Book** | an EPUB, for an e-reader or a books app |
 | **Export the Pages as a Web Page** | the pages as in the PDF; slides can be shown from it full screen |
 | **Export an Accessible PDF** | a tagged PDF for screen readers, and a list of what only you can add, such as descriptions of the pictures |
+| **Compare With an Earlier Version…** | a commit or another file: the PDF with what changed marked, and a list that goes to each change in the source |
+| **Package for Submission** | a `.zip` of exactly the files the paper needs, proven by typesetting it |
 | **Restart** | after installing packages, for instance |
 
 The main file is the one with `\documentclass`: the file itself, or one in its folder or the four above it. If the wrong one is taken, start the file with a line such as `% !TEX root = ../main.tex`.
 
-The exports take the text as it is in the editor, saved or not, and are written next to the main file too.
+The exports, the comparison and the package take the text as it is in the editor, saved or not, and are written next to the main file too.
 
 Nothing is written into your project except these files, when you ask for one. The extension sends nothing anywhere: the preview is served to this computer only.
 

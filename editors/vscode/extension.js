@@ -3,6 +3,7 @@
 
 const { execFile } = require("node:child_process");
 const { homedir } = require("node:os");
+const { dirname } = require("node:path");
 const vscode = require("vscode");
 const { LanguageClient, State } = require("vscode-languageclient/node");
 
@@ -280,7 +281,8 @@ const EXPORTS = {
   "flashtex.exportAccessible": ["accessible", "Making an accessible PDF"],
 };
 
-async function exportAs(to, title, uri = current(), more = {}) {
+/** The file, made; or nothing, when it was stopped. */
+async function make(to, title, uri, more = {}) {
   if (!uri) {
     throw new Error("Open a LaTeX file first.");
   }
@@ -299,7 +301,12 @@ async function exportAs(to, title, uri = current(), more = {}) {
       }
     },
   );
-  if (made && !stopped) {
+  return stopped ? undefined : made;
+}
+
+async function exportAs(to, title, uri = current(), more = {}) {
+  const made = await make(to, title, uri, more);
+  if (made) {
     await exported(made, () => exportAs(to, title, uri, { headerRows: 1 }));
   }
 }
@@ -307,10 +314,9 @@ async function exportAs(to, title, uri = current(), more = {}) {
 /** Says what was made, and what is to be seen to. */
 async function exported({ uri, said, left }, withHeadings) {
   const file = vscode.Uri.parse(uri);
-  const count = left.length === 1 ? "1 thing is left" : `${left.length} things are left`;
   const lines = [`FlashTeX wrote ${vscode.workspace.asRelativePath(file)}.`, ...said];
   if (left.length) {
-    lines.push(`${count} for you to do.`);
+    lines.push(`${left.length === 1 ? "1 thing is left" : `${left.length} things are left`} for you to do.`);
   }
   // (a file on another machine has no program here to open it)
   const open = "Open";
@@ -358,6 +364,137 @@ async function leftToDo(left, withHeadings) {
   }
 }
 
+/** The source as an archive to submit, proven by typesetting it. */
+async function pack(uri = current(), more = {}) {
+  const made = await make("pack", "Packaging the paper", uri, more);
+  if (!made) {
+    return;
+  }
+  const file = vscode.Uri.parse(made.uri);
+  const { left } = made;
+  const lines = [`FlashTeX wrote ${vscode.workspace.asRelativePath(file)}, and it typesets to the same pages.`];
+  if (left.length) {
+    lines.push(left.length === 1 ? "There is 1 thing to know." : `There are ${left.length} things to know.`);
+  }
+  const show = left.length === 1 ? "Show It" : "Show Them";
+  const place = "Show the File";
+  const buttons = [...(left.length ? [show] : []), ...(vscode.env.remoteName ? [] : [place])];
+  const what = await vscode.window.showInformationMessage(lines.join(" "), ...buttons);
+  if (what === place) {
+    await vscode.commands.executeCommand("revealFileInOS", file);
+  } else if (what === show) {
+    const items = left.map(({ kind, message }) => {
+      const [label, ...detail] = message.split(": ");
+      const strip = kind === "comments";
+      return { label, detail: strip ? "Choose this to package it without comments" : detail.join(": ") || undefined, strip };
+    });
+    const one = await vscode.window.showQuickPick(items, { title: "About the package", ignoreFocusOut: true, matchOnDetail: true });
+    if (one?.strip) {
+      await pack(uri, { stripComments: true });
+    }
+  }
+}
+
+/** The commits of the file's repository, the last first; none without Git. */
+function commits(uri) {
+  const args = ["-C", dirname(uri.fsPath), "log", "-n", "200", "--format=%H%x1f%s%x1f%cr"];
+  return new Promise((done) => {
+    execFile("git", args, { timeout: 10000, maxBuffer: 1 << 24 }, (e, out) => {
+      const lines = e ? [] : out.split("\n").filter(Boolean);
+      done(lines.map((line) => line.split("\x1f")).map(([id, subject, when]) => ({ id, subject, when })));
+    });
+  });
+}
+
+/** The PDF with what changed since another version marked, and the list. */
+async function compare() {
+  const uri = current();
+  if (!uri) {
+    throw new Error("Open a LaTeX file first.");
+  }
+  const file = { label: "Another file…", description: "its main .tex file" };
+  const items = (await commits(uri)).map(({ id, subject, when }, n) => ({
+    label: n ? subject : `The last commit: ${subject}`,
+    description: `${id.slice(0, 8)}, ${when}`,
+    id,
+  }));
+  const options = { title: "Compare With", placeHolder: "Which version?", matchOnDescription: true };
+  const chosen = items.length ? await vscode.window.showQuickPick([...items, file], options) : file;
+  if (!chosen) {
+    return;
+  }
+  let since = { since: chosen.id };
+  if (chosen === file) {
+    const old = await vscode.window.showOpenDialog({
+      title: "Compare With",
+      openLabel: "Compare",
+      filters: { LaTeX: ["tex", "ltx", "latex"] },
+      defaultUri: vscode.Uri.joinPath(uri, ".."),
+    });
+    if (!old) {
+      return;
+    }
+    since = { with: old[0].toString() };
+  }
+  const made = await make("compare", "Comparing the versions", uri, since);
+  if (!made) {
+    return;
+  }
+  const { changes, said } = made;
+  const marked = vscode.Uri.parse(made.uri);
+  const count = changes.length === 1 ? "1 change is" : `${changes.length} changes are`;
+  const news = changes.length
+    ? `${count} marked in ${vscode.workspace.asRelativePath(marked)}.`
+    : "Nothing changed on the pages.";
+  const show = "Show the Changes";
+  const open = "Open the PDF";
+  const buttons = changes.length ? [show, ...(vscode.env.remoteName ? [] : [open])] : [];
+  const what = await vscode.window.showInformationMessage([news, ...said].join(" "), ...buttons);
+  if (what === open) {
+    await vscode.env.openExternal(marked);
+  } else if (what === show) {
+    walk(changes);
+  }
+}
+
+/** The changes, each shown in the source as the list is gone through. */
+function walk(changes) {
+  const list = vscode.window.createQuickPick();
+  list.title = "What changed";
+  list.placeholder = "The arrow keys go from one to the next";
+  list.ignoreFocusOut = true;
+  list.matchOnDetail = true;
+  list.matchOnDescription = true;
+  list.items = changes.map(({ kind, old, new: now, uri, line, page }) => {
+    const place = uri ? `${vscode.workspace.asRelativePath(vscode.Uri.parse(uri))}:${line + 1}` : `page ${page}`;
+    return {
+      label: `${kind[0].toUpperCase()}${kind.slice(1)}: ${now || old}`,
+      detail: now && old ? `Was: ${old}` : undefined,
+      description: place,
+      uri,
+      line,
+    };
+  });
+  const go = async (preserveFocus) => {
+    const one = list.activeItems[0];
+    if (one?.uri) {
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.parse(one.uri));
+      const { range } = doc.lineAt(Math.min(one.line, doc.lineCount - 1));
+      // (while the keys are the list's, the whole line, to be seen)
+      const selection = preserveFocus ? range : new vscode.Range(range.start, range.start);
+      const editor = await vscode.window.showTextDocument(doc, { viewColumn: sources, preserveFocus, selection });
+      editor.revealRange(editor.selection, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+    }
+  };
+  list.onDidChangeActive(() => void go(true).catch(() => {}));
+  list.onDidAccept(async () => {
+    await go(false).catch(() => {});
+    list.dispose();
+  });
+  list.onDidHide(() => list.dispose());
+  list.show();
+}
+
 function activate(context) {
   const column = (e) => {
     if (e?.document.uri.scheme === "file" && e.viewColumn) {
@@ -373,6 +510,8 @@ function activate(context) {
     command("flashtex.openInBrowser", told(openInBrowser)),
     command("flashtex.buildPdf", told(buildPdf)),
     ...Object.entries(EXPORTS).map(([name, [to, title]]) => command(name, told(() => exportAs(to, title)))),
+    command("flashtex.compare", told(compare)),
+    command("flashtex.pack", told(() => pack())),
     command("flashtex.newPaper", told(newPaper)),
     command("flashtex.restart", restart),
     vscode.workspace.onDidChangeConfiguration((e) => {

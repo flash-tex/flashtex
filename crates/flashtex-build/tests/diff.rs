@@ -163,7 +163,7 @@ fn one_word_changed() {
     assert_eq!(code, 1);
     assert!(out.starts_with("1 change: 1 changed\n"), "{out}");
     assert!(
-        out.contains("page 1: changed: \"fine\" → \"nice\""),
+        out.contains("page 1, new.tex:4: changed: \"fine\" → \"nice\""),
         "{out}"
     );
     assert_eq!(annots[0], ["Highlight"]);
@@ -186,7 +186,9 @@ fn a_changed_word_in_a_turned_label() {
         out.trim(),
         format!(
             "3 changes: 3 changed{}",
-            "\npage 1: changed: \"cost\" → \"income\"".repeat(3)
+            [6, 8, 10]
+                .map(|l| format!("\npage 1, new.tex:{l}: changed: \"cost\" → \"income\""))
+                .concat()
         )
     );
     assert_eq!(annots[0].len(), 3, "{annots:?}");
@@ -258,7 +260,7 @@ fn an_inserted_sentence_that_reflows_the_pages_is_one_change() {
     assert_eq!(lines.len(), 2, "{out}");
     assert_eq!(lines[0], "1 change: 1 added");
     assert!(
-        lines[1].starts_with("page 1: added: \"This sentence is brand new"),
+        lines[1].starts_with("page 1, new.tex:15: added: \"This sentence is brand new"),
         "{out}"
     );
 }
@@ -287,7 +289,10 @@ fn a_table_cell() {
     assert_eq!(code, 1);
     assert_eq!(
         out.lines().collect::<Vec<_>>(),
-        ["1 change: 1 changed", "page 1: changed: \"7\" → \"9\""]
+        [
+            "1 change: 1 changed",
+            "page 1, new.tex:7: changed: \"7\" → \"9\""
+        ]
     );
 }
 
@@ -814,9 +819,9 @@ fn unicode_mode_words_and_math() {
         out.lines().collect::<Vec<_>>(),
         [
             "3 changes: 2 changed, 1 removed",
-            "page 1: changed: \"café\" → \"bistro\"",
-            "page 1: removed: \"This sentence goes away.\"",
-            "page 1: changed: \"5\" → \"7\"",
+            "page 1, new.tex:6: changed: \"café\" → \"bistro\"",
+            "page 1, new.tex:7: removed: \"This sentence goes away.\"",
+            "page 1, new.tex:8: changed: \"5\" → \"7\"",
         ]
     );
     assert_eq!(annots[0], ["Highlight", "Text", "Highlight"]);
@@ -837,7 +842,10 @@ fn unicode_math() {
     assert_eq!(code, 1);
     assert_eq!(
         out.lines().collect::<Vec<_>>(),
-        ["1 change: 1 changed", "page 1: changed: \"+\" → \"−\""]
+        [
+            "1 change: 1 changed",
+            "page 1, new.tex:4: changed: \"+\" → \"−\""
+        ]
     );
 }
 
@@ -869,7 +877,7 @@ fn unicode_right_to_left() {
         out.lines().collect::<Vec<_>>(),
         [
             "1 change: 1 changed",
-            "page 1: changed: \"השמים\" → \"הים\""
+            "page 1, new.tex:8: changed: \"השמים\" → \"הים\""
         ]
     );
     // Arabic: joined letters, whose PDF text may be their contextual
@@ -887,7 +895,7 @@ fn unicode_right_to_left() {
         out.lines().collect::<Vec<_>>(),
         [
             "1 change: 1 changed",
-            "page 1: changed: \"السامية\" → \"الحديثة\""
+            "page 1, new.tex:8: changed: \"السامية\" → \"الحديثة\""
         ]
     );
 }
@@ -921,7 +929,7 @@ fn unicode_cjk_one_character() {
         out.lines().collect::<Vec<_>>(),
         [
             "1 change: 1 changed",
-            "page 1: changed: \"薄暗\" → \"明る\""
+            "page 1, new.tex:5: changed: \"薄暗\" → \"明る\""
         ]
     );
 }

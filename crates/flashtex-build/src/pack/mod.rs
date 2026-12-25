@@ -344,9 +344,12 @@ pub(crate) fn bibliography(blg: &str) -> Vec<String> {
 }
 
 /// Files of the project in `root` the paper does not read, but for its own
-/// PDF (`pdf`), what LaTeX makes, and hidden ones. It was typeset in
+/// PDF and what else is made of it (`job`'s), what LaTeX makes, and hidden
+/// ones. It was typeset in
 /// `copy`, `root` itself but with an overlay.
-fn unused(root: &Path, copy: &Path, plan: &Plan, pdf: &str) -> Vec<String> {
+fn unused(root: &Path, copy: &Path, plan: &Plan, job: &str) -> Vec<String> {
+    let products = [".pdf", "-diff.pdf", "-accessible.pdf", ".html", ".epub"];
+    let products = products.map(|p| root.join(format!("{job}{p}")));
     const MADE: &[&str] = &[
         "aux",
         "log",
@@ -386,7 +389,7 @@ fn unused(root: &Path, copy: &Path, plan: &Plan, pdf: &str) -> Vec<String> {
         };
         for e in list.flatten() {
             let p = e.path();
-            let hidden = e.file_name().to_string_lossy().starts_with('.') || p == root.join(pdf);
+            let hidden = e.file_name().to_string_lossy().starts_with('.') || products.contains(&p);
             // (links are not followed: no way round in circles)
             let Ok(kind) = e.file_type() else { continue };
             if hidden || out.len() >= 10_000 {
@@ -580,12 +583,7 @@ fn pack(o: &PackOpts, p: &Progress) -> Result<(), String> {
         plan.files.entry(name).or_insert((full, From::Added));
     }
 
-    let left_out = unused(
-        &mine.root,
-        &project.root,
-        &plan,
-        &format!("{}.pdf", project.jobname()),
-    );
+    let left_out = unused(&mine.root, &project.root, &plan, &project.jobname());
 
     let mut entries = Vec::new();
     for (name, (at, from)) in &plan.files {

@@ -1312,7 +1312,9 @@ impl Server {
     }
 
     /// `flashtex.export`: the document, and `{"to": "web"}` (or `pages`,
-    /// `epub`, `accessible`, which takes `headerRows` too).
+    /// `epub`; `accessible`, which takes `headerRows` too; `compare`, with
+    /// `since`, a revision of Git's, or `with`, a file; and `pack`, with
+    /// `stripComments`).
     fn export(&mut self, id: &Json, p: &Json) -> Result<(), String> {
         let given = (p.get("arguments").and_then(Json::as_array)).unwrap_or_default();
         let path = self.meant(given.first())?;
@@ -1338,6 +1340,17 @@ impl Server {
             unsaved.push((name, open.text.clone()));
         }
         let tell = o.and_then(|o| o.get("tell")).and_then(Json::as_bool);
+        let since = match o.and_then(|o| o.str_field("with")) {
+            Some(with) => export::Since::File(match with.contains("://") {
+                true => text::path(with).ok_or_else(|| format!("{with}: not a file"))?,
+                false => main.parent().unwrap_or(&main).join(with),
+            }),
+            None => {
+                let since = o.and_then(|o| o.str_field("since"));
+                export::Since::Revision(since.unwrap_or("HEAD").to_string())
+            }
+        };
+        let strip = o.and_then(|o| o.get("stripComments"));
         let rows = o.and_then(|o| o.int_field("headerRows")).unwrap_or(0);
         let asked = export::Asked {
             id: id.clone(),
@@ -1345,6 +1358,8 @@ impl Server {
             main: &main,
             unsaved,
             header_rows: rows.clamp(0, 9) as u8,
+            since,
+            strip_comments: strip.and_then(Json::as_bool) == Some(true),
             tell: tell != Some(false),
         };
         self.exports.begin(asked, &self.options.build, &self.out)

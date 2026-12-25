@@ -72,6 +72,16 @@
         "category": "FlashTeX"
       },
       {
+        "command": "flashtex.compare",
+        "title": "Compare With an Earlier Version…",
+        "category": "FlashTeX"
+      },
+      {
+        "command": "flashtex.pack",
+        "title": "Package for Submission",
+        "category": "FlashTeX"
+      },
+      {
         "command": "flashtex.restart",
         "title": "Restart",
         "category": "FlashTeX"
@@ -123,6 +133,14 @@
         },
         {
           "command": "flashtex.exportAccessible",
+          "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
+        },
+        {
+          "command": "flashtex.compare",
+          "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
+        },
+        {
+          "command": "flashtex.pack",
           "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
         }
       ]

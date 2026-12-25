@@ -1,6 +1,6 @@
 //! `flashtex.export`: the paper as it is in the editor as a file to give
-//! away, by the commands that make one (`web`, `accessible`). Each is run by
-//! itself, as from a terminal, so that it can be stopped and the typing goes
+//! away, by the commands that make one (`web`, `accessible`, `pack`, and
+//! `diff` for one that shows what changed). Each is run by itself, as from a terminal, so that it can be stopped and the typing goes
 //! on meanwhile.
 
 use super::rpc::Out;
@@ -20,6 +20,10 @@ pub enum Kind {
     Pages,
     Epub,
     Accessible,
+    /// What changed since another version, marked.
+    Compare,
+    /// The source, to submit.
+    Pack,
 }
 
 impl Kind {
@@ -29,19 +33,24 @@ impl Kind {
             "pages" => Kind::Pages,
             "epub" => Kind::Epub,
             "accessible" => Kind::Accessible,
+            "compare" => Kind::Compare,
+            "pack" => Kind::Pack,
             _ => return None,
         })
     }
 
     /// Next to the main file, as the command itself names it.
     fn target(self, main: &Path) -> PathBuf {
+        let named = |what: &str| {
+            let job = main.file_stem().unwrap_or_default().to_string_lossy();
+            main.with_file_name(format!("{job}-{what}.pdf"))
+        };
         match self {
             Kind::Web | Kind::Pages => main.with_extension("html"),
             Kind::Epub => main.with_extension("epub"),
-            Kind::Accessible => {
-                let job = main.file_stem().unwrap_or_default().to_string_lossy();
-                main.with_file_name(format!("{job}-accessible.pdf"))
-            }
+            Kind::Accessible => named("accessible"),
+            Kind::Compare => named("diff"),
+            Kind::Pack => main.with_extension("zip"),
         }
     }
 
@@ -52,6 +61,8 @@ impl Kind {
             // (only its name asks for one)
             Kind::Epub => &["web", "--progress", "-o"],
             Kind::Accessible => &["accessible", "--json", "--progress"],
+            Kind::Compare => &["diff", "--json", "--progress"],
+            Kind::Pack => &["pack", "--json", "--progress"],
         };
         let mut a: Vec<PathBuf> = said.iter().map(PathBuf::from).collect();
         if self == Kind::Epub {
@@ -70,6 +81,14 @@ struct Run {
 #[derive(Clone, Default)]
 pub struct Exports(Arc<Mutex<BTreeMap<String, Run>>>);
 
+/// Another version of the paper.
+pub enum Since {
+    /// One of Git's: a commit, a tag, a branch.
+    Revision(String),
+    /// A main file, or the folder of one.
+    File(PathBuf),
+}
+
 /// One to be made.
 pub struct Asked<'a> {
     pub id: Json,
@@ -80,6 +99,10 @@ pub struct Asked<'a> {
     pub unsaved: Vec<(String, String)>,
     /// So many first rows of each table are its headings (`accessible`).
     pub header_rows: u8,
+    /// The version it is compared with (`compare`).
+    pub since: Since,
+    /// Without the comments in the source (`pack`).
+    pub strip_comments: bool,
     /// Shows the person how it ended; else only the answer says so.
     pub tell: bool,
 }
@@ -92,6 +115,14 @@ impl Exports {
         run.args(a.kind.arguments(a.main));
         if a.kind == Kind::Accessible && a.header_rows > 0 {
             run.arg("--header-rows").arg(a.header_rows.to_string());
+        }
+        match &a.since {
+            _ if a.kind != Kind::Compare => {}
+            Since::Revision(r) => drop(run.arg("--git").arg(r)),
+            Since::File(f) => drop(run.arg(f)),
+        }
+        if a.kind == Kind::Pack && a.strip_comments {
+            run.arg("--strip-comments");
         }
         if !a.unsaved.is_empty() {
             run.arg("--overlay").arg(overlay(&folder.0, &a.unsaved)?);
@@ -116,12 +147,12 @@ impl Exports {
         let stopped = false;
         lock(&self.0).insert(key.clone(), Run { child, stopped });
         let (all, out) = (self.0.clone(), out.clone());
-        let (id, tell, file) = (a.id, a.tell, a.kind.target(a.main));
+        let (id, tell, file, kind) = (a.id, a.tell, a.kind.target(a.main), a.kind);
         let root = file.parent().unwrap_or(&file).to_path_buf();
         std::thread::spawn(move || {
             let _folder = folder;
             let news = std::thread::spawn(move || whole(stderr));
-            let left = whole(stdout);
+            let list = whole(stdout);
             let news = news.join().unwrap_or_default();
             let Some(mut run) = lock(&all).remove(&key) else {
                 return;
@@ -130,18 +161,27 @@ impl Exports {
             if run.stopped {
                 return out.refuse(&id, -32800, "stopped");
             }
-            match told(&news) {
-                Ok(said) => {
-                    let left = left_to_do(&left, &root);
+            let ended = match kind {
+                Kind::Pack => packed(&list, &news).map(|left| (Vec::new(), left)),
+                Kind::Compare => told(&news).map(|said| (said, changes(&list, &root))),
+                _ => told(&news).map(|said| (said, left_to_do(&list, &root))),
+            };
+            match ended {
+                Ok((said, left)) => {
                     if tell {
-                        let (level, text) = shown(&file, &said, &left);
+                        let (level, text) = shown(kind, &file, &said, &left);
                         out.say(level, &text);
                     }
+                    let key = if kind == Kind::Compare {
+                        "changes"
+                    } else {
+                        "left"
+                    };
                     let list = |l: Vec<String>| Json::Arr(l.into_iter().map(s).collect());
                     let of = obj([
                         ("uri", s(text::uri(&file))),
                         ("said", list(said)),
-                        ("left", Json::Arr(left.into_iter().map(|l| l.1).collect())),
+                        (key, Json::Arr(left.into_iter().map(|l| l.1).collect())),
                     ]);
                     out.answer(&id, of);
                 }
@@ -217,7 +257,14 @@ fn told(news: &str) -> Result<Vec<String>, String> {
             }
             continue;
         };
-        let stage = ["web: ", "accessible: ", "classic mode (", "unicode mode ("];
+        let stage = [
+            "web: ",
+            "accessible: ",
+            "diff: ",
+            "pack: ",
+            "classic mode (",
+            "unicode mode (",
+        ];
         if l.starts_with("wrote ") {
             wrote = true;
         } else if wrote {
@@ -264,6 +311,73 @@ fn left_to_do(json: &str, root: &Path) -> Vec<(String, Json)> {
     json.lines().filter_map(of).collect()
 }
 
+/// What `diff` found, but what only moved: each as a line, and with its
+/// place for a program.
+fn changes(json: &str, root: &Path) -> Vec<(String, Json)> {
+    let of = |l: &str| {
+        let j = Json::parse(l).ok()?;
+        let kind = j.str_field("kind").filter(|k| *k != "moved")?;
+        let (old, new) = (j.str_field("old")?, j.str_field("new")?);
+        let quoted = |t: &str| match t.char_indices().nth(60) {
+            Some((n, _)) => format!("“{}…”", t[..n].trim_end()),
+            None => format!("“{t}”"),
+        };
+        let what = match (old, new) {
+            ("", t) | (t, "") => quoted(t),
+            (old, new) => format!("{} → {}", quoted(old), quoted(new)),
+        };
+        let page = j.int_field("page")?;
+        let mut to = vec![("kind", s(kind)), ("old", s(old)), ("new", s(new))];
+        to.push(("page", Json::Int(page)));
+        let mut at = format!("page {page}");
+        if let (Some(f), Some(l)) = (j.str_field("file"), j.int_field("line")) {
+            to.push(("uri", s(text::uri(&root.join(f)))));
+            to.push(("line", Json::Int(l - 1)));
+            at = format!("{f}:{l}");
+        }
+        let to = to.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        Some((format!("{at}: {kind}: {what}"), Json::Obj(to)))
+    };
+    json.lines().filter_map(of).collect()
+}
+
+/// What `pack` says of the archive it wrote, and what to look at in it.
+fn packed(json: &str, news: &str) -> Result<Vec<(String, Json)>, String> {
+    let Ok(j) = Json::parse(json.trim()) else {
+        return Err(told(news).err().unwrap_or_default());
+    };
+    let names = |key: &str| -> Vec<&str> {
+        let list = j.get(key).and_then(Json::as_array).unwrap_or_default();
+        list.iter().filter_map(Json::as_str).collect()
+    };
+    let mut left = Vec::new();
+    let mut put = |kind: &str, message: String| {
+        let of = obj([("kind", s(kind)), ("message", s(&message))]);
+        left.push((message, of));
+    };
+    for w in names("warnings") {
+        match w.split_once("; --strip-comments") {
+            Some((w, _)) => put("comments", w.to_string()),
+            None => put("warning", w.to_string()),
+        }
+    }
+    let unused = names("left_out");
+    if !unused.is_empty() {
+        let some = unused[..unused.len().min(3)].join(", ");
+        let more = match unused.len() {
+            0..=3 => String::new(),
+            n => format!(" and {} more", n - 3),
+        };
+        let what = "not in it, because the paper does not use";
+        let what = format!(
+            "{what} {}: {some}{more}",
+            if unused.len() == 1 { "it" } else { "them" }
+        );
+        put("unused", what);
+    }
+    Ok(left)
+}
+
 /// A remark that names an option of the command line, for one who has none.
 fn in_an_editor(message: &str) -> String {
     (message.replace(" give it one, or --title", " give it one")).replace(
@@ -274,11 +388,17 @@ fn in_an_editor(message: &str) -> String {
 
 /// How it ended, for the person: news, or a warning with what is to be seen
 /// to.
-fn shown(file: &Path, said: &[String], left: &[(String, Json)]) -> (i64, String) {
+fn shown(kind: Kind, file: &Path, said: &[String], left: &[(String, Json)]) -> (i64, String) {
     let mut lines = vec![format!("FlashTeX wrote {}", file.display())];
     lines.extend(said.iter().cloned());
+    let news = lines.len() == 1 && kind == Kind::Compare;
     match left.len() {
+        0 if kind == Kind::Compare => lines.push("Nothing changed.".into()),
         0 => {}
+        1 if kind == Kind::Compare => lines.push("1 change:".into()),
+        n if kind == Kind::Compare => lines.push(format!("{n} changes:")),
+        1 if kind == Kind::Pack => lines.push("1 thing to know:".into()),
+        n if kind == Kind::Pack => lines.push(format!("{n} things to know:")),
         1 => lines.push("1 thing is left for you to do:".into()),
         n => lines.push(format!("{n} things are left for you to do:")),
     }
@@ -286,7 +406,8 @@ fn shown(file: &Path, said: &[String], left: &[(String, Json)]) -> (i64, String)
     if left.len() > 8 {
         lines.push("…".into());
     }
-    (if lines.len() > 1 { 2 } else { 3 }, lines.join("\n"))
+    let level = if lines.len() > 1 && !news { 2 } else { 3 };
+    (level, lines.join("\n"))
 }
 
 #[cfg(test)]
@@ -332,9 +453,48 @@ mod tests {
         let uri = text::uri(&root.join("ch/a.tex"));
         assert_eq!(left[1].1.str_field("uri"), Some(&*uri));
         let file = Path::new("a.pdf");
-        let (level, text) = shown(file, &[], &left);
+        let (level, text) = shown(Kind::Accessible, file, &[], &left);
         assert_eq!(level, 2);
         assert!(text.contains("3 things are left"), "{text}");
-        assert_eq!(shown(file, &[], &[]), (3, "FlashTeX wrote a.pdf".into()));
+        let none = shown(Kind::Web, file, &[], &[]);
+        assert_eq!(none, (3, "FlashTeX wrote a.pdf".into()));
+    }
+
+    #[test]
+    fn what_changed() {
+        let json = "{\"kind\":\"changed\",\"page\":2,\"boxes\":[],\"old\":\"7\",\"new\":\"9\",\"file\":\"ch/a.tex\",\"line\":3}\n\
+            {\"kind\":\"removed\",\"page\":1,\"boxes\":[],\"old\":\"gone\",\"new\":\"\"}\n\
+            {\"kind\":\"moved\",\"page\":1,\"boxes\":[],\"old\":\"x\",\"new\":\"x\"}\n";
+        let left = changes(json, &std::env::temp_dir());
+        let lines: Vec<_> = left.iter().map(|l| l.0.as_str()).collect();
+        assert_eq!(
+            lines,
+            ["ch/a.tex:3: changed: “7” → “9”", "page 1: removed: “gone”"]
+        );
+        assert_eq!(left[0].1.int_field("line"), Some(2));
+        let (level, text) = shown(Kind::Compare, Path::new("a.pdf"), &[], &left);
+        assert_eq!(level, 3);
+        assert!(text.contains("2 changes:"), "{text}");
+        let same = shown(Kind::Compare, Path::new("a.pdf"), &[], &[]);
+        assert!(same.1.contains("Nothing changed"), "{same:?}");
+    }
+
+    #[test]
+    fn what_a_pack_says() {
+        let json = "{\"archive\":\"/p/a.zip\",\"left_out\":[\"a\",\"b\",\"c\",\"d\"],\"warnings\":\
+            [\"odd\",\"the source still has 2 comments anyone who gets it can read; --strip-comments takes them out\"]}\n";
+        let left = packed(json, "").unwrap();
+        let lines: Vec<_> = left.iter().map(|l| l.0.as_str()).collect();
+        assert_eq!(
+            lines,
+            [
+                "odd",
+                "the source still has 2 comments anyone who gets it can read",
+                "not in it, because the paper does not use them: a, b, c and 1 more"
+            ]
+        );
+        assert_eq!(left[1].1.str_field("kind"), Some("comments"));
+        let no = packed("", "flashtex: pack: typesetting\nflashtex: no\n");
+        assert_eq!(no, Err("no".into()));
     }
 }
