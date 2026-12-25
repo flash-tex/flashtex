@@ -4,7 +4,9 @@
 use super::cfmt;
 use super::fonts::{Fonts, GlyphNames, NOTDEF};
 use crate::generated::Globals;
-use std::collections::BTreeMap;
+use crate::persist::Codec;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 
 const UNI_UNDEF: i64 = -1;
 /// A string allocated by `deftounicode`.
@@ -25,11 +27,82 @@ crate::codec_struct!(Gu { code, unicode_seq });
 pub struct State {
     /// `glyph_unicode_tree`; `None` until the first `\pdfglyphtounicode`.
     tree: Option<BTreeMap<Vec<u8>, Gu>>,
+    /// The tree's fingerprint (`fingerprint`), kept as it changes: part of
+    /// the key of [`CMAPS`]. Not persisted; made again from the tree.
+    fp: [u64; 2],
 }
 
 // Checkpoint registration (crate::checkpoint): the state is cloned at a
-// checkpoint and persisted with a snapshot.
-crate::codec_struct!(State { tree });
+// checkpoint and persisted with a snapshot (the tree alone, as
+// `codec_struct!(State { tree })` would write it).
+impl Codec for State {
+    fn enc(&self, w: &mut Vec<u8>) {
+        self.tree.enc(w);
+    }
+    fn dec(r: &mut crate::persist::Reader) -> Result<Self, String> {
+        let tree: Option<BTreeMap<Vec<u8>, Gu>> = Codec::dec(r)?;
+        let fp = fingerprint(tree.as_ref());
+        Ok(State { tree, fp })
+    }
+}
+
+/// One entry's part of a tree's fingerprint.
+fn entry_hash(name: &[u8], gu: &Gu) -> [u64; 2] {
+    let mut b = Vec::with_capacity(name.len() + 32);
+    name.to_vec().enc(&mut b);
+    gu.enc(&mut b);
+    crate::persist::hash128(&b)
+}
+
+fn xor(a: &mut [u64; 2], b: [u64; 2]) {
+    a[0] ^= b[0];
+    a[1] ^= b[1];
+}
+
+/// A tree's fingerprint: the XOR of its entries' hashes (`entry_hash`), so
+/// that an insertion changes it without a walk of the tree.
+fn fingerprint(tree: Option<&BTreeMap<Vec<u8>, Gu>>) -> [u64; 2] {
+    let mut fp = [0; 2];
+    for (k, v) in tree.into_iter().flatten() {
+        xor(&mut fp, entry_hash(k, v));
+    }
+    fp
+}
+
+/// The CMaps `write_tounicode` wrote in this process: by the tree's
+/// fingerprint, the TFM name and the CMap's name, each font's glyph names
+/// with the text it wrote, in its `pdf_printf` pieces. The text is a
+/// function of these alone (`set_glyph_unicode` reads the tree, the TFM
+/// name and a glyph name), so a hit writes the same bytes by the same
+/// calls. A resident host writes every font's CMap again at every
+/// keystroke (`\end{document}` always re-runs, DESIGN.md §5.3).
+type CmapKey = ([u64; 2], Vec<u8>, Vec<u8>);
+type Cmaps = HashMap<CmapKey, Vec<(GlyphNames, Arc<Vec<Vec<u8>>>)>>;
+static CMAPS: Mutex<Option<(Cmaps, usize)>> = Mutex::new(None);
+
+/// The bytes of CMap text kept, at most; past it the cache starts again.
+const CMAPS_LIMIT: usize = 8 << 20;
+
+fn cmap_cached(key: &CmapKey, names: &GlyphNames) -> Option<Arc<Vec<Vec<u8>>>> {
+    let c = CMAPS.lock().unwrap_or_else(|e| e.into_inner());
+    let (map, _) = c.as_ref()?;
+    map.get(key)?
+        .iter()
+        .find(|(n, _)| n == names)
+        .map(|(_, t)| Arc::clone(t))
+}
+
+fn cmap_keep(key: CmapKey, names: &GlyphNames, text: Arc<Vec<Vec<u8>>>) {
+    let size = text.iter().map(|p| p.len()).sum::<usize>() + 4096;
+    let mut c = CMAPS.lock().unwrap_or_else(|e| e.into_inner());
+    let (map, bytes) = c.get_or_insert_with(Default::default);
+    if *bytes + size > CMAPS_LIMIT {
+        map.clear();
+        *bytes = 0;
+    }
+    *bytes += size;
+    map.entry(key).or_default().push((names.clone(), text));
+}
 
 /// `isXdigit`: a digit or `A`-`F` (upper case only).
 fn is_xdigit(c: u8) -> bool {
@@ -96,6 +169,17 @@ fn is_last_byte_valid(src_code1: i32, src_code2: i32, code: i64) -> bool {
 }
 
 impl State {
+    /// An entry into the tree, in place of any with its name, with the
+    /// fingerprint kept.
+    fn insert(&mut self, name: Vec<u8>, gu: Gu) {
+        xor(&mut self.fp, entry_hash(&name, &gu));
+        let tree = self.tree.get_or_insert_with(BTreeMap::new);
+        if let Some(old) = tree.get(&name) {
+            xor(&mut self.fp, entry_hash(&name, old));
+        }
+        tree.insert(name, gu);
+    }
+
     /// `set_glyph_unicode`: the Unicode value of glyph `s` of TFM `tfmname`.
     fn set_glyph_unicode(&self, s: &[u8], tfmname: &[u8], gp: &mut Gu) {
         // skip dummy entries
@@ -172,6 +256,155 @@ impl State {
     }
 }
 
+/// `write_tounicode`'s CMap text for these glyph names, in the pieces it
+/// gives `pdf_printf`, under the CMap name `name` (`<tfmname>-<encname>`).
+fn cmap_text(tu: &State, glyph_names: &GlyphNames, tfmname: &[u8], name: &[u8]) -> Vec<Vec<u8>> {
+    let b = String::from_utf8_lossy(name).into_owned();
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    out.push(
+        format!(
+            "%!PS-Adobe-3.0 Resource-CMap\n\
+                 %%DocumentNeededResources: ProcSet (CIDInit)\n\
+                 %%IncludeResource: ProcSet (CIDInit)\n\
+                 %%BeginResource: CMap (TeX-{b}-0)\n\
+                 %%Title: (TeX-{b}-0 TeX {b} 0)\n\
+                 %%Version: 1.000\n\
+                 %%EndComments\n\
+                 /CIDInit /ProcSet findresource begin\n\
+                 12 dict begin\n\
+                 begincmap\n\
+                 /CIDSystemInfo\n\
+                 << /Registry (TeX)\n\
+                 /Ordering ({b})\n\
+                 /Supplement 0\n\
+                 >> def\n\
+                 /CMapName /TeX-{b}-0 def\n\
+                 /CMapType 2 def\n\
+                 1 begincodespacerange\n\
+                 <00> <FF>\n\
+                 endcodespacerange\n"
+        )
+        .into_bytes(),
+    );
+    // set gtab
+    let mut gtab: Vec<Gu> = vec![
+        Gu {
+            code: UNI_UNDEF,
+            unicode_seq: None
+        };
+        257
+    ];
+    for (i, g) in gtab.iter_mut().enumerate().take(256) {
+        tu.set_glyph_unicode(&glyph_names[i], tfmname, g);
+    }
+    // set range_size
+    let mut range_size = [0i32; 257];
+    let mut i = 0usize;
+    while i < 256 {
+        let c = gtab[i].code;
+        if c == UNI_STRING || c == UNI_EXTRA_STRING {
+            range_size[i] = 1; // single entry
+            i += 1;
+        } else if c == UNI_UNDEF {
+            range_size[i] = 0; // no entry
+            i += 1;
+        } else {
+            // gtab[i].code >= 0
+            let j = i;
+            while i < 256
+                && gtab[i + 1].code >= 0
+                && gtab[i].code + 1 == gtab[i + 1].code
+                && is_last_byte_valid(j as i32, i as i32, gtab[i].code)
+            {
+                i += 1;
+            }
+            // at this point i is the last entry of the subrange
+            i += 1; // move i to the next entry
+            range_size[j] = (i - j) as i32;
+        }
+    }
+    // calculate bfrange_count and bfchar_count
+    let (mut bfrange_count, mut bfchar_count) = (0i32, 0i32);
+    let mut i = 0usize;
+    while i < 256 {
+        if range_size[i] == 1 {
+            bfchar_count += 1;
+            i += 1;
+        } else if range_size[i] > 1 {
+            bfrange_count += 1;
+            i += range_size[i] as usize;
+        } else {
+            i += 1;
+        }
+    }
+    // write out bfrange
+    let mut i = 0usize;
+    loop {
+        let subrange_count = bfrange_count.min(100);
+        bfrange_count -= subrange_count;
+        out.push(format!("{subrange_count} beginbfrange\n").into_bytes());
+        for _ in 0..subrange_count {
+            while i < 256 && range_size[i] <= 1 {
+                i += 1;
+            }
+            let s = format!(
+                "<{:02X}> <{:02X}> <{}>\n",
+                i,
+                i as i32 + range_size[i] - 1,
+                utf16be_str(gtab[i].code)
+            );
+            out.push(s.into_bytes());
+            i += range_size[i] as usize;
+        }
+        out.push(b"endbfrange\n".to_vec());
+        if bfrange_count <= 0 {
+            break;
+        }
+    }
+    // write out bfchar
+    let mut i = 0usize;
+    loop {
+        let subrange_count = bfchar_count.min(100);
+        bfchar_count -= subrange_count;
+        out.push(format!("{subrange_count} beginbfchar\n").into_bytes());
+        for _ in 0..subrange_count {
+            while i < 256 {
+                if range_size[i] > 1 {
+                    i += range_size[i] as usize;
+                } else if range_size[i] == 0 {
+                    i += 1;
+                } else {
+                    break; // range_size[i] == 1
+                }
+            }
+            let c = gtab[i].code;
+            let mut s = format!("<{i:02X}> <").into_bytes();
+            if c == UNI_STRING || c == UNI_EXTRA_STRING {
+                s.extend_from_slice(gtab[i].unicode_seq.as_deref().unwrap_or_default());
+            } else {
+                s.extend_from_slice(utf16be_str(c).as_bytes());
+            }
+            s.extend_from_slice(b">\n");
+            out.push(s);
+            i += 1;
+        }
+        out.push(b"endbfchar\n".to_vec());
+        if bfchar_count <= 0 {
+            break;
+        }
+    }
+    out.push(
+        b"endcmap\n\
+              CMapName currentdict /CMap defineresource pop\n\
+              end\n\
+              end\n\
+              %%EndResource\n\
+              %%EOF\n"
+            .to_vec(),
+    );
+    out
+}
+
 impl Globals {
     /// `deftounicode` (tounicode.c): `\pdfglyphtounicode`.
     pub fn def_tounicode(&mut self, glyph: i32, unistr: i32) {
@@ -224,10 +457,7 @@ impl Globals {
         };
         self.with_fonts(|_, st| {
             // allow overriding existing entries
-            st.tu
-                .tree
-                .get_or_insert_with(BTreeMap::new)
-                .insert(buf, entry);
+            st.tu.insert(buf, entry);
         });
     }
 
@@ -265,150 +495,21 @@ impl Globals {
             }
             None => buf.extend_from_slice(b"builtin"),
         }
-        let b = String::from_utf8_lossy(&buf).into_owned();
         let objnum = self.pdf_new_objnum();
         self.pdf_begin_dict(objnum, 0);
         self.pdf_begin_stream();
-        self.pdf_printf(
-            format!(
-                "%!PS-Adobe-3.0 Resource-CMap\n\
-                 %%DocumentNeededResources: ProcSet (CIDInit)\n\
-                 %%IncludeResource: ProcSet (CIDInit)\n\
-                 %%BeginResource: CMap (TeX-{b}-0)\n\
-                 %%Title: (TeX-{b}-0 TeX {b} 0)\n\
-                 %%Version: 1.000\n\
-                 %%EndComments\n\
-                 /CIDInit /ProcSet findresource begin\n\
-                 12 dict begin\n\
-                 begincmap\n\
-                 /CIDSystemInfo\n\
-                 << /Registry (TeX)\n\
-                 /Ordering ({b})\n\
-                 /Supplement 0\n\
-                 >> def\n\
-                 /CMapName /TeX-{b}-0 def\n\
-                 /CMapType 2 def\n\
-                 1 begincodespacerange\n\
-                 <00> <FF>\n\
-                 endcodespacerange\n"
-            )
-            .as_bytes(),
-        );
-        // set gtab
-        let mut gtab: Vec<Gu> = vec![
-            Gu {
-                code: UNI_UNDEF,
-                unicode_seq: None
-            };
-            257
-        ];
-        for (i, g) in gtab.iter_mut().enumerate().take(256) {
-            st.tu.set_glyph_unicode(&glyph_names[i], tfmname, g);
+        let key = (st.tu.fp, tfmname.to_vec(), buf);
+        let text = match cmap_cached(&key, glyph_names) {
+            Some(t) => t,
+            None => {
+                let t = Arc::new(cmap_text(&st.tu, glyph_names, tfmname, &key.2));
+                cmap_keep(key, glyph_names, Arc::clone(&t));
+                t
+            }
+        };
+        for piece in text.iter() {
+            self.pdf_printf(piece);
         }
-        // set range_size
-        let mut range_size = [0i32; 257];
-        let mut i = 0usize;
-        while i < 256 {
-            let c = gtab[i].code;
-            if c == UNI_STRING || c == UNI_EXTRA_STRING {
-                range_size[i] = 1; // single entry
-                i += 1;
-            } else if c == UNI_UNDEF {
-                range_size[i] = 0; // no entry
-                i += 1;
-            } else {
-                // gtab[i].code >= 0
-                let j = i;
-                while i < 256
-                    && gtab[i + 1].code >= 0
-                    && gtab[i].code + 1 == gtab[i + 1].code
-                    && is_last_byte_valid(j as i32, i as i32, gtab[i].code)
-                {
-                    i += 1;
-                }
-                // at this point i is the last entry of the subrange
-                i += 1; // move i to the next entry
-                range_size[j] = (i - j) as i32;
-            }
-        }
-        // calculate bfrange_count and bfchar_count
-        let (mut bfrange_count, mut bfchar_count) = (0i32, 0i32);
-        let mut i = 0usize;
-        while i < 256 {
-            if range_size[i] == 1 {
-                bfchar_count += 1;
-                i += 1;
-            } else if range_size[i] > 1 {
-                bfrange_count += 1;
-                i += range_size[i] as usize;
-            } else {
-                i += 1;
-            }
-        }
-        // write out bfrange
-        let mut i = 0usize;
-        loop {
-            let subrange_count = bfrange_count.min(100);
-            bfrange_count -= subrange_count;
-            self.pdf_printf(format!("{subrange_count} beginbfrange\n").as_bytes());
-            for _ in 0..subrange_count {
-                while i < 256 && range_size[i] <= 1 {
-                    i += 1;
-                }
-                let s = format!(
-                    "<{:02X}> <{:02X}> <{}>\n",
-                    i,
-                    i as i32 + range_size[i] - 1,
-                    utf16be_str(gtab[i].code)
-                );
-                self.pdf_printf(s.as_bytes());
-                i += range_size[i] as usize;
-            }
-            self.pdf_printf(b"endbfrange\n");
-            if bfrange_count <= 0 {
-                break;
-            }
-        }
-        // write out bfchar
-        let mut i = 0usize;
-        loop {
-            let subrange_count = bfchar_count.min(100);
-            bfchar_count -= subrange_count;
-            self.pdf_printf(format!("{subrange_count} beginbfchar\n").as_bytes());
-            for _ in 0..subrange_count {
-                while i < 256 {
-                    if range_size[i] > 1 {
-                        i += range_size[i] as usize;
-                    } else if range_size[i] == 0 {
-                        i += 1;
-                    } else {
-                        break; // range_size[i] == 1
-                    }
-                }
-                let c = gtab[i].code;
-                let mut s = format!("<{i:02X}> <").into_bytes();
-                if c == UNI_STRING || c == UNI_EXTRA_STRING {
-                    s.extend_from_slice(gtab[i].unicode_seq.as_deref().unwrap_or_default());
-                } else {
-                    s.extend_from_slice(utf16be_str(c).as_bytes());
-                }
-                s.extend_from_slice(b">\n");
-                self.pdf_printf(&s);
-                i += 1;
-            }
-            self.pdf_printf(b"endbfchar\n");
-            if bfchar_count <= 0 {
-                break;
-            }
-        }
-        self.pdf_printf(
-            b"endcmap\n\
-              CMapName currentdict /CMap defineresource pop\n\
-              end\n\
-              end\n\
-              %%EndResource\n\
-              %%EOF\n",
-        );
         self.pdf_end_stream();
         objnum
     }
@@ -489,6 +590,45 @@ impl Globals {
                 },
             );
         }
-        self.with_fonts(|_, st| st.tu.tree = Some(tree));
+        self.with_fonts(|_, st| {
+            st.tu.fp = fingerprint(Some(&tree));
+            st.tu.tree = Some(tree);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gu(code: i64, seq: Option<&[u8]>) -> Gu {
+        Gu {
+            code,
+            unicode_seq: seq.map(|s| s.to_vec()),
+        }
+    }
+
+    /// The fingerprint kept through insertions is the tree's, whatever the
+    /// order and however often an entry is replaced; it tells trees apart
+    /// that differ in one value; and a persisted state comes back with it.
+    #[test]
+    fn the_kept_fingerprint_is_the_trees() {
+        let mut a = State::default();
+        a.insert(b"alpha".to_vec(), gu(0x3B1, None));
+        a.insert(b"ff".to_vec(), gu(UNI_STRING, Some(b"00660066")));
+        a.insert(b"alpha".to_vec(), gu(0x391, None));
+        a.insert(b"alpha".to_vec(), gu(0x3B1, None));
+        let mut b = State::default();
+        b.insert(b"ff".to_vec(), gu(UNI_STRING, Some(b"00660066")));
+        b.insert(b"alpha".to_vec(), gu(0x3B1, None));
+        assert_eq!(a.fp, fingerprint(a.tree.as_ref()));
+        assert_eq!(a.fp, b.fp);
+        b.insert(b"alpha".to_vec(), gu(0x391, None));
+        assert_eq!(b.fp, fingerprint(b.tree.as_ref()));
+        assert_ne!(a.fp, b.fp);
+        let mut w = Vec::new();
+        a.enc(&mut w);
+        let mut r = crate::persist::Reader::new(&w);
+        assert_eq!(State::dec(&mut r).unwrap().fp, a.fp);
     }
 }

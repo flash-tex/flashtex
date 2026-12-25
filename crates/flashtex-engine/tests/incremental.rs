@@ -335,6 +335,67 @@ fn check_against_mode(
     }
 }
 
+/// TOUNICODE-CACHE: the `/ToUnicode` CMaps a resident host keeps across
+/// runs (`pdftex::tounicode`'s cache) are the ones a scratch run writes:
+/// after an edit of the body (the same glyph-to-Unicode table, so the kept
+/// CMaps) and after one of a `\pdfglyphtounicode` in the preamble (another
+/// table, so the CMaps are made again), then back.
+#[test]
+fn the_kept_tounicode_cmaps_follow_the_glyph_table() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("tounicode");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str, uni: &str| -> String {
+        format!(
+            "\\pdfgentounicode=1\n\\input glyphtounicode\n\\pdfglyphtounicode{{a}}{{{uni}}}\n\
+             \\documentclass{{article}}\n\\begin{{document}}\n{}\\textbf{{bold}} \\textit{{it}}\n\\end{{document}}\n",
+            paras(0, 8, word)
+        )
+    };
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..2 {
+        compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc("alpha", "0061"))],
+            "settle",
+        );
+    }
+    let pdf = |dir: &Path| std::fs::read(dir.join("doc.pdf")).unwrap();
+    let before = pdf(&dir);
+    compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("alpxha", "0061"))],
+        "body",
+    );
+    compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("alpxha", "0062"))],
+        "table",
+    );
+    let other = pdf(&dir);
+    compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("alpha", "0061"))],
+        "back",
+    );
+    assert_eq!(pdf(&dir), before, "back: the PDF is not the first one");
+    // (the table's change reached the CMap: `a` maps to U+0062 there)
+    let has = |p: &[u8], s: &[u8]| p.windows(s.len()).any(|w| w == s);
+    assert!(has(&other, b"<61> <0062>") && !has(&before, b"<61> <0062>"));
+}
+
 #[test]
 fn a_failed_run_then_a_revert() {
     let Some(e) = env() else {
