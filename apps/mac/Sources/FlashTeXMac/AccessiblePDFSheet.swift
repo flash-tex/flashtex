@@ -72,7 +72,7 @@ final class AccessiblePDFState {
         shown = true
         if isRunning { return }
         refusal = Self.refusalReason(for: model)
-        let now = mainURL(model)
+        let now = Self.mainURL(model)
         if now != paper { choices = AccessiblePDF.Choices() }
         if refusal == nil, case .done = phase, now == paper { return }
         paper = now
@@ -102,7 +102,7 @@ final class AccessiblePDFState {
     func again() {
         guard let model, !isRunning else { return }
         note = nil
-        saysItself = AccessiblePDF.saysItself(mainText(model))
+        saysItself = AccessiblePDF.saysItself(Self.mainText(model))
         phase = .choosing
     }
 
@@ -116,12 +116,12 @@ final class AccessiblePDFState {
         return nil
     }
 
-    private func mainURL(_ model: ShellModel) -> URL? {
+    static func mainURL(_ model: ShellModel) -> URL? {
         model.project.projectRoot?.appendingPathComponent(EngineV3Session.mainFile(model: model))
     }
 
     /// The main file as the editor holds it, else as saved.
-    private func mainText(_ model: ShellModel) -> String {
+    static func mainText(_ model: ShellModel) -> String {
         let main = EngineV3Session.mainFile(model: model)
         if let open = model.documents.first(where: { $0.path == main }) { return open.text }
         return mainURL(model).flatMap { try? Data(contentsOf: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? ""
@@ -146,7 +146,7 @@ final class AccessiblePDFState {
     func start(to destination: URL) {
         guard let model, !isRunning else { return }
         refusal = Self.refusalReason(for: model)
-        guard refusal == nil, let paper = mainURL(model) else { return }
+        guard refusal == nil, let paper = Self.mainURL(model) else { return }
         let main = EngineV3Session.mainFile(model: model)
         let mode = EngineV3Session.mode(model, main: main).mode
         guard let cli = cliOverride ?? EngineV3.locateCLI() else {
@@ -335,7 +335,8 @@ struct AccessiblePDFSheet: View {
     }
 }
 
-private struct AccessiblePDFNote: View {
+/// A small explanation in an export sheet (WebExportSheet.swift too).
+struct AccessiblePDFNote: View {
     let text: String
     init(_ text: String) { self.text = text }
 

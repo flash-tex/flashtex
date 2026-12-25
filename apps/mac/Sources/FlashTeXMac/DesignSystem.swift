@@ -514,6 +514,9 @@ enum DS {
         /// File > Export Accessible PDF…: the sheet, and its list.
         static let accessibleSheetWidth: CGFloat = 560
         static let accessibleListHeight: CGFloat = 300
+        /// File > Export as Web Page or E-Book…: the sheet, and what is said of the file.
+        static let webExportSheetWidth: CGFloat = 520
+        static let webExportListHeight: CGFloat = 160
         /// The v2 pane's inline diagnostics strip.
         static let v2DiagnosticsMaxHeight: CGFloat = 160
     }

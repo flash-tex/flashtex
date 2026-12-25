@@ -208,3 +208,50 @@ fn what_it_refuses() {
         assert_eq!(web(&host, &d, args).0, Some(2));
     }
 }
+
+/// The text of an editor, not saved yet, as each kind of file.
+#[test]
+fn text_that_is_not_saved() {
+    let Some(host) = ready() else { return };
+    let d = dir("overlay");
+    let typed = "\\documentclass{article}\n\\title{Typed}\n\\begin{document}\n\\input{part}\n\\nope\n\\end{document}\n";
+    put(
+        &d,
+        &[
+            ("p.tex", "saved, and no paper"),
+            ("part.tex", "The part.\n"),
+            ("new/p", typed),
+        ],
+    );
+    let entry = format!("p.tex\0{}\0", d.join("new/p").display());
+    std::fs::write(d.join("new/list"), entry).unwrap();
+    for (name, more) in [
+        ("p.html", &["--reflow"][..]),
+        ("p.html", &[]),
+        ("x.epub", &[]),
+    ] {
+        let mut args = vec!["p.tex", "--progress", "--overlay", "new/list"];
+        args.extend(more);
+        if name == "x.epub" {
+            args.extend(["-o", name]);
+        }
+        let (code, said) = web(&host, &d, &args);
+        assert_eq!(code, Some(1), "{args:?}: {said}");
+        for l in [
+            "web: typesetting\n",
+            "web: reading\n",
+            "1 error(s)",
+            "p.tex:5:1: error: ",
+        ] {
+            assert!(said.contains(l), "{args:?}: {l}: {said}");
+        }
+        let made = std::fs::read(d.join(name)).unwrap();
+        if name == "p.html" {
+            let html = String::from_utf8(made).unwrap();
+            assert!(html.contains("<title>Typed</title>"), "{args:?}");
+            assert!(html.contains("The part."), "{args:?}");
+        }
+    }
+    let saved = std::fs::read_to_string(d.join("p.tex")).unwrap();
+    assert_eq!(saved, "saved, and no paper");
+}

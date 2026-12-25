@@ -16,32 +16,50 @@
 
 use super::doc::{Doc, Kept};
 use super::{escaped, svg, talk, with_show};
+use crate::diff::overlay;
 use crate::lsp::{index, words};
-use crate::{compile, flow, progress, usage, Keep, Opts, Progress, Session};
+use crate::{compile, flow, progress, usage, Keep, Opts, Progress, Project, Session, WorkDir};
 use flashtex_display_list::json::Json;
 use hayro_svg::hayro_interpret::hayro_syntax::object::{self, Dict, Object};
 use hayro_svg::hayro_interpret::hayro_syntax::Pdf;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 const PAGE: &str = include_str!("web.html");
 
+/// What `web` takes that `build` does not.
+#[derive(Default)]
+pub struct Asked {
+    pub title: Option<String>,
+    pub lang: Option<String>,
+    notes: bool,
+    /// `--overlay LIST`: files of the project replaced, as `diff` has it.
+    pub overlay: Option<PathBuf>,
+    /// `--progress`: a line on stderr when a stage begins, for a program.
+    pub stages: bool,
+}
+
 pub fn run(args: &[String]) -> ExitCode {
     let mut rest = Vec::new();
-    let (mut title, mut notes) = (None, false);
-    let (mut reflow, mut lang) = (false, None);
+    let (mut web, mut reflow) = (Asked::default(), false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--title" => match it.next() {
-                Some(t) => title = Some(t.clone()),
+                Some(t) => web.title = Some(t.clone()),
                 None => return usage("--title needs a title"),
             },
-            "--notes" => notes = true,
+            "--notes" => web.notes = true,
+            "--progress" => web.stages = true,
+            "--overlay" => match it.next() {
+                Some(list) => web.overlay = Some(list.into()),
+                None => return usage("--overlay needs a list file"),
+            },
             "--reflow" => reflow = true,
             "--lang" => match it.next().map(|l| crate::access::language_tag(l)) {
-                Some(Ok(l)) => lang = Some(l),
+                Some(Ok(l)) => web.lang = Some(l),
                 Some(Err(e)) => return usage(&e),
                 None => return usage("--lang needs a language, like en-GB"),
             },
@@ -54,16 +72,16 @@ pub fn run(args: &[String]) -> ExitCode {
         Err(e) => return usage(&e),
     };
     let reflow = reflow || flow::is_epub(&o);
-    if reflow && notes {
+    if reflow && web.notes {
         return usage("--notes is for pages: not with --reflow or an .epub");
     }
-    if lang.is_some() && !reflow {
+    if web.lang.is_some() && !reflow {
         return usage("--lang goes with --reflow or an .epub");
     }
     let p = Progress::new(progress::Mode::detect(o.progress, o.quiet));
     let made = match reflow {
-        true => flow::write(&o, title, lang, ours, &p),
-        false => Session::open(&o, false, &p).and_then(|mut s| write(&mut s, &o, title, notes, &p)),
+        true => flow::write(&o, &web, ours, &p),
+        false => write(&o, &web, &p),
     };
     p.end();
     made.unwrap_or_else(|e| {
@@ -72,16 +90,11 @@ pub fn run(args: &[String]) -> ExitCode {
     })
 }
 
-fn write(
-    s: &mut Session,
-    o: &Opts,
-    title: Option<String>,
-    with_notes: bool,
-    p: &Progress,
-) -> Result<ExitCode, String> {
+fn write(o: &Opts, web: &Asked, p: &Progress) -> Result<ExitCode, String> {
+    let mine = Project::resolve(o.target.as_deref())?;
     let target = match &o.out {
         Some(out) => out.clone(),
-        None => s.project.target(None).with_extension("html"),
+        None => mine.target(None).with_extension("html"),
     };
     // (a page of the same name may be someone's work)
     if o.out.is_none() && std::fs::read(&target).is_ok_and(|b| !ours(&b)) {
@@ -90,13 +103,29 @@ fn write(
             target.display()
         ));
     }
+    let (copy, mut o) = (WorkDir::new()?, o.clone());
+    if let Some(list) = &web.overlay {
+        let list = std::fs::read(list).map_err(|e| format!("{}: {e}", list.display()))?;
+        o.project = Some(Project {
+            root: overlay::shadow(&mine.root, &overlay::parse(&list)?, &copy.0.join("p"))?,
+            main: mine.main.clone(),
+        });
+    }
+    let stage = |what: &str| {
+        if web.stages && !o.quiet {
+            eprintln!("flashtex: web: {what}");
+        }
+    };
+    stage("typesetting");
+    let s = &mut Session::open(&o, false, p)?;
     let mut told = Kept::default();
-    let first = s.settle(o, p, Keep::Pages(&mut told))?;
+    let first = s.settle(&o, p, Keep::Pages(&mut told))?;
     let doc = exported(s, told, p)?;
+    stage("reading");
     let pdf = doc.pdf.as_ref().ok_or("TeX made no PDF")?;
     let main = std::fs::read(s.project.root.join(&s.project.main)).unwrap_or_default();
     let main = String::from_utf8_lossy(&main);
-    let title = title
+    let title = (web.title.clone())
         .or_else(|| pdf.metadata().title.as_deref().map(text))
         .filter(|t| !t.trim().is_empty())
         .or_else(|| index::title(&main))
@@ -114,7 +143,7 @@ fn write(
         pdf,
         &title,
         lang.as_deref(),
-        if with_notes { &notes } else { &[] },
+        if web.notes { &notes } else { &[] },
     );
     std::fs::write(&target, &html).map_err(|e| format!("{}: {e}", target.display()))?;
     p.end();
@@ -132,11 +161,11 @@ fn write(
             }
         );
         // (whoever gets the page could read them)
-        if some && !with_notes {
+        if some && !web.notes {
             eprintln!(
                 "flashtex: the notes for the speaker are not in it (--notes puts them there)"
             );
-        } else if with_notes && !some {
+        } else if web.notes && !some {
             eprintln!("flashtex: no slide has a \\note for the speaker");
         }
     }

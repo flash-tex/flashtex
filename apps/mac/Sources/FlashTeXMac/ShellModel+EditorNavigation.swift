@@ -492,6 +492,7 @@ struct EditorNavigationSheets: ViewModifier {
             .sheet(isPresented: Binding(get: { model.compare.shown }, set: { if !$0 { model.compare.close() } })) { CompareSheet().environment(model) } // File > Compare With… (CompareVersions.swift)
             .sheet(isPresented: Binding(get: { model.proofread.shown }, set: { if !$0 { model.proofread.close() } })) { ProofreadSheet().environment(model) } // File > Check Before Submitting… (ProofreadSheet.swift)
             .sheet(isPresented: Binding(get: { model.accessiblePDF.shown }, set: { if !$0 { model.accessiblePDF.close() } })) { AccessiblePDFSheet().environment(model) } // File > Export Accessible PDF… (AccessiblePDFSheet.swift)
+            .sheet(isPresented: Binding(get: { model.webExport.shown }, set: { if !$0 { model.webExport.close() } })) { WebExportSheet().environment(model) } // File > Export as Web Page or E-Book… (WebExportSheet.swift)
             .sheet(isPresented: Binding(get: { model.submissionPackage.shown }, set: { if !$0 { model.submissionPackage.close() } })) { PackageSheet().environment(model) } // File > Package for Submission… (PackageSubmission.swift)
             .sheet(isPresented: Binding(get: { model.versionHistory.shown }, set: { if !$0 { model.versionHistory.close() } })) { VersionHistorySheet().environment(model) } // File > Version History… (VersionHistorySheet.swift)
             .sheet(isPresented: $model.editorNavigation.wrapShown) { WrapEnvironmentSheet().environment(model) }

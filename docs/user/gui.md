@@ -753,6 +753,31 @@ runs `flashtex accessible`; see [the command line](compiler.md#an-accessible-pdf
 Like Compare With…, it is not available for an unsaved new document, an
 untrusted project or a Live Share session.
 
+## A web page or an e-book
+
+*File › Export as Web Page or E-Book…* (also in the command palette) saves the
+paper, with your unsaved changes, as one file to read on a screen:
+
+- **a web page, as text that fits the screen**: easy to read on a phone, light
+  or dark, with formulas and pictures drawn as in the PDF and the contents,
+  references and footnotes as links;
+- **an e-book** (EPUB), for an e-reader or a books app;
+- **a web page with the pages as in the PDF**, from which slides can also be
+  [shown full screen](compiler.md#as-a-web-page). The speaker's notes go into
+  it only when you tick the box: whoever has the file can read them.
+
+Give a title or a language (as a tag, like `en-GB`) where the paper does not
+say its own. Once saved, *Open* shows the file, and the sheet lists LaTeX's
+errors and anything that could not be put in it. The paper itself is not
+changed.
+
+The first two are made as the accessible PDF is, with LaTeX's own tags: they
+need TeX Live 2025 or later, take longer for a paper with many formulas, and
+are not for Beamer's slides, which are exported as pages. It runs `flashtex
+web`; see [the command line](compiler.md#as-a-web-page). Like Compare With…, it
+is not available for an unsaved new document, an untrusted project or a Live
+Share session.
+
 ## Packaging a paper for submission
 
 *File › Package for Submission…* (also in the command palette) saves the
@@ -948,6 +973,7 @@ not shared** each one left out and why.
 | ⌘. | Stop compile |
 | ⌘⇧E | Export PDF… (the engine's PDF) |
 | File › Export Accessible PDF… | A tagged PDF for screen readers, and what is left for you to add (see *An accessible PDF*) |
+| File › Export as Web Page or E-Book… | The paper to read on a phone, an e-reader or in a browser (see *A web page or an e-book*) |
 | ⌘P | Print… (the same bytes) |
 | ⌃⌘P | Present: the PDF as slides (see *Presenting slides*) |
 | File › Compare With… | The editor's text against the last commit, another commit, or another file or folder, the changes listed beside the marked PDF (see *Comparing with an earlier version*) |

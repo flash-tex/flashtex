@@ -14,7 +14,7 @@ mod tree;
 use crate::access::{pdf, tagged, AccessOpts};
 use crate::diff::{pdfdoc::walk, pdftext};
 use crate::lsp::index;
-use crate::preview::{escaped, svg};
+use crate::preview::{escaped, svg, web};
 use crate::{Opts, Progress};
 use hayro_svg::hayro_interpret::hayro_syntax::Pdf;
 use html::{Heading, Made, Paper, Place};
@@ -55,8 +55,7 @@ pub fn is_epub(o: &Opts) -> bool {
 
 pub fn write(
     o: &Opts,
-    title: Option<String>,
-    lang: Option<String>,
+    web: &web::Asked,
     ours: impl Fn(&[u8]) -> bool,
     p: &Progress,
 ) -> Result<ExitCode, String> {
@@ -65,7 +64,9 @@ pub fn write(
         out: None,
         ..o.clone()
     };
-    access.lang = lang;
+    access.lang = web.lang.clone();
+    access.overlay = web.overlay.clone();
+    access.stages = web.stages.then_some("web");
     let t = tagged(&access, WHOLE, p)?;
     let target = match &o.out {
         Some(out) => out.clone(),
@@ -85,9 +86,9 @@ pub fn write(
         _ => None,
     };
     let (made, defs) = made(&t.paper.bytes, file)?;
-    let main = std::fs::read(t.mine.root.join(&t.mine.main)).unwrap_or_default();
+    let main = std::fs::read(t.root.join(&t.mine.main)).unwrap_or_default();
     let read = Read {
-        title: title
+        title: (web.title.clone())
             .or_else(|| made.title.clone())
             // (`$` around what is a formula in it)
             .or_else(|| of_info("Title").map(|t| t.replace('$', "")))
@@ -109,7 +110,7 @@ pub fn write(
         eprintln!(
             "flashtex: wrote {} ({}){}",
             target.display(),
-            crate::preview::web::size(bytes.len()),
+            web::size(bytes.len()),
             match errors {
                 0 => String::new(),
                 n => format!(", {n} error(s)"),
