@@ -2219,8 +2219,10 @@ impl<M: Metrics> Builder<'_, M> {
         let ctm = self.cur_ref().gs.ctm;
         let to_stream = place.then(&Mat::translate(x, y)).then(&ctm);
         let clip = ti.clip;
-        // (a BMP is an image XObject too, as main writes it)
-        let put = (raster || img.rotate == 0)
+        // (a BMP is an image XObject too, as main writes it; a rotated
+        // page's form is xdvipdfmx's when its box is at the origin, as the
+        // two /Matrix conventions then agree)
+        let put = (raster || img.rotate == 0 || (img.bbox[0] == 0.0 && img.bbox[1] == 0.0))
             .then(|| self.doc.image_names.get(&id).cloned())
             .flatten();
         let s = self.cur();
