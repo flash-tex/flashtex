@@ -148,6 +148,38 @@ final class CompareVersionsTests: XCTestCase {
         XCTAssertFalse(state.shown)
     }
 
+    func testAChangeIsGoneToAndTheAnswerStays() async throws {
+        let (m, _, old) = try project()
+        let cli = try fakeCLI(record: try temp("record"), body: """
+        printf 'fake-pdf' > "$out"
+        echo '{"kind":"changed","page":1,"boxes":[],"old":"lazy","new":"sleepy","file":"main.tex","line":3}'
+        echo '{"kind":"changed","page":1,"boxes":[],"old":"One","new":"Two"}'
+        exit 1
+        """)
+        let state = start(m, cli: cli, old: old)
+        await waitUntil { !state.isRunning }
+        guard case .different(let changes) = state.phase else { return XCTFail("\(state.phase)") }
+        XCTAssertEqual(changes.map { state.canGo(to: $0) }, [true, false])
+        XCTAssertFalse(state.canGo(to: nil))
+        // Its line, though one was put in above it since.
+        m.documents[0].text = "% new\n" + m.documents[0].text
+        state.go(to: changes[0])
+        XCTAssertFalse(state.shown)
+        let selection = try XCTUnwrap(m.selection)
+        XCTAssertEqual((m.documents[0].text as NSString).substring(with: selection.nsRange), "The sleepy dog.")
+        // (SwiftUI may tell the sheet it closed)
+        state.close()
+        m.compareWith()
+        XCTAssertTrue(state.shown)
+        XCTAssertEqual(state.phase, .different(changes))
+        XCTAssertEqual(state.selectedChange, 0)
+        XCTAssertNotNil(state.pdf)
+        // Done: the next time begins with the choices.
+        state.close()
+        XCTAssertEqual(state.phase, .choosing)
+        XCTAssertNil(state.pdf)
+    }
+
     func testNoDifferencesAndTrouble() async throws {
         let (m, _, old) = try project()
         let record = try temp("record")

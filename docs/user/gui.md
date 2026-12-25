@@ -660,7 +660,10 @@ The answer is a list beside the PDF with the changes marked. Changes come by
 page: added, removed and changed text and figures, each with its page and,
 for a change, old → new. Renumbered labels (an equation that became (4)) and
 passages that only moved are listed lighter, grouped apart. Clicking a change
-scrolls the PDF to it and outlines it. *Save Marked PDF…* keeps the PDF. When
+scrolls the PDF to it and outlines it. *Go to Source*, or a double-click,
+closes the sheet and selects its line in the editor; *Compare With…* then shows
+the list again. What a class makes, such as the table of contents, has no line.
+*Save Marked PDF…* keeps the PDF. When
 nothing differs the sheet says *No differences*; when a version cannot be
 typeset it shows the command line's message.
 

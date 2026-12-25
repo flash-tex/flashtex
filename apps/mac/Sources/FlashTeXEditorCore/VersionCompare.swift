@@ -316,10 +316,23 @@ public enum VersionCompare {
         public var old: String
         public var new: String
         public var oldPage: Int?
+        /// The new version's file, from the main file's folder, and the line
+        /// in it (from 1); nil for what a class or a tool made.
+        public var file: String?
+        public var line: Int?
 
-        public init(id: Int, kind: Kind, page: Int, boxes: [Box], old: String, new: String, oldPage: Int? = nil) {
+        public init(id: Int, kind: Kind, page: Int, boxes: [Box], old: String, new: String, oldPage: Int? = nil,
+                    file: String? = nil, line: Int? = nil) {
             self.id = id; self.kind = kind; self.page = page; self.boxes = boxes
             self.old = old; self.new = new; self.oldPage = oldPage
+            self.file = file; self.line = line
+        }
+
+        /// The place in the sources, as one of `Proofread`'s findings (which
+        /// the editor goes to); nil without one.
+        public var finding: Proofread.Finding? {
+            guard let file, let line else { return nil }
+            return Proofread.Finding(id: id, kind: kind.rawValue, message: "\(kind.title): \(detail)", file: file, line: line)
         }
 
         /// What changed, on one line: `old → new`, the added or the removed text.
@@ -370,7 +383,7 @@ public enum VersionCompare {
             }
             out.append(Change(id: out.count, kind: kind, page: page, boxes: boxes,
                               old: obj["old"] as? String ?? "", new: obj["new"] as? String ?? "",
-                              oldPage: int(obj["old_page"])))
+                              oldPage: int(obj["old_page"]), file: obj["file"] as? String, line: int(obj["line"])))
         }
         return out
     }
