@@ -176,6 +176,65 @@ def accept_unreadable_font_paths(a, b):
     return n
 
 
+# A date of the wall clock while the case ran: `\filemoddate` of a file
+# the run itself wrote. hyperxmp takes the document's date from
+# `\filemoddate{\jobname.log}` under xetex (no `\pdfcreationdate`), so
+# its XMP packet holds the second the log was opened (TeX Live's dvipdfmx
+# manual, ltximg, rec-thy, zennote); tagpdf's `ex-AF-file` embeds a file
+# its first pass writes, with that file's ModDate. FORCE_SOURCE_DATE does
+# not pin a file's time (texmfmp.c's `getfilemoddate` only prints it in
+# UTC), and the two engines run seconds apart. XMP (`2026-12-25T19:54:37Z`)
+# and PDF (`D:20261225195437Z`) spellings, in UTC (the pinned TZ).
+CLOCK_RE = re.compile(rb"D:(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)Z"
+                      rb"|(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)Z")
+
+
+def _clock_time(m):
+    import calendar
+    g = [int(x) for x in (m.groups()[:6] if m.group(1) else m.groups()[6:])]
+    try:
+        return calendar.timegm((g[0], g[1], g[2], g[3], g[4], g[5], 0, 0, 0))
+    except (ValueError, OverflowError):
+        return None
+
+
+def accept_run_clock(a, b, window):
+    """Take the candidate's wall-clock dates as equal to the reference's:
+    where `a` (the reference's bytes) holds a date at the same offset as
+    `b` (the candidate's) and both dates fall in `window` (start, end) in
+    seconds since the epoch, the time the case ran, `b`'s date is replaced
+    with `a`'s. Any other difference stays, a date outside the run (a fixed
+    date, SOURCE_DATE_EPOCH's 1970) included. Returns (new b, how many)."""
+    lo, hi = window
+    out = bytearray(b)
+    n = 0
+    for m in CLOCK_RE.finditer(a):
+        i, j = m.span()
+        if out[i:j] == a[i:j]:
+            continue
+        mb = CLOCK_RE.fullmatch(bytes(out[i:j]))
+        ta, tb = _clock_time(m), mb and _clock_time(mb)
+        if ta is None or tb is None or not (lo <= ta <= hi and lo <= tb <= hi):
+            continue
+        out[i:j] = a[i:j]
+        n += 1
+    return bytes(out), n
+
+
+def accept_run_clock_lines(a, b, window):
+    """accept_run_clock on each pair of log lines that differ (`b` is
+    changed in place); returns how many dates were taken."""
+    n = 0
+    for k in range(min(len(a), len(b))):
+        if a[k] != b[k] and len(a[k]) == len(b[k]):
+            nb, c = accept_run_clock(a[k].encode("utf-8", "surrogateescape"),
+                                     b[k].encode("utf-8", "surrogateescape"), window)
+            if c:
+                b[k] = nb.decode("utf-8", "surrogateescape")
+                n += c
+    return n
+
+
 # A log larger than this is not read (a document that loops on errors under
 # xelatex writes gigabytes before the timeout: TeX Live's luwiantype
 # documentation, a LuaLaTeX document, wrote 16 GB in nine minutes, and
@@ -302,6 +361,9 @@ def run_case(name, engines, fmts, tmp, timeout, src=None, keep=True):
     res = {}
     secs = {}
     big = {}
+    # the run's wall-clock window, for accept_run_clock (a second of slack
+    # at each end: file times are whole seconds)
+    t_start = int(time.time()) - 1
     for who in ("reference", "candidate"):
         d = os.path.join(tmp, name, who)
         stage(src, name, d)
@@ -332,6 +394,7 @@ def run_case(name, engines, fmts, tmp, timeout, src=None, keep=True):
         del log
         res[who] = (code, lines, os.path.join(d, name + ".xdv"), first_error, panic)
         secs[who] = round(time.time() - t, 2)
+    window = (t_start, int(time.time()) + 1)
     msgs = []
     (rc, a, rxdv, rerr, _), (cc, b, cxdv, cerr, cpanic) = res["reference"], res["candidate"]
     if rc != cc:
@@ -356,6 +419,18 @@ def run_case(name, engines, fmts, tmp, timeout, src=None, keep=True):
     if unreadable:
         notes.append("reference's font path unreadable (freed memory) at %d line(s): taken as equal"
                      % unreadable)
+    clock = accept_run_clock_lines(a, b, window)
+    if os.path.exists(rxdv) and os.path.exists(cxdv):
+        with open(cxdv, "rb") as f:
+            cdata, c = accept_run_clock(open(rxdv, "rb").read(), f.read(), window)
+        if c:
+            clock += c
+            cxdv += ".clock"
+            with open(cxdv, "wb") as f:
+                f.write(cdata)
+    if clock:
+        notes.append("wall-clock date of the run (a file's time) at %d place(s): taken as equal"
+                     % clock)
     if a != b:
         i = next((k for k in range(min(len(a), len(b))) if a[k] != b[k]),
                  min(len(a), len(b)))
