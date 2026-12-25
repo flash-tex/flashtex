@@ -102,6 +102,10 @@ jobs:
           FLASHTEX_FUZZ_SEEDS: ${{ inputs.seeds || (github.event_name == 'pull_request' && '2' || '20') }}
           FLASHTEX_FUZZ_STEPS: ${{ inputs.steps || (github.event_name == 'pull_request' && '12' || '50') }}
           FLASHTEX_FUZZ_DOCS: ${{ inputs.docs || (github.event_name == 'pull_request' && 'default' || 'all') }}
+          # the output files byte for byte too (PDF, .aux, .toc), the clock
+          # pinned for both hosts (lane fuzz-3)
+          FLASHTEX_FUZZ_FILES: "1"
+          FLASHTEX_PIN_CLOCK: "1760000000.5"
         run: |
           if [ "$FLASHTEX_FUZZ_DOCS" = default ]; then
             unset FLASHTEX_FUZZ_DOCS

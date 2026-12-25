@@ -304,42 +304,50 @@ pub fn resolve(view: &View, i: u32, root: &Path, out: &Path) -> Resolved {
     // scratch copy, so the page's own hash does too: hash the page again
     // with each image keyed by its IMAGE message without the key, its file
     // by its place, and the file's bytes.
-    if page.items.iter().any(|it| matches!(it, Item::Image { .. })) {
-        let image_key = |id: u32| -> [u8; 32] {
-            let mut h = flashtex_display_list::sha256::Sha256::new();
-            let msg = view
-                .images
-                .iter()
-                .rev()
-                .find(|j| j.int_field("id") == Some(id as i64));
-            if let Some(Json::Obj(kv)) = msg {
-                for (k, v) in kv.iter().filter(|(k, _)| k != "key") {
-                    h.update(k.as_bytes());
-                    match (k.as_str(), v.as_str()) {
-                        ("file", Some(f)) => {
-                            let place = prefixes
-                                .iter()
-                                .find_map(|(pre, tag)| {
-                                    f.strip_prefix(pre.as_str()).map(|r| format!("{tag}{r}"))
-                                })
-                                .unwrap_or_else(|| f.to_string());
-                            h.update(place.as_bytes());
-                            h.update(&std::fs::read(f).unwrap_or_default());
-                        }
-                        _ => h.update(v.to_string().as_bytes()),
+    let image_key = |id: u32| -> [u8; 32] {
+        let mut h = flashtex_display_list::sha256::Sha256::new();
+        let msg = view
+            .images
+            .iter()
+            .rev()
+            .find(|j| j.int_field("id") == Some(id as i64));
+        if let Some(Json::Obj(kv)) = msg {
+            for (k, v) in kv.iter().filter(|(k, _)| k != "key") {
+                h.update(k.as_bytes());
+                match (k.as_str(), v.as_str()) {
+                    ("file", Some(f)) => {
+                        let place = prefixes
+                            .iter()
+                            .find_map(|(pre, tag)| {
+                                f.strip_prefix(pre.as_str()).map(|r| format!("{tag}{r}"))
+                            })
+                            .unwrap_or_else(|| f.to_string());
+                        h.update(place.as_bytes());
+                        h.update(&std::fs::read(f).unwrap_or_default());
                     }
+                    _ => h.update(v.to_string().as_bytes()),
                 }
             }
-            h.finish()
-        };
-        let font_key = |f: u16| -> [u8; 32] {
-            bound
-                .get(&f)
-                .or_else(|| view.fonts.get(&f))
-                .copied()
-                .unwrap_or([0; 32])
-        };
+        }
+        h.finish()
+    };
+    let font_key = |f: u16| -> [u8; 32] {
+        bound
+            .get(&f)
+            .or_else(|| view.fonts.get(&f))
+            .copied()
+            .unwrap_or([0; 32])
+    };
+    if page.items.iter().any(|it| matches!(it, Item::Image { .. })) {
         page.hash = page.content_hash(&font_key, &image_key);
+    }
+    // (a form that draws an image: the same, lane fuzz-3 -- JACoW's
+    // template draws its logo in one)
+    for (id, h) in forms.iter_mut() {
+        let f = &view.forms[id];
+        if f.items.iter().any(|it| matches!(it, Item::Image { .. })) {
+            *h = f.content_hash(&font_key, &image_key);
+        }
     }
     Resolved {
         hash: page.hash,
@@ -352,6 +360,10 @@ pub fn resolve(view: &View, i: u32, root: &Path, out: &Path) -> Resolved {
 
 /// What differs between two resolved pages (the first difference).
 pub fn describe_difference(a: &Resolved, b: &Resolved) -> String {
+    // FLASHTEX_FUZZ_DUMP=<file>: both pages written out, for a look
+    if let Some(f) = std::env::var_os("FLASHTEX_FUZZ_DUMP") {
+        let _ = std::fs::write(f, format!("{:#?}\n=====\n{:#?}\n", a.page, b.page));
+    }
     if a.hash != b.hash {
         // (the first item that differs, when one does)
         let at = a
@@ -437,6 +449,11 @@ pub fn describe_difference(a: &Resolved, b: &Resolved) -> String {
 // many), FLASHTEX_FUZZ_STEPS (per document) and FLASHTEX_FUZZ_DOCS (fixture
 // names, comma-separated, or `all`): .github/workflows/edit-fuzz.yml.
 // FLASHTEX_FUZZ_TRACE prints each step with its compile's mode.
+// FLASHTEX_FUZZ_FILES compares every file the compiles leave in the output
+// directory byte for byte as well (the PDF, the `.aux`, the `.toc`; with
+// FLASHTEX_PIN_CLOCK set for both hosts, so that a document's random
+// numbers -- tagpdf's namespace UUID -- are the same); FLASHTEX_FUZZ_DUMP=<file>
+// writes both pages of the first page that differs there.
 // ---------------------------------------------------------------------------
 
 /// The output directory of side `side` (`a`, `b`, `c`): `<side>/out`, or
@@ -1804,6 +1821,126 @@ fn fuzz_compare(
     r
 }
 
+/// FLASHTEX_FUZZ_FILES: the first file of `mine` (the host's output
+/// directory) or `theirs` (the scratch compile's) that differs from the
+/// other's, `from` read as `to` in `theirs` (paths of the same length);
+/// the log is [`fuzz_log`]'s, and `no_pdf` (a fatal error) leaves the PDF out.
+fn fuzz_files_differ(
+    mine: &Path,
+    theirs: &Path,
+    from: &Path,
+    to: &Path,
+    stem: &str,
+    no_pdf: bool,
+    tools: bool,
+) -> Option<String> {
+    fn walk(d: &Path, rel: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let r = rel.join(e.file_name());
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                walk(&e.path(), &r, out);
+            } else {
+                out.push(r);
+            }
+        }
+    }
+    let (mut a, mut b) = (vec![], vec![]);
+    walk(mine, Path::new(""), &mut a);
+    walk(theirs, Path::new(""), &mut b);
+    a.extend(b);
+    a.sort();
+    a.dedup();
+    let swap = |t: Vec<u8>, x: &[u8], y: &[u8]| -> Vec<u8> {
+        if x.is_empty() || x == y {
+            return t;
+        }
+        let mut o = Vec::with_capacity(t.len());
+        let mut i = 0;
+        while i < t.len() {
+            if t[i..].starts_with(x) {
+                o.extend_from_slice(y);
+                i += x.len();
+            } else {
+                o.push(t[i]);
+                i += 1;
+            }
+        }
+        o
+    };
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    for r in a {
+        let name = r.to_string_lossy().into_owned();
+        // (and the PDF a fatal run set aside, the host's own)
+        if name == format!("{stem}.log")
+            || (no_pdf && name == format!("{stem}.pdf"))
+            || name.ends_with(".flashtex-removed")
+        {
+            continue;
+        }
+        let x = std::fs::read(mine.join(&r)).ok();
+        let y = std::fs::read(theirs.join(&r)).ok().map(|t| {
+            let t = swap(
+                t,
+                from.to_string_lossy().as_bytes(),
+                to.to_string_lossy().as_bytes(),
+            );
+            swap(
+                t,
+                canon(from).to_string_lossy().as_bytes(),
+                canon(to).to_string_lossy().as_bytes(),
+            )
+        });
+        // (a PDF's `/ID` hashes its output file's path, which differs)
+        let unid = |t: Vec<u8>| -> Vec<u8> {
+            if !name.ends_with(".pdf") {
+                return t;
+            }
+            let mut t = t;
+            let k = b"/ID [<";
+            if let Some(i) = t.windows(k.len()).rposition(|w| w == k) {
+                for c in &mut t[i + k.len()..] {
+                    if *c == b']' {
+                        break;
+                    }
+                    if c.is_ascii_hexdigit() {
+                        *c = b'0';
+                    }
+                }
+            }
+            t
+        };
+        match (x.map(unid), y.map(unid)) {
+            (Some(x), Some(y)) if x == y => {}
+            (Some(x), Some(y)) => {
+                let k = x
+                    .iter()
+                    .zip(&y)
+                    .position(|(p, q)| p != q)
+                    .unwrap_or(x.len().min(y.len()));
+                let s = k.saturating_sub(40);
+                return Some(format!(
+                    "{name} differs at byte {k} ({} vs {} bytes): {:?} vs a scratch compile's {:?}",
+                    x.len(),
+                    y.len(),
+                    String::from_utf8_lossy(&x[s..(k + 40).min(x.len())]),
+                    String::from_utf8_lossy(&y[s..(k + 40).min(y.len())])
+                ));
+            }
+            // (the tools' outputs, which the scratch compile starts
+            // without: a run that stops before its tools leaves none)
+            (Some(_), None)
+                if tools
+                    && ["bbl", "blg", "ind", "ilg", "gls", "glg", "nls", "nlg"]
+                        .iter()
+                        .any(|x| name.ends_with(&format!(".{x}"))) => {}
+            (Some(_), None) => return Some(format!("{name}: only the host's compile left it")),
+            (None, Some(_)) => return Some(format!("{name}: only a scratch compile left it")),
+            (None, None) => {}
+        }
+    }
+    None
+}
+
 /// The output directory a scratch compile in [`fuzz_compare`] starts from.
 #[derive(Clone, Copy, PartialEq)]
 enum StartFrom {
@@ -1937,6 +2074,17 @@ fn fuzz_compare_from(
             }
             let a = resolve(view, i, proj, out);
             let b = resolve(&sv, i, &p2, &o2);
+            // (a run that stopped on a fatal error never wrote what its
+            // pages name at the end of the document -- pgf's and the
+            // tagging code's ExtGState resources: a scratch run's page
+            // says so, INCOMPLETE, where the page the host kept from its
+            // last complete run drew it; lane fuzz-3, beamer-multi and a
+            // tagged paper)
+            let incomplete =
+                |r: &Resolved| r.page.flags & flashtex_display_list::page::flags::INCOMPLETE != 0;
+            if a != b && no_pdf && incomplete(&b) && a.page.unsupported != b.page.unsupported {
+                continue;
+            }
             if a != b {
                 return Err(format!("page {i}: {}", describe_difference(&a, &b)));
             }
@@ -1972,6 +2120,23 @@ fn fuzz_compare_from(
                 theirs.lines().nth(k),
                 so.done.str_field("status")
             ));
+        }
+        // FLASHTEX_FUZZ_FILES: every other file the compiles leave in the
+        // output directory byte for byte too (the PDF, whose object numbers
+        // and sizes the pages and the log do not show, the `.aux`, `.toc`,
+        // the tools' outputs), the scratch side's paths put back
+        if std::env::var_os("FLASHTEX_FUZZ_FILES").is_some() && o2 != p2 {
+            if let Some(e) = fuzz_files_differ(
+                out,
+                &o2,
+                &base.join(copy),
+                &base.join("a"),
+                &stem,
+                no_pdf,
+                tools,
+            ) {
+                return Err(e);
+            }
         }
         Ok(())
     })();
@@ -2048,6 +2213,12 @@ fn fuzz_replay(
             let (mode, o, ran) = fuzz_cycle(&mut c, &mut view, &request(id), tools);
             status = o.done.str_field("status").map(String::from);
             stats.baseline_tools += ran;
+            if std::env::var_os("FLASHTEX_FUZZ_TRACE").is_some() {
+                eprintln!(
+                    "edit fuzz:   {tag} baseline {id}: {mode} {:?}, {} pages (tools ok {ran})",
+                    status, view.count
+                );
+            }
             if mode == "unchanged" {
                 break;
             }
@@ -2140,6 +2311,11 @@ fn fuzz_replay(
                 let _ = std::fs::remove_dir_all(base.join("mid"));
             }
             let mut r = request(id);
+            // (FLASHTEX_FUZZ_TRACE=send: each step as it is sent too, for a
+            // compile that never ends)
+            if std::env::var("FLASHTEX_FUZZ_TRACE").is_ok_and(|t| t == "send") {
+                eprintln!("edit fuzz: send {tag} {:>3}: {s:?}", k + 1);
+            }
             match s {
                 FuzzStep::Splice {
                     file,
@@ -2216,7 +2392,11 @@ fn fuzz_replay(
                 Some(FuzzStep::Splice { .. } | FuzzStep::Files { .. }) => k % 2 == 0,
                 _ => false,
             };
-            if interleave && !in_flight && wire_at(k) && next_ok && k % 5 != 4 {
+            // (nor the step before a reopen, which leaves the host the
+            // compile in flight runs on: its DONE never comes on the new
+            // connection; lane fuzz-3)
+            let reopen_next = reopen && k + 1 == REOPEN_AGAIN_AT;
+            if interleave && !in_flight && wire_at(k) && next_ok && k % 5 != 4 && !reopen_next {
                 // (the output directory as the first finds it: the one the
                 // second starts from too, whatever the stopped first wrote,
                 // for a second that stops on a fatal error)
@@ -2280,8 +2460,10 @@ fn fuzz_replay(
             if std::env::var_os("FLASHTEX_FUZZ_TRACE").is_some() {
                 let st = o.done.str_field("status").unwrap_or("?");
                 eprintln!(
-                    "edit fuzz:   {tag} {:>3}: {mode} {st} (tools ok {ran}) {s:?}",
-                    k + 1
+                    "edit fuzz:   {tag} {:>3}: {mode} {st} (tools ok {ran}) {s:?} (restart page {:?}, sent {:?})",
+                    k + 1,
+                    o.done.int_field("restart_page"),
+                    o.order
                 );
             }
             let paged =
