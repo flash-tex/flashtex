@@ -101,6 +101,48 @@ pub fn read_names(records: &[NameRecord], ps_name: Option<String>) -> NameCollec
     names
 }
 
+/// `XeTeXFontMgr_Mac::readNames` for an sfnt face: one name per list, the
+/// name Core Text gives (`appendNameToList`: `CTFontCopyName`, then
+/// `CTFontCopyLocalizedName`, which on an English system is the same
+/// string, so `appendToList` keeps one). Not every name of the `name`
+/// table, as fontconfig's `readNames` ([`read_names`]): TeX Live's macOS
+/// `xetex` loads neither `"黑体-简"` nor `"Heiti SC-细体"`, and with the
+/// localized style names a family's "regular bit" count (`findFont`)
+/// counts one face many times.
+///
+/// Core Text's name for id `id`: the Macintosh Roman English record
+/// (platform 1, encoding 0, language 0), else the Microsoft English one
+/// (platform 3, language 0x409), else the first Unicode or Microsoft
+/// record. Family is id 16 when the face has one, else id 1; style id 17,
+/// else 2; full name id 4. Measured on macOS 26 (2026-12-25) with
+/// `CTFontCopyName` on all 523 installed non-hidden sfnt faces: family
+/// and style equal for 523 of 523, full name for 514; the other 9 are
+/// variable fonts ([`core_text_faces`] names those) and PingFang's
+/// collection, whose full names Core Text makes up from family and style.
+pub fn core_text_names(records: &[NameRecord], ps_name: Option<String>) -> NameCollection {
+    let Some(ps) = ps_name else {
+        return NameCollection::default();
+    };
+    let pick = |id: u16| -> Option<String> {
+        let find = |want: &dyn Fn(&NameRecord) -> bool| {
+            records.iter().find(|r| r.name_id == id && want(r))
+        };
+        if let Some(r) = find(&|r| r.platform == 1 && r.encoding == 0 && r.language == 0) {
+            return Some(sfnt::decode_mac_roman(&r.bytes));
+        }
+        find(&|r| r.platform == 3 && r.language == 0x409)
+            .or_else(|| find(&|r| r.platform == 0 || r.platform == 3))
+            .map(|r| sfnt::decode_utf16be(&r.bytes))
+    };
+    let one = |n: Option<String>| n.into_iter().collect::<Vec<_>>();
+    NameCollection {
+        family_names: one(pick(K_PREFERRED_FAMILY_NAME).or_else(|| pick(K_FONT_FAMILY_NAME))),
+        style_names: one(pick(K_PREFERRED_SUBFAMILY_NAME).or_else(|| pick(K_FONT_STYLE_NAME))),
+        full_names: one(pick(K_FONT_FULL_NAME)),
+        ps_name: ps,
+    }
+}
+
 /// The names fontconfig puts in a face's pattern (`FC_FULLNAME`,
 /// `FC_FAMILY`, `FC_STYLE`), which `searchForHostPlatformFonts` and
 /// `cacheFamilyMembers` compare a requested name with. Modelled on
@@ -418,7 +460,6 @@ impl CatalogFace {
         }
         let records = face.name_records();
         let ps = face.postscript_name(&records);
-        let names = read_names(&records, ps);
         let make = |index: u32, pattern: PatternNames, names: NameCollection| CatalogFace {
             path: path.to_path_buf(),
             index,
@@ -429,13 +470,16 @@ impl CatalogFace {
             fetch: None,
         };
         if listing == Some(false) {
+            let names = core_text_names(&records, ps);
             if let Some(faces) = core_text_faces(&src, &face, &records, &names) {
                 return faces
                     .into_iter()
                     .map(|(pattern, names)| make(index, pattern, names))
                     .collect();
             }
+            return vec![make(index, pattern_names(&records), names)];
         }
+        let names = read_names(&records, ps);
         let mut out = vec![make(index, pattern_names(&records), names.clone())];
         let fvar = if instances { face.fvar() } else { None };
         if let Some(fvar) = fvar {
@@ -999,8 +1043,9 @@ struct Entry {
 /// The format of the cache file; another version is ignored (2: the
 /// file's ctime in its stamp, #2504; 3: a face's named instances and
 /// variable pattern, #2545; 4: Core Text's names and named instances of a
-/// variable font; 5: both).
-const NAME_CACHE_VERSION: &str = "flashtex-xetex font names 5";
+/// variable font; 5: both; 6: on macOS one Core Text name per list,
+/// `core_text_names`).
+const NAME_CACHE_VERSION: &str = "flashtex-xetex font names 6";
 
 impl NameCache {
     /// `$FLASHTEX_CACHE_DIR`, else the user's cache directory
@@ -1345,16 +1390,21 @@ mod bundle_index_tests {
         assert_eq!(text, write_bundle_font_index(&dir, &files), "deterministic");
         let tree = Path::new("/elsewhere/tree");
         let faces = read_bundle_font_index(tree, &text);
-        let direct = FontCatalog::from_files(files[..2].iter().flat_map(|f| {
-            let n = FileBytes::open(f)
-                .ok()
-                .and_then(|s| sfnt::face_count(&s))
-                .unwrap();
-            (0..n).map(move |i| (f.clone(), i))
-        }));
+        // the index holds every platform's names as `CatalogFace::read`
+        // reads them (fontconfig's `readNames`), not this platform's listing
+        let direct: Vec<CatalogFace> = files[..2]
+            .iter()
+            .flat_map(|f| {
+                let n = FileBytes::open(f)
+                    .ok()
+                    .and_then(|s| sfnt::face_count(&s))
+                    .unwrap();
+                (0..n).filter_map(move |i| CatalogFace::read(f, i))
+            })
+            .collect();
         assert_eq!(faces.len(), direct.len());
         assert!(faces.len() >= 3, "Georgia and Menlo's faces");
-        for (a, b) in faces.iter().zip(direct.faces()) {
+        for (a, b) in faces.iter().zip(&direct) {
             assert_eq!(a.names, b.names);
             assert_eq!(a.pattern, b.pattern);
             assert_eq!(a.index, b.index);
