@@ -7418,12 +7418,17 @@ impl Session {
         self.pass = rep.passes.max(1) + 1;
         self.pass_user = false;
         // (lane REOPEN-2: a fill typesets again what the stored files say,
-        // no edit in it: it leaves every page's state as it was, the
-        // stored rungs' too, which a save then keeps; an edit's pass
-        // says where it restarted itself)
+        // no edit in it: once it converges with the rung it fills up to,
+        // it has left every page's state as it was, the stored rungs' too,
+        // which a save then keeps; an edit's pass says where it restarted
+        // itself. A fill that ran on past that rung (a file read before it
+        // changed since the reopen checked it) touched what it typeset,
+        // as any pass does.)
         let touched = self.touched_from;
         let p = self.compile_pass(Instant::now(), None);
-        self.touched_from = touched;
+        if matches!(&p, Ok(p) if p.paused || p.converged_at.is_some()) {
+            self.touched_from = touched;
+        }
         self.s1_filling = false;
         let p = p?;
         rep.passes += 1;

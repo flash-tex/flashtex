@@ -339,8 +339,11 @@ impl Save {
                     .append(true)
                     .open(&pp)
                     .map_err(err)?;
-                // (a pack cut short by a crash is longer than the manifest
-                // says: what is past its records is never named)
+                // (another process's save appends under the same lock, so
+                // the length checked is the one written at. A pack cut
+                // short by a crash is longer than the manifest says: what
+                // is past its records is never named.)
+                f.lock().map_err(err)?;
                 if f.metadata().map_err(err)?.len() != pack_len {
                     return Err("kept pages: the pack changed under the save".into());
                 }
