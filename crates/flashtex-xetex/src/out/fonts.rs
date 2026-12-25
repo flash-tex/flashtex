@@ -68,7 +68,13 @@ pub struct FontCache {
     /// ([`Fonts::code_width`]).
     width_tables: Mutex<HashMap<[u8; 32], WidthTable>>,
     code_widths: Mutex<CodeWidths>,
+    /// What `type1c::load` made of each Type 1 program, by the program's
+    /// address (its `Arc` kept with it, so no other program has it).
+    type1: Mutex<HashMap<usize, KeptType1>>,
 }
+
+/// [`FontCache::type1`]: the program and what loading it made.
+type KeptType1 = (Arc<Vec<u8>>, Arc<Result<super::type1c::Loaded, String>>);
 
 /// A simple PDF font's width of each code 0–255, as the PDF writes it
 /// (`super::pdf::geometry`); `None` where the program cannot be read.
@@ -190,6 +196,24 @@ impl FontCache {
             }
         }
         Some((data, sha))
+    }
+
+    /// Type 1 `program` loaded (`type1c::load`, its warnings dropped),
+    /// once while a run's fonts use it: a keystroke's PDF converts its
+    /// Type 1 fonts again, and decrypting and reading them was most of
+    /// that. (One nothing else holds any more is dropped at the next miss.)
+    pub fn type1(&self, program: &Arc<Vec<u8>>) -> Arc<Result<super::type1c::Loaded, String>> {
+        let mut kept = self.type1.lock().unwrap_or_else(|e| e.into_inner());
+        let at = Arc::as_ptr(program) as usize;
+        if let Some((p, l)) = kept.get(&at) {
+            if Arc::ptr_eq(p, program) {
+                return l.clone();
+            }
+        }
+        kept.retain(|_, (p, _)| Arc::strong_count(p) > 1);
+        let l = Arc::new(super::type1c::load(program, &mut Vec::new()));
+        kept.insert(at, (program.clone(), l.clone()));
+        l
     }
 
     /// Face `index` of `program` (whose SHA-256 is `sha`), parsed once.

@@ -775,6 +775,7 @@ impl Lexer<'_> {
 
 /// What `t1_load_font` makes of a Type 1 program: its CFF DICTs, Subrs
 /// and charstrings (decrypted).
+#[derive(Clone)]
 pub struct Loaded {
     pub top: Dict,
     pub private: Dict,
