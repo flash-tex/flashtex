@@ -921,8 +921,19 @@ impl<'a> Writer<'a> {
             content.clear();
             dpx_color(&mut content, &f.stroke, true);
             dpx_color(&mut content, &f.fill, false);
+            // the colour stack's top where a colour special or dvipdfmx's
+            // own `Q` writes it (`pdf_dev_reset_color`), stroke then fill
+            let mut writes = b.sup.color_writes.iter().enumerate().peekable();
             for o in &b.sup.dpx {
+                while let Some((_, w)) = writes.next_if(|&(k, _)| k < o.cw) {
+                    dpx_color(&mut content, &w.stroke, true);
+                    dpx_color(&mut content, &w.fill, false);
+                }
                 content.extend_from_slice(&o.bytes);
+            }
+            for (_, w) in writes {
+                dpx_color(&mut content, &w.stroke, true);
+                dpx_color(&mut content, &w.fill, false);
             }
             let open = b
                 .sup

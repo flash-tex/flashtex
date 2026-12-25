@@ -416,6 +416,37 @@ fn a_form_begun_inside_bcontent_is_about_its_origin() {
     );
 }
 
+/// A form of specials with colour specials in it (pgf's pictures boxed by
+/// pdfbase, as biblatex-ext's): each colour push and pop, and
+/// `pdf:econtent`, writes the colour stack's top into the form
+/// (`pdf_dev_reset_color`), among the specials' bytes. The writer used to
+/// write such a form as the display list reads it, the box at the origin
+/// and no `/Matrix`. TeX Live 2026's xetex + xdvipdfmx (`-z 0`, MacTeX
+/// 2026, 2026-12-25) for this input.
+const COLOUR_FORM_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{\special{pdf:bxobj @c width 10bp height 10bp}\special{color push gray 0}\special{pdf:bcontent}%
+\special{pdf:code q}\special{color push rgb 1 0 0}\special{pdf:code 0 0 m 5 5 l S}\special{color pop}%
+\special{pdf:code Q}\special{pdf:econtent}\special{color pop}\special{pdf:exobj}%
+\special{pdf:uxobj @c}A}
+\end
+"#;
+
+const COLOUR_FORM_EXPECTED: [FormOut; 1] = [(
+    "Fm0",
+    [0.0, -10.122, 10.0, -0.122],
+    [1.0, 0.0, 0.0, 1.0, 0.0, 10.122],
+    concat!(
+        " 0 G 0 g 0 G 0 g q 1 0 0 1 0 -10.122 cm q 1 0 0 RG 1 0 0 rg",
+        " 0 0 m 5 5 l S 0 G 0 g Q Q 0 G 0 g 0 G 0 g",
+    ),
+)];
+
+#[test]
+fn a_form_with_colour_specials_is_written_as_xdvipdfmx_writes_it() {
+    check_forms("colourform", COLOUR_FORM_INPUT, &COLOUR_FORM_EXPECTED);
+}
+
 /// Each form of `expected` among the first page's XObjects of `input`:
 /// its `/BBox`, `/Matrix` and content stream.
 fn check_forms(tag: &str, input: &str, expected: &[FormOut]) {
