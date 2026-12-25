@@ -376,6 +376,9 @@ pub struct Built {
     /// that converges with this one builds it again into its own document
     /// (`crate::conv`, `out::replay_page`).
     pub replay: Option<std::sync::Arc<Replay>>,
+    /// A page: its content stream as the last PDF written of it made it,
+    /// for a later PDF to take where it holds (`pdf::PdfMemo`).
+    pub pdf: super::pdf::PdfMemo,
 }
 
 /// The keys of a document's fonts and images by id (`out::encode` hashes a
