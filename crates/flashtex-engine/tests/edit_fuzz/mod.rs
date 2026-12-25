@@ -489,6 +489,9 @@ pub trait FuzzHost {
 /// again.
 const REOPEN_AGAIN_AT: usize = 4;
 
+/// The most passes a compile runs (`flashtex_engine::incr::MAX_PASSES`).
+const MAX_PASSES: i64 = 5;
+
 /// Lane REOPEN: wait (at most 60 s) until the host idle after its compiles
 /// has stored what it stores in `cache`: S₁'s ladder (or S₁) whole, no
 /// writer's file left; or nothing more comes.
@@ -1890,8 +1893,31 @@ fn fuzz_files_differ(
                 canon(to).to_string_lossy().as_bytes(),
             )
         });
-        // (a PDF's `/ID` hashes its output file's path, which differs)
+        // (a PDF's `/ID` hashes its output file's path, which differs;
+        // a tool's log names the folder the host ran it in,
+        // `flashtex-tools-<pid>-<n>`)
         let unid = |t: Vec<u8>| -> Vec<u8> {
+            if [".blg", ".ilg", ".glg", ".nlg"]
+                .iter()
+                .any(|x| name.ends_with(x))
+            {
+                let k = b"flashtex-tools-";
+                let mut out = Vec::with_capacity(t.len());
+                let mut i = 0;
+                while i < t.len() {
+                    if t[i..].starts_with(k) {
+                        out.extend_from_slice(k);
+                        i += k.len();
+                        while i < t.len() && (t[i].is_ascii_digit() || t[i] == b'-') {
+                            i += 1;
+                        }
+                    } else {
+                        out.push(t[i]);
+                        i += 1;
+                    }
+                }
+                return out;
+            }
             if !name.ends_with(".pdf") {
                 return t;
             }
@@ -2021,7 +2047,9 @@ fn fuzz_compare_from(
     // (the scratch compile writes its own log: a copy of the host's would
     // compare equal however the scratch compile went)
     let _ = std::fs::remove_file(o2.join(format!("{stem}.log")));
-    if tools {
+    // (not after a fatal stop: neither run gets to its tools, and both
+    // read the `.bbl` the last run left -- biblatex at `\begin{document}`)
+    if tools && !fatal {
         // (the tools' outputs made again: the scratch compile runs bibtex
         // and makeindex itself; the `.aux` files stay, which LaTeX reads
         // as the last run left them -- an `\includeonly` keeps the parts it
@@ -2041,6 +2069,17 @@ fn fuzz_compare_from(
         let rs = host.scratch(&p2, &o2, main, tools);
         let (mode, so, _) = fuzz_cycle(&mut s, &mut sv, &rs, tools);
         let _ = s.bye();
+        // (a document that does not settle -- each pass moves what the next
+        // reads, as a `remember picture` that is not an overlay does --
+        // stops after the last pass allowed, as a run from scratch does,
+        // and what it shows depends on how many passes it ran from where:
+        // not compared; lane fuzz-3, the same in pdflatex)
+        if so.done.int_field("passes") >= Some(MAX_PASSES) {
+            if std::env::var_os("FLASHTEX_FUZZ_TRACE").is_some() {
+                eprintln!("edit fuzz:   (unsettled: the scratch compile ran {MAX_PASSES} passes)");
+            }
+            return Ok(());
+        }
         // (a harness fault, not the host's: say so)
         // (with `tools`, "cold+tools": the scratch compile ran them)
         // (a document that stops before its `\bibliography` -- a file it
