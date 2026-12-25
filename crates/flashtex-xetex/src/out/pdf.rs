@@ -172,6 +172,21 @@ pub(super) fn dpx_color(c: &mut Vec<u8>, v: &[f64], stroke: bool) {
     c.extend_from_slice(op);
 }
 
+/// A colour write (`pdf_dev_reset_color`) as pdfcolor.c writes it:
+/// stroke, then fill, a spot colour as its separation.
+fn dpx_write(c: &mut Vec<u8>, w: &super::doc::ColorWrite) {
+    match &w.spot {
+        Some((name, tint)) => {
+            dpx_spot(c, name, *tint, true);
+            dpx_spot(c, name, *tint, false);
+        }
+        None => {
+            dpx_color(c, &w.stroke, true);
+            dpx_color(c, &w.fill, false);
+        }
+    }
+}
+
 /// pdfcolor.c's `pdf_color_to_string` of a spot colour: ` /NAME CS
 /// tint SC` (stroke) or ` /NAME cs tint sc`.
 pub(super) fn dpx_spot(c: &mut Vec<u8>, name: &[u8], tint: f64, stroke: bool) {
@@ -939,8 +954,17 @@ impl<'a> Writer<'a> {
             content.clear();
             dpx_color(&mut content, &f.stroke, true);
             dpx_color(&mut content, &f.fill, false);
+            // the colour stack's top where a colour special or dvipdfmx's
+            // own `Q` writes it (`pdf_dev_reset_color`), stroke then fill
+            let mut writes = b.sup.color_writes.iter().enumerate().peekable();
             for o in &b.sup.dpx {
+                while let Some((_, w)) = writes.next_if(|&(k, _)| k < o.cw) {
+                    dpx_write(&mut content, w);
+                }
                 content.extend_from_slice(&o.bytes);
+            }
+            for (_, w) in writes {
+                dpx_write(&mut content, w);
             }
             let open = b
                 .sup
@@ -1406,9 +1430,10 @@ impl<'a> Writer<'a> {
                                 ),
                                 _ => (1.0, 0.0),
                             };
-                            // dvipdfmx's own render mode for the font
-                            let tr = if l.bold > 0.0 { 2 } else { 0 };
-                            (st.want_tr == tr && l.size != 0 && extend != 0.0).then_some(DevFont {
+                            // (a render mode a literal set is in the
+                            // literal's bytes, written as they are: dvipdfmx
+                            // writes its glyphs as any others)
+                            (l.size != 0 && extend != 0.0).then_some(DevFont {
                                 id: g.font,
                                 res: doc.fonts.name(pf),
                                 size: l.size,
@@ -1615,7 +1640,9 @@ impl<'a> Writer<'a> {
                     st_stack.push(st.clone());
                     depth += 1;
                     let name = format!("Xtx_Gs_{font:08x}");
-                    let a = n(*alpha, 5);
+                    // `pdf_new_number(a/255.0)`, which an object writes
+                    // with eight decimals
+                    let a = n(*alpha, 8);
                     res.gs.insert(
                         name.clone(),
                         format!("<</Type /ExtGState /ca {a} /CA {a}>>"),

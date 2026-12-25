@@ -155,6 +155,26 @@ const SPOT_EXPECTED: &str = concat!(
     " 0 G 0 g BT /F1 9.9626 Tf 15.23 -10.122 Td[<001b>]TJ ET Q\n",
 );
 
+/// A render mode set by a literal (`1 Tr`, as styleitems' outlined item
+/// labels under pgf's `pdf:bcontent`): the literal's bytes set it and
+/// dvipdfmx writes its glyphs as any others, in its own user space. The
+/// writer used to write such a glyph as the display list reads it (`1 Tr`
+/// again, its line state, `Tm` in stream space), which put it off by the
+/// `pdf:bcontent` origin. TeX Live 2026's xetex + xdvipdfmx (`-z 0`,
+/// MacTeX 2026, 2026-12-25) for this input, at A4's origin.
+const LITERAL_TR_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{\kern5pt\special{pdf:bcontent}\kern3pt\special{pdf:code q 1 j 1 J 1 Tr 0.5 w}A\special{pdf:code Q}%
+\special{pdf:econtent}B}
+\end
+"#;
+
+const LITERAL_TR_EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g q 1 0 0 1 4.981 -10.122 cm",
+    " q 1 j 1 J 1 Tr 0.5 w BT /F1 9.9626 Tf 2.989 0 Td[<001b>]TJ ET Q Q 0 G 0 g",
+    " BT /F1 9.9626 Tf 13.2 -10.122 Td[<0022>]TJ ET Q\n",
+);
+
 /// `x:scale` inside a form turns about the special's point in the form's
 /// space: TeX Live 2026 draws A twice its size at the form's reference
 /// point (its stream `q 2 0 0 2 -49.813 10.122 cm ... 49.813 -10.122 Td`
@@ -316,6 +336,28 @@ fn a_reserved_name_an_image_loads_is_that_image() {
     assert_eq!(subtype, Some("Image"));
 }
 
+/// A second `pdf:image @name` of a file already loaded names nothing:
+/// `pdf_ximage_load_image` returns the loaded entry as it is, its ident
+/// the first load's, so `pdf:uxobj @j` reserves a form of that name
+/// (`/Fm1`, never made) and draws it without a size. TeX Live 2026's
+/// xetex + xdvipdfmx for this input.
+#[test]
+fn a_name_given_to_an_image_loaded_before_names_nothing() {
+    let input = r#"\catcode`\{=1 \catcode`\}=2
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\shipout\hbox{\special{pdf:image @i width 10bp (a.png)}\special{pdf:image @j height 20bp (a.png)}%
+\special{pdf:uxobj @j width 3bp}\special{pdf:uxobj @i}}
+\end
+"#;
+    assert_eq!(
+        page_content("image-loaded-before", input),
+        concat!(
+            " q 1 0 0 1 72 720 cm 0 G 0 g q 10 0 0 10 0 0 cm /Im0 Do Q",
+            " q 20 0 0 20 0 0 cm /Im0 Do Q q /Fm1 Do Q q 2 0 0 2 0 0 cm /Im0 Do Q Q\n"
+        )
+    );
+}
+
 /// The third page of [`RESERVED_IMAGE_INPUT`]: a name reserved and never
 /// made is written as `null` (review of #2674), not as an empty form.
 #[test]
@@ -435,6 +477,57 @@ fn a_form_begun_inside_bcontent_is_about_its_origin() {
     );
 }
 
+/// A form of specials with colour specials in it (pgf's pictures boxed by
+/// pdfbase, as biblatex-ext's): each colour push and pop, and
+/// `pdf:econtent`, writes the colour stack's top into the form
+/// (`pdf_dev_reset_color`), among the specials' bytes. The writer used to
+/// write such a form as the display list reads it, the box at the origin
+/// and no `/Matrix`. TeX Live 2026's xetex + xdvipdfmx (`-z 0`, MacTeX
+/// 2026, 2026-12-25) for this input.
+const COLOUR_FORM_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{\special{pdf:bxobj @c width 10bp height 10bp}\special{color push gray 0}\special{pdf:bcontent}%
+\special{pdf:code q}\special{color push rgb 1 0 0}\special{pdf:code 0 0 m 5 5 l S}\special{color pop}%
+\special{pdf:code Q}\special{pdf:econtent}\special{color pop}\special{pdf:exobj}%
+\special{pdf:uxobj @c}A}
+\end
+"#;
+
+const COLOUR_FORM_EXPECTED: [FormOut; 1] = [(
+    "Fm0",
+    [0.0, -10.122, 10.0, -0.122],
+    [1.0, 0.0, 0.0, 1.0, 0.0, 10.122],
+    concat!(
+        " 0 G 0 g 0 G 0 g q 1 0 0 1 0 -10.122 cm q 1 0 0 RG 1 0 0 rg",
+        " 0 0 m 5 5 l S 0 G 0 g Q Q 0 G 0 g 0 G 0 g",
+    ),
+)];
+
+/// A spot colour pushed inside a form made only of specials: written in
+/// the form as pdfcolor.c writes it, as on a page. TeX Live 2026's xetex +
+/// xdvipdfmx (`-z 0`, MacTeX 2026, 2026-12-25) for this input.
+const SPOT_FORM_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\shipout\hbox{\special{pdf:bxobj @f width 10bp height 10bp}\special{color push spot Blue 0.5}\special{pdf:code 0 0 m 5 5 l S}\special{color pop}\special{pdf:exobj}\special{pdf:uxobj @f}}
+\end
+"#;
+
+const SPOT_FORM_EXPECTED: [FormOut; 1] = [(
+    "Fm0",
+    [0.0, 0.0, 10.0, 10.0],
+    [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    " 0 G 0 g /Blue CS 0.5 SC /Blue cs 0.5 sc 0 0 m 5 5 l S 0 G 0 g",
+)];
+
+#[test]
+fn a_spot_colour_in_a_form_is_written_as_xdvipdfmx_writes_it() {
+    check_forms("spotform", SPOT_FORM_INPUT, &SPOT_FORM_EXPECTED);
+}
+
+#[test]
+fn a_form_with_colour_specials_is_written_as_xdvipdfmx_writes_it() {
+    check_forms("colourform", COLOUR_FORM_INPUT, &COLOUR_FORM_EXPECTED);
+}
+
 /// Each form of `expected` among the first page's XObjects of `input`:
 /// its `/BBox`, `/Matrix` and content stream.
 fn check_forms(tag: &str, input: &str, expected: &[FormOut]) {
@@ -478,6 +571,14 @@ fn a_literals_restore_restores_the_text_render_mode() {
 #[test]
 fn a_spot_colour_is_written_as_xdvipdfmx_writes_it() {
     assert_eq!(page_content("spot", SPOT_INPUT), SPOT_EXPECTED);
+}
+
+#[test]
+fn glyphs_after_a_literals_render_mode_are_written_as_any_others() {
+    assert_eq!(
+        page_content("literal-tr", LITERAL_TR_INPUT),
+        LITERAL_TR_EXPECTED
+    );
 }
 
 #[test]
