@@ -2029,7 +2029,10 @@ impl<'a, M: Metrics> Builder<'a, M> {
             }
             covered = past_writes(covered.max(d.end));
         }
-        if self.mag == 1000 && covered >= n && !f.sup.dpx.is_empty() {
+        // (an empty form too, at any `\mag`: only its forced colours,
+        // written about its reference point as dvipdfmx writes it)
+        let empty = n == 2 && f.sup.color_writes.is_empty();
+        if covered >= n && (empty || (self.mag == 1000 && !f.sup.dpx.is_empty())) {
             let (fill, stroke) = f.form_colors.clone();
             f.sup.dpx_form = Some(super::doc::DpxForm {
                 fill,
