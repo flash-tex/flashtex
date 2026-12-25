@@ -57,7 +57,9 @@ writer) was retired in October 2026; `flashtex` now runs the pdfTeX port. See
   [--json]` (TeX's diagnostics as `file:line:col`), `watch` (one warm engine
   for the session), `diff` (what changed between two versions, or since a Git
   revision, marked on the typeset PDF) and `--mode unicode` for fontspec
-  documents. It needs TeX Live 2026.
+  documents. It is made for TeX Live 2026 and works with older ones, such as
+  the 2023 that Ubuntu 24.04 packages; only tagged PDFs, reflowing web pages
+  and e-books need 2025 or later.
 - **Workspace and multi-file projects** — a `.tex` file and its folder are the
   project; `\input`/`\include` targets appear in the sidebar with an outline of
   sections, environments and labels.
@@ -228,7 +230,8 @@ always, Linux x86_64 best-effort (see [CI/CD](docs/ci-cd.md)). The tarball has
 `bin/flashtex`, the command line (MIT), and `bin/flashtex-host`, the
 pdfTeX-compatible engine it starts as a separate process (GPL-2.0-or-later; its
 source is this repository). The CLI needs a TeX Live installation for the
-packages and fonts a document loads.
+packages and fonts a document loads; the one your Linux distribution packages
+will do (on Ubuntu and Debian, `texlive-latex-extra` and what it brings).
 
 ```sh
 curl -fsSL https://flash-tex.github.io/flashtex/install-cli.sh | sh
