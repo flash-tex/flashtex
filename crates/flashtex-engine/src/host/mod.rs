@@ -1780,8 +1780,9 @@ pub fn read_s0(
 // their table, file names once, `diag::SitesSnapshot`; v12: the records
 // hold the error count, `ExtRecord::errors`; v13: the calendar day the run
 // took, `Key::day`; v14: the records hold the warning count,
-// `ExtRecord::warnings`)
-const MAGIC: &[u8] = b"flashtex S0 v14";
+// `ExtRecord::warnings`; v15: the kept forms hold what they read,
+// `KeptForm::reads`)
+const MAGIC: &[u8] = b"flashtex S0 v15";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).

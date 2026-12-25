@@ -2352,6 +2352,45 @@ fn a_reopen_from_a_persisted_s0_sends_the_preambles_forms() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A form a persisted S₀'s preamble wrote draws as it does in a
+/// from-scratch compile in a process that opens S₀. tikz's `\\tikzfading`
+/// writes its form at once, and a page that uses the fading draws it inside
+/// a soft mask's group, which asks what the forms it draws read. The
+/// process that opens S₀ never builds the preamble's form, and drew the
+/// mask as unsupported (`gs /SMask`) where a from-scratch compile draws it
+/// (edit fuzz, lane fuzz-3: a beamer theme's shadows after a reopen).
+#[test]
+fn a_reopen_from_a_persisted_s0_draws_the_preambles_fadings() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let src = common::fresh_dir("flashtex-s0-fading");
+    let body = "Some words of the page, enough for a line or two. ".repeat(8);
+    let mut t = String::from(
+        "\\documentclass{article}\n\\usepackage{tikz}\n\\usetikzlibrary{fadings}\n\
+         \\tikzfading[name=fade right, left color=transparent!0, right color=transparent!100]\n\
+         \\begin{document}\n",
+    );
+    for i in 0..3 {
+        t += &format!(
+            "Page {i}: \\tikz\\fill[red,path fading=fade right] (0,0) rectangle (2,1);\n\n{body}\n\\newpage\n"
+        );
+    }
+    t += "\\end{document}\n";
+    std::fs::write(src.join("main.tex"), &t).unwrap();
+    // (the reopen is compared before the first step: a letter typed)
+    let typed = t.rfind("Some words").unwrap() + 5;
+    let steps = format!(
+        "{{\"file\":\"main.tex\",\"at\":{typed},\"delete\":0,\"insert\":\"x\",\"wire\":true}}\n"
+    );
+    let r = edit_fuzz::replay(&PdftexReopenFuzz, &src, "main.tex", &steps);
+    let _ = std::fs::remove_dir_all(&src);
+    if let Err(e) = r {
+        panic!("{e}");
+    }
+}
+
 /// Racy signatures (git's racy-clean rule; review of #1549): a source
 /// changed to the same length within the modification-time tick in which
 /// the run took its signature keeps the same signature. Simulated here on
