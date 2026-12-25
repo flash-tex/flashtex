@@ -7626,8 +7626,13 @@ impl Session {
         {
             self.fixed_created.clear();
             self.stopped_base = false;
+            // (the status the run kept ended with: an unchanged compile of
+            // a document with errors has them still, as a run from
+            // scratch reports; lane fuzz-3)
+            let status = self.g.as_ref().map_or(0, |g| i32::from(g.history > 1));
             return Ok(Report {
                 mode: "unchanged".into(),
+                status,
                 pages: self.pages.len(),
                 total_s: t0.elapsed().as_secs_f64(),
                 ..Report::default()
