@@ -170,8 +170,26 @@ Pair each `begin` with its `end` by `signpostID` for the per-key milliseconds. E
   stays blocked. Scroll the editor with `app_scroll` instead; if it is open, `fv.sh stop`.
 - `app_key` with a capital letter types the lower-case letter; use `app_type` for capitals.
 - The editor pane scrolls with `app_scroll` on it; a click then places the caret.
+- A window resize is an `app_drag` from the window's bottom-right corner (the last point of the
+  screenshot frame) inward. A background drag cannot leave the window, so it only shrinks it; for a
+  larger window relaunch with a larger `--frame`. Below about 1,000 pt with the sidebar open the
+  layout shows the editor only, with a "Show preview" toggle in the editor's header.
+- Check the `AXSelectedTextRange` in an editor click's result before typing. Right after a jump to
+  source (a Problems double-click) scrolled the editor, a click on a visible line answered
+  `loc:0`, and the text went to the top of the file. A fresh click after any other scroll is fine.
+- Before #3073 a folder's disclosure triangle slid its rows in for about 0.25 s, so a capture or
+  click right after it saw every row one or more rows too high. A click on the folder's name was
+  always instant.
 
 ## Evidence
+
+The compile's own PDF is named in every DONE line (`"pdf": ...string("…/out/<job>.pdf")`); copy the
+last one for a `pdftotext` comparison with pdflatex without going through Export (whose save panel
+cannot save into the hidden run folder from the background):
+
+```sh
+pdf=$($S log $RUN 3000 | grep 'engine-v3: DONE' | tail -1 | grep -oE '"pdf": [A-Za-z0-9.]+\("[^"]*"' | sed -E 's/.*\("//; s/"$//')
+```
 
 ```sh
 $S evidence $RUN <name>      # prints ~/.cache/flashtex-agents/verify/evidence/<RUN>/<name>
