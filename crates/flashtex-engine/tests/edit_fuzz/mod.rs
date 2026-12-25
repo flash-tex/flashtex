@@ -215,6 +215,109 @@ pub struct Resolved {
     pub forms: Vec<(u32, [u8; 32])>,
 }
 
+/// After a fatal stop: whether a scratch run's page `b`, which says an
+/// ExtGState it never got is unsupported (`gs`, `gs /SMask`, INCOMPLETE),
+/// is the host's kept page `a` but for what an ExtGState sets: the
+/// UNSUPPORTED items and reasons, alphas and soft masks, and the matrix
+/// table (a soft mask's matrix stays in it; items and paths are compared
+/// by the matrices' values). Everything else -- glyphs, rules, paths, colours,
+/// links, spans, fonts, forms -- must be equal.
+fn same_but_ext_gstate(a: &Resolved, b: &Resolved) -> Result<(), String> {
+    use flashtex_display_list::page::flags::INCOMPLETE;
+    if b.page.flags & INCOMPLETE == 0 {
+        return Err("the scratch page is not INCOMPLETE".into());
+    }
+    if let Some(u) = b
+        .page
+        .unsupported
+        .iter()
+        .find(|u| !a.page.unsupported.contains(u) && !u.starts_with("gs"))
+    {
+        return Err(format!("the scratch page has {u:?} unsupported"));
+    }
+    let key = |r: &Resolved| -> Vec<String> {
+        let m = |i: u32| r.page.matrix(i);
+        r.page
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Unsupported(_)
+                | Item::SoftMask { .. }
+                | Item::FillAlpha(_)
+                | Item::StrokeAlpha(_) => None,
+                Item::Matrix(i) => Some(format!("Matrix {:?}", m(*i))),
+                Item::Image { id, matrix } => Some(format!("Image {id} {:?}", m(*matrix))),
+                Item::Form { id, matrix } => Some(format!("Form {id} {:?}", m(*matrix))),
+                Item::Shading { matrix, dict } => {
+                    Some(format!("Shading {dict:?} {:?}", m(*matrix)))
+                }
+                it => Some(format!("{it:?}")),
+            })
+            .chain(r.page.paths.iter().map(|p| {
+                format!(
+                    "Path {} {:?} {:?} {:?}",
+                    p.paint,
+                    m(p.matrix),
+                    p.stroke,
+                    p.segs
+                )
+            }))
+            .collect()
+    };
+    let (ka, kb) = (key(a), key(b));
+    if ka != kb {
+        let k = ka
+            .iter()
+            .zip(&kb)
+            .position(|(x, y)| x != y)
+            .unwrap_or(ka.len().min(kb.len()));
+        return Err(format!(
+            "beside what an ExtGState sets, item {k}: {:?} vs {:?}",
+            ka.get(k),
+            kb.get(k)
+        ));
+    }
+    let rest = |r: &Resolved| {
+        let mut p = r.page.clone();
+        p.flags &= !INCOMPLETE;
+        p.hash = [0; 32];
+        p.items.clear();
+        p.paths.clear();
+        p.matrices.clear();
+        p.unsupported.clear();
+        p
+    };
+    let (ra, rb) = (rest(a), rest(b));
+    if ra != rb {
+        let mut f = Vec::new();
+        macro_rules! field {
+            ($($n:ident),*) => {$(if ra.$n != rb.$n { f.push(format!("{}: {:?} vs {:?}", stringify!($n), ra.$n, rb.$n)); })*};
+        }
+        field!(
+            flags,
+            width,
+            height,
+            counts,
+            pdf_box,
+            links,
+            dests,
+            origins,
+            rule_geometry,
+            meta,
+            colorspaces,
+            link_borders
+        );
+        return Err(format!(
+            "beside its items, the page differs: {}",
+            f.join("; ")
+        ));
+    }
+    if (&a.spans, &a.fonts, &a.forms) != (&b.spans, &b.fonts, &b.forms) {
+        return Err("its spans, fonts or forms differ".into());
+    }
+    Ok(())
+}
+
 /// The forms `items` draw, and the forms those draw, in order of first
 /// use, as `view` holds them; a form drawn but never sent fails.
 pub fn forms_drawn(view: &View, items: &[Item], what: &str, into: &mut Vec<(u32, [u8; 32])>) {
@@ -2116,12 +2219,17 @@ fn fuzz_compare_from(
             // (a run that stopped on a fatal error never wrote what its
             // pages name at the end of the document -- pgf's and the
             // tagging code's ExtGState resources: a scratch run's page
-            // says so, INCOMPLETE, where the page the host kept from its
-            // last complete run drew it; lane fuzz-3, beamer-multi and a
-            // tagged paper)
-            let incomplete =
-                |r: &Resolved| r.page.flags & flashtex_display_list::page::flags::INCOMPLETE != 0;
-            if a != b && no_pdf && incomplete(&b) && a.page.unsupported != b.page.unsupported {
+            // says `gs` is unsupported, INCOMPLETE, where the page the host
+            // kept from its last complete run drew it; lane fuzz-3,
+            // beamer-multi and a tagged paper. Only what an ExtGState sets
+            // is left out of the comparison: `same_but_ext_gstate`)
+            if a != b && no_pdf {
+                if let Err(e) = same_but_ext_gstate(&a, &b) {
+                    return Err(format!("page {i}: {e} ({})", describe_difference(&a, &b)));
+                }
+                if std::env::var_os("FLASHTEX_FUZZ_TRACE").is_some() {
+                    eprintln!("edit fuzz:   (fatal: page {i} equal but for its ExtGStates)");
+                }
                 continue;
             }
             if a != b {
