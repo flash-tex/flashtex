@@ -621,7 +621,8 @@ the PDF has no title, which is what a reader hears first: \title{…} and \maket
 paper.tex:31: plot.pdf has no description: \includegraphics[alt={what it shows}]… (or artifact, when it is only decoration)
 page 2: a heading of level 3 right after one of level 1: a reader who goes by headings looks for the missing one
 pages 3 and 4: nothing says which cells of this table are its headings: --header-rows 1 when each table's first row is
-4 things left to do.
+pages 1, 2 and 5: “Knuth, 1984” is #00ff00 on white, a contrast of 1.3 to 1, and small text needs 4.5: #008a00 has it
+5 things left to do.
 ```
 
 - **Pictures** need a description in words, `alt={…}`, for `\includegraphics` and
@@ -631,6 +632,12 @@ pages 3 and 4: nothing says which cells of this table are its headings: --header
   headings.
 - **The language** is the one the paper gives to babel or polyglossia, else
   English; `--lang en-GB` says another. A reader's voice depends on it.
+- **Colours**: text must stand out from what is behind it for people who see
+  less well, or read in the sun. The contrast is counted as the web's rules
+  (WCAG 2, level AA) do, from 1 to 21: text needs 4.5, and large text 3. All text
+  from 14 points on counts as large here; the rules say so of bold text only, and
+  of other text from 18 points on. Links are often the culprits: `\hypersetup{citecolor=…}`. Text on a picture or
+  a shading is not judged, nor is a watermark.
 - It also names errors that only this PDF has (some packages do not know of tags
   yet), text or drawings left without a tag, and fonts that are not embedded or
   do not say which characters they have.
@@ -649,7 +656,7 @@ such as veraPDF or PAC says whether it keeps to the standard. This takes TeX Liv
 `--json` prints one object a line: `kind`, `message`, and where it is known
 `file` and `line`, or `page`. The kinds are `error`, `no-title`,
 `no-description`, `heading-level`, `table-headings`, `untagged`,
-`font-not-embedded` and `font-without-text`. The exit status is 0 when nothing
+`font-not-embedded`, `font-without-text` and `low-contrast`. The exit status is 0 when nothing
 is left to do, 1 when something is, and 2 when no PDF was written. `--overlay
 LIST` reads some files' unsaved text, as `diff` does, and `--progress` prints
 `flashtex: accessible: typesetting` and `flashtex: accessible: reading` on
