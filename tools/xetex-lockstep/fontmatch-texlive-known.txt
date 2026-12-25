@@ -11,12 +11,6 @@
 # \setmainfont{Erewhon} fails with xelatex; \setmainfont{erewhon} works, and
 # its XDV is byte-identical to xelatex's).
 
-# Localized family names: the fontconfig build reads every Microsoft name
-# record (the Russian family name of Erewhon, language 0x0419); Core Text
-# gives XeTeX the default and the user's language only.
-face	Эвристика
-name	Эвристика
-
 # Two faces with one full name ("Fira Mono" for FiraMono-Regular and
 # FiraMono-Oblique): Core Text's display-name match returns Regular and
 # XeTeX adds it first; the port adds the family in file order, so the
