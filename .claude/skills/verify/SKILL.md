@@ -159,6 +159,11 @@ Pair each `begin` with its `end` by `signpostID` for the per-key milliseconds. E
   click on a file row opens it as a tab.
 - The full screenshot coordinate frame is the window's points; with `scale: 0.6` divide the image
   position by 0.6 before clicking.
+- A tab's × is not reachable (a click there presses the tab). Close the active tab with
+  `app_key cmd+w` after clicking in the editor. Never use File › Close for that: it closes the
+  whole window, and with one window the app quits (#3047).
+- `app_key` with a capital letter types the lower-case letter; use `app_type` for capitals.
+- The editor pane scrolls with `app_scroll` on it; a click then places the caret.
 
 ## Evidence
 
