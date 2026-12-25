@@ -5059,12 +5059,15 @@ pub struct Session {
     aux_appeared: bool,
     no_tests: bool,
     /// The pass about to run is one with no tests because an `.aux`
-    /// appeared (`no_tests`), outside an S₁ opened from disk, and its
-    /// compile's first (the tools' follow-up) or a user's compile's (the
-    /// pass after a provisional one): its restore keeps the old run while
-    /// that is small (`HOLD_SHARE`). A first compile's own next pass keeps
-    /// nothing, as before: the open does not pay for it (a 900-page
-    /// document's pass held 135 MB more).
+    /// appeared (`no_tests`), outside an S₁ opened from disk: the tools'
+    /// follow-up, a user's compile's pass after a provisional one, or a first
+    /// open's own next pass (in the app too, on Infinite Descent x2, the pass
+    /// from the anchor after the tools is a compile's second). Its restore
+    /// keeps the old run while that is small (`HOLD_SHARE`), so that a key
+    /// typed while it runs abandons it: on Infinite Descent x2 keys during
+    /// the open's next pass reached page 887 in 26 s (p50), 0.75 s with the
+    /// hold, which held 167 MB of the old run's 435 MB (every 8th page's
+    /// checkpoint) until the pass ended.
     hold_old: bool,
     /// The session as the running pass found it (`Before`).
     before_pass: Option<Before>,
@@ -7785,8 +7788,7 @@ impl Session {
         // would fail -- at up to ~50 ms each, a second of a 1,000-page pass.
         self.no_tests =
             self.aux_appeared && Some(r) == self.s0.as_ref().map(|s| s.id) && patch.is_none();
-        self.hold_old =
-            self.no_tests && self.s1_open.is_none() && (self.pass == 1 || self.pass_user);
+        self.hold_old = self.no_tests && self.s1_open.is_none();
         // S₁ opened from disk (lane COLD-OPEN): the history between S₀ and S₁
         // is not this process's, and S₀ is the only checkpoint before S₁. A
         // restart at S₀ runs from it keeping nothing of the old run (as a
@@ -9672,8 +9674,9 @@ impl Session {
         system::record_reads_into(self.journal.clone());
         let busy_restore = crate::busy::enter(crate::busy::Part::Restore);
         // A pass that cannot converge (`no_tests`: an `.aux` appeared, a
-        // first compile's next pass) keeps nothing of the old run's future:
-        // holding it next to the new run's would hold two runs' undo logs
+        // first compile's next pass) does not keep the whole of the old
+        // run's future: holding it next to the new run's would hold two
+        // runs' undo logs
         // (on a 1,072-page book 2 x 807 MB, over the budget, and `thin`
         // merging the new run's: +4 % instructions, +320 MB peak RSS).
         // Without it the pass is a run with no complete run behind it, as
@@ -9681,9 +9684,10 @@ impl Session {
         // it, and what the files it truncates held is what the last complete
         // run left (`guard_every_output`).
         //
-        // The exception (DESIGN.md §5.4, the tools' follow-up after a first
-        // open): when the old run's future is small (`HOLD_SHARE`), the pass
-        // keeps it, so that a user's edit typed while it runs abandons it
+        // The exception (DESIGN.md §5.4, a first open's next pass and the
+        // tools' follow-up, `hold_old`): as much of the old run's future as a
+        // share of the budget holds (`HOLD_SHARE`, `hold_bounded`) stays, so
+        // that a user's edit typed while it runs abandons it
         // (`abandon_paused`: the complete run back whole, then a provisional
         // pass at the edit) instead of settling it, which left the edit's
         // compile only this pass's pages to restart from, and re-typesetting
@@ -9693,7 +9697,16 @@ impl Session {
         // settle (newer work the hold cannot serve).
         // (not where keeping it would fail the restore: an output of the old
         // run's that another program changed, `restore`'s check)
-        let hold = std::mem::take(&mut self.hold_old) && !g.later_outputs_changed(r);
+        let hold = std::mem::take(&mut self.hold_old)
+            && match g.later_outputs_changed(r) {
+                None => true,
+                Some(why) => {
+                    if self.opts.debug {
+                        eprintln!("[incr] hold the old run: no, {why}");
+                    }
+                    false
+                }
+            };
         let restored = if self.no_tests && hold {
             system::guard_every_output(true);
             // (not thinned behind the pass, `Obs::thin_pending`: its merges
