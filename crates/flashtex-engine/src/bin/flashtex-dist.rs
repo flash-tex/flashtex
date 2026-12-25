@@ -166,8 +166,7 @@ fn texlive(args: &[String]) {
                 }
             );
         }
-        let ours: Vec<String> = r
-            .find_all("fmtutil.cnf", Format::Cnf)
+        let ours: Vec<String> = formats::fmtutil_files(&mut r)
             .iter()
             .map(|p| p.display().to_string())
             .collect();
@@ -318,7 +317,7 @@ fn bundle_pack(args: &[String]) {
     // engine: TeX Live's texmf.cnf (the bundle resolver runs kpathsea with
     // it) and every fmtutil.cnf.
     let config: Vec<PathBuf> = std::iter::once(root.join("texmf-dist/web2c/texmf.cnf"))
-        .chain(r.find_all("fmtutil.cnf", Format::Cnf))
+        .chain(formats::fmtutil_files(&mut r))
         .filter(|p| p.is_file())
         .collect();
     read.extend(config.iter().cloned());
