@@ -638,3 +638,103 @@ fn without_a_terminal_progress_prints_nothing_unless_asked() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What a paper lacks is told all at once, with what installs it, and
+/// `--install` goes on until a package that a package loads is there too.
+/// (The `tlmgr` is this test's own, and puts a file in a tree of its own.)
+#[cfg(unix)]
+#[test]
+fn what_is_missing_is_named_and_installed() {
+    use std::os::unix::fs::PermissionsExt;
+    let (Some(host), Some(tex)) = (host(), pdflatex()) else {
+        skip("no flashtex-host or no TeX Live");
+        return;
+    };
+    let which = tex.with_file_name("kpsewhich");
+    let real = std::fs::canonicalize(&which).unwrap();
+    let packages = real.ancestors().nth(3).unwrap().join("tlpkg");
+    let there = |f: &str| {
+        let o = Command::new(&which).arg(f).output().unwrap();
+        o.status.success()
+    };
+    let its_own = std::fs::OpenOptions::new()
+        .append(true)
+        .open(packages.join("texlive.tlpdb"));
+    // (packages of one file, which a small TeX Live has not)
+    let small = [
+        "12many", "abraces", "askmaps", "backnaur", "bez123", "bohr", "akktex",
+    ];
+    let mut gone = small.iter().filter(|p| !there(&format!("{p}.sty")));
+    let (Ok(_), Some(a), Some(b)) = (its_own, gone.next(), gone.next()) else {
+        // A complete TeX Live, or one that this user may not change.
+        eprintln!("SKIPPED: this needs a small TeX Live of one's own");
+        return;
+    };
+    let text = |packages: &str| {
+        DOC.replace(
+            "\\begin{document}",
+            &format!("\\usepackage{{{packages}}}\n\\begin{{document}}"),
+        )
+    };
+    let dir = project(
+        "missing",
+        &[
+            ("paper.tex", &text(&format!("{a},flashtex-e2e-none"))),
+            ("done.tex", &text(a)),
+        ],
+    );
+    let (bin, tree) = (dir.join("bin"), dir.join("tree"));
+    std::fs::create_dir_all(&bin).unwrap();
+    for program in ["kpsewhich", "pdftex", "pdflatex"] {
+        std::os::unix::fs::symlink(real.with_file_name(program), bin.join(program)).unwrap();
+    }
+    let tlmgr = bin.join("tlmgr");
+    let script = format!(
+        "#!/bin/sh\necho \"$@\" >> '{0}/asked'\nshift\nfor p; do mkdir -p '{1}/tex/latex/'$p\n\
+         case $p in {a}) echo '\\RequirePackage{{{b}}}';; *) echo '\\relax';; esac \
+         > '{1}/tex/latex/'$p/$p.sty\ndone\n",
+        dir.display(),
+        tree.display()
+    );
+    std::fs::write(&tlmgr, script).unwrap();
+    std::fs::set_permissions(&tlmgr, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |args: &[&str]| {
+        let mut c = cli();
+        c.arg("missing")
+            .args(args)
+            .arg("--host")
+            .arg(&host)
+            .current_dir(&dir)
+            .env("FLASHTEX_TEXLIVE_BIN", &bin)
+            .env("TEXMFHOME", &tree);
+        let o = c.output().unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (o.status.code(), text(&o.stdout), text(&o.stderr))
+    };
+    let (code, out, err) = run(&["paper.tex"]);
+    assert_eq!(code, Some(1), "{err}");
+    let told: Vec<&str> = out
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert_eq!(
+        told,
+        [
+            "paper.tex needs 2 files that this TeX does not have:",
+            &format!("{:21}  {a}", format!("{a}.sty")),
+            "flashtex-e2e-none.sty  (of no TeX Live package)",
+            "To install them:",
+            &format!("{} install {a}", tlmgr.display()),
+        ],
+        "{err}"
+    );
+    let (code, out, err) = run(&["done.tex", "--install", "-q"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+    assert_eq!(asked, format!("install {a}\ninstall {b}\n"));
+    let (code, out, _) = run(&["done.tex", "--json"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(out.trim(), "{\"missing\":[],\"install\":null}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

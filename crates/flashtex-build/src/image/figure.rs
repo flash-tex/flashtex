@@ -47,7 +47,7 @@ pub fn labelled(root: &Path, main: &str, label: &str) -> Result<Alone, String> {
 }
 
 /// The files a text reads.
-fn inputs(plain: &[u8]) -> Vec<String> {
+pub fn inputs(plain: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
     for (command, folder) in [
         ("\\input", false),

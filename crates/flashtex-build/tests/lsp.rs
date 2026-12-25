@@ -886,6 +886,50 @@ the \"best\" one. TODO
     e.end();
 }
 
+/// The error of a missing file names its package; an editor that can install
+/// is offered to. (Checked with a file that a small TeX Live has not.)
+#[test]
+fn a_missing_package_can_be_installed() {
+    let Some(host) = ready() else { return };
+    let main =
+        "\\documentclass{article}\n\\usepackage{askmaps}\n\\begin{document}\nA\n\\end{document}\n";
+    let mut e = Editor::start("installs", Some(&host), &[("main.tex", main)]);
+    let can = r#""capabilities":{"textDocument":{"codeAction":{"codeActionLiteralSupport":{}}}}"#;
+    let options = r#""initializationOptions":{"installs":true}"#;
+    e.ask("initialize", json(&format!("{{{can},{options}}}")));
+    e.open("main.tex");
+    let numbers = e.told("main.tex", |_| true);
+    if numbers.is_empty() {
+        eprintln!("SKIPPED: this TeX Live has askmaps");
+        return;
+    }
+    let said = &numbers[0];
+    assert!(
+        said.contains("askmaps.sty is in TeX Live's askmaps package"),
+        "{said}"
+    );
+    let range = r#"{"start":{"line":1,"character":12},"end":{"line":1,"character":19}}"#;
+    let message = Json::Str(said.clone());
+    let uri = e.uri("main.tex");
+    let list = e.ask(
+        "textDocument/codeAction",
+        json(&format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"range":{range},"context":{{"diagnostics":[{{"range":{range},"code":"latex/file-not-found","message":{message}}}]}}}}"#
+        )),
+    );
+    let [fix] = list.as_array().unwrap() else {
+        panic!("{list}")
+    };
+    let command = fix.get("command").unwrap();
+    assert_eq!(
+        command.str_field("command"),
+        Some("flashtex.installMissing")
+    );
+    let arguments = command.get("arguments").and_then(Json::as_array).unwrap();
+    assert_eq!(arguments, [Json::Str(uri)]);
+    e.end();
+}
+
 /// `flashtex bib`'s checks, of the databases as they are typed.
 #[test]
 fn a_bibliography_is_checked_while_it_is_written() {

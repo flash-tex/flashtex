@@ -156,6 +156,8 @@ struct Server {
     /// What references print is shown after them (`numbers.rs`); and the
     /// editor can be told that it changed.
     numbers: bool,
+    /// The editor has a command that installs packages.
+    installs: bool,
     refresh: bool,
     exports: Exports,
 }
@@ -179,6 +181,7 @@ impl Server {
             pictures: false,
             proofread: true,
             numbers: true,
+            installs: false,
             refresh: false,
             exports: Exports::default(),
         }
@@ -293,6 +296,7 @@ impl Server {
             self.pictures = on("pictures") == Some(true);
             self.proofread = on("proofread") != Some(false);
             self.numbers = on("numbers") != Some(false);
+            self.installs = on("installs") == Some(true);
             if let Some(m) = o.str_field("mode") {
                 self.options.build.mode = Some(m.into());
             }
@@ -1132,7 +1136,28 @@ impl Server {
                 }
             }
         }
-        let one = out.len() == 1;
+        // (the editor runs `flashtex missing --install` where it can ask for a
+        // password)
+        let gone = messages.unwrap_or_default().iter().find(|m| {
+            let said = m.str_field("message").unwrap_or("");
+            self.installs && said.contains(crate::missing::TIP)
+        });
+        let install = gone.zip(w.main.as_deref()).map(|(m, main)| {
+            let title = "Install the missing packages";
+            let command = obj([
+                ("title", s(title)),
+                ("command", s("flashtex.installMissing")),
+                ("arguments", Json::Arr(vec![s(uri_of(&self.uris, main))])),
+            ]);
+            obj([
+                ("title", s(title)),
+                ("kind", s("quickfix")),
+                ("diagnostics", Json::Arr(vec![m.clone()])),
+                ("isPreferred", Json::Bool(true)),
+                ("command", command),
+            ])
+        });
+        let one = out.len() == 1 && install.is_none();
         let fix = |(f, m): (fixes::Fix, Json)| {
             let mut edits: BTreeMap<String, Vec<Json>> = BTreeMap::new();
             for e in &f.edits {
@@ -1152,7 +1177,12 @@ impl Server {
                 ("edit", obj([("changes", Json::Obj(edits))])),
             ])
         };
-        Ok(Json::Arr(out.into_iter().map(fix).collect()))
+        Ok(Json::Arr(
+            install
+                .into_iter()
+                .chain(out.into_iter().map(fix))
+                .collect(),
+        ))
     }
 
     /// The file laid out as `flashtex fmt` does, or the lines of `range`.
