@@ -1172,6 +1172,9 @@ final class DocumentFilesTests: XCTestCase {
     /// probe is out waits for it off the main thread and is answered by at
     /// most one more probe. Each used to block main for the previous probe's
     /// round trip, then send a probe of its own.
+    /// (The first probe is answered only when the whole burst has asked, not
+    /// after a time: on a stalled machine the burst came after its answer,
+    /// and rightly took one probe more.)
     func testABurstOfProbesIsCoalescedOffTheMainThread() async throws {
         let dir = try tempDir("bg-status-burst")
         let url = dir.appendingPathComponent("paper.tex")
@@ -1182,22 +1185,27 @@ final class DocumentFilesTests: XCTestCase {
         model.files.helperTimeout = 20
         XCTAssertEqual(model.openTex(at: url), .opened)
         model.documentWatcher.stop()
-        model.files.policy = fake(["--mode", "late", "--delay", "1"])
+        // (outside the project's folder, which is watched)
+        let gate = try tempDir("bg-status-gate").appendingPathComponent("answer")
+        model.files.policy = fake(["--mode", "gate", "--gate", gate.path])
 
         let first = Task { @MainActor in await model.refreshDiskStatus() }
         try await waitUntil("the first probe to go out") { model.files.backgroundStatusesSent == 1 }
-        let t0 = Date()
         let burst = (0..<5).map { _ in Task { @MainActor in await model.refreshDiskStatus() } }
-        try await pump(0.1)
-        let held = Date().timeIntervalSince(t0)
-        XCTAssertLessThan(held, 0.6, "the burst held the main thread for the probe in flight (\(held) s)")
+        // The main thread takes its tasks in turn: this one after the burst's.
+        await Task { @MainActor in }.value
+        XCTAssertTrue(model.files.backgroundRequestsInFlight)
+        XCTAssertEqual(model.files.backgroundStatusesSent, 1)
+        // Written on main: had the burst held it for the probe in flight,
+        // that would have timed out unanswered.
+        try "".write(to: gate, atomically: true, encoding: .utf8)
         let firstState = await first.value
-        XCTAssertEqual(firstState, .unchanged)
+        XCTAssertEqual(firstState, .unchanged, "the burst held the main thread for the probe in flight")
         for task in burst {
             let state = await task.value
             XCTAssertEqual(state, .unchanged)
         }
-        XCTAssertLessThanOrEqual(model.files.backgroundStatusesSent, 2, "each event of the burst sent a probe of its own")
+        XCTAssertEqual(model.files.backgroundStatusesSent, 2, "each event of the burst sent a probe of its own")
         XCTAssertNil(model.files.conflict)
     }
 

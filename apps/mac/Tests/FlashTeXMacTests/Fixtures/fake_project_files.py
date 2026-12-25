@@ -6,7 +6,7 @@ helper: it speaks the same JSON Lines protocol (ping / read / status / save with
 symlink refusal, no lock — so the Mac shell's handling of *lost and late
 replies* can be tested hermetically.
 
-Usage: fake_project_files.py [--mode M] [--delay S] [--exit N] [--once] --root DIR
+Usage: fake_project_files.py [--mode M] [--delay S] [--exit N] [--gate FILE] [--once] --root DIR
 (`--root` last, as the shell appends it). `--mode` selects the failure injected
 for every operation except `ping`:
   answer  (default) reply normally
@@ -14,6 +14,7 @@ for every operation except `ping`:
   exit    read the request, exit with --exit (default 3) without answering
   late    perform the operation, sleep --delay seconds (default 2), then
           answer (a reply that arrives after the shell's wait expired)
+  gate    perform the operation, answer once --gate FILE exists
   garbage answer with a line that is not JSON
 `--once` injects the failure for the first operation only.
 """
@@ -33,6 +34,7 @@ def opt(name, default):
 MODE = opt("--mode", "answer")
 ONCE = "--once" in args
 DELAY = float(opt("--delay", "2"))
+GATE = opt("--gate", "")
 EXIT = int(opt("--exit", "3"))
 root = args[args.index("--root") + 1]
 
@@ -133,6 +135,9 @@ for line in sys.stdin:
         continue
     if mode == "late":
         time.sleep(DELAY)
+    if mode == "gate":
+        while not os.path.exists(GATE):
+            time.sleep(0.01)
     if mode == "garbage":
         sys.stdout.write("this is not json\n")
         sys.stdout.flush()
