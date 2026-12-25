@@ -528,6 +528,11 @@ final class ProjectDocuments {
         /// Resolved paths in first-reached order (entry excluded).
         var paths: [String]
         var truncated = false
+        /// The `.bib` files the entry and its include tree declare
+        /// (`\bibliography{a,b}`, `\addbibresource{x.bib}`) that exist under
+        /// the root, in first-declared order (#3055: the Project list showed
+        /// none of them).
+        var bibliographies: [String] = []
         var unresolvable: [ClosureNode] { nodes.filter { if case .unresolvable = $0.state { true } else { false } } }
     }
 
@@ -588,8 +593,18 @@ final class ProjectDocuments {
         var closure = Closure(nodes: [], paths: [])
         var reached: Set<String> = [entryPath]
         var chain: [String] = [entryPath]
+        func noteBibliographies(in text: String) {
+            guard let root = inputs.root else { return }
+            for name in BibScanner.declaredBibliographies(in: text) {
+                guard let bib = try? ProjectIncludes.normalize(name), !closure.bibliographies.contains(bib),
+                      case .file(let url) = Self.rootedFile(bib, under: root),
+                      (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { continue }
+                closure.bibliographies.append(bib)
+            }
+        }
         func visit(_ path: String, depth: Int) {
             guard depth <= maxDepth, let text = discoveryText(for: path, inputs) else { return }
+            noteBibliographies(in: text)
             for d in resolve(ProjectIncludes.scan(text), inputs) {
                 var node = ClosureNode(reference: d.reference, from: path, depth: depth, candidates: d.candidates,
                                        resolvedPath: d.resolvedPath, state: d.state)

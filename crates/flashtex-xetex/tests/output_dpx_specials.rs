@@ -356,6 +356,30 @@ fn a_reserved_name_never_made_is_null() {
     assert_eq!(pdf.resolve(fm), &flashtex_pdf::reader::Obj::Null);
 }
 
+/// An image is one XObject for each name as the special wrote it and page
+/// as given (`pdf_ximage_findresource`), not one for each file: `a.png`
+/// and `./a.png` are two, and `page 0` is not the page a `pdf:image`
+/// without `page` takes (1). TeX Live 2026's xetex + xdvipdfmx draw this
+/// page with `/Im0`, `/Im1`, `/Im0`, `/Im2`. The writer keyed images by
+/// the file found and took page 0 for page 1: it drew the fourth with
+/// `/Im0`, and with the kpathsea resolver (which finds both names as
+/// `./a.png`) the second too.
+const IMAGE_IDENT_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\shipout\hbox{\special{pdf:image width 10bp (a.png)}\special{pdf:image width 10bp (./a.png)}%
+\special{pdf:image width 10bp (a.png)}\special{pdf:image width 10bp page 0 (a.png)}}
+\end
+"#;
+
+#[test]
+fn an_image_is_one_for_each_name_as_written() {
+    let content = page_content("imgident", IMAGE_IDENT_INPUT);
+    let drawn: Vec<&str> = content
+        .split_whitespace()
+        .filter(|w| w.starts_with("/Im"))
+        .collect();
+    assert_eq!(drawn, ["/Im0", "/Im1", "/Im0", "/Im2"], "{content}");
+}
+
 /// Forms made only of specials' operators (as pgf's shadings are) are
 /// written as xdvipdfmx writes them: the colour in effect when the form
 /// began, then the operators as on a page, in the page's user space; the
@@ -458,6 +482,32 @@ fn a_form_begun_inside_bcontent_is_about_its_origin() {
     );
 }
 
+/// A form holding text and a rule (one the display list writes, not made
+/// only of specials' operators) is about its reference point too: its
+/// `/BBox` offset by that point and `/Matrix` moving it to the origin, as
+/// TeX Live 2026's xetex + xdvipdfmx write them for this input. Its
+/// content is the display list's, moved to that point first (`cm`). It
+/// used to have the box at the origin and no `/Matrix`, which
+/// tools/xetex-pdfparity counts as a form missing and one extra.
+const TEXT_FORM_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{\kern3pt\special{pdf:bxobj @t width 20bp height 10bp depth 2bp}A\vrule width 4bp height 3bp\special{pdf:exobj}%
+A\special{pdf:uxobj @t}}
+\end
+"#;
+
+#[test]
+fn a_form_holding_text_is_about_its_reference_point() {
+    let forms = form_boxes("textform", TEXT_FORM_INPUT);
+    let (bbox, matrix, content) = &forms["Fm0"];
+    assert_eq!(bbox, &[2.989, -12.122, 22.989, -0.122]);
+    assert_eq!(matrix, &[1.0, 0.0, 0.0, 1.0, -2.989, 10.122]);
+    assert!(
+        content.starts_with("1 0 0 1 2.989 -10.122 cm\n"),
+        "{content}"
+    );
+}
+
 /// A form of specials with colour specials in it (pgf's pictures boxed by
 /// pdfbase, as biblatex-ext's): each colour push and pop, and
 /// `pdf:econtent`, writes the colour stack's top into the form
@@ -492,6 +542,21 @@ fn a_form_with_colour_specials_is_written_as_xdvipdfmx_writes_it() {
 /// Each form of `expected` among the first page's XObjects of `input`:
 /// its `/BBox`, `/Matrix` and content stream.
 fn check_forms(tag: &str, input: &str, expected: &[FormOut]) {
+    let forms = form_boxes(tag, input);
+    for &(name, bbox, matrix, content) in expected {
+        let (b, m, c) = forms.get(name).unwrap_or_else(|| panic!("no {name}"));
+        assert_eq!(b, &bbox, "{name}'s /BBox");
+        assert_eq!(m, &matrix, "{name}'s /Matrix");
+        assert_eq!(c, content, "{name}'s content");
+    }
+}
+
+/// The first page's XObjects of `input` by name: each one's `/BBox`,
+/// `/Matrix` and content stream.
+fn form_boxes(
+    tag: &str,
+    input: &str,
+) -> std::collections::HashMap<String, (Vec<f64>, Vec<f64>, String)> {
     let bytes = pdf_bytes(tag, input);
     let pdf = PdfFile::parse(&bytes).unwrap();
     let pages = pdf.pages().unwrap();
@@ -510,18 +575,20 @@ fn check_forms(tag: &str, input: &str, expected: &[FormOut]) {
             .map(|v| v.as_number().unwrap().parse().unwrap())
             .collect()
     };
-    for &(name, bbox, matrix, content) in expected {
-        let f = xo.get(name).unwrap_or_else(|| panic!("no {name}"));
-        let d = pdf.resolve(f).as_dict().unwrap();
-        assert_eq!(nums(pdf.get(d, "BBox")), bbox, "{name}'s /BBox");
-        assert_eq!(nums(pdf.get(d, "Matrix")), matrix, "{name}'s /Matrix");
-        let data = pdf.decode_stream(f).unwrap();
-        assert_eq!(
-            String::from_utf8(data).unwrap(),
-            content,
-            "{name}'s content"
-        );
-    }
+    xo.iter()
+        .map(|(name, f)| {
+            let d = pdf.resolve(f).as_dict().unwrap();
+            let data = pdf.decode_stream(f).unwrap();
+            (
+                name.to_string(),
+                (
+                    nums(pdf.get(d, "BBox")),
+                    nums(pdf.get(d, "Matrix")),
+                    String::from_utf8_lossy(&data).into_owned(),
+                ),
+            )
+        })
+        .collect()
 }
 
 #[test]

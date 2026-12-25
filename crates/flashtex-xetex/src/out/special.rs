@@ -2091,7 +2091,7 @@ impl<M: Metrics> Builder<'_, M> {
         let id = match postscript_as_pdf(&path, self.doc.version).and_then(|path| {
             self.doc
                 .images
-                .load(&path, t.page.unwrap_or(0), t.pagebox.unwrap_or(0))
+                .load(&f, &path, t.page.unwrap_or(1), t.pagebox.unwrap_or(0))
         }) {
             Ok(id) => id,
             Err(e) => {
@@ -2173,7 +2173,7 @@ impl<M: Metrics> Builder<'_, M> {
         let path = flashtex_engine::system::find_file(&f, flashtex_engine::resolver::Format::Pict);
         let loaded = match path {
             Some(path) => postscript_as_pdf(&path, self.doc.version)
-                .and_then(|path| self.doc.images.load(&path, 0, 0)),
+                .and_then(|path| self.doc.images.load(&f, &path, 1, 0)),
             None => Err(format!("Failed to read image file: {f}")),
         };
         match loaded {
