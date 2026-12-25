@@ -1303,7 +1303,8 @@ them), once, whatever the passes; with `pages` or `places` the overfull and
 underfull boxes' diagnostics have the exact places a compile's have, else
 TeX's line range. No diagnostic names a `span`. Keeping them makes a pass
 slower, so the first one of a build from nothing does not; where that one
-settled the document (it writes no `.aux`), one more pass follows.
+settled the document (it writes no `.aux`), one more pass follows, for
+`places` only when it told of such a box.
 **A `COMPILE` while one is running supersedes it**: the running compile
 goes on (a page is never interrupted) without sending, its `DONE` says
 `cancelled`, and the next compile sends what is current; a compile

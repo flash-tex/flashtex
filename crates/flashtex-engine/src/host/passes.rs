@@ -227,7 +227,8 @@ impl Build {
     /// pass; that pass.
     fn settle(&self, passes: &mut usize) -> Result<Ran, String> {
         let ran = self.settled(passes)?;
-        if self.wants() && !ran.kept && ran.report.is_some() && !self.cancelled() {
+        let lacks = |r: &Report| !ran.kept && (self.pages.is_some() || has_boxes(r));
+        if self.wants() && ran.report.as_ref().is_some_and(lacks) && !self.cancelled() {
             return self.pass(passes);
         }
         Ok(ran)
@@ -502,4 +503,13 @@ impl Build {
         }
         server::send_json(out, kind::DONE, &object(kv));
     }
+}
+
+/// Whether a pass told of an overfull or underfull box: only their places
+/// need [`Build::places`].
+fn has_boxes(r: &Report) -> bool {
+    let codes = r.diags.iter().filter_map(|d| Diag::decode(d).ok());
+    codes
+        .map(|d| d.code)
+        .any(|c| c.ends_with("-hbox") || c.ends_with("-vbox"))
 }
