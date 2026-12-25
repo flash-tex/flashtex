@@ -119,6 +119,38 @@ fn the_templates_are_formatted() {
     assert_eq!((code, &*out), (Some(0), ""));
 }
 
+/// `apps/mac/Sources/FlashTeXEditorCore/PaperTemplates.swift` is made from
+/// the same files (scripts/gen-paper-templates.py).
+#[test]
+fn the_mac_app_has_the_same_templates() {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let swift = here.join("../../apps/mac/Sources/FlashTeXEditorCore/PaperTemplates.swift");
+    let text = |p: &Path| std::fs::read_to_string(p).unwrap().replace("\r\n", "\n");
+    let swift = text(&swift);
+    let mut files = 0;
+    let mut folders = vec![(here.join("templates"), String::new())];
+    while let Some((folder, within)) = folders.pop() {
+        for f in std::fs::read_dir(folder).unwrap().flatten() {
+            let name = format!("{within}{}", f.file_name().to_str().unwrap());
+            if f.path().is_dir() {
+                folders.push((f.path(), format!("{name}/")));
+                continue;
+            }
+            let (_, in_it) = name.split_once('/').unwrap();
+            let has = format!(
+                "File(path: \"{in_it}\", text: #\"\"\"\n{}\n\"\"\"#),",
+                text(&f.path())
+            );
+            assert!(
+                swift.contains(&has),
+                "{name}: run scripts/gen-paper-templates.py"
+            );
+            files += 1;
+        }
+    }
+    assert_eq!(swift.matches("File(path: ").count(), files);
+}
+
 fn found(file: &str) -> bool {
     let o = Command::new("kpsewhich").arg(file).output();
     o.is_ok_and(|o| o.status.success())

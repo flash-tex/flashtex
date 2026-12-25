@@ -73,8 +73,8 @@ preferences are kept.
    installation." and the editor still works.
 
 2. **Create a project** with *File › New Project…* (⌘⌥N): choose a folder,
-   a name and a template (Blank article, Article with sections, Report with
-   chapters, Homework sheet). `main.tex` opens as the entry document and its
+   a name and a template (Blank article, Article with sections, Thesis, Beamer
+   presentation, Letter and others). `main.tex` opens as the entry document and its
    `\input`/`\include` members are in the sidebar. Or open an existing file
    with *File › Open LaTeX File…* (⌘O) — it becomes the entry document. Try
    this minimal document if you have none:
