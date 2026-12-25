@@ -2837,6 +2837,12 @@ Two\label{x}.
         (Some(2), 1),
         "{done:?}"
     );
+    // (for the places only when there are boxes to place)
+    let _ = std::fs::remove_dir_all(d.join("out"));
+    std::fs::create_dir_all(d.join("out")).unwrap();
+    (r.id, r.pages, r.places) = (21, false, true);
+    let (done, ..) = read(&mut c, &r);
+    assert_eq!(done.int_field("passes"), Some(1), "{done:?}");
     let _ = std::fs::remove_dir_all(&d);
 }
 

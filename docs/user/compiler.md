@@ -909,7 +909,8 @@ which mode it chose and why on stderr.
   `flashtex`, else on `PATH`. The engine's string pool is `$FLASHTEX_POOL`,
   else `pdftex.pool` beside the host.
 - The host reads the TeX files (formats, classes, packages, fonts) from a
-  **TeX Live** installation, through `kpsewhich` (D12). Without one, it can
+  **TeX Live** installation, through `kpsewhich` (D12); the one Debian and
+  Ubuntu package (`texlive-latex-base` and so on) will do. Without one, it can
   use FlashTeX's **TeX bundle**, the pinned TeX Live 2026 tree the Mac app
   downloads: the lock `flashtex-bundle.lock` beside the host (the CLI
   tarball ships it), `$FLASHTEX_BUNDLE_LOCK`, or one in the per-user
@@ -1061,5 +1062,6 @@ support (`apps/mac/scripts/gen-supported-latex.py`, RQ5).
 | `flashtex-host not found (--host PATH, $FLASHTEX_HOST, beside flashtex, or on PATH)` | Keep the tarball's `bin/` together, or point `--host` / `FLASHTEX_HOST` at the host |
 | `flashtex-host-unicode not found …` in Unicode mode | Build or install Unicode mode's host (above), or set `FLASHTEX_HOST_UNICODE` |
 | No TeX Live and no bundle | Install TeX Live (MacTeX on macOS), or set `FLASHTEX_BUNDLE_ALLOW_FETCH=1` to download the pinned bundle |
+| `error: TeX did not start: …` | What the host needs first, such as TeX Live or its `pdflatex` format; nothing is wrong with the document |
 | `file:line:col: error: …` from `check` | TeX's own error, as pdflatex would report it; the `.log` is not kept, so `check` is the way to read them |
 | A warning that LaTeX asks for another run | `build` ran its pass limit and cross-references may still be off; run `build` again |

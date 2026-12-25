@@ -39,7 +39,8 @@ pub(crate) use doc::Message;
 
 use crate::lsp::{mirror::Mirror, numbers::Numbers};
 use crate::{
-    compile, is_error, progress, relative, usage, Keep, Opts, Progress, Project, Session, HOST_LOST,
+    compile, is_error, never_started, progress, relative, usage, Keep, Opts, Progress, Project,
+    Session, HOST_LOST,
 };
 use doc::{Doc, Update};
 use flashtex_display_list::client::Event;
@@ -603,6 +604,10 @@ fn typeset(
         updates.extend(Update::of(&e, number));
         let Some(j) = finished else { continue };
         done = true;
+        if !messages.iter().any(|m| m.error) {
+            let why = never_started(&s.client.hello, &req, &j);
+            messages.extend(why.iter().filter_map(Message::of));
+        }
         let made = matches!(j.str_field("status"), Some("ok" | "error"));
         let pdf = (j.str_field("pdf").filter(|_| made)).and_then(|p| std::fs::read(p).ok());
         let numbers =
