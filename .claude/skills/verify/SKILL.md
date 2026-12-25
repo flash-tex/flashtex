@@ -42,7 +42,8 @@ Only one verification instance runs at a time.
 ```sh
 S=.claude/skills/verify/scripts/fv.sh
 $S build                                  # release flashtex-host, the bridge, project-files and edit-ledger
-                                          # helpers, FlashTeXMac (minutes the first time)
+                                          # helpers, the flashtex command line (Compare With…, the
+                                          # exports, Package/Check Before Submitting), FlashTeXMac
 $S build --unicode                        # also flashtex-host-unicode, for XeTeX documents
 $S launch --doc demo --frame 80,80,1400,900
 # RUN=20261225T013657
@@ -169,6 +170,14 @@ Pair each `begin` with its `end` by `signpostID` for the per-key milliseconds. E
   neither Return, Escape, a click nor the menu item closes it in the background, and the window
   stays blocked. Scroll the editor with `app_scroll` instead; if it is open, `fv.sh stop`.
 - `app_key` with a capital letter types the lower-case letter; use `app_type` for capitals.
+- Radio buttons inside a sheet (Export as Web Page or E-Book…'s three kinds) ignore background
+  clicks and arrow keys; only the default choice is reachable. The Compare With… sheet's radios
+  answer an `element_index` click.
+- A save panel (Export PDF…, Export Accessible PDF…, Export as Web Page…) is a separate window
+  titled "Save": find it with `app_list_windows`. Its Save button is refused while the panel is
+  compact (the folder cannot be read); click its "show more options" disclosure triangle first,
+  then find Save with `app_ax_find` and click it by index. It saves into the run's project
+  folder, the panel's default.
 - The editor pane scrolls with `app_scroll` on it; a click then places the caret.
 - A window resize is an `app_drag` from the window's bottom-right corner (the last point of the
   screenshot frame) inward. A background drag cannot leave the window, so it only shrinks it; for a
@@ -184,8 +193,7 @@ Pair each `begin` with its `end` by `signpostID` for the per-key milliseconds. E
 ## Evidence
 
 The compile's own PDF is named in every DONE line (`"pdf": ...string("…/out/<job>.pdf")`); copy the
-last one for a `pdftotext` comparison with pdflatex without going through Export (whose save panel
-cannot save into the hidden run folder from the background). Run the oracle until it settles: a
+last one for a `pdftotext` comparison with pdflatex without going through Export. Run the oracle until it settles: a
 table of contents that is pages long needs three pdflatex/xelatex passes, and the app does them all.
 
 ```sh
