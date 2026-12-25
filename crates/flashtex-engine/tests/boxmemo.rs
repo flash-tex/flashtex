@@ -2981,6 +2981,39 @@ fn spans_with_a_savepos_are_not_replayed() {
 }
 
 #[test]
+fn spans_copy_taken_apart_keeps_its_glue_shared() {
+    // (review of #3040) a copy of a foreign box taken apart (`\unhbox` of
+    // the copy frees the copied box node, so it is no `Node::Copy`), then
+    // the register voided: the copied glue's specification is the
+    // fragment's own, rebuilt fresh at a replay. Before the fourth picture
+    // `\skip3` shares that specification with box 9's glue, which the key
+    // cannot miss: box 9 is keyed by its contents, and contents whose glue
+    // is used from outside are refused (`SharedGlue`), so the call runs for
+    // real and the copy's glue is still `\skip3`'s ("reassigning", as
+    // `pdftex -ini -etex` logs it)
+    let pic = "\\mkbox\n\
+               \\begin{pic}\\setbox2\\copy9 \\unhbox2 \\global\\setbox9=\\box3 \\end{pic}%\n";
+    let src = [
+        SPAN_PRELUDE,
+        "\\def\\last{\\setbox4\\lastbox \\setbox6\\hbox{\\unhcopy4 \\global\\skip5=\\lastskip}\
+         {\\tracingassigns=1 \\skip3=\\skip5}\\box4 }\n\
+         \\def\\cp{\\n=0 x \\input p \\last y}\n\
+         \\def\\mkbox{\\skip7=1pt plus 1fil \\skip\\count9=\\skip7 \\setbox9\\hbox{\\hskip\\skip7}\
+         \\skip7=0pt \\skip8=0pt\\relax}\n\
+         \\count9=8 \\cp\\cp\\cp\n\\count9=3 \\cp\\par\\stop\n",
+    ]
+    .concat();
+    let d = scratch("span-copyglue");
+    let (s, log) = check_in(&d, "span-copyglue", &[("p.tex", pic), ("t.tex", &src)], "pic");
+    assert_eq!(stat(&s, "span_hits"), 2, "{s}");
+    assert_eq!(
+        log.matches("{reassigning \\skip3=1.0pt plus 1.0fil}").count(),
+        1,
+        "{log}"
+    );
+}
+
+#[test]
 fn spans_copy_then_global_void_is_not_replayed() {
     // (#1997) `\copy9` of a foreign box, then `\global\setbox9=\box3`
     // (box 3 void): the replay rebuilds the copies after every logged op,
