@@ -690,12 +690,27 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   fit, or another program changed an output the old run opened later, it keeps nothing, as
   before. The held run is never a convergence target. An edit during the pass abandons it: the
   guarded outputs are put back and a provisional pass starts at the edit. The pass's end frees the
-  branch. The first compile's own second pass keeps nothing (it would cost 135 MB on 900 pages for
-  no edit). `paused_how` reports "settled" whenever abandoning fell back to settling. Measured
+  branch. `paused_how` reports "settled" whenever abandoning fell back to settling. Measured
   (Linux, `dl3-keys --open-once`, an index in each document): the edited page during the
   follow-up 2.5–2.7 s → 41–95 ms on 1,000 pages, 0.6–1.1 s → 35–91 ms on 300; the open's time
   unchanged; its peak memory +85 MB on 1,000 pages, +10 MB on 300. Host test:
   `a_key_during_the_tools_follow_up_abandons_it_and_gets_its_page_first`.
+  **Extended to the open's own next pass (2026-12-25, lane COLD-TYPE-2):** the first compile's
+  own pass from the anchor kept nothing (it would cost 135 MB on 900 pages for no edit). That is
+  the pass a cold open of Infinite Descent ×2 runs after the tools, in the app too (the host log
+  numbers it a compile's second pass, so the follow-up rule above never applied there), and the
+  app's real-document gate missed it: its late keys come after the open has settled (92–110 ms
+  to pixels with or without the hold). It now holds the old run like the passes above. Measured
+  on this Mac, loaded (`dl3-keys --during-open-ms 3000 --interval-ms 1000`, 8 keys at page 887
+  while that pass runs): to the edited page p50 25.9 s → 0.75 s, max 28.9 s → 0.89 s. In the
+  app (`EngineV3RealDocTypingTests` with `FLASHTEX_REALDOC_CONVERGING=5`, fresh cache, 5 keys
+  50 ms apart 3 s into that pass): keystroke to pixels p50 45.5 s → 0.73 s, max 45.6 s →
+  0.83 s; the late phase unchanged (p50 128 → 149 ms, load noise), the stall gate passed. The hold
+  kept every 8th page's checkpoint, 167 MB of the old run's 435 MB, chosen in 0.6 s at the pass's
+  start; the host's peak memory footprint 974 → 1,140 MB over the open. `mem_gate.sh` typing
+  peak RSS: full-1000 516 → 618 MB, plain-1000 372 → 444 MB (limit 1.0 GB). Host test:
+  `a_key_during_the_opens_own_next_pass_abandons_it_and_gets_its_page_first` (fails before:
+  "settled").
 - **Page-count shifts:** an edit that adds a page changes `\c@page` for the rest of
   the document, so the state never converges. That common case is handled by viewport
   first, not by convergence.

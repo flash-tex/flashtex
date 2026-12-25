@@ -1560,6 +1560,128 @@ fn a_key_during_the_tools_follow_up_abandons_it_and_gets_its_page_first() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// DESIGN.md §5.4 (the open's own next pass): with no tools due (here they
+/// are off), a first open's compile runs its pass from the anchor, because
+/// the `.aux` appeared, right after the first; a key typed while it runs (a
+/// user at a page of a long document that is still converging) used to wait
+/// for that pass to reach the edited page, since it kept nothing of the
+/// first pass (`restore_discard`, `incr::Session::hold_old`: on Infinite
+/// Descent x2's page 887, 32 s). That pass now holds the old run too: the key
+/// abandons it, and its compile's first page is the edited page,
+/// provisional. The end result equals a fresh host's.
+#[test]
+fn a_key_during_the_opens_own_next_pass_abandons_it_and_gets_its_page_first() {
+    if tex_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let host = start_host("hold-open", &[]);
+    let fresh = start_host("hold-open-fresh", &[]);
+    let d = scratch("hold-open");
+    let mut text = provisional_doc(80);
+    std::fs::write(d.join("main.tex"), &text).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    c.compile(&req(1, &d, "off")).unwrap();
+    // The key once the open's next pass has sent a page (one before the
+    // furthest page the first pass sent).
+    let mut furthest = 0;
+    loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Page(p) if furthest > 40 && p.index + 20 < furthest => break,
+            Event::Page(p) => furthest = furthest.max(p.index),
+            Event::Done(j) => panic!("the open ended before its next pass sent a page: {j}"),
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    }
+    let pages = furthest + 1;
+    let at = text.find("LATE ").unwrap() + 2;
+    let edit = Edit {
+        path: "main.tex".into(),
+        offset: at as u64,
+        delete: 0,
+        insert: "q".into(),
+    };
+    apply(&mut text, &edit);
+    let mut r = req(2, &d, "off");
+    r.edits = vec![edit];
+    c.compile(&r).unwrap();
+    let (mut cur, mut first_page, mut marked) = (0i64, None, None);
+    let done = loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Started(j) => cur = j.int_field("id").unwrap_or(0),
+            Event::Page(p) if cur == 2 && first_page.is_none() => first_page = Some(p.index),
+            Event::Pages(j) if cur == 2 && marked.is_none() => {
+                if let Some(f) = first_page {
+                    let stale = j
+                        .get("stale")
+                        .and_then(Json::as_array)
+                        .map(<[Json]>::to_vec)
+                        .unwrap_or_default();
+                    marked = Some(stale.iter().any(|r| {
+                        let r = r.as_array().map(<[Json]>::to_vec).unwrap_or_default();
+                        let n = |i: usize| r.get(i).and_then(Json::as_i64).unwrap_or(-1);
+                        n(0) <= f as i64 && f as i64 <= n(1)
+                    }));
+                }
+            }
+            Event::Done(j) if j.int_field("id") == Some(2) => break j,
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    };
+    let how = done
+        .get("stages")
+        .and_then(|s| s.str_field("paused_how"))
+        .map(str::to_string);
+    assert_eq!(
+        how.as_deref(),
+        Some("abandoned"),
+        "the key did not abandon the open's pass it stopped: {done}"
+    );
+    let f = first_page.unwrap_or_else(|| panic!("the key's compile sent no page: {done}"));
+    assert!(
+        f + 4 >= pages,
+        "the key's compile sent page {f} of {pages} first, not the edited page \
+         (re-typesetting every page before it): {done}"
+    );
+    assert_eq!(
+        marked,
+        Some(true),
+        "the key's edited page was not sent stale: {done}"
+    );
+    assert_eq!(done.str_field("status"), Some("ok"), "{done}");
+    assert_eq!(
+        done.get("provisional").and_then(Json::as_bool),
+        Some(true),
+        "{done}"
+    );
+    // Converged: a compile with nothing new changes nothing.
+    let cy = cycle(&mut c, &req(3, &d, "off"));
+    assert_eq!(cy.dones[0].str_field("mode"), Some("unchanged"), "{cy:?}");
+    // The output equals a fresh host's on a copy of the source.
+    let fd = scratch("hold-open-copy");
+    std::fs::write(fd.join("main.tex"), &text).unwrap();
+    cycle(&mut Client::connect(&fresh.1).unwrap(), &req(1, &fd, "off"));
+    // (pdfTeX's `/ID` hashes the output file's path, which differs)
+    let no_id = |mut b: Vec<u8>| {
+        if let Some(i) = b.windows(6).rposition(|w| w == b"/ID [<") {
+            let end = (i + 76).min(b.len());
+            b[i..end].fill(b'.');
+        }
+        b
+    };
+    for ext in ["pdf", "aux", "toc", "idx"] {
+        let name = format!("out/main.{ext}");
+        let got = no_id(std::fs::read(d.join(&name)).unwrap_or_default());
+        let want = no_id(std::fs::read(fd.join(&name)).unwrap_or_default());
+        assert!(!want.is_empty(), "the fresh host made no main.{ext}");
+        assert!(got == want, "main.{ext} differs from a fresh host's");
+    }
+    let _ = std::fs::remove_dir_all(&fd);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Issue #2867 (found by lane x-review-5): page one writes and closes
 /// `tool-data.txt`; a shell command on page two reads it and removes it.
 /// An edit on page two restores a checkpoint after page one, where the
