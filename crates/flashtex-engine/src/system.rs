@@ -19,6 +19,8 @@ use crate::generated::Globals;
 use crate::resolver::{FileResolver, Format};
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, RawFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -47,6 +49,11 @@ pub trait OutSink: Write + Send {
     fn metadata_of(&self, path: &str) -> std::io::Result<std::fs::Metadata> {
         std::fs::metadata(path)
     }
+    /// The file's descriptor (`None`: a pipe).
+    #[cfg(unix)]
+    fn descriptor(&self) -> Option<RawFd> {
+        None
+    }
 }
 
 impl OutSink for File {
@@ -56,6 +63,10 @@ impl OutSink for File {
     }
     fn metadata_of(&self, path: &str) -> std::io::Result<std::fs::Metadata> {
         out_metadata(self, path)
+    }
+    #[cfg(unix)]
+    fn descriptor(&self) -> Option<RawFd> {
+        Some(self.as_raw_fd())
     }
 }
 
@@ -170,6 +181,10 @@ impl OutSink for Tracked {
     }
     fn metadata_of(&self, path: &str) -> std::io::Result<std::fs::Metadata> {
         out_metadata(&self.f, path)
+    }
+    #[cfg(unix)]
+    fn descriptor(&self) -> Option<RawFd> {
+        Some(self.f.as_raw_fd())
     }
 }
 
@@ -661,6 +676,22 @@ impl AlphaFile {
         self.output.as_ref().and(self.path.as_deref())
     }
 
+    /// Whether this stream is a command's (`\input|command`).
+    pub fn is_command(&self) -> bool {
+        self.child.is_some()
+    }
+
+    /// The descriptor and path of the file this stream writes (`Some(None)`:
+    /// it writes none; `None`: a command).
+    #[cfg(unix)]
+    pub fn writes_to(&self) -> Option<Option<(RawFd, &str)>> {
+        match (&self.output, &self.path) {
+            (None, _) => Some(None),
+            (Some(w), Some(p)) => Some(Some((w.get_ref().descriptor()?, p))),
+            _ => None,
+        }
+    }
+
     /// How far an input file has been read (what a checkpoint records as
     /// its offset); `None` for anything else.
     pub fn read_offset(&mut self) -> Option<u64> {
@@ -880,6 +911,16 @@ impl ByteFile {
     /// The file this stream writes, while it is open for output.
     pub fn output_path(&self) -> Option<&str> {
         self.output.as_ref().and(self.path.as_deref())
+    }
+
+    /// As [`AlphaFile::writes_to`].
+    #[cfg(unix)]
+    pub fn writes_to(&self) -> Option<Option<(RawFd, &str)>> {
+        match (&self.output, &self.path) {
+            (None, _) => Some(None),
+            (Some(w), Some(p)) => Some(Some((w.get_ref().descriptor()?, p))),
+            _ => None,
+        }
     }
 }
 
@@ -3597,6 +3638,11 @@ impl Globals {
         f.err = 1;
         if let Some(ok) = self.open_in_pipe(f) {
             return ok;
+        }
+        #[cfg(all(unix, not(feature = "tex82")))]
+        if crate::host::hold::asked() {
+            let name = self.raw_file_name();
+            crate::host::hold::opening(self, &name);
         }
         // open_input: must_exist unless this is \openin.
         let must_exist = TEX_INPUT_TYPE.load(Ordering::SeqCst);

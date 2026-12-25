@@ -461,6 +461,10 @@ impl Globals {
             .collect();
         // (its own bytes, also where they are not UTF-8: `os::name_from_bytes`)
         let name = crate::os::name_from_bytes(&name).into_owned();
+        #[cfg(unix)]
+        if crate::host::hold::asked() {
+            crate::host::hold::opening(self, &name);
+        }
         crate::system::find_input(&name)
     }
 

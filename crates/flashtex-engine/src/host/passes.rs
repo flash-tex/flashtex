@@ -20,6 +20,9 @@
 //! one more run follows, as the export did. Each pass says what it read and
 //! what the tools need in a file (`super::passreport`).
 //!
+//! A later pass starts where the first one looked for its `.aux`, its
+//! packages loaded, wherever nothing before that has changed (`super::hold`).
+//!
 //! A client may want the finished document's pages too (`"pages": true`:
 //! `flashtex diff`), or the places of its boxes in their diagnostics
 //! (`"places": true`: `flashtex check`). A pass that keeps them takes longer,
@@ -37,9 +40,9 @@ use flashtex_display_list::diag::Diag;
 use flashtex_display_list::json::{obj, s as js, Json};
 use flashtex_display_list::kind;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -99,6 +102,9 @@ impl Drop for ReportDir {
     }
 }
 
+/// An engine that holds: its stdin and stdout.
+type Held = (Option<ChildStdin>, BufReader<ChildStdout>);
+
 struct Build {
     job: Job,
     argv: Vec<String>,
@@ -107,6 +113,8 @@ struct Build {
     id: i64,
     /// The pass that runs, for [`Running::cancel`].
     child: Arc<Mutex<Option<Child>>>,
+    /// The engine is `child` and holds a pass's start (`super::hold`).
+    held: Mutex<Option<Held>>,
     cancelled: Arc<Mutex<bool>>,
     policy: Policy,
     tools: Arc<external::Config>,
@@ -185,6 +193,7 @@ pub(crate) fn start(
         conn: conn.clone(),
         id,
         child: child.clone(),
+        held: Mutex::new(None),
         cancelled: cancelled.clone(),
         policy,
         tools: cfg.tools.clone(),
@@ -216,6 +225,7 @@ impl Build {
         // (before `DONE`: a client may stop the host as soon as it has it)
         let _ = std::fs::remove_dir_all(&self.dir.0);
         self.done(r, passes, t0);
+        self.let_go();
     }
 
     /// Whether the last pass is to keep more than its PDF.
@@ -320,24 +330,39 @@ impl Build {
         server::send_json(&self.conn.out, kind::PROGRESS, &object(kv));
     }
 
-    /// One run of the engine, to its end.
+    /// One run of the engine, to its end: from the point an earlier pass is
+    /// held at (`super::hold`), or from the format.
     fn pass(&self, passes: &mut usize) -> Result<Ran, String> {
         *passes += 1;
         let n = *passes;
         self.progress(n, 0, None);
-        let report = self.dir.0.join("report");
+        // (an output directory from earlier may be settled already)
+        let aux = self.made("aux").is_some();
+        let kept = self.wants() && (n > 1 || aux);
+        if !kept {
+            if let Some(code) = self.again(n) {
+                return Ok(self.ran(code, false));
+            }
+        }
+        self.let_go();
         let mut cmd = crate::os::engine_command(&self.engine);
         cmd.args(&self.argv)
             .current_dir(&self.job.root)
             // (as the resident engine: `system::make_output_subdir`, #1654)
             .env(crate::system::OUTPUT_SUBDIRS_ENV, "1")
-            .env(passreport::ENV, &report)
+            .env(passreport::ENV, self.report())
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        // (an output directory from earlier may be settled already)
-        let aux = self.made("aux").is_some();
-        let kept = self.wants() && (n > 1 || aux);
+            .stdout(Stdio::piped());
+        if cfg!(unix) {
+            cmd.env(passreport::HOLD_ENV, "1").stdin(Stdio::piped());
+        }
+        // (a file: one pass's ends where the next one's starts)
+        let stderr = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(self.stderr())
+            .map_err(|e| format!("cannot make a temporary file: {e}"))?;
+        cmd.stderr(stderr);
         if kept {
             if let Some(about) = &self.pages {
                 cmd.env(flashtex_display_list::endpoint::ENV, self.pages_file());
@@ -348,7 +373,7 @@ impl Build {
                 cmd.env(passreport::PLACES_ENV, "1");
             }
         }
-        let (stdout, stderr) = {
+        let h = {
             // (one lock with the test: a cancel either finds this child or
             // is seen here)
             let mut slot = self.child.lock().unwrap_or_else(PoisonError::into_inner);
@@ -363,41 +388,80 @@ impl Build {
             let mut c = cmd
                 .spawn()
                 .map_err(|e| format!("cannot start the engine: {e}"))?;
-            let pipes = (c.stdout.take(), c.stderr.take());
+            let pipes = (c.stdin.take(), c.stdout.take());
             *slot = Some(c);
             pipes
         };
-        let ran = std::thread::scope(|s| {
-            let err = s.spawn(move || {
-                let mut b = vec![];
-                if let Some(mut e) = stderr {
-                    let _ = e.read_to_end(&mut b);
-                }
-                String::from_utf8_lossy(&b).into_owned()
-            });
-            if let Some(o) = stdout {
-                for l in BufReader::new(o).split(b'\n').map_while(Result::ok) {
-                    let l = String::from_utf8_lossy(&l);
-                    let j = l.strip_prefix(passreport::HEARTBEAT);
-                    if let Some(j) = j.and_then(|j| Json::parse(j).ok()) {
-                        self.progress(n, j.int_field("page").unwrap_or(0), j.str_field("file"));
-                    }
-                }
-            }
-            let code = self.wait();
-            Ran {
-                code,
-                report: Report::read_from(&report),
-                stderr: err.join().unwrap_or_default(),
-                kept,
-            }
-        });
-        // (one pass's is not the next one's, should that one crash)
-        let _ = std::fs::remove_file(&report);
-        Ok(ran)
+        let code = match h {
+            (ask, Some(out)) => self.follow(n, (ask, BufReader::new(out))),
+            _ => None,
+        };
+        let code = code.unwrap_or_else(|| self.wait());
+        Ok(self.ran(code, kept))
     }
 
-    /// The running pass's exit code (its stdout has ended).
+    /// Pass `n` from the point the engine holds at, if it does; its exit
+    /// code.
+    fn again(&self, n: usize) -> Option<Option<i32>> {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut ask, out) = { held }.take()?;
+        let a = ask.as_mut()?;
+        a.write_all(&[passreport::AGAIN]).ok()?;
+        self.follow(n, (ask, out))
+    }
+
+    /// End the engine that holds, if one does.
+    fn let_go(&self) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(held.take());
+        self.wait();
+    }
+
+    /// What pass `n` says until it ends: its exit code, and the engine is
+    /// held. `None`: the engine ended instead, or would not run the pass.
+    fn follow(&self, n: usize, mut h: Held) -> Option<Option<i32>> {
+        let mut l = vec![];
+        loop {
+            l.clear();
+            if !matches!(h.1.read_until(b'\n', &mut l), Ok(1..)) {
+                return None;
+            }
+            let l = String::from_utf8_lossy(&l);
+            let Some(j) = l.trim_end().strip_prefix(passreport::HEARTBEAT) else {
+                continue;
+            };
+            if let Some(code) = j.strip_prefix(passreport::END) {
+                *self.held.lock().unwrap_or_else(PoisonError::into_inner) = Some(h);
+                return Some(code.parse().ok());
+            }
+            if j == passreport::REFUSED {
+                return None;
+            }
+            if let Ok(j) = Json::parse(j) {
+                self.progress(n, j.int_field("page").unwrap_or(0), j.str_field("file"));
+            }
+        }
+    }
+
+    /// The pass that ended with `code`.
+    fn ran(&self, code: Option<i32>, kept: bool) -> Ran {
+        let r = Ran {
+            code,
+            report: Report::read_from(&self.report()),
+            stderr: std::fs::read(self.stderr())
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default(),
+            kept,
+        };
+        // (one pass's is not the next one's, should that one crash)
+        let _ = std::fs::remove_file(self.report());
+        if let Ok(f) = std::fs::File::options().write(true).open(self.stderr()) {
+            let _ = f.set_len(0);
+        }
+        r
+    }
+
+    /// The running engine's exit code (its stdout has ended, or its stdin).
     fn wait(&self) -> Option<i32> {
         loop {
             {
@@ -413,6 +477,14 @@ impl Build {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    fn report(&self) -> PathBuf {
+        self.dir.0.join("report")
+    }
+
+    fn stderr(&self) -> PathBuf {
+        self.dir.0.join("stderr")
     }
 
     fn pages_file(&self) -> PathBuf {

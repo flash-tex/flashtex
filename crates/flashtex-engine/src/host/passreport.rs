@@ -33,6 +33,18 @@ pub const ENV: &str = "FLASHTEX_PASS_REPORT";
 /// are drawn (`FLASHTEX_DISPLAY_LIST`); no page is sent.
 pub const PLACES_ENV: &str = "FLASHTEX_PASS_PLACES";
 
+/// With [`ENV`]: hold where the run looks for its `.aux` (`super::hold`), and
+/// take the host's requests from stdin.
+pub const HOLD_ENV: &str = "FLASHTEX_PASS_HOLD";
+
+/// The host's request of an engine that holds: another pass.
+pub const AGAIN: u8 = b'r';
+
+/// After [`HEARTBEAT`], from an engine that holds: a pass ended, with this
+/// exit code (`-`: killed), or ([`REFUSED`]) none can start there now.
+pub const END: &str = "end ";
+pub const REFUSED: &str = "no";
+
 /// Before a heartbeat's JSON, at the start of a line of stdout.
 pub const HEARTBEAT: &str = "\u{1}flashtex-pass ";
 
@@ -125,6 +137,8 @@ pub fn start_from_env() {
     system::record_reads_into(Some(ReadLog::keeping_content()));
     crate::diag::reset();
     crate::diag::set_enabled(true);
+    #[cfg(unix)]
+    super::hold::start_from_env();
 }
 
 pub(super) fn object(kv: Vec<(&str, Json)>) -> Json {
@@ -224,10 +238,24 @@ fn disk_state(read: &State) -> State {
 /// `incr::Session::dirty` for a run from the format: every file it read and
 /// every name it looked up, against what they are now.
 fn dirty(j: &ReadLog) -> Dirty {
-    if lookup_changed(j) {
-        return Dirty::Lookup;
+    if lookup_changed(j, false) {
+        Dirty::Lookup
+    } else if content_changed(j) {
+        Dirty::Content
+    } else {
+        Dirty::Nothing
     }
-    let changed = inputs(j).any(|f| {
+}
+
+/// Whether a run would read and find what the run has so far, whoever
+/// changed a file since (`super::hold`).
+#[cfg(unix)]
+pub(super) fn as_read(j: &ReadLog) -> bool {
+    !lookup_changed(j, true) && !content_changed(j)
+}
+
+fn content_changed(j: &ReadLog) -> bool {
+    inputs(j).any(|f| {
         let moved = || {
             f.stamp
                 .is_some_and(|t| system::mtime_secs(&f.path) != Some(t))
@@ -236,25 +264,21 @@ fn dirty(j: &ReadLog) -> Dirty {
             return false;
         }
         system::hash_logical(&f.path).ok() != Some(f.hash) || moved()
-    });
-    if changed {
-        Dirty::Content
-    } else {
-        Dirty::Nothing
-    }
+    })
 }
 
 /// Whether a name the run looked up finds something else now. Only a file
 /// the run made can have changed an answer: with no external command run,
 /// one it opened for output, so only the names such a file answers are
-/// looked up again (a beamer preamble looks up hundreds).
-fn lookup_changed(j: &ReadLog) -> bool {
+/// looked up again (a beamer preamble looks up hundreds); all of them with
+/// `any`.
+fn lookup_changed(j: &ReadLog, any: bool) -> bool {
     let base = |p: &str| {
         let p = p.rsplit(['/', std::path::MAIN_SEPARATOR]).next();
         crate::lookupproof::fold(p.unwrap_or_default())
     };
     let made: HashSet<String> = j.outputs.iter().map(|o| base(o)).collect();
-    let any = !j.barriers.is_empty() || j.shell_before.is_some();
+    let any = any || !j.barriers.is_empty() || j.shell_before.is_some();
     let answers = |name: &str| {
         let n = base(name);
         made.contains(&n)

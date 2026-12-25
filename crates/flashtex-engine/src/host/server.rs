@@ -817,6 +817,13 @@ impl Running {
     fn cancel(self) {
         *self.cancelled.lock().unwrap() = true;
         if let Some(c) = self.child.lock().unwrap().as_mut() {
+            // (which an engine that holds passes on: `super::hold`)
+            #[cfg(unix)]
+            // SAFETY: a child not waited for yet.
+            unsafe {
+                libc::kill(c.id() as libc::pid_t, libc::SIGTERM);
+            }
+            #[cfg(not(unix))]
             let _ = c.kill();
         }
         let _ = self.thread.join();

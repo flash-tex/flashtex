@@ -34,6 +34,8 @@ pub mod crash;
 pub mod diag;
 pub mod export_stage;
 pub mod external;
+#[cfg(unix)]
+pub mod hold;
 pub mod macho;
 mod passes;
 pub mod passreport;
