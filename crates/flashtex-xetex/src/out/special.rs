@@ -2241,7 +2241,7 @@ impl<M: Metrics> Builder<'_, M> {
         }
         gs_in.extend_from_slice(b" showpage\n");
         let loaded = super::pst::distill(&gs_in, self.doc.filter_version())
-            .and_then(|path| self.doc.images.load(&path, 1, 0));
+            .and_then(|path| self.doc.images.load(&path, &path, 1, 0));
         let id = match loaded {
             Ok(id) => id,
             Err(e) => {
