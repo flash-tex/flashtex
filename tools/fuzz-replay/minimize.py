@@ -189,6 +189,7 @@ def main(argv=None):
     ap.add_argument("case")
     ap.add_argument("out")
     a = ap.parse_args(argv)
+    fr.resolve_paths(ap, a)
     m = Minimizer(a.engine, a.pool, a.case, a.sub, a.max_checks, a.max_seconds)
     try:
         print(f"signature {m.sig}", flush=True)

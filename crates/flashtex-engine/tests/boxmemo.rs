@@ -975,6 +975,35 @@ fn lastskip_glue_and_local_groups() {
 }
 
 #[test]
+fn a_glue_spec_the_state_held_is_not_rebuilt_fresh() {
+    // An alignment's tabskip glue shares `\tabskip`'s specification; the
+    // call then sets `\tabskip` globally, so at its end its nodes hold the
+    // old specification alone and the fragment kept it as its own, rebuilt
+    // fresh at a replay. Before the third call `\skip3=\tabskip` shares it
+    // too, which the key (by value) does not see: the normal path's node
+    // still shares it with `\skip3`, and `\skip3=\lastskip` of that node is
+    // e-TeX's "reassigning" (pdfTeX's log), a fresh copy "changing". A
+    // specification the call made itself (`\measure{1}`) is still replayed.
+    let s = check(
+        "state-glue",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\&=4 \\scrollmode\n\
+         \\tracingonline=0\n\
+         \\def\\measure#1{\\ifnum#1=1 \\tabskip=2pt plus 1fil\\fi\
+         \\valign{##\\cr \\hrule height 2pt\\cr \\hrule height 3pt\\cr}\
+         \\global\\tabskip=0pt plus 2fil\\relax}\n\
+         \\def\\one#1{\\setbox4\\hbox{\\measure{#1}}}\n\
+         \\def\\t{\\global\\tabskip=1pt plus 1fil }\n\
+         \\def\\last{\\setbox6\\hbox{\\unhcopy4 \\global\\setbox7\\lastbox}\
+         \\setbox8\\vbox{\\unvbox7 \\global\\skip5=\\lastskip}\
+         {\\tracingassigns=1 \\skip3=\\skip5}}\n\
+         \\t\\one0\\t\\one0\\t\\skip3=\\tabskip \\one0\\last\n\
+         \\t\\one1\\t\\one1\\t\\skip3=\\tabskip \\one1\\last\n\
+         \\end\n",
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
 fn changes_a_call_makes_to_its_list_in_place() {
     // (lane AUDIT-GROUPS, #2266) commands that change the call's list
     // without appending to it: `\\over` on an empty math list sets

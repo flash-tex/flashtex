@@ -153,6 +153,11 @@ pub struct Supplement {
     /// first, and its reference point (`pdf_doc_begin_grabbing`'s `ref_x`,
     /// `ref_y`, bp), which its `/Matrix` moves to its origin.
     pub dpx_form: Option<DpxForm>,
+    /// Any other `pdf:bxobj` form on a page at `\mag` 1000: dvipdfmx's
+    /// reference point when it began (bp). dvipdfmx draws a form's content
+    /// about that point, so its `/BBox` is offset by it and its `/Matrix`
+    /// moves it to the origin (`pdf_doc_make_xform`).
+    pub form_ref: Option<(f64, f64)>,
     /// By `RULE` item, in order: the rule as `pdf_dev_set_rule` takes it.
     pub rules: Vec<DevRule>,
     /// By the index of a `SAVE` or `RESTORE` item: the start or end of a
@@ -450,6 +455,9 @@ pub enum Phantom {
     Box { height: i32, depth: i32 },
 }
 
+/// A `pdf:majorversion` and a `pdf:minorversion`, each if given.
+pub type AskedVersion = (Option<u32>, Option<u32>);
+
 /// The document. A resident engine's page checkpoint keeps a copy
 /// (`crate::ckpt`): the pages and forms are shared, so a copy costs a
 /// pointer a page.
@@ -492,6 +500,9 @@ pub struct Doc {
     /// `pdf:majorversion`, `pdf:minorversion` (dvipdfmx's default 1.7 is
     /// TeX Live's `dvipdfmx.cfg`'s `V 7`).
     pub version: (u32, u32),
+    /// The first page's `pdf:majorversion` and `pdf:minorversion` as
+    /// dvipdfmx reads them (dvi.c's `dvi_scan_specials` of page 0).
+    pub version_asked: AskedVersion,
     /// dvipdfmx's colour stack: (fill, stroke). It lasts across pages.
     pub colors: Vec<(Col, Col)>,
     /// The page background (pdfdoc.c's static `bgcolor`): set by
@@ -562,6 +573,11 @@ pub struct Doc {
     pub selected: std::collections::HashSet<i32>,
     /// pdfdev.c's device fonts: one per font name and size located.
     pub dev_fonts: std::collections::HashSet<DevFont>,
+    /// spc_dvips.c's PSTricks state.
+    pub pst: super::pst::State,
+    /// specials.c's `pt_fixee`: the points `x:` transformations fix, a
+    /// stack `x:gsave` and `x:grestore` push and pop (empty: (0, 0)).
+    pub fixed_points: Vec<(f64, f64)>,
 }
 
 /// A pdfdev.c device font: `pdf_dev_locate_font`'s name (a native font's
@@ -586,6 +602,17 @@ impl Doc {
             version: (1, 7),
             check_gotos: true,
             ..Doc::default()
+        }
+    }
+
+    /// The version dvipdfmx has (`pdf_get_version`), which its `D`
+    /// command's `%v` gives Ghostscript: PDF 2.0 where the first page asks
+    /// for it (the writer writes [`Doc::version`], a 1.x), else the
+    /// writer's.
+    pub fn filter_version(&self) -> (u32, u32) {
+        match self.version_asked {
+            (Some(2), Some(0)) => (2, 0),
+            _ => self.version,
         }
     }
 
