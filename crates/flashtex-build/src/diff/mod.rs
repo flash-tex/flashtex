@@ -219,14 +219,21 @@ fn typeset(
     // list: its words are read from the PDF it writes (`pdftext`).
     let from_pdf = s.mode.mode == crate::mode::Mode::Unicode;
     let (mut cap, mut typed) = (Capture::default(), Kept::default());
-    let req = s.request(o.tools, false);
-    let keep = Keep::Words(&mut cap, Some(&mut typed));
+    let mut req = s.request(o.tools, false);
+    // The passes and the tools without the resident engine where the host
+    // can (`Session::typeset`); it is still what says where Unicode mode's
+    // words were typed.
+    req.settle = !from_pdf && s.host_takes("settled-export");
+    req.export = req.settle;
+    let keep = if from_pdf {
+        Keep::Pages(&mut typed)
+    } else {
+        Keep::Nothing
+    };
     let first = compile(&mut s.client, &req, &p, keep).map_err(|e| format!("{label}: {e}"))?;
     let errors = first.diags.iter().filter(|d| crate::is_error(d)).count();
-    cap.pages.clear();
-    cap.forms.clear();
     let req = s.request(false, true);
-    let keep = Keep::Words(&mut cap, None);
+    let keep = Keep::Words(&mut cap, (!from_pdf).then_some(&mut typed));
     let export = compile(&mut s.client, &req, &p, keep).map_err(|e| format!("{label}: {e}"))?;
     let wrote = matches!(export.status.as_str(), "ok" | "error");
     let pdf_path = export.pdf.filter(|f| wrote && f.is_file()).ok_or_else(|| {
