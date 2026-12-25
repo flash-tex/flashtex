@@ -544,6 +544,33 @@ pub(super) struct Font {
     scale: f64,
 }
 
+/// The `/MCID` in a marked content's dictionary.
+fn mcid(dict: &[u8]) -> Option<i32> {
+    let key = b"/MCID";
+    let at = dict.windows(key.len()).position(|w| w == key)? + key.len();
+    match Lexer::new(&dict[at..]).next()? {
+        Tok::Num(n) => Some(n as i32),
+        _ => None,
+    }
+}
+
+/// The colour `g`, `rg` or `k` sets.
+fn rgb(ops: &[Tok]) -> [u8; 3] {
+    let n: Vec<f64> = (ops.iter())
+        .filter_map(|t| match t {
+            Tok::Num(n) => Some(n.clamp(0.0, 1.0)),
+            _ => None,
+        })
+        .collect();
+    let c = match n[..] {
+        [g] => [g; 3],
+        [r, g, b] => [r, g, b],
+        [c, m, y, k] => [c, m, y].map(|v| (1.0 - v) * (1.0 - k)),
+        _ => [0.0; 3],
+    };
+    c.map(|v| (v * 255.0).round() as u8)
+}
+
 fn number(file: &PdfFile, o: Option<&Obj>) -> Option<f64> {
     o.map(|o| file.resolve(o))
         .and_then(Obj::as_number)
@@ -862,6 +889,7 @@ struct State {
     leading: f64,
     rise: f64,
     render: u8,
+    color: [u8; 3],
 }
 
 /// What reading a document's pages noticed.
@@ -874,8 +902,22 @@ pub(super) struct Read {
     pub unmapped: usize,
 }
 
+/// Where a glyph is in the page's marked content, its font and colour.
+#[derive(Clone, Copy)]
+struct Said {
+    mark: Option<i32>,
+    font: usize,
+    color: [u8; 3],
+}
+
 struct Reader<'a> {
     file: &'a PdfFile,
+    /// The open marked contents: the id each gives what is in it.
+    marks: Vec<Option<i32>>,
+    /// One for each of `out`.
+    said: Vec<Said>,
+    /// The marked contents that have another in them, with it.
+    nested: Vec<(i32, i32)>,
     fonts: Vec<Font>,
     /// A font's object number (or, for a direct dictionary, its resource
     /// dictionary's address and name) → index in `fonts`.
@@ -891,9 +933,81 @@ struct Reader<'a> {
 /// painting order, with each page's number from `/PageLabels` (else its
 /// position).
 pub(super) fn read(file: &PdfFile, pages: &[(u32, u16)]) -> Result<Read, String> {
-    let labels = page_labels(file);
-    let mut r = Reader {
+    let mut read = Read::default();
+    let mut r = reader(file);
+    r.pages(pages, |r, page| {
+        let glyphs = std::mem::take(&mut r.out);
+        read.pages.push(GlyphPage { glyphs, ..page });
+    })?;
+    read.unmeasured = r.unmeasured;
+    read.unmapped = r.unmapped;
+    Ok(read)
+}
+
+/// A letter of a tagged PDF.
+#[derive(Clone, Debug)]
+pub(crate) struct Letter {
+    /// The marked content it is in (`/MCID`); none: it is decoration.
+    pub mark: Option<i32>,
+    pub text: String,
+    /// It is an accent for the next letter: its combining mark.
+    pub accent: Option<char>,
+    pub x0: f64,
+    pub x1: f64,
+    /// The baseline, from the page's top.
+    pub base: f64,
+    pub em: f64,
+    /// In `Letters::fonts`.
+    pub font: usize,
+    pub color: [u8; 3],
+}
+
+#[derive(Default)]
+pub(crate) struct Letters {
+    pub pages: Vec<Vec<Letter>>,
+    /// By page: each marked content that has another in it, and that one.
+    pub nested: Vec<Vec<(i32, i32)>>,
+    /// Their names, without a subset's tag.
+    pub fonts: Vec<String>,
+}
+
+/// The letters of each of `pages`, in painting order.
+pub(crate) fn letters(file: &PdfFile, pages: &[(u32, u16)]) -> Result<Letters, String> {
+    let mut out = Letters::default();
+    let mut r = reader(file);
+    r.pages(pages, |r, _| {
+        out.nested.push(std::mem::take(&mut r.nested));
+        let page = r.out.drain(..).zip(r.said.drain(..));
+        let page = page.filter(|(g, _)| g.image.is_none());
+        out.pages.push(
+            page.map(|(g, s)| Letter {
+                mark: s.mark,
+                // (what the PDF does not say is no name of a glyph here)
+                text: match g.text.starts_with('⟨') && g.text.chars().count() > 1 {
+                    true => "\u{fffd}".to_string(),
+                    false => g.text,
+                },
+                accent: g.mark,
+                x0: g.x0,
+                x1: g.x1,
+                base: g.base,
+                em: g.em,
+                font: s.font,
+                color: s.color,
+            })
+            .collect(),
+        );
+    })?;
+    out.fonts = r.fonts.into_iter().map(|f| f.name).collect();
+    Ok(out)
+}
+
+fn reader(file: &PdfFile) -> Reader<'_> {
+    Reader {
         file,
+        marks: Vec::new(),
+        said: Vec::new(),
+        nested: Vec::new(),
         fonts: Vec::new(),
         font_ids: HashMap::new(),
         hashes: HashMap::new(),
@@ -901,47 +1015,64 @@ pub(super) fn read(file: &PdfFile, pages: &[(u32, u16)]) -> Result<Read, String>
         unmapped: 0,
         page_h: 0.0,
         out: Vec::new(),
-    };
-    let mut read = Read::default();
-    for (pi, &(num, _)) in pages.iter().enumerate() {
-        let page = file
-            .objects
-            .get(&num)
-            .map(|o| file.resolve(o))
-            .and_then(Obj::as_dict)
-            .ok_or_else(|| format!("page {}: not a dictionary", pi + 1))?;
-        let media = file
-            .page_attr(page, "MediaBox")
-            .map(|o| file.resolve(o))
-            .and_then(Obj::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|o| number(file, Some(o)))
-                    .collect::<Vec<f64>>()
-            })
-            .filter(|a| a.len() == 4)
-            .unwrap_or_else(|| vec![0.0, 0.0, 612.0, 792.0]);
-        r.page_h = media[3];
-        let resources = file
-            .page_attr(page, "Resources")
-            .map(|o| file.resolve(o))
-            .and_then(Obj::as_dict)
-            .cloned()
-            .unwrap_or_default();
-        let content = file
-            .page_content(page)
-            .map_err(|e| format!("page {}: its content: {e}", pi + 1))?;
-        r.out.clear();
-        r.run(&content, &resources, IDENTITY, 0)?;
-        read.pages.push(GlyphPage {
-            height: media[3],
-            number: labels(pi),
-            glyphs: std::mem::take(&mut r.out),
-        });
     }
-    read.unmeasured = r.unmeasured;
-    read.unmapped = r.unmapped;
-    Ok(read)
+}
+
+impl Reader<'_> {
+    /// Reads each page, and gives what it is to `each` with its glyphs in
+    /// `out`.
+    fn pages(
+        &mut self,
+        pages: &[(u32, u16)],
+        mut each: impl FnMut(&mut Self, GlyphPage),
+    ) -> Result<(), String> {
+        let r = self;
+        let file = r.file;
+        let labels = page_labels(file);
+        for (pi, &(num, _)) in pages.iter().enumerate() {
+            let page = file
+                .objects
+                .get(&num)
+                .map(|o| file.resolve(o))
+                .and_then(Obj::as_dict)
+                .ok_or_else(|| format!("page {}: not a dictionary", pi + 1))?;
+            let media = file
+                .page_attr(page, "MediaBox")
+                .map(|o| file.resolve(o))
+                .and_then(Obj::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|o| number(file, Some(o)))
+                        .collect::<Vec<f64>>()
+                })
+                .filter(|a| a.len() == 4)
+                .unwrap_or_else(|| vec![0.0, 0.0, 612.0, 792.0]);
+            r.page_h = media[3];
+            let resources = file
+                .page_attr(page, "Resources")
+                .map(|o| file.resolve(o))
+                .and_then(Obj::as_dict)
+                .cloned()
+                .unwrap_or_default();
+            let content = file
+                .page_content(page)
+                .map_err(|e| format!("page {}: its content: {e}", pi + 1))?;
+            r.out.clear();
+            r.said.clear();
+            r.marks.clear();
+            r.nested.clear();
+            r.run(&content, &resources, IDENTITY, 0)?;
+            each(
+                r,
+                GlyphPage {
+                    height: media[3],
+                    number: labels(pi),
+                    glyphs: Vec::new(),
+                },
+            );
+        }
+        Ok(())
+    }
 }
 
 /// A page's number from the catalog's `/PageLabels` (a flat `/Nums`
@@ -1011,16 +1142,23 @@ impl Reader<'_> {
             leading: 0.0,
             rise: 0.0,
             render: 0,
+            color: [0; 3],
         };
         let mut stack: Vec<State> = Vec::new();
         let mut tm = IDENTITY;
         let mut tlm = IDENTITY;
         let mut ops: Vec<Tok> = Vec::new();
         let mut lx = Lexer::new(content);
-        while let Some(t) = lx.next() {
+        let mut properties: &[u8] = &[];
+        loop {
+            let at = lx.pos;
+            let Some(t) = lx.next() else { break };
             let op = match t {
                 Tok::Op(op) => op,
                 t => {
+                    if t == Tok::Dict {
+                        properties = &content[at..lx.pos];
+                    }
                     if ops.len() < 64 {
                         ops.push(t);
                     }
@@ -1111,6 +1249,32 @@ impl Reader<'_> {
                     }
                 }
                 "ID" => lx.skip_inline_image(),
+                "BMC" | "BDC" => {
+                    let own = match ops.get(1) {
+                        Some(Tok::Dict) => mcid(properties),
+                        Some(Tok::Name(n)) => (self.file.get(res, "Properties"))
+                            .and_then(Obj::as_dict)
+                            .and_then(|p| self.file.get(p, n).and_then(Obj::as_dict))
+                            .and_then(|p| number(self.file, p.get("MCID")))
+                            .map(|n| n as i32),
+                        _ => None,
+                    };
+                    let artifact = ops.first() == Some(&Tok::Name("Artifact".into()));
+                    let outer = self.marks.last().copied().flatten();
+                    // (a form's ids are its own)
+                    let mark = match depth {
+                        0 => own.or(outer.filter(|_| !artifact)),
+                        _ => outer,
+                    };
+                    if let (Some(o), Some(m)) = (outer, mark.filter(|_| mark != outer)) {
+                        self.nested.push((o, m));
+                    }
+                    self.marks.push(mark);
+                }
+                "EMC" => {
+                    self.marks.pop();
+                }
+                "g" | "rg" | "k" => gs.color = rgb(&ops),
                 _ => {}
             }
             ops.clear();
@@ -1160,6 +1324,11 @@ impl Reader<'_> {
                     em: p.em,
                     turn: p.turn,
                     image: None,
+                });
+                self.said.push(Said {
+                    mark: self.marks.last().copied().flatten(),
+                    font: fi,
+                    color: gs.color,
                 });
             }
             let space = if !f.two_bytes && code == 32 {
@@ -1248,6 +1417,11 @@ impl Reader<'_> {
 
     /// An image (or a drawing) filling `bbox` under `m`, as one word.
     fn image(&mut self, digest: String, m: &M, bbox: [f64; 4]) {
+        self.said.push(Said {
+            mark: None,
+            font: 0,
+            color: [0; 3],
+        });
         let [bx0, by0, bx1, by1] = bbox;
         let mut xs = [0.0f64; 4];
         let mut ys = [0.0f64; 4];

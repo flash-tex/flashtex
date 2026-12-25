@@ -974,7 +974,7 @@ impl Shared {
     }
 }
 
-fn escaped(t: &str) -> String {
+pub(crate) fn escaped(t: &str) -> String {
     t.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

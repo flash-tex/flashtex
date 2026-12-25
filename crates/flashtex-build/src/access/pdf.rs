@@ -6,7 +6,7 @@ use flashtex_pdf::deflate::zlib_compress;
 use flashtex_pdf::reader::{Obj, PdfFile};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-type Dict = BTreeMap<String, Obj>;
+pub type Dict = BTreeMap<String, Obj>;
 
 /// The deepest nesting followed, of tags and of forms.
 const DEPTH: usize = 200;
@@ -161,8 +161,9 @@ pub struct Pages {
     pub left: Vec<(usize, Left)>,
 }
 
-/// `bytes` (`file`, parsed) with the lines on its pages marked: an
-/// incremental update, which changes nothing the pages show.
+/// `bytes` (`file`, parsed) with the lines on its pages marked and its
+/// `repeats` mended: an incremental update, which changes nothing the pages
+/// show.
 pub fn pages(bytes: &[u8], file: &PdfFile) -> Result<Pages, String> {
     let mut nums = Vec::new();
     let root = file.catalog()?.get("Pages").ok_or("no /Pages")?;
@@ -191,12 +192,104 @@ pub fn pages(bytes: &[u8], file: &PdfFile) -> Result<Pages, String> {
         write_obj(&Obj::Dict(page), &mut text);
         up.object((num, gen), &text);
     }
+    for (num, d) in repeats(file) {
+        changed = true;
+        let mut text = String::new();
+        write_obj(&Obj::Dict(d), &mut text);
+        up.object((num, 0), &text);
+    }
     let bytes = if changed {
         up.finish()?
     } else {
         bytes.to_vec()
     };
     Ok(Pages { bytes, left })
+}
+
+/// The elements that say they hold text which an element before them holds,
+/// without it. LaTeX's tags do that for what was measured and thrown away:
+/// each number in an `S` column of siunitx would be read out with the second
+/// thing on the page (often the authors).
+fn repeats(file: &PdfFile) -> Vec<(u32, Dict)> {
+    struct Walk<'a> {
+        file: &'a PdfFile,
+        elements: HashSet<u32>,
+        /// By page and id.
+        held: HashSet<(u32, String)>,
+        out: Vec<(u32, Dict)>,
+    }
+    impl Walk<'_> {
+        fn mark(&self, k: &Obj, page: Option<u32>) -> Option<(u32, String)> {
+            match self.file.resolve(k) {
+                Obj::Number(n) => Some((page?, n.clone())),
+                Obj::Dict(d) if !d.contains_key("S") => {
+                    let id = self.file.get(d, "MCID")?.as_number()?;
+                    Some((self.page(d).or(page)?, id.into()))
+                }
+                _ => None,
+            }
+        }
+
+        fn page(&self, d: &Dict) -> Option<u32> {
+            match d.get("Pg") {
+                Some(Obj::Ref(n, _)) => Some(*n),
+                _ => None,
+            }
+        }
+
+        fn element(&mut self, k: &Obj, page: Option<u32>, depth: usize) {
+            let Obj::Ref(num, _) = k else { return };
+            let Some(d) = self.file.resolve(k).as_dict() else {
+                return;
+            };
+            if depth > DEPTH || !self.elements.insert(*num) {
+                return;
+            }
+            let page = self.page(d).or(page);
+            let Some(k) = d.get("K") else { return };
+            let all = match self.file.resolve(k) {
+                Obj::Array(a) => a.as_slice(),
+                _ => std::slice::from_ref(k),
+            };
+            let mut kept = Vec::new();
+            for k in all {
+                let own = match self.mark(k, page) {
+                    Some(m) => self.held.insert(m),
+                    None => {
+                        self.element(k, page, depth + 1);
+                        true
+                    }
+                };
+                if own {
+                    kept.push(k.clone());
+                }
+            }
+            if kept.len() < all.len() {
+                let mut d = d.clone();
+                match kept.is_empty() {
+                    true => d.remove("K"),
+                    false => d.insert("K".into(), Obj::Array(kept)),
+                };
+                self.out.push((*num, d));
+            }
+        }
+    }
+    let mut w = Walk {
+        file,
+        elements: HashSet::new(),
+        held: HashSet::new(),
+        out: Vec::new(),
+    };
+    let root = (file.catalog().ok())
+        .and_then(|c| file.get(c, "StructTreeRoot"))
+        .and_then(Obj::as_dict);
+    if let Some(k) = root.and_then(|r| r.get("K")) {
+        match file.resolve(k) {
+            Obj::Array(a) => a.iter().for_each(|k| w.element(k, None, 0)),
+            _ => w.element(k, None, 0),
+        }
+    }
+    w.out
 }
 
 // -------------------------------------------------------------- the tags
@@ -314,38 +407,43 @@ impl Tree<'_> {
     /// The standard name of an element: its own, or what the document maps
     /// it to (PDF 2.0 has a map for each name space).
     fn role(&self, d: &Dict) -> String {
-        let own = self.file.get(d, "S").and_then(Obj::as_name).unwrap_or("");
-        let mut name = own.to_string();
-        let mut maps = self.roles;
-        if let Some(m) = (self.file.get(d, "NS").and_then(Obj::as_dict))
-            .and_then(|ns| self.file.get(ns, "RoleMapNS").and_then(Obj::as_dict))
-        {
-            maps = Some(m);
-        }
-        for _ in 0..16 {
-            let to = maps.and_then(|m| self.file.get(m, &name));
-            match to {
-                Some(Obj::Name(n)) if *n != name => name = n.clone(),
-                // (a name and the name space it is of)
-                Some(Obj::Array(a)) => {
-                    let Some(n) = a.first().and_then(|n| self.file.resolve(n).as_name()) else {
-                        break;
-                    };
-                    let next = a
-                        .get(1)
-                        .and_then(|ns| self.file.resolve(ns).as_dict())
-                        .and_then(|ns| self.file.get(ns, "RoleMapNS").and_then(Obj::as_dict));
-                    name = n.to_string();
-                    match next {
-                        Some(m) => maps = Some(m),
-                        None => break,
-                    }
-                }
-                _ => break,
-            }
-        }
-        name
+        role(self.file, self.roles, d)
     }
+}
+
+/// `Tree::role`, with the document's `/RoleMap`.
+pub fn role(file: &PdfFile, roles: Option<&Dict>, d: &Dict) -> String {
+    let own = file.get(d, "S").and_then(Obj::as_name).unwrap_or("");
+    let mut name = own.to_string();
+    let mut maps = roles;
+    if let Some(m) = (file.get(d, "NS").and_then(Obj::as_dict))
+        .and_then(|ns| file.get(ns, "RoleMapNS").and_then(Obj::as_dict))
+    {
+        maps = Some(m);
+    }
+    for _ in 0..16 {
+        let to = maps.and_then(|m| file.get(m, &name));
+        match to {
+            Some(Obj::Name(n)) if *n != name => name = n.clone(),
+            // (a name and the name space it is of)
+            Some(Obj::Array(a)) => {
+                let Some(n) = a.first().and_then(|n| file.resolve(n).as_name()) else {
+                    break;
+                };
+                let next = a
+                    .get(1)
+                    .and_then(|ns| file.resolve(ns).as_dict())
+                    .and_then(|ns| file.get(ns, "RoleMapNS").and_then(Obj::as_dict));
+                name = n.to_string();
+                match next {
+                    Some(m) => maps = Some(m),
+                    None => break,
+                }
+            }
+            _ => break,
+        }
+    }
+    name
 }
 
 /// A heading's level.

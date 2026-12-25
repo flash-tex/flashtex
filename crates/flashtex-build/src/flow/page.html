@@ -1,0 +1,87 @@
+<!doctype html>
+<html{LANG}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="generator" content="FlashTeX">
+<title>{TITLE}</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --back: #fffefb; --bar: #f8f7f5; --ink: #25231f; --soft: #6d6960; --line: #d5d2cb;
+  --accent: #b45f10; --link: #1f5fbf; --shade: #f3f1ec;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --back: #1c1b1a; --bar: #262422; --ink: #e6e1d8; --soft: #a39d92; --line: #3a3733;
+    --accent: #efa04b; --link: #8ab4f0; --shade: #272523;
+  }
+  .paper [style^="--c"] { color: color-mix(in oklab, var(--c), #fff 45%); }
+  .paper svg.picture { background: #fff; border-radius: 4px; box-shadow: 0 0 0 8px #fff; margin: 8px; }
+}
+html { background: var(--back); scroll-padding-top: 60px; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { margin: 0; color: var(--ink); }
+body > header {
+  position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 16px; box-sizing: border-box;
+  height: 44px; padding: 0 16px; background: var(--bar); border-bottom: 1px solid var(--line); font: 14px/1.4 system-ui, sans-serif;
+}
+body > header > b { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+summary { list-style: none; cursor: pointer; padding: 4px 10px; border-radius: 6px; }
+summary::-webkit-details-marker { display: none; }
+summary:hover, details[open] summary { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+details nav {
+  position: absolute; right: 12px; top: 43px; box-sizing: border-box; width: min(420px, 100vw - 24px); max-height: min(70vh, 640px);
+  overflow: auto; padding: 6px 0; background: var(--bar); border: 1px solid var(--line);
+  border-radius: 0 0 8px 8px; box-shadow: 0 6px 20px #0002;
+}
+details ol { list-style: none; margin: 0; padding: 0; }
+details ol ol a { padding-left: 32px; }
+details ol ol ol a { padding-left: 48px; }
+details nav a { display: block; padding: 5px 16px; color: inherit; text-decoration: none; }
+details nav a:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+details .number { margin-right: .5em; }
+main { font-size: 18px; max-width: 38em; margin: 0 auto; padding: 40px 20px 80px; }
+main :target { animation: here 2s; }
+@keyframes here { from { background: color-mix(in srgb, var(--accent) 30%, transparent); } }
+@media (max-width: 600px) { main { font-size: 17px; padding-top: 24px; } .paper blockquote { margin: 1em; } }
+@media (prefers-reduced-motion: reduce) { main :target { animation: none; } }
+@media print { body > header { display: none; } main { max-width: none; font-size: 11pt; padding: 0; } }
+{CSS}</style>
+</head>
+<body>
+<header><b>{TITLE}</b>{CONTENTS}</header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>{DEFS}</defs></svg>
+<main class="paper">
+{TEXT}
+</main>
+<script>
+"use strict";
+const menu = document.querySelector("details");
+if (menu) {
+  document.addEventListener("click", e => { if (!e.target.closest("summary")) menu.open = false; });
+  document.addEventListener("keydown", e => { if (e.key === "Escape") menu.open = false; });
+}
+// A formula is copied as the LaTeX it is.
+document.addEventListener("copy", e => {
+  const s = getSelection();
+  if (!s.rangeCount) return;
+  const part = document.createElement("div");
+  for (let i = 0; i < s.rangeCount; i++) part.append(s.getRangeAt(i).cloneContents());
+  const drawn = part.querySelectorAll("svg");
+  if (!drawn.length) return;
+  for (const d of drawn) {
+    const tex = d.classList.contains("picture") ? "" : d.getAttribute("aria-label") ?? "";
+    d.replaceWith(tex && !tex.startsWith("\\begin") ? `$${tex}$` : tex);
+  }
+  // (as the page would: its paragraphs are lines)
+  part.style.cssText = "position:fixed;left:-9999px;white-space:pre-wrap";
+  document.body.append(part);
+  e.clipboardData.setData("text/plain", part.innerText);
+  part.remove();
+  e.preventDefault();
+});
+</script>
+</body>
+</html>

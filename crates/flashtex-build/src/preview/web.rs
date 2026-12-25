@@ -4,18 +4,20 @@
 //! flashtex web [<main.tex>|<dir>] [-o paper.html] [--title TITLE]
 //!              [--notes] [--no-tools] [--host PATH]
 //!              [--mode classic|unicode] [-q]
+//! flashtex web [<main.tex>|<dir>] --reflow|-o paper.epub [--lang TAG] …
 //! ```
 //!
 //! The pages look as in the PDF: each is a drawing made from the very PDF
 //! `flashtex build` writes (`svg.rs`), with its words over it, to find and
 //! copy, and its links. The file needs nothing else, asks for nothing over
 //! the network and works without scripts (they fit the words to the letters
-//! they lie on, and show slides one at a time).
+//! they lie on, and show slides one at a time). With `--reflow` it is text
+//! that fits the screen instead (`flow/`), and an `.epub` is an e-book.
 
 use super::doc::{Doc, Kept};
 use super::{escaped, svg, talk, with_show};
 use crate::lsp::{index, words};
-use crate::{compile, progress, usage, Keep, Opts, Progress, Session};
+use crate::{compile, flow, progress, usage, Keep, Opts, Progress, Session};
 use flashtex_display_list::json::Json;
 use hayro_svg::hayro_interpret::hayro_syntax::object::{self, Dict, Object};
 use hayro_svg::hayro_interpret::hayro_syntax::Pdf;
@@ -28,6 +30,7 @@ const PAGE: &str = include_str!("web.html");
 pub fn run(args: &[String]) -> ExitCode {
     let mut rest = Vec::new();
     let (mut title, mut notes) = (None, false);
+    let (mut reflow, mut lang) = (false, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -36,6 +39,12 @@ pub fn run(args: &[String]) -> ExitCode {
                 None => return usage("--title needs a title"),
             },
             "--notes" => notes = true,
+            "--reflow" => reflow = true,
+            "--lang" => match it.next().map(|l| crate::access::language_tag(l)) {
+                Some(Ok(l)) => lang = Some(l),
+                Some(Err(e)) => return usage(&e),
+                None => return usage("--lang needs a language, like en-GB"),
+            },
             "--json" | "--interval" => return usage(&format!("web takes no {a}")),
             _ => rest.push(a.clone()),
         }
@@ -44,8 +53,18 @@ pub fn run(args: &[String]) -> ExitCode {
         Ok(o) => o,
         Err(e) => return usage(&e),
     };
+    let reflow = reflow || flow::is_epub(&o);
+    if reflow && notes {
+        return usage("--notes is for pages: not with --reflow or an .epub");
+    }
+    if lang.is_some() && !reflow {
+        return usage("--lang goes with --reflow or an .epub");
+    }
     let p = Progress::new(progress::Mode::detect(o.progress, o.quiet));
-    let made = Session::open(&o, false, &p).and_then(|mut s| write(&mut s, &o, title, notes, &p));
+    let made = match reflow {
+        true => flow::write(&o, title, lang, ours, &p),
+        false => Session::open(&o, false, &p).and_then(|mut s| write(&mut s, &o, title, notes, &p)),
+    };
     p.end();
     made.unwrap_or_else(|e| {
         eprintln!("flashtex: {e}");
@@ -101,10 +120,7 @@ fn write(
     p.end();
     let errors = first.errors();
     if !o.quiet {
-        let size = match html.len() {
-            n if n < 1_000_000 => format!("{} KB", n.div_ceil(1000)),
-            n => format!("{:.1} MB", n as f64 / 1e6),
-        };
+        let size = size(html.len());
         let pages = doc.pages.len();
         eprintln!(
             "flashtex: wrote {} ({pages} page{}, {size}){}",
@@ -129,6 +145,14 @@ fn write(
     } else {
         ExitCode::from(1)
     })
+}
+
+/// A file's size, for people.
+pub(crate) fn size(bytes: usize) -> String {
+    match bytes {
+        n if n < 1_000_000 => format!("{} KB", n.div_ceil(1000)),
+        n => format!("{:.1} MB", n as f64 / 1e6),
+    }
 }
 
 /// Whether a file is a page this made.

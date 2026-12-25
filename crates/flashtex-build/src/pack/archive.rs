@@ -65,7 +65,19 @@ fn deflate(b: &[u8]) -> Vec<u8> {
 /// MS-DOS date and time (UTC), as a zip keeps them: from 1980 on, two
 /// seconds apart.
 fn dos_time(unix: u64) -> (u16, u16) {
-    let (days, secs) = ((unix / 86400) as i64, unix % 86400);
+    let ((y, m, d), secs) = (civil(unix), unix % 86400);
+    if y < 1980 {
+        return (0x21, 0);
+    }
+    let y = (y - 1980).min(127);
+    let date = (y << 9 | m << 5 | d) as u16;
+    let time = (secs / 3600) << 11 | (secs / 60 % 60) << 5 | ((secs % 60) / 2);
+    (date, time as u16)
+}
+
+/// The year, month and day (UTC).
+pub fn civil(unix: u64) -> (i64, i64, i64) {
+    let days = (unix / 86400) as i64;
     // days since 1970 to a civil date (H. Hinnant's algorithm)
     let z = days + 719_468;
     let era = z / 146_097;
@@ -75,14 +87,7 @@ fn dos_time(unix: u64) -> (u16, u16) {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    if y < 1980 {
-        return (0x21, 0);
-    }
-    let y = (y - 1980).min(127);
-    let date = (y << 9 | m << 5 | d) as u16;
-    let time = (secs / 3600) << 11 | (secs / 60 % 60) << 5 | ((secs % 60) / 2);
-    (date, time as u16)
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
 fn zip(files: &[Entry], unix: u64) -> Result<Vec<u8>, String> {

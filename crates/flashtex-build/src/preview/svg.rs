@@ -64,6 +64,12 @@ pub fn size(page: &Page) -> (f64, f64) {
 fn write(page: &Page, d: &mut Writer) {
     let (w, h) = size(page);
     d.page = Rect::new(0.0, 0.0, w, h);
+    run_page(page, d);
+    d.end_run();
+}
+
+fn run_page<'a>(page: &'a Page<'a>, d: &mut impl Device<'a>) {
+    let (w, h) = size(page);
     let interpreter = Default::default();
     let mut context = Context::new(
         page.initial_transform(true).to_kurbo(),
@@ -73,7 +79,6 @@ fn write(page: &Page, d: &mut Writer) {
         InterpreterSettings::default(),
     );
     interpret_page(page, &mut context, d);
-    d.end_run();
 }
 
 pub fn draw(page: &Page) -> Drawn {
@@ -134,6 +139,221 @@ pub fn picture(page: &Page, area: Rect, paper: bool) -> String {
         area.width() * SCALE,
         area.height() * SCALE,
     )
+}
+
+/// A part of a document's pages, drawn.
+#[derive(Default)]
+pub struct Part {
+    /// Of an SVG that has the document's `defs` somewhere.
+    pub body: String,
+    /// What it covers, on its page.
+    pub area: Option<Rect>,
+}
+
+pub struct Parts {
+    /// What the bodies are made of: letters, gradients, pictures.
+    pub defs: String,
+    pub parts: Vec<Part>,
+    /// The thin level lines of each page that are in no part.
+    pub rules: Vec<Vec<Rect>>,
+}
+
+/// The parts of the pages that `wanted` names: for each page, the ids of its
+/// marked contents, and the part (of `n`) each belongs to.
+pub fn parts(pdf: &Pdf, wanted: &[HashMap<i32, usize>], n: usize) -> Parts {
+    let mut d = Splitter {
+        w: Writer::default(),
+        wanted: HashMap::new(),
+        marks: Vec::new(),
+        at: None,
+        open: Vec::new(),
+        clips: Vec::new(),
+        out: Parts {
+            defs: String::new(),
+            parts: (0..n).map(|_| Part::default()).collect(),
+            rules: Vec::new(),
+        },
+    };
+    for (i, page) in pdf.pages().iter().enumerate() {
+        d.wanted = wanted.get(i).cloned().unwrap_or_default();
+        d.out.rules.push(Vec::new());
+        d.w.through = Through::default();
+        run_page(page, &mut d);
+        d.go(None);
+        d.w.body.clear();
+        d.w.rows.clear();
+        d.open.clear();
+        d.clips.clear();
+        d.marks.clear();
+    }
+    d.out.defs = std::mem::take(&mut d.w.defs);
+    d.out
+}
+
+/// Writes what is drawn into the part whose marked content is open.
+struct Splitter {
+    w: Writer,
+    wanted: HashMap<i32, usize>,
+    /// The open marked contents: the part each is of.
+    marks: Vec<Option<usize>>,
+    at: Option<usize>,
+    /// The open clips and groups, as they were opened, and their closing.
+    open: Vec<(String, String)>,
+    clips: Vec<Rect>,
+    out: Parts,
+}
+
+impl Splitter {
+    fn go(&mut self, to: Option<usize>) {
+        if to == self.at {
+            return;
+        }
+        self.w.end_run();
+        for (_, close) in self.open.iter().rev() {
+            self.w.body.push_str(close);
+        }
+        let body = std::mem::take(&mut self.w.body);
+        if let Some(i) = self.at {
+            self.out.parts[i].body.push_str(&body);
+        }
+        self.at = to;
+        for (open, _) in &self.open {
+            self.w.body.push_str(open);
+        }
+    }
+
+    /// Something covers `r`.
+    fn covers(&mut self, r: Rect) {
+        let r = self.clips.last().map_or(r, |c| c.intersect(r));
+        let Some(i) = self.at else {
+            if r.height() < 1.5 && r.width() > 4.0 {
+                self.out.rules.last_mut().unwrap().push(r);
+            }
+            return;
+        };
+        if r.width() > 0.0 || r.height() > 0.0 {
+            let a = &mut self.out.parts[i].area;
+            *a = Some(a.map_or(r, |a| a.union(r)));
+        }
+    }
+
+    /// Opens a clip or a group with `open`; what it wrote is kept.
+    fn opens(&mut self, open: impl FnOnce(&mut Writer), close: impl FnOnce(&mut Writer)) {
+        self.w.end_run();
+        let from = self.w.body.len();
+        open(&mut self.w);
+        let opened = self.w.body[from..].to_string();
+        // (its closing is known now: `close` writes it, and is undone)
+        let from = self.w.body.len();
+        let groups = self.w.groups.clone();
+        close(&mut self.w);
+        self.w.groups = groups;
+        let closing = self.w.body.split_off(from);
+        self.open.push((opened, closing));
+    }
+
+    fn closes(&mut self) {
+        self.w.end_run();
+        if let Some((_, close)) = self.open.pop() {
+            self.w.body.push_str(&close);
+        }
+    }
+}
+
+impl<'a> Device<'a> for Splitter {
+    fn set_soft_mask(&mut self, mask: Option<SoftMask<'a>>) {
+        self.w.set_soft_mask(mask);
+    }
+
+    fn set_blend_mode(&mut self, mode: BlendMode) {
+        self.w.set_blend_mode(mode);
+    }
+
+    fn draw_path(&mut self, path: &BezPath, t: Affine, paint: &Paint<'a>, mode: &PathDrawMode) {
+        let pen = match mode {
+            PathDrawMode::Stroke(s) => s.line_width as f64 / 2.0,
+            PathDrawMode::Fill(_) => 0.0,
+        };
+        self.covers(t.transform_rect_bbox(path.bounding_box().inflate(pen, pen)));
+        if self.at.is_some() {
+            self.w.draw_path(path, t, paint, mode);
+        }
+    }
+
+    fn push_clip_path(&mut self, clip: &ClipPath) {
+        let c = clip.path.bounding_box();
+        let c = self.clips.last().map_or(c, |b| b.intersect(c));
+        self.clips.push(c);
+        self.opens(|w| w.push_clip_path(clip), |w| w.pop_clip_path());
+    }
+
+    fn pop_clip_path(&mut self) {
+        self.clips.pop();
+        self.closes();
+    }
+
+    fn push_transparency_group(
+        &mut self,
+        opacity: f32,
+        mask: Option<SoftMask<'a>>,
+        mode: BlendMode,
+    ) {
+        self.opens(
+            |w| w.push_transparency_group(opacity, mask, mode),
+            |w| w.pop_transparency_group(),
+        );
+    }
+
+    fn pop_transparency_group(&mut self) {
+        self.w.groups.pop();
+        self.closes();
+    }
+
+    fn draw_glyph(
+        &mut self,
+        glyph: &Glyph<'a>,
+        t: Affine,
+        glyph_t: Affine,
+        paint: &Paint<'a>,
+        mode: &GlyphDrawMode,
+    ) {
+        if self.at.is_none() {
+            return;
+        }
+        let shape = match glyph {
+            Glyph::Outline(g) => g.outline().bounding_box(),
+            Glyph::Type3(_) => Rect::new(0.0, 0.0, 600.0, 700.0),
+        };
+        if shape.width() > 0.0 {
+            self.covers((t * glyph_t).transform_rect_bbox(shape));
+        }
+        self.w.draw_glyph(glyph, t, glyph_t, paint, mode);
+    }
+
+    fn draw_image(&mut self, image: Image<'a, '_>, t: Affine) {
+        if self.at.is_none() {
+            return;
+        }
+        let (w, h) = match &image {
+            Image::Raster(r) => (r.width(), r.height()),
+            Image::Stencil(s) => (s.width(), s.height()),
+        };
+        self.covers(t.transform_rect_bbox(Rect::new(0.0, 0.0, w as f64, h as f64)));
+        self.w.draw_image(image, t);
+    }
+
+    fn begin_marked_content(&mut self, _: &[u8], mcid: Option<i32>) {
+        let outer = self.marks.last().copied().flatten();
+        // (what a picture's own file has marked is all of the picture)
+        let part = outer.or_else(|| self.wanted.get(&mcid?).copied());
+        self.marks.push(part);
+        self.go(part);
+    }
+
+    fn end_marked_content(&mut self) {
+        self.marks.pop();
+        self.go(self.marks.last().copied().flatten());
+    }
 }
 
 /// Only the letters that start at these places of the page, and the lines

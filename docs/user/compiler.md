@@ -17,6 +17,7 @@ flashtex lsp                            # a language server: FlashTeX in VS Code
 flashtex diff old.tex new.tex [-o d.pdf] # what changed, marked on the new PDF; exit 0 same, 1 different
 flashtex diff --git HEAD~3 [main.tex]   # a revision against the working tree, the repository untouched
 flashtex web main.tex                   # the paper as one web page, main.html
+flashtex web main.tex --reflow          # as text that fits the screen; -o main.epub: an e-book
 flashtex accessible main.tex            # a tagged PDF for screen readers, and what is left for you to do
 flashtex image main.tex --figure fig:a -o a.svg  # one figure, a formula or a page as SVG or PNG
 flashtex bib main.tex [-o cited.bib]     # what is wrong with the works it cites; a .bib of just those
@@ -196,6 +197,39 @@ when you ask: whoever has the page could read them.
 flashtex web talk.tex                  # to give away: no notes in it
 flashtex web talk.tex --notes -o my-talk.html   # to speak from
 ```
+
+### A page that reflows, and an e-book
+
+```sh
+flashtex web paper.tex --reflow        # paper.html: text as wide as the screen
+flashtex web paper.tex -o paper.epub   # an e-book, for a reader or a phone
+```
+
+On a phone the pages of a PDF are too wide to read. `--reflow` writes the
+paper as an ordinary web page: the text fills the screen at any size, the
+reader's browser makes the letters larger, and it is dark where the reader's
+system is. It is one file, as above, that loads nothing. An output that ends in
+`.epub` is an e-book (EPUB 3) with a file for each chapter or section.
+
+- Headings, lists, theorems, tables, footnotes, listings, algorithms, contents
+  and references are what they are in the paper, since LaTeX itself says so:
+  the paper is typeset with its tags, as
+  [`accessible`](#an-accessible-pdf) does, and your own macros need no
+  translation. The paper itself is not changed.
+- **Formulas and pictures** are drawn as in the PDF, as large as the text around
+  them. Copying some text from the web page copies its formulas as LaTeX, and a
+  screen reader is given the same.
+- **Figures and tables** stand after the paragraph that first mentions them,
+  footnotes at the end with a link back.
+- What the paper fixes to a page's look is left to the reader: the fonts, page
+  breaks, page numbers and hyphens. A reference by page (`\pageref`) still says
+  the PDF's page.
+- The language is the paper's own, or `--lang TAG`, and the title as for the pages.
+
+It needs what `accessible` needs, TeX Live 2025 or later, and cannot take
+Beamer's slides. LaTeX's tags take time: a paper with many formulas is
+typeset several times slower than by `build`. Packages that do not know of tags
+yet may lose their text or report an error; `web` says so, with the page.
 
 ### A page, a figure or a formula as a picture
 
@@ -652,6 +686,13 @@ No program can tell whether a description is a good one, or whether the order
 makes sense, so an empty list does not prove that a PDF is accessible. A checker
 such as veraPDF or PAC says whether it keeps to the standard. This takes TeX Live
 2025 or later, or FlashTeX's own packages, and Beamer's slides cannot be tagged yet.
+LaTeX keeps all the tags of a paper in TeX's memory, which is too small for a book of
+some hundred pages full of formulas; its chapters fit, one at a time (`\includeonly`).
+
+Some things that fail with LaTeX's tags are made to work: `\begin{enumerate}[(a)]`
+and enumitem's `shortlabels`, commutative diagrams (tikz-cd) in a displayed
+formula, a `proof` environment that ntheorem defines, and siunitx's `S` columns, whose
+numbers were read out with a line from elsewhere.
 
 `--json` prints one object a line: `kind`, `message`, and where it is known
 `file` and `line`, or `page`. The kinds are `error`, `no-title`,

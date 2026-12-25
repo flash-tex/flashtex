@@ -288,6 +288,7 @@ flashtex lsp                            # a language server: errors, completion 
 flashtex diff old.tex new.tex           # what changed, marked on new.tex's PDF; exit 1 when they differ
 flashtex diff --git HEAD~3 main.tex     # since a Git revision, the repository untouched
 flashtex web main.tex                   # the paper as one web page, a file to post anywhere
+flashtex web main.tex --reflow          # as text that fits a phone, light or dark; -o main.epub: an e-book
 flashtex pack main.tex                  # the source as a .zip for arXiv or a journal, typeset again to prove it
 flashtex proofread main.tex             # what TeX does not say: words twice, figures never mentioned, fonts not embedded
 flashtex accessible main.tex            # a tagged PDF for screen readers (PDF/UA), and what only you can add

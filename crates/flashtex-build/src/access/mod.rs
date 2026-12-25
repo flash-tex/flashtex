@@ -25,7 +25,7 @@
 
 mod contrast;
 mod language;
-mod pdf;
+pub(crate) mod pdf;
 
 use crate::diff::overlay;
 use crate::pack::{strip::Rules, typeset, Typeset};
@@ -126,10 +126,10 @@ impl Finding {
 }
 
 #[derive(Debug, Default)]
-struct AccessOpts {
-    build: Opts,
-    lang: Option<String>,
-    title: Option<String>,
+pub(crate) struct AccessOpts {
+    pub build: Opts,
+    pub lang: Option<String>,
+    pub title: Option<String>,
     header_rows: usize,
     /// PDF/UA-2, for PDF 2.0; else PDF/UA-1.
     two: bool,
@@ -137,6 +137,15 @@ struct AccessOpts {
     overlay: Option<PathBuf>,
     /// `--progress`: a line on stderr when a stage begins.
     stages: bool,
+}
+
+/// `--lang`'s value.
+pub(crate) fn language_tag(v: &str) -> Result<String, String> {
+    let part = |p: &str| (1..=8).contains(&p.len()) && p.bytes().all(|c| c.is_ascii_alphanumeric());
+    match v.len() >= 2 && v.split('-').all(part) {
+        true => Ok(v.into()),
+        false => Err(format!("--lang: {v:?} is no language tag, like en-GB")),
+    }
 }
 
 impl AccessOpts {
@@ -149,13 +158,7 @@ impl AccessOpts {
             match args[i].as_str() {
                 "--lang" => {
                     let v = v.ok_or("--lang needs a language, like en-GB")?;
-                    let part = |p: &str| {
-                        (1..=8).contains(&p.len()) && p.bytes().all(|c| c.is_ascii_alphanumeric())
-                    };
-                    if v.len() < 2 || !v.split('-').all(part) {
-                        return Err(format!("--lang: {v:?} is no language tag, like en-GB"));
-                    }
-                    o.lang = Some(v.clone());
+                    o.lang = Some(language_tag(v)?);
                 }
                 "--title" => {
                     let v = v.ok_or("--title needs the title")?;
@@ -319,6 +322,13 @@ fn escaped(s: &str) -> String {
     out
 }
 
+/// What a paper may do without LaTeX's tags and not with them, made to work.
+/// `\begin{enumerate}[(a)]`, as enumitem's `shortlabels` and the package
+/// enumerate have it: the tags come with their own enumitem, which stops
+/// there with an error and numbers the list 1., 2. And a `proof` environment
+/// of the paper's own: with the tags there is one already.
+const MEND: &str = include_str!("mend.tex");
+
 /// What goes before the paper's own first line, on that line, so that the
 /// lines keep their numbers.
 fn opening(o: &AccessOpts, lang: &str) -> String {
@@ -342,6 +352,7 @@ fn opening(o: &AccessOpts, lang: &str) -> String {
             escaped(t)
         ));
     }
+    s.extend(MEND.lines());
     s
 }
 
@@ -362,7 +373,25 @@ fn first_line(text: &[u8]) -> usize {
     at
 }
 
-fn accessible(o: &AccessOpts, p: &Progress) -> Result<(Vec<Finding>, String), String> {
+/// A paper typeset with tags.
+pub(crate) struct Tagged {
+    pub paper: Typeset,
+    /// The author's project.
+    pub mine: Project,
+    /// The one typeset: a private copy of it, or itself.
+    root: PathBuf,
+    /// The language's tag; none: the paper's own `\DocumentMetadata` says it.
+    pub lang: Option<String>,
+    /// How the language is known, for the user.
+    language: String,
+    rules: Rules,
+    tree: Vec<pdf::Element>,
+    /// What the copy and the output are in.
+    _kept: (WorkDir, Session),
+}
+
+/// Typesets the paper with tags. `more` goes before its first line.
+pub(crate) fn tagged(o: &AccessOpts, more: &str, p: &Progress) -> Result<Tagged, String> {
     let mine = Project::resolve(o.build.target.as_deref())?;
     let mut entries = match &o.overlay {
         Some(list) => {
@@ -378,9 +407,10 @@ fn accessible(o: &AccessOpts, p: &Progress) -> Result<(Vec<Finding>, String), St
     rules.learn(&text);
     let plain = mask(&text, &rules, false);
     let mut build = o.build.clone();
-    let mut language = String::new();
+    let (mut language, mut lang) = (String::new(), None);
     let copy = WorkDir::new()?;
     let own = !find(&plain, METADATA.as_bytes()).is_empty();
+    let mut before = more.to_string();
     if own {
         if o.sets_metadata() {
             return Err(format!(
@@ -398,8 +428,12 @@ fn accessible(o: &AccessOpts, p: &Progress) -> Result<(Vec<Finding>, String), St
             (None, None) => ("en", " (the paper names none; --lang says another)"),
         };
         language = format!(", language {tag}{how}");
+        lang = Some(tag.to_string());
+        before.insert_str(0, &opening(o, tag));
+    }
+    if !before.is_empty() {
         let i = first_line(&text);
-        let text = [&text[..i], opening(o, tag).as_bytes(), &text[i..]].concat();
+        let text = [&text[..i], before.as_bytes(), &text[i..]].concat();
         let from = copy.0.join("main");
         std::fs::write(&from, text).map_err(|e| format!("{}: {e}", from.display()))?;
         entries.retain(|e| !is_main(e));
@@ -418,7 +452,8 @@ fn accessible(o: &AccessOpts, p: &Progress) -> Result<(Vec<Finding>, String), St
     let mut s = Session::open(&build, false, p)?;
     let project = s.project.clone();
     let out = s.work.out();
-    let paper = typeset(&mut s, p, &project.root, &project.main, &out, o.build.tools)?;
+    let paper =
+        typeset(&mut s, p, &project.root, &project.main, &out, o.build.tools).map_err(too_large)?;
     if let Some(d) =
         (paper.diags.iter()).find(|d| d.message.contains("not compatible with \\DocumentMetadata"))
     {
@@ -442,13 +477,40 @@ fn accessible(o: &AccessOpts, p: &Progress) -> Result<(Vec<Finding>, String), St
             ),
         });
     }
-    let pages = pdf::pages(&paper.bytes, &paper.file)?;
-    let mut found = reported(&paper, &project.root);
-    let (sources, _) = files(&project.root, &paper);
-    for f in &sources {
-        found.extend(undescribed(f, &rules));
+    Ok(Tagged {
+        paper,
+        mine,
+        root: project.root,
+        lang,
+        language,
+        rules,
+        tree,
+        _kept: (copy, s),
+    })
+}
+
+/// Why there is no PDF, where it is that TeX's memory is full of tags.
+fn too_large(e: String) -> String {
+    if !e.contains("[main memory size=") {
+        return e;
     }
-    found.extend(told(&paper, &tree, &pages.left)?);
+    format!(
+        "{e}\nLaTeX keeps all of a paper's tags until its end, and TeX's memory is too small for \
+         those of this one (pdfLaTeX's as well). Its chapters fit: \\includeonly in the paper, \
+         one at a time"
+    )
+}
+
+fn accessible(o: &AccessOpts, p: &Progress) -> Result<(Vec<Finding>, String), String> {
+    let t = tagged(o, "", p)?;
+    let (paper, mine, language) = (&t.paper, &t.mine, &t.language);
+    let pages = pdf::pages(&paper.bytes, &paper.file)?;
+    let mut found = reported(paper, &t.root);
+    let (sources, _) = files(&t.root, paper);
+    for f in &sources {
+        found.extend(undescribed(f, &t.rules));
+    }
+    found.extend(told(paper, &t.tree, &pages.left)?);
     found.extend(faint(contrast::faint(pages.bytes.clone())));
     found.sort_by_key(|f| f.kind);
     let target = (o.build.out.clone())
@@ -622,8 +684,11 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(o.build.out, Some(PathBuf::from("--title")));
+        let line = opening(&o, "pt-BR");
+        // (all on the paper's own first line: its lines keep their numbers)
+        assert!(!line.contains('\n') && line.contains("\\SimpleBlockEnv"));
         assert_eq!(
-            opening(&o, "pt-BR"),
+            line.split("\\ExplSyntaxOn").next().unwrap(),
             "\\DocumentMetadata{lang=pt-BR,pdfversion=2.0,pdfstandard=ua-2,tagging=on}\
              \\AddToHook{class/after}{\\tagpdfsetup{table/header-rows={1,2}}}\
              \\AddToHook{begindocument/before}{\\csname keys_set:nn\\endcsname{hyp}{pdftitle={{A 50\\% rise}}}}"
