@@ -1594,7 +1594,9 @@ impl<'a> Writer<'a> {
                     st_stack.push(st.clone());
                     depth += 1;
                     let name = format!("Xtx_Gs_{font:08x}");
-                    let a = n(*alpha, 5);
+                    // `pdf_new_number(a/255.0)`, which an object writes
+                    // with eight decimals
+                    let a = n(*alpha, 8);
                     res.gs.insert(
                         name.clone(),
                         format!("<</Type /ExtGState /ca {a} /CA {a}>>"),
