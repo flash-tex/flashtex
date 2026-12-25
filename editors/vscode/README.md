@@ -25,11 +25,17 @@ LaTeX typeset as you type, by [FlashTeX](https://github.com/flash-tex/flashtex)'
 | **Show This Place in the Preview** | <kbd>Ctrl/⌘</kbd> <kbd>Alt/⌥</kbd> <kbd>J</kbd> |
 | **Open Preview in the Browser** | where **Present** gives a talk full screen, with the next slide, a clock and your notes in a window of their own |
 | **Build PDF** | writes it next to the main file |
+| **Export as a Web Page** | text that fits a phone or a wide window, light or dark, in one file |
+| **Export as an E-Book** | an EPUB, for an e-reader or a books app |
+| **Export the Pages as a Web Page** | the pages as in the PDF; slides can be shown from it full screen |
+| **Export an Accessible PDF** | a tagged PDF for screen readers, and a list of what only you can add, such as descriptions of the pictures |
 | **Restart** | after installing packages, for instance |
 
 The main file is the one with `\documentclass`: the file itself, or one in its folder or the four above it. If the wrong one is taken, start the file with a line such as `% !TEX root = ../main.tex`.
 
-Nothing is written into your project except the PDF, when you build it. The extension sends nothing anywhere: the preview is served to this computer only.
+The exports take the text as it is in the editor, saved or not, and are written next to the main file too.
+
+Nothing is written into your project except these files, when you ask for one. The extension sends nothing anywhere: the preview is served to this computer only.
 
 ## Settings
 

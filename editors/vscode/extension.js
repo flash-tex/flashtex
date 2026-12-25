@@ -117,10 +117,14 @@ function current() {
 }
 
 function run(command, ...args) {
+  return request({ command, arguments: args });
+}
+
+function request(params, stop) {
   if (!client?.isRunning()) {
     throw new Error("the language server is not running.");
   }
-  return client.sendRequest("workspace/executeCommand", { command, arguments: args });
+  return client.sendRequest("workspace/executeCommand", params, stop);
 }
 
 /** Says what went wrong, instead of VS Code's "command failed". */
@@ -204,6 +208,93 @@ async function buildPdf() {
   await run("flashtex.build", uri.toString());
 }
 
+/** What can be made of the paper to give away, and what it is called while
+ * it is made. */
+const EXPORTS = {
+  "flashtex.exportWeb": ["web", "Making a web page"],
+  "flashtex.exportEbook": ["epub", "Making an e-book"],
+  "flashtex.exportPages": ["pages", "Making a web page of the pages"],
+  "flashtex.exportAccessible": ["accessible", "Making an accessible PDF"],
+};
+
+async function exportAs(to, title, uri = current(), more = {}) {
+  if (!uri) {
+    throw new Error("Open a LaTeX file first.");
+  }
+  const args = [uri.toString(), { to, tell: false, ...more }];
+  let stopped = false;
+  const made = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: `FlashTeX: ${title}`, cancellable: true },
+    async (_, stop) => {
+      try {
+        return await request({ command: "flashtex.export", arguments: args }, stop);
+      } catch (e) {
+        stopped = stop.isCancellationRequested;
+        if (!stopped) {
+          throw e;
+        }
+      }
+    },
+  );
+  if (made && !stopped) {
+    await exported(made, () => exportAs(to, title, uri, { headerRows: 1 }));
+  }
+}
+
+/** Says what was made, and what is to be seen to. */
+async function exported({ uri, said, left }, withHeadings) {
+  const file = vscode.Uri.parse(uri);
+  const count = left.length === 1 ? "1 thing is left" : `${left.length} things are left`;
+  const lines = [`FlashTeX wrote ${vscode.workspace.asRelativePath(file)}.`, ...said];
+  if (left.length) {
+    lines.push(`${count} for you to do.`);
+  }
+  // (a file on another machine has no program here to open it)
+  const open = "Open";
+  const show = "Show What Is Left";
+  const buttons = [...(left.length ? [show] : []), ...(vscode.env.remoteName ? [] : [open])];
+  const say = said.length || left.length ? "showWarningMessage" : "showInformationMessage";
+  const what = await vscode.window[say](lines.join(" "), ...buttons);
+  if (what === open) {
+    await vscode.env.openExternal(file);
+  } else if (what === show) {
+    await leftToDo(left, withHeadings);
+  }
+}
+
+/** A list of what only the author can add; one chosen is gone to. Which cells
+ * of a table are its headings is said right there. */
+async function leftToDo(left, withHeadings) {
+  const items = left.map(({ kind, message, uri, line, page }) => {
+    const place = uri ? vscode.workspace.asRelativePath(vscode.Uri.parse(uri)) : page ? `page ${page}` : "";
+    // (a line of the list is cut off: what to do goes under what it is)
+    const [label, ...detail] = message.split(": ");
+    if (kind === "table-headings") {
+      return { label, detail: "Choose this if each table's first row is: it is exported again", description: place, withHeadings };
+    }
+    return {
+      label,
+      detail: detail.join(": ") || undefined,
+      description: line === undefined ? place : `${place}:${line + 1}`,
+      uri,
+      line,
+    };
+  });
+  const one = await vscode.window.showQuickPick(items, {
+    title: "Left for you to do",
+    placeHolder: "Choose one to go to its line",
+    ignoreFocusOut: true,
+    matchOnDetail: true,
+  });
+  if (one?.withHeadings) {
+    await one.withHeadings();
+  } else if (one?.uri) {
+    const line = one.line ?? 0;
+    const at = new vscode.Range(line, 0, line, 0);
+    await vscode.window.showTextDocument(vscode.Uri.parse(one.uri), { viewColumn: sources, selection: at });
+  }
+}
+
 function activate(context) {
   const column = (e) => {
     if (e?.document.uri.scheme === "file" && e.viewColumn) {
@@ -218,6 +309,7 @@ function activate(context) {
     command("flashtex.goToPreview", told(goToPreview)),
     command("flashtex.openInBrowser", told(openInBrowser)),
     command("flashtex.buildPdf", told(buildPdf)),
+    ...Object.entries(EXPORTS).map(([name, [to, title]]) => command(name, told(() => exportAs(to, title)))),
     command("flashtex.restart", restart),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("flashtex")) {

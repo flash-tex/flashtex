@@ -317,10 +317,15 @@ The document's main file is the one with `\documentclass`: the file itself,
 or one in its folder or the four above it. When it is not found or it is the
 wrong one, start the file with a line such as `% !TEX root = ../main.tex`.
 
-Three commands can be bound to keys: `flashtex.preview` opens the preview,
-`flashtex.showInPreview` goes to the cursor's place in it, and
-`flashtex.build` writes the PDF next to the main file. Nothing else is ever
-written into your project. The options are those of `build` (`--mode`,
+Four commands can be bound to keys: `flashtex.preview` opens the preview,
+`flashtex.showInPreview` goes to the cursor's place in it,
+`flashtex.build` writes the PDF next to the main file, and `flashtex.export`
+another file: with a second argument `{"to": "web"}` a
+[page that reflows](#a-page-that-reflows-and-an-e-book), with `epub` an e-book,
+with `pages` a [web page of the pages](#as-a-web-page), and with `accessible` an
+[accessible PDF](#an-accessible-pdf) (`"headerRows": 1` when each table's first
+row is its headings), each of the text as it is in the editor.
+Nothing else is ever written into your project. The options are those of `build` (`--mode`,
 `--no-tools`, `--host`), `--port N` for the preview's port, and `--preview`
 to open the preview with each document.
 

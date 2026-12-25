@@ -47,6 +47,26 @@
         "category": "FlashTeX"
       },
       {
+        "command": "flashtex.exportWeb",
+        "title": "Export as a Web Page",
+        "category": "FlashTeX"
+      },
+      {
+        "command": "flashtex.exportEbook",
+        "title": "Export as an E-Book",
+        "category": "FlashTeX"
+      },
+      {
+        "command": "flashtex.exportPages",
+        "title": "Export the Pages as a Web Page",
+        "category": "FlashTeX"
+      },
+      {
+        "command": "flashtex.exportAccessible",
+        "title": "Export an Accessible PDF",
+        "category": "FlashTeX"
+      },
+      {
         "command": "flashtex.restart",
         "title": "Restart",
         "category": "FlashTeX"
@@ -82,6 +102,22 @@
         },
         {
           "command": "flashtex.buildPdf",
+          "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
+        },
+        {
+          "command": "flashtex.exportWeb",
+          "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
+        },
+        {
+          "command": "flashtex.exportEbook",
+          "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
+        },
+        {
+          "command": "flashtex.exportPages",
+          "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
+        },
+        {
+          "command": "flashtex.exportAccessible",
           "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
         }
       ]
