@@ -336,6 +336,30 @@ fn a_reserved_name_never_made_is_null() {
     assert_eq!(pdf.resolve(fm), &flashtex_pdf::reader::Obj::Null);
 }
 
+/// An image is one XObject for each name as the special wrote it and page
+/// as given (`pdf_ximage_findresource`), not one for each file: `a.png`
+/// and `./a.png` are two, and `page 0` is not the page a `pdf:image`
+/// without `page` takes (1). TeX Live 2026's xetex + xdvipdfmx draw this
+/// page with `/Im0`, `/Im1`, `/Im0`, `/Im2`. The writer keyed images by
+/// the file found and took page 0 for page 1: it drew the fourth with
+/// `/Im0`, and with the kpathsea resolver (which finds both names as
+/// `./a.png`) the second too.
+const IMAGE_IDENT_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\shipout\hbox{\special{pdf:image width 10bp (a.png)}\special{pdf:image width 10bp (./a.png)}%
+\special{pdf:image width 10bp (a.png)}\special{pdf:image width 10bp page 0 (a.png)}}
+\end
+"#;
+
+#[test]
+fn an_image_is_one_for_each_name_as_written() {
+    let content = page_content("imgident", IMAGE_IDENT_INPUT);
+    let drawn: Vec<&str> = content
+        .split_whitespace()
+        .filter(|w| w.starts_with("/Im"))
+        .collect();
+    assert_eq!(drawn, ["/Im0", "/Im1", "/Im0", "/Im2"], "{content}");
+}
+
 /// Forms made only of specials' operators (as pgf's shadings are) are
 /// written as xdvipdfmx writes them: the colour in effect when the form
 /// began, then the operators as on a page, in the page's user space; the

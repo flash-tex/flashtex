@@ -56,6 +56,7 @@ pub struct Image {
 pub struct Images {
     /// By id - 1.
     pub res: Vec<Image>,
+    /// By the special's name, page and box ([`Images::load`]).
     by: HashMap<(String, i32, i32), u32>,
 }
 
@@ -91,17 +92,30 @@ impl Images {
     /// file changed since (the same XDV, a picture replaced in place by one
     /// of the same size) is not this run's (#2444).
     pub fn fresh(&self) -> bool {
-        self.by.iter().all(|((path, page, pagebox), &id)| {
+        self.by.iter().all(|((_, page, pagebox), &id)| {
             self.get(id)
-                .is_some_and(|i| i.key == image_key(path, *page, *pagebox))
+                .is_some_and(|i| i.key == image_key(&i.path, first_if_0(*page), *pagebox))
         })
     }
 
     /// The image of file `path` (found already), PDF page `page` (0: the
-    /// first) and box `pagebox` (0: none given).
-    pub fn load(&mut self, path: &str, page: i32, pagebox: i32) -> Result<u32, String> {
-        let page = if page == 0 { 1 } else { page };
-        let k = (path.to_string(), page, pagebox);
+    /// first) and box `pagebox` (0: none given), named `ident` in the
+    /// special.
+    ///
+    /// An image is loaded once for each name as the special wrote it, page
+    /// as given and box, as `pdf_ximage_findresource` compares them: `img.png`
+    /// and `./img.png` are two images though they are one file, and so are
+    /// `page 0` and `page 1` (a `pdf:image` without `page` is page 1;
+    /// XeTeX's pictures say `page 0`).
+    pub fn load(
+        &mut self,
+        ident: &str,
+        path: &str,
+        page: i32,
+        pagebox: i32,
+    ) -> Result<u32, String> {
+        let k = (ident.to_string(), page, pagebox);
+        let page = first_if_0(page);
         // A document carried over from another run (a page checkpoint's,
         // a converged run's, `crate::conv`) holds the images that run
         // loaded: one whose file changed since is loaded again, under its
@@ -224,6 +238,15 @@ impl Images {
     }
 }
 
+/// A PDF page number as an image selects it: 0 is the first page.
+fn first_if_0(page: i32) -> i32 {
+    if page == 0 {
+        1
+    } else {
+        page
+    }
+}
+
 /// The display list's key of an image (spec §5.2): it changes when the
 /// file's path or identity, or the selection, changes. The identity is the
 /// file's size, modification and status-change times, inode and device: a
@@ -336,7 +359,7 @@ mod tests {
         };
         write(1);
         let mut imgs = Images::default();
-        let id = imgs.load(path, 0, 0).unwrap();
+        let id = imgs.load(path, path, 0, 0).unwrap();
         assert_eq!(width(&imgs, id), Some(1));
         let key = imgs.get(id).unwrap().key;
         let before = flashtex_engine::os::file_stat(&std::fs::metadata(&f).unwrap());
@@ -354,7 +377,7 @@ mod tests {
         assert_ne!(before.ctime_ns, after.ctime_ns);
         assert!(!imgs.fresh(), "the rewritten picture's entry is not fresh");
         assert_eq!(
-            imgs.load(path, 0, 0).unwrap(),
+            imgs.load(path, path, 0, 0).unwrap(),
             id,
             "loaded again under its id"
         );
