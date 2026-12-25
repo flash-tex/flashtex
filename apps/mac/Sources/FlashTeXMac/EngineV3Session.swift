@@ -2739,10 +2739,11 @@ final class EngineV3Session {
     /// `problems(_:model:…)` from the editor's texts by path (`documents`)
     /// and the copy's roots (`copyRoots`): on any thread (EngineV3Problems.swift).
     nonisolated static func problems(_ diags: [DL3JSON], documents: [String: String], roots: [String], texts: [String: String]? = nil,
-                                     mode: EngineV3ErrorPolicy.Mode = .bestEffort, engine: String = "pdfLaTeX") -> [RuntimeV1.Diagnostic] {
+                                     mode: EngineV3ErrorPolicy.Mode = .bestEffort, engine: String = "pdfLaTeX",
+                                     copyTexts: EngineV3CopyTexts? = nil) -> [RuntimeV1.Diagnostic] {
         let kept = EngineV3ErrorPolicy.keptErrors(diags.map(Self.policyItem), mode: mode)
         var lines = EngineV3LineIndexes()
-        var copyTexts = EngineV3CopyTexts(roots: roots)
+        let copyTexts = copyTexts ?? EngineV3CopyTexts(roots: roots)
         func copyText(_ file: String) -> String? { copyTexts.text(file) }
         return diags.enumerated().map { i, d in
             let error = d["severity"]?.string == "error"
@@ -2816,7 +2817,8 @@ final class EngineV3Session {
     /// `problems(diags:model:…)` from the editor's texts by path and the
     /// copy's roots: on any thread (EngineV3Problems.swift).
     nonisolated static func problems(diags: [DL3Diag], documents: [String: String], roots: [String], texts: [String: String]? = nil,
-                                     mode: EngineV3ErrorPolicy.Mode = .bestEffort, engine: String = "pdfLaTeX") -> [RuntimeV1.Diagnostic] {
+                                     mode: EngineV3ErrorPolicy.Mode = .bestEffort, engine: String = "pdfLaTeX",
+                                     copyTexts: EngineV3CopyTexts? = nil) -> [RuntimeV1.Diagnostic] {
         // TeX's errors it recovered from (EngineV3ErrorPolicy): warnings under best effort.
         let kept = EngineV3ErrorPolicy.keptErrors(diags.map(Self.policyItem), mode: mode)
         let recovered = Set(diags.indices.filter { diags[$0].severity == "error" && !kept.contains($0) })
@@ -2832,7 +2834,7 @@ final class EngineV3Session {
         let folds = EngineV3DiagPresent.folds(diags, kept: kept)
         let stopped = Set(folds.filter { EngineV3DiagPresent.isStop(diags[$0.key].code) && !EngineV3DiagPresent.isStop(diags[$0.value].code) }.map(\.value))
         let projectTexts: [String: String] = texts ?? documents
-        var copyTexts = EngineV3CopyTexts(roots: roots)
+        let copyTexts = copyTexts ?? EngineV3CopyTexts(roots: roots)
         // A row in a file no tab has open maps through the copy's text (#2819).
         func text(_ file: String) -> String? { texts?[file] ?? documents[file] ?? copyTexts.text(file) }
         var lines = EngineV3LineIndexes()
@@ -3266,12 +3268,14 @@ struct EngineV3LineStarts {
 /// A project file not open in a tab (#2819): its text as the compile
 /// read it, from the project copy, read once per file. Both ways of
 /// making Problems rows map through it: the structured one had lost it,
-/// so rows of unopened chapters said "no source mapping" again.
-struct EngineV3CopyTexts {
+/// so rows of unopened chapters said "no source mapping" again. The rows'
+/// line labels read the same texts (`EngineV3ProblemsPipeline.run`), so a
+/// file is read once per DONE for both.
+final class EngineV3CopyTexts: @unchecked Sendable {
     let roots: [String]
     private var read: [String: String?] = [:]
     init(roots: [String]) { self.roots = roots }
-    mutating func text(_ file: String) -> String? {
+    func text(_ file: String) -> String? {
         if let known = read[file] { return known }
         var text: String?
         if !file.hasPrefix("/"), !file.contains(".."), let root = roots.first {
