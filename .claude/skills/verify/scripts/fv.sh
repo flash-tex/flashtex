@@ -207,7 +207,11 @@ cmd_doctor() {
   local now; now="$(git -C "$repo" rev-parse --short HEAD)"
   [[ "$now" == "$head" ]] || echo "note: HEAD is $now now, $head at launch"
   local newer
-  newer="$(find "$repo/apps/mac/Sources" "$repo/crates" \( -name '*.swift' -o -name '*.rs' \) -newer "$BUILT" -not -path '*/target/*' 2>/dev/null | head -n 3 || true)"
+  # The app against the Swift sources, the engine host against the Rust ones (a Rust-only change
+  # rebuilds the host and leaves the app binary's date alone).
+  newer="$(find "$repo/apps/mac/Sources" -name '*.swift' -newer "$BUILT" 2>/dev/null | head -n 3 || true)"
+  local nl=$'\n'
+  newer+="${newer:+$nl}$(find "$repo/crates" -name '*.rs' -newer "$HOST" -not -path '*/target/*' -not -path '*/flashtex-xetex/*' 2>/dev/null | head -n 3 || true)"
   [[ -z "$newer" ]] || { echo "STALE: sources changed after the build, e.g. ${newer//$'\n'/, } (fv.sh build, then relaunch)"; ok=0; }
   cmp -s "$BUILT" "$EXE" || { echo "STALE: the wrapper runs an older build than apps/mac/.build (relaunch)"; ok=0; }
   echo "compiles finished: $(dones "$d"); last: $(grep 'engine-v3: DONE' "$d/app.log" | tail -n 1 | cut -f2 | cut -c1-160)"
