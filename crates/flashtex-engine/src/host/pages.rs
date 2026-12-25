@@ -335,7 +335,10 @@ impl Save {
             }
             if !out.is_empty() {
                 let err = |e: std::io::Error| format!("{}: {e}", pp.display());
+                // (read too: Windows locks only a handle that may read
+                // or write, which an append-only one may not)
                 let mut f = std::fs::OpenOptions::new()
+                    .read(true)
                     .append(true)
                     .open(&pp)
                     .map_err(err)?;
