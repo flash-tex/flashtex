@@ -1385,9 +1385,10 @@ impl<'a> Writer<'a> {
                                 ),
                                 _ => (1.0, 0.0),
                             };
-                            // dvipdfmx's own render mode for the font
-                            let tr = if l.bold > 0.0 { 2 } else { 0 };
-                            (st.want_tr == tr && l.size != 0 && extend != 0.0).then_some(DevFont {
+                            // (a render mode a literal set is in the
+                            // literal's bytes, written as they are: dvipdfmx
+                            // writes its glyphs as any others)
+                            (l.size != 0 && extend != 0.0).then_some(DevFont {
                                 id: g.font,
                                 res: doc.fonts.name(pf),
                                 size: l.size,

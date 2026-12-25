@@ -136,6 +136,26 @@ const FAKEBOLD_EXPECTED: &str = concat!(
     " BT /F1 9.9626 Tf 5.23 -10.122 Td[<0022>]TJ ET Q\n",
 );
 
+/// A render mode set by a literal (`1 Tr`, as styleitems' outlined item
+/// labels under pgf's `pdf:bcontent`): the literal's bytes set it and
+/// dvipdfmx writes its glyphs as any others, in its own user space. The
+/// writer used to write such a glyph as the display list reads it (`1 Tr`
+/// again, its line state, `Tm` in stream space), which put it off by the
+/// `pdf:bcontent` origin. TeX Live 2026's xetex + xdvipdfmx (`-z 0`,
+/// MacTeX 2026, 2026-12-25) for this input, at A4's origin.
+const LITERAL_TR_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{\kern5pt\special{pdf:bcontent}\kern3pt\special{pdf:code q 1 j 1 J 1 Tr 0.5 w}A\special{pdf:code Q}%
+\special{pdf:econtent}B}
+\end
+"#;
+
+const LITERAL_TR_EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g q 1 0 0 1 4.981 -10.122 cm",
+    " q 1 j 1 J 1 Tr 0.5 w BT /F1 9.9626 Tf 2.989 0 Td[<001b>]TJ ET Q Q 0 G 0 g",
+    " BT /F1 9.9626 Tf 13.2 -10.122 Td[<0022>]TJ ET Q\n",
+);
+
 /// `x:scale` inside a form turns about the special's point in the form's
 /// space: TeX Live 2026 draws A twice its size at the form's reference
 /// point (its stream `q 2 0 0 2 -49.813 10.122 cm ... 49.813 -10.122 Td`
@@ -454,6 +474,14 @@ fn check_forms(tag: &str, input: &str, expected: &[FormOut]) {
 #[test]
 fn a_literals_restore_restores_the_text_render_mode() {
     assert_eq!(page_content("fakebold", FAKEBOLD_INPUT), FAKEBOLD_EXPECTED);
+}
+
+#[test]
+fn glyphs_after_a_literals_render_mode_are_written_as_any_others() {
+    assert_eq!(
+        page_content("literal-tr", LITERAL_TR_INPUT),
+        LITERAL_TR_EXPECTED
+    );
 }
 
 #[test]
