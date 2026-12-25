@@ -617,7 +617,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             let (flags, grow, version) = first_page_config(bytes);
             doc.check_gotos = flags & 0x10 == 0;
             doc.annot_grow = grow;
-            doc.version_asked = version;
+            doc.ask_version(version);
         }
         let mut b = Builder {
             doc,
@@ -2690,7 +2690,9 @@ pub(crate) mod tests {
     /// which its `D` command gives Ghostscript as `%v` (TeX Live 2026 on
     /// TL's psvectorian manual: PSTricks drawn by `-dCompatibilityLevel=2.0`,
     /// `0.498047 g` where 1.7 draws `0.5 g`); the writer still writes 1.x.
-    /// On a later page, or as another version, they are not.
+    /// On a later page, or as another version, they are not; a later
+    /// page's version is no version at all (TeX Live writes PDF 1.7 with
+    /// `pdf:minorversion 5` on page 2).
     #[test]
     fn the_first_pages_pdf_2_0_is_the_filters_version() {
         let v = |specials: &[&str], page_no| {
@@ -2707,7 +2709,7 @@ pub(crate) mod tests {
         };
         let two = ["x:none", "pdf:majorversion 2", "pdf:minorversion 0"];
         assert_eq!(v(&two, 1), ((2, 0), (1, 4)));
-        assert_eq!(v(&two, 2), ((1, 4), (1, 4)));
+        assert_eq!(v(&two, 2), ((1, 7), (1, 7)));
         assert_eq!(v(&["pdf:minorversion 5"], 1), ((1, 5), (1, 5)));
         assert_eq!(
             v(&["pdf:majorversion 2", "pdf:minorversion 1"], 1).0,
