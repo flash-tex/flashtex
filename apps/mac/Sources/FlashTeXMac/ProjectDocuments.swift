@@ -528,6 +528,11 @@ final class ProjectDocuments {
         /// Resolved paths in first-reached order (entry excluded).
         var paths: [String]
         var truncated = false
+        /// The `.bib` files the entry and its include tree declare
+        /// (`\bibliography{a,b}`, `\addbibresource{x.bib}`) that exist under
+        /// the root, in first-declared order (#3055: the Project list showed
+        /// none of them).
+        var bibliographies: [String] = []
         var unresolvable: [ClosureNode] { nodes.filter { if case .unresolvable = $0.state { true } else { false } } }
     }
 
@@ -588,8 +593,18 @@ final class ProjectDocuments {
         var closure = Closure(nodes: [], paths: [])
         var reached: Set<String> = [entryPath]
         var chain: [String] = [entryPath]
+        func noteBibliographies(in text: String) {
+            guard let root = inputs.root else { return }
+            for name in BibScanner.declaredBibliographies(in: text) {
+                guard let bib = try? ProjectIncludes.normalize(name), !closure.bibliographies.contains(bib),
+                      case .file(let url) = Self.rootedFile(bib, under: root),
+                      (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { continue }
+                closure.bibliographies.append(bib)
+            }
+        }
         func visit(_ path: String, depth: Int) {
             guard depth <= maxDepth, let text = discoveryText(for: path, inputs) else { return }
+            noteBibliographies(in: text)
             for d in resolve(ProjectIncludes.scan(text), inputs) {
                 var node = ClosureNode(reference: d.reference, from: path, depth: depth, candidates: d.candidates,
                                        resolvedPath: d.resolvedPath, state: d.state)
@@ -675,7 +690,7 @@ final class ProjectDocuments {
     /// the preview.
     func armImplicitWatchers() {
         armMemberWatchers()
-        guard let root = projectRoot else { rearmImplicitWatchers([:]); return }
+        guard let root = projectRoot else { rearmImplicitWatchers([:], keepMissing: false); return }
         let open = Set(model.documents.map(\.path))
         var urls: [String: URL] = [:]
         for path in discoverClosure().paths where !open.contains(path) {
@@ -702,9 +717,11 @@ final class ProjectDocuments {
 
     /// The paths the implicit watchers watch now (tests).
     var implicitWatchedPaths: [String] { implicitWatchers.keys.sorted() }
+    /// The watched paths that are missing and waited for on their folder (tests).
+    var implicitWaitingPaths: [String] { implicitWatchers.filter { $0.value.isWaitingForTheFile }.keys.sorted() }
 
     func implicitClosureDocuments() -> [ImplicitDocument] {
-        guard let root = projectRoot else { rearmImplicitWatchers([:]); return [] }
+        guard let root = projectRoot else { rearmImplicitWatchers([:], keepMissing: false); return [] }
         let closure = discoverClosure()
         let open = Set(model.documents.map(\.path))
         var out: [ImplicitDocument] = []
@@ -741,7 +758,7 @@ final class ProjectDocuments {
     /// The window closed (#2717): no unopened include, no open member, and
     /// no image the engine read (#2828), is watched any more.
     func stopWatching() {
-        rearmImplicitWatchers([:])
+        rearmImplicitWatchers([:], keepMissing: false)
         armMemberWatchers()
         watchGraphics([])
     }
@@ -754,8 +771,17 @@ final class ProjectDocuments {
     /// failed — a symlink or size violation a later edit might fix, or a file
     /// about to reappear): stops watchers for paths no longer implicit (now
     /// open, or no longer in the closure), starts one for each new path.
-    private func rearmImplicitWatchers(_ current: [String: URL]) {
+    ///
+    /// A watcher whose file is missing right now (between the two halves of
+    /// a `git checkout`, or deleted) is kept while `keepMissing`: discovery
+    /// leaves a missing file out of the closure, and dropping its watcher
+    /// also dropped the folder wait that notices the file's return, so the
+    /// preview kept the compile's "file not found" error and ignored later
+    /// edits of that file until ⌘B (#2815). It recompiles when the file
+    /// comes back, and the next pass after that keeps it or stops it.
+    private func rearmImplicitWatchers(_ current: [String: URL], keepMissing: Bool = true) {
         for path in implicitWatchers.keys where current[path] == nil {
+            if keepMissing, implicitWatchers[path]?.isWaitingForTheFile == true { continue }
             implicitWatchers.removeValue(forKey: path)?.stop()
         }
         for (path, url) in current where implicitWatchers[path]?.url != url {

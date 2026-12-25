@@ -153,6 +153,11 @@ pub struct Supplement {
     /// first, and its reference point (`pdf_doc_begin_grabbing`'s `ref_x`,
     /// `ref_y`, bp), which its `/Matrix` moves to its origin.
     pub dpx_form: Option<DpxForm>,
+    /// Any other `pdf:bxobj` form on a page at `\mag` 1000: dvipdfmx's
+    /// reference point when it began (bp). dvipdfmx draws a form's content
+    /// about that point, so its `/BBox` is offset by it and its `/Matrix`
+    /// moves it to the origin (`pdf_doc_make_xform`).
+    pub form_ref: Option<(f64, f64)>,
     /// By `RULE` item, in order: the rule as `pdf_dev_set_rule` takes it.
     pub rules: Vec<DevRule>,
     /// By the index of a `SAVE` or `RESTORE` item: the start or end of a

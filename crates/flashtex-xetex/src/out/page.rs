@@ -2062,6 +2062,9 @@ impl<'a, M: Metrics> Builder<'a, M> {
             f.sup.dpx.clear();
             f.sup.dpx_saves.clear();
             f.sup.dpx_restores.clear();
+            if self.mag == 1000 {
+                f.sup.form_ref = Some(f.form_ref);
+            }
         }
         let name = f.form_name.clone().unwrap_or_default();
         let form_ximage = f.form_ximage;
