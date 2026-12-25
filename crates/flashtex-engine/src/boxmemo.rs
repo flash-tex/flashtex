@@ -1503,6 +1503,10 @@ pub struct Fast {
     /// How many control sequences the recording assigned before it read
     /// them (`Stats::k3_written_first`).
     written_first: u32,
+    /// The glue specifications the state held where the recording began
+    /// (`eqtb`'s glue entries, e-TeX's sparse glue registers, the fonts'
+    /// interword glue), sorted: [`Globals::bm_spec_from_state`].
+    start_specs: Vec<i32>,
 }
 
 /// `p`'s meaning is in K3 in full (or it is the macro itself).
@@ -4948,8 +4952,10 @@ impl Globals {
         // the macro's own meaning is part of K1; mark it seen
         let base = self.input_ptr;
         let size = (k::eqtb_top + 1) as usize;
+        let start_specs = self.bm_state_specs();
         {
             let f = &mut self.host.bm;
+            f.start_specs = start_specs;
             f.base = base;
             f.span_f = span_f;
             f.stamp = f.stamp.wrapping_add(4);
@@ -6027,6 +6033,35 @@ impl Globals {
             }
         }
         false
+    }
+
+    /// The glue specifications the state holds now that a recording's
+    /// nodes can share without making them: `eqtb`'s glue entries (a
+    /// parameter, a register), e-TeX's sparse glue registers and the fonts'
+    /// interword glue. Sorted, each once.
+    fn bm_state_specs(&self) -> Vec<i32> {
+        let mut v: Vec<i32> = (k::glue_base..LOCAL_BASE)
+            .map(|p| self.bm_eq(p).hh().rh())
+            .collect();
+        for t in [k::glue_val, k::mu_val] {
+            self.bm_sa_walk(t, &mut |_, e| v.push(self.bm_link(e + 1)));
+        }
+        v.extend((0..=self.font_ptr).map(|f| self.font_glue[f as usize]));
+        v.retain(|&q| q > LO_MEM_STAT_MAX);
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// Glue specification `q`, which a fragment would keep as its own
+    /// (`boxfrag`'s `Spec::Own`: rebuilt fresh at the replay), was held by
+    /// the state where the recording began. The call did not make it: its
+    /// nodes share it with whatever held it then, and on another path the
+    /// same value may be held by other locations too (`\skip3=\tabskip`),
+    /// whose sharing the key does not hold. A fresh copy is then told apart
+    /// by e-TeX's "reassigning" (`\skip3=\lastskip`, `\tracingassigns`).
+    pub(crate) fn bm_spec_from_state(&self, q: i32) -> bool {
+        self.host.bm.start_specs.binary_search(&q).is_ok()
     }
 
     /// What a box's surroundings can see of it without reading its

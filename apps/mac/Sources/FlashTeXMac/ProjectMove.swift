@@ -321,7 +321,7 @@ enum ProjectTreeMove {
     /// their resolved path; nil for missing-file, caption and outline rows.
     static func path(forRowID id: String) -> String? {
         if id.hasPrefix("missing:") || id.hasPrefix("outline:") || id.hasPrefix(ProjectFileTree.folderPrefix)
-            || id.hasPrefix("packages:") { return nil }
+            || id.hasPrefix("packages:") || id.hasPrefix("bib:") { return nil }
         if id.hasPrefix("closed:") { return String(id.dropFirst("closed:".count)) }
         return id
     }

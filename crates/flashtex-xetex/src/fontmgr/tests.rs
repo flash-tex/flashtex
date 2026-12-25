@@ -925,13 +925,96 @@ fn erewhon_family_is_found_as_spelled() {
         ("Erewhon-Bold", Some("Erewhon-Bold")),
         ("erewhon-Slanted", Some("Erewhon-RegularSlanted")),
         // Every Microsoft record's family name, as XeTeX's fontconfig build
-        // reads them (Core Text gives macOS's xetex only the default and
-        // the user's language: fontmatch-texlive-known.txt).
-        ("Эвристика", Some("Erewhon-Regular")),
+        // reads them; Core Text gives macOS's xetex one name per list
+        // (`core_text_names`), so there the Russian family is not found.
+        (
+            "Эвристика",
+            catalog::FC_LISTING.then_some("Erewhon-Regular"),
+        ),
     ];
     for (name, want) in cases {
         // A fresh manager per name, as each xetex run has.
         let mut m = FontMgr::new(Arc::clone(&catalog));
         assert_eq!(find(&mut m, name).as_deref(), want, "{name}");
     }
+}
+
+/// macOS's `STHeiti Light.ttc` and `STHeiti Medium.ttc` (#2545's macOS
+/// side): family `Heiti SC`, Light with the OS/2 regular bit, Medium with
+/// the bold bit, and each style localized in many languages (Swedish
+/// Medium is `Normal`). TeX Live's macOS `xetex` reads one name per list
+/// from Core Text, so `"Heiti SC"` has one face with the regular bit and
+/// is Light (measured: `\fontname` gives `"Heiti SC Light"`). With every
+/// localized style, Light is counted once per name, `findFont` then tries
+/// the style `Normal` and took Medium (hitreport-example's headings).
+/// Localized names are not loadable at all (`"黑体-简"` is not found).
+#[test]
+fn core_text_names_are_one_per_list() {
+    let face = |style: &str, local: &[(u16, &str)], ps: &str, weight, sel| {
+        let full = format!("Heiti SC {style}");
+        let mut recs: Vec<(u16, u16, u16, u16, &str)> = vec![
+            (1, 0, 0, 1, "Heiti SC"),
+            (1, 0, 0, 2, style),
+            (1, 0, 0, 4, &full),
+            (1, 0, 0, 6, ps),
+            (3, 1, 0x409, 1, "Heiti SC"),
+            (3, 1, 0x804, 1, "黑体-简"),
+            (3, 1, 0x409, 2, style),
+        ];
+        recs.extend(local.iter().map(|&(l, s)| (3, 1, l, 2, s)));
+        recs.push((3, 1, 0x409, 4, &full));
+        sfnt_file(&[
+            (b"OS/2", os2_table(weight, 5, sel)),
+            (b"head", head_table(u16::from(sel == BOLD))),
+            (b"name", name_table(&recs)),
+            (b"post", post_table(0.0)),
+        ])
+    };
+    let dir =
+        std::env::temp_dir().join(format!("flashtex-xetex-fontmgr-ct-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let light = dir.join("Light.otf");
+    let medium = dir.join("Medium.otf");
+    std::fs::write(
+        &light,
+        face(
+            "Light",
+            &[(0x407, "Fein"), (0x804, "细体")],
+            "STHeitiSC-Light",
+            300,
+            REG,
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &medium,
+        face(
+            "Medium",
+            &[(0x41D, "Normal"), (0x804, "中等")],
+            "STHeitiSC-Medium",
+            400,
+            BOLD,
+        ),
+    )
+    .unwrap();
+    let catalog = FontCatalog::from_files_as([(light, 0), (medium, 0)], false);
+    let n = &catalog.faces()[0].names;
+    assert_eq!(
+        (&n.family_names[..], &n.style_names[..], &n.full_names[..]),
+        (
+            &["Heiti SC".to_string()][..],
+            &["Light".to_string()][..],
+            &["Heiti SC Light".to_string()][..]
+        )
+    );
+    let mut m = FontMgr::new(Arc::new(catalog));
+    assert_eq!(find(&mut m, "Heiti SC").as_deref(), Some("STHeitiSC-Light"));
+    assert_eq!(
+        find(&mut m, "Heiti SC/B").as_deref(),
+        Some("STHeitiSC-Medium")
+    );
+    assert_eq!(find(&mut m, "黑体-简"), None);
+    assert_eq!(find(&mut m, "Heiti SC-细体"), None);
+    let _ = std::fs::remove_dir_all(&dir);
 }
