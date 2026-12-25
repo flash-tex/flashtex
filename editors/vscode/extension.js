@@ -104,13 +104,48 @@ async function newPaper() {
   }
 }
 
+/** The mode that is asked for in the settings, as an argument. */
+function mode() {
+  const name = vscode.workspace.getConfiguration("flashtex").get("mode");
+  return name && name !== "auto" ? ["--mode", name] : [];
+}
+
+/** Installs what the paper loads and TeX Live lacks: in a terminal, which can
+ * ask for a password. */
+async function installMissing(main) {
+  const file = vscode.Uri.parse(main);
+  const args = ["missing", file.fsPath, "--install", ...mode()];
+  const task = new vscode.Task(
+    { type: "flashtex" },
+    vscode.workspace.getWorkspaceFolder(file) ?? vscode.TaskScope.Workspace,
+    "Install the missing packages",
+    "FlashTeX",
+    new vscode.ProcessExecution(program(), args, { cwd: dirname(file.fsPath) }),
+    [],
+  );
+  task.presentationOptions = { focus: true, clear: true };
+  let running;
+  const ends = vscode.tasks.onDidEndTaskProcess(({ execution, exitCode }) => {
+    if (execution === running || execution.task.name === task.name) {
+      ends.dispose();
+      // (the server knows only the files there were; the terminal says what
+      // went wrong)
+      if (exitCode === 0) {
+        restart();
+      }
+    }
+  });
+  try {
+    running = await vscode.tasks.executeTask(task);
+  } catch (e) {
+    ends.dispose();
+    throw e;
+  }
+}
+
 async function start() {
   const settings = vscode.workspace.getConfiguration("flashtex");
-  const args = ["lsp"];
-  const mode = settings.get("mode");
-  if (mode && mode !== "auto") {
-    args.push("--mode", mode);
-  }
+  const args = ["lsp", ...mode()];
   if (settings.get("tools") === false) {
     args.push("--no-tools");
   }
@@ -130,6 +165,7 @@ async function start() {
         pictures: true,
         proofread: settings.get("proofread") !== false,
         numbers: settings.get("numbers") !== false,
+        installs: true,
       },
       middleware: {
         window: {
@@ -513,6 +549,7 @@ function activate(context) {
     command("flashtex.compare", told(compare)),
     command("flashtex.pack", told(() => pack())),
     command("flashtex.newPaper", told(newPaper)),
+    command("flashtex.installMissing", told(installMissing)),
     command("flashtex.restart", restart),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("flashtex")) {

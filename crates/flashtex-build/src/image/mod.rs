@@ -20,7 +20,7 @@
 //!   size. A PNG has 300 dots an inch (`--dpi`) and says so, so that a word
 //!   processor shows it as large as on paper.
 
-mod figure;
+pub(crate) mod figure;
 
 use crate::diff::overlay;
 use crate::pack::{strip::Rules, typeset};
@@ -49,7 +49,7 @@ enum Format {
 
 /// What to typeset alone.
 #[derive(Debug)]
-enum Alone {
+pub(crate) enum Alone {
     Math(String),
     Tex(String),
     /// The one with this label.

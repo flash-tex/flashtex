@@ -296,6 +296,7 @@ flashtex accessible main.tex            # a tagged PDF for screen readers (PDF/U
 flashtex image main.tex --figure fig:a -o a.svg  # one figure, a formula or a page as SVG or PNG
 flashtex bib main.tex -o cited.bib      # what is wrong with the works it cites, and a .bib of just those
 flashtex count main.tex                 # how many words, by section, and whether that is within --limit 8000
+flashtex missing main.tex               # packages it loads that your TeX Live lacks, and the one command to install them
 flashtex fmt                            # indent and tidy the .tex files here, without changing the PDF (--check: only say)
 flashtex fmt refs.bib                   # and a bibliography: a field a line, the text as it is
 ```
