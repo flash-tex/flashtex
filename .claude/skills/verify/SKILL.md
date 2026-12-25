@@ -64,8 +64,11 @@ Other options:
   `apps/mac/Sources/FlashTeXMac/EngineV3PageCapture.swift`). It writes `capture.json` and
   `page-000N.png` of what the pane drew.
 - `--keep-cache DIR` reuses an engine cache, which saves the first format build (about 5 s). Keep
-  `DIR` outside the run folder (`stop` deletes the run folder); a second launch with the same `DIR`
-  is the "reopen with a warm cache" case.
+  `DIR` outside the run folder (`stop` deletes the run folder).
+- `--keep-project DIR` puts the document copy at `DIR` instead of the run folder, copies `--doc`
+  only if `DIR` does not exist yet, and leaves it on `stop`. The engine keys a project's saved state
+  by its path, so only a second launch with the same `--keep-project` and `--keep-cache` is a real
+  reopen (stored pixels at once, an `open` run instead of a cold one). Delete `DIR` yourself.
 - `--entry FILE` picks the file to open in a folder `--doc`, relative to it. Without it the first
   top-level `.tex` holding `\documentclass` wins, which in a folder of variants may be the wrong one.
 
