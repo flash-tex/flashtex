@@ -116,7 +116,8 @@ under `Contents/Resources/texmf/…`:
 - Projects from scratch (`ProjectScaffold.swift`, `ProjectScaffoldViews.swift`):
   *File › New Project…* (⌘⌥N) writes a template (`ProjectTemplate`: Blank article,
   Article with sections via `\input`, Report with chapters via `\include`,
-  Homework sheet with the HW1-style preamble and `\problem`) into
+  Homework sheet with the HW1-style preamble and `\problem`, and those of
+  `flashtex new` through the generated `PaperTemplates.swift`) into
   `<folder>/<name>/` and opens `main.tex` through `openTex` — existing template
   files are refused unless confirmed. *New File…* (⌘N, sidebar +, project-row
   context menu) resolves a rooted `.tex` name (`NewFilePath`: subfolders yes,

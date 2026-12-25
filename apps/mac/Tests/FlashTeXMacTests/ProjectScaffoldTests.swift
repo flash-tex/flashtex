@@ -41,8 +41,12 @@ final class ProjectScaffoldTests: XCTestCase {
                 XCTAssertTrue(created.written.contains(path), "\(t.rawValue): \\\(r.kind.rawValue){\(r.argument)} → \(path) written")
                 XCTAssertTrue(FileManager.default.fileExists(atPath: created.root.appendingPathComponent(path).path))
             }
-            XCTAssertEqual(refs.count, created.written.count - 1, "\(t.rawValue): one reference per member")
-            XCTAssertTrue(main.contains("\\title{proj-\(t.rawValue)}") || t == .homeworkSheet, t.rawValue)
+            let bib = created.written.contains("refs.bib")
+            XCTAssertEqual(refs.count, created.written.count - (bib ? 2 : 1), "\(t.rawValue): one reference per member")
+            XCTAssertEqual(main.contains("\\bibliography{refs}"), bib, t.rawValue)
+            // (a CV's title is its author)
+            XCTAssertTrue(main.contains("proj-\(t.rawValue)") || t == .cv, t.rawValue)
+            XCTAssertFalse(main.contains("{{title}}") || main.contains("{{author}}"), t.rawValue)
         }
         XCTAssertEqual(ProjectTemplate.articleWithSections.files(projectName: "x").map(\.path), ["main.tex", "sections/introduction.tex", "sections/methods.tex"])
         XCTAssertEqual(ProjectTemplate.reportWithChapters.files(projectName: "x").map(\.path), ["main.tex", "chapters/introduction.tex", "chapters/background.tex"])

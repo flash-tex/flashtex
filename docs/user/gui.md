@@ -68,6 +68,11 @@ without leaving the app, or open an existing `.tex` file.
    - **Homework sheet** — the problem-sheet preamble (geometry, amsmath,
      amssymb, amsthm, enumitem, `\N`/`\Z`/`\Q`/`\R`) with a
      `\problem{n}{points}` macro.
+   - **Article with examples**, **Conference paper**, **Thesis**, **Lecture
+     notes**, **Beamer presentation**, **Poster**, **Letter** and **CV** — short
+     documents with one of each thing you are likely to need, to change or
+     delete. They are the templates of
+     [`flashtex new`](compiler.md#starting-a-paper).
 
    The files are written to `<folder>/<name>/`, `main.tex` opens as the entry
    document and the include tree is in the sidebar, every member opened in a
