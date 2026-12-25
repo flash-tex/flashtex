@@ -18,14 +18,17 @@ use super::doc::{Doc, Kept};
 use super::{escaped, svg, talk, with_show};
 use crate::diff::overlay;
 use crate::lsp::{index, words};
-use crate::{compile, flow, progress, usage, Keep, Opts, Progress, Project, Session, WorkDir};
+use crate::{flow, progress, usage, Opts, Progress, Project, Session, WorkDir};
 use flashtex_display_list::json::Json;
 use hayro_svg::hayro_interpret::hayro_syntax::object::{self, Dict, Object};
+use hayro_svg::hayro_interpret::hayro_syntax::page::Page;
 use hayro_svg::hayro_interpret::hayro_syntax::Pdf;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 const PAGE: &str = include_str!("web.html");
 
@@ -118,9 +121,8 @@ fn write(o: &Opts, web: &Asked, p: &Progress) -> Result<ExitCode, String> {
     };
     stage("typesetting");
     let s = &mut Session::open(&o, false, p)?;
-    let mut told = Kept::default();
-    let first = s.settle(&o, p, Keep::Pages(&mut told))?;
-    let doc = exported(s, told, p)?;
+    let (made, kept) = s.typeset_pages(&o, p)?;
+    let doc = document(&made, kept)?;
     stage("reading");
     let pdf = doc.pdf.as_ref().ok_or("TeX made no PDF")?;
     let main = std::fs::read(s.project.root.join(&s.project.main)).unwrap_or_default();
@@ -147,7 +149,7 @@ fn write(o: &Opts, web: &Asked, p: &Progress) -> Result<ExitCode, String> {
     );
     std::fs::write(&target, &html).map_err(|e| format!("{}: {e}", target.display()))?;
     p.end();
-    let errors = first.errors();
+    let errors = made.errors();
     if !o.quiet {
         let size = size(html.len());
         let pages = doc.pages.len();
@@ -169,7 +171,7 @@ fn write(o: &Opts, web: &Asked, p: &Progress) -> Result<ExitCode, String> {
             eprintln!("flashtex: no slide has a \\note for the speaker");
         }
     }
-    Ok(if errors == 0 && first.tool_failures.is_empty() {
+    Ok(if errors == 0 && made.tool_failures.is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
@@ -190,18 +192,14 @@ fn ours(b: &[u8]) -> bool {
     start.contains("<meta name=\"generator\" content=\"FlashTeX\">")
 }
 
-/// The PDF `build` writes, and what the host says of its pages.
-fn exported(s: &mut Session, told: Kept, p: &Progress) -> Result<Doc, String> {
-    let req = s.request(false, true);
+/// The PDF `build` writes, and what the host says of its pages (`kept`).
+fn document(out: &crate::Outcome, kept: Kept) -> Result<Doc, String> {
     let mut doc = Doc::default();
-    let out = compile(&mut s.client, &req, p, Keep::Pages(&mut doc.kept))?;
+    doc.kept = kept;
     let made = matches!(out.status.as_str(), "ok" | "error");
-    let bytes = out.pdf.filter(|_| made).and_then(|f| std::fs::read(f).ok());
+    let pdf = out.pdf.as_ref().filter(|_| made);
+    let bytes = pdf.and_then(|f| std::fs::read(f).ok());
     let bytes = bytes.ok_or_else(|| format!("no PDF ({})", out.status))?;
-    // (Unicode mode's export says nothing of them)
-    if doc.kept.len() == 0 {
-        doc.kept = told;
-    }
     if !doc.show(bytes) {
         return Err("the PDF does not have the pages the host told of".into());
     }
@@ -221,9 +219,35 @@ fn share(v: f64, all: f64) -> f64 {
     (v / all * 1e4).round() / 100.0
 }
 
+/// Every page as a drawing, in order: each core takes the next there is.
+fn drawn(pages: &[Page]) -> Vec<svg::Drawn> {
+    let (next, all) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+    let draw = || loop {
+        let n = next.fetch_add(1, Ordering::Relaxed);
+        let Some(page) = pages.get(n) else { return };
+        let made = svg::draw(page);
+        let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
+        all.push((n, made));
+    };
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    // (a page that cannot be drawn ends the command, whichever thread has it)
+    std::thread::scope(|s| {
+        for _ in 1..cores.min(8).min(pages.len()) {
+            // (the others do its pages when there is no room for it)
+            let _ = std::thread::Builder::new()
+                .stack_size(8 << 20)
+                .spawn_scoped(s, draw);
+        }
+        draw();
+    });
+    let mut all = all.into_inner().unwrap_or_else(PoisonError::into_inner);
+    all.sort_unstable_by_key(|(n, _)| *n);
+    all.into_iter().map(|(_, d)| d).collect()
+}
+
 fn page(doc: &Doc, pdf: &Pdf, title: &str, lang: Option<&str>, notes: &[Vec<String>]) -> String {
     let pages = pdf.pages();
-    let drawn: Vec<svg::Drawn> = pages.iter().map(svg::draw).collect();
+    let drawn = drawn(pages);
     // What links and contents go to: a page, and a height on it.
     let mut goals: BTreeSet<(usize, u32)> = BTreeSet::new();
     let mut goal = |(page, y): (usize, f64)| {

@@ -1174,13 +1174,31 @@ impl Session {
         r
     }
 
-    /// The resident compile, with the tools; what went wrong is printed.
-    /// (`web` needs the pages, which a settled export does not send.)
-    fn settle(&mut self, o: &Opts, p: &Progress, keep: Keep) -> Result<Outcome, String> {
-        let req = self.request(o.tools, false);
-        let first = compile(&mut self.client, &req, p, keep)?;
-        self.say_what_went_wrong(&first, p);
-        Ok(first)
+    /// The document, its PDF and what the host says of its pages (`web`);
+    /// what went wrong is printed. One build where the host sends the pages
+    /// of a settled export, else a resident compile and then the export.
+    fn typeset_pages(
+        &mut self,
+        o: &Opts,
+        p: &Progress,
+    ) -> Result<(Outcome, preview::doc::Kept), String> {
+        let whole = self.settles() && self.host_takes("settled-pages");
+        let mut r = self.request(o.tools, false);
+        (r.export, r.settle, r.pages) = (whole, whole, whole);
+        let mut told = Default::default();
+        let mut out = compile(&mut self.client, &r, p, Keep::Pages(&mut told))?;
+        self.say_what_went_wrong(&out, p);
+        if !whole {
+            let r = self.request(false, true);
+            let mut kept = preview::doc::Kept::default();
+            let export = compile(&mut self.client, &r, p, Keep::Pages(&mut kept))?;
+            (out.status, out.pdf) = (export.status, export.pdf);
+            // (Unicode mode's export says nothing of them)
+            if kept.len() > 0 {
+                told = kept;
+            }
+        }
+        Ok((out, told))
     }
 
     fn say_what_went_wrong(&self, out: &Outcome, p: &Progress) {
