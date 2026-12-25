@@ -570,8 +570,91 @@ struct Doc {
     /// Lane REOPEN: the S₁ ladder this process stored last, each rung's
     /// page, checkpoint and header as encoded (`s1::RungBase`): a later
     /// save keeps the rungs whose checkpoints are still in the run's
-    /// history and writes only those after.
-    ladder: Vec<(usize, crate::arena::CheckpointId, Vec<u8>)>,
+    /// history and writes only those after. With the S₀ file's content
+    /// hash it was stored over and each rung's font map hash.
+    ladder: Vec<Rung>,
+    /// Lane REOPEN-2: the S₁ this process stored last, which a later idle
+    /// save keeps when it is still the one to store (`save_s1`).
+    s1_last: Option<S1Last>,
+    /// The S₀ file's content hash the ladder (`ladder`) was stored over.
+    s1_last_s0: Option<[u64; 2]>,
+}
+
+/// Lane REOPEN-2: after a reopen loaded stored files (`stored`: each
+/// one's pages, font map hash, header as encoded and its run's page count;
+/// `ladder`: rungs, else a single S₁), take them as what this process
+/// stored last, so that an idle save keeps those no run has reached since
+/// instead of writing them all again (`save_s1`).
+fn adopt_s1(
+    doc: &mut Doc,
+    s0: Option<&std::path::Path>,
+    stored: Vec<(usize, [u64; 2], Vec<u8>, usize)>,
+    ladder: Option<&std::path::Path>,
+) {
+    let loaded = doc.session.loaded_s1();
+    if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
+        eprintln!(
+            "flashtex-host: the open loaded {:?} of the stored {:?}",
+            loaded.iter().map(|l| l.0).collect::<Vec<_>>(),
+            stored.iter().map(|s| s.0).collect::<Vec<_>>()
+        );
+    }
+    let Some(s0_data) = s0.and_then(|p| super::s1::s0_data_hash(&p.to_string_lossy()).ok()) else {
+        return;
+    };
+    if loaded.is_empty() {
+        return;
+    }
+    if let Some(p1) = ladder {
+        // (S₁ beside the ladder, which the open did not load: the same
+        // save stored it with the rungs, or kept it with them; a stale one
+        // is only checked and passed over by the open that falls back to
+        // it, `s1::File::check`)
+        if let Some((page, total, s1_s0, map)) = super::s1::stored_s1(p1) {
+            if s1_s0 == s0_data {
+                doc.s1_last = Some(S1Last {
+                    page,
+                    total,
+                    s0_data,
+                    map,
+                });
+            }
+        }
+        let mut stored = stored;
+        doc.ladder = loaded
+            .iter()
+            .map_while(|&(k, id)| {
+                let i = stored.iter().position(|s| s.0 == k)?;
+                let (_, map, hb, _) = stored.swap_remove(i);
+                Some((k, id, hb, map, false))
+            })
+            .collect();
+        doc.s1_last_s0 = Some(s0_data);
+    } else if let ([(k, _)], [(page, map, _, total)]) = (&loaded[..], &stored[..]) {
+        if k == page {
+            doc.s1_last = Some(S1Last {
+                page: *page,
+                total: *total,
+                s0_data,
+                map: *map,
+            });
+        }
+    }
+}
+
+/// [`Doc::ladder`]'s rung: page, checkpoint, header as encoded, font map
+/// hash, and whether this process stored it (a rung stored over it holds
+/// its side table's differences: `s1::RungBase::side_over`).
+type Rung = (usize, crate::arena::CheckpointId, Vec<u8>, [u64; 2], bool);
+
+/// [`Doc::s1_last`]: its page, the run's page count then, the S₀ file's
+/// content hash it was stored over and its font map hash.
+#[derive(Clone, Copy, PartialEq)]
+struct S1Last {
+    page: usize,
+    total: usize,
+    s0_data: [u64; 2],
+    map: [u64; 2],
 }
 
 /// [`Doc::s1_saved`].
@@ -922,6 +1005,8 @@ impl Engine {
             sigs_when_idle: false,
             sigs_tries: 0,
             ladder: Vec::new(),
+            s1_last: None,
+            s1_last_s0: None,
         });
         Ok(())
     }
@@ -1285,6 +1370,19 @@ impl Engine {
         let t_run = Instant::now();
         let busy_run = crate::busy::enter(crate::busy::Part::Typeset);
         let mut open_error = None;
+        // Lane REOPEN-2: what a later idle save keeps of the stored files
+        // the open loads (`adopt_s1`): each one's pages, font map hash,
+        // header as encoded and its run's page count.
+        let stored: Vec<(usize, [u64; 2], Vec<u8>, usize)> = match s1_file.as_mut() {
+            Some(Ok(fs)) => fs
+                .iter_mut()
+                .map(|f| {
+                    let hb = std::mem::take(&mut f.head_bytes);
+                    (f.head.pages as usize, f.map_hash, hb, f.head.total as usize)
+                })
+                .collect(),
+            _ => vec![],
+        };
         let first = if reopen {
             match doc.session.open_s1_or(
                 &s0_path.as_ref().unwrap().to_string_lossy(),
@@ -1292,7 +1390,10 @@ impl Engine {
                 s1_fallback.as_deref(),
                 stop_at,
             ) {
-                Ok(r) => Ok(r),
+                Ok(r) => {
+                    adopt_s1(doc, s0_path.as_deref(), stored, s1_fallback.as_deref());
+                    Ok(r)
+                }
                 Err(e) => {
                     open_error = Some(e);
                     doc.session.compile(stop_at)
@@ -2008,19 +2109,57 @@ impl Engine {
             // (the last save's rungs on disk before they are kept or removed)
             super::s0write::flush(None, std::time::Duration::from_secs(30));
         }
+        // Lane REOPEN-2: what this save keeps of the last (the S₀ file it
+        // was stored over is this one, the font map file it names is
+        // there, and no run since reached its checkpoint).
+        let s0_data = super::s1::s0_data_hash(&p0.to_string_lossy()).ok();
+        let map_there =
+            |h: [u64; 2]| h == [0, 0] || super::s1::map_stored(&super::s1::map_path(&p1, h), h);
+        let mut maps_used: Vec<[u64; 2]> = vec![];
+        // (a font map table this save names, stored unless it is there)
+        let store_map = |m: &super::s1::MapTable, used: &mut Vec<[u64; 2]>| {
+            if !used.contains(&m.hash) {
+                used.push(m.hash);
+                if !map_there(m.hash) {
+                    if let Err(e) = super::s1::write_map(&super::s1::map_path(&p1, m.hash), m) {
+                        eprintln!("flashtex-host: saving the font map: {e}");
+                    }
+                }
+            }
+        };
         let mut kept = std::mem::take(&mut doc.ladder);
         let touched = doc.session.take_touched_from();
-        let stay = kept
-            .iter()
-            .take_while(|(k, id, _)| {
-                spacing.is_some()
-                    && *k <= total
-                    && *k <= touched
-                    && doc.session.is_live_checkpoint(*id)
-                    && super::s1::rung_path(&p1, *k).is_file()
-            })
-            .count();
+        let same_s0 = s0_data.is_some() && doc.s1_last_s0 == s0_data;
+        // (a rung's state is the run's page checkpoint at its page now,
+        // whatever its id: a reopen's fills take those afresh, `incr::
+        // Session::s1_fill_one`)
+        let mut stay = 0;
+        for (k, id, _, m, _) in kept.iter_mut() {
+            let now = doc.session.page_checkpoint(*k);
+            let holds = spacing.is_some()
+                && same_s0
+                && *k <= total
+                && *k <= touched
+                && now.is_some()
+                && map_there(*m)
+                && super::s1::rung_path(&p1, *k).is_file();
+            if !holds {
+                if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
+                    eprintln!(
+                        "flashtex-host: rung at page {k} not kept: same S0 {same_s0}, touched {touched}, checkpoint {:?}, map {}",
+                        now.is_some(),
+                        map_there(*m)
+                    );
+                }
+                break;
+            }
+            *id = now.unwrap();
+            stay += 1;
+        }
         kept.truncate(stay);
+        for r in &kept {
+            maps_used.push(r.3);
+        }
         super::s1::remove_ladder_after(&p1, kept.last().map_or(0, |r| r.0));
         if let Some(n) = spacing {
             let from = kept.last().map_or(0, |r| r.0);
@@ -2032,8 +2171,7 @@ impl Engine {
             if total > from {
                 targets.push(total);
             }
-            let mut base: Option<(crate::arena::CheckpointId, usize, Vec<u8>)> =
-                kept.pop().map(|(k, id, h)| (id, k, h));
+            let mut base: Option<Rung> = kept.pop();
             let (mut written, mut bytes) = (0usize, 0usize);
             for t in targets {
                 // (the last one tried nearer the end, back from it by 2, 4,
@@ -2042,7 +2180,7 @@ impl Engine {
                 // from the last rung)
                 let mut tries = vec![t];
                 if t == total {
-                    let floor = base.as_ref().map_or(0, |b| b.1);
+                    let floor = base.as_ref().map_or(0, |b| b.0);
                     let mut d = 2;
                     while t > floor + d {
                         tries.push(t - d);
@@ -2051,9 +2189,12 @@ impl Engine {
                 }
                 let mut why = None;
                 for p in tries {
-                    let over = base.as_ref().map(|(id, k, h)| (*id, *k, h.as_slice()));
+                    let over = base
+                        .as_ref()
+                        .map(|(k, id, h, _, mine)| (*id, *k, h.as_slice(), *mine));
                     match doc.session.prepare_rung(p, &p0.to_string_lossy(), over) {
-                        Ok((k, id, image, head)) => {
+                        Ok((k, id, image, head, map)) => {
+                            store_map(&map, &mut maps_used);
                             let at = super::s1::rung_path(&p1, k);
                             written += 1;
                             bytes += image.bytes();
@@ -2079,9 +2220,9 @@ impl Engine {
                                 super::s0write::submit(&at.to_string_lossy(), image, done);
                             }
                             if let Some(b) = base.take() {
-                                kept.push((b.1, b.0, b.2));
+                                kept.push(b);
                             }
-                            base = Some((id, k, head));
+                            base = Some((k, id, head, map.hash, true));
                             why = None;
                             break;
                         }
@@ -2095,7 +2236,7 @@ impl Engine {
                 }
             }
             if let Some(b) = base {
-                kept.push((b.1, b.0, b.2));
+                kept.push(b);
             }
             server::say(&format!(
                 "flashtex-host: {{\"saved_ladder\":{},\"kept\":{stay},\"written\":{written},\"bytes\":{bytes}}}",
@@ -2103,15 +2244,61 @@ impl Engine {
             ));
             doc.ladder = kept;
         }
+        doc.s1_last_s0 = s0_data;
+        // Lane REOPEN-2: the S₁ stored last is kept when it is still the
+        // one: the same page checkpoint, which no run since reached (an
+        // edit after it, the usual case: S₁ is a few pages before the
+        // viewport), over the same S₀ file, its font map file there.
+        let target = doc.session.s1_target(v);
+        let last = doc.s1_last.take();
+        if let (Some(l), Ok((k, _))) = (last, &target) {
+            if l.page == *k
+                && l.page <= touched
+                && l.total == total
+                && Some(l.s0_data) == s0_data
+                && map_there(l.map)
+                && p1.is_file()
+            {
+                doc.s1_last = last;
+                maps_used.push(l.map);
+                *doc.s1_saved.lock().unwrap() = Some(Ok(l.page));
+                super::s1::remove_maps_except(&p1, &maps_used);
+                let said = format!(
+                    "flashtex-host: {}",
+                    obj([
+                        ("saved_s1", js(p1.display().to_string())),
+                        ("page", Json::Int(l.page as i64)),
+                        ("bytes", Json::Int(0)),
+                        ("kept", Json::Bool(true)),
+                    ])
+                );
+                // (said once the rungs this save wrote are, as S₁'s own
+                // write says it)
+                if lean {
+                    server::say(&said);
+                } else {
+                    super::s0write::then(Box::new(move |_, _| server::say(&said)));
+                }
+                return;
+            }
+        }
         let t = Instant::now();
-        let r = doc.session.prepare_s1(v, &p0.to_string_lossy());
+        let r = match target {
+            Ok(_) => doc.session.prepare_s1(v, &p0.to_string_lossy()),
+            Err(e) => Err(e),
+        };
         let engine_ms = (t.elapsed().as_secs_f64() * 1e4).round() / 10.0;
         let saved = doc.s1_saved.clone();
         *saved.lock().unwrap() = Some(r.as_ref().map(|x| x.0).map_err(|e| e.clone()));
-        let (page, image) = match r {
+        let (page, _, image, map) = match r {
             Ok(x) => x,
             Err(e) => {
-                // (a stored S₁ for another state is refused when opened)
+                // (a stored S₁ for another state is refused when opened;
+                // its font map file stays with it)
+                if let Some(h) = super::s1::file_map_hash(&p1) {
+                    maps_used.push(h);
+                }
+                super::s1::remove_maps_except(&p1, &maps_used);
                 eprintln!("flashtex-host: no S1: {e}");
                 server::say(&format!(
                     "flashtex-host: {}",
@@ -2120,6 +2307,14 @@ impl Engine {
                 return;
             }
         };
+        store_map(&map, &mut maps_used);
+        super::s1::remove_maps_except(&p1, &maps_used);
+        doc.s1_last = s0_data.map(|s0_data| S1Last {
+            page,
+            total,
+            s0_data,
+            map: map.hash,
+        });
         let shown = p1.display().to_string();
         let done: super::s0write::Done = Box::new(move |r, write_s| match r {
             Ok((bytes, _)) => server::say(&format!(
