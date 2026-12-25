@@ -1497,19 +1497,21 @@ impl Obs {
         let mut objs: Option<crate::objrows::Aside> = None;
         POOLS_DIFFER.with(|c| c.set(false));
         let r = crate::lineshift::with_active(active, || {
-            same_words(
-                g,
-                old,
-                last_byte_dead,
-                dest_dims_dead,
-                self.relabel,
-                self.debug,
-                stop,
-                &mut char_or,
-                aside.as_mut(),
-                Some(&mut objs),
-                Some(&mut hist),
-            )
+            crate::iso::toks_scope(|| {
+                same_words(
+                    g,
+                    old,
+                    last_byte_dead,
+                    dest_dims_dead,
+                    self.relabel,
+                    self.debug,
+                    stop,
+                    &mut char_or,
+                    aside.as_mut(),
+                    Some(&mut objs),
+                    Some(&mut hist),
+                )
+            })
         });
         // READ-TRACK: equal but for a dormant line: the old run's pages are
         // the new run's up to its last page checkpoint before it reads the
@@ -2667,7 +2669,7 @@ fn same_words_inner(
             let mut never = || false;
             g.pending_old_chunks(old, cs, &mut never)
         };
-        let mut check = || {
+        let mut walk = || {
             crate::iso::Iso::check(
                 g,
                 &d,
@@ -2685,6 +2687,9 @@ fn same_words_inner(
                 &mut *stop,
             )
         };
+        // (a convergence test's: without the unchanged macro bodies first,
+        // `iso::toks_first`)
+        let mut check = || crate::iso::toks_first(&mut walk);
         let check = || {
             if dormant >= 0 {
                 crate::iso::with_dormant(dormant, check)
