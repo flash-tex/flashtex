@@ -1,0 +1,69 @@
+\documentclass[11pt,a4paper]{report}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=3cm]{geometry}
+\usepackage{setspace}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage[round]{natbib}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}[chapter]
+\newtheorem{lemma}[theorem]{Lemma}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+
+\title{{{title}}}
+\author{{{author}}}
+\date{\today}
+
+% While one chapter is written, only it need be typeset:
+% \includeonly{chapters/introduction}
+
+\begin{document}
+
+\pagenumbering{Alph} % (a page number is not used twice)
+\begin{titlepage}
+  \centering
+  \vspace*{3cm}
+  {\LARGE\bfseries {{title}}\par}
+  \vspace{2cm}
+  {\Large {{author}}\par}
+  \vfill
+  A thesis submitted for the degree of\\
+  Doctor of Philosophy\par
+  \vspace{1cm}
+  Department, University\par
+  \vspace{1cm}
+  \today
+\end{titlepage}
+
+\pagenumbering{roman}
+\onehalfspacing
+
+\include{chapters/abstract}
+
+\tableofcontents
+
+\cleardoublepage
+\pagenumbering{arabic}
+
+\include{chapters/introduction}
+\include{chapters/background}
+\include{chapters/results}
+\include{chapters/conclusion}
+
+\appendix
+\include{chapters/appendix}
+
+\cleardoublepage
+\phantomsection
+\addcontentsline{toc}{chapter}{\bibname}
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\end{document}

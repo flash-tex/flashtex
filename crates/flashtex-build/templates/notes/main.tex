@@ -1,0 +1,66 @@
+\documentclass[11pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{example}[theorem]{Example}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\newcommand{\N}{\mathbb{N}}
+\newcommand{\Z}{\mathbb{Z}}
+\newcommand{\Q}{\mathbb{Q}}
+\newcommand{\R}{\mathbb{R}}
+
+% \lecture{topic}{date}
+\newcommand{\lecture}[2]{\section{#1}\noindent\emph{#2}\par\medskip}
+
+\title{{{title}}}
+\author{{{author}}}
+\date{}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\lecture{Groups}{Week 1}
+
+\begin{definition}\label{def:group}
+  A \emph{group} is a set $G$ with an associative operation, a neutral element
+  $e$, and an inverse $g^{-1}$ of each $g \in G$.
+\end{definition}
+
+\begin{example}
+  $(\Z, +)$ is a group, and $(\N, +)$ is not.
+\end{example}
+
+\begin{lemma}\label{lem:neutral}
+  The neutral element of a group is unique.
+\end{lemma}
+
+\begin{proof}
+  If $e$ and $e'$ are both neutral, then $e = e e' = e'$.
+\end{proof}
+
+\lecture{Homomorphisms}{Week 2}
+
+\begin{theorem}\label{thm:kernel}
+  The kernel of a homomorphism is a normal subgroup.
+\end{theorem}
+
+\begin{remark}
+  This uses Lemma~\ref{lem:neutral} for groups as in
+  Definition~\ref{def:group}.
+\end{remark}
+
+\end{document}

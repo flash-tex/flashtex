@@ -1,0 +1,71 @@
+\documentclass[aspectratio=169]{beamer}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+
+\title{{{title}}}
+\author{{{author}}}
+\institute{Department, University}
+\date{\today}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+\note{A \texttt{\textbackslash note} is for the speaker: it is shown beside the
+  slides while you present them, and not on them.}
+
+\section{The question}
+
+\begin{frame}{One idea a slide}
+  \begin{itemize}
+    \item<1-> What is the question?
+    \item<2-> Why does it matter?
+    \item<3-> What did others try?
+  \end{itemize}
+\end{frame}
+\note{These come one after the other.}
+
+\section{What we found}
+
+\begin{frame}{The result}
+  \begin{columns}
+    \begin{column}{0.5\textwidth}
+      \begin{block}{In a sentence}
+        Say it as you would to a friend.
+      \end{block}
+      \[
+      \bar{x} = \frac{1}{n} \sum_{i=1}^{n} x_i
+      \]
+    \end{column}
+    \begin{column}{0.4\textwidth}
+      \centering
+      \begin{tabular}{lr}
+        \toprule
+        Group & Mean \\
+        \midrule
+        First & 3.4 \\
+        \alert<2>{Second} & \alert<2>{2.9} \\
+        \bottomrule
+      \end{tabular}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{What to remember}
+  \begin{enumerate}
+    \item The one thing they should take home.
+    \item What comes next.
+  \end{enumerate}
+
+  \bigskip
+  \centering
+  Thank you! \texttt{name@example.org}
+\end{frame}
+
+\end{document}

@@ -1,0 +1,73 @@
+\documentclass[conference]{IEEEtran}
+
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage[hidelinks]{hyperref}
+
+\title{{{title}}}
+\author{%
+  \IEEEauthorblockN{{{author}}}
+  \IEEEauthorblockA{Department, University\\City, Country\\
+    \texttt{name@example.org}}
+  % \and
+  % \IEEEauthorblockN{Second Author}
+  % \IEEEauthorblockA{Department, University\\City, Country}
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+  Say in a few sentences what the question is, what you did, and what you
+  found.
+\end{abstract}
+
+\section{Introduction}\label{sec:introduction}
+
+What is the question, and why does it matter? Works are cited by
+number~\cite{knuth1984}, and are in \texttt{refs.bib}.
+
+\section{Approach}\label{sec:approach}
+
+An equation gets a number, and a label to refer to it by:
+\begin{equation}\label{eq:mean}
+  \bar{x} = \frac{1}{n} \sum_{i=1}^{n} x_i .
+\end{equation}
+
+\section{Evaluation}\label{sec:evaluation}
+
+Table~\ref{tab:results} has the means of~\eqref{eq:mean}. A \texttt{figure*} or
+a \texttt{table*} goes across both columns.
+
+\begin{table}[ht]
+  \centering
+  \caption{What the table shows}\label{tab:results}
+  \begin{tabular}{lrr}
+    \toprule
+    Method & $n$ & Mean \\
+    \midrule
+    Ours & 12 & 3.4 \\
+    Baseline & 15 & 2.9 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+% \begin{figure}[ht]
+%   \centering
+%   \includegraphics[width=\columnwidth]{figure.pdf}
+%   \caption{What the figure shows.}\label{fig:results}
+% \end{figure}
+
+\section{Conclusion}\label{sec:conclusion}
+
+What follows from Section~\ref{sec:evaluation}, and what is still open?
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}
