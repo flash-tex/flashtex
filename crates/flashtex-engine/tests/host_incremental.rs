@@ -7048,7 +7048,11 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
     id += 1;
     let o = compile(&mut c, &mut view, &edit_in(id, &main, "Part 6", "Late "));
     assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
-    let rp = o.done.int_field("restart_page").unwrap_or(-1) as usize;
+    // (a run with no restart page would pass the check below trivially)
+    let rp = o
+        .done
+        .int_field("restart_page")
+        .unwrap_or_else(|| panic!("no restart page: {}", o.done)) as usize;
     let second = wait_saved(&notes);
     let after = rungs();
     let _ = c.bye();
@@ -7104,7 +7108,11 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
     compare_with_scratch(
         &scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", "the edit",
     );
-    let rp = o.done.int_field("restart_page").unwrap_or(-1) as usize;
+    // (a run with no restart page would pass the check below trivially)
+    let rp = o
+        .done
+        .int_field("restart_page")
+        .unwrap_or_else(|| panic!("no restart page: {}", o.done)) as usize;
     let fourth = wait_saved(&notes);
     let _ = c.bye();
     drop(host);
