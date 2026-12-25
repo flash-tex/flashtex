@@ -290,6 +290,35 @@ final class DocumentWatcherTests: XCTestCase {
         watcher.stop()
         XCTAssertFalse(watcher.isWaitingForTheFile)
     }
+
+    /// #2815 in a project: an unopened include that goes away is left out of
+    /// the closure the next compile reads (it reports the missing file), but
+    /// its watcher has to stay, waiting on the folder, so the file's return
+    /// recompiles. The closure pass dropped it, and the preview kept "file not
+    /// found" and ignored outside edits of that file until ⌘B.
+    func testAnUnopenedIncludeThatGoesAwayStaysWatchedUntilItComesBack() async throws {
+        let dir = try tempDir()
+        try "\\documentclass{article}\n\\begin{document}\n\\input{body}\n\\end{document}\n"
+            .write(to: dir.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+        let body = dir.appendingPathComponent("body.tex")
+        try "Body.\n".write(to: body, atomically: true, encoding: .utf8)
+        let m = ShellModel()
+        XCTAssertEqual(m.openTex(at: dir.appendingPathComponent("main.tex")), .opened)
+        _ = m.project.implicitClosureDocuments() // what a compile request does
+        XCTAssertEqual(m.project.implicitWatchedPaths, ["body.tex"])
+        let away = dir.appendingPathComponent("body.tex.moved")
+        try FileManager.default.moveItem(at: body, to: away)
+        let waiting = await settles(10) { m.project.implicitWaitingPaths == ["body.tex"] }
+        XCTAssertTrue(waiting, "the watcher did not start waiting for body.tex")
+        _ = m.project.implicitClosureDocuments() // the compile that reports the missing file
+        XCTAssertEqual(m.project.implicitWatchedPaths, ["body.tex"], "the missing include's watcher was dropped")
+        try FileManager.default.moveItem(at: away, to: body)
+        let back = await settles(10) { m.project.implicitWaitingPaths.isEmpty }
+        XCTAssertTrue(back, "the return of body.tex was not seen")
+        XCTAssertEqual(m.project.implicitWatchedPaths, ["body.tex"])
+        m.project.stopWatching() // the window closed: nothing stays watched, waiting or not
+        XCTAssertEqual(m.project.implicitWatchedPaths, [])
+    }
 }
 
 /// What a bare `DocumentWatcher` delivered (tests).
