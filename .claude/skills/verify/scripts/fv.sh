@@ -178,6 +178,10 @@ cmd_launch() {
   echo $! > "$d/pid"
   echo "RUN=$id"
   echo "pid $(cat "$d/pid"), bundle id $BUNDLE_ID, document $open"
+  # The pid is nohup's until it execs env and then the app: under load that takes a moment, and an
+  # early `alive` read it as an exit (the script then returned, and the shell's cleanup ended the app).
+  local pid w=0; pid="$(cat "$d/pid")"
+  while ! alive "$d" && kill -0 "$pid" 2>/dev/null && (( w < 100 )); do sleep 0.1; w=$((w + 1)); done
   local limit="${FV_READY_S:-120}" t=0
   while (( t < limit )); do
     alive "$d" || { echo "fv.sh: the app exited during launch; last lines:" >&2; tail -n 20 "$d/app.log" "$d/stdout.log" >&2; exit 2; }
