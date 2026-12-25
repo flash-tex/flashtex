@@ -8,8 +8,10 @@
 #   export  a child engine, flashtex-initex.exe as `--engine` (so it is
 #           told its name by FLASHTEX_INVOKED_AS), full \write18; its pages
 #           come back through the export channel (a second AF_UNIX socket,
-#           owner-only, peer-checked); env.txt must say the \write18 child
-#           did not inherit FLASHTEX_INVOKED_AS
+#           owner-only, peer-checked) and its log and PDF land in
+#           proj/export.export; env.txt (in proj, the engine's working
+#           directory) must say the \write18 child did not inherit
+#           FLASHTEX_INVOKED_AS
 #
 # Usage: host.sh BIN_DIR WORK_DIR (BIN_DIR holds flashtex-host,
 # flashtex-initex and dl3-client). Needs TeX Live first on PATH.
@@ -59,8 +61,12 @@ for mode in live export; do
   wait "$pid" || true
   echo "--- host stderr ($mode)"; cat "$WORK/host-$mode.err"
   [[ $rc -eq 0 ]] || fail "$mode: dl3-client exit $rc"
-  log="$WORK/proj/$mode/hello.log"
-  [[ -s "$log" && -s "$WORK/proj/$mode/hello.pdf" ]] || fail "$mode: no log or PDF"
+  out="$WORK/proj/$mode"
+  # an export writes into a copy of the output directory, its sibling
+  # <out>.export, so it never overwrites the resident engine's files (#2700)
+  if [[ $mode == export ]]; then out="$out.export"; fi
+  log="$out/hello.log"
+  [[ -s "$log" && -s "$out/hello.pdf" ]] || fail "$mode: no log or PDF in $out"
   echo "--- $mode log"; cat "$log"
   flat="$(tr -d '\r\n' <"$log")"
   if [[ $mode == live ]]; then
