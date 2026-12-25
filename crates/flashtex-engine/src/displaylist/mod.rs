@@ -240,6 +240,9 @@ struct State {
     /// this process's first page or form (`Globals::dl_send_kept_forms`):
     /// its run starts after the preamble that wrote them.
     kept_pending: Vec<KeptForm>,
+    /// What those forms read (`KeptForm::reads`), by `/Fm` number, for a
+    /// form `memo` does not have (`WidthEnv::written_form_reads`).
+    kept_reads: HashMap<u32, (u32, Deferred)>,
     /// The raw objects pdfTeX has written (`\pdfobj`, `dl_obj`), by
     /// number: the last bytes each was written with, in this run or an
     /// earlier one. Names: they outlive restores (each use says which).
@@ -318,6 +321,7 @@ impl State {
             span_texts: HashMap::new(),
             memo: HashMap::new(),
             kept_pending: Vec::new(),
+            kept_reads: HashMap::new(),
             objs: HashMap::new(),
             streams: HashMap::new(),
             waiting: Vec::new(),
@@ -1135,6 +1139,13 @@ pub struct KeptForm {
     /// The spans the body names: the id it has there, the file's name as
     /// TeX names it, the line.
     pub places: Vec<(u32, Vec<u8>, u32)>,
+    /// What it reads of the state where it is drawn, and the forms it drew
+    /// before they were known (`Memo::reads`, `Memo::deferred`): a page
+    /// that draws it as a soft mask's group, or in a state it reads, asks
+    /// (`interp::Env::form_reads`), and a process that opens S₀ never
+    /// builds it.
+    pub reads: u32,
+    pub deferred: Vec<(u32, u32)>,
 }
 
 crate::codec_struct!(KeptForm {
@@ -1144,7 +1155,9 @@ crate::codec_struct!(KeptForm {
     fonts,
     images,
     forms,
-    places
+    places,
+    reads,
+    deferred
 });
 
 thread_local! {
@@ -1186,7 +1199,13 @@ pub fn kept_forms_at(id: u64) -> Vec<KeptForm> {
 /// emitted before the first page or form this process ships
 /// (`Globals::dl_send_kept_forms`), unless the engine writes them itself.
 pub fn keep_forms(id: u64, forms: Vec<KeptForm>) {
-    with(|st| st.kept_pending = forms.clone());
+    with(|st| {
+        st.kept_reads = forms
+            .iter()
+            .map(|f| (f.index, (f.reads, Arc::new(f.deferred.clone()))))
+            .collect();
+        st.kept_pending = forms.clone();
+    });
     keep_at(id, Arc::new(forms));
 }
 
@@ -1217,7 +1236,8 @@ impl Globals {
             written
                 .iter()
                 .filter_map(|&n| {
-                    let e = &st.memo.get(&(true, n))?.emitted;
+                    let m = st.memo.get(&(true, n))?;
+                    let e = &m.emitted;
                     let places = e
                         .spans
                         .iter()
@@ -1235,6 +1255,8 @@ impl Globals {
                         images: e.images.clone(),
                         forms: e.forms.clone(),
                         places,
+                        reads: m.reads,
+                        deferred: m.deferred.as_ref().clone(),
                     })
                 })
                 .collect::<Vec<KeptForm>>()
@@ -3251,10 +3273,14 @@ impl WidthEnv<'_> {
     /// (the stream that asks waits for the form and is built again when it
     /// is written: `dl_wait`, `dl_forms_written`).
     fn written_form_reads(&mut self, form: u32) -> Option<(u32, Deferred)> {
+        // (a form the preamble of a persisted S₀ wrote: as S₀ kept it, in a
+        // process that opened S₀ and never builds it; fuzz lane fuzz-3, a
+        // beamer theme's shadow drawn as no soft mask after a reopen)
         with(|st| {
             st.memo
                 .get(&(true, form))
                 .map(|m| (m.reads, m.deferred.clone()))
+                .or_else(|| st.kept_reads.get(&form).cloned())
         })
         .flatten()
     }
