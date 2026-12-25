@@ -943,6 +943,26 @@ impl<'a> Writer<'a> {
                 n(-ox, 3),
                 n(-oy, 3)
             );
+        } else if let Some((ox, oy)) = b.sup.form_ref {
+            // dvipdfmx's, as above: the content about the reference point
+            // (the display list's is about the form's origin, so it is
+            // moved there first), the box offset by it, and `/Matrix`
+            // moving it back (`pdf_doc_make_xform`)
+            if (ox, oy) != (0.0, 0.0) {
+                let mut moved = format!("1 0 0 1 {} {} cm\n", n(ox, 3), n(oy, 3)).into_bytes();
+                moved.extend_from_slice(&content);
+                content = moved;
+            }
+            let _ = write!(
+                Bytes(&mut d),
+                "/Type /XObject /Subtype /Form /FormType 1 /BBox [{} {} {} {}] /Matrix [1 0 0 1 {} {}] /Resources ",
+                n(ox + x0, 3),
+                n(oy + y0, 3),
+                n(ox + x1, 3),
+                n(oy + y1, 3),
+                n(-ox, 3),
+                n(-oy, 3)
+            );
         } else {
             let _ = write!(
                 Bytes(&mut d),
@@ -7503,11 +7523,12 @@ mod tests {
             text.contains(" q 1 0 0 1 72 720 cm 0 G 0 g q /Fm0 Do Q Q\n"),
             "{text}"
         );
-        // page 2 too: the form's own box is 20 pt by 10 pt
+        // page 2 too: the form's own box is 20 pt by 10 pt, about its
+        // reference point (here the origin) as `pdf_doc_make_xform` writes it
         assert_eq!(text.matches(" q /Fm0 Do Q").count(), 2, "{text}");
         let bbox = text.find("/BBox").expect("the form");
         assert!(
-            text[bbox..].starts_with("/BBox [0 0 19.92528 9.96264]"),
+            text[bbox..].starts_with("/BBox [0 0 19.925 9.963] /Matrix [1 0 0 1 0 0]"),
             "{}",
             &text[bbox..bbox + 40]
         );
