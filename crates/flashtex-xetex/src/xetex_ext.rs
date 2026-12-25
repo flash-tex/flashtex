@@ -5,9 +5,9 @@
 //! its behaviour, and its notices are in `LICENSE` of this crate.
 //!
 //! Native fonts (phase S1) and OpenType math (S2) are in `crate::native`,
-//! pictures (S2) in `crate::pic`. The AAT and Graphite routines are never
-//! reached because no AAT or Graphite engine is made
-//! (docs/design/xetex/PLAN.md §3.1).
+//! pictures (S2) in `crate::pic`, Graphite's feature queries in
+//! `crate::native::graphite`. The AAT routines are never reached because no
+//! AAT engine is made (docs/design/xetex/PLAN.md §3.1).
 
 use crate::generated::types::{real_point, transform};
 use crate::generated::Globals;
@@ -161,7 +161,7 @@ impl Globals {
         }
     }
 
-    // ---- AAT and Graphite: no such engine is made (PLAN.md §3.1, S2) -----
+    // ---- AAT: no such engine is made (PLAN.md §3.1) ------------------------
 
     pub fn aat_font_get(&mut self, _what: i32, _engine: i32) -> i32 {
         0
@@ -179,18 +179,81 @@ impl Globals {
         0
     }
     pub fn aat_print_font_name(&mut self, _what: i32, _engine: i32, _p1: i32, _p2: i32) {}
-    pub fn gr_font_get_named(&mut self, _what: i32, _engine: i32) -> i32 {
-        0
+
+    // ---- Graphite (XeTeX_ext.c over crate::native::graphite) --------------
+
+    /// The packed name (`nameoffile + 1`, `namelength` bytes).
+    fn packed_name(&self) -> Vec<u8> {
+        let n = (self.name_length.max(0) as usize).min(self.name_of_file.len());
+        self.name_of_file[..n].to_vec()
     }
-    pub fn gr_font_get_named_1(&mut self, _what: i32, _engine: i32, _p: i32) -> i32 {
-        0
+
+    /// `grfontgetnamed`: `\XeTeXfindfeaturebyname`'s answer, the id of the
+    /// feature whose label starts with the packed name, or -1.
+    pub fn gr_font_get_named(&mut self, what: i32, engine: i32) -> i32 {
+        const XETEX_FIND_FEATURE_BY_NAME: i32 = 10;
+        let Some(e) = self.layout_engine(engine) else {
+            return -1;
+        };
+        if what != XETEX_FIND_FEATURE_BY_NAME {
+            return -1;
+        }
+        let name = self.packed_name();
+        crate::native::graphite::find_feature_named(
+            crate::native::graphite::Face::of(&e.font),
+            &name,
+        ) as i32
     }
-    pub fn gr_print_font_name(&mut self, _what: i32, _engine: i32, _p1: i32, _p2: i32) {}
+
+    /// `grfontgetnamed1`: `\XeTeXfindselectorbyname`'s answer.
+    pub fn gr_font_get_named_1(&mut self, what: i32, engine: i32, p: i32) -> i32 {
+        const XETEX_FIND_SELECTOR_BY_NAME: i32 = 14;
+        let Some(e) = self.layout_engine(engine) else {
+            return -1;
+        };
+        if what != XETEX_FIND_SELECTOR_BY_NAME {
+            return -1;
+        }
+        let name = self.packed_name();
+        crate::native::graphite::find_feature_setting_named(
+            crate::native::graphite::Face::of(&e.font),
+            p as u32,
+            &name,
+        ) as i32
+    }
+
+    /// `grprintfontname`: a feature's or a setting's label. XeTeX_ext.h's
+    /// codes are 8 and 9 (`XeTeX_feature_name`, `XeTeX_selector_name`),
+    /// while xetex.web passes its own command codes
+    /// (`XeTeX_feature_name_code` = 35, `XeTeX_selector_name_code` = 36), so
+    /// in TeX Live 2026 `\XeTeXfeaturename` and `\XeTeXselectorname` print
+    /// nothing; the comparison is kept.
+    pub fn gr_print_font_name(&mut self, what: i32, engine: i32, p1: i32, p2: i32) {
+        const XETEX_FEATURE_NAME: i32 = 8;
+        const XETEX_SELECTOR_NAME: i32 = 9;
+        let Some(e) = self.layout_engine(engine) else {
+            return;
+        };
+        let face = crate::native::graphite::Face::of(&e.font);
+        let name = match what {
+            XETEX_FEATURE_NAME => crate::native::graphite::feature_label(face, p1 as u32),
+            XETEX_SELECTOR_NAME => {
+                crate::native::graphite::feature_setting_label(face, p1 as u32, p2 as u32)
+            }
+            _ => None,
+        };
+        if let Some(name) = name {
+            self.print_bytes(&name);
+        }
+    }
     /// XeTeX_ext.c's `linebreakstart`: ICU's line break iterator for the
     /// locale of pool string `locale` (`\XeTeXlinebreaklocale`), given
     /// `native_text[s..s+len]` (`crate::native::linebreak`). Reached only
     /// with a native font. The Graphite branch (locale `G` and a Graphite
-    /// font) is never taken: no font here is Graphite.
+    /// font) returns at once in TeX Live only when `initGraphiteBreaking`
+    /// succeeds, and it never does there: it needs
+    /// `hb_graphite2_font_get_gr_font`, which HarfBuzz 12.3.2 always
+    /// answers with NULL. So locale `G` goes to ICU like any other.
     ///
     /// As in the C, the iterator is kept between calls and opened again only
     /// when the locale's string number differs from the one it was opened

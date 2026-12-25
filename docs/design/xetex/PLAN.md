@@ -389,12 +389,21 @@ Verified on mac-m1max-a against TeX Live 2026's `xetex`/`xelatex -no-pdf`:
   after `%%EOF`), so XeTeX reports "Unable to load picture or PDF file" for
   them (16 figures of arXiv 2501.07069v1). Case `p007`. xpdf still reads the
   included page for the output.
-- **Graphite2**: not started. It is LGPL-2.1-or-later or MPL-2.0 (or
-  GPL-2.0-or-later), so it may be linked into this GPL crate (§2, DESIGN.md
-  §3). Next: vendor TeX Live 2026's Graphite2 1.3.14, build HarfBuzz with
-  `HAVE_GRAPHITE2`, port XeTeX's Graphite paths (`/GR`, the `graphite`
-  shaper, `XeTeXLayoutInterface`'s Graphite feature queries), and add cases
-  with a Graphite font from TeX Live (`CharisSIL-Regular.ttf` is there).
+- **Graphite2**: done. TeX Live 2026's Graphite2 1.3.14 is vendored
+  unmodified (`third_party/graphite2`) and built with HarfBuzz as TeX Live
+  builds it (`HAVE_GRAPHITE2`), so a `/GR` font is shaped by HarfBuzz's
+  `graphite2` shaper. `src/native/graphite.rs` ports
+  `XeTeXLayoutInterface`'s Graphite feature queries and XeTeX_ext.c's
+  `findGraphiteFeature`/`readFeatureNumber` (features by label or number in
+  the font name). It is used under its GPL-2.0-or-later option (§2,
+  DESIGN.md §3). TeX Live's Graphite line breaking never runs: it needs
+  `hb_graphite2_font_get_gr_font`, which HarfBuzz 12.3.2 answers with NULL,
+  so `\XeTeXlinebreaklocale "G"` breaks with ICU there and here.
+  `\XeTeXfeaturename`/`\XeTeXselectorname` print nothing in TeX Live 2026
+  (xetex.web passes its command code, 35 or 36, where XeTeX_ext.c expects 8
+  or 9); the port keeps that. Cases `n024`, `n025` use TeX Live's
+  `AwamiNastaliq-Regular.ttf` and `Doulos_SIL_Regular.ttf` (TeX Live's
+  Charis SIL has no Graphite tables).
 
 **What part 2 (the output path of §3.2) needs.** XDV stays the parity
 instrument; the product path needs:

@@ -2,7 +2,8 @@
 //! versions (docs/design/xetex/PLAN.md §3.1 and §5: XeTeX's output depends
 //! on the exact HarfBuzz, FreeType and TECkit). These tests fail when:
 //!
-//! * the linked HarfBuzz does not report 12.3.2 or FreeType 2.14.1, or
+//! * the linked HarfBuzz does not report 12.3.2, FreeType 2.14.1 or
+//!   Graphite2 1.3.14, or
 //!   TECkit's engine not the API version 2.4 that TECkit 2.5.13 reports
 //!   (`TECkit_GetVersion` has said 0x00020004 since 2006, so the release
 //!   itself is pinned by the README and the checksums);
@@ -34,6 +35,7 @@ use sha2::{Digest, Sha256};
 const HARFBUZZ: &str = "12.3.2";
 const FREETYPE: (i32, i32, i32) = (2, 14, 1);
 const TECKIT: &str = "2.5.13";
+const GRAPHITE2: (i32, i32, i32) = (1, 3, 14);
 /// TeX Live 2026's pplib (third_party/pplib): `libs/pplib/version.ac`, and
 /// the library's own `pplib_version` (ppapi.h).
 const PPLIB: &str = "2.05.0";
@@ -52,6 +54,11 @@ fn harfbuzz_runtime_version_is_pinned() {
     let (mut major, mut minor, mut micro) = (0, 0, 0);
     unsafe { hb::hb_version(&mut major, &mut minor, &mut micro) };
     assert_eq!(format!("{major}.{minor}.{micro}"), HARFBUZZ);
+}
+
+#[test]
+fn graphite2_runtime_version_is_pinned() {
+    assert_eq!(flashtex_xetex_fontlibs::gr_engine_version(), GRAPHITE2);
 }
 
 #[test]
@@ -87,6 +94,8 @@ fn readmes_pin_the_same_versions() {
     let (a, b, c) = FREETYPE;
     assert_eq!(readme_version("freetype"), format!("{a}.{b}.{c}"));
     assert_eq!(readme_version("teckit"), TECKIT);
+    let (a, b, c) = GRAPHITE2;
+    assert_eq!(readme_version("graphite2"), format!("{a}.{b}.{c}"));
     assert_eq!(readme_version("pplib"), PPLIB);
     assert_eq!(readme_version("icu"), ICU);
 }
@@ -171,6 +180,11 @@ fn vendored_freetype_matches_sha256sums() {
 }
 
 #[test]
+fn vendored_graphite2_matches_sha256sums() {
+    check_sums("graphite2", &["graphite2-src", "TLpatches"], 80);
+}
+
+#[test]
 fn vendored_teckit_matches_sha256sums() {
     check_sums("teckit", &["TECkit-src", "TLpatches"], 20);
 }
@@ -221,6 +235,7 @@ fn every_declared_function_links() {
     let all: Vec<_> = flashtex_xetex_fontlibs::hb::all_functions()
         .into_iter()
         .chain(flashtex_xetex_fontlibs::ft::all_functions())
+        .chain(flashtex_xetex_fontlibs::gr::all_functions())
         .chain(teckit::all_functions())
         .collect();
     assert!(all.len() > 90, "{} functions", all.len());

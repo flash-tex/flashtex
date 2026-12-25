@@ -4,9 +4,10 @@
 //! `hb_blob_destroy`, `hb_font_funcs_destroy`, `hb_font_funcs_make_immutable`
 //! and `hb_unicode_funcs_get_default`. Names are HarfBuzz's, verbatim.
 //!
-//! Not declared: `hb_graphite2_face_get_gr_face` and
-//! `hb_graphite2_font_get_gr_font` (Graphite2, phase S2: they are compiled
-//! only with `HAVE_GRAPHITE2`), and `hb_icu_get_unicode_funcs`, which XeTeX
+//! `hb_graphite2_face_get_gr_face` and `hb_graphite2_font_get_gr_font` are
+//! HarfBuzz's Graphite2 glue (`HAVE_GRAPHITE2`, third_party/graphite2).
+//!
+//! Not declared: `hb_icu_get_unicode_funcs`, which XeTeX
 //! calls only `#if !HB_VERSION_ATLEAST(2,5,0)`, dead code against 12.3.2
 //! (HarfBuzz's own UCD tables serve the Unicode functions).
 //!
@@ -405,6 +406,9 @@ crate::ffi_functions! {
     pub fn hb_ot_layout_script_find_language(face: *mut hb_face_t, table_tag: hb_tag_t, script_index: c_uint, language_tag: hb_tag_t, language_index: *mut c_uint) -> hb_bool_t;
     pub fn hb_ot_layout_language_get_feature_tags(face: *mut hb_face_t, table_tag: hb_tag_t, script_index: c_uint, language_index: c_uint, start_offset: c_uint, feature_count: *mut c_uint, feature_tags: *mut hb_tag_t) -> c_uint;
     pub fn hb_ot_layout_get_size_params(face: *mut hb_face_t, design_size: *mut c_uint, subfamily_id: *mut c_uint, subfamily_name_id: *mut hb_ot_name_id_t, range_start: *mut c_uint, range_end: *mut c_uint) -> hb_bool_t;
+
+    pub fn hb_graphite2_face_get_gr_face(face: *mut hb_face_t) -> *mut crate::gr::gr_face;
+    pub fn hb_graphite2_font_get_gr_font(font: *mut hb_font_t) -> *mut c_void;
 
     pub fn hb_ot_math_has_data(face: *mut hb_face_t) -> hb_bool_t;
     pub fn hb_ot_math_get_constant(font: *mut hb_font_t, constant: hb_ot_math_constant_t) -> hb_position_t;
