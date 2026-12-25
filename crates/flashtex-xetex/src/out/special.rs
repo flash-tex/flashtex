@@ -2084,6 +2084,15 @@ impl<M: Metrics> Builder<'_, M> {
             flashtex_engine::system::find_file(&f, flashtex_engine::resolver::Format::Pict)
         };
         let Some(path) = path else {
+            // pdfximage.c's `pdf_ximage_findresource`: xdvipdfmx stops
+            // ("Image inclusion failed. Could not find file: …", a WARN
+            // only in dvipdfm's compatibility mode). A confined read
+            // (FlashTeX's own mode) refused it: noted, and the PDF is made.
+            if !flashtex_engine::system::reads_are_confined() {
+                self.doc
+                    .fatal(format!("Image inclusion failed. Could not find file: {f}"));
+                return;
+            }
             self.doc.diag(format!("pdf:image: cannot find {f}"));
             self.cur().unsupported(format!("image {f} not found"), None);
             return;
