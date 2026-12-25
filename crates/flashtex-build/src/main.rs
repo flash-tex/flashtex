@@ -1145,6 +1145,19 @@ impl Session {
         for d in out.diags.iter().filter(|d| is_error(d)) {
             p.eprintln(&line_of(d, &self.project.root));
         }
+        if let Some(tip) = self.unicode_tip(out) {
+            p.eprintln(tip);
+        }
+    }
+
+    /// What to do when a package stopped Classic mode.
+    fn unicode_tip(&self, out: &Outcome) -> Option<&'static str> {
+        let errors = out.diags.iter().filter(|d| is_error(d));
+        let told = unicode_need::told(errors.map(|d| d.message.as_str()));
+        (told && self.mode.mode == mode::Mode::Classic).then_some(
+            "flashtex: this paper needs Unicode mode: --mode unicode, or mode = \"unicode\" \
+             under [project] in its flashtex.toml",
+        )
     }
 
     fn build_with(&mut self, o: &Opts, p: &Progress) -> Result<ExitCode, String> {
@@ -1287,6 +1300,9 @@ impl Session {
         }
         if !o.json && !o.quiet {
             eprintln!("flashtex: {} · {errors} error(s)", out.status);
+            if let Some(tip) = self.unicode_tip(&out) {
+                eprintln!("{tip}");
+            }
         }
         Ok(if errors > 0 || out.status == "failed" {
             ExitCode::from(1)

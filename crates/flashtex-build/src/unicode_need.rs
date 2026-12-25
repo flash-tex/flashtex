@@ -122,6 +122,24 @@ const DEFINERS: &[&str] = &[
     "ProvideTextCommand",
 ];
 
+/// The errors those packages stop pdfTeX with (`reportSignatures` in the app).
+const ERRORS: &[&str] = &[
+    // fontspec, so also polyglossia, mathspec, …
+    "package requires either XeTeX or",
+    "Package unicode-math Error: Cannot be run with pdf",
+    // xeCJK
+    "requires XeTeX to function",
+    // iftex's `\RequireXeTeX`
+    "is required to compile this document",
+    "Use XeLaTeX or LuaLaTeX instead",
+];
+
+/// Whether one of these errors says that the document needs Unicode mode:
+/// `of` sees no package that a class of TeX Live's loads.
+pub fn told<'a>(mut errors: impl Iterator<Item = &'a str>) -> bool {
+    errors.any(|e| ERRORS.iter().any(|s| e.contains(s)))
+}
+
 /// How deep files that load files are followed.
 const MOST_DEPTH: usize = 6;
 /// How deep groups in groups are.
