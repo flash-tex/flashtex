@@ -64,6 +64,7 @@ mod access;
 mod bib;
 mod count;
 mod diff;
+mod flow;
 mod fmt;
 mod image;
 mod licenses;

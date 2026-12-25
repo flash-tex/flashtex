@@ -28,7 +28,7 @@
 //!    pages, without a new error, reading nothing outside the copy but the
 //!    TeX distribution.
 
-mod archive;
+pub(crate) mod archive;
 pub(crate) mod strip;
 
 use crate::diff::overlay;

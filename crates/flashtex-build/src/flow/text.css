@@ -1,0 +1,67 @@
+.paper { font-family: Charter, "Bitstream Charter", "Iowan Old Style", Georgia, "Times New Roman", serif; line-height: 1.55; overflow-wrap: break-word; }
+.paper header { text-align: center; margin: 0 0 2em; }
+.paper h1 { font-size: 1.75em; line-height: 1.2; font-weight: 600; margin: 0 0 .6em; text-wrap: balance; }
+.paper h2, .paper h3, .paper h4, .paper h5, .paper h6 { line-height: 1.25; margin: 1.7em 0 .6em; font-weight: 600; text-wrap: balance; break-after: avoid; }
+.paper h2 { font-size: 1.35em; }
+.paper h3 { font-size: 1.15em; }
+.paper h4, .paper h5, .paper h6 { font-size: 1em; }
+.paper .number { margin-right: .5em; }
+.paper p { margin: 0 0 .8em; }
+.paper .author, .paper .date { margin: 0 0 .4em; }
+.paper .center { text-align: center; }
+.paper .end { text-align: right; }
+.paper a { color: var(--link, #1f5fbf); text-decoration: none; }
+.paper a:hover { text-decoration: underline; }
+.paper [style^="--c"] { color: var(--c); }
+.paper .b { font-weight: 700; }
+.paper .i { font-style: italic; }
+.paper .up { font-style: normal; }
+.paper em em { font-style: normal; }
+.paper .sc { font-variant-caps: small-caps; }
+.paper code, .paper pre { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: .88em; }
+.paper pre { overflow-x: auto; line-height: 1.4; margin: 0 0 1em; padding: .7em .9em; background: var(--shade, #8881); border-radius: 6px; }
+.paper pre i { display: inline-block; min-width: 2em; margin-right: 1em; text-align: right; font-style: normal; opacity: .55; user-select: none; -webkit-user-select: none; }
+.paper .gap { display: inline-block; width: 1.6em; }
+.paper sup, .paper sub { line-height: 0; font-size: .75em; }
+.paper svg.m { display: inline-block; fill: currentColor; overflow: visible; max-width: none; }
+.paper .display { position: relative; display: flex; align-items: flex-start; margin: 1em 0; }
+.paper .wide { flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; text-align: center; padding: .15em 0; }
+.paper .wide svg { display: inline-block; vertical-align: top; fill: currentColor; }
+.paper .tags { position: relative; flex: none; width: 3.2em; align-self: stretch; }
+.paper .tags span { position: absolute; right: 0; padding-top: .15em; line-height: 1; transform: translateY(-50%); }
+.paper svg.picture { display: inline-block; max-width: 100%; height: auto; vertical-align: bottom; fill: #000; }
+.paper .row { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-end; gap: 0 1.5em; }
+.paper .row figure { margin: .6em 0; max-width: 100%; }
+.paper figure { margin: 1.6em 0; text-align: center; }
+.paper figure p, .paper figure pre { text-align: left; }
+.paper figcaption { font-size: .92em; line-height: 1.45; margin: .7em auto; max-width: 34em; text-align: center; }
+.paper .listing figcaption { margin: 0 0 .5em; }
+.paper figcaption b { font-weight: 600; }
+.paper .line { text-align: left; margin-top: 0; margin-bottom: 0; }
+.paper .line + :not(.line) { margin-top: 1em; }
+.paper .box { margin: 1.2em 0; padding: .8em 1em; border: 1px solid var(--line, #8886); border-left-width: 4px; border-radius: 4px; background: var(--shade, #8881); }
+.paper .box > :last-child { margin-bottom: 0; }
+.paper blockquote { margin: 1em 2em; }
+.paper .theorem { margin: 1em 0; }
+.paper .theorem .name { font-weight: 700; font-style: normal; }
+.paper .theorem .name .i { font-weight: 400; }
+.paper ul, .paper ol { list-style: none; margin: 0 0 .8em; padding: 0; }
+.paper li { display: flex; margin: .35em 0; }
+.paper li > .label { flex: none; min-width: 1.9em; padding-right: .5em; text-align: right; box-sizing: border-box; }
+.paper li > div { flex: 1; min-width: 0; }
+.paper li p:last-child, .paper td p:last-child, .paper figcaption div, .paper .note p:last-child { margin-bottom: 0; }
+.paper dt { font-weight: 700; }
+.paper dd { margin: 0 0 .6em 1.9em; }
+.paper nav li { display: block; }
+.paper nav ol ol { padding-left: 1.4em; margin: 0; }
+.paper .table { overflow-x: auto; margin: 1em 0; }
+.paper table { border-collapse: collapse; margin: 0 auto; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.paper td, .paper th { padding: .3em .7em; text-align: left; vertical-align: top; }
+.paper .r { text-align: right; }
+.paper .c { text-align: center; }
+.paper .over { border-top: 1px solid currentColor; }
+.paper .under { border-bottom: 1px solid currentColor; }
+.paper .notes { margin-top: 2.5em; padding-top: 1em; border-top: 1px solid var(--line, #8886); font-size: .9em; }
+.paper .note { display: flex; margin: .4em 0; }
+.paper .note > .label { flex: none; min-width: 1.6em; }
+.paper .note > div { flex: 1; min-width: 0; }
