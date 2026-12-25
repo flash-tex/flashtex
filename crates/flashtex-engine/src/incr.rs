@@ -1658,6 +1658,27 @@ impl Obs {
                                         .collect::<Vec<_>>()
                                         .join(", ")
                                 );
+                                if let Some(k) = touch {
+                                    let o = &recs[k].1.objs;
+                                    let hit_rows: Vec<i32> = rows
+                                        .iter()
+                                        .copied()
+                                        .filter(|&r| o.binary_search(&(r as u64)).is_ok())
+                                        .collect();
+                                    let hit_keys: Vec<String> = avl_diffs
+                                        .iter()
+                                        .filter(|d| o.binary_search(&d.note()).is_ok())
+                                        .map(|d| d.show())
+                                        .collect();
+                                    eprintln!(
+                                        "[incr]   touched there: rows {hit_rows:?}, keys {hit_keys:?}{}",
+                                        if o.binary_search(&crate::objrows::POOL_BREAK).is_ok() {
+                                            ", the pool boundary"
+                                        } else {
+                                            ""
+                                        }
+                                    );
+                                }
                             }
                             self.obj_jump = Some(crate::objrows::Jump {
                                 words,
