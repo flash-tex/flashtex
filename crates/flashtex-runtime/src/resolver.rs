@@ -56,6 +56,10 @@ pub enum Format {
     /// `cmap files` (`CMAPFONTS`): PostScript CMaps, for xdvipdfmx's
     /// `pdf:tounicode` special (crates/flashtex-xetex).
     Cmap,
+    /// `PostScript header` (`kpse_tex_ps_header_format`): dvips's
+    /// `header=` files, for xdvipdfmx's PSTricks support
+    /// (crates/flashtex-xetex).
+    PsHeader,
 }
 
 impl Format {
@@ -80,6 +84,7 @@ impl Format {
             Format::Ist => "ist",
             Format::Pict => "graphic/figure",
             Format::Cmap => "cmap files",
+            Format::PsHeader => "PostScript header",
         }
     }
 
@@ -104,6 +109,7 @@ impl Format {
             Format::Ist,
             Format::Pict,
             Format::Cmap,
+            Format::PsHeader,
         ]
     }
 
