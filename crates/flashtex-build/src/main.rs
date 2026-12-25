@@ -1624,36 +1624,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// An edited source builds again, once per settled change.
+    /// An edited source builds again, once per settled change. The save, in
+    /// several writes, is made by the looks themselves, one write before
+    /// each of six in a row: whatever the machine's speed, each look finds
+    /// another change and none comes between two of them. (Made by a second
+    /// thread, the writes were at times further apart than the debounce on a
+    /// loaded CI runner, and built more than once.)
     #[test]
     fn watch_builds_again_once_after_an_edit() {
         let root = scratch("watch-edit");
         let main = root.join("main.tex");
         std::fs::write(&main, "\\documentclass{article}\n").unwrap();
         let pdf = root.join("main.pdf");
-        let edit = std::thread::spawn({
-            let main = main.clone();
-            move || {
-                std::thread::sleep(Duration::from_millis(150));
-                // A save in several writes, a few milliseconds apart.
-                for i in 0..3 {
-                    std::fs::write(&main, format!("\\documentclass{{article}}\n% edit {i}\n"))
-                        .unwrap();
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            }
-        });
-        // The debounce is far above the writes' 5 ms gaps: at 60 ms a loaded
-        // CI runner held the editing thread past it, so the save settled
-        // twice and built three times (#1888's `quick` run).
+        let (mut looks, mut seen) = (0, Vec::new());
         let n = watch_loop(
-            || stamp(&root, std::slice::from_ref(&pdf)),
+            || {
+                looks += 1;
+                if (5..11).contains(&looks) {
+                    std::fs::write(&main, format!("\\documentclass{{article}}\n% {looks}\n"))
+                        .unwrap();
+                }
+                let now = stamp(&root, std::slice::from_ref(&pdf));
+                if seen.last() != Some(&now) {
+                    seen.push(now);
+                }
+                now
+            },
             || std::fs::write(&pdf, "%PDF").unwrap(),
             Duration::from_millis(20),
-            Duration::from_millis(300),
-            Some(40),
+            Duration::from_millis(20),
+            Some(15),
         );
-        edit.join().unwrap();
+        assert_eq!(seen.len(), 7, "the file as it was and six writes");
         assert_eq!(n, 2, "the first build and one for the edit");
         let _ = std::fs::remove_dir_all(&root);
     }
