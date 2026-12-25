@@ -121,6 +121,12 @@ pub struct CompileRequest {
     /// plain runs, each writing its PDF: the `.aux` passes and the tools
     /// (`external_tools`) until nothing changes, then one `DONE`. Spec §6.3.
     pub settle: bool,
+    /// Host capability `settled-pages`, with `settle`: the finished
+    /// document's pages before `DONE` too, as an export sends them.
+    pub pages: bool,
+    /// Host capability `settled-pages`, with `settle`: the box diagnostics
+    /// name the place of their box, as a compile's do (`pages` implies it).
+    pub places: bool,
     /// Host capability `recorder`, with `export`: pdfTeX's `-recorder`, the
     /// list of the files the run read and wrote, `JOBNAME.fls` beside the
     /// log (`DONE.log`). Spec §6.3.
@@ -166,6 +172,8 @@ impl CompileRequest {
             edits: vec![],
             export: false,
             settle: false,
+            pages: false,
+            places: false,
             recorder: false,
             external_tools: None,
             includeonly: None,
@@ -247,6 +255,11 @@ impl CompileRequest {
             kv.push(("export".into(), Json::Bool(true)));
             if self.settle {
                 kv.push(("settle".into(), Json::Bool(true)));
+                for (on, k) in [(self.pages, "pages"), (self.places, "places")] {
+                    if on {
+                        kv.push((k.into(), Json::Bool(true)));
+                    }
+                }
             }
             if self.recorder {
                 kv.push(("recorder".into(), Json::Bool(true)));

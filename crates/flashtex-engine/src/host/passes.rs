@@ -19,6 +19,14 @@
 //! again, until no tool changes anything. Where the passes end unsettled,
 //! one more run follows, as the export did. Each pass says what it read and
 //! what the tools need in a file (`super::passreport`).
+//!
+//! A client may want the finished document's pages too (`"pages": true`:
+//! `flashtex diff`), or the places of its boxes in their diagnostics
+//! (`"places": true`: `flashtex check`). A pass that keeps them takes longer,
+//! and only the last one's count: the first pass of a build from nothing
+//! never settles a LaTeX document, so it keeps none, and where it was the
+//! last after all, one more follows. The pages wait in a file until the
+//! passes are over.
 
 use super::export_stage;
 use super::external::{self, Policy};
@@ -38,6 +46,9 @@ use std::time::{Duration, Instant};
 
 /// COMPILE's `settle` is honoured with `export`.
 pub(crate) const CAPABILITY: &str = super::SETTLED_EXPORT;
+
+/// COMPILE's `pages` and `places` are honoured with `settle`.
+pub(crate) const PAGES_CAPABILITY: &str = "settled-pages";
 
 /// Whether `req` asks for a settled export.
 pub(crate) fn asked(req: &Json) -> bool {
@@ -101,6 +112,11 @@ struct Build {
     tools: Arc<external::Config>,
     memory: Arc<Mutex<external::Memory>>,
     dir: ReportDir,
+    /// The last pass's pages are sent: what their writer is told of the
+    /// client (as `server::start_export` tells it).
+    pages: Option<[(&'static str, String); 3]>,
+    /// The last pass's boxes have their places.
+    places: bool,
 }
 
 /// How a pass ended.
@@ -110,6 +126,8 @@ struct Ran {
     /// `None`: it ended without one (killed, or it crashed).
     report: Option<Report>,
     stderr: String,
+    /// It kept what the client wants of the last pass ([`Build::wants`]).
+    kept: bool,
 }
 
 /// What a connection's settled exports remember of each job's tool runs, so
@@ -134,6 +152,15 @@ pub(crate) fn start(
     if req.get("recorder").and_then(Json::as_bool) == Some(true) {
         argv.insert(1, "-recorder".into());
     }
+    let yes = |k: &str| req.get(k).and_then(Json::as_bool) == Some(true);
+    let pages = yes("pages").then(|| {
+        [
+            ("HAVE_FONTS", server::have_fonts(req).join(",")),
+            ("FONT_FORMATS", server::font_formats(req).join(",")),
+            ("ACCEPT", conn.accepts()),
+        ]
+    });
+    let places = yes("places");
     let dir =
         ReportDir::new(&job).map_err(|e| format!("cannot make a temporary directory: {e}"))?;
     server::send_json(
@@ -163,6 +190,8 @@ pub(crate) fn start(
         tools: cfg.tools.clone(),
         memory,
         dir,
+        pages,
+        places,
     };
     let thread = std::thread::Builder::new()
         .name("settled-export".into())
@@ -181,13 +210,31 @@ impl Build {
         let t0 = Instant::now();
         let mut passes = 0;
         let r = self.settle(&mut passes);
+        if self.pages.is_some() && r.as_ref().is_ok_and(|r| r.kept && r.report.is_some()) {
+            self.send_pages();
+        }
         // (before `DONE`: a client may stop the host as soon as it has it)
         let _ = std::fs::remove_dir_all(&self.dir.0);
         self.done(r, passes, t0);
     }
 
-    /// The passes and the tools; the last pass.
+    /// Whether the last pass is to keep more than its PDF.
+    fn wants(&self) -> bool {
+        self.pages.is_some() || self.places
+    }
+
+    /// The passes and the tools, and what the client wants of the last
+    /// pass; that pass.
     fn settle(&self, passes: &mut usize) -> Result<Ran, String> {
+        let ran = self.settled(passes)?;
+        if self.wants() && !ran.kept && ran.report.is_some() && !self.cancelled() {
+            return self.pass(passes);
+        }
+        Ok(ran)
+    }
+
+    /// The passes and the tools; the last pass.
+    fn settled(&self, passes: &mut usize) -> Result<Ran, String> {
         let mut rounds = 0;
         'compile: loop {
             // The files each pass of this compile read, for a state that
@@ -287,6 +334,19 @@ impl Build {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // (an output directory from earlier may be settled already)
+        let aux = self.made("aux").is_some();
+        let kept = self.wants() && (n > 1 || aux);
+        if kept {
+            if let Some(about) = &self.pages {
+                cmd.env(flashtex_display_list::endpoint::ENV, self.pages_file());
+                for (k, v) in about {
+                    cmd.env(format!("{}_{k}", flashtex_display_list::endpoint::ENV), v);
+                }
+            } else {
+                cmd.env(passreport::PLACES_ENV, "1");
+            }
+        }
         let (stdout, stderr) = {
             // (one lock with the test: a cancel either finds this child or
             // is seen here)
@@ -296,6 +356,7 @@ impl Build {
                     code: None,
                     report: None,
                     stderr: String::new(),
+                    kept: false,
                 });
             }
             let mut c = cmd
@@ -327,6 +388,7 @@ impl Build {
                 code,
                 report: Report::read_from(&report),
                 stderr: err.join().unwrap_or_default(),
+                kept,
             }
         });
         // (one pass's is not the next one's, should that one crash)
@@ -352,6 +414,30 @@ impl Build {
         }
     }
 
+    fn pages_file(&self) -> PathBuf {
+        self.dir.0.join("pages")
+    }
+
+    /// Send the last pass's pages, as an export's.
+    fn send_pages(&self) {
+        let Ok(f) = std::fs::File::open(self.pages_file()) else {
+            return;
+        };
+        let mut r = BufReader::with_capacity(1 << 20, f);
+        while let Ok(Some((k, body))) = flashtex_display_list::frame::read_frame(&mut r) {
+            if self.cancelled() || !server::send(&self.conn.out, k, &body) {
+                break;
+            }
+        }
+    }
+
+    /// The job's file `<jobname>.<ext>`, if there is one.
+    fn made(&self, ext: &str) -> Option<PathBuf> {
+        let name = format!("{}.{ext}", self.job.jobname);
+        let p = self.job.out_dir.join(name);
+        p.is_file().then_some(p)
+    }
+
     /// The diagnostics of the last pass, and `DONE`.
     fn done(&self, r: Result<Ran, String>, passes: usize, t0: Instant) {
         let (code, rep, mut stderr) = match r {
@@ -374,6 +460,8 @@ impl Build {
                 for b in &rep.diags {
                     if let Ok(mut d) = Diag::decode(b) {
                         d.id = self.id;
+                        // (that process's numbers for the places)
+                        d.forget_spans();
                         server::send(out, kind::DIAG, &d.encode());
                         ndiag += 1;
                     }
@@ -383,12 +471,8 @@ impl Build {
             }
         }
         let made = |ext: &str| {
-            let p = self.job.out_dir.join(format!("{}.{ext}", self.job.jobname));
-            if p.is_file() {
-                js(p.display().to_string())
-            } else {
-                Json::Null
-            }
+            let p = self.made(ext);
+            p.map_or(Json::Null, |p| js(p.display().to_string()))
         };
         let mut kv = vec![
             ("id", Json::Int(self.id)),

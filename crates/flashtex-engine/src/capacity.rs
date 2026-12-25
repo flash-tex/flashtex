@@ -306,9 +306,7 @@ fn rerun_process(why: &str) {
     c.args(args)
         .env("FLASHTEX_BOXMEMO", "off")
         .env("FLASHTEX_INTRINSICS", "off");
-    if let Some(p) = crate::host::passreport::asked_for() {
-        c.env(crate::host::passreport::ENV, p);
-    }
+    c.envs(crate::host::passreport::asked_for());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

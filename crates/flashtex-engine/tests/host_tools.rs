@@ -2749,6 +2749,97 @@ fn a_settled_export_ends_and_tells_what_is_wrong() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// `pages`: the finished document's pages come once, as an export's, and
+/// `places`: the boxes' diagnostics name their places as a compile's do.
+/// The build is the same one.
+#[test]
+fn a_settled_export_sends_its_pages_and_its_boxes_places() {
+    if tex_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let host = start_host("settle-pages", &[]);
+    let mut c =
+        Client::connect_accepting(&host.1, &[flashtex_display_list::diag::CAPABILITY]).unwrap();
+    let caps = c.hello.get("capabilities").and_then(Json::as_array);
+    assert!(caps.is_some_and(|c| c.iter().any(|c| c.as_str() == Some("settled-pages"))));
+    let d = scratch("settle-pages");
+    let doc = r"\documentclass{article}
+\begin{document}
+\ref{x}. Some words before the one
+Incomprehensibilities\mbox{\hskip 400pt wide} and after.\newpage
+Two\label{x}.
+\end{document}
+";
+    let fresh = || {
+        let _ = std::fs::remove_dir_all(d.join("out"));
+        std::fs::create_dir_all(d.join("out")).unwrap();
+        std::fs::write(d.join("main.tex"), doc).unwrap();
+    };
+    // What an export of the same document sends, and what a compile says.
+    fresh();
+    let compiled = cycle(&mut c, &req(1, &d, "auto")).diags;
+    assert!(compiled.iter().any(|x| x.code == "tex/overfull-hbox"));
+    let read = |c: &mut Client, r: &CompileRequest| {
+        let (mut pages, mut diags) = (vec![], vec![]);
+        c.compile(r).unwrap();
+        loop {
+            match c.next_event().unwrap().expect("host closed the connection") {
+                Event::Page(p) => pages.push((p.index, p.items.len(), p.hash)),
+                Event::Diag(x) => diags.push(x),
+                Event::Done(done) => return (done, pages, diags),
+                Event::Error(e) => panic!("host error: {e}"),
+                _ => {}
+            }
+        }
+    };
+    let mut r = req(2, &d, "off");
+    (r.export, r.external_tools) = (true, None);
+    let (_, exported, _) = read(&mut c, &r);
+    assert_eq!(exported.len(), 2);
+
+    let place = |x: &flashtex_display_list::diag::Diag| {
+        let end = x.end.as_ref().map(|e| (e.line, e.col));
+        (x.message.clone(), x.line, x.col, end)
+    };
+    for (id, pages) in [(3, true), (4, false)] {
+        fresh();
+        let mut r = req(id, &d, "auto");
+        (r.export, r.settle) = (true, true);
+        (r.pages, r.places) = (pages, !pages);
+        let (done, got, diags) = read(&mut c, &r);
+        assert_eq!(done.int_field("passes"), Some(2), "{done:?}");
+        assert_eq!(got, if pages { exported.clone() } else { vec![] });
+        let want: Vec<_> = compiled.iter().map(place).collect();
+        assert_eq!(diags.iter().map(place).collect::<Vec<_>>(), want);
+        assert!(diags.iter().all(|x| x.span.is_none()), "{diags:?}");
+        // Settled already: the first pass is the last, and has them.
+        r.id += 10;
+        let (done, again, _) = read(&mut c, &r);
+        assert_eq!(done.int_field("passes"), Some(1), "{done:?}");
+        assert_eq!(again, got);
+    }
+
+    // One pass is enough for a document without an `.aux`, whose first pass
+    // keeps nothing: another one follows.
+    std::fs::write(
+        d.join("main.tex"),
+        "\\documentclass{article}\\nofiles\n\\begin{document}One.\\end{document}\n",
+    )
+    .unwrap();
+    let _ = std::fs::remove_dir_all(d.join("out"));
+    std::fs::create_dir_all(d.join("out")).unwrap();
+    let mut r = req(20, &d, "auto");
+    (r.export, r.settle, r.pages) = (true, true, true);
+    let (done, got, _) = read(&mut c, &r);
+    assert_eq!(
+        (done.int_field("passes"), got.len()),
+        (Some(2), 1),
+        "{done:?}"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// `CANCEL` stops a settled export in whichever pass it is.
 #[test]
 fn a_settled_export_is_cancelled() {

@@ -220,23 +220,30 @@ fn typeset(
     let from_pdf = s.mode.mode == crate::mode::Mode::Unicode;
     let (mut cap, mut typed) = (Capture::default(), Kept::default());
     let mut req = s.request(o.tools, false);
-    // The passes and the tools without the resident engine where the host
-    // can (`Session::typeset`); it is still what says where Unicode mode's
-    // words were typed.
-    req.settle = !from_pdf && s.host_takes("settled-export");
-    req.export = req.settle;
-    let keep = if from_pdf {
-        Keep::Pages(&mut typed)
-    } else {
-        Keep::Nothing
+    // One build, with its pages, where the host has that. Otherwise the
+    // resident engine settles the document (and says where Unicode mode's
+    // words were typed), and an export follows.
+    let whole = !from_pdf && s.settles() && s.host_takes("settled-pages");
+    (req.export, req.settle, req.pages) = (whole, whole, whole);
+    let keep = match from_pdf {
+        true => Keep::Pages(&mut typed),
+        false if whole => Keep::Words(&mut cap, Some(&mut typed)),
+        false => Keep::Nothing,
     };
     let first = compile(&mut s.client, &req, &p, keep).map_err(|e| format!("{label}: {e}"))?;
     let errors = first.diags.iter().filter(|d| crate::is_error(d)).count();
-    let req = s.request(false, true);
-    let keep = Keep::Words(&mut cap, (!from_pdf).then_some(&mut typed));
-    let export = compile(&mut s.client, &req, &p, keep).map_err(|e| format!("{label}: {e}"))?;
+    let export = if whole {
+        None
+    } else {
+        let req = s.request(false, true);
+        let keep = Keep::Words(&mut cap, (!from_pdf).then_some(&mut typed));
+        let export = compile(&mut s.client, &req, &p, keep);
+        Some(export.map_err(|e| format!("{label}: {e}"))?)
+    };
+    let export = export.as_ref().unwrap_or(&first);
     let wrote = matches!(export.status.as_str(), "ok" | "error");
-    let pdf_path = export.pdf.filter(|f| wrote && f.is_file()).ok_or_else(|| {
+    let made = export.pdf.as_ref().filter(|f| wrote && f.is_file());
+    let pdf_path = made.ok_or_else(|| {
         let first_error = first
             .diags
             .iter()
@@ -249,7 +256,7 @@ fn typeset(
             export.status
         )
     })?;
-    let pdf_bytes = std::fs::read(&pdf_path).map_err(|e| format!("{}: {e}", pdf_path.display()))?;
+    let pdf_bytes = std::fs::read(pdf_path).map_err(|e| format!("{}: {e}", pdf_path.display()))?;
     let ms = t0.elapsed().as_millis();
     let pdf = Pdf::parse(&pdf_bytes).map_err(|e| format!("{label}: reading its PDF: {e}"))?;
     let doc = if from_pdf {

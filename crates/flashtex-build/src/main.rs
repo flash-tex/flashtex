@@ -874,6 +874,8 @@ fn compile(
     let tools = req.external_tools.as_deref() == Some("auto");
     // (a settled export runs the tools before its `DONE`)
     let (mut done, mut settled) = (false, !tools || req.settle);
+    // What each tool said of each file, the last time it ran.
+    let mut said: Vec<ToolRun> = Vec::new();
     while !(done && settled) {
         let Some(ev) = c.next_event().map_err(|e| format!("{HOST_LOST}{e}"))? else {
             return Err(format!("{HOST_LOST}the host closed the connection"));
@@ -894,7 +896,12 @@ fn compile(
                     done = false;
                 }
             }
-            Event::Diag(d) if d.id == req.id => out.diags.push(d),
+            Event::Diag(d) if d.id == req.id => {
+                match said.last_mut().filter(|r| r.runs && r.tool == d.origin) {
+                    Some(run) => run.diags.push(d),
+                    None => out.diags.push(d),
+                }
+            }
             Event::Diagnostic(j) if j.int_field("id") == Some(req.id) => out.plain.push(j),
             Event::Other(flashtex_display_list::kind::PROGRESS, body) if p.on() => {
                 let j = std::str::from_utf8(&body)
@@ -919,7 +926,9 @@ fn compile(
                 }
             }
             Event::Page(page) if req.export => {
-                p.export_page();
+                if !req.settle {
+                    p.export_page();
+                }
                 if let Keep::Words(cap, _) = &mut keep {
                     cap.page(page);
                 }
@@ -938,10 +947,12 @@ fn compile(
                 out.pages = j.int_field("pages").map(|n| n.max(0) as usize);
             }
             Event::Tool(j) if j.int_field("id") == Some(req.id) => match j.str_field("event") {
-                Some("run") => p.tool(
-                    j.str_field("tool").unwrap_or("tool"),
-                    j.str_field("file").unwrap_or(""),
-                ),
+                Some("run") => {
+                    let run = ToolRun::of(&j);
+                    p.tool(&run.tool, &run.file);
+                    said.retain(|r| (&r.tool, &r.file) != (&run.tool, &run.file));
+                    said.push(run);
+                }
                 Some("skip") => out.tool_notes.push(format!(
                     "{} not run: {}",
                     j.str_field("tool").unwrap_or("tool"),
@@ -949,15 +960,14 @@ fn compile(
                 )),
                 Some("done") => {
                     let st = j.str_field("status").unwrap_or("?");
+                    let Some(run) = said.last_mut() else { continue };
+                    run.runs = false;
                     if st != "ok" && st != "warnings" {
                         let what = j
                             .str_field("message")
                             .map(|m| format!(" ({m})"))
                             .unwrap_or_default();
-                        out.tool_failures.push(format!(
-                            "{}: {st}{what}",
-                            j.str_field("tool").unwrap_or("tool")
-                        ));
+                        run.failure = Some(format!("{}: {st}{what}", run.tool));
                     }
                 }
                 Some("settled") => settled = true,
@@ -972,7 +982,33 @@ fn compile(
             _ => {}
         }
     }
+    for run in said {
+        out.diags.extend(run.diags);
+        out.tool_failures.extend(run.failure);
+    }
     Ok(out)
+}
+
+/// A bibliography or index program's run on one file.
+struct ToolRun {
+    tool: String,
+    file: String,
+    runs: bool,
+    diags: Vec<Diag>,
+    failure: Option<String>,
+}
+
+impl ToolRun {
+    fn of(j: &Json) -> ToolRun {
+        let get = |k: &str, none: &str| j.str_field(k).unwrap_or(none).to_string();
+        ToolRun {
+            tool: get("tool", "tool"),
+            file: get("file", ""),
+            runs: true,
+            diags: Vec::new(),
+            failure: None,
+        }
+    }
 }
 
 /// `file` relative to the project root when it is inside it (any of the
@@ -1100,13 +1136,19 @@ impl Session {
             .is_some_and(|c| c.iter().any(|c| c.as_str() == Some(what)))
     }
 
+    /// The host makes a whole build without the resident engine (Classic
+    /// mode's does): quicker for a document nobody edits meanwhile.
+    fn settles(&self) -> bool {
+        let off = std::env::var("FLASHTEX_SETTLED_EXPORT").is_ok_and(|v| v == "off");
+        self.host_takes("settled-export") && !off
+    }
+
     /// The document of `r` (a `request` without `export`), from nothing to
     /// its PDF: a settled export, or from a host that has none (Unicode
     /// mode's) a resident compile and then the export. The diagnostics and
     /// what the tools said are the finished document's either way.
     fn typeset(&mut self, mut r: CompileRequest, p: &Progress) -> Result<Outcome, String> {
-        let off = std::env::var("FLASHTEX_SETTLED_EXPORT").is_ok_and(|v| v == "off");
-        if self.host_takes("settled-export") && !off {
+        if self.settles() {
             (r.export, r.settle) = (true, true);
             return compile(&mut self.client, &r, p, Keep::Nothing);
         }
@@ -1249,9 +1291,12 @@ impl Session {
         }
     }
 
-    /// `check`: one resident compile, its diagnostics and tool failures printed.
+    /// `check`: one build, its diagnostics and tool failures printed.
     fn check(&mut self, o: &Opts, p: &Progress) -> Result<ExitCode, String> {
-        let req = self.request(o.tools, false);
+        let mut req = self.request(o.tools, false);
+        // (without the resident engine where the boxes' places come too)
+        req.settle = self.settles() && self.host_takes("settled-pages");
+        (req.export, req.places) = (req.settle, req.settle);
         let out = compile(&mut self.client, &req, p, Keep::Nothing);
         p.end();
         let out = out?;

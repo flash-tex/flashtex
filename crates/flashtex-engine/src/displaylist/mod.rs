@@ -617,9 +617,18 @@ pub trait Sink {
 /// `sink`. Names and resources start empty; the working directory is the
 /// one relative file names are taken from.
 pub fn init_with_sink(sink: Box<dyn Sink>) {
+    init(Some(sink));
+}
+
+/// The writer without a reader: for where things were typed.
+pub fn init_for_places() {
+    init(None);
+}
+
+fn init(sink: Option<Box<dyn Sink>>) {
     DL.with(|d| *d.borrow_mut() = Some(Box::new(State::new())));
     FORMS_AT.with(|a| a.borrow_mut().clear());
-    SINK.with(|s| *s.borrow_mut() = Some(sink));
+    SINK.with(|s| *s.borrow_mut() = sink);
     forget_engine_state();
     ENABLED.store(true, Ordering::Relaxed);
 }

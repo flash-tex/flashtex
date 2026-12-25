@@ -214,6 +214,17 @@ fn pair(j: Option<&Json>) -> Option<(i64, i64)> {
 }
 
 impl Diag {
+    /// Leave its places as files and lines alone: the spans were numbered by
+    /// an engine whose pages the reader does not get, or not in this run.
+    pub fn forget_spans(&mut self) {
+        let frames = self.trace.iter_mut();
+        let trace = frames.flat_map(|f| f.loc.iter_mut().chain(f.def.iter_mut()));
+        for l in self.end.iter_mut().chain(trace) {
+            l.span = None;
+        }
+        self.span = None;
+    }
+
     /// Decode a `DIAG` body. Unknown keys are ignored; a missing
     /// `message` is the only error.
     pub fn from_json(j: &Json) -> Result<Diag, String> {

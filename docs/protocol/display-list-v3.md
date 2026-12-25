@@ -163,6 +163,8 @@ length 0, is a corrupt stream: the reader stops (§7).
   get an IMAGE_STATE stream INCOMPLETE. No minor number.
 - **`settled-export`** (2026-12-24): COMPILE's `settle` (§6.3), a whole
   build without the resident engine.
+- **`settled-pages`** (2026-12-25): COMPILE's `pages` and `places` (§6.3),
+  with `settle`: the pages of such a build, or its boxes' places.
 - **`progress-v1`** (2026-10-03): the `PROGRESS` heartbeat (§6.8),
   capability-gated like `diag-v1`, so it needs no minor number: a client
   that does not accept it sees nothing new.
@@ -1263,6 +1265,7 @@ demand later) the host prints progress lines
 | `export` | no | `true`: a one-shot run of the engine as a child process instead of the resident engine: `DONE.pdf` is the compressed PDF pdflatex would write (P-T2), not the preview's |
 | `recorder` | no | (capability `recorder`; an older host ignores the field) with `export`: `true` runs the engine with `-recorder`: `JOBNAME.fls`, beside the log (`DONE.log`), lists every file the run read (`INPUT`) and wrote (`OUTPUT`). Without `export` it does nothing |
 | `settle` | no | (capability `settled-export`; an older host ignores the field) with `export`: `true` makes it the whole build (below, "A settled export"). Without `export` it does nothing |
+| `pages`, `places` | no | (capability `settled-pages`) with `settle`: `true` sends the finished document's pages too, or only gives its boxes' diagnostics their places |
 | `external_tools` | no | 3.2: `auto`: after the compile, run bibtex, biber and makeindex when latexmk would (`HELLO.texmf.tools`), then compile again (§6.4, "External tools"); `off`: never. Default: the host's `--external-tools` (`off` unless the host was started with `auto`). The app sends `auto` only for a **trusted** project (DESIGN.md §4.5): an untrusted project runs no external program |
 
 The engine runs as pdflatex would:
@@ -1294,6 +1297,13 @@ host sends `STARTED` (`mode` `settled-export`), `PROGRESS` for each run
 diagnostics (positions as `export`'s), and one `DONE`, which also carries
 `passes`, the runs made. `status` is `ok` when the last run exited 0,
 `error` when it exited otherwise and `failed` when it died.
+With `pages` it also sends the finished document's pages before the
+diagnostics (`FONT`, `IMAGE`, `SOURCES`, `PAGE`, `FORM`, as an export sends
+them), once, whatever the passes; with `pages` or `places` the overfull and
+underfull boxes' diagnostics have the exact places a compile's have, else
+TeX's line range. No diagnostic names a `span`. Keeping them makes a pass
+slower, so the first one of a build from nothing does not; where that one
+settled the document (it writes no `.aux`), one more pass follows.
 **A `COMPILE` while one is running supersedes it**: the running compile
 goes on (a page is never interrupted) without sending, its `DONE` says
 `cancelled`, and the next compile sends what is current; a compile
