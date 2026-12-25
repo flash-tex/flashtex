@@ -22,7 +22,7 @@
 #                                 notices of what it links (jemalloc, on Linux)
 #     share/flashtex/engine/LICENSE-unicode, THIRD-PARTY-NOTICES-unicode.txt
 #                                the same for flashtex-host-unicode (HarfBuzz,
-#                                 FreeType, TECkit, ICU, pplib), when it ships
+#                                 FreeType, TECkit, ICU, pplib, Graphite2), when it ships
 #
 # `flashtex` finds the host beside itself and the host finds its pool and
 # the bundle lock beside itself, so the directory can be moved as a whole.
@@ -128,7 +128,8 @@ if has flashtex-host-unicode; then
   TK="$REPO_ROOT/third_party/teckit/TECkit-src/license/License_LGPLv21.txt"
   ICU="$REPO_ROOT/third_party/icu/LICENSE"
   PP="$REPO_ROOT/third_party/pplib/NOTICES"
-  for f in "$XETEX_CRATE/LICENSE" "$HB" "$FT" "$FTL" "$TK" "$ICU" "$PP"; do
+  GR="$REPO_ROOT/third_party/graphite2/graphite2-src/COPYING"
+  for f in "$XETEX_CRATE/LICENSE" "$HB" "$FT" "$FTL" "$TK" "$ICU" "$PP" "$GR"; do
     [[ -f "$f" ]] || die "flashtex-host-unicode is packaged but its licence or a notice is missing: $f"
   done
   mkdir -p "$ROOT/share/flashtex/engine"
@@ -152,6 +153,9 @@ if has flashtex-host-unicode; then
     echo
     echo "== pplib (used under the GNU GPL 2 or later, LICENSE-unicode; third_party/pplib) =="
     cat "$PP"
+    echo
+    echo "== Graphite2 (used under the GNU GPL 2 or later, LICENSE-unicode; third_party/graphite2/graphite2-src/COPYING) =="
+    cat "$GR"
   } > "$ROOT/share/flashtex/engine/THIRD-PARTY-NOTICES-unicode.txt"
 fi
 if [[ "$HOSTS" -eq 1 ]]; then
@@ -177,7 +181,7 @@ fi
   echo "  software under the GNU General Public License, version 2 or later"
   echo "  (\`share/flashtex/engine/\`). They link TeX Live 2026's kpathsea, zlib, libpng and"
   echo "  xpdf (xpdf is GPL version 2 or 3 only, so the hosts are distributed under GPL"
-  echo "  version 2 or 3), and flashtex-host-unicode also HarfBuzz, FreeType, TECkit, pplib and"
+  echo "  version 2 or 3), and flashtex-host-unicode also HarfBuzz, FreeType, Graphite2, TECkit, pplib and"
   echo "  ICU's data. These are vendored under third_party/ at the same tag, each with a"
   echo "  README that names its version and upstream pin."
   echo

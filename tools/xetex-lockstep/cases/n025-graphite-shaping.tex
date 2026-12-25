@@ -1,0 +1,26 @@
+% n025-graphite-shaping: text shaped by HarfBuzz's graphite2 shaper, features by number and by label
+% XeTeX-specific (docs/design/xetex/PLAN.md, phase S2: Graphite2)
+\input prelude
+\def\space{ }
+\hsize=160pt \parindent=0pt \parfillskip=0pt plus 1fil
+\baselineskip=24pt \tolerance=10000 \pretolerance=-1
+\font\a="[AwamiNastaliq-Regular.ttf]/GR:script=arab" at 12pt
+\font\as="[AwamiNastaliq-Regular.ttf]/GR:script=arab;Short=1" at 12pt
+\font\ao="[AwamiNastaliq-Regular.ttf]:script=arab" at 12pt
+\font\b="[Doulos_SIL_Regular.ttf]/GR" at 10pt
+\font\bs="[Doulos_SIL_Regular.ttf]/GR:Small caps=True" at 10pt
+\font\bn="[Doulos_SIL_Regular.ttf]/GR:1936548720=1;1818850418 = 1" at 10pt
+\font\bv="[Doulos_SIL_Regular.ttf]/GR:language=vi;Vietnamese=1" at 10pt
+\font\bx="[Doulos_SIL_Regular.ttf]/GR:Bogus=1;+smcp;-liga;Literacy;Lit=True" at 10pt
+\font\bo="[Doulos_SIL_Regular.ttf]/OT:+smcp" at 10pt
+\setbox0=\vbox{\a سلام دنیا، یہ ایک جملہ ہے۔\par
+\as سلام دنیا، یہ ایک جملہ ہے۔\par
+\ao سلام دنیا\par
+\b office ǝ ŋ ɓ a\char"0301 \bs Small Caps office\par
+\bn Small office ag \bv Việt Nam ằ ẫ \bx office ag\par
+\bo office\par
+\XeTeXlinebreaklocale "G" \b This paragraph is broken into lines with the
+locale G, which TeX Live's xetex hands to ICU.\par}
+\lsshipbox0
+\message{[\the\XeTeXcountfeatures\a][\the\XeTeXcountfeatures\b]}
+\end
