@@ -310,6 +310,44 @@ class RealDocTests(unittest.TestCase):
         self.assertEqual({r['warning'] for r in rows}, {'1140 pages, the oracle 1152'})
 
 
+class ColdPlaceTests(unittest.TestCase):
+    """first@SITE and burst@SITE: the first key at a place counts, on any machine."""
+
+    def doc(self, first_rerun, own, gate='hosted'):
+        def key(k, by, rerun):
+            return dict(key=k, edited_page_ms=5.0, first_page_ms=5.0, done_ms=9.0, complete=True, by=by,
+                        host=dict(converged_at=1, typeset_pages=rerun, rerun_pages=rerun))
+        burst = [key(k, 20 + (k if k in own else 7), 2) for k in range(8)]
+        return dict(doc='infdesc-x2', pages=1152, rss_peak=1, real=dict(target_ms=20.0, oracle_pages=1152, gate=gate),
+                    phases={'first@cold-a': dict(keys=[key(0, 10, first_rerun), key(1, 11, 2)], load=[1, 1]),
+                            'burst@cold-b': dict(keys=burst, dones=[dict(id=20 + k) for k in range(8)],
+                                                 summary={}, load=[1, 1])})
+
+    def test_a_cold_place_gets_its_own_rows_only(self):
+        names = [n for n, _, _ in t7.real_phases('infdesc-x2')]
+        self.assertEqual([n for n in names if 'cold-' in n],
+                         ['first@cold-functions', 'burst@cold-cardinality', 'first@cold-x2-modular',
+                          'burst@cold-x2-variables'])
+        sites = t7.REAL['docs']['infdesc-x2']['sites']
+        self.assertEqual(len({s['edit'] for s in sites.values()}), len(sites))  # warmed by no other site
+        self.assertTrue(set(t7.PHASE_NAMES) >= {'first@site', 'burst@site'})
+
+    def test_warm_cold_places_pass(self):
+        rows = t7.summarise([self.doc(first_rerun=3, own=range(8))])
+        self.assertEqual([r['n'] for r in rows], [2, 8])
+        self.assertEqual(t7.verdict(rows, None), [])
+
+    def test_the_first_key_is_no_warm_up(self):
+        fails = t7.verdict(t7.summarise([self.doc(first_rerun=17, own=range(8))]), None)
+        self.assertEqual(len(fails), 1)
+        self.assertIn('first@cold-a: re-typeset up to 17 pages', fails[0])
+
+    def test_a_superseded_key_misses_in_the_hosted_gate(self):
+        fails = t7.verdict(t7.summarise([self.doc(first_rerun=2, own=[7])]), None)
+        self.assertEqual(len(fails), 1)
+        self.assertIn('burst@cold-b: 7 of 8 keystrokes not painted by their own compile', fails[0])
+
+
 class HostedGateTests(unittest.TestCase):
     """--gate hosted (the PR CI): no wall clock; re-typeset pages, instructions, own compiles."""
 

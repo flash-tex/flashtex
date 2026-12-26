@@ -53,6 +53,18 @@ runs two phases at each site and nothing else:
   letter@SITE                               letter@middle's edit at the site, each key after DONE
   typing@50ms@SITE                          typing@50ms's at the site: keys 50 ms apart, on a clock
 
+and, at sites of their own that nothing was typed near before (realdocs.json `kinds`; lane inf-speed,
+2026-12-26: the owner's keys took 747 ms at a place the rows above, warmed by their own first
+keystroke, never saw), two rows whose keystroke 0 is a sample like the others:
+
+  first@SITE                                the first key at the place, half a second after the caret
+                                            got there (dl3-keys --attend, as the app says it) and the
+                                            key that takes it back
+  burst@SITE                                typing there at once, each key sent as soon as the one
+                                            before brought any page (dl3-keys --burst): a typist
+                                            faster than the host on any machine. Every key must be
+                                            painted by its own compile, in every gate profile
+
 Their target is DESIGN.md §1.2's for the slowest supported Mac (owner, 2026-10-06): key -> preview
 commit <= 20 ms p95 for keys 50 ms apart on 1,000-page documents and on Infinite Descent x2
 (realdocs.json `target_ms`), here to the edited page's PAGE frame. A row passes only when the
@@ -167,8 +179,11 @@ PREAMBLE = ('preamble', ['--kind', 'preamble', '--at', '0.5'])
 # a real document's phases, by kind (realdocs.json; `--phases` names these): at each of its sites
 REAL_KINDS = [('letter@site', ['--kind', 'letter']), ('typing@50ms@site', ['--kind', 'letter', '--interval-ms', '50']),
               ('typing@150ms@site', ['--kind', 'letter', '--interval-ms', '150'])]
+# at a site that names them (`kinds`), in place of REAL_KINDS: the place is cold only once
+COLD_KINDS = [('first@site', ['--kind', 'letter', '--attend', '500']), ('burst@site', ['--kind', 'letter', '--burst'])]
+FIRST_KEYS, BURST_KEYS = 2, 8
 PHASE_NAMES = (['open'] + [p for p, _ in BODY_PHASES] + [p for p, _ in TYPING_PHASES] + [PREAMBLE[0], 'reopen']
-               + [k for k, _ in REAL_KINDS])
+               + [k for k, _ in REAL_KINDS + COLD_KINDS])
 REAL_SPEC = os.path.join(S, 'realdocs.json')
 REAL = json.load(open(REAL_SPEC)) if os.path.exists(REAL_SPEC) else dict(target_ms=20.0, docs={})
 # §1.2: the host's share of the edit gate (decision 1), the preamble row
@@ -457,7 +472,12 @@ def located(args, lines):
 
 def is_typing(name):
     """A continuous-typing phase (typing@Nms, and a real document's typing@50ms@SITE)."""
-    return name.startswith('typing@')
+    return name.startswith(('typing@', 'burst@'))
+
+
+def is_cold(name):
+    """A row at a cold place, whose keystroke 0 counts (first@SITE, burst@SITE)."""
+    return name.startswith(('first@', 'burst@'))
 
 
 def real_phases(doc, sites=None):
@@ -473,7 +493,8 @@ def real_phases(doc, sites=None):
         # as the app compiles a trusted project: makeindex, bibtex, biber run, and each compile lasts
         # until their follow-ups settle (without them infdesc-x2 has no index: 1,140 pages, not 1,152)
         where += ['--external-tools', 'auto']
-        for kind, args in REAL_KINDS:
+        kinds = [k for k in COLD_KINDS if k[0].split('@')[0] in s['kinds']] if 'kinds' in s else REAL_KINDS
+        for kind, args in kinds:
             out.append((kind.replace('@site', '@' + site), args + where, kind))
     return out
 
@@ -530,7 +551,8 @@ def run_phases(a, eng, doc, out, i, res):
             if kind not in a.phases:
                 continue
             res['order'].append(name)
-            n = a.preamble if name == 'preamble' else a.typing_keys if is_typing(name) else a.keys
+            n = (FIRST_KEYS if name.startswith('first@') else BURST_KEYS if name.startswith('burst@') else
+                 a.preamble if name == 'preamble' else a.typing_keys if is_typing(name) else a.keys)
             l0 = load1()
             t = time.time()
             # (a preamble edit goes into the main file; the others into a book's chapter)
@@ -644,13 +666,15 @@ LATE_MS = 5
 def typing_row(d, name, ph):
     """A continuous-typing phase: each keystroke's time to the watched page from its own compile or a
     later one (what the user sees: dl3-keys --interval-ms), how many were not painted by their own
-    compile, and what the painting compiles waited for (`queue`). Keystroke 0 is the warm-up."""
+    compile, and what the painting compiles waited for (`queue`). Keystroke 0 is the warm-up, except
+    at a cold place (burst@SITE)."""
     dones = ph.get('dones', [])
     first = min((x['id'] for x in dones if 'id' in x), default=0)  # keystroke k is compile first + k
     by_id = {x['id']: x for x in dones if 'id' in x}
-    ks = [k for k in ph['keys'] if k.get('key', 0) >= 1]
+    cold = is_cold(name)
+    ks = [k for k in ph['keys'] if k.get('key', 0) >= (0 if cold else 1)]
     unpainted = (ph.get('summary') or {}).get('unpainted', 0)
-    n = len(ks) + unpainted - (1 if unpainted and not any(k.get('key') == 0 for k in ph['keys']) else 0)
+    n = len(ks) + unpainted - (1 if not cold and unpainted and not any(k.get('key') == 0 for k in ph['keys']) else 0)
     lat = [k['edited_page_ms'] for k in ks if k.get('edited_page_ms') is not None]
     own = sum(1 for k in ks if k.get('by') == first + k['key'])
     # keystrokes the client sent late (dl3-keys' `sent_late_ms`): a burst of keys sent together
@@ -706,7 +730,7 @@ def summarise(raw):
             if is_typing(name):
                 rows.append(typing_row(d, name, ph))
                 continue
-            ks = ph['keys'][1:]
+            ks = ph['keys'] if is_cold(name) else ph['keys'][1:]
             pre = name == 'preamble'
             v = [k['first_page_ms'] if pre else k['edited_page_ms'] for k in ks]
             got = [x for x in v if x is not None]
@@ -792,7 +816,7 @@ def verdict(rows, baseline):
         if r.get('sent_late'):
             typing_why.append(f"{r['sent_late']} of {r['n']} keystrokes sent over {LATE_MS} ms late by the client "
                               "(its clock, not the host: a harness fault)")
-        if hosted and typing_why:
+        if hosted and typing_why and not is_cold(r['edit']):  # (burst@'s clock is the host's progress, not the wall's)
             r['warning'] = '; '.join(typing_why) + ' (wall clock: reported, not gated)'
         else:
             why += typing_why

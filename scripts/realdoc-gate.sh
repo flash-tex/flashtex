@@ -113,12 +113,15 @@ while [[ $# -gt 0 ]]; do
 done
 code=0
 python3 tools/incr-bench/mkbook.py infdesc-x2 >/dev/null
+SITES=x2-late,cold-functions,cold-cardinality,cold-x2-modular,cold-x2-variables
 if [[ $T7 == 1 ]]; then
-  args=(--engine realdoc --docs infdesc-x2 --sites x2-late --typing-keys "$KEYS" --out "$INCR_BENCH_DIR/t7-out")
+  args=(--engine realdoc --docs infdesc-x2 --sites "$SITES" --typing-keys "$KEYS" --out "$INCR_BENCH_DIR/t7-out")
   if [[ $STRICT == 1 ]]; then
     args+=(--phases typing@50ms@site)
   else
-    args+=(--gate "$GATE" --phases letter@site,typing@150ms@site --keys 8)
+    # (and the first key and a burst at four places nothing was typed near before, which the rows
+    # above, warmed by their own first key, never see: t7.py's first@SITE, burst@SITE)
+    args+=(--gate "$GATE" --phases letter@site,typing@150ms@site,first@site,burst@site --keys 8)
   fi
   [[ $BUILD == 1 ]] && args+=(--build)
   rm -rf "$INCR_BENCH_DIR/t7-out"
