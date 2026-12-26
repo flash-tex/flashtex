@@ -1992,11 +1992,7 @@ pub fn with_resolver_for<T>(prog: &str, f: impl FnOnce(&mut dyn FileResolver) ->
     let mut g = RESOLVER.lock().unwrap();
     let r = g.get_or_insert_with(|| {
         crate::lookupproof::resolver_changed();
-        let mut r = crate::resolver::default_resolver(prog, ENGINE_NAME);
-        if DEFER_MEMO.load(std::sync::atomic::Ordering::Relaxed) {
-            r.defer_memo(true);
-        }
-        r
+        new_resolver(prog)
     });
     crate::lookupproof::process_resolver(r.as_ref());
     f(r.as_mut())
@@ -2007,11 +2003,7 @@ pub(crate) fn with_resolver<T>(f: impl FnOnce(&mut dyn FileResolver) -> T) -> T 
     let mut g = RESOLVER.lock().unwrap();
     let r = g.get_or_insert_with(|| {
         crate::lookupproof::resolver_changed();
-        let mut r = crate::resolver::default_resolver(&prog, ENGINE_NAME);
-        if DEFER_MEMO.load(std::sync::atomic::Ordering::Relaxed) {
-            r.defer_memo(true);
-        }
-        r
+        new_resolver(&prog)
     });
     crate::lookupproof::process_resolver(r.as_ref());
     f(r.as_mut())
@@ -2042,6 +2034,36 @@ pub fn defer_lookup_memo(on: bool) {
 
 /// Inside [`defer_lookup_memo`]'s span.
 static DEFER_MEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A resolver for program name `prog`, its lookup memo as the process has
+/// it now ([`defer_lookup_memo`], [`lookup_memo_off`]).
+fn new_resolver(prog: &str) -> Box<dyn FileResolver> {
+    let mut r = crate::resolver::default_resolver(prog, ENGINE_NAME);
+    if NO_MEMO.load(std::sync::atomic::Ordering::Relaxed) {
+        r.memo_off();
+    } else if DEFER_MEMO.load(std::sync::atomic::Ordering::Relaxed) {
+        r.defer_memo(true);
+    }
+    r
+}
+
+/// The lookup memo off for the rest of the process
+/// (`FileResolver::memo_off`): the engine run once, as pdfTeX on the command
+/// line and each pass of the host's export (`flashtex-initex`, and
+/// `flashtex-host` invoked as `pdftex`). Its entries serve only the compiles
+/// after the one that made them, and a process like that has none; making
+/// them listed every directory each lookup searched, about a tenth of a
+/// short paper's pass. Nothing else reads an entry, so what the run computes
+/// is the same.
+pub fn lookup_memo_off() {
+    NO_MEMO.store(true, std::sync::atomic::Ordering::Relaxed);
+    if RESOLVER.lock().unwrap().is_some() {
+        with_resolver(|r| r.memo_off());
+    }
+}
+
+/// [`lookup_memo_off`] was called.
+static NO_MEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `kpse_invocation_name`: what pdfTeX's C parts name the program in their
 /// warnings, `argv[0]` as the program was invoked (a path, if it was run by
