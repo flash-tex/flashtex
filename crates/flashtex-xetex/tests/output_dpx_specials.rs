@@ -180,7 +180,10 @@ fn rotated_pdf_at(media: &str, rotate: u32, content: &str) -> Vec<u8> {
     let page = format!(
         "<< /Type /Page /Parent 2 0 R /MediaBox [{media}] /Rotate {rotate} /Resources << >> /Contents 4 0 R >>"
     );
-    let stream = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+    let stream = format!(
+        "<< /Length {} >>\nstream\n{content}\nendstream",
+        content.len()
+    );
     let objs: [&[u8]; 4] = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",

@@ -1866,7 +1866,11 @@ impl<'a> Writer<'a> {
                     // a rotated page's form has xdvipdfmx's /Matrix, which
                     // moves the box's corner; the display list's has not
                     // (special.rs `place_image`)
-                    if let Some(i) = doc.images.get(*id).filter(|i| i.kind == Kind::Pdf && i.rotate != 0) {
+                    if let Some(i) = doc
+                        .images
+                        .get(*id)
+                        .filter(|i| i.kind == Kind::Pdf && i.rotate != 0)
+                    {
                         let (x, y) = (i.bbox[0], i.bbox[1]);
                         m[4] -= x * m[0] + y * m[2];
                         m[5] -= x * m[1] + y * m[3];
