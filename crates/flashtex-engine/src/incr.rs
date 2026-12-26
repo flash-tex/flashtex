@@ -6772,16 +6772,32 @@ impl Session {
                 None => return false,
             }
         };
+        let dbg = self.opts.debug;
         let Some(next) = next else {
             return true;
         };
         let Some(j) = self.before_pass.as_ref().and_then(|b| b.journal.as_ref()) else {
+            if dbg {
+                eprintln!("[incr] change before the next rung {next}: no journal");
+            }
             return false;
         };
-        let Some(rec) = self.g.as_mut().and_then(|g| g.record_of(next).ok()) else {
+        // (the rung is the old run's, detached by the fill's restore)
+        let rec = self
+            .g
+            .as_mut()
+            .and_then(|g| g.record_of(next).ok().or_else(|| g.pending_record(next)));
+        let Some(rec) = rec else {
+            if dbg {
+                eprintln!("[incr] change before the next rung {next}: no record");
+            }
             return false;
         };
-        !consumed_nothing_changed(j, &first_reads(j, changed), &rec, edits, changed, bad)
+        let r = !consumed_nothing_changed(j, &first_reads(j, changed), &rec, edits, changed, bad);
+        if dbg {
+            eprintln!("[incr] change before the next rung {next}: {r} (changed {changed:?}, {} edits, journal {} files, rung reads {:?})", edits.len(), j.files.len(), rec.reads);
+        }
+        r
     }
 
     /// Abandon a paused run: the complete run it was replacing comes back
