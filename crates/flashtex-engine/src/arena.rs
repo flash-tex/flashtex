@@ -1375,7 +1375,11 @@ impl Core {
             std::thread::scope(|s| {
                 for (w, part) in parts.into_iter().enumerate() {
                     let job = &job;
-                    s.spawn(move || job(w, part));
+                    s.spawn(move || {
+                        // (short, and a keystroke may come to wait for it)
+                        crate::sched::set(crate::sched::Work::Key);
+                        job(w, part)
+                    });
                 }
             });
         }
@@ -2794,7 +2798,11 @@ fn run_jobs(n: usize, workers: usize, job: &(dyn Fn(usize) + Sync)) {
             let lo = w * per;
             let hi = ((w + 1) * per).min(n);
             if lo < hi {
-                s.spawn(move || (lo..hi).for_each(job));
+                s.spawn(move || {
+                    // (short, and a keystroke may come to wait for it)
+                    crate::sched::set(crate::sched::Work::Key);
+                    (lo..hi).for_each(job)
+                });
             }
         }
     });

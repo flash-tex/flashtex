@@ -97,6 +97,7 @@ impl Packer {
             std::thread::Builder::new()
                 .name("page-packer".into())
                 .spawn(move || {
+                    crate::sched::set(crate::sched::Work::Fill);
                     for body in rx {
                         // (a body nobody else holds any more is gone with this job)
                         if Arc::strong_count(&body) == 1 {
@@ -178,6 +179,8 @@ struct Target {
     /// that page draws; `forms_after`).
     changed_sent: bool,
     forms_after: bool,
+    /// The page the client shows (0: it did not say).
+    view: u32,
     /// Stage timings (DONE's `stages`): the engine thread's CPU time and
     /// display-list time at the start of the compile, the time spent
     /// writing frames to the socket, and the first page's figures.
@@ -519,6 +522,11 @@ impl Live {
             // this compile already delivered: the client gets the new one
             // (a later pass goes forward, so these are in page order too).
             self.deliver(&mut t, i as u32, false);
+        }
+        // What the user waits for is out, the forms it draws included: the
+        // rest of this compile leaves the cores to other programs (`sched`).
+        if t.incremental && t.changed_sent && i as u32 >= t.view && t.owed.is_empty() {
+            crate::sched::set(crate::sched::Work::Fill);
         }
         self.target = Some(t);
     }
@@ -1067,9 +1075,11 @@ impl Engine {
                     }
                 }
                 Req::Compile { conn, req, t0 } => {
+                    crate::sched::key_begun();
                     conn.queued.fetch_sub(1, Ordering::SeqCst);
                     let c = conn.clone();
                     self.compile(conn, req, t0, None);
+                    crate::sched::set(crate::sched::Work::Fill);
                     // DONE is out: prepare the next keystroke's restore
                     // while nothing waits (`incr::Session::prepare_next`)
                     // (FLASHTEX_NO_PREPARE=1 leaves it out, for A/B)
@@ -1440,6 +1450,9 @@ impl Engine {
             }
         }
         let old_count = self.live.borrow().pages.len().max(s1_head.unwrap_or(0));
+        let viewport = req
+            .int_field("viewport")
+            .and_then(|v| u32::try_from(v).ok());
         self.live.borrow_mut().target = Some(Target {
             ps,
             conn: conn.clone(),
@@ -1456,6 +1469,7 @@ impl Engine {
             went_quiet: false,
             changed_sent: false,
             forms_after: false,
+            view: viewport.unwrap_or(0),
             cpu0,
             emit0: displaylist::emit_ns(),
             send_ns: 0,
@@ -1699,6 +1713,7 @@ impl Engine {
                     t.pages_status(old_count.max(t.next as usize), false);
                     live.target = Some(t);
                 }
+                crate::sched::set(crate::sched::Work::Fill);
                 match doc.session.finish() {
                     Ok(r2) => {
                         rep.status = r2.status;
@@ -2772,6 +2787,7 @@ impl Engine {
         let spawned = std::thread::Builder::new()
             .name("tools".into())
             .spawn(move || {
+                crate::sched::set(crate::sched::Work::Fill);
                 // A panic in a tool (an in-process port's bug) must not
                 // leave `doc.tools.running` set: the engine thread is told
                 // the tools are done either way.
