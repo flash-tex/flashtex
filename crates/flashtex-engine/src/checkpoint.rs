@@ -2428,7 +2428,11 @@ impl Globals {
         if let Some(k) = records.iter().rposition(|(i, _)| *i == id) {
             let (_, r) = records.remove(k);
             self.host.rs.unrecord(&r.lines.regs);
-            crate::lineshift::unrecord(r.lines.here, r.lines.objs, r.lines.names);
+            crate::lineshift::unrecord(
+                r.lines.here,
+                r.lines.objs,
+                (r.lines.names, r.lines.outs, r.lines.gens.first().copied().unwrap_or(0)),
+            );
         }
     }
 

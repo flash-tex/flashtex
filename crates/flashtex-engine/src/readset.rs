@@ -981,6 +981,10 @@ fn insert(g: &mut Globals, name: &Name) -> Result<i32, String> {
 /// it at every first read, and `rebuild_seen` for every event at each restore
 /// of a checkpoint a convergence kept: tens of thousands of events on a book,
 /// where building each name was most of a restore (P6-HYPEROPT).
+pub(crate) fn name_key_of(g: &Globals, p: i32) -> u64 {
+    name_key(g, p)
+}
+
 fn name_key(g: &Globals, p: i32) -> u64 {
     if p < SINGLE_BASE {
         key(b'A', std::iter::once((p - 1) as u8))
@@ -1025,7 +1029,7 @@ pub fn rebuild_seen(g: &mut Globals) {
         .iter()
         .filter(|e| e.p > 0 && (e.p as usize) < n && name_key(g, e.p) == e.name)
         // (AUX-SHIFT: a flagged name is never seen, `crate::auxread`)
-        .filter(|e| !crate::auxread::flagged(e.name))
+        .filter(|e| !g.host.ax.has(e.p))
         .map(|e| e.p as usize)
         .collect();
     g.layer().rs.events = events;
@@ -1053,7 +1057,7 @@ pub fn rebuild_seen_diff(g: &mut Globals) -> Vec<(u32, u8)> {
         if e.p > 0
             && (e.p as usize) < n
             && name_key(g, e.p) == e.name
-            && !crate::auxread::flagged(e.name)
+            && !g.host.ax.has(e.p)
         {
             want[e.p as usize] = 1;
         }
@@ -1117,7 +1121,7 @@ impl Globals {
         // never seen, so that every read of it is journaled; the read-set
         // logs its first
         let k = name_key(self, p);
-        if crate::auxread::any() && crate::auxread::note(k) {
+        if self.host.ax.has(p) && self.ax_note(p, k, false) {
             let l = self.layer();
             if !l.rs.logged(k) {
                 l.rs.push(k, p);
@@ -1141,7 +1145,7 @@ impl Globals {
             return;
         }
         let k = key(b'M', (j..j + l).map(|i| self.buffer[i as usize] as u8));
-        if found && crate::auxread::any() && crate::auxread::note(k) {
+        if found && self.host.ax.has(p) && self.ax_note(p, k, true) {
             let l = self.layer();
             if !l.rs.logged(k) {
                 l.rs.push(k, p);

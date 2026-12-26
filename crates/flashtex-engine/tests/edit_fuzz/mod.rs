@@ -1134,6 +1134,45 @@ fn fuzz_step(
     } else {
         0
     };
+    // FLASHTEX_FUZZ_PAGES=<percent> (lane incr-8, AUX-SHIFT): a blank page
+    // added at the start of a line, which changes the page count the `.aux`
+    // stores (and the pages of the labels after it), or one taken out again
+    if let Some(pct) = std::env::var("FLASHTEX_FUZZ_PAGES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        if rng.chance(pct) {
+            const PAGE: &str = "\\clearpage\\null\\clearpage\n";
+            let end = text.find("\\end{document}").unwrap_or(text.len());
+            let have: Vec<usize> = text
+                .match_indices(PAGE)
+                .map(|(i, _)| i)
+                .filter(|&i| i >= body && i < end)
+                .collect();
+            let lines: Vec<usize> = text
+                .match_indices('\n')
+                .map(|(i, _)| i + 1)
+                .filter(|&i| i >= body && i < end)
+                .collect();
+            let s = if !have.is_empty() && rng.chance(40) {
+                Some((have[rng.below(have.len())], PAGE.len(), String::new()))
+            } else if !lines.is_empty() {
+                Some((lines[rng.below(lines.len())], 0, PAGE.to_string()))
+            } else {
+                None
+            };
+            if let Some((at, delete, insert)) = s {
+                *last = Some((fi, at));
+                return FuzzStep::Splice {
+                    file: file.clone(),
+                    at,
+                    delete,
+                    insert,
+                    wire,
+                };
+            }
+        }
+    }
     // `\includeonly`: a chapter put in or taken out of its list
     if let Some(io) = text.find("\\includeonly{").filter(|_| rng.chance(10)) {
         let open = io + "\\includeonly{".len();

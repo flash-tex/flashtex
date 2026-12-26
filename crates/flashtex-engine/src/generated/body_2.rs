@@ -1000,6 +1000,7 @@ impl Globals {
             if ((*self.intr_watch.at::<630193>(crate::ix::U((p) as usize))) != 0i32) {
                 self.flashtex_intr_touch(p);
             }
+            self.ax_write(p);
             if (__av_eqtb[crate::ix::U(((29379i32) - 1) as usize)].int() > 0i32) {
                 self.restore_trace(p, 634i32);
             }
@@ -1069,6 +1070,7 @@ impl Globals {
         if ((*self.intr_watch.at::<630193>(crate::ix::U((p) as usize))) != 0i32) {
             self.flashtex_intr_touch(p);
         }
+        self.ax_write(p);
         if (__av_eqtb[crate::ix::U(((29379i32) - 1) as usize)].int() > 0i32) {
             self.restore_trace(p, 634i32);
         }
@@ -1222,6 +1224,7 @@ impl Globals {
                                                     if ((*self.intr_watch.at::<630193>(crate::ix::U((p) as usize))) != 0i32) {
                                                         self.flashtex_intr_touch(p);
                                                     }
+                                                    self.ax_write(p);
                                                     if (__av_eqtb[crate::ix::U(((29314i32) - 1) as usize)].int() > 0i32) {
                                                         self.restore_trace(p, 638i32);
                                                     }
@@ -6473,10 +6476,16 @@ impl Globals {
         let mut d: small_number = 0; // §467
         let mut vacuous: bool = false; // §467
         let mut OK_so_far: bool = false; // §467
+        let mut ax_k: i32 = 0; // §467
+        let mut ax_q: i32 = 0; // §467
+        let mut ax_d: i32 = 0; // §467
         #[allow(unused_mut)]
         let mut __av_eqtb = self.eqtb.view::<630192>();
         self.radix = 0i32;
         OK_so_far = true;
+        ax_k = 0i32;
+        ax_q = 0i32;
+        ax_d = 0i32;
         // §468
         negative = false;
         loop {
@@ -6580,18 +6589,25 @@ impl Globals {
                 } else {
                     // §467
                     if ((self.cur_cmd >= min_internal) && (self.cur_cmd <= max_internal)) {
-                        self.scan_something_internal(int_val, false);
+                        {
+                            if ((self.cur_cmd == last_item) && (self.cur_chr == eTeX_expr)) {
+                                ax_k = 2i32;
+                            }
+                            self.scan_something_internal(int_val, false);
+                        }
                     } else {
                         // §471
                         {
                             'l_done_f: {
                                 self.radix = 10i32;
                                 m = 214748364i32;
+                                ax_k = 1i32;
                                 if (self.cur_tok == octal_token) {
                                     {
                                         self.radix = 8i32;
                                         m = 268435456i32;
                                         self.get_x_token();
+                                        ax_k = 0i32;
                                     }
                                 } else {
                                     if (self.cur_tok == hex_token) {
@@ -6599,6 +6615,7 @@ impl Globals {
                                             self.radix = 16i32;
                                             m = 134217728i32;
                                             self.get_x_token();
+                                            ax_k = 0i32;
                                         }
                                     }
                                 }
@@ -6625,6 +6642,12 @@ impl Globals {
                                             }
                                         }
                                         vacuous = false;
+                                        ax_d = (ax_d).wrapping_add(1i32);
+                                        if self.ax_armed() {
+                                            if self.ax_digit(ax_q) {
+                                                ax_q = (ax_q).wrapping_add(1i32);
+                                            }
+                                        }
                                         if ((self.cur_val >= m) && (((self.cur_val > m) || (d > 7i32)) || (self.radix != 10i32))) {
                                             {
                                                 if OK_so_far {
@@ -6694,6 +6717,9 @@ impl Globals {
             // §467
             if negative {
                 self.cur_val = (self.cur_val).wrapping_neg();
+            }
+            if self.ax_armed() {
+                self.ax_int_end(ax_k, ax_q, ax_d, negative);
             }
             break 'l_restart_b;
         }

@@ -710,13 +710,10 @@ struct Obs {
     /// REG-SHIFT (`crate::regshift`): the shifted registers the jump puts
     /// in.
     reg_jump: Option<Vec<crate::regshift::Shift>>,
-    /// AUX-SHIFT (docs/design/engine-v2/AUX-SHIFT.md): the names the run's
-    /// restart point patched (an `.aux` entry's new meaning, L5), with
-    /// their slots in the live state: the convergence test may find them
-    /// still holding other meanings in the old run's states.
-    aux_names: std::sync::Arc<Vec<(crate::readset::Name, i32)>>,
-    /// AUX-SHIFT: the new meanings the jump puts into the kept states, up
-    /// to the barrier.
+    /// AUX-SHIFT (docs/design/engine-v2/AUX-SHIFT.md): the new meanings
+    /// of the flagged names (`crate::auxread`) that differed at the
+    /// convergence point, which the jump puts into the kept states up to
+    /// the barrier.
     aux_jump: Option<crate::readset::Patch>,
     /// The converging test compared string pools that differ (#2851's
     /// strings rule): the jump marks the boundary (`objrows::POOL_BREAK`).
@@ -1549,10 +1546,10 @@ impl Obs {
         POOLS_DIFFER.with(|c| c.set(false));
         self.reg_jump = None;
         self.aux_jump = None;
-        if aux_shift_enabled() && !self.aux_names.is_empty() {
+        if aux_shift_enabled() && g.host.ax.has_any() {
             AUX_REQ.with(|c| {
                 *c.borrow_mut() = Some(AuxReq {
-                    names: self.aux_names.clone(),
+                    old: Some(old),
                     marked: o
                         .lines
                         .taints
@@ -1568,7 +1565,7 @@ impl Obs {
                                 .map(|t| t.head),
                         )
                         .collect(),
-                    ..Default::default()
+                    patch: Default::default(),
                 })
             });
         }
@@ -2476,11 +2473,18 @@ impl Obs {
             .iter()
             .position(|(i, _)| *i == old)
             .ok_or("changed .aux entries: no record of the old checkpoint")?;
-        if std::env::var_os("FLASHTEX_AUX_SHIFT_PROTO").is_some() {
-            return Ok(None);
-        }
-        let keys: Vec<u64> = patch.defs.iter().map(|(n, _)| n.key()).collect();
-        Ok(crate::auxread::first_read(&recs, at, &keys))
+        let new: HashMap<u64, Option<i64>> = patch
+            .defs
+            .iter()
+            .map(|(n, m)| {
+                let v = match m {
+                    crate::readset::Meaning::Macro { toks, .. } => crate::auxread::digits_value(toks),
+                    _ => None,
+                };
+                (n.key(), v)
+            })
+            .collect();
+        Ok(crate::auxread::first_read(&recs, at, &new))
     }
 
     fn rerun_point(
@@ -2632,7 +2636,8 @@ thread_local! {
 /// (`iso::with_exempt`), with the new state's meanings.
 #[derive(Default)]
 struct AuxReq {
-    names: std::sync::Arc<Vec<(crate::readset::Name, i32)>>,
+    /// The old checkpoint tested.
+    old: Option<CheckpointId>,
     /// The heads of the lists either state marks (line-number taints,
     /// REG-SHIFT's): never left out.
     marked: std::collections::HashSet<i32>,
@@ -2643,15 +2648,19 @@ fn aux_shift_enabled() -> bool {
     crate::auxread::enabled()
 }
 
-/// AUX-SHIFT: the requested names whose `eqtb` entry differs between the
-/// old state (`d`) and the live one, a macro in both, at the same slot, with
-/// another body: their slots and the live meanings.
+/// AUX-SHIFT: the flagged names (`crate::auxread`, the live state's) whose
+/// `eqtb` entry differs between the old state (`d`) and the live one, a
+/// macro of the same type in both, at the same slot, with another body:
+/// their slots and the live meanings.
+const CALL_TY: i32 = crate::generated::consts::call;
+const LONG_OUTER_CALL_TY: i32 = crate::generated::consts::long_outer_call;
+
 fn aux_exempt(
     g: &Globals,
     d: &crate::arena::ChunkDiff,
     words: &[crate::statediff::WordDiff],
-    names: &[(crate::readset::Name, i32)],
     marked: &std::collections::HashSet<i32>,
+    old_id: Option<CheckpointId>,
 ) -> Result<(Vec<i32>, crate::readset::Patch), String> {
     use crate::readset::Meaning;
     let differ: std::collections::HashSet<i32> = words
@@ -2673,24 +2682,79 @@ fn aux_exempt(
         .filter(|e| e.b0() == 0 || e.b0() == 1)
         .map(|e| e.rh())
         .collect();
-    for (n, p) in names.iter() {
-        if !differ.contains(p) || saved.contains(p) {
+    // (and the flagged macros whose body sits where it did, with other
+    // tokens: a node of it among the differing words of `mem`)
+    let mem_differ: std::collections::HashSet<i32> = words
+        .iter()
+        .filter(|w| w.region == "mem" && w.scalar.is_none())
+        .map(|w| w.index as i32)
+        .collect();
+    let mut differ: Vec<i32> = differ.into_iter().collect();
+    if !mem_differ.is_empty() {
+        for p in g.host.ax.slots() {
+            let w = new.eqtb(p);
+            if differ.contains(&p) || w != old.eqtb(p) {
+                continue;
+            }
+            if !(CALL_TY..=LONG_OUTER_CALL_TY).contains(&((w >> 48) as i32 & 0xFFFF)) {
+                continue;
+            }
+            let mut q = w as u32 as i32;
+            let mut n = 0;
+            while q > 0 && (q as usize) < g.mem.len() && n < 100_000 {
+                if mem_differ.contains(&q) {
+                    differ.push(p);
+                    break;
+                }
+                q = g.mem[q as usize].hh_rh();
+                n += 1;
+            }
+        }
+    }
+    differ.sort_unstable();
+    differ.dedup();
+    // (the old run's very next interval reads one: no page can be kept,
+    // and the meanings below are not worth building; a book's labels)
+    differ.retain(|&p| g.host.ax.has(p));
+    if let Some(id) = old_id.filter(|_| !differ.is_empty()) {
+        let recs = g.pending_lines();
+        if let Some(at) = recs.iter().position(|(i, _)| *i == id) {
+            let new_vals: HashMap<u64, Option<i64>> = differ
+                .iter()
+                .map(|&p| (crate::readset::name_key_of(g, p), g.ax_live_digits(p)))
+                .collect();
+            if crate::auxread::first_read(&recs, at, &new_vals) == Some(at + 1) {
+                return Err(format!(
+                    "changed .aux entries ({}): the old run reads one in its next interval",
+                    differ.len()
+                ));
+            }
+        }
+    }
+    for p in differ {
+        if !g.host.ax.has(p) || saved.contains(&p) {
             continue;
         }
-        let heads = (old.eqtb(*p) as u32 as i32, new.eqtb(*p) as u32 as i32);
+        let heads = (old.eqtb(p) as u32 as i32, new.eqtb(p) as u32 as i32);
         if marked.contains(&heads.0) || marked.contains(&heads.1) {
             continue;
         }
-        if old.name(*p).as_ref() != Some(n) || new.name(*p).as_ref() != Some(n) {
+        let Some(n) = new.name(p) else {
+            continue;
+        };
+        if old.name(p).as_ref() != Some(&n) {
             continue;
         }
-        let (mo, mn) = (old.meaning(*p)?, new.meaning(*p)?);
+        let (mo, mn) = (old.meaning(p)?, new.meaning(p)?);
         if mo == mn {
             continue;
         }
-        if let (Meaning::Macro { .. }, Meaning::Macro { .. }) = (&mo, &mn) {
-            slots.push(*p);
-            patch.defs.push((n.clone(), mn));
+        // (the same type: a token-only read sees it, `auxread`)
+        if let (Meaning::Macro { ty: a, .. }, Meaning::Macro { ty: b, .. }) = (&mo, &mn) {
+            if a == b {
+                slots.push(p);
+                patch.defs.push((n, mn));
+            }
         }
     }
     Ok((slots, patch))
@@ -2803,25 +2867,30 @@ fn same_words_inner(
     }
     let words = crate::statediff::words(g, &d);
     // AUX-SHIFT (`Obs::aux_names`): the entries left out of the walk
-    let exempt: Vec<i32> = match AUX_REQ.with(|c| c.borrow().as_ref().map(|r| r.names.clone())) {
-        Some(names) => {
-            let marked = AUX_REQ.with(|c| {
-                c.borrow().as_ref().map(|r| r.marked.clone()).unwrap_or_default()
-            });
-            let (slots, patch) = aux_exempt(g, &d, &words, &names, &marked)?;
-            if std::env::var_os("FLASHTEX_INCR_DEBUG").is_some() {
+    let exempt: Vec<i32> = match AUX_REQ.with(|c| c.borrow().as_ref().map(|r| (r.old, r.marked.clone()))) {
+        Some((old_id, marked)) => {
+            let (slots, patch) = aux_exempt(g, &d, &words, &marked, old_id)?;
+            if std::env::var_os("FLASHTEX_AUX_SHIFT_DEBUG").is_some() && !patch.defs.is_empty() {
                 let recs = g.pending_lines();
                 let v: Vec<String> = patch
                     .defs
                     .iter()
+                    .take(8)
                     .map(|(n, _)| {
                         let k = n.key();
-                        let read = recs.iter().filter(|(_, r)| r.names.binary_search(&k).is_ok()).count();
+                        let seen = recs.iter().filter(|(_, r)| r.names.binary_search(&k).is_ok()).count();
+                        let outs = recs
+                            .iter()
+                            .filter(|(_, r)| r.outs.chunks_exact(2).any(|w| w[0] == k))
+                            .count();
                         let untracked = recs
                             .iter()
                             .filter(|(_, r)| !crate::auxread::tracks(&r.gens, &[k]))
                             .count();
-                        format!("{n}: read in {read} of {} intervals, untracked {untracked}", recs.len())
+                        format!(
+                            "{n}: seen in {seen}, compared in {outs} of {} intervals, untracked {untracked}",
+                            recs.len()
+                        )
                     })
                     .collect();
                 eprintln!("[incr] aux-shift journal: {}", v.join("; "));
@@ -9993,7 +10062,6 @@ impl Session {
             dormant_off: false,
             obj_jump: None,
             reg_jump: None,
-            aux_names: Default::default(),
             aux_jump: None,
             pool_break: false,
             probe: None,
@@ -10517,23 +10585,6 @@ impl Session {
                     Some(format!("cannot patch the .aux entries: {e}")),
                 );
             }
-        }
-        // AUX-SHIFT: the names patched here, and where the live state has
-        // them (a name never leaves the hash)
-        if aux_shift_enabled() && !patches.is_empty() {
-            let v = crate::readset::View::live(g)?;
-            let mut names: Vec<(crate::readset::Name, i32)> = vec![];
-            for p in &patches {
-                for (n, _) in &p.defs {
-                    if names.iter().any(|(m, _)| m == n) {
-                        continue;
-                    }
-                    if let Some(q) = v.lookup(n) {
-                        names.push((n.clone(), q));
-                    }
-                }
-            }
-            obs.aux_names = std::sync::Arc::new(names);
         }
         if let Some(p) = &patch {
             // the checkpoints from the `.aux` read's end to here hold the

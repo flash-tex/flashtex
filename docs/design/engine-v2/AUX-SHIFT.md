@@ -1,0 +1,129 @@
+# AUX-SHIFT: converging when only `.aux`-defined meanings changed
+
+Lane **incr-8** (2026-12-26), after incr-7's finding on #2834. This note extends DESIGN.md §5.3
+(restart and converge) and §5.5 (L5 read-sets). DESIGN.md stays the source of truth: where the
+two disagree, DESIGN.md wins and this note is wrong.
+
+Figures marked **measured** were taken on the Mac (release builds, `flashtex-host iserve`, the
+outputs compared byte for byte with a cold compile of the same files). Figures marked **belief**
+are not measured.
+
+## 1. The problem
+
+An edit that adds or removes a page changes the page count the `.aux` stores
+(`\gdef\@abspage@last{592}`) and the labels that count pages (`\r@LastPage`, lastpage's
+`\lastpage@lastpage`). The second pass reads the new `.aux`; L5 restarts it at the first read of
+a changed entry. On *Infinite Descent* that read is on page 1: the LaTeX kernel compares the
+count with the page number at every shipout (`latex.ltx`, `\int_compare:nNnT \@abspage@last =
+\g_shipout_readonly_int`). Every convergence test then found the old run's states holding the old
+count, and the second pass typeset the whole book again (**measured**: 12.6 s of a 12.9 s compile
+for two pages added near the end, against 0.33 s for the first pass). A first open's third pass
+does the same for the label pages its second pass moved (lane open-2: 34 s of 89 s on ×2).
+
+## 2. The rule
+
+Let the convergence test at old checkpoint *k* find that the states differ only in the meanings
+of **flagged** control sequences (§3), each a macro of the same type in both states, its body
+held by that control sequence alone. The old run's future from *k*, run on the new state, does
+what it did on the old one, with the new meanings in place of the old, up to its first interval
+that
+
+- **sees** one of them: any use of the meaning other than the two below, and any assignment to it;
+- **compares** one with an answer its new value would change; or
+- did not **track** one (the journal of §3 cannot say).
+
+The two uses that are not seeing:
+
+- **Token only.** A read while a macro's arguments are matched or a conditional's skipped text is
+  passed (`scanner_status` `matching`, `skipping`), or by `id_lookup` (`\csname`, `\ifcsname`):
+  these use the token and, through `\outer`, the type, which is the same in both states.
+  `\csname`'s later use of the meaning is a `get_next` read of its own.
+- **An outcome.** The macro's body is decimal digits, it is expanded, and one `scan_int` consumes
+  exactly those digits, directly or through a `\numexpr` of that one factor, as an operand of
+  `\ifnum`. The journal keeps the relation, the other operand and the answer; under the new value
+  (also digits, at most 2^31-1) the comparison gives the same answer, or the interval is a barrier.
+
+That interval is a barrier like a moved line number (`Obs::rerun_point`): the old run's pages are
+kept up to the last page checkpoint before it, and the run goes on live from there and tests
+convergence again (RECONVERGE.md).
+
+## 3. The journal (`changes/auxshift.ch`, `src/auxread.rs`)
+
+**Flagged names.** At the `.aux` close, the control sequences whose `eqtb` word the `.aux` read
+changed (multi-letter names; 2,980 on *Infinite Descent*). Then the target of every `\edef` or
+`\xdef` whose body saw a flagged name is flagged too (*derived*: `\PreviousTotalPages`). A set
+of flagged names has an id (a hash of names and slots); the sets live for the process (`SETS`),
+and the flagged slots are a bitmap outside the word space (`Globals::host.ax`), put back from
+the id at every restore, jump and reattach (`lineshift::restore`). A flagged name's `rs_seen`
+stays false, so every read reaches `flashtex_cs_read`/`flashtex_id_read`.
+
+**Per interval**, in the line record (`lineshift::Rec`, so that it follows the checkpoints
+through every restore, jump, pass and thinning as the line, object and register journals do):
+`names` seen; `outs`, the comparisons; `gens`, the sets the interval tracked throughout (the set
+at its start: a name derived during an interval is not tracked by it); `gen`, the set at its end.
+
+**The outcome hooks** run only while a digit macro's read waits (`ax_armed`):
+
+- `ax_note` (the read): the body is digits and `\tracingmacros` is off: the read waits, with the
+  body's head and digit nodes; otherwise it is seen. A waiting read that is not compared by the
+  next read of a flagged name or the next checkpoint is seen.
+- `scan_int`: each digit of a decimal constant without a radix prefix is checked to be the
+  waiting body's next, read from that body's input level (`macro`, the body's head, the control
+  sequence as its name), the first also when `scan_expr` backed it up (`ax_back_pre`,
+  `ax_backed`: the backed-up node is the one `back_input` made of the token just read from the
+  body). The value is tagged when all its digits are the body's, all of them, in order.
+- `scan_expr`: one factor and no subexpression: the result keeps the factor's tag.
+- `\ifnum`: the operands' tags; one of them the waiting read's: the comparison is journaled, and
+  the read is done.
+
+## 4. The test (`crate::incr`, `crate::iso`)
+
+`aux_exempt` collects the flagged slots whose `eqtb` word differs, and those whose word is the
+same but whose body has a differing node (a body rebuilt at the same place); each a macro of the
+same type in both states with a different meaning, saved by no open group and marked by no
+line or register journal. `iso::with_exempt` leaves their bodies out of the structural walk
+(each must be held only by its control sequence). `auxread::first_read` finds the barrier from
+the old run's records after *k*, with the new values of the digit macros.
+
+## 5. The jump
+
+The new meanings go into every kept state from *k* to the barrier's checkpoint (or the run's
+end) through `defpatch`, which a restore of one of them applies (`readset::apply_patch`), as L5
+does for the checkpoints before its restart point.
+
+## 6. Native writers
+
+BOX-MEMO and intrinsic replays report their recorded reads through `flashtex_cs_read`
+(seen), and their assignments go through `eq_define` (seen).
+
+## 7. Soundness
+
+Let O and N be the states at *k*. Outside the flagged meanings they are equal (the rest of the
+test). Step through the old run's future from O and from N together, up to the barrier. A step
+that touches no flagged name reads equal values and does the same. A token-only read reads the
+same token and type. An outcome read pushes the body (a different list of digits, allocating
+nothing), its digits go into one `scan_int` and nowhere else (the level is consumed whole, then
+popped), the `\ifnum` answers the same; no other step is possible on that level. No assignment
+to a flagged name happens before the barrier. So each kept state is the old run's with the new
+meanings, which is what the jump builds.
+
+## 8. Tests
+
+`tests/incremental.rs`, `changed_aux_entries_converge`: 40 pages, a page added on page 36 and
+removed again, an edit on page 10 in between (a restore of a state the jump rewrote); every
+compile equals scratch runs. Variants: nothing else reads the count (no barrier before the last
+pages); `\ifnum` with the same answer (none); with another answer, `\@abspage@last` typeset,
+`\PreviousTotalPages` typeset (a barrier at page 20); a label that moves and its `\pageref` on
+page 34 (a barrier there). With `FLASHTEX_AUX_SHIFT=0` no variant's second pass keeps pages.
+
+## 9. Effect (measured)
+
+See the PR for the tables (infdesc and ×2: two pages added near the end and removed; a first
+open of ×2).
+
+## 10. Gaps
+
+- `\ifcase`, `\ifodd`, `\ifdim`, `\numexpr` with operators, and a digit macro typeset or written
+  are seen.
+- A label's page typeset by `\pageref` is seen even where the page did not change.
+- `\def` bodies (scanned without expansion) see the names in them.

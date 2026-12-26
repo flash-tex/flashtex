@@ -12159,6 +12159,150 @@ fn shifted_counters_converge() {
     }
 }
 
+/// AUX-SHIFT (docs/design/engine-v2/AUX-SHIFT.md): 40 pages, and an edit
+/// on page 36 that adds a page (reverted later). The page count changes, so
+/// a second pass reads an `.aux` whose `\@abspage@last` (and
+/// `\PreviousTotalPages`, copied from it at `\begin{document}`) differ from
+/// the old run's: the kernel compares the count with the page number at
+/// every shipout, with the same answer in both runs except on the last
+/// pages. Between the two, an edit on page 10 restarts from a state the
+/// jump rewrote. What else reads the count:
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AuxLater {
+    /// nothing: the second pass keeps the old run's pages to its last
+    Nothing,
+    /// page 20 compares it, with the same answer in both runs (the two
+    /// answers' words are the paragraphs', which use the same characters)
+    Compare,
+    /// ... with another answer: a barrier at page 20
+    Flip,
+    /// page 20 typesets it: a barrier
+    Typeset,
+    /// page 20 typesets `\PreviousTotalPages` (a copy): a barrier
+    Copy,
+    /// page 38 has a label, page 34 its `\pageref` (the label moves
+    /// with the page added): a barrier at page 34
+    Label,
+}
+
+fn auxshift_doc(edit: bool, later: AuxLater, ten: bool) -> String {
+    let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+    for p in 1..=40 {
+        s.push_str(&para(p, if p == 10 && ten { "ipsum" } else { "lorem" }));
+        if p == 20 {
+            s.push_str(match later {
+                AuxLater::Nothing | AuxLater::Label => "",
+                AuxLater::Compare => {
+                    "\\makeatletter\\ifnum\\@abspage@last>30 text\\else page\\fi\\makeatother.\n\n"
+                }
+                AuxLater::Flip => {
+                    "\\makeatletter\\ifnum\\@abspage@last>40 text\\else page\\fi\\makeatother.\n\n"
+                }
+                AuxLater::Typeset => "\\makeatletter Pages \\@abspage@last\\makeatother.\n\n",
+                AuxLater::Copy => "Pages \\PreviousTotalPages.\n\n",
+            });
+        }
+        if later == AuxLater::Label && p == 38 {
+            s.push_str("Here\\label{late}.\n\n");
+        }
+        if later == AuxLater::Label && p == 34 {
+            s.push_str("See page \\pageref{late}.\n\n");
+        }
+        if p == 36 && edit {
+            s.push_str("\\newpage\\null\n");
+        }
+        s.push_str("\\newpage\n");
+    }
+    s.push_str("\\end{document}\n");
+    s
+}
+
+/// The report's `reconverged`: (the page the run went on live from, where
+/// it converged again) for each barrier.
+fn reconverged(report: &str) -> Vec<(usize, usize)> {
+    let key = "\"reconverged\":";
+    let Some(at) = report.find(key) else {
+        return vec![];
+    };
+    let rest = &report[at + key.len()..];
+    let end = rest.find("]]").map_or_else(|| rest.find(']').unwrap_or(0), |i| i + 1);
+    let nums: Vec<usize> = rest[..end]
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|x| !x.is_empty())
+        .map(|x| x.parse().unwrap())
+        .collect();
+    nums.chunks_exact(2).map(|c| (c[0], c[1])).collect()
+}
+
+#[test]
+fn changed_aux_entries_converge() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    for later in [
+        AuxLater::Nothing,
+        AuxLater::Compare,
+        AuxLater::Flip,
+        AuxLater::Typeset,
+        AuxLater::Copy,
+        AuxLater::Label,
+    ] {
+        let dir = e.dir.join(format!("auxshift-{later:?}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Host::start_env(&e, &dir, UNTIMED);
+        for _ in 0..3 {
+            compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &auxshift_doc(false, later, false))],
+                "settle",
+            );
+        }
+        for (edit, ten, what) in [
+            (true, false, "a page added"),
+            (true, true, "then page 10"),
+            (false, true, "back"),
+            (false, false, "page 10 back"),
+        ] {
+            let what = format!("{what} ({later:?})");
+            let r = compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &auxshift_doc(edit, later, ten))],
+                &what,
+            );
+            if what.starts_with("then") || what.starts_with("page 10") {
+                continue;
+            }
+            assert_eq!(field(&r, "passes"), "2", "{what}: {r}");
+            // (the first pass typesets from page 36, the second from page
+            // 1 to its convergence and the pages its barriers leave)
+            let pages: usize = field(&r, "rerun_pages").parse().unwrap();
+            assert!(pages < 25, "{what}: {pages} pages typeset: {r}");
+            let recon = reconverged(&r);
+            let barrier = match later {
+                AuxLater::Nothing | AuxLater::Compare => None,
+                AuxLater::Label => Some(34),
+                _ => Some(20),
+            };
+            match barrier {
+                None => assert!(
+                    recon.iter().all(|&(from, _)| from >= 36),
+                    "{what}: a barrier before the last pages: {r}"
+                ),
+                Some(b) => assert!(
+                    recon.iter().any(|&(from, _)| from < b && from + 4 >= b),
+                    "{what}: no barrier at page {b}: {r}"
+                ),
+            }
+        }
+    }
+}
+
 /// `a_run_converges_again_after_a_barrier`'s document with an index: as
 /// `renumber_doc(edit, Later::Link)`, with an index entry on every page
 /// (page 3's changed by the edit) and makeindex run on page 30.
