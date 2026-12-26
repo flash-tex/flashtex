@@ -181,6 +181,18 @@ begin if bm_rec_on then flashtex_bm_abort(1);
 if (mag_set>0)and(mag<>mag_set) then
 @z
 
+@x pdftex.web l.8276 (after locnull-optimize.ch, unbalanced-braces.ch) - a span's token-list level F popped here is gone
+begin while (loc=null)and(token_type<>v_template)
+            and(token_type<>output_text) do
+  end_token_list; {conserve stack space}
+@y
+begin while (loc=null)and(token_type<>v_template)
+            and(token_type<>output_text) do
+  begin if bm_rec_on then flashtex_bm_list_ended;
+  end_token_list; {conserve stack space}
+  end;
+@z
+
 @x pdftex.web l.8518 (after changes/throughput.ch) - every token a recording reads is reported
 exit: if intr_rec_on then flashtex_intr_next;
 end;
@@ -282,6 +294,18 @@ if bm_on then if bm_at_switch then if expand_depth_count=0 then
   if bm_cand[warning_index] then
     flashtex_bm_call(n,save_scanner_status,save_warning_index);
 exit:scanner_status:=save_scanner_status; warning_index:=save_warning_index;
+@z
+
+@x pdftex.web l.9358 (after locnull-optimize.ch, unbalanced-braces.ch) - ... and here, before a macro at its place
+while (loc=null)and(token_type<>v_template)
+      and(token_type<>output_text) do
+  end_token_list; {conserve stack space}
+@y
+while (loc=null)and(token_type<>v_template)
+      and(token_type<>output_text) do
+  begin if bm_rec_on then flashtex_bm_list_ended;
+  end_token_list; {conserve stack space}
+  end;
 @z
 
 @x changes/throughput.ch [5] - a recording reads in place only the tokens |flashtex_bm_next| would let pass
@@ -874,6 +898,7 @@ procedure flashtex_bm_sa_def(@!p:pointer;@!e:integer;@!k:integer); external;
 procedure flashtex_bm_next; external;
 function flashtex_bm_quiet(@!t:halfword):boolean; external;
 procedure flashtex_bm_popped; external;
+procedure flashtex_bm_list_ended; external;
 procedure flashtex_bm_expand; external;
 procedure flashtex_bm_read(@!p:pointer); external;
 procedure flashtex_bm_id(@!j:integer;@!l:integer;@!p:pointer); external;

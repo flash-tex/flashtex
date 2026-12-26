@@ -2876,6 +2876,33 @@ fn spans_read_a_macros_parameters() {
     assert!(stat(&s, "span_hits") >= 3, "{s}");
 }
 
+#[test]
+fn a_span_whose_macro_level_is_ended_for_another_call_is_not_kept() {
+    // (review) the picture's macro body ends in `#3`, which calls the same
+    // macro again: `macro_call` ends the used-up level F and makes the new
+    // call's at its place, same body, same `param_start`, other arguments.
+    // The picture ends in the new call. Its arguments must not key the
+    // picture the first call drew (1pt), or the second line's picture
+    // (2pt) would replay it
+    let s = check_files(
+        "span-tailcall",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                "\\def\\skipbody#1;{}\n\
+                 \\def\\go#1#2#3{#1\\begin{pic}\\vrule width #2\\relax;#3}\n\
+                 \\def\\two{x\\go{\\relax}{1pt}{\\go{\\skipbody}{2pt}{\\end{pic}\\relax}}\\message{[\\the\\dimen1]}\
+                 \\go{\\relax}{2pt}{\\end{pic}\\relax}\\message{[\\the\\dimen1]}}\n\
+                 \\two\\two\\two\\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    let _ = s;
+}
+
 /// A paragraph of four inputs of `p.tex`; `pre` runs before the fourth.
 fn span_copy_case(tag: &str, pic: &str, setup: &str, pre: &str) -> String {
     check_files(

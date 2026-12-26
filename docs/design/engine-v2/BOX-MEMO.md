@@ -1725,7 +1725,11 @@ are part of the key (`SpanEntry::params`: each parameter's number and tokens, on
 taken only where F's level holds the same ones (`bm_span_params_hold`). What the picture does with
 them is the recording's as for any list it reads. Refused still: an `out_param` in a list that is not
 a macro's body, and an argument longer than `MAX_LIST`. A body whose picture is its last token is
-popped before the picture ends (F is gone: `SpanFile`), as before.
+popped before the picture ends (F is gone: `SpanFile`), as before. F ended by `back_input` or
+`macro_call` (tex.web §325, §390) abandons the recording there (`flashtex_bm_list_ended`): a body
+whose last token is `#3`, an argument that calls the same macro again, gets the new call's level at
+F's place, with the same body and `param_start` and other arguments, which the end could not tell
+from F (review; test `a_span_whose_macro_level_is_ended_for_another_call_is_not_kept`).
 
 ### 19.12 The whole-state verifier in the host (measurement only)
 

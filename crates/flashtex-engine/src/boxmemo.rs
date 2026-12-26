@@ -5329,6 +5329,23 @@ impl Globals {
         }
     }
 
+    /// `back_input` or `macro_call` is about to end the used-up token
+    /// list `cur_input` (tex.web §325, §390: "conserve stack space"),
+    /// during a recording. A span's token-list level F ended so is gone
+    /// for good: the level a later `begin_token_list` makes at its place
+    /// may be another call of the same macro, with the same body and
+    /// `param_start` but other arguments, which `bm_finish` could not tell
+    /// from F (§19.10). (`get_next`'s own pop is `flashtex_bm_popped`'s,
+    /// and `bm_finish` finds F gone.)
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_list_ended(&mut self) {
+        let f = self.bm_with_rec(|r| r.span.as_ref().map(|s| s.f)).flatten();
+        if f.is_some_and(|f| self.input_ptr <= f) {
+            self.bm_abort("SpanFile");
+        }
+    }
+
     /// The end of `get_next`, during a recording.
     ///
     /// Most tokens a recording reads change nothing here: a character or a
