@@ -161,6 +161,17 @@ impl<T: Codec> Codec for Box<T> {
     }
 }
 
+/// A shared value, by value (each holder writes its own copy; a read gives
+/// each its own).
+impl<T: Codec> Codec for std::sync::Arc<T> {
+    fn enc(&self, w: &mut Vec<u8>) {
+        (**self).enc(w)
+    }
+    fn dec(r: &mut Reader) -> Result<Self, String> {
+        Ok(std::sync::Arc::new(T::dec(r)?))
+    }
+}
+
 impl<T: Codec, const N: usize> Codec for [T; N] {
     fn enc(&self, w: &mut Vec<u8>) {
         for x in self {

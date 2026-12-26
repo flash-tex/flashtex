@@ -139,6 +139,9 @@ struct Out {
     pdf: Vec<u8>,
     log: String,
     aux: String,
+    /// The other files the run wrote that the comparison names (`.txt`
+    /// in the output directory), by name.
+    written: Vec<(String, Vec<u8>)>,
     /// The pages' display lists, each with its header's hash zeroed: the
     /// hash takes in the image keys (below), so it is compared as they are.
     pages: Vec<Vec<u8>>,
@@ -306,6 +309,8 @@ fn run(
             ),
         ];
         if resident {
+            // (the convergence notes, which `check_noting` reads)
+            e.push(("FLASHTEX_UNICODE_CONV_DEBUG".into(), "1".into()));
             e.push((
                 "FLASHTEX_S0_CACHE".into(),
                 sub.join("s0").to_string_lossy().into_owned(),
@@ -400,6 +405,21 @@ fn run(
             pdf: std::fs::read(out.join("main.pdf")).unwrap_or_default(),
             log: std::fs::read_to_string(out.join("main.log")).unwrap_or_default(),
             aux: std::fs::read_to_string(out.join("main.aux")).unwrap_or_default(),
+            written: {
+                let mut v: Vec<(String, Vec<u8>)> = std::fs::read_dir(&out)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.ends_with(".txt"))
+                    .map(|n| {
+                        let d = std::fs::read(out.join(&n)).unwrap_or_default();
+                        (n, d)
+                    })
+                    .collect();
+                v.sort();
+                v
+            },
             pages,
             page_hashes,
             fonts,
@@ -418,6 +438,12 @@ fn run(
 /// compile leaves nothing behind). On a difference the outputs are kept
 /// under `dir/diff/`.
 fn check(name: &str, steps: &[Step]) {
+    check_noting(name, steps, &[]);
+}
+
+/// [`check`], and the resident host's convergence notes must say each of
+/// `notes` (what the case is about happened).
+fn check_noting(name: &str, steps: &[Step], notes: &[&str]) {
     if !texlive() {
         eprintln!("skipped: no TeX Live");
         return;
@@ -425,6 +451,13 @@ fn check(name: &str, steps: &[Step]) {
     let dir = std::env::temp_dir().join(format!("flashtex-edits-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (got, said) = run(&dir, true, steps, &vec![false; steps.len()]);
+    let log = std::fs::read_to_string(dir.join("run").join("host.err")).unwrap_or_default();
+    for n in notes {
+        assert!(
+            log.contains(n),
+            "{name}: the resident host's notes do not say {n:?}:\n{log}"
+        );
+    }
     let skip: Vec<bool> = got
         .iter()
         .zip(steps)
@@ -464,6 +497,9 @@ fn check(name: &str, steps: &[Step]) {
         }
         if a.aux != b.aux {
             what.push(".aux".into());
+        }
+        if a.written != b.written {
+            what.push("written files".into());
         }
         if a.pages != b.pages {
             let n = a
@@ -1207,4 +1243,93 @@ fn a_body_font_found_by_name_rewritten_in_place() {
         step(vec![w("main.tex", &doc)]),
     ];
     check("body-font", &steps);
+}
+
+/// `\filemoddate` of a file in the body (lane incr-audit-2): the file is
+/// saved again with the same bytes, so only its modification time changed.
+/// A run from scratch prints the new time; the restart point was the newest
+/// page checkpoint, as with nothing changed (the journal's reads compared
+/// by content only), and the page printed the old time.
+#[test]
+fn a_file_modification_date_read_in_the_body() {
+    let doc = format!(
+        "\\documentclass{{article}}\n\\begin{{document}}\n\\section{{One}}\n{}Dated \\filemoddate{{data.txt}}.\n{}\\section{{Two}}\n{}See this.\n\\end{{document}}\n",
+        filler("A", 4),
+        filler("B", 8),
+        filler("C", 8),
+    );
+    let steps = vec![
+        step(vec![w("main.tex", &doc), w("data.txt", "the same\n")]),
+        step(vec![w("data.txt", "the same\n")]),
+        step(vec![w("main.tex", doc.replace("See this", "See that"))]),
+        step(vec![w("data.txt", "the same\n")]),
+    ];
+    check("moddate", &steps);
+}
+
+/// Keystrokes on an early page of a document with links, destinations, an
+/// outline and footnotes: the run converges a page or two later with only
+/// its pages before that differing from the old run's document, so it takes
+/// over the old run's later documents (their pages as built, not built
+/// again) with its own pages put in, in the checkpoints it carries too. A
+/// later edit restarts from one of those checkpoints; an edit with a glyph
+/// the document had not drawn, a new font on the early page, and the undo.
+#[test]
+fn keystrokes_on_an_early_page_keep_the_later_pages() {
+    let sections: String = (1..=8)
+        .map(|k| {
+            format!(
+                "\\section{{Part {k}}}\\label{{p{k}}}See part~\\ref{{p{}}}\\footnote{{Note {k}.}}.\n\n{}",
+                k % 8 + 1,
+                filler(&format!("P{k}"), 6)
+            )
+        })
+        .collect();
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\usepackage{{hyperref}}\n\\begin{{document}}\n\\tableofcontents\n{sections}\\end{{document}}\n"
+    );
+    let early = |s: &str| doc.replacen("P1 2.", &format!("P1 2{s}."), 1);
+    let steps = vec![
+        step(vec![w("main.tex", &doc)]),
+        step(vec![w("main.tex", early("x"))]),
+        step(vec![w("main.tex", early("xy"))]),
+        step(vec![w(
+            "main.tex",
+            early("xy").replacen("P7 3.", "P7 3 late.", 1),
+        )]),
+        step(vec![w("main.tex", early("xy\u{0141}"))]),
+        step(vec![w("main.tex", early("xy \\textit{italic}"))]),
+        step(vec![w("main.tex", &doc)]),
+    ];
+    check_noting("early-pages", &steps, &["taken over (pages before alike)"]);
+}
+
+/// Output files another program removed or changed between two compiles
+/// (lane incr-audit): `notes.txt`, which page 2 writes and closes and no
+/// run reads. A run from scratch writes it again; a restart from a page
+/// checkpoint after the `\closeout` (the newest, with nothing edited, or
+/// one before a late edit) wrote nothing of it, and left it as the other
+/// program had.
+#[test]
+fn an_output_removed_or_changed_between_compiles() {
+    let doc = |last: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\newwrite\\nw\n\\begin{{document}}\n\\section{{One}}\n{}\\immediate\\openout\\nw=notes.txt \\immediate\\write\\nw{{notes of page \\thepage}}\\immediate\\closeout\\nw\n{}\\section{{Two}}\n{}{last}\n\\end{{document}}\n",
+            filler("A", 6),
+            filler("B", 8),
+            filler("C", 8),
+        )
+    };
+    let notes = "../out/notes.txt";
+    let steps = vec![
+        step(vec![w("main.tex", doc("See this."))]),
+        step(vec![w("main.tex", doc("See that."))]),
+        step(vec![Op::Remove(notes.into())]),
+        step(vec![w(notes, "changed by hand\n")]),
+        step(vec![
+            Op::Remove(notes.into()),
+            w("main.tex", doc("See this.")),
+        ]),
+    ];
+    check("output-removed", &steps);
 }

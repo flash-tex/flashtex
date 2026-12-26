@@ -47,15 +47,18 @@ use std::collections::HashMap;
 /// (`ExtRecord::warnings`); v6 (lane REOPEN-2): the chunks back to back
 /// (`S0Image::dense`), and the font map's parsed table out of the header,
 /// in a file of its own named by its hash ([`map_path`]), which the magic
-/// is followed by.
-pub const MAGIC: &[u8] = b"flashtex S1 v6";
+/// is followed by; v7: the side table's entries the same as at S₀ by place
+/// too (S₀ v16 holds them, `displaylist::SidePlaces`); v8 (lane fuzz-4): the
+/// forms its writer had emitted (`Head::forms`).
+pub const MAGIC: &[u8] = b"flashtex S1 v8";
 
 /// Lane REOPEN: a ladder's rung stored over the rung before it: the chunks
 /// that differ from that rung's, and its header as a difference from that
 /// rung's header ([`delta`]). After the magic: the rung before's page count
 /// (`File::base`), the font map's hash (as [`MAGIC`]'s), the header's hash,
-/// the difference; then the chunk lists, as an S₁ file's (v2: dense).
-pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v2";
+/// the difference; then the chunk lists, as an S₁ file's (v2: dense; v3:
+/// the header as S₁ v8's).
+pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v3";
 
 /// One step of a header stored as a difference ([`delta`]): copy `len`
 /// bytes from `off` in the header before (`lit` empty), or put `lit`.
@@ -369,6 +372,11 @@ pub struct Head {
     /// overrides), applied after it is loaded.
     pub reloc: RelocParts,
     pub sizes: (u64, u64),
+    /// Lane fuzz-4: the forms its writer's display list had emitted when it
+    /// stored it, as it last emitted them (`displaylist::emitted_forms`); a
+    /// reopen keeps those written by S₁ (`Globals::dl_keep_s1_forms`), as
+    /// S₀'s file keeps its preamble's.
+    pub forms: Vec<crate::displaylist::KeptForm>,
 }
 
 crate::codec_struct!(Head {
@@ -391,7 +399,8 @@ crate::codec_struct!(Head {
     sizes,
     s0_data,
     side_hash,
-    side_over
+    side_over,
+    forms
 });
 
 /// [`Head::side`]: an entry of the rung before that this rung has not.
@@ -492,6 +501,19 @@ fn side_apply(old: &[(u64, u32)], d: &[(u64, u32)]) -> Vec<(u64, u32)> {
 }
 
 /// The image table's encoding.
+/// The images a checkpoint's record `rec` read since S₀ (whose record is
+/// `s0_rec`) need no reader again (`pdftex::images::State::settled`), or
+/// an S₁ there would hold handles a new process does not have
+/// (`load_into`). The save skips such a checkpoint (lane REOPEN-3: a
+/// figure read early and shipped pages later made every rung of a short
+/// paper's ladder one its reopen refused), and the open refuses one.
+pub fn images_held(rec: &ExtRecord, s0_rec: &ExtRecord) -> Result<(), String> {
+    if img_enc(&rec.cstate) != img_enc(&s0_rec.cstate) {
+        rec.cstate.img.settled()?;
+    }
+    Ok(())
+}
+
 fn img_enc(c: &crate::pdftex::CState) -> Vec<u8> {
     let mut w = vec![];
     (*c.img).enc(&mut w);
@@ -577,6 +599,7 @@ impl S0Chunks {
             u64::dec(&mut r)?;
             u64::dec(&mut r)?;
             Vec::<crate::displaylist::KeptForm>::dec(&mut r)?;
+            crate::displaylist::SidePlaces::dec(&mut r)?;
             let present = Vec::<u32>::dec(&mut r)?;
             let pages = Vec::<u32>::dec(&mut r)?;
             let data = <[u64; 2]>::dec(&mut r)?;
@@ -840,17 +863,9 @@ pub fn prepare_with_head(
     // S₀'s file.
     let side_r = region(g, "dl_side");
     let scalar_chunks = g.arena.scalar_bytes().div_ceil(CHUNK_BYTES);
-    // The side table's chunks at S₀: an entry the same as there dates from
-    // before S₀, which S₀'s file holds blank (a node made then is restored
-    // without a source span, `super::prepare_s0`), and so does S₁ then; a
-    // run from S₀ in the reopened process has it blank too.
-    let side_s0: HashMap<usize, Vec<u8>> = {
-        let v0 = g.arena.view_at(i.s0_id)?;
-        (side_r.start / CHUNK_BYTES..side_r.end.div_ceil(CHUNK_BYTES))
-            .filter(|&c| c < g.arena.chunks() && g.arena.touched(c))
-            .map(|c| (c, v0.chunk(c).to_vec()))
-            .collect()
-    };
+    // (an entry the same as at S₀ goes by place too: S₀'s file holds its
+    // side table by place (S₀ v16, `displaylist::SidePlaces`), but a chunk
+    // of S₁ replaces S₀'s whole, its side-table words blank)
     let view = g.arena.view_at(i.id)?;
     // (a rung over the one before: its chunks as that rung's file holds
     // them, the side table blanked)
@@ -864,15 +879,10 @@ pub fn prepare_with_head(
     let mut place_at: HashMap<(Vec<u8>, u32, u32), u32> = HashMap::new();
     // (a side-table word's place, by the word: most words share theirs)
     let mut by_word: HashMap<u64, u32> = HashMap::new();
-    // The place of side-table word `v` at `off` of chunk `c` (`None`: a
-    // blank entry, kept blank).
-    let mut place_of = |c: usize, off: usize, v: u64| -> Result<Option<u32>, String> {
-        let lo = c * CHUNK_BYTES;
-        let at_s0 = side_s0
-            .get(&c)
-            .map(|d| &d[off - lo..off - lo + 8])
-            .map(|b| u64::from_le_bytes(b.try_into().unwrap()));
-        if v == 0 || at_s0 == Some(v) {
+    // The place of side-table word `v` (`None`: a blank entry, kept
+    // blank).
+    let mut place_of = |v: u64| -> Result<Option<u32>, String> {
+        if v == 0 {
             return Ok(None);
         }
         if let Some(&p) = by_word.get(&v) {
@@ -908,7 +918,7 @@ pub fn prepare_with_head(
             let d = bv.chunk(c);
             for off in (side_r.start.max(lo)..side_r.end.min(hi)).step_by(8) {
                 let v = u64::from_le_bytes(d[off - lo..off - lo + 8].try_into().unwrap());
-                if let Some(p) = place_of(c, off, v)? {
+                if let Some(p) = place_of(v)? {
                     base_side.push((off as u64, p));
                 }
             }
@@ -924,8 +934,14 @@ pub fn prepare_with_head(
             // the state over that file. Another save of S₀ under the same
             // key, written after this process opened or saved its own, can
             // hold bytes here that this run's state does not
-            // (daniel-parent's review of #2031).
-            if !s0.same(c, view.chunk(c)) {
+            // (daniel-parent's review of #2031). It reads as zero (the
+            // space is mapped zeroed and a chunk loaded or written is
+            // touched, as `Arena::hash_nonzero` holds), so it is compared
+            // as zero without reading it: on macOS reading a page of the
+            // space never written maps a fresh zeroed page into the
+            // process's footprint (lane mem-1: +450 MB at the first idle
+            // save of a 51-page paper, the whole 508 MB space read).
+            if !s0.same(c, &[0u8; CHUNK_BYTES]) {
                 chunks.push(c as u32);
             }
             continue;
@@ -937,7 +953,7 @@ pub fn prepare_with_head(
             for off in (a..b).step_by(8) {
                 let w = &mut buf[off - lo..off - lo + 8];
                 let v = u64::from_le_bytes(w.try_into().unwrap());
-                if let Some(p) = place_of(c, off, v)? {
+                if let Some(p) = place_of(v)? {
                     side.push((off as u64, p));
                 }
                 w.fill(0);
@@ -1028,6 +1044,7 @@ pub fn prepare_with_head(
         side_over,
         reloc: i.reloc,
         sizes: (g.arena.len_bytes() as u64, g.arena.scalar_bytes() as u64),
+        forms: crate::displaylist::emitted_forms(),
     };
     let mut hb = vec![];
     head.enc(&mut hb);
@@ -1106,15 +1123,37 @@ pub fn ladder_on() -> bool {
 /// The ladder unless `FLASHTEX_S1_LADDER` says otherwise.
 pub const LADDER_DEFAULT: bool = true;
 
-/// `auto`: no ladder for a document shorter than this. A reopen from a
-/// ladder costs more than one from S₁ alone (each rung is read, checked and
-/// loaded) and gains only when an edit would otherwise wait behind the
-/// re-typesetting of many pages: an arXiv paper's 51 pages lost (8.0 G
-/// instructions to open and 0.40 G to the edited page against 3.0 G and
-/// 0.35 G), *Infinite Descent ×2*'s 1,140 won (21 G and 27.5 G against
-/// 2.1 G and a 467 G compile, the edited page 4.6 s after the key against
-/// 55.6 s). Between them it is not measured.
-pub const LADDER_MIN_PAGES: usize = 200;
+/// `auto`: no ladder for a document shorter than this (none has a rung:
+/// the first page checkpoint S₁ may take is after page 4). Since the
+/// ladder keeps the host's pages (#3064), a reopen shows a short document
+/// at once: on five arXiv papers of 8-54 pages (lane REOPEN-3, an M5 Pro
+/// under load, two runs each), the first page 15-24 ms after the reopen's
+/// request against 127-364 ms from S₁ or S₀, every page 135-252 ms against
+/// 245-2,121 ms; a keystroke 6 s later as fast (13-26 ms), one 300 ms
+/// later, while the fills run, 18-1,832 ms against 25-1,125 ms. The first
+/// idle save writes 6-18 MB more (the rungs and the kept pages). Lane
+/// REOPEN measured the ladder losing below 200 pages (an arXiv paper's 51
+/// pages: 8.0 G instructions to open against 3.0 G) before the kept pages.
+pub const LADDER_MIN_PAGES: usize = 5;
+
+/// A reopen whose kept pages hold runs no fills for a document of this
+/// many pages or more (#3064: *Infinite Descent ×2*'s fills typeset 1,140
+/// pages, 472 G instructions). A shorter one's run in the background as a
+/// single S₁'s fill does, its pages already shown: without them its page
+/// checkpoints are the rungs alone, and the first keystroke after a reopen
+/// restarted at the rung before it, or S₀ (a 10-page paper's 6 s after the
+/// reopen showed its page in 1,036 ms against 20 ms after a fill).
+pub const LADDER_FILLS_BELOW: usize = 200;
+
+/// [`LADDER_FILLS_BELOW`], unless `FLASHTEX_S1_LADDER_FILLS_BELOW` gives
+/// another page count (0: never a fill after kept pages, as for a long
+/// document).
+pub fn ladder_fills_below() -> usize {
+    std::env::var("FLASHTEX_S1_LADDER_FILLS_BELOW")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(LADDER_FILLS_BELOW)
+}
 
 /// `auto`: about this many rungs, at least [`LADDER_MIN_SPACING`] pages
 /// apart.
@@ -1169,6 +1208,58 @@ pub fn remove_ladder_after(s1: &std::path::Path, page: usize) {
         if k > page {
             let _ = std::fs::remove_file(p);
         }
+    }
+}
+
+/// The header as encoded (`RungBase::head`) of the stored ladder's rung
+/// after `page` pages, beside S₁'s at `s1`, made up from the rung files'
+/// headers alone: the first rung's whole, each later one's difference from
+/// the rung before's, checked against its hash (lane mem-1: a host keeps
+/// none of them, 8-12 MB each on a 1,152-page book, and reads the one a
+/// save writes over).
+pub fn ladder_head(s1: &std::path::Path, page: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let mut prev: Option<(usize, Vec<u8>)> = None;
+    for (k, p) in ladder_files(s1) {
+        if k > page {
+            break;
+        }
+        let mut f = std::fs::File::open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let mut n = [0u8; 8];
+        f.read_exact(&mut n)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        let hlen = u64::from_le_bytes(n) as usize;
+        let mut buf = vec![0u8; hlen];
+        f.read_exact(&mut buf)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        let mut r = Reader::new(&buf);
+        let magic = Vec::<u8>::dec(&mut r)?;
+        let hb = if magic == MAGIC {
+            <[u64; 2]>::dec(&mut r)?;
+            let start = r.pos;
+            Head::dec(&mut r)?;
+            r.buf[start..r.pos].to_vec()
+        } else if magic == RUNG_MAGIC {
+            let b = u64::dec(&mut r)? as usize;
+            <[u64; 2]>::dec(&mut r)?;
+            let hash = <[u64; 2]>::dec(&mut r)?;
+            let ops = Vec::<DeltaOp>::dec(&mut r)?;
+            let Some((_, bh)) = prev.as_ref().filter(|(bp, _)| *bp == b) else {
+                return Err(format!("{}: not over the rung before", p.display()));
+            };
+            let hb = undelta(bh, &ops)?;
+            if crate::persist::hash128(&hb) != hash {
+                return Err(format!("{}: its header does not make up", p.display()));
+            }
+            hb
+        } else {
+            return Err(format!("{}: not an S1 rung", p.display()));
+        };
+        prev = Some((k, hb));
+    }
+    match prev {
+        Some((k, hb)) if k == page => Ok(hb),
+        _ => Err(format!("no stored rung after {page} pages")),
     }
 }
 
@@ -1375,11 +1466,7 @@ impl File {
         stop_at: Option<usize>,
     ) -> Result<(), String> {
         let h = &self.head;
-        // The images read since S₀ need no reader again, or S₁ would hold
-        // handles a new process does not have (`load_into`)
-        if img_enc(&h.rec.cstate) != img_enc(&s0_rec.cstate) {
-            h.rec.cstate.img.settled()?;
-        }
+        images_held(&h.rec, s0_rec)?;
         if h.key.build != super::engine_build() {
             return Err("S1 was saved by another engine build".into());
         }
@@ -1489,11 +1576,16 @@ impl File {
             match d {
                 Some(d) => std::fs::write(p, d).map_err(|e| format!("{p}: {e}"))?,
                 None if !pdf => continue,
-                None => std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(p)
-                    .and_then(|f| f.set_len(*len))
-                    .map_err(|e| format!("{p}: {e}"))?,
+                None => {
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(p)
+                        .and_then(|f| f.set_len(*len))
+                        .map_err(|e| format!("{p}: {e}"))?;
+                    // (cut to S₁'s length: no tail past it, which S₀'s
+                    // restore may have marked, `host::read_s0_keeping`)
+                    system::logical_settled(p);
+                }
             }
             system::stamp_output(p);
         }
