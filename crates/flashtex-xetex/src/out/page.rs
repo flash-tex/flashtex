@@ -2392,7 +2392,7 @@ fn dvi_to_bp(d: i32, mag: i32) -> Fx {
 
 /// A colour as dvipdfmx writes it: each value rounded to 0.001
 /// (pdfcolor.c's `ROUND(v, 0.001)`, as `special::rounded` has it).
-fn dpx_rounded(c: Col) -> Col {
+pub(super) fn dpx_rounded(c: Col) -> Col {
     Col(c
         .0
         .into_iter()

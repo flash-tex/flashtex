@@ -7,7 +7,8 @@
 //! wide box scaled to 40 bp, its corner (10, 20) at the reference point.
 //! The writer had reported the special as unknown and drawn nothing.
 //!
-//! Needs Ghostscript (`gs`); without it the test says so and passes.
+//! Needs Ghostscript (`gs`); without it the test says so and passes (the
+//! MetaPost picture's test needs none).
 
 use flashtex_pdf::reader::PdfFile;
 use std::process::Command;
@@ -115,36 +116,32 @@ fn psfile_is_converted_and_placed_as_xdvipdfmx_places_it() {
 }
 
 /// A MetaPost picture (`.mps`: xetex.def writes `PSfile=` for it too) is
-/// one xdvipdfmx draws itself (pdfximage.c's `check_for_mp`,
-/// `mps_include_page`), in the picture's own coordinates: TeX Live 2026
-/// puts this one's box at (72, 720) under the same `2 0 0 2 -20 -40 cm`,
-/// its form's /BBox `[10 20 30 30]`. Converted by Ghostscript (`-dEPSCrop`
-/// moves it to the origin) it landed at (52, 680). Not supported: not
-/// drawn, reported. (Review lane x-review-6.)
+/// one xdvipdfmx draws itself (pdfximage.c's `check_for_mp`, mpost.c's
+/// `mps_include_page`), in the picture's own coordinates, not converted by
+/// Ghostscript (whose `-dEPSCrop` would move it to the origin). TeX Live
+/// 2026's xetex + xdvipdfmx (`-z 0`, MacTeX 2026, 2026-12-25) on this
+/// input: the form `/BBox [10 20 30 30]`, its stream ` 0 G 0 g 1 0 0 RG 1 0
+/// 0 rg n 10 20 20 10 re f`, drawn under `1 0 0 1 72 720 cm` then `2 0 0 2
+/// -20 -40 cm`. The writer used to refuse the picture and draw nothing.
 #[test]
-fn a_metapost_picture_is_not_converted() {
-    if !have_gs() {
-        eprintln!("skipped: no Ghostscript (gs)");
-        return;
-    }
+fn a_metapost_picture_is_drawn_as_xdvipdfmx_draws_it() {
     let dir = std::env::temp_dir().join(format!("flashtex-xetex-mps-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("cfg/dvipdfmx")).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("t.tex"), INPUT.replace("r.eps", "r.mps")).unwrap();
     std::fs::write(
         dir.join("r.mps"),
-        EPS.replace("%%EndComments", "%%Creator: MetaPost 2.02\n%%EndComments"),
+        "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 10 20 30 30\n%%Creator: MetaPost 2.02\n\
+         %%EndComments\n1 0 0 setrgbcolor\n\
+         newpath 10 20 moveto 30 20 lineto 30 30 lineto 10 30 lineto closepath fill\n\
+         showpage\n%%EOF\n",
     )
     .unwrap();
-    std::fs::write(dir.join("cfg/dvipdfmx/dvipdfmx.cfg"), CFG).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
         .current_dir(&dir)
         .env("SOURCE_DATE_EPOCH", "0")
         .env("FORCE_SOURCE_DATE", "1")
         .env("FLASHTEX_RESOLVER", "cwd")
-        .env("TEXMFDIST", dir.join("cfg"))
-        .env_remove("TEXMFCONFIG")
-        .env_remove("TEXMFSYSCONFIG")
         .args(["-ini", "-interaction=nonstopmode", "t.tex"])
         .output()
         .expect("run flashtex-xetex");
@@ -153,9 +150,33 @@ fn a_metapost_picture_is_not_converted() {
     let pdf = PdfFile::parse(&bytes).unwrap();
     let pages = pdf.pages().unwrap();
     let content = String::from_utf8(pdf.page_content(pages[0]).unwrap()).unwrap();
-    assert!(
-        ctm_at_do(&content).is_none(),
-        "a converted MetaPost picture was drawn: {content}\n{stdout}"
+    assert_eq!(
+        ctm_at_do(&content),
+        Some([2.0, 0.0, 0.0, 2.0, 52.0, 680.0]),
+        "{content}\n{stdout}"
+    );
+    let res = pdf
+        .page_attr(pages[0], "Resources")
+        .and_then(|o| o.as_dict())
+        .expect("resources");
+    let xo = pdf
+        .get(res, "XObject")
+        .and_then(|o| o.as_dict())
+        .expect("XObject");
+    let f = xo.values().next().expect("the form");
+    let d = pdf.resolve(f).as_dict().unwrap();
+    let bbox: Vec<f64> = pdf
+        .get(d, "BBox")
+        .and_then(|o| o.as_array())
+        .unwrap()
+        .iter()
+        .map(|v| v.as_number().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(bbox, [10.0, 20.0, 30.0, 30.0]);
+    let data = String::from_utf8(pdf.decode_stream(f).unwrap()).unwrap();
+    assert_eq!(
+        data.trim_end(),
+        " 0 G 0 g 1 0 0 RG 1 0 0 rg n 10 20 20 10 re f"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -694,6 +694,16 @@ impl<M: Metrics> Builder<'_, M> {
         self.dpx_reset_fonts = true;
     }
 
+    /// The colour stack's top as `pdf_doc_begin_grabbing` writes it at a
+    /// form's start (fill, stroke).
+    fn grab_colors(&self) -> (Vec<f64>, Vec<f64>) {
+        let (f, s) = self
+            .doc
+            .color_current()
+            .unwrap_or((Col::black(), Col::black()));
+        (super::page::dpx_rounded(f).0, super::page::dpx_rounded(s).0)
+    }
+
     /// `pdf_dev_gsave`: ` q`, and the SAVE item made, dvipdfmx's own.
     fn dpx_gsave(&mut self) {
         self.dpx(b" q");
@@ -2143,11 +2153,12 @@ impl<M: Metrics> Builder<'_, M> {
             self.cur().unsupported(format!("image {f} not found"), None);
             return;
         };
-        let id = match postscript_as_pdf(&path, self.doc.filter_version()).and_then(|path| {
-            self.doc
-                .images
-                .load(&f, &path, t.page.unwrap_or(1), t.pagebox.unwrap_or(0))
-        }) {
+        let id = match postscript_as_pdf(&path, self.doc.filter_version(), self.grab_colors())
+            .and_then(|path| {
+                self.doc
+                    .images
+                    .load(&f, &path, t.page.unwrap_or(1), t.pagebox.unwrap_or(0))
+            }) {
             Ok(id) => id,
             Err(e) => {
                 self.doc.diag(e.clone());
@@ -2553,7 +2564,7 @@ impl<M: Metrics> Builder<'_, M> {
         let f = String::from_utf8_lossy(file).into_owned();
         let path = flashtex_engine::system::find_file(&f, flashtex_engine::resolver::Format::Pict);
         let loaded = match path {
-            Some(path) => postscript_as_pdf(&path, self.doc.filter_version())
+            Some(path) => postscript_as_pdf(&path, self.doc.filter_version(), self.grab_colors())
                 .and_then(|path| self.doc.images.load(&f, &path, 1, 0)),
             None => Err(format!("Failed to read image file: {f}")),
         };
@@ -2655,19 +2666,20 @@ impl<M: Metrics> Builder<'_, M> {
 
 /// A picture xdvipdfmx converts (PostScript, [`super::eps`]) as the
 /// converted PDF's path; any other picture's path as it is.
-fn postscript_as_pdf(path: &str, version: (u32, u32)) -> Result<String, String> {
+fn postscript_as_pdf(
+    path: &str,
+    version: (u32, u32),
+    (fill, stroke): (Vec<f64>, Vec<f64>),
+) -> Result<String, String> {
     use std::io::Read;
     let mut head = Vec::new();
     std::fs::File::open(path)
         .and_then(|f| f.take(16 << 10).read_to_end(&mut head))
         .map_err(|e| format!("cannot read {path}: {e}"))?;
     if super::eps::is_metapost(&head) {
-        // xdvipdfmx draws it itself, in its own coordinates: converted, it
-        // would land offset by its bounding box's corner (review lane
-        // x-review-6)
-        Err(format!(
-            "MetaPost picture {path}: xdvipdfmx draws it itself (mps_include_page), not supported"
-        ))
+        // xdvipdfmx draws it itself, in its own coordinates (gs would move
+        // its bounding box's corner to the origin)
+        super::mpost::convert(path, &fill, &stroke)
     } else if super::eps::is_postscript(&head) {
         super::eps::convert(path, version)
     } else {
