@@ -2391,7 +2391,8 @@ impl<M: Metrics> Builder<'_, M> {
         gs_in.extend_from_slice(b" showpage\n");
         let content = super::pst::distill(&gs_in, self.doc.filter_version()).and_then(|path| {
             let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
-            let pdf = flashtex_pdf::reader::PdfFile::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
+            let pdf =
+                flashtex_pdf::reader::PdfFile::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
             let pages = pdf.pages().map_err(|e| format!("{path}: {e}"))?;
             let page = pages.first().ok_or_else(|| format!("{path}: no page"))?;
             pdf.page_content(page).map_err(|e| format!("{path}: {e}"))
