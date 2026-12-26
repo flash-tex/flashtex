@@ -448,7 +448,7 @@ impl Globals {
     pub fn rs_the_direct(&mut self) {
         let m = self.cur_chr;
         if self.cur_cmd == register
-            && (m < mem_bot || m > lo_mem_stat_max)
+            && !(mem_bot..=lo_mem_stat_max).contains(&m)
             && self.mem[m as usize].hh().b0() < 16
         {
             self.host.rs.confine = true;
@@ -879,12 +879,17 @@ pub fn first_touch(
         .map(|(i, _)| i)
 }
 
+/// One marked list's rewrite (`digit_spans`): the first and last record
+/// that hold it, and its digits' nodes with their new tokens.
+pub type DigitSpan = (usize, usize, Vec<(i32, i32)>);
+
 /// The jump's rewrite of the marks' digits: for each marked list of the
 /// kept records `recs` (the convergence point's first) that holds a value
 /// the shifts change, the records it lives in (the first and last of a run
 /// of records that hold it) and its digits' nodes with their tokens in the
 /// new numbering.
-pub fn digit_spans(recs: &[Rec], shifts: &[Shift]) -> Vec<(usize, usize, Vec<(i32, i32)>)> {
+
+pub fn digit_spans(recs: &[Rec], shifts: &[Shift]) -> Vec<DigitSpan> {
     let holds = |r: &Rec, t: &Taint| {
         r.taints
             .binary_search_by_key(&t.head, |u| u.head)
