@@ -9601,6 +9601,9 @@ impl Session {
         stop_at: Option<usize>,
         reason: Option<String>,
     ) -> Result<Report, String> {
+        if self.opts.debug {
+            eprintln!("[incr] pass {} runs cold: {reason:?}", self.pass);
+        }
         self.touched_from = 0;
         // (a run from the format: its memory is a scratch run's)
         crate::pdftex::set_garbage(false);
@@ -11647,6 +11650,10 @@ fn thin(
     stop: &mut dyn FnMut() -> bool,
 ) -> bool {
     let (aux_done, aux_point) = (g.layer().aux_done, g.layer().aux_point);
+    // (`\document`'s checkpoint before its `.aux` lookup, where
+    // `Session::arm_window` restarts: the `.aux` point of a first compile
+    // that found no `.aux`, which a later pass's `.aux` point replaces)
+    let arm_ck = g.layer().arm_ck;
     // the last page's checkpoint: where `\end{document}` re-runs from
     let last_page = pages.iter().max_by_key(|(_, &j)| j).map(|(&c, _)| c);
     // ... and the newest checkpoint after it, inside `\end{document}`,
@@ -11685,6 +11692,7 @@ fn thin(
             || keep_also.contains(&id)
             || Some(id) == aux_done
             || Some(id) == aux_point
+            || Some(id) == arm_ck
             || Some(id) == last_page
             || Some(id) == end_ck
             || preamble.contains(&id)
@@ -11737,6 +11745,7 @@ fn thin(
                 || keep_also.contains(&id)
                 || Some(id) == aux_done
                 || Some(id) == aux_point
+                || Some(id) == arm_ck
                 || Some(id) == last_page
                 || Some(id) == end_ck
                 || preamble.contains(&id)
