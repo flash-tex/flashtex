@@ -1322,9 +1322,22 @@ impl Fonts {
                     advances: Arc::new(Vec::new()),
                     vmetrics: None,
                 },
-                // pdf_font_findresource's last resort for a font with no
-                // map entry: its PK bitmaps (pdffont.c)
+                // pdf_font_findresource with no map entry (pdffont.c): the
+                // TFM's name is the font file, a Type 1 program with its
+                // built-in encoding if there is one, else (the last
+                // resort) the PK bitmaps
                 Ok(None) => {
+                    // (kpathsea's `type1 fonts` suffix; a `.pfa` is no
+                    // Type 1 program to dpx_find_type1_file)
+                    let pfb = format!("{tfm}.pfb");
+                    if flashtex_engine::system::find_file(&pfb, Format::Type1).is_some() {
+                        let e = super::fontmap::MapEntry {
+                            tfm: t.name.clone(),
+                            font_file: Some(pfb.into_bytes()),
+                            ..Default::default()
+                        };
+                        return self.load_entry(t, e);
+                    }
                     let why = format!("TFM font {tfm}: no font map entry");
                     self.load_pk(t, &tfm, &tfm, None, why)
                 }
@@ -1455,6 +1468,12 @@ impl Fonts {
             let why = format!("TFM font {tfm}: no font map entry");
             return self.load_pk(t, &tfm, &tfm, None, why);
         };
+        self.load_entry(t, e)
+    }
+
+    /// The font program map entry `e` names for a TFM font.
+    fn load_entry(&mut self, t: &TfmDef, e: super::fontmap::MapEntry) -> Loaded {
+        let tfm = String::from_utf8_lossy(&t.name).into_owned();
         let Some(ff) = e
             .font_file
             .as_ref()

@@ -72,6 +72,11 @@ fn save_when_idle() -> std::time::Duration {
     std::time::Duration::from_millis(ms)
 }
 
+/// How long the engine thread waits for another request before it gives
+/// back a fresh run's zero pages (`Engine::release_zero_pages`): long enough
+/// for the S₀ save the host asks for after the run to come first.
+const ZERO_PAGES_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+
 type Dirs = Vec<(PathBuf, Option<super::spare::Ident>)>;
 
 /// The fonts' catalog, kept while the font directories are unchanged (the
@@ -309,6 +314,18 @@ impl Shared {
                                 save(&mut engine, &|| false);
                                 break;
                             }
+                        }
+                    } else if engine.zero_pages_due() {
+                        // (a fresh run's zero pages, given back when no
+                        // request comes for a while, after the save above:
+                        // the wait leaves time for the host to ask for it)
+                        match rx.recv_timeout(ZERO_PAGES_AFTER) {
+                            Ok(r) => r,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                engine.release_zero_pages();
+                                continue;
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         }
                     } else {
                         match rx.recv() {

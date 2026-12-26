@@ -600,6 +600,12 @@ pub trait FuzzHost {
     fn start_cached(&self, _tag: &str, _cache: &Path) -> Option<(Box<dyn std::any::Any>, PathBuf)> {
         None
     }
+    /// Lane REOPEN-3: whether each seed's reopens must go on from a stored
+    /// S₁ or rung at least once (a reopen fuzz that only ever reopened from
+    /// S₀ passed for weeks without testing S₁).
+    fn wants_s1(&self) -> bool {
+        false
+    }
 }
 
 /// Lane REOPEN: the step before which a reopen fuzz reopens the document
@@ -2327,6 +2333,10 @@ struct FuzzStats {
     tools_wanted: bool,
     baseline_tools: usize,
     tools: usize,
+    /// Lane REOPEN-3: the reopens, and those that went on from a stored S₁
+    /// or rung (DONE's `s1_pages`).
+    reopens: usize,
+    from_s1: usize,
 }
 
 /// Replay `steps` on a fresh copy of `src` in a fresh host: `Err` names the
@@ -2414,6 +2424,8 @@ fn fuzz_replay(
             view = View::default();
             id += 1;
             let (mode, o, _) = fuzz_cycle(&mut c, &mut view, &request(id), tools);
+            stats.reopens += 1;
+            stats.from_s1 += o.done.int_field("s1_pages").is_some() as usize;
             if std::env::var_os("FLASHTEX_FUZZ_TRACE").is_some() {
                 eprintln!(
                     "edit fuzz:   {tag} reopen: {mode} {} s1 {:?} {:?}",
@@ -2458,6 +2470,8 @@ fn fuzz_replay(
                 view = View::default();
                 id += 1;
                 let (mode, o, _) = fuzz_cycle(&mut c, &mut view, &request(id), tools);
+                stats.reopens += 1;
+                stats.from_s1 += o.done.int_field("s1_pages").is_some() as usize;
                 if std::env::var_os("FLASHTEX_FUZZ_TRACE").is_some() {
                     eprintln!(
                         "edit fuzz:   {tag} reopen again: {mode} {} s1 {:?} {:?}",
@@ -2906,6 +2920,7 @@ pub fn run(fh: &dyn FuzzHost, roots: &[PathBuf], defaults: &[&str]) {
     let mut failures = vec![];
     for seed in first..first + seeds {
         let (failed, mut live) = (failures.len(), 0);
+        let (mut reopens, mut from_s1) = (0, 0);
         // (the seed's documents with tools, and their tool runs that
         // succeeded after an edit)
         let (mut tool_docs, mut tools_ok) = (0, 0);
@@ -2949,6 +2964,8 @@ pub fn run(fh: &dyn FuzzHost, roots: &[PathBuf], defaults: &[&str]) {
                 )),
                 Ok(st) => {
                     live += st.live;
+                    reopens += st.reopens;
+                    from_s1 += st.from_s1;
                     tool_docs += st.tools_wanted as usize;
                     tools_ok += st.tools;
                 }
@@ -2977,6 +2994,11 @@ pub fn run(fh: &dyn FuzzHost, roots: &[PathBuf], defaults: &[&str]) {
         if failures.len() == failed && live == 0 {
             failures.push(format!(
                 "seed {seed}: no step of {docs:?} compiled incrementally and ok with pages: the seed tested only error states"
+            ));
+        }
+        if failures.len() == failed && fh.wants_s1() && reopens > 0 && from_s1 == 0 {
+            failures.push(format!(
+                "seed {seed}: none of the {reopens} reopens of {docs:?} went on from a stored S1 or rung: the seed tested only reopens from S0"
             ));
         }
         // (a fuzzed .bib may make bibtex fail, on both sides alike; but a
