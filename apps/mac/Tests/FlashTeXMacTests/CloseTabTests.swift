@@ -1,4 +1,5 @@
 import AppKit
+import HostedWindows
 import XCTest
 @testable import FlashTeXMac
 
@@ -54,7 +55,7 @@ final class CloseTabTests: XCTestCase {
         XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
         _ = await m.project.openDocument("ch1.tex", role: .included(from: "main.tex"))
         m.project.switchDocument(to: "ch1.tex")
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled, .closable], backing: .buffered, defer: true)
+        let window = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled, .closable], defer: true)
         window.isReleasedWhenClosed = false
         windows.attach(window, to: id)
         final class Count: @unchecked Sendable { var n = 0 }
