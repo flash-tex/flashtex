@@ -2615,6 +2615,33 @@ the first place, spans on, driven and counted as in §19.21 (less the noise name
 At the second place DSP's first key costs 1.6% less and M3P21's 3.5%; DSP's first revert 1.5%.
 Every other compile moves by at most 0.1%, except tikz4n's, of 0.25 G each: −0.8% to +0.8%.
 
+### 19.23 Calls at a cell's start: `\ignorespaces`' look-ahead offers them (2026-12-26)
+
+An array or tabular cell's u-template ends in `\ignorespaces` (LaTeX's `l`, `c` and `r` columns
+put it before the cell's `#`), and `\ignorespaces` reads on with its own `get_x_token` loop until a token that is not a
+space (tex.web §1045, §406). A picture or a registered macro at the cell's start was expanded by that
+loop, not by `big_switch`'s `get_x_token`, so it was never offered (`bm_at_switch` false). LaTeX's
+`\begin` is `\protected`, which does not stop `get_x_token`. A table of tikz pictures (the tikz
+paper's figures put `\begin{tikzpicture}` in `tabular` cells) was typeset in full at every key.
+
+The loop now runs with `bm_at_switch` set and `bm_in_ign` on (changes/boxmemo.ch). There two things
+differ from `big_switch`, so such a call is keyed apart (`Context::ign`):
+
+- the body's spaces before its first command are skipped, not run;
+- the body's first command ends the loop, and the rest of the body runs in `main_control`; a body
+  that runs no command leaves the loop reading on past the call.
+
+A recording notes whether its normal path ran a command (`Entry::commanded`, set at
+`flashtex_bm_command`). A replay of such a call sets `bm_ign_stop`, and the loop stops at its next
+test whatever the token is, as `main_control` would have taken the token after the body. A call that
+ran no command leaves the loop going. After the stop the rest of that `get_x_token` is
+`big_switch`'s, so further offers there are not `ign`. The full verifier replays at the normal path's
+end, after restoring the admission point, which was inside the loop: `Scratch` carries both flags
+from the normal path, where the run goes on.
+
+Tests: `calls_after_ignorespaces_replay_there` (a registered macro whose body starts with a space,
+with and without a command after it, and a picture, after `\ignorespaces` and at `big_switch`).
+
 ## 20. Review 2026-11-01: four state reads no key held (lane REVIEW-BOXMEMO)
 
 An adversarial pass over the state a recorded call can read found four reads that §3's key did not
