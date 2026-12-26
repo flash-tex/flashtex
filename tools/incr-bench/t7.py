@@ -489,9 +489,14 @@ def is_settled(doc, name):
     return kind == 'letter' and 'kinds' in REAL['docs'].get(doc, {}).get('sites', {}).get(site, {})
 
 
-def settled_budget(doc, name):
-    """What a settled key may cost at a cold place, in place of pr_gate's budgets."""
-    return REAL['docs'][doc]['sites'][name.partition('@')[2]].get('settled', {}) if is_settled(doc, name) else {}
+def place_budget(doc, name):
+    """A cold place's budgets in place of pr_gate's: a settled key's own; a first key's pages, two
+    more than a settled key needs there (how far an edit's changes reach is the place's), with
+    pr_gate's instructions."""
+    s = REAL['docs'][doc]['sites'].get(name.partition('@')[2], {}).get('settled', {})
+    if is_settled(doc, name):
+        return s
+    return dict(rerun_pages_max=s['rerun_pages_max'] + 2) if name.startswith('first@') and s else {}
 
 
 def warm_ups(doc, name):
@@ -726,7 +731,7 @@ def real_fields(d, name, hosts=()):
     instr = instr_m('edited_instr_k')
     out = dict(real=True, oracle_pages=d['real'].get('oracle_pages'), gate=d['real'].get('gate', 'wall'),
                # (the budgets in force now)
-               pr_gate={**(REAL.get('pr_gate') or d['real'].get('pr_gate', {})), **settled_budget(d['doc'], name)})
+               pr_gate={**(REAL.get('pr_gate') or d['real'].get('pr_gate', {})), **place_budget(d['doc'], name)})
     if hosts:  # (a letter@ row: one DONE per keystroke; a typing@ row's compiles are superseded)
         out.update(rerun_pages=stats([x['rerun_pages'] if x.get('rerun_pages') is not None else x.get('typeset_pages') or 0
                                       for x in hosts]),

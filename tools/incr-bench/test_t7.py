@@ -344,6 +344,19 @@ class ColdPlaceTests(unittest.TestCase):
         self.assertEqual(len(fails), 1)
         self.assertIn('first@cold-a: re-typeset up to 17 pages', fails[0])
 
+    def test_a_first_key_may_reach_two_pages_further_than_a_settled_one(self):
+        p = t7.REAL['docs']['infdesc-x2']['sites']['cold-x2-modular']['settled']['rerun_pages_max']
+        def fails(pages, m):
+            k = dict(key=0, edited_page_ms=5.0, first_page_ms=5.0, done_ms=9.0, complete=True, by=10,
+                     host=dict(converged_at=1, typeset_pages=pages, rerun_pages=pages, stages=dict(to_edited_instr_k=m * 1e3)))
+            d = dict(doc='infdesc-x2', pages=1152, rss_peak=1, real=dict(target_ms=20.0, oracle_pages=1152, gate='counted'),
+                     phases={'first@cold-x2-modular': dict(keys=[k], load=[1, 1])})
+            return t7.verdict(t7.summarise([d]), None)
+        budget = t7.REAL['pr_gate']['to_edited_instr_m_max']
+        self.assertEqual(fails(p + 2, budget), [])
+        self.assertIn(f'up to {p + 3} pages > {p + 2}', fails(p + 3, budget)[0])
+        self.assertIn(f'up to {budget + 1} M', fails(p, budget + 1)[0])  # (never a settled key's instructions limit, nor none)
+
     def settled(self, costs, gate='counted'):
         """letter@cold-x2-modular with these (pages, M instructions) per key."""
         keys = [dict(key=k, edited_page_ms=5.0, first_page_ms=5.0, done_ms=9.0, complete=True, by=10 + k,
