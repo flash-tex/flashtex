@@ -938,7 +938,7 @@ pub(crate) struct Engine {
     /// is as the host left it.
     written: Written,
     /// The last `ATTEND` still to act on (`Engine::attend`).
-    attention: Option<(Arc<Conn>, incr::Place)>,
+    attention: Option<(Arc<Conn>, incr::Place, u64)>,
 }
 
 type Written = HashMap<PathBuf, (crate::system::StatSig, Arc<Vec<u8>>)>;
@@ -1071,12 +1071,15 @@ impl Engine {
                         server::send_json(&conn.out, kind::PROFILE, &j);
                     }
                 }
-                Req::Attend { conn, place } => self.attention = Some((conn, place)),
+                Req::Attend { conn, place, n } => self.attention = Some((conn, place, n)),
                 Req::Compile { conn, req, t0 } => {
                     conn.queued.fetch_sub(1, Ordering::SeqCst);
                     // (its offset was in the text before this compile's
-                    // edits; the client says where the caret is again)
-                    self.attention = None;
+                    // edits, which say where the user is now; one with none
+                    // moves nobody)
+                    if has_edits(&req) {
+                        self.attention = None;
+                    }
                     let c = conn.clone();
                     self.compile(conn, req, t0, None);
                     // DONE is out: prepare the next keystroke's restore
@@ -1113,13 +1116,12 @@ impl Engine {
     /// (`incr::Session::attend`), unless a compile waits or the document's
     /// is not over: then after it. Whether it ran the engine.
     fn attend(&mut self) -> bool {
-        let settled = |d: &Doc| {
-            !d.tools.running && d.tools.deferred.is_none() && !d.session.is_paused()
-        };
+        let settled =
+            |d: &Doc| !d.tools.running && d.tools.deferred.is_none() && !d.session.is_paused();
         let Some(doc) = self.doc.as_mut().filter(|d| settled(d)) else {
             return false;
         };
-        let Some((conn, place)) = self.attention.take() else {
+        let Some((conn, place, n)) = self.attention.take() else {
             return false;
         };
         // (a client whose last compile was another document's)
@@ -1132,18 +1134,19 @@ impl Engine {
         }
         let _busy = crate::busy::enter(crate::busy::Part::Prepare);
         let c = conn.clone();
-        let done = doc.session.attend(
-            &place,
-            Rc::new(move || c.queued.load(Ordering::SeqCst) > 0),
-        );
+        let newer =
+            move || c.queued.load(Ordering::SeqCst) > 0 || c.attends.load(Ordering::SeqCst) != n;
+        let done = doc.session.attend(&place, Rc::new(newer.clone()));
         match done {
             Ok(a) => {
                 if self.cfg.opts.debug {
                     eprintln!("[incr] attend {place:?}: {a:?}");
                 }
                 if !matches!(a, incr::Attended::Stopped) {
-                    doc.session
-                        .prepare_next(&mut || conn.queued.load(Ordering::SeqCst) > 0);
+                    doc.session.prepare_next(&mut || newer());
+                } else if conn.queued.load(Ordering::SeqCst) > 0 {
+                    // (again after the compile, if that has no edits)
+                    self.attention = Some((conn, place, n));
                 }
                 matches!(a, incr::Attended::Prepared { .. })
             }
@@ -1575,12 +1578,7 @@ impl Engine {
             // Edits before the document has converged (DESIGN.md §5.4): a
             // user's compile may run a provisional first pass, whose pages
             // go out at once, marked stale.
-            let edited = ["edits", "buffers"].iter().any(|k| {
-                req.get(k)
-                    .and_then(Json::as_array)
-                    .is_some_and(|a| !a.is_empty())
-            });
-            doc.session.set_user_edit(cause.is_none() && edited);
+            doc.session.set_user_edit(cause.is_none() && has_edits(req));
             let live = self.live.clone();
             doc.session
                 .set_on_provisional(Some(std::rc::Rc::new(move || {
@@ -3041,6 +3039,15 @@ fn give_back_free_memory() {
             unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
         }
     }
+}
+
+/// Whether a `COMPILE` changes the text.
+fn has_edits(req: &Json) -> bool {
+    ["edits", "buffers"].iter().any(|k| {
+        req.get(k)
+            .and_then(Json::as_array)
+            .is_some_and(|a| !a.is_empty())
+    })
 }
 
 /// Write the `buffers` (whole files) and `edits` (byte splices) of a

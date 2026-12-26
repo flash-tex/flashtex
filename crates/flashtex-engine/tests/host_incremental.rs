@@ -10466,3 +10466,94 @@ fn a_cold_pass_notes_only_its_own_missing_fonts() {
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// `ATTEND` over the socket: the first key at a place the client named
+/// restarts on its own page, also when a compile without edits came right
+/// after it (it moves nobody; the place was dropped with it) and when the
+/// client named another place just before (the newer one stops it). Every
+/// page the client holds equals a scratch compile's.
+#[test]
+fn the_first_key_at_an_attended_place_restarts_on_its_page() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-attend");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    std::fs::write(proj.join(main), article(60)).unwrap();
+    let far = [
+        ("FLASHTEX_DENSE", "1"),
+        ("FLASHTEX_FAR", "2"),
+        ("FLASHTEX_SEGMENT_S", "0"),
+    ];
+    let host = start_host_env("a", &far);
+    let scratch = start_host("b");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..5 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, main));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let text = std::fs::read_to_string(proj.join(main)).unwrap();
+    // a word of a prose line about `at` of the way down
+    let place = |at: f64| -> u64 {
+        let from = (text.len() as f64 * at) as usize;
+        let mut offset = 0;
+        for l in text.split_inclusive('\n') {
+            let prose = l.split(' ').count() > 6 && !l.starts_with('%') && !l.starts_with('\\');
+            if offset >= from && prose {
+                return (offset + 3) as u64;
+            }
+            offset += l.len();
+        }
+        panic!("no prose line after {at}");
+    };
+    let key = |c: &mut Client, view: &mut View, id: i64, offset: u64, insert: &str| {
+        let mut r = req(id, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: main.into(),
+            offset,
+            delete: u64::from(insert.is_empty()),
+            insert: insert.into(),
+        }];
+        compile(c, view, &r).done
+    };
+    for (round, at) in [0.35, 0.55, 0.75].into_iter().enumerate() {
+        // away from it, and the text as it was again
+        for insert in ["q", ""] {
+            id += 1;
+            key(&mut c, &mut view, id, place(0.02), insert);
+        }
+        if round == 2 {
+            c.attend(0, Some((main, place(0.9)))).unwrap();
+        }
+        c.attend(0, Some((main, place(at)))).unwrap();
+        if round == 1 {
+            id += 1;
+            compile(&mut c, &mut view, &req(id, &proj, &out, main));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        id += 1;
+        let done = key(&mut c, &mut view, id, place(at), "q");
+        assert_eq!(
+            done.get("restart_mid_page").and_then(Json::as_bool),
+            Some(true),
+            "round {round}: {done}"
+        );
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("a{round}"));
+        let what = format!("attended round {round}");
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+        id += 1;
+        key(&mut c, &mut view, id, place(at), "");
+    }
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -176,6 +176,8 @@ pub(crate) struct Conn {
     /// one is waiting, the running compile's later output is not sent (the
     /// newer compile sends what is current then).
     pub queued: AtomicU64,
+    /// `ATTEND`s read: a newer one stops what the one before prepares.
+    pub attends: AtomicU64,
     /// Compile ids the client cancelled.
     pub cancelled: Mutex<HashSet<i64>>,
     /// The client's protocol minor version (from its HELLO).
@@ -273,6 +275,8 @@ pub(crate) enum Req {
     Attend {
         conn: Arc<Conn>,
         place: crate::incr::Place,
+        /// Its number (`Conn::attends`).
+        n: u64,
     },
     /// The external tools' worker is done (`super::external`).
     ToolsDone {
@@ -1011,6 +1015,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
         id,
         out: out.clone(),
         queued: AtomicU64::new(0),
+        attends: AtomicU64::new(0),
         cancelled: Mutex::new(HashSet::new()),
         minor,
         diag,
@@ -1120,9 +1125,11 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
             kind::ATTEND => {
                 // (a malformed one asks for nothing: it has no reply)
                 if let Some(place) = j.as_ref().and_then(attended_place) {
+                    let n = conn.attends.fetch_add(1, Ordering::SeqCst) + 1;
                     let _ = tx.send(Req::Attend {
                         conn: conn.clone(),
                         place,
+                        n,
                     });
                 }
             }
@@ -1145,9 +1152,7 @@ fn attended_place(j: &Json) -> Option<crate::incr::Place> {
             path: path.to_string(),
             offset: u64::try_from(offset).ok()?,
         }),
-        None => Some(Place::Page(
-            usize::try_from(j.int_field("viewport")?).ok()?,
-        )),
+        None => Some(Place::Page(usize::try_from(j.int_field("viewport")?).ok()?)),
     }
 }
 
