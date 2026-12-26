@@ -1560,6 +1560,8 @@ pub fn configure(mut o: RunOptions) {
     if let Some(r) = RESOLVER.lock().unwrap().as_mut() {
         r.run_starts();
     }
+    // (a run from a checkpoint puts its notes back: `set_missfont`)
+    set_missfont(&[]);
 
     // get_input_file_name: a plain file name as the first argument.
     let mut main_input_file = None;
@@ -1990,11 +1992,7 @@ pub fn with_resolver_for<T>(prog: &str, f: impl FnOnce(&mut dyn FileResolver) ->
     let mut g = RESOLVER.lock().unwrap();
     let r = g.get_or_insert_with(|| {
         crate::lookupproof::resolver_changed();
-        let mut r = crate::resolver::default_resolver(prog, ENGINE_NAME);
-        if DEFER_MEMO.load(std::sync::atomic::Ordering::Relaxed) {
-            r.defer_memo(true);
-        }
-        r
+        new_resolver(prog)
     });
     crate::lookupproof::process_resolver(r.as_ref());
     f(r.as_mut())
@@ -2005,11 +2003,7 @@ pub(crate) fn with_resolver<T>(f: impl FnOnce(&mut dyn FileResolver) -> T) -> T 
     let mut g = RESOLVER.lock().unwrap();
     let r = g.get_or_insert_with(|| {
         crate::lookupproof::resolver_changed();
-        let mut r = crate::resolver::default_resolver(&prog, ENGINE_NAME);
-        if DEFER_MEMO.load(std::sync::atomic::Ordering::Relaxed) {
-            r.defer_memo(true);
-        }
-        r
+        new_resolver(&prog)
     });
     crate::lookupproof::process_resolver(r.as_ref());
     f(r.as_mut())
@@ -2040,6 +2034,36 @@ pub fn defer_lookup_memo(on: bool) {
 
 /// Inside [`defer_lookup_memo`]'s span.
 static DEFER_MEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A resolver for program name `prog`, its lookup memo as the process has
+/// it now ([`defer_lookup_memo`], [`lookup_memo_off`]).
+fn new_resolver(prog: &str) -> Box<dyn FileResolver> {
+    let mut r = crate::resolver::default_resolver(prog, ENGINE_NAME);
+    if NO_MEMO.load(std::sync::atomic::Ordering::Relaxed) {
+        r.memo_off();
+    } else if DEFER_MEMO.load(std::sync::atomic::Ordering::Relaxed) {
+        r.defer_memo(true);
+    }
+    r
+}
+
+/// The lookup memo off for the rest of the process
+/// (`FileResolver::memo_off`): the engine run once, as pdfTeX on the command
+/// line and each pass of the host's export (`flashtex-initex`, and
+/// `flashtex-host` invoked as `pdftex`). Its entries serve only the compiles
+/// after the one that made them, and a process like that has none; making
+/// them listed every directory each lookup searched, about a tenth of a
+/// short paper's pass. Nothing else reads an entry, so what the run computes
+/// is the same.
+pub fn lookup_memo_off() {
+    NO_MEMO.store(true, std::sync::atomic::Ordering::Relaxed);
+    if RESOLVER.lock().unwrap().is_some() {
+        with_resolver(|r| r.memo_off());
+    }
+}
+
+/// [`lookup_memo_off`] was called.
+static NO_MEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `kpse_invocation_name`: what pdfTeX's C parts name the program in their
 /// warnings, `argv[0]` as the program was invoked (a path, if it was run by
@@ -2603,6 +2627,19 @@ pub fn getc(f: &mut ByteFile) -> i32 {
 
 /// `kpse_find_file(name, format, must_exist)` as web2c's `open_input` asks
 /// it; a file an mktex script made is recorded as an external effect.
+///
+/// A script that ran and made nothing (a font that is really missing:
+/// mktextfm finds no METAFONT source) is no external effect: TeX Live runs
+/// it again in every compile, and it makes nothing again while the trees
+/// it searched are as they were. The lookup is an input like any lookup
+/// that finds nothing, depending on the directories its search and the
+/// script's own lookups list (`FileResolver::lookup_dirs`): a font
+/// installed later changes one of them, and the next compile looks again.
+/// As an effect it was a barrier, and every compile of a document naming
+/// such a font ran from the start, mktextfm included. What it leaves is
+/// kpathsea's line in `missfont.log`, which the run keeps (`MISSFONT`,
+/// with each checkpoint) and notes again as it ends where a restore
+/// skipped the lookup (`settle_missfont`).
 fn resolve_ex(name: &str, format: Format, must_exist: bool) -> Option<String> {
     // Confined: a refused name is not even looked up (no mktex script runs
     // for it), and is noted (`\pdfobj file`, `\font`, a map line's font
@@ -2612,8 +2649,12 @@ fn resolve_ex(name: &str, format: Format, must_exist: bool) -> Option<String> {
         return None;
     }
     let (found, made, deps) = with_resolver(|r| {
-        let (found, made) = r.find_ex(name, format, must_exist);
-        // (a file an mktex script made is a barrier: nothing to depend on)
+        let (found, ran) = r.find_ex(name, format, must_exist);
+        // (a file an mktex script made is a barrier: nothing to depend on;
+        // so is a failure whose note in missfont.log could not be read)
+        let notes = r.missfont_notes();
+        let made = ran && (found.is_some() || notes.is_none());
+        note_missfont(notes.as_deref());
         let deps = (recording_reads() && !made)
             .then(|| r.lookup_dirs(name, format, Some(must_exist), found.as_deref()));
         (found, made, deps)
@@ -2643,7 +2684,12 @@ pub fn find_pk(name: &str, dpi: u32) -> Option<crate::resolver::PkGlyph> {
     if refused_name(name, Format::Pk) {
         return None;
     }
-    let g = with_resolver(|r| r.find_pk(name, dpi, true)).filter(|g| pk_confined_ok(name, g));
+    let (g, notes) = with_resolver(|r| (r.find_pk(name, dpi, true), r.missfont_notes()));
+    let g = g.filter(|g| pk_confined_ok(name, g));
+    note_missfont(notes.as_deref());
+    if notes.is_none() {
+        record_effect("mktex", format!("{name}.{dpi}pk").as_bytes());
+    }
     let path = g.as_ref().map(|g| g.path.to_string_lossy().into_owned());
     read_set_lookup(
         &format!("{name}.{dpi}pk"),
@@ -3084,6 +3130,83 @@ pub fn disk_hash(p: &str) -> Option<[u64; 2]> {
     std::fs::read(crate::os::name_path(p))
         .ok()
         .map(|d| crate::persist::hash128(&d))
+}
+
+/// `EFFECT_SEQ` when the current compile began (`commands_stale_now`): an
+/// effect numbered below it is an earlier compile's.
+static FRESH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A compile begins: every command recorded so far is an earlier
+/// compile's, run on the files as they were then
+/// ([`stale_command_before`]).
+pub fn commands_stale_now() {
+    use std::sync::atomic::Ordering::Relaxed;
+    FRESH_SEQ.store(EFFECT_SEQ.load(Relaxed), Relaxed);
+}
+
+/// The first command among the first `effects` external effects that an
+/// earlier compile ran and that is not shown to give what it gave then
+/// (`None`: there is none). A command reads what no journal lists (bibtex
+/// a `.bib`, a pipe whatever its program reads): a restore to a checkpoint
+/// taken after it keeps what it did then, where a run from scratch runs it
+/// on the files as they are now (DESIGN.md §4.5: an executed command is an
+/// L3 barrier; the preamble's make S₀ fail its key, `host::Key`). Shown to
+/// give the same: the in-process makeindex whose style lookups and reads of
+/// files the runs do not write are the same now (`ToolMemo`; the runs'
+/// own files are the restore's), and minted's `latexminted config`,
+/// `cleanconfig` and `cleantemp` (`shellmemo::kept`: what they read is
+/// the environment, and the scratch files they make and remove within the
+/// run, `ReadLog::scratch`). The clock reads and mktex's font files are
+/// left alone: a run from scratch reads another clock, and a made font is
+/// read through the journal.
+pub fn stale_command_before(effects: usize) -> Option<String> {
+    let fresh = FRESH_SEQ.load(std::sync::atomic::Ordering::Relaxed);
+    let fx = EXTERNAL_EFFECTS.lock().unwrap();
+    fx.iter()
+        .take(effects)
+        .filter(|e| e.seq < fresh && matches!(e.kind, "write18" | "pipe-in" | "pipe-out"))
+        .find_map(|e| {
+            let cmd = || String::from_utf8_lossy(&e.command).into_owned();
+            if crate::shellmemo::kept(&e.command) {
+                return None;
+            }
+            match &e.memo {
+                Some(m) => tool_inputs_changed(m).map(|why| format!("{}: {why}", cmd())),
+                None => Some(format!(
+                    "{} `{}` of an earlier compile read what no journal lists",
+                    e.kind,
+                    cmd()
+                )),
+            }
+        })
+}
+
+/// Why a memoised tool run would not read what it read (`None`: it
+/// would), but for the files the runs write.
+fn tool_inputs_changed(m: &ToolMemo) -> Option<String> {
+    for (name, found) in &m.lookups {
+        #[cfg(feature = "makeindex")]
+        let now = crate::makeindex::find_ist_now(name);
+        #[cfg(not(feature = "makeindex"))]
+        let now: Option<Vec<u8>> = None;
+        if now != *found {
+            return Some(format!(
+                "its style file {} is found elsewhere now",
+                String::from_utf8_lossy(name)
+            ));
+        }
+    }
+    for (p, h) in &m.reads {
+        if !is_own_output(p) && tool_read_hash(p) != Ok(*h) {
+            return Some(format!("{p} changed"));
+        }
+    }
+    for (p, ok) in &m.access {
+        if !is_own_output(p) && readable(p) != *ok {
+            return Some(format!("whether {p} is readable changed"));
+        }
+    }
+    None
 }
 
 /// Keep `memo` with the last external effect recorded (the command just run).
@@ -4551,6 +4674,7 @@ pub fn exit_process(g: &mut Globals, code: i32) -> ! {
         g.pdf_file.flush();
         crate::host::passreport::finish(g);
     }
+    settle_missfont();
     #[cfg(feature = "bench-count-writes")]
     {
         let v = g.arena.write_counts_by_region();
@@ -5805,6 +5929,55 @@ pub fn append_terminal(b: &[u8]) {
             v.extend_from_slice(b);
         }
     })
+}
+
+/// What the run has noted in kpathsea's `missfont.log` so far (a line for
+/// each mktex script that made nothing): run state, kept with each
+/// checkpoint and put back with it, so that a run that goes on from one
+/// still ends the log as a run from scratch does (`settle_missfont`).
+static MISSFONT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+/// Add the notes a lookup made to the run's (`None`: none could be read).
+fn note_missfont(notes: Option<&[u8]>) {
+    if let Some(n) = notes.filter(|n| !n.is_empty()) {
+        MISSFONT.lock().unwrap().extend_from_slice(n);
+    }
+}
+
+/// The run's `missfont.log` notes so far.
+pub fn missfont_bytes() -> Vec<u8> {
+    MISSFONT.lock().unwrap().clone()
+}
+
+/// Put the run's `missfont.log` notes back to `b` (a restore, a new run).
+pub fn set_missfont(b: &[u8]) {
+    let mut m = MISSFONT.lock().unwrap();
+    m.clear();
+    m.extend_from_slice(b);
+}
+
+/// Add notes an old run made after the point a restore went on from (a
+/// convergence jump, `reattach_pending`).
+pub fn append_missfont(b: &[u8]) {
+    MISSFONT.lock().unwrap().extend_from_slice(b);
+}
+
+/// A run starts (each pass; not a stopped run that goes on): the notes the
+/// last run that ended left in `missfont.log` are the file's, not this
+/// run's to put right (`FileResolver::missfont_run`). The hosts' runs.
+pub fn missfont_run_starts() {
+    with_resolver(|r| r.missfont_run());
+}
+
+/// The run ends: `missfont.log` ends in the run's notes, those of the
+/// lookups a restore skipped included, as kpathsea leaves it after a run
+/// from scratch (`FileResolver::settle_missfont`). Both engines' exits.
+pub fn settle_missfont() {
+    let notes = missfont_bytes();
+    let ok = with_resolver(|r| r.settle_missfont(&notes));
+    if !ok {
+        eprintln!("{}: missfont.log could not be written", invocation_name());
+    }
 }
 
 /// Number of external effects (`\write18`, pipes, mktex) so far.
@@ -7245,7 +7418,13 @@ pub fn lookup_again(l: &Lookup) -> Option<String> {
         }
     }
     let found = with_resolver(|r| match l.must_exist {
-        Some(m) => r.find_ex(&l.name, l.format, m).0,
+        // (a script that made nothing is not run again: `find_again`;
+        // one that runs notes nothing the run noted)
+        Some(m) => {
+            let p = r.find_again(&l.name, l.format, m);
+            let _ = r.missfont_notes();
+            p
+        }
         None => r.find(&l.name, l.format),
     });
     // (as `resolve_ex` names it: a name that is not UTF-8 keeps its bytes)

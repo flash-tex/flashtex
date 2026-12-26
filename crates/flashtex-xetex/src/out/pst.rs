@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 const GLOBAL_DEFS: &[u8] = b"tx@Dict begin /STV {} def end\n";
 
 /// spc_dvips.c's state, which lasts across pages.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
     /// `header=` files (`ps_headers`), their bytes.
     pub headers: Vec<Vec<u8>>,

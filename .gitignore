@@ -34,3 +34,7 @@ docs/design/canvas/*.html
 apps/mac/swift-test.log
 apps/mac/snapshot-artifacts/
 apps/mac/Package.resolved
+
+# kpathsea writes missfont.log into the working directory when a test asks
+# for a font no mktex script can make (flashtex-xetex out::page tests).
+missfont.log

@@ -323,7 +323,7 @@ pub enum FontRef {
 
 /// A virtual font at a size (vf.c's `struct vf`: xdvipdfmx has one for
 /// each size a VF file is used at).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct VfLoaded {
     pub name: Vec<u8>,
     /// The size (DVI units) the packets' fix words are scaled by.
@@ -352,7 +352,7 @@ pub enum Locate {
 }
 
 /// What the page builder needs of a defined font.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Loaded {
     pub def: FontDef,
     /// What xdvipdfmx makes of it ([`Locate`]).
@@ -409,7 +409,7 @@ pub fn fix2d(f: i32) -> f64 {
 }
 
 /// One display-list `FONT` resource.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FontRes {
     pub id: u16,
     pub key: [u8; 32],
@@ -418,7 +418,7 @@ pub struct FontRes {
     pub kind: ResKind,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ResKind {
     /// A face of an OpenType/TrueType file.
     Native {
@@ -502,8 +502,10 @@ pub struct Fonts {
     /// file).
     vf_files: HashMap<Vec<u8>, Option<Arc<Vf>>>,
     tfm_files: HashMap<Vec<u8>, Result<Arc<Tfm>, String>>,
-    /// Resources, by id - 1.
-    pub res: Vec<FontRes>,
+    /// Resources, by id - 1. (Shared by the copies a resident run keeps
+    /// at its page checkpoints until one adds a font: a resource's `info`
+    /// is a tree, and copying them all was most of copying a document.)
+    pub res: Arc<Vec<FontRes>>,
     by_key: HashMap<[u8; 32], u16>,
     map: Option<FontMap>,
     /// Map lines from `x:fontmapline`/`pdf:mapline`, applied once the map
@@ -582,6 +584,122 @@ fn find_suffixed(name: &str, suffix: &str, format: Format) -> Option<String> {
 pub const VARIANT: u16 = 0x8000;
 
 impl Fonts {
+    /// Whether a page built after `self` or after `old` reads the same and
+    /// leaves the same, as far as the fonts go ([`super::doc::Doc::alike`];
+    /// `Err`: the first field found to differ). Every field is named: one
+    /// added later must be judged here.
+    pub fn alike(&self, old: &Fonts) -> Result<(), &'static str> {
+        let Fonts {
+            defined,
+            located,
+            vfs,
+            vf_files,
+            tfm_files,
+            res,
+            by_key,
+            map,
+            pending_lines,
+            programs,
+            widths,
+            // (a resident engine's cache, shared by its runs)
+            cache: _,
+            // (functions of a program's bytes, keyed by them)
+            faces: _,
+            width_tables: _,
+            code_widths: _,
+            vf_loading,
+            names,
+            dpx_selected,
+            dpx_loaded,
+            dpx_idents,
+            dev_idents,
+            dev_font,
+            dpx_count,
+            dpx_loaded_n,
+            dpx_vfs,
+            dev_located,
+            pdf_alias,
+            dev_variant,
+            variants,
+            vertical,
+            shares_cid,
+            need_vmetrics,
+        } = self;
+        // The files looked up and read by name: a page that finds one
+        // already read does not look it up again, so the same names (and
+        // the same answers) are needed for the same lookups later.
+        fn same_keys<K: Eq + std::hash::Hash, V>(
+            a: &HashMap<K, V>,
+            b: &HashMap<K, V>,
+            same: impl Fn(&V, &V) -> bool,
+        ) -> bool {
+            a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| same(v, w)))
+        }
+        let same_vf = |a: &Option<Arc<Vf>>, b: &Option<Arc<Vf>>| match (a, b) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            (None, None) => true,
+            _ => false,
+        };
+        let same_tfm = |a: &Result<Arc<Tfm>, String>, b: &Result<Arc<Tfm>, String>| match (a, b) {
+            (Ok(a), Ok(b)) => Arc::ptr_eq(a, b) || a == b,
+            (Err(a), Err(b)) => a == b,
+            _ => false,
+        };
+        if !same_keys(vf_files, &old.vf_files, same_vf) {
+            return Err("fonts: vf_files");
+        }
+        if !same_keys(tfm_files, &old.tfm_files, same_tfm) {
+            return Err("fonts: tfm_files");
+        }
+        if !same_keys(programs, &old.programs, |a, b| a.1 == b.1) {
+            return Err("fonts: programs");
+        }
+        let same_map = match (map, &old.map) {
+            (Some(a), Some(b)) => a.alike(b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_map {
+            return Err("fonts: map");
+        }
+        macro_rules! same {
+            ($($f:ident),*) => {
+                $(if *$f != old.$f {
+                    return Err(concat!("fonts: ", stringify!($f)));
+                })*
+            };
+        }
+        if !(Arc::ptr_eq(res, &old.res) || **res == *old.res) {
+            return Err("fonts: res");
+        }
+        same!(
+            defined,
+            located,
+            vfs,
+            by_key,
+            pending_lines,
+            widths,
+            vf_loading,
+            names,
+            dpx_selected,
+            dpx_loaded,
+            dpx_idents,
+            dev_idents,
+            dev_font,
+            dpx_count,
+            dpx_loaded_n,
+            dpx_vfs,
+            dev_located,
+            pdf_alias,
+            dev_variant,
+            variants,
+            vertical,
+            shares_cid,
+            need_vmetrics
+        );
+        Ok(())
+    }
+
     /// Define DVI font `k`; a redefinition with the same parameters keeps
     /// the existing entry.
     pub fn define(&mut self, k: i32, def: FontDef) {
@@ -949,7 +1067,7 @@ impl Fonts {
             return id;
         }
         let id = u16::try_from(self.res.len() + 1).unwrap_or(u16::MAX);
-        self.res.push(FontRes {
+        Arc::make_mut(&mut self.res).push(FontRes {
             id,
             key,
             info,
@@ -1204,9 +1322,22 @@ impl Fonts {
                     advances: Arc::new(Vec::new()),
                     vmetrics: None,
                 },
-                // pdf_font_findresource's last resort for a font with no
-                // map entry: its PK bitmaps (pdffont.c)
+                // pdf_font_findresource with no map entry (pdffont.c): the
+                // TFM's name is the font file, a Type 1 program with its
+                // built-in encoding if there is one, else (the last
+                // resort) the PK bitmaps
                 Ok(None) => {
+                    // (kpathsea's `type1 fonts` suffix; a `.pfa` is no
+                    // Type 1 program to dpx_find_type1_file)
+                    let pfb = format!("{tfm}.pfb");
+                    if flashtex_engine::system::find_file(&pfb, Format::Type1).is_some() {
+                        let e = super::fontmap::MapEntry {
+                            tfm: t.name.clone(),
+                            font_file: Some(pfb.into_bytes()),
+                            ..Default::default()
+                        };
+                        return self.load_entry(t, e);
+                    }
                     let why = format!("TFM font {tfm}: no font map entry");
                     self.load_pk(t, &tfm, &tfm, None, why)
                 }
@@ -1337,6 +1468,12 @@ impl Fonts {
             let why = format!("TFM font {tfm}: no font map entry");
             return self.load_pk(t, &tfm, &tfm, None, why);
         };
+        self.load_entry(t, e)
+    }
+
+    /// The font program map entry `e` names for a TFM font.
+    fn load_entry(&mut self, t: &TfmDef, e: super::fontmap::MapEntry) -> Loaded {
+        let tfm = String::from_utf8_lossy(&t.name).into_owned();
         let Some(ff) = e
             .font_file
             .as_ref()
