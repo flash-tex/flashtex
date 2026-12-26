@@ -1,4 +1,4 @@
-% u15-opacity: constant opacity through the dvipdfmx driver (pgf's ExtGState ca/CA): fills, strokes, text, nested scopes
+% u15-opacity: constant opacity through the dvipdfmx driver (pgf's ExtGState ca/CA): fills, strokes, text, nested scopes, transparency groups
 \documentclass{article}
 \usepackage{tikz}
 \begin{document}
@@ -13,6 +13,20 @@
   \fill[purple, opacity=0.5] (7,1) circle (1);
 \end{scope}
 \fill[black] (9,0) rectangle (10,1);
+\end{tikzpicture}
+
+% composited whole, then painted at the opacity: no overlap shows
+\begin{tikzpicture}
+\begin{scope}[opacity=0.4, transparency group]
+  \fill[red] (0,0) rectangle (2,2);
+  \fill[blue] (1,1) rectangle (3,3);
+  \draw[line width=6pt] (0,3) -- (3,0);
+\end{scope}
+\begin{scope}[opacity=0.4, transparency group]
+  \fill[red] (4,0) rectangle (6,2);
+  \fill[blue, opacity=0.5] (5,1) rectangle (7,3);
+  \node[font=\Huge] at (5.5,1.5) {Groupe};
+\end{scope}
 \end{tikzpicture}
 
 Text after the picture, at full opacity: Ünïcödé.
