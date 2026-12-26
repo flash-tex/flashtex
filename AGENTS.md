@@ -17,8 +17,8 @@
 > (XeTeX, Live Share, Typst, editor features, new platforms, P6 extras) while any lane that could
 > possibly be needed for P3–P5 is unstaffed.
 > **The old engine is frozen: fixes only (D13)** — no new hand-ported packages or features.
-> **Subagent models:** Opus 5.5 **high** for technically involved tasks, Opus 5.5 **medium**
-> for easier ones; no Fable, Sonnet or Haiku. Commander master prompt: DESIGN.md Appendix A.
+> **Subagent models (owner, 2026-12-26):** Opus 5.6 **high** for technically involved tasks, Opus 5.6
+> **medium** for easier ones, Sonnet 5.6 for docs/QA/search; never a 5.5 model; Fable only as Fable 5.2. Commander master prompt: DESIGN.md Appendix A.
 
 ## Context compaction at natural checkpoints
 
@@ -83,8 +83,8 @@ are expensive. Dispatch by agent type (`.claude/agents/`), which sets the defaul
 
 | Work | Agent type | Model / effort |
 |---|---|---|
-| Technically involved work (engine port, incremental system, PDF backend, protocols, parity harnesses, coordination tooling) | `engine-engineer` / `coordination-tooling` | Opus 5.5 / high |
-| Easier tasks (gate runs, oracle regeneration, docs, triage, search, small scoped fixes, QA) | `task-engineer` (also `docs-writer`, `qa-reviewer`, `repo-scout`) | Opus 5.5 / medium |
+| Technically involved work (engine port, incremental system, PDF backend, protocols, parity harnesses, coordination tooling) | `engine-engineer` / `coordination-tooling` (also `ui-ux-implementer`, `design-review`) | Opus 5.6 / high (UI agents medium) |
+| Easier tasks (gate runs, oracle regeneration, docs, triage, search, small scoped fixes, QA) | `task-engineer` Opus 5.6 / medium; `docs-writer`, `qa-reviewer`, `repo-scout` Sonnet 5.6 / medium |
 
 Owner rule (2026-09-29): no Fable, Sonnet or Haiku; see DESIGN.md Appendix A.
 

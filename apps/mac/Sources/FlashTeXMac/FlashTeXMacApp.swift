@@ -86,7 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             if model.project.isDirty(model.project.entryPath) {
-                if model.activePath != model.project.entryPath { model.project.switchDocument(to: model.project.entryPath) }
+                if model.activePath != model.project.entryPath { model.project.switchDocument(to: model.project.entryPath, passive: true) }
                 if !model.saveTex() {
                     allSaved = false
                     // The rooted save helper reported an on-disk conflict: resolve it first.
@@ -385,7 +385,7 @@ struct ProjectCommands: Commands {
                 .keyboardShortcut("i")
             Button("Underline") { model.wrapSelectionUnderline() }
                 .keyboardShortcut("u")
-            Button("Wrap Selection in Command…") { model.editorNavigation.wrapCommandShown = true }
+            Button("Wrap Selection in Command…") { model.presentWrapInCommand() }
                 .keyboardShortcut("w", modifiers: [.command, .option]) // ⌘⇧W is Wrap Selection in Environment (Navigate)
             Divider()
             Button("Pin Insertion Point") { model.pinAnchorAtCaret() }

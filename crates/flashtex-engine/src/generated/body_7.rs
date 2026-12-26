@@ -8072,10 +8072,25 @@ impl Globals {
                         {
                             if (self.cur_chr == 0i32) {
                                 {
-                                    // §433
-                                    loop {
-                                        self.get_x_token();
-                                        if (self.cur_cmd != spacer) { break; }
+                                    if (self.bm_on && (!self.bm_rec_on)) {
+                                        {
+                                            self.bm_ign_stop = false;
+                                            self.bm_in_ign = true;
+                                            loop {
+                                                self.bm_at_switch = true;
+                                                self.get_x_token();
+                                                self.bm_at_switch = false;
+                                                if ((self.cur_cmd != spacer) || self.bm_ign_stop) { break; }
+                                            }
+                                            self.bm_in_ign = false;
+                                            self.bm_ign_stop = false;
+                                        }
+                                    } else {
+                                        // §433
+                                        loop {
+                                            self.get_x_token();
+                                            if (self.cur_cmd != spacer) { break; }
+                                        }
                                     }
                                     // §1224
                                     { __goto_1 = 2; continue 'l_dispatch_1; }

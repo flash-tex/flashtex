@@ -42,7 +42,7 @@ enum PreviewPageText {
         /// run "√z"), and the last glyph is the one on the text's own line.
         var baseline: Double
         /// One range per source path: the clusters' ranges merged (min start,
-        /// max end), so "Go to source" selects the word, not its first letter.
+        /// max end), so "Go to source" marks the word, not its first letter.
         var sources: [RuntimeV1.SourceRange]
         var syntheticReason: String?
     }
