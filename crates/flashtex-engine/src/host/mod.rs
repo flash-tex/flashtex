@@ -333,6 +333,13 @@ fn peek_in(c: &[u8], offset: u64) -> Peek {
     }
 }
 
+/// Whether the file at `path` starts with `prefix`.
+fn starts_with(path: &str, prefix: &[u8]) -> bool {
+    use std::io::Read;
+    let mut b = vec![0u8; prefix.len()];
+    std::fs::File::open(path).is_ok_and(|mut f| f.read_exact(&mut b).is_ok()) && b == prefix
+}
+
 fn hash_prefix(path: &str, len: u64) -> Result<[u64; 2], String> {
     let (h, n) =
         crate::persist::hash128_file(path, Some(len)).map_err(|e| format!("{path}: {e}"))?;
@@ -1661,6 +1668,22 @@ pub fn read_s0(
     path: &str,
     prepare: &mut dyn FnMut(&mut Key) -> Result<(), String>,
 ) -> Result<(Box<Globals>, S0, OpenReport), String> {
+    read_s0_keeping(path, false, prepare)
+}
+
+/// [`read_s0`], and with `keep_pdf` (a stored S₁ is to be checked next) a
+/// PDF S₀ has open stays as it is on disk when it starts with S₀'s bytes
+/// of it: S₁ verifies the PDF the last run left by its prefix and cuts it
+/// at its own length (`s1::File::check`, `load_into`), and S₀'s bytes
+/// written over it left nothing to verify (lane REOPEN-3: every reopen of
+/// a document whose preamble opens the PDF, a beamer one's, refused S₁).
+/// The file is then longer than S₀'s length, as a restore in a session
+/// leaves it (`system::reopen_out`).
+pub fn read_s0_keeping(
+    path: &str,
+    keep_pdf: bool,
+    prepare: &mut dyn FnMut(&mut Key) -> Result<(), String>,
+) -> Result<(Box<Globals>, S0, OpenReport), String> {
     {
         let t0 = Instant::now();
         let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
@@ -1749,7 +1772,9 @@ pub fn read_s0(
 
         let t3 = Instant::now();
         for (p, d) in &outputs {
-            std::fs::write(p, d).map_err(|e| format!("{p}: {e}"))?;
+            if !(keep_pdf && p.ends_with(".pdf") && starts_with(p, d)) {
+                std::fs::write(p, d).map_err(|e| format!("{p}: {e}"))?;
+            }
             system::stamp_output(p);
         }
         system::truncate_terminal(0);
