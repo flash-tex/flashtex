@@ -132,7 +132,9 @@ Every compile's PDF, log and `.aux` equal a cold compile's of the same files.
 On ×2 the second pass still typesets most of the second copy: its labels' pages move, and the
 `\ref`s on nearly every page see them (§10). A first open of ×2 is unchanged for the same
 reason: its third pass restarts at page 0 for 2,880 label entries, keeps the first 20 pages, and
-then finds a `\ref` of a moved label in nearly every interval.
+then finds a `\ref` of a moved label in nearly every interval (pass 3: 44.4 s and 39.1 s with
+AUX-SHIFT, 43.2 s and 44.0 s without, alternating runs at a load average of 17 to 25: no change
+the noise would show).
 
 ## 10. Gaps
 

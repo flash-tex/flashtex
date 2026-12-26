@@ -2721,6 +2721,33 @@ fn aux_exempt(
     differ.sort_unstable();
     differ.dedup();
     differ.retain(|&p| g.host.ax.has(p));
+    // (the old run's very next interval reads one whose meaning differs: no
+    // page can be kept, and the other meanings are not worth building; a
+    // book's labels, whose `\ref`s are on nearly every page)
+    if let Some(id) = old_id.filter(|_| !differ.is_empty()) {
+        let recs = g.pending_lines();
+        if let Some(at) = recs.iter().position(|(i, _)| *i == id) {
+            if let Some((_, next)) = recs.get(at + 1) {
+                let mut new_vals: HashMap<u64, Option<i64>> = HashMap::new();
+                for &p in &differ {
+                    let k = crate::readset::name_key_of(g, p);
+                    let read = next.names.binary_search(&k).is_ok()
+                        || next.outs.as_chunks::<2>().0.iter().any(|w| w[0] == k);
+                    if read && old.meaning(p)? != new.meaning(p)? {
+                        new_vals.insert(k, g.ax_live_digits(p));
+                    }
+                }
+                if !new_vals.is_empty()
+                    && crate::auxread::first_read(&recs[..at + 2], at, &new_vals) == Some(at + 1)
+                {
+                    return Err(format!(
+                        "changed .aux entries ({}): the old run reads one in its next interval",
+                        differ.len()
+                    ));
+                }
+            }
+        }
+    }
     for p in differ {
         if !g.host.ax.has(p) || saved.contains(&p) {
             continue;
@@ -2744,23 +2771,6 @@ fn aux_exempt(
             if a == b {
                 slots.push(p);
                 patch.defs.push((n, mn));
-            }
-        }
-    }
-    // (the old run's very next interval reads one: no page can be kept;
-    // a book's labels, whose `\ref`s are on every page)
-    if let Some(id) = old_id.filter(|_| !slots.is_empty()) {
-        let recs = g.pending_lines();
-        if let Some(at) = recs.iter().position(|(i, _)| *i == id) {
-            let new_vals: HashMap<u64, Option<i64>> = slots
-                .iter()
-                .map(|&p| (crate::readset::name_key_of(g, p), g.ax_live_digits(p)))
-                .collect();
-            if crate::auxread::first_read(&recs, at, &new_vals) == Some(at + 1) {
-                return Err(format!(
-                    "changed .aux entries ({}): the old run reads one in its next interval",
-                    slots.len()
-                ));
             }
         }
     }
