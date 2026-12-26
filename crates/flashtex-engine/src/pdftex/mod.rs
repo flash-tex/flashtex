@@ -37,6 +37,7 @@
 pub mod avlstuff;
 pub mod cfile;
 pub mod cfmt;
+pub mod destsort;
 pub mod epdf;
 pub mod fmtable;
 pub mod fonts;

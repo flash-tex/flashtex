@@ -82,7 +82,7 @@ pub struct Event {
 #[derive(Clone, Debug, Default)]
 pub struct ReadSet {
     pub events: Vec<Event>,
-    counts: HashMap<u64, u32>,
+    counts: Counts,
     /// Where each segment after the first begins (ascending, each below
     /// the next and at most `events.len()`).
     segs: Vec<usize>,
@@ -136,11 +136,7 @@ impl ReadSet {
                 self.segs.pop();
             }
             self.events.truncate(n);
-            let mut counts: HashMap<u64, u32> = HashMap::new();
-            for e in &self.events[self.seg()..] {
-                *counts.entry(e.name).or_default() += 1;
-            }
-            self.counts = counts;
+            self.counts = counts_of(&self.events[self.seg()..]);
             return;
         }
         for e in &self.events[n..] {
@@ -164,10 +160,7 @@ impl ReadSet {
         segs.retain(|&b| b > 0 && b <= events.len());
         segs.dedup();
         let from = segs.last().copied().unwrap_or(0);
-        let mut counts: HashMap<u64, u32> = HashMap::new();
-        for e in &events[from..] {
-            *counts.entry(e.name).or_default() += 1;
-        }
+        let counts = counts_of(&events[from..]);
         ReadSet {
             events,
             counts,
@@ -189,6 +182,22 @@ impl ReadSet {
             .find(|(_, e)| names.contains(&e.name))
             .map(|(i, _)| i)
     }
+}
+
+/// `ReadSet::counts`: the keys are FNV-1a hashes already
+/// ([`key`]), mixed once more rather than hashed again with SipHash. The
+/// jump at a convergence counts every event of the read-set's last
+/// segment afresh (`from_parts`), and every first read during
+/// typesetting counts one.
+type Counts = HashMap<u64, u32, std::hash::BuildHasherDefault<crate::iso::FastHasher>>;
+
+/// The counts of `events`' names, made with room for them all.
+fn counts_of(events: &[Event]) -> Counts {
+    let mut counts = Counts::with_capacity_and_hasher(events.len(), Default::default());
+    for e in events {
+        *counts.entry(e.name).or_default() += 1;
+    }
+    counts
 }
 
 /// The key of a name: FNV-1a over a kind byte and the name's bytes.

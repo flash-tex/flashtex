@@ -568,6 +568,22 @@ pub struct Builder<'a, M: Metrics> {
     pub dpx_buf: Option<Vec<u8>>,
     /// The special resets dvipdfmx's fonts after its bytes.
     pub dpx_reset_fonts: bool,
+    /// The DVI command after the special being carried out is a `pst:`
+    /// special (spc_dvips.c's `check_next_obj`).
+    pub next_pst: bool,
+}
+
+/// spc_dvips.c's `check_next_obj`: `b` starts with a special whose bytes
+/// start with `pst:` (an `xxx1` of fewer than 5 bytes is not one).
+fn next_is_pst(b: &[u8]) -> bool {
+    let at = match b.first() {
+        Some(239) if b.get(1).is_some_and(|&n| n >= 5) => 2,
+        Some(240) => 3,
+        Some(241) => 4,
+        Some(242) => 5,
+        _ => return false,
+    };
+    b.get(at..at + 4) == Some(b"pst:")
 }
 
 /// dvipdfmx's default page origin: one inch from the left and from the
@@ -598,9 +614,10 @@ impl<'a, M: Metrics> Builder<'a, M> {
         let mag = if mag > 0 { mag } else { 1000 };
         let (w, h) = page_size(doc, bytes, page_no, mag);
         if page_no == 1 {
-            let (flags, grow) = first_page_config(bytes);
+            let (flags, grow, version) = first_page_config(bytes);
             doc.check_gotos = flags & 0x10 == 0;
             doc.annot_grow = grow;
+            doc.version_asked = version;
         }
         let mut b = Builder {
             doc,
@@ -625,6 +642,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             angle_reset: false,
             dpx_buf: None,
             dpx_reset_fonts: false,
+            next_pst: false,
         };
         // dvipdfmx's MediaBox is the size to 0.01 bp; its content starts
         // with `q 1 0 0 1 72 H-72 cm`, H the size itself (measured).
@@ -660,7 +678,9 @@ impl<'a, M: Metrics> Builder<'a, M> {
         if let Some((f, s)) = cur.sup.bop_colors.clone() {
             cur.tell_colors(Col(f), Col(s));
         }
+        b.doc.pst.begin_page();
         b.run(bytes)?;
+        b.doc.pst.end_page();
         // An annotation still open at the end of the page breaks here and
         // continues on the next page.
         b.break_annot();
@@ -875,7 +895,9 @@ impl<'a, M: Metrics> Builder<'a, M> {
                     let s = b.get(i..i + k).ok_or("XDV special truncated")?;
                     i += k;
                     self.after_special = true;
+                    self.next_pst = next_is_pst(&b[i..]);
                     self.special(s);
+                    self.next_pst = false;
                 }
                 243..=246 => {
                     let k = rd(&mut i, (op - 242) as usize)? as i32;
@@ -2031,7 +2053,10 @@ impl<'a, M: Metrics> Builder<'a, M> {
             }
             covered = past_writes(covered.max(d.end));
         }
-        if self.mag == 1000 && covered >= n && !f.sup.dpx.is_empty() {
+        // (an empty form too, at any `\mag`: only its forced colours,
+        // written about its reference point as dvipdfmx writes it)
+        let empty = n == 2 && f.sup.color_writes.is_empty();
+        if covered >= n && (empty || (self.mag == 1000 && !f.sup.dpx.is_empty())) {
             let (fill, stroke) = f.form_colors.clone();
             f.sup.dpx_form = Some(super::doc::DpxForm {
                 fill,
@@ -2177,13 +2202,41 @@ fn link_action(d: &super::pdfobj::Dict) -> (LinkKind, Vec<u8>, Vec<u8>) {
 /// document): the `C` flags, a negative value replacing them and another
 /// or-ed in (they decide `check_gotos`), and `g`, the annotation grow
 /// amount (`-g x[,y]`, `dpx_util_read_length`, bp; y is x when not
-/// given), the last one given.
-fn first_page_config(bytes: &[u8]) -> (i64, (f64, f64)) {
+/// given), the last one given; and `pdf:majorversion`, `pdf:minorversion`
+/// (dvi.c's `scan_special`: the number's integer part).
+fn first_page_config(bytes: &[u8]) -> (i64, (f64, f64), super::doc::AskedVersion) {
     let mut flags: i64 = 0;
     let mut grow = (0.0, 0.0);
+    let mut version = (None, None);
     for s in super::special::scan_specials(bytes) {
         let mut p = super::pdfobj::Parser::new(&s);
         let Some(w) = p.word() else { continue };
+        let which = match w {
+            b"pdf:majorversion" => Some(0),
+            b"pdf:minorversion" => Some(1),
+            b"pdf:" if p.keyword(b"majorversion") => Some(0),
+            b"pdf:" if p.keyword(b"minorversion") => Some(1),
+            _ => None,
+        };
+        if let Some(k) = which {
+            let r = p.rest();
+            let r = r.strip_prefix(b"=").unwrap_or(r);
+            let t = String::from_utf8_lossy(r);
+            let t = t.trim_start();
+            let n = t
+                .char_indices()
+                .take_while(|&(i, c)| c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+')))
+                .count();
+            if let Ok(v) = t[..n].parse::<i64>() {
+                let v = u32::try_from(v).ok();
+                if k == 0 {
+                    version.0 = v;
+                } else {
+                    version.1 = v;
+                }
+            }
+            continue;
+        }
         let rest = match w {
             b"dvipdfmx:config" => p.rest(),
             b"dvipdfmx:" if p.keyword(b"config") => p.rest(),
@@ -2215,7 +2268,7 @@ fn first_page_config(bytes: &[u8]) -> (i64, (f64, f64)) {
             _ => {}
         }
     }
-    (flags, grow)
+    (flags, grow, version)
 }
 
 /// dpxutil.c's `dpx_util_read_length` with no magnification: a decimal
@@ -2635,6 +2688,36 @@ pub(crate) mod tests {
                 (uri, a.rect)
             })
             .collect()
+    }
+
+    /// The first page's `pdf:majorversion 2` and `pdf:minorversion 0` are
+    /// the version dvipdfmx has from the start (dvi.c's prescan of page 0),
+    /// which its `D` command gives Ghostscript as `%v` (TeX Live 2026 on
+    /// TL's psvectorian manual: PSTricks drawn by `-dCompatibilityLevel=2.0`,
+    /// `0.498047 g` where 1.7 draws `0.5 g`); the writer still writes 1.x.
+    /// On a later page, or as another version, they are not.
+    #[test]
+    fn the_first_pages_pdf_2_0_is_the_filters_version() {
+        let v = |specials: &[&str], page_no| {
+            let mut doc = Doc::new();
+            let mut body = Vec::new();
+            for s in specials {
+                body.extend(special(s));
+            }
+            if page_no == 2 {
+                Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&special("x:none"))).unwrap();
+            }
+            Builder::page(&mut doc, &NoTfm, 1000, page_no, &page_bytes(&body)).unwrap();
+            (doc.filter_version(), doc.version)
+        };
+        let two = ["x:none", "pdf:majorversion 2", "pdf:minorversion 0"];
+        assert_eq!(v(&two, 1), ((2, 0), (1, 4)));
+        assert_eq!(v(&two, 2), ((1, 4), (1, 4)));
+        assert_eq!(v(&["pdf:minorversion 5"], 1), ((1, 5), (1, 5)));
+        assert_eq!(
+            v(&["pdf:majorversion 2", "pdf:minorversion 1"], 1).0,
+            (1, 4)
+        );
     }
 
     /// `dvipdfmx:config g 1.0pt` on the first page grows every tracked

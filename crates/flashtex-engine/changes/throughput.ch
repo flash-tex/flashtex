@@ -289,6 +289,26 @@
 % get_token. Every other token, and the end of a list, goes to get_token
 % as before.
 
+% [11] sort_dest_names (section 794): the sort by a routine written by
+% hand, src/pdftex/destsort.rs.
+%
+% At the end of every run, the named destinations are sorted for the
+% /Dests name tree by a quicksort comparing names with str_less_str, which
+% reads each name's escapes at every comparison: 26 M instructions per
+% keystroke on infdesc-x2's late page (6,385 names), which a resident host
+% sorts again at every keystroke. flashtex_sort_dest_names(l,r) reads each
+% name of dest_names[l..r] once into the characters str_less_str compares
+% (get_next_char, the same statements) and sorts the entries by those, in
+% str_less_str's order (character by character; a name that is a
+% beginning of another first). If no two names read the same, that order
+% is total and the quicksort, which sorts correctly, leaves the same and
+% only sorted sequence: the routine writes it and returns true, and
+% sort_dest_names returns. If two read the same, it writes nothing and
+% returns false, and the quicksort runs as before. l>=r: one entry or
+% none, which the quicksort leaves as it is; true. Neither writes
+% anything but dest_names[l..r]. tests: destsort::tests compares the two
+% on random tables of escaped names.
+
 @x [18] m.259 l.6566 - id_lookup: a direct-mapped index in front of the chain walk [9]
 @p function id_lookup(@!j,@!l:integer):pointer; {search the hash table}
 label found; {go here if you found it}
@@ -686,6 +706,35 @@ var q, r, t: longinteger;
     t := t * ten_pow[dd];
     q := t div m;
     r := t mod m;
+@z
+
+@x [32f] m.794 l.19919 - sort_dest_names: the sort by a routine written by hand [11]
+procedure sort_dest_names(l, r: integer); {sorts |dest_names| by names}
+var i, j: integer;
+    s: str_number;
+    e: dest_name_entry;
+begin
+    i := l;
+@y
+function flashtex_sort_dest_names(@!l,@!r:integer):boolean; external;
+procedure sort_dest_names(l, r: integer); {sorts |dest_names| by names}
+label exit;
+var i, j: integer;
+    s: str_number;
+    e: dest_name_entry;
+begin
+    if flashtex_sort_dest_names(l, r) then return;
+    i := l;
+@z
+
+@x [32f] m.794 l.19943 - sort_dest_names: the sort by a routine written by hand [11]
+    if i < r then
+        sort_dest_names(i, r);
+end;
+@y
+    if i < r then
+        sort_dest_names(i, r);
+exit: end;
 @z
 
 @x [53a] m.1683 - scan_general_text: a balanced text's tokens, read in place [10]

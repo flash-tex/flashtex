@@ -335,6 +335,67 @@ fn check_against_mode(
     }
 }
 
+/// TOUNICODE-CACHE: the `/ToUnicode` CMaps a resident host keeps across
+/// runs (`pdftex::tounicode`'s cache) are the ones a scratch run writes:
+/// after an edit of the body (the same glyph-to-Unicode table, so the kept
+/// CMaps) and after one of a `\pdfglyphtounicode` in the preamble (another
+/// table, so the CMaps are made again), then back.
+#[test]
+fn the_kept_tounicode_cmaps_follow_the_glyph_table() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("tounicode");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str, uni: &str| -> String {
+        format!(
+            "\\pdfgentounicode=1\n\\input glyphtounicode\n\\pdfglyphtounicode{{a}}{{{uni}}}\n\
+             \\documentclass{{article}}\n\\begin{{document}}\n{}\\textbf{{bold}} \\textit{{it}}\n\\end{{document}}\n",
+            paras(0, 8, word)
+        )
+    };
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..2 {
+        compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc("alpha", "0061"))],
+            "settle",
+        );
+    }
+    let pdf = |dir: &Path| std::fs::read(dir.join("doc.pdf")).unwrap();
+    let before = pdf(&dir);
+    compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("alpxha", "0061"))],
+        "body",
+    );
+    compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("alpxha", "0062"))],
+        "table",
+    );
+    let other = pdf(&dir);
+    compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("alpha", "0061"))],
+        "back",
+    );
+    assert_eq!(pdf(&dir), before, "back: the PDF is not the first one");
+    // (the table's change reached the CMap: `a` maps to U+0062 there)
+    let has = |p: &[u8], s: &[u8]| p.windows(s.len()).any(|w| w == s);
+    assert!(has(&other, b"<61> <0062>") && !has(&before, b"<61> <0062>"));
+}
+
 #[test]
 fn a_failed_run_then_a_revert() {
     let Some(e) = env() else {
@@ -3342,6 +3403,100 @@ fn an_edit_carried_in_a_box_register_skips_the_test_sure_to_fail() {
     assert!(r.contains("\"mode\":\"incremental\""), "second edit: {r}");
     assert_eq!(field(&r, "converged_at"), "5", "second edit: {r}");
     assert_eq!(field(&r, "tests"), "1", "second edit: {r}");
+}
+
+/// A convergence test's structural comparison leaves out the macro bodies
+/// of the `eqtb` entries neither run wrote (`iso::toks_first`), and makes
+/// the full walk where that walk does not hold. A letter typed: the run
+/// converges, the walk without the bodies holding. Then an edit that swaps
+/// which of two equal lists `\SetR` and `\SetS` share (`\SrcX`'s and
+/// `\SrcY`'s, defined in the preamble, entries no run writes again): no
+/// word of either list differs, only the pairing of each with itself
+/// through `\SrcX` and `\SrcY`, so neither walk may hold (a walk that held
+/// would keep the old run's sharing, which the full walk calls a
+/// difference). `FLASHTEX_TOKS_WALK=check` aborts the host if the walk
+/// without the bodies holds where the full one does not; every compile
+/// equals runs from scratch.
+#[test]
+fn a_convergence_test_leaves_out_the_unchanged_macro_bodies() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("toks-walk");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str, swap: bool| -> String {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\def\\SrcX{abc}\\def\\SrcY{abc}\n\\begin{document}\n",
+        );
+        for k in 0..6 {
+            s.push_str(&para(k, if k == 1 { word } else { "lead" }));
+            if k == 2 {
+                s.push_str(if swap {
+                    "\\global\\let\\SetR\\SrcY\\global\\let\\SetS\\SrcX\n\n"
+                } else {
+                    "\\global\\let\\SetR\\SrcX\\global\\let\\SetS\\SrcY\n\n"
+                });
+            }
+            s.push_str("\\newpage\n");
+        }
+        s.push_str("\\SetR\\SetS\n\\end{document}\n");
+        s
+    };
+    let err = dir.with_extension("err");
+    let mut h = Host::start_full(
+        &e,
+        &dir,
+        &[],
+        &[
+            ("FLASHTEX_SEGMENT_S", "off"),
+            ("FLASHTEX_TIMED_S", "0"),
+            ("FLASHTEX_TOKS_WALK", "check"),
+            ("FLASHTEX_INCR_DEBUG", "1"),
+        ],
+        Stdio::from(std::fs::File::create(&err).unwrap()),
+    );
+    let log_from = |at: usize| std::fs::read_to_string(&err).unwrap()[at..].to_string();
+    for k in 0..4 {
+        let r = compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc("alpha", false))],
+            "settle",
+        );
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    for word in ["alpxha", "alpha"] {
+        let at = log_from(0).len();
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word, false))], word);
+        assert!(r.contains("\"mode\":\"incremental\""), "{word}: {r}");
+        assert_ne!(field(&r, "converged_at"), "null", "{word}: {r}");
+        let log = log_from(at);
+        assert!(
+            log.contains("[incr] the walk without the macro bodies holds"),
+            "{word}: {log}"
+        );
+    }
+    let at = log_from(0).len();
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("alpha", true))],
+        "swap",
+    );
+    assert!(r.contains("\"mode\":\"incremental\""), "swap: {r}");
+    assert_eq!(field(&r, "converged_at"), "null", "swap: {r}");
+    let log = log_from(at);
+    assert!(
+        log.contains("[incr] the walk without the macro bodies: ")
+            && !log.contains("[incr] the walk without the macro bodies holds"),
+        "swap: {log}"
+    );
 }
 
 /// BEAMER-V3: a form (`\pdfxform`) is shipped after the page that first

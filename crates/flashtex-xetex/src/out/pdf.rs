@@ -2493,8 +2493,11 @@ impl<'a> Writer<'a> {
         // xdvipdfmx embeds a Type 1 font converted to a bare CFF
         // (`/FontFile3 /Subtype /Type1C`): t1_load.c, type1.c, t1_char.c
         let mut warn = Vec::new();
-        let l =
-            super::type1c::load(&r.program, &mut warn).map_err(|e| format!("{ps_name}: {e}"))?;
+        let l = match &self.doc.fonts.cache {
+            Some(c) => (*c.type1(&r.program)).clone(),
+            None => super::type1c::load(&r.program, &mut warn),
+        }
+        .map_err(|e| format!("{ps_name}: {e}"))?;
         let (cap_height, ascent, descent) = l
             .vertical_metrics(&mut warn)
             .map_err(|e| format!("{ps_name}: {e}"))?;
