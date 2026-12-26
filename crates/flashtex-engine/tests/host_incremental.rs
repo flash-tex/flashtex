@@ -5517,6 +5517,85 @@ fn an_edited_line_converges_with_a_box_set_on_it() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane reopen-fix: a reopen from S₀ with no `viewport` (the app sends none
+/// while its view is at the first page) runs the passes its run is owed, as
+/// any compile does. A host stopped in a run's end leaves a `.toc` cut short
+/// beside the `.aux` S₀ was taken with; the reopen typeset the book with it
+/// once and ended there: the pages, the PDF and the log of a run that asks
+/// to be run again. And a reopen owed none still runs one.
+#[test]
+fn a_reopen_at_the_first_page_runs_the_passes_a_cut_toc_needs() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s0toc");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    // (S₀ alone: what a book never scrolled has stored)
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "off"),
+    ];
+    {
+        let host = start_host_env("s0toca", &env);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        for id in 1..=6 {
+            let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+            assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+            if o.done.str_field("mode") == Some("unchanged") {
+                break;
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while !stored(&cache, "s0") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = c.bye();
+    }
+    assert!(stored(&cache, "s0"), "no S0 was stored");
+    let scratch = start_host("s0tocs");
+    for (tag, modes) in [
+        ("whole", &["open"][..]),
+        ("cut", &["open", "incremental"][..]),
+    ] {
+        if tag == "cut" {
+            std::fs::write(out.join("main.toc"), "").unwrap();
+        }
+        let host = start_host_env("s0tocb", &env);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let o = compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
+        let ran: Vec<&str> = o
+            .done
+            .get("pass_modes")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(Json::as_str)
+            .collect();
+        let (p2, o2) = snapshot(&base, &proj, &out, tag);
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", tag);
+        // (compared above first: without the pass, `cut`'s pages are wrong)
+        assert_eq!(ran, modes, "{tag}: {}", o.done);
+        let _ = c.bye();
+    }
+    let (pdf, log) = (
+        std::fs::read(out.join("main.pdf")).unwrap(),
+        std::fs::read(out.join("main.log")).unwrap(),
+    );
+    let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+    assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
+    assert!(log == log0, "the log differs from a scratch compile's");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 // ---------------------------------------------------------------------------
 // S₁: a persisted body checkpoint at the last viewed page (lane COLD-OPEN,
 // `host::s1`)

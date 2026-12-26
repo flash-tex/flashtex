@@ -5933,8 +5933,12 @@ impl Session {
         if !rep.paused && crate::pdftex::take_garbage_read() {
             return self.garbage_redo(t0, stop_at);
         }
-        // (a ladder: its fills now, the pages before its last rung)
-        if ladder && !rep.paused {
+        // The passes after it, as `compile` runs them: a document closed in
+        // the middle of a run left a `.toc` or `.aux` this run read and
+        // wrote again (lane reopen-fix; a run stopped at its viewport has
+        // them from `finish`). And a ladder's fills, the pages before its
+        // last rung.
+        if !rep.paused {
             rep.passes = 1;
             rep.pass_modes.push(rep.mode.clone());
             self.more_passes(t0, &mut rep)?;
