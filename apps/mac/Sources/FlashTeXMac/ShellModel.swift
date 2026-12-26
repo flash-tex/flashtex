@@ -216,8 +216,9 @@ final class ShellModel {
     var reviewing: RuntimeV1.CaptureProposal?
     var pendingEdit: PendingEdit? {
         didSet {
-            if let edit = pendingEdit, edit.document == nil, let id = openDocumentID(edit.path) { pendingEdit?.document = id }
-            if let pendingEdit, pendingEdit.showsEditor { revealEditor() } // EditorVisibility.swift
+            guard let edit = pendingEdit else { return }
+            if edit.document == nil, let id = openDocumentID(edit.path) { pendingEdit?.document = id }
+            if edit.showsEditor { revealEditor() } // EditorVisibility.swift
         }
     }
     /// Tokens only ever grow: the editor remembers the last token it consumed,
