@@ -116,11 +116,43 @@ fn enabled() -> bool {
     *ON.get_or_init(|| std::env::var("FLASHTEX_SHELL_REPLAY").as_deref() != Ok("off"))
 }
 
+/// Whether `cmd` is a kept `latexminted` command line ([`KEPT`]).
+pub fn kept(cmd: &[u8]) -> bool {
+    parse(cmd).is_some()
+}
+
+/// What a kept `latexminted` command line reads that the run does not write
+/// before it, as it is now (`None`: not a kept command, or some of it
+/// cannot be known): its state ([`State`]) without the `*.minted` files,
+/// but for `config`'s data file where `own` (the run opened it for output
+/// before the command) does not take it. The others are not read: `config`
+/// removes them, and `cleanconfig` and `cleantemp` only remove. A restore
+/// past such a command keeps what it did while this is the same
+/// (`system::stale_command_before`).
+pub fn inputs_key(cmd: &[u8], own: &dyn Fn(&Path) -> bool) -> Option<[u64; 2]> {
+    #[cfg(unix)]
+    {
+        let (sub, md5) = parse_sub(cmd)?;
+        let data = (sub == "config").then(|| format!("_{md5}.data.minted"));
+        State::now_with(cmd, &md5, Some((data.as_deref(), own))).map(|s| s.key)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (cmd, own);
+        None
+    }
+}
+
 /// The `md5` argument of a kept `latexminted` command line, as minted 3
 /// writes it (`latexminted <sub> --timestamp <t> <md5>`), plain or with
 /// each word quoted by the restricted shell (`'...'`); `None` for anything
 /// else.
 fn parse(cmd: &[u8]) -> Option<String> {
+    parse_sub(cmd).map(|(_, md5)| md5)
+}
+
+/// [`parse`], with the subcommand.
+fn parse_sub(cmd: &[u8]) -> Option<(String, String)> {
     let safe = |w: &[u8]| {
         !w.is_empty()
             && w.iter()
@@ -141,7 +173,7 @@ fn parse(cmd: &[u8]) -> Option<String> {
         ["latexminted", sub, "--timestamp", _, md5]
             if KEPT.contains(sub) && !md5.starts_with('-') =>
         {
-            Some(md5.to_string())
+            Some((sub.to_string(), md5.to_string()))
         }
         _ => None,
     }
@@ -162,6 +194,17 @@ impl State {
     /// `None` where some part of it cannot be known (then the command runs
     /// live, unrecorded).
     fn now(cmd: &[u8], md5: &str) -> Option<State> {
+        Self::now_with(cmd, md5, None)
+    }
+
+    /// [`State::now`]; with `inputs` (`inputs_key`), of the `*.minted`
+    /// files only the data file it names, unless its predicate takes it.
+    #[allow(clippy::type_complexity)]
+    fn now_with(
+        cmd: &[u8],
+        md5: &str,
+        inputs: Option<(Option<&str>, &dyn Fn(&Path) -> bool)>,
+    ) -> Option<State> {
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::MetadataExt;
         let mut k: Vec<u8> = b"latexminted 0\0".to_vec();
@@ -239,6 +282,20 @@ impl State {
                 m.gid() as u64,
             ] {
                 k.extend_from_slice(&x.to_le_bytes());
+            }
+            if let Some((data, own)) = inputs {
+                if let Some(p) = data.map(|d| r.join(d)).filter(|p| !own(p)) {
+                    put(&mut k, p.as_os_str().as_bytes());
+                    match std::fs::read(&p) {
+                        Ok(d) => {
+                            k.push(1);
+                            k.extend_from_slice(&u64_pair(crate::persist::hash128(&d)));
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => k.push(0),
+                        Err(_) => return None,
+                    }
+                }
+                continue;
             }
             let mut here = minted_files(r)?;
             here.sort();

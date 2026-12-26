@@ -107,3 +107,52 @@ fn pstricks_is_drawn_and_put_as_xdvipdfmx_does() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `PST:` code with ` clip` (`\psclip`): spc_dvips.c's `parse_path` has
+/// Ghostscript stroke the path in place of clipping, and `pdf_copy_clip`
+/// copies the page's path into the content as a clip, under the inverse
+/// of dvipdfmx's CTM (a closing `h` from Ghostscript's own `h`, then
+/// ` W n`). TeX Live 2026 (xetex -ini + xdvipdfmx, gs 10.08.1, MacTeX,
+/// 2026-12-25) writes this page for the input. The writer had reported
+/// the clip as not supported and drawn nothing.
+#[test]
+fn a_pstricks_clip_is_copied_as_xdvipdfmx_copies_it() {
+    if !have_gs() {
+        eprintln!("skipped: no Ghostscript (gs)");
+        return;
+    }
+    const CLIP_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\shipout\hbox{\special{header=h.pro}\kern10bp\raise20bp\hbox{\special{PST: newpath 0 0 moveto 30 0 lineto 30 15 rlineto 0 15 lineto closepath clip}}\special{PST: newpath 0 0 moveto 5.5 7.25 10 0 20.3 3 rcurveto closepath clip }\vrule width 2bp height 3bp}
+\end
+"#;
+    let dir = std::env::temp_dir().join(format!("flashtex-xetex-pstclip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("cfg/dvipdfmx")).unwrap();
+    std::fs::write(dir.join("t.tex"), CLIP_INPUT).unwrap();
+    std::fs::write(dir.join("h.pro"), "/tx@Dict 20 dict def\n").unwrap();
+    std::fs::write(dir.join("cfg/dvipdfmx/dvipdfmx.cfg"), CFG).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
+        .current_dir(&dir)
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .env("FLASHTEX_RESOLVER", "cwd")
+        .env("TEXMFDIST", dir.join("cfg"))
+        .env_remove("TEXMFCONFIG")
+        .env_remove("TEXMFSYSCONFIG")
+        .args(["-ini", "-interaction=nonstopmode", "t.tex"])
+        .output()
+        .expect("run flashtex-xetex");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let bytes = std::fs::read(dir.join("t.pdf")).unwrap();
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    let pages = pdf.pages().unwrap();
+    let content = String::from_utf8(pdf.page_content(pages[0]).unwrap()).unwrap();
+    assert_eq!(
+        content,
+        " q 1 0 0 1 72 720 cm 0 G 0 g  10 0 m 40 0 l 70 15 l 10 15 l h W n  \
+         10 -20 m 15.5 -12.75 20 -20 30.3 -17 c h W n q 2 w 11 -20 m 11 -17 l S Q Q\n",
+        "{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

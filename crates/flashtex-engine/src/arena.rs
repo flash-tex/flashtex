@@ -786,6 +786,16 @@ fn merge_sealed(older: &Log, newer: &Log) -> Log {
         } else if i == a.len() || b[j].c < a[i].c {
             deltas.push(copy(&b[j], &newer.bytes, &mut bytes));
             j += 1;
+        } else if b[j].mask[0] & !a[i].mask[0] == 0 && b[j].mask[1] & !a[i].mask[1] == 0 {
+            // (every word of the newer delta is in the older one, whose
+            // value wins: the older delta as it is. Most are: a chunk
+            // written on every page is in every log, the older side of a
+            // retention's merges grows to hold all of its words, and
+            // unpacking and packing them again was 60 % of thinning the
+            // old run behind a pass of Infinite Descent x2)
+            deltas.push(copy(&a[i], &older.bytes, &mut bytes));
+            i += 1;
+            j += 1;
         } else {
             let (x, y) = (&a[i], &b[j]);
             x.unpack(&older.bytes, &mut xv);
@@ -2299,30 +2309,42 @@ impl Core {
         for log in logs {
             self.free_log(log);
         }
-        // Only chunks the old run wrote after `old` differ between old@old
-        // and the old latest state.
-        let mut mark = std::mem::take(&mut self.mark);
-        mark.fill(0);
-        for log in &keep_logs {
-            for c in log.chunk_ids() {
-                set_bit(&mut mark, c as usize);
+        // The redo is the old run's latest state of every chunk it wrote
+        // after the restore target. All of it goes in: where the old run
+        // wrote nothing after `old`, that is its state at `old`, which the
+        // live state equals (the precondition), so the copy changes
+        // nothing. Telling those chunks apart went through every kept log's
+        // chunks: 11 M instructions at each jump on Infinite Descent x2's
+        // late pages (739,000 chunk ids in 187 logs), to leave out 1-7 of
+        // 8,500. `FLASHTEX_VERIFY_JUMP` still tells them apart and checks
+        // that each equals the live chunk.
+        if verify_jump() {
+            let mut mark = std::mem::take(&mut self.mark);
+            mark.fill(0);
+            for log in &keep_logs {
+                for c in log.chunk_ids() {
+                    set_bit(&mut mark, c as usize);
+                }
             }
-        }
-        let mut jobs = Vec::new();
-        let mut unused = Vec::new();
-        for (c, p) in redo {
-            if bit(&mark, c as usize) {
-                jobs.push((c, p));
-            } else {
-                unused.push(p);
+            for &(c, p) in &redo {
+                // SAFETY: a live chunk and a slab chunk of CHUNK_WORDS words.
+                let (live, kept) = unsafe {
+                    (
+                        std::slice::from_raw_parts(self.chunk_ptr(c as usize), CHUNK_WORDS),
+                        std::slice::from_raw_parts(p as *const u64, CHUNK_WORDS),
+                    )
+                };
+                if !bit(&mark, c as usize) && live != kept {
+                    eprintln!(
+                        "FLASHTEX_VERIFY_JUMP: chunk {c}, which the old run did not write after checkpoint {old}, differs from the live state's"
+                    );
+                    std::process::abort();
+                }
             }
+            self.mark = mark;
         }
-        self.mark = mark;
-        self.copy_in(&jobs);
-        for (_, p) in jobs {
-            self.slab.give(p);
-        }
-        for p in unused {
+        self.copy_in(&redo);
+        for (_, p) in redo {
             self.slab.give(p);
         }
         self.ids.extend(keep_ids);
@@ -2825,6 +2847,9 @@ struct OldCache {
     /// process-wide: tests running in parallel each read their own.
     hits: u64,
     misses: u64,
+    /// Of the chunks rewound, those rewound from a later checkpoint's kept
+    /// values (`rewound_from_next`).
+    from_next: u64,
 }
 
 /// One checkpoint's kept chunks: (checkpoint, history_gen, chunk -> index
@@ -2839,9 +2864,19 @@ type OldAt = (CheckpointId, u64, ChunkMap<usize>, Vec<Vec<u64>>);
 /// grew it held its own buffers (BOX-MEMO.md §19.20).
 const OLD_CACHE_BLOCK: usize = 64;
 
+/// `FLASHTEX_VERIFY_JUMP` (read once): the jump checks the redo it copies
+/// in (`Core::converge`).
+fn verify_jump() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var_os("FLASHTEX_VERIFY_JUMP").is_some())
+}
+
 /// Checkpoints `OldCache` keeps, and the chunks it keeps in all (1 KB each).
 const OLD_CACHE_CHECKPOINTS: usize = 4;
 const OLD_CACHE_CHUNKS: usize = 16 * 1024;
+/// How far after a checkpoint `rewound_from_next` looks for one whose
+/// chunks `OldCache` keeps.
+const OLD_CACHE_NEXT: usize = 4;
 
 impl OldCache {
     fn get(&self, id: CheckpointId, gen: u64, c: u32) -> Option<&[u64]> {
@@ -4007,6 +4042,62 @@ impl Arena {
         Ok(Some(out))
     }
 
+    /// The values at `b.ids[jj]` of those chunks of `cs` (ascending) that
+    /// `OldCache` keeps at a later checkpoint of the branch, a few at most
+    /// after it: rewound from there through the logs between, not from the
+    /// old run's end (`rewound_until` over the logs `[jj, jj + m)` from the
+    /// kept values, where a rewind from the end passes all the logs from
+    /// `jj`). A kept value is the state at its checkpoint, which never
+    /// changes (see `OldCache`), so the two rewinds agree.
+    ///
+    /// The convergence jump makes this the rule when typing in one place:
+    /// a compile's test, at the old run's page checkpoint, keeps the old
+    /// values there; the jump puts the new run's checkpoint of the same
+    /// page in front of it, and the next compile tests against that one.
+    /// Its old values were the old run's end rewound through every later
+    /// log again (on Infinite Descent x2's late page, 2,900 chunks through
+    /// 200 logs and 740,000 entries: 48 M instructions a keystroke).
+    ///
+    /// `None`: `stop` stopped it. Else (m, the chunks found, their values).
+    fn rewound_from_next(
+        &self,
+        b: &Branch,
+        jj: usize,
+        gen: u64,
+        cs: &[u32],
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Option<(usize, Vec<u32>, Vec<u64>)> {
+        let cache = self.old_cache.borrow();
+        let Some(m) = (1..=OLD_CACHE_NEXT)
+            .take_while(|&m| jj + m < b.ids.len())
+            .find(|&m| cache.at.iter().any(|e| e.0 == b.ids[jj + m] && e.1 == gen))
+        else {
+            return Some((0, vec![], vec![]));
+        };
+        let at = b.ids[jj + m];
+        let found: Vec<u32> = cs
+            .iter()
+            .copied()
+            .filter(|&c| cache.get(at, gen, c).is_some())
+            .collect();
+        if found.is_empty() {
+            return Some((m, found, vec![]));
+        }
+        let start = |c: u32| {
+            cache
+                .get(at, gen, c)
+                .map_or(std::ptr::null(), |v| v.as_ptr())
+        };
+        let nb = rewound_until(
+            self.live().nchunks,
+            &found,
+            &start,
+            &b.logs[jj..jj + m],
+            stop,
+        )?;
+        Some((m, found, nb))
+    }
+
     fn diff_branch_inner(
         &self,
         b: &Branch,
@@ -4107,10 +4198,54 @@ impl Arena {
             rewind.sort_unstable();
         }
         // (nothing to rewind: no pass over the logs)
+        let mut near = 0;
         let rew = if rewind.is_empty() {
             Some(Vec::new())
         } else {
-            rewound_until(n, &rewind, &|c| redo_of[&c], &b.logs[jj..], stop)
+            match self.rewound_from_next(b, jj, gen, &rewind, stop) {
+                Some((m, cs, nb)) if !cs.is_empty() => {
+                    near = cs.len();
+                    // the others from the old run's end, as before
+                    let far: Vec<u32> = rewind
+                        .iter()
+                        .copied()
+                        .filter(|c| cs.binary_search(c).is_err())
+                        .collect();
+                    let fb = if far.is_empty() {
+                        Some(Vec::new())
+                    } else {
+                        rewound_until(n, &far, &|c| redo_of[&c], &b.logs[jj..], stop)
+                    };
+                    fb.map(|fb| {
+                        let mut buf = Vec::with_capacity(rewind.len() * CHUNK_WORDS);
+                        let (mut i, mut k) = (0, 0);
+                        for &c in &rewind {
+                            if cs.get(i) == Some(&c) {
+                                buf.extend_from_slice(&nb[i * CHUNK_WORDS..(i + 1) * CHUNK_WORDS]);
+                                i += 1;
+                            } else {
+                                buf.extend_from_slice(&fb[k * CHUNK_WORDS..(k + 1) * CHUNK_WORDS]);
+                                k += 1;
+                            }
+                        }
+                        // (FLASHTEX_VERIFY_OLDCACHE: and each of those from
+                        // the old run's end too, compared)
+                        if verify {
+                            let full = rewound_until(n, &cs, &|c| redo_of[&c], &b.logs[jj..], stop);
+                            if full.is_some_and(|f| f != nb) {
+                                eprintln!(
+                                    "FLASHTEX_VERIFY_OLDCACHE: chunks at checkpoint {old} rewound from the kept ones at {} differ from their rewind",
+                                    b.ids[jj + m]
+                                );
+                                std::process::abort();
+                            }
+                        }
+                        buf
+                    })
+                }
+                Some(_) => rewound_until(n, &rewind, &|c| redo_of[&c], &b.logs[jj..], stop),
+                None => None,
+            }
         };
         let Some(rew) = rew else {
             return Ok(None);
@@ -4141,6 +4276,7 @@ impl Arena {
             let mut cache = self.old_cache.borrow_mut();
             cache.hits += cached.len() as u64;
             cache.misses += misses.len() as u64;
+            cache.from_next += near as u64;
             if !cached.is_empty() {
                 cache.touch(old, gen);
             }
@@ -4174,10 +4310,11 @@ impl Arena {
                 .map(|l| l.entries.len() + l.deltas.len())
                 .sum();
             eprintln!(
-                "[arena] diff: {} candidates ({} in the old run, {} of them kept, rewound through {} logs, {} entries: {:.2} ms; {} at the restart point through {} logs: {:.2} ms)",
+                "[arena] diff: {} candidates ({} in the old run, {} of them kept, {} from a later checkpoint's, rewound through {} logs, {} entries: {:.2} ms; {} at the restart point through {} logs: {:.2} ms)",
                 cand.len(),
                 in_old.len(),
                 cached.len(),
+                near,
                 b.logs.len() - jj,
                 entries,
                 t_old.as_secs_f64() * 1e3,
@@ -5159,6 +5296,48 @@ mod tests {
         assert_eq!(a.checkpoint_ids(), &ids[..=5]);
     }
 
+    /// A jump to a checkpoint after the restore target: the old run's
+    /// redo holds chunks it wrote before that checkpoint and not after,
+    /// which go in with the rest (their state there, which the live state
+    /// equals) -- the old run's latest state, and its later checkpoints,
+    /// come back whole.
+    #[test]
+    fn a_jump_past_the_restore_target_takes_the_old_runs_state() {
+        let (mut a, mut arr) = space(200_000);
+        scribble(&mut arr, 1, 5000);
+        let mut ids = vec![];
+        let mut copies = vec![];
+        let n = arr.len();
+        for k in 0..10 {
+            ids.push(a.checkpoint());
+            copies.push(arr.to_vec());
+            // (each stretch its own chunk, far from arr[7]'s)
+            for j in 0..30 {
+                arr[n / 2 + k * 30 + j] = shaped(k as u64 * 1000 + j as u64 + 1);
+            }
+            if k == 2 {
+                // (its chunk: written only between checkpoints 2 and 3)
+                arr[7] = 0x1234_5678_9abc;
+            }
+        }
+        let end = arr.to_vec();
+        let br = a.restore_branch(ids[1]).unwrap();
+        assert!(arr[..] == copies[1][..]);
+        // the new run reaches checkpoint 3's state
+        for (i, &v) in copies[3].iter().enumerate() {
+            if arr[i] != v {
+                arr[i] = v;
+            }
+        }
+        a.checkpoint();
+        a.converge(br, ids[3]).unwrap();
+        assert!(arr[..] == end[..], "the old run's latest state");
+        for i in [8usize, 5, 3] {
+            a.restore_discard(ids[i]).unwrap();
+            assert!(arr[..] == copies[i][..], "its checkpoint {i}");
+        }
+    }
+
     /// P4-TYPING-200WPM (a): a preparation stopped part way (at every kind
     /// of step: looking through the logs, copying, rewinding, the redo) is
     /// kept and goes on from there, in the next `prepare_restore` to the
@@ -6003,6 +6182,86 @@ mod tests {
         assert_eq!(a.read(0, 4), &[1, 2, 3, 4]);
     }
 
+    /// A sealed log of `(chunk, [(word, value)])`, chunks in order.
+    fn sealed_log(chunks: &[(u32, &[(usize, u64)])]) -> Log {
+        let mut log = Log::default();
+        for &(c, words) in chunks {
+            let mut mask = [0u64; MASK_WORDS];
+            for &(w, _) in words {
+                mask[w / 64] |= 1 << (w % 64);
+            }
+            let mut ws = words.to_vec();
+            ws.sort();
+            let vals: Vec<u64> = ws.iter().map(|&(_, v)| v).collect();
+            let at = log.bytes.len() as u32;
+            pack_words(&vals, &mut log.bytes);
+            log.deltas.push(Delta { c, at, mask });
+        }
+        log
+    }
+
+    /// A log's words, by (chunk, word).
+    fn log_words(log: &Log) -> Vec<((u32, usize), u64)> {
+        let mut out = vec![];
+        let mut v = [0u64; CHUNK_WORDS];
+        for d in &log.deltas {
+            d.unpack(&log.bytes, &mut v);
+            let mut k = 0;
+            for w in 0..CHUNK_WORDS {
+                if d.mask[w / 64] >> (w % 64) & 1 == 1 {
+                    out.push(((d.c, w), v[k]));
+                    k += 1;
+                }
+            }
+        }
+        out
+    }
+
+    /// Merging two sealed logs keeps every word either holds, the older
+    /// log's value where both do: where the newer delta's words are all in
+    /// the older one (in either half of the mask), where it adds words in
+    /// either half, and in chunks one log alone holds.
+    #[test]
+    fn a_merge_keeps_the_older_value_of_every_word() {
+        let older = sealed_log(&[
+            (1, &[(0, 10), (5, 11), (70, 12), (127, 13)]),
+            (2, &[(3, 20), (64, 21)]),
+            (3, &[(1, 30), (2, 1 << 40), (65, 32)]),
+            (5, &[(9, 50)]),
+        ]);
+        let newer = sealed_log(&[
+            // all in the older delta
+            (1, &[(5, 99), (70, 98), (127, 97)]),
+            // one more word in the low half
+            (2, &[(3, 99), (4, 24)]),
+            // one more word in the high half
+            (3, &[(2, 99), (100, 33)]),
+            (4, &[(0, 40), (127, u64::MAX)]),
+        ]);
+        let m = merge_sealed(&older, &newer);
+        let want: Vec<((u32, usize), u64)> = vec![
+            ((1, 0), 10),
+            ((1, 5), 11),
+            ((1, 70), 12),
+            ((1, 127), 13),
+            ((2, 3), 20),
+            ((2, 4), 24),
+            ((2, 64), 21),
+            ((3, 1), 30),
+            ((3, 2), 1 << 40),
+            ((3, 65), 32),
+            ((3, 100), 33),
+            ((4, 0), 40),
+            ((4, 127), u64::MAX),
+            ((5, 9), 50),
+        ];
+        assert_eq!(log_words(&m), want);
+        assert_eq!(
+            m.deltas.iter().map(|d| d.c).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5]
+        );
+    }
+
     #[test]
     fn retain_merges_logs() {
         let (mut a, mut arr) = space(100_000);
@@ -6572,6 +6831,64 @@ mod tests {
                 "at {j}: the kept values differ from a fresh rewind"
             );
         }
+        a.drop_branch(br);
+    }
+
+    /// A comparison at a checkpoint takes the chunks `OldCache` keeps at a
+    /// later one, rewound through the logs between (`rewound_from_next`):
+    /// its old values are a fresh rewind's from the old run's end, word for
+    /// word, also after the new run wrote chunks the later comparison never
+    /// saw (those come from the end).
+    #[test]
+    fn a_comparison_rewinds_from_a_later_checkpoints_kept_chunks() {
+        let mut p = Plan::new(64);
+        let rt = p.reserve::<u64>("t", 150_000);
+        let ru = p.reserve::<u64>("dl_side", 50_000);
+        let mut a = p.build();
+        let mut t = a.arr(rt, 150_000);
+        let mut u = a.arr(ru, 50_000);
+        scribble(&mut t, 81, 5000);
+        scribble(&mut u, 82, 2000);
+        let mut ids = vec![];
+        for k in 0..12 {
+            ids.push(a.checkpoint());
+            scribble(&mut t, 1800 + k, 2000);
+            scribble(&mut u, 1900 + k, 800);
+        }
+        let br = a.restore_branch(ids[3]).unwrap();
+        scribble(&mut t, 3990, 1500);
+        scribble(&mut u, 3991, 600);
+        a.checkpoint();
+        let all_words = |a: &Arena, d: &ChunkDiff| -> Vec<(usize, u64)> {
+            (0..a.bytes().len() / 8)
+                .filter(|w| d.old_at.contains_key(&(((w * 8) >> CHUNK_SHIFT) as u32)))
+                .map(|w| (w, d.old_word(a, w * 8)))
+                .collect()
+        };
+        a.drop_old_cache();
+        // the comparison at the later checkpoint keeps its chunks
+        drop(a.diff_branch(&br, ids[7]).unwrap());
+        // the new run writes on: where it wrote, and elsewhere
+        scribble(&mut t, 4990, 3000);
+        scribble(&mut u, 4991, 1200);
+        a.checkpoint();
+        let before = a.old_cache.borrow().from_next;
+        let d = a.diff_branch_all(&br, ids[6]).unwrap();
+        let from_next = a.old_cache.borrow().from_next - before;
+        let via_next = all_words(&a, &d);
+        let compared = d.compared;
+        drop(d);
+        assert!(from_next > 0, "no chunk came from the later checkpoint's");
+        assert!(
+            (from_next as usize) < compared,
+            "every chunk came from the later checkpoint's"
+        );
+        a.drop_old_cache();
+        let fresh = all_words(&a, &a.diff_branch_all(&br, ids[6]).unwrap());
+        assert!(
+            via_next == fresh,
+            "values rewound from a later checkpoint's differ"
+        );
         a.drop_branch(br);
     }
 

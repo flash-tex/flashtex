@@ -428,7 +428,8 @@ pub struct Report {
     pub s1_fill_converged: Option<usize>,
     /// Lane REOPEN-2: a reopen from a ladder sent the pages before its
     /// last rung as the host kept them (`Session::set_kept_pages`), this
-    /// many, and ran no fills.
+    /// many, current; and ran no fills, unless the document is short
+    /// (`host::s1::ladder_fills_below`).
     pub s1_kept_pages: Option<usize>,
     /// Where a reopen from S₁ spent its time (ms): its read and check, the
     /// journal's reads, putting it on S₀, and the fill's restore, search,
@@ -731,6 +732,11 @@ struct Obs {
     /// The previous run's page frames, and the first page of this run
     /// whose frame differs (`Report::edited`).
     old_frames: Vec<[u64; 2]>,
+    /// The previous run is an unfinished one (`Session::unfinished`): its
+    /// pages end before the document's, and a run converging with it at
+    /// its last page goes on from there (the dead-cell verifier compares
+    /// the pages it has only).
+    old_unfinished: bool,
     edited: Option<(usize, f64, f64)>,
     instr0: Option<u64>,
     edited_instr: Option<u64>,
@@ -4848,8 +4854,11 @@ impl Observer for Obs {
         let cpu = thread_cpu_s() - self.cpu0;
         self.page_times.push((j, self.page_s, cpu));
         let unchanged = self.old_frames.get(j - 1) == Some(&frame);
+        // (past an unfinished old run's last page there is no old page:
+        // the jump would have gone on from there, as the live run does)
         if let Some((from, _)) = self.dead_verify {
-            if j > from && !unchanged && self.dead_verify_bad.is_none() {
+            let past_old = self.old_unfinished && j > self.old_frames.len();
+            if j > from && !unchanged && !past_old && self.dead_verify_bad.is_none() {
                 self.dead_verify_bad = Some(format!(
                     "page {j}: its PDF bytes differ from the old run's ({} of {})",
                     frame_len,
@@ -5318,11 +5327,17 @@ pub struct Session {
     /// Lane REOPEN-2: the open loaded the single S₁ beside a ladder none
     /// of whose rungs held (`open_s1_or`'s fallback; `loaded_s1`).
     s1_fallback_used: bool,
+    /// Lane REOPEN-3: how many times a run took S₀ (`take_s0`), so that
+    /// the host persists it again when one took it after the last save
+    /// (`s0_taken`).
+    s0_taken: u64,
     /// Lane REOPEN-2 (`set_kept_pages`): the host's check of the pages it
     /// kept with the stored checkpoints, asked once the open loaded them;
     /// and whether it took them, so that the ladder's fills do not run.
     kept_pages: Option<KeptPages>,
     s1_fills_skipped: bool,
+    /// Lane REOPEN-3: the host took them (with the fills or not).
+    s1_kept_shown: bool,
     /// Lane REOPEN-2: the pages and checkpoints of the stored files the
     /// open loaded (`loaded_s1`; the fills do not clear it).
     s1_loaded: Vec<(usize, CheckpointId)>,
@@ -5488,8 +5503,10 @@ impl Session {
             s1_open: None,
             s1_fill_due: false,
             s1_fallback_used: false,
+            s0_taken: 0,
             kept_pages: None,
             s1_fills_skipped: false,
+            s1_kept_shown: false,
             s1_loaded: Vec::new(),
             s1_filling: false,
             s1_rungs: vec![],
@@ -5523,6 +5540,17 @@ impl Session {
         self.prepare_s0()?.write(path, &|| false)
     }
 
+    /// Lane REOPEN-3: a count that changes whenever a run takes S₀ again
+    /// (a run from the format; the `.aux` point becoming the anchor once
+    /// the `.aux` is there, as after a first open with tools; a restart in
+    /// the preamble): the stored S₀ is this session's only if it was saved
+    /// since (an S₀ opened from disk is the stored one). S₁ is taken over
+    /// the stored S₀, and refused over another ("the stored S0 is
+    /// another").
+    pub fn s0_taken(&self) -> u64 {
+        self.s0_taken
+    }
+
     /// S₀ taken out of the engine, to be written by another thread
     /// (`host::s0write`).
     pub fn prepare_s0(&mut self) -> Result<host::S0Image, String> {
@@ -5547,6 +5575,7 @@ impl Session {
     /// once for the process (`mapfile::MapCache`), then set the process up
     /// for this session's job again. Returns the seconds it took.
     pub fn warm_up(&mut self, dir: &str) -> Result<f64, String> {
+        system::missfont_run_starts();
         let t = Instant::now();
         let here = std::env::current_dir().map_err(|e| e.to_string())?;
         std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
@@ -5640,7 +5669,7 @@ impl Session {
         let mut day = self.day;
         // (whether the run that left S₀ or S₁ replayed is not known)
         crate::capacity::unknown_history();
-        let (g, s0, orep) = host::read_s0(path, &mut |key| {
+        let (g, s0, orep) = host::read_s0_keeping(path, s1.is_some(), &mut |key| {
             // (a state of another day holds another `\today`: checked
             // before the clock is pinned, so a refusal leaves it as it was)
             host::same_day(key.day, host::clock_now())?;
@@ -5677,6 +5706,7 @@ impl Session {
         self.s1_open = None;
         self.s1_fill_due = false;
         self.s1_fills_skipped = false;
+        self.s1_kept_shown = false;
         self.s1_info = None;
         let mut s1_error = None;
         let mut s1_ms: Vec<(&'static str, f64)> = vec![];
@@ -5689,7 +5719,8 @@ impl Session {
                 let f = g.record_of(s0.id).and_then(|r0| {
                     let t = Instant::now();
                     let data = host::s1::s0_data_hash(path)?;
-                    let pick = |f: Result<Vec<host::s1::File>, String>| {
+                    // (`ladder`: `f` is a stored ladder, not one S₁)
+                    let pick = |f: Result<Vec<host::s1::File>, String>, ladder: bool| {
                         let fs = f?;
                         if fs.is_empty() {
                             return Err("no S1".to_string());
@@ -5697,8 +5728,11 @@ impl Session {
                         // (a ladder's run goes on from its last rung, wherever
                         // the viewport is: its fills ship the pages before. A
                         // rung that does not hold is left out: each holds or
-                        // not by itself, and those kept are still one run's.)
-                        let fs = if fs.len() > 1 {
+                        // not by itself, and those kept are still one run's.
+                        // Lane REOPEN-3: a ladder of one rung too, a short
+                        // document's, whose pages kept with it are shown at
+                        // once.)
+                        let fs = if ladder {
                             let mut kept: Vec<host::s1::File> = Vec::with_capacity(fs.len());
                             let mut first_why = None;
                             for f in fs {
@@ -5735,17 +5769,17 @@ impl Session {
                         } else {
                             fs
                         };
-                        if fs.len() == 1 {
+                        if !ladder {
                             fs[0].check(&s0.key, data, &r0, clock, &first_line, stop_at)?;
                         }
                         Ok(fs)
                     };
-                    let fs = match (pick(f), fallback) {
+                    let fs = match (pick(f, fallback.is_some()), fallback) {
                         (Ok(fs), _) => fs,
                         (Err(e), Some(p)) if p.is_file() => {
                             self.s1_fallback_used = true;
                             let one = host::s1::File::read(&p.to_string_lossy()).map(|f| vec![f]);
-                            pick(one).map_err(|e1| format!("{e}; the S1 beside it: {e1}"))?
+                            pick(one, false).map_err(|e1| format!("{e}; the S1 beside it: {e1}"))?
                         }
                         (Err(e), _) => return Err(e),
                     };
@@ -5761,7 +5795,7 @@ impl Session {
                         had = n;
                     }
                     s1_ms.push(("reads", ms(t)));
-                    Ok((fs, reads))
+                    Ok((fs, reads, fallback.is_some() && !self.s1_fallback_used))
                 });
                 f.map_err(|e| s1_error = Some(e)).ok()
             }
@@ -5892,10 +5926,10 @@ impl Session {
         self.pass_restart = Some(id);
         let mut base = 0;
         let mut s1 = s1;
-        let ladder = s1.as_ref().is_some_and(|(fs, _)| fs.len() > 1);
-        if let Some((fs, reads)) = s1.as_mut() {
+        let ladder = s1.as_ref().is_some_and(|s| s.2);
+        if let Some((fs, reads, _)) = s1.as_mut() {
             let t = Instant::now();
-            base = self.load_s1(fs, std::mem::take(reads), stop_at)?;
+            base = self.load_s1(fs, std::mem::take(reads), ladder, stop_at)?;
             s1_ms.push(("load", ms(t)));
         }
         // (a ladder: the viewport is shipped by its fill, `s1_segments`)
@@ -5919,7 +5953,7 @@ impl Session {
             mode: "open".into(),
             restore_s: orep.total_s,
             find_s: orep.config_s,
-            s1_kept_pages: self.s1_fills_skipped.then_some(base),
+            s1_kept_pages: self.s1_kept_shown.then_some(base),
             s1_pages: s1.as_ref().map(|_| base),
             s1_error,
             s1_ms,
@@ -5950,6 +5984,7 @@ impl Session {
         &mut self,
         fs: &[host::s1::File],
         reads: Vec<Vec<FileRead>>,
+        ladder: bool,
         stop_at: Option<usize>,
     ) -> Result<usize, String> {
         // (lane REOPEN-2: the stored files hold the states loaded, which
@@ -5962,7 +5997,7 @@ impl Session {
             let g = self.g.as_mut().ok_or("no engine")?;
             // (the PDF cut at the last rung's length only: the old run's
             // bytes after an earlier rung's are the later rungs')
-            if fs.len() == 1 {
+            if !ladder {
                 f.load_into_with(g, s0, true)?;
             } else {
                 host::s1::File::load_chain(&fs[..=i], g, s0, i == last)?;
@@ -5985,7 +6020,7 @@ impl Session {
             // convergence rules read what the old run read and touched
             // after a convergence point there, `host::s1::Input::lines`.
             // Loading put none in: `restore_ext` cleared them)
-            if fs.len() > 1 {
+            if ladder {
                 let l = &f.head.rec.lines;
                 for r in &l.here {
                     crate::lineshift::journal_push(r.clone());
@@ -6004,6 +6039,11 @@ impl Session {
         }
         let f = &fs[last];
         let (id, n) = rungs[last];
+        // (lane fuzz-4: the forms the old run wrote before it, which this
+        // process never builds)
+        if let Some(g) = self.g.as_ref() {
+            g.dl_keep_s1_forms(&f.head.forms);
+        }
         self.pages = f
             .head
             .frames
@@ -6048,8 +6088,14 @@ impl Session {
                 .map(|p| (p.frame, p.frame_len))
                 .collect::<Vec<_>>(),
         );
+        // (lane REOPEN-3: a short document's fills run all the same, the
+        // pages shown: they cost what a single S₁'s fill does and leave a
+        // page checkpoint at every page, which the first keystroke restarts
+        // at, `host::s1::LADDER_FILLS_BELOW`; a page they ship as it was
+        // kept is not sent again)
         if let Some(mut k) = self.kept_pages.take() {
-            if fs.len() > 1 && k(n, frames) {
+            self.s1_kept_shown = ladder && k(n, frames);
+            if self.s1_kept_shown && f.head.total as usize >= host::s1::ladder_fills_below() {
                 self.s1_segments.clear();
                 self.s1_fill_due = false;
                 self.s1_fills_skipped = true;
@@ -6204,6 +6250,7 @@ impl Session {
         // (each candidate skipped says why, the last one tried wins: what
         // DONE's `s1_save` shows)
         let mut kept = 0;
+        let mut s0_rec = None;
         for k in (S1_MIN_PAGES..=want.min(self.pages.len().saturating_sub(1))).rev() {
             let Some(id) = self.pages[k - 1].ckpt else {
                 continue;
@@ -6217,7 +6264,8 @@ impl Session {
                 why = format!("page {k}'s checkpoint has another page count");
                 continue;
             }
-            let reading_aux = g.record_of(id).is_ok_and(|r| {
+            let rec = g.record_of(id).ok();
+            let reading_aux = rec.as_ref().is_some_and(|r| {
                 r.files
                     .iter()
                     .any(|f| matches!(&f.stream, Stream::In { path, .. } if path.ends_with(".aux")))
@@ -6225,6 +6273,16 @@ impl Session {
             if reading_aux {
                 why = "an .aux is being read there".into();
                 continue;
+            }
+            // (an image read and not yet written: a reopen refuses it)
+            if s0_rec.is_none() {
+                s0_rec = Some(g.record_of(s0_id));
+            }
+            if let (Some(r), Some(Ok(r0))) = (&rec, &s0_rec) {
+                if let Err(e) = host::s1::images_held(r, r0) {
+                    why = format!("page {k}'s checkpoint: {e}");
+                    continue;
+                }
             }
             if self.stale_midline.contains(&id) {
                 why = format!("page {k}'s checkpoint holds a line read again");
@@ -7015,6 +7073,9 @@ impl Session {
         // (the hosts change the working directory only between compiles)
         let _cwd = crate::os::cwd_scope();
         let t0 = Instant::now();
+        // (the commands run so far ran on the files as they were then:
+        // `system::stale_command_before`)
+        system::commands_stale_now();
         // the disk as it is now for this compile's lookups and checks (its
         // directories outside the document as the watches vouch for them)
         // (and the display list's font keys kept from before, as they vouch
@@ -7686,6 +7747,17 @@ impl Session {
         if self.paused.is_some() {
             return None;
         }
+        // A command whose inputs the run changed after it: the next pass
+        // runs it again on them, from a checkpoint before it (its compile's
+        // commands are stale now too: `system::stale_command_before`), as
+        // a run from scratch on what this one left does.
+        if let Some(why) = system::command_input_moved() {
+            if self.opts.debug {
+                eprintln!("[incr] another pass: {why}");
+            }
+            system::commands_stale_now();
+            return Some(true);
+        }
         let (clock, first_line) = (self.clock, self.first_line.clone());
         match self.s0.as_mut() {
             Some(s0) => {
@@ -7778,6 +7850,9 @@ impl Session {
     /// One pass: from scratch, or from the newest checkpoint before what
     /// changed.
     fn compile_pass(&mut self, t0: Instant, stop_at: Option<usize>) -> Result<Report, String> {
+        // (a pass is a run of its own, whatever restores and redoes it
+        // makes: what the last one noted in missfont.log stays)
+        system::missfont_run_starts();
         crate::pdftex::take_garbage_read();
         let rep = self.compile_pass_once(t0, stop_at)?;
         if rep.paused || !crate::pdftex::take_garbage_read() {
@@ -7964,7 +8039,28 @@ impl Session {
                     pos(*e).is_some() && pos(*e) >= pos(s0_id)
                 })
         });
-        if changed.is_empty() && bad_lookup.is_none() && reemit.is_none() && self.reemit_pages == 0
+        // A command an earlier compile ran reads what no journal lists: a
+        // run from scratch runs it again, on the files as they are now
+        // (`system::stale_command_before`). The run goes on from a
+        // checkpoint before it (`Globals::restorable`), or from scratch.
+        let stale_command = system::stale_command_before(usize::MAX);
+        // An output the last run wrote that another program changed or
+        // removed since (its PDF, its log, a file a page writes and never
+        // reads) is no unchanged compile: a run from scratch writes it
+        // again. The run goes on from a checkpoint that can give it back
+        // (`Globals::restorable`), or from scratch.
+        let outputs_changed = system::closed_output_changed(usize::MAX, &[]);
+        if self.opts.debug {
+            if let Some(why) = stale_command.as_ref().or(outputs_changed.as_ref()) {
+                eprintln!("[incr] not unchanged: {why}");
+            }
+        }
+        if changed.is_empty()
+            && bad_lookup.is_none()
+            && reemit.is_none()
+            && self.reemit_pages == 0
+            && stale_command.is_none()
+            && outputs_changed.is_none()
         {
             self.fixed_created.clear();
             self.stopped_base = false;
@@ -9035,7 +9131,10 @@ impl Session {
                 .map(|v| v.as_slice());
             for f in &rec.files {
                 if let Stream::In { path, offset } = &f.stream {
-                    if *path == e.path && read_through(*offset, e, now) > e.prefix {
+                    if *path == e.path
+                        && read_through(*offset, e, now) > e.prefix
+                        && !(now.is_none() && self.prefix_as_keyed(path, *offset))
+                    {
                         return Some(format!(
                             "{} changed at {} after S0's key was checked (S0 read it to {offset})",
                             e.path, e.prefix
@@ -9045,6 +9144,43 @@ impl Session {
             }
         }
         None
+    }
+
+    /// For `s0_consumed_an_edit`, a file the journal keeps no text of (the
+    /// run's own `.aux`, which `\document` opens before S₀ and reads its
+    /// first line of: the whole file is the edit): whether the version
+    /// `changes` took in (`hash`, made from the bytes it read) begins with
+    /// the `offset` bytes S₀'s key checked (`Key::prefixes`). Then S₀
+    /// consumed nothing the edit changed, whenever the file changed. Without
+    /// this, every pass after the one that rewrote the `.aux` ran from the
+    /// format.
+    fn prefix_as_keyed(&self, path: &str, offset: u64) -> bool {
+        let (Some(j), Some(s0)) = (self.journal.as_ref(), self.s0.as_ref()) else {
+            return false;
+        };
+        let Some(taken) = j
+            .files
+            .iter()
+            .find(|f| f.path == path && f.content.is_none())
+            .map(|f| f.hash)
+        else {
+            return false;
+        };
+        let Some(keyed) = s0
+            .key
+            .prefixes
+            .iter()
+            .find(|(p, len, _, _)| p == path && *len == offset)
+            .map(|(_, _, h, _)| *h)
+        else {
+            return false;
+        };
+        let Ok(now) = std::fs::read(crate::os::name_path(path)) else {
+            return false;
+        };
+        hash128(&now) == taken
+            && now.len() as u64 >= offset
+            && hash128(&now[..offset as usize]) == keyed
     }
 
     /// PREAMBLE-FAST: S₀'s key failed. If the run, its clock and its
@@ -9729,8 +9865,17 @@ impl Session {
             known_ck: self.ck_pages.clone(),
             branch_ck: self.ck_pages.clone(),
             old_frames: self.pages.iter().map(|p| p.frame).collect(),
+            old_unfinished: self.unfinished,
             edited: None,
-            patched: self.defpatch.keys().copied().collect(),
+            // (a patch of no entries -- an `.aux` that changed and gave every
+            // entry the meaning it had -- leaves the old run's state as it
+            // was: #2834, every test after a `\newpage` compile refused)
+            patched: self
+                .defpatch
+                .iter()
+                .filter(|(_, v)| v.iter().any(|p| !p.is_empty()))
+                .map(|(&k, _)| k)
+                .collect(),
             preempt: None,
             cancel: None,
             painted: None,
@@ -9758,6 +9903,9 @@ impl Session {
         stop_at: Option<usize>,
         reason: Option<String>,
     ) -> Result<Report, String> {
+        if self.opts.debug {
+            eprintln!("[incr] pass {} runs cold: {reason:?}", self.pass);
+        }
         self.touched_from = 0;
         // (a run from the format: its memory is a scratch run's)
         crate::pdftex::set_garbage(false);
@@ -9835,6 +9983,7 @@ impl Session {
         self.s1_open = None;
         self.s1_fill_due = false;
         self.s1_fills_skipped = false;
+        self.s1_kept_shown = false;
         self.pass_restart = None;
         self.g = None;
         self.pages.clear();
@@ -9856,6 +10005,8 @@ impl Session {
         system::truncate_terminal(0);
         crate::diag::reset();
         system::truncate_external_effects(0);
+        // (and its own missfont.log notes: none yet, not the last run's)
+        system::set_missfont(&[]);
         system::truncate_opens(0);
         system::forget_logical();
         system::guard_outputs(vec![]);
@@ -10205,7 +10356,7 @@ impl Session {
                 );
             }
         }
-        if let Some(p) = &patch {
+        if let Some(p) = patch.as_ref().filter(|p| !p.is_empty()) {
             // the checkpoints from the `.aux` read's end to here hold the
             // meanings it gave before
             let g = self.g.as_mut().unwrap();
@@ -10864,13 +11015,19 @@ impl Session {
         if let Some((from, n)) = obs.dead_verify {
             let pages = obs.base + obs.new_pages.len();
             let bad = obs.dead_verify_bad.clone().or_else(|| {
-                (status != STOPPED && pages != obs.old_frames.len())
+                let old = obs.old_frames.len();
+                (status != STOPPED && (pages < old || (pages > old && !obs.old_unfinished)))
                     .then(|| format!("{pages} pages, the old run {}", obs.old_frames.len()))
             });
             match bad {
                 Some(why) => panic!(
                     "dead-cell verify FAILED: the convergence at page {from} ({n} words in dead cells) \
                      would have kept pages that differ from a live run: {why} (a root the walk lacks)"
+                ),
+                None if status != STOPPED && obs.old_unfinished => eprintln!(
+                    "[dead-cells] verified: the convergence at page {from} ({n} words in dead cells) \
+                     equals the live run to the unfinished old run's last page ({} of {pages} pages)",
+                    obs.old_frames.len()
                 ),
                 None if status != STOPPED => eprintln!(
                     "[dead-cells] verified: the convergence at page {from} ({n} words in dead cells) \
@@ -11402,6 +11559,7 @@ impl Session {
         match host::make_key(g, id, &rec, j, self.clock, &self.first_line) {
             Ok(key) => {
                 self.s0 = Some(host::S0 { id, key });
+                self.s0_taken += 1;
                 // (the pages shipped before it, as the run counted them at
                 // the anchor: none, unless the preamble shipped a page --
                 // text before `\documentclass` -- which a restart at S₀
@@ -11829,6 +11987,10 @@ fn thin(
     stop: &mut dyn FnMut() -> bool,
 ) -> bool {
     let (aux_done, aux_point) = (g.layer().aux_done, g.layer().aux_point);
+    // (`\document`'s checkpoint before its `.aux` lookup, where
+    // `Session::arm_window` restarts: the `.aux` point of a first compile
+    // that found no `.aux`, which a later pass's `.aux` point replaces)
+    let arm_ck = g.layer().arm_ck;
     // the last page's checkpoint: where `\end{document}` re-runs from
     let last_page = pages.iter().max_by_key(|(_, &j)| j).map(|(&c, _)| c);
     // ... and the newest checkpoint after it, inside `\end{document}`,
@@ -11867,6 +12029,7 @@ fn thin(
             || keep_also.contains(&id)
             || Some(id) == aux_done
             || Some(id) == aux_point
+            || Some(id) == arm_ck
             || Some(id) == last_page
             || Some(id) == end_ck
             || preamble.contains(&id)
@@ -11919,6 +12082,7 @@ fn thin(
                 || keep_also.contains(&id)
                 || Some(id) == aux_done
                 || Some(id) == aux_point
+                || Some(id) == arm_ck
                 || Some(id) == last_page
                 || Some(id) == end_ck
                 || preamble.contains(&id)
@@ -12040,6 +12204,18 @@ fn pdf_len(r: &ExtRecord) -> u64 {
         .unwrap_or(0)
 }
 
+/// The last `obj_tab` row that may hold an object: `sys_obj_ptr`, not
+/// `obj_ptr`. pdfTeX takes an object stream's number from `sys_obj_ptr` and
+/// moves `obj_ptr` back behind it (`pdf_os_prepare_obj`) until the next
+/// object is made; a stream whose members were all numbered before it began
+/// is written with its row past `obj_ptr`, and a checkpoint may be taken
+/// there (LaTeX's tagging at the end of a paper). The position corrections
+/// walked the rows up to `obj_ptr` and left that stream's offset as the old
+/// run wrote it: its xref entry was off by the edit's delta (lane fuzz-4).
+fn obj_rows(g: &Globals) -> usize {
+    (g.sys_obj_ptr.max(g.obj_ptr).max(0) as usize).min(g.obj_tab.len().saturating_sub(1))
+}
+
 /// The `obj_offset` words (byte offset in the space, value) of every object
 /// the live run wrote at or after `from` in the PDF file: where the run
 /// that converges put them (`Reloc::overrides`).
@@ -12049,7 +12225,7 @@ fn new_positions(g: &Globals, from: u64) -> Vec<(usize, u64)> {
     };
     let size = std::mem::size_of::<crate::generated::types::obj_entry>();
     let at = std::mem::offset_of!(crate::generated::types::obj_entry, int2);
-    let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
+    let n = obj_rows(g);
     (1..=n)
         .filter(|&k| g.obj_tab.raw()[k].int3 == -1 && g.obj_tab.raw()[k].int2 >= from as i64)
         .map(|k| (r.off + k * size + at, g.obj_tab.raw()[k].int2 as u64))
@@ -12087,7 +12263,7 @@ impl Step {
             if g.pdf_stream_length_offset > 0 {
                 g.pdf_stream_length_offset = mv(g.pdf_stream_length_offset);
             }
-            let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
+            let n = obj_rows(g);
             for k in 1..=n {
                 let e = g.obj_tab.raw()[k];
                 if e.int3 == -1 && e.int2 >= t {
@@ -12345,7 +12521,7 @@ impl Reloc {
             if g.pdf_stream_length_offset > 0 {
                 g.pdf_stream_length_offset = self.moved(g.pdf_stream_length_offset);
             }
-            let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
+            let n = obj_rows(g);
             for k in 1..=n {
                 let e = g.obj_tab.raw()[k];
                 if e.int3 == -1 {
@@ -12367,7 +12543,7 @@ impl Reloc {
             .map(|r| r.off);
         let size = std::mem::size_of::<crate::generated::types::obj_entry>();
         let at = std::mem::offset_of!(crate::generated::types::obj_entry, int2);
-        let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
+        let n = obj_rows(g);
         for &(off, raw, shifted) in &self.overrides {
             // its entry, if it is an entry's obj_offset word the steps
             // shift
@@ -12420,7 +12596,7 @@ struct RelocWords {
 }
 
 fn reloc_words(g: &Globals) -> RelocWords {
-    let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
+    let n = obj_rows(g);
     RelocWords {
         scalars: [g.pdf_gone, g.pdf_save_offset, g.pdf_stream_length_offset],
         objs: (0..=n)
@@ -12613,6 +12789,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// An object stream written with its row past `obj_ptr` (its number
+    /// from `sys_obj_ptr`, every member numbered before it: `obj_rows`) is
+    /// moved by the corrections and its offset is one the convergence keeps
+    /// (lane fuzz-4).
+    #[test]
+    fn an_object_stream_row_past_obj_ptr_is_corrected() {
+        use super::{new_positions, Reloc, Step};
+        let mut g = crate::Globals::new();
+        g.obj_tab.alloc_len(20);
+        let (stream, at) = (11usize, 5_000i64);
+        for k in 1..stream {
+            g.obj_tab.raw_mut()[k].int2 = 7;
+            g.obj_tab.raw_mut()[k].int3 = k as i32;
+        }
+        g.obj_tab.raw_mut()[stream].int2 = at;
+        g.obj_tab.raw_mut()[stream].int3 = -1;
+        g.obj_ptr = stream as i32 - 1;
+        g.sys_obj_ptr = stream as i32;
+        assert_eq!(new_positions(&g, 4_000).len(), 1);
+        let mut r = Reloc::default();
+        r.push(&Step {
+            threshold: 4_000,
+            delta: 3,
+            overrides: vec![],
+            lines: vec![],
+        });
+        r.apply(&mut g);
+        assert_eq!(g.obj_tab.raw()[stream].int2, at + 3);
     }
 
     /// Edits that come back to the same places keep a checkpoint's composed

@@ -2299,6 +2299,10 @@ final class EngineV3Session {
     /// page that arrived in it (a page past the laid-out ones used to lay out
     /// all of them: O(pages²) over a cold compile).
     func flushEvents() {
+        if recountAtFlush {
+            recountAtFlush = false
+            if recountOwed { recount() }
+        }
         if pendingWarnings > 0 { warningCount += pendingWarnings; pendingWarnings = 0 }
         // The tools' rows changed in this drain: the Problems list (thousands
         // of rows in a long book) follows once, not once per TOOL frame.
@@ -2419,6 +2423,12 @@ final class EngineV3Session {
             }
             // The host's "current" is about the pages it sent, never a stored one.
             markStale(stale.union(newStale))
+        case .diag(let d) where Self.toolOrigins.contains(d.origin):
+            // A tool's message: diag-v1 sends bibtex's, biber's and makeindex's as
+            // DIAGs. They belong with the tool's cycle, as a DIAGNOSTIC with a
+            // `source` does, not with this compile's TeX rows, which the
+            // follow-up compile's start clears.
+            toolDiagnostics.append(Self.toolDiagnostic(d))
         case .diag(let d):
             diags.append(d)
             if EngineV3ErrorPolicy.isFatal(d) { compileFatal = true }
@@ -2946,14 +2956,31 @@ final class EngineV3Session {
         }
     }
 
+    /// The programs whose messages the host sends besides TeX's
+    /// (`Tool::name`, crates/flashtex-engine/src/host/external.rs).
+    nonisolated static let toolOrigins: Set<String> = ["bibtex", "biber", "makeindex", "makeglossaries", "pythontex", "bib2gls"]
+
+    /// A tool's DIAG as the DIAGNOSTIC a host without diag-v1 sends for it.
+    nonisolated static func toolDiagnostic(_ d: DL3Diag) -> DL3JSON {
+        var o: [String: DL3JSON] = [
+            "id": .int(Int64(d.id)), "severity": .string(d.severity ?? "warning"),
+            "message": .string("\(d.origin): \(d.message)"), "source": .string(d.origin),
+        ]
+        if let f = d.file { o["file"] = .string(f) }
+        if let l = d.line { o["line"] = .int(Int64(l)) }
+        return .object(o)
+    }
+
     nonisolated static func policyItem(_ d: DL3Diag) -> EngineV3ErrorPolicy.Item {
         .init(error: d.severity == "error", fatal: EngineV3ErrorPolicy.isFatal(d), line: d.line)
     }
 
     nonisolated static func policyItem(_ j: DL3JSON) -> EngineV3ErrorPolicy.Item {
         let error = j["severity"]?.string == "error"
-        // `fatal`: a row that is an error whatever TeX's policy (a flashtex.toml syntax error, #2820).
-        let fatal = j["fatal"]?.bool == true || EngineV3ErrorPolicy.isFatal(message: j["message"]?.string ?? "")
+        // `fatal`: a row that is an error whatever TeX's policy (a flashtex.toml syntax error, #2820;
+        // a tool's own error, which no TeX recovered from: never "pdfLaTeX would report an error here").
+        let fatal = j["fatal"]?.bool == true || j["source"]?.string != nil
+            || EngineV3ErrorPolicy.isFatal(message: j["message"]?.string ?? "")
         return .init(error: error, fatal: error && fatal, line: j["line"]?.int.map(Int.init))
     }
 
@@ -2965,11 +2992,17 @@ final class EngineV3Session {
     /// takes about a ninth of main's time (`recountSpacing` times its last
     /// duration apart), the rest coalesced into one later recount. DONE
     /// always recounts, so its counts are exact.
+    ///
+    /// "At once" is at the end of the drain (`flushEvents`): nothing is
+    /// drawn between a drain's events, so a recount per error in it was
+    /// pure cost, O(errors²) on main per run. A document typed with 121
+    /// errors per run spent 80-90 ms of main's time per key on it.
     private func recountSoon() {
         let n = diags.isEmpty ? diagnostics.count : diags.count
         let now = MonotonicClock.nowNs()
         if n <= Self.recountAtOnce || now &- lastRecountEndNs >= lastRecountNs &* Self.recountSpacing {
-            recount()
+            recountOwed = true
+            recountAtFlush = true
             return
         }
         recountOwed = true
@@ -2988,6 +3021,8 @@ final class EngineV3Session {
     static let recountAtOnce = 256
     static let recountSpacing: UInt64 = 8
     @ObservationIgnored private var recountOwed = false
+    /// `recountSoon` left the recount to the end of the drain.
+    @ObservationIgnored private var recountAtFlush = false
     @ObservationIgnored private var recountScheduled = false
     @ObservationIgnored private var lastRecountNs: UInt64 = 0
     @ObservationIgnored private var lastRecountEndNs: UInt64 = 0

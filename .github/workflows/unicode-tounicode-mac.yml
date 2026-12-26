@@ -5,6 +5,9 @@
 # (TeX Live 2026, from CTAN). It is never in the product path. The test is
 # #[ignore]d everywhere else and runs here with --ignored. A missing font,
 # oracle or glyph list fails it; it never passes by skipping.
+# The same job runs crates/flashtex-xetex/tests/aat_oracle.rs: fonts XeTeX
+# on macOS lays out with AAT through Core Text (src/native/aat.rs), whose
+# log and XDV file must be the oracle's xetex -ini -no-pdf's byte for byte.
 name: unicode-tounicode-mac
 
 #
@@ -23,12 +26,16 @@ on:
       - ".github/workflows/unicode-tounicode-mac.yml"
       - "crates/flashtex-xetex/src/out/**"
       - "crates/flashtex-xetex/tests/tounicode_oracle.rs"
+      - "crates/flashtex-xetex/tests/aat_oracle.rs"
+      - "crates/flashtex-xetex/src/native/**"
       - "crates/pdf/src/**"
   pull_request:
     paths:
       - ".github/workflows/unicode-tounicode-mac.yml"
       - "crates/flashtex-xetex/src/out/**"
       - "crates/flashtex-xetex/tests/tounicode_oracle.rs"
+      - "crates/flashtex-xetex/tests/aat_oracle.rs"
+      - "crates/flashtex-xetex/src/native/**"
       - "crates/pdf/src/**"
   merge_group:
 
@@ -67,7 +74,7 @@ jobs:
           files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD" --jq '.files[].filename')
           n=$(printf '%s\n' "$files" | grep -c . || true)
           if [ "$n" -ge 300 ] || printf '%s\n' "$files" | grep -qE \
-              '^(\.github/workflows/unicode-tounicode-mac\.yml|crates/flashtex-xetex/src/out/|crates/flashtex-xetex/tests/tounicode_oracle\.rs|crates/pdf/src/)'; then
+              '^(\.github/workflows/unicode-tounicode-mac\.yml|crates/flashtex-xetex/src/out/|crates/flashtex-xetex/src/native/|crates/flashtex-xetex/tests/(tounicode|aat)_oracle\.rs|crates/pdf/src/)'; then
             echo run=true >> "$GITHUB_OUTPUT"
           else
             echo "no ToUnicode path among the entry's $n changed files: the Mac job is skipped"
@@ -89,6 +96,8 @@ jobs:
           set -euo pipefail
           sw_vers -productVersion
           shasum -a 256 /System/Library/Fonts/GeezaPro.ttc "/System/Library/Fonts/Supplemental/Times New Roman.ttf"
+          shasum -a 256 /System/Library/Fonts/Times.ttc /System/Library/Fonts/Menlo.ttc /System/Library/Fonts/HelveticaNeue.ttc \
+            /System/Library/Fonts/Courier.ttc "/System/Library/Fonts/Supplemental/Hoefler Text.ttc"
       - name: BasicTeX (the oracle) and the glyph lists
         # Each tlmgr call picks a CTAN mirror: retry on mirror skew, as
         # ci.yml's mac-v3-host does.
@@ -117,3 +126,8 @@ jobs:
         env:
           FLASHTEX_XETEX_ORACLE: /Library/TeX/texbin/xetex
         run: cargo test --release --locked --test tounicode_oracle -- --ignored --nocapture
+      - name: cargo test --test aat_oracle -- --ignored
+        working-directory: crates/flashtex-xetex
+        env:
+          FLASHTEX_XETEX_ORACLE: /Library/TeX/texbin/xetex
+        run: cargo test --release --locked --test aat_oracle -- --ignored --nocapture

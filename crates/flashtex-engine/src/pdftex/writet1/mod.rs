@@ -160,7 +160,19 @@ impl Globals {
         let ff_name = fm.ff_name.clone().unwrap_or_default();
         // t1_open_fontfile
         let path = self.check_ff_exist(st, &ff_name, fm.is_truetype());
-        let Some((path, font)) = path.and_then(|p| std::fs::read(&p).ok().map(|d| (p, d))) else {
+        let job = subset::Job {
+            fm: &fm,
+            fd,
+            persist,
+            fb_base: self.fb_offset(),
+        };
+        // (a font the cache holds: its file is not read, `cache::kept`)
+        let kept = path.as_deref().and_then(|p| cache::kept(p, &job));
+        let read = |p: String| match &kept {
+            Some(_) => Some((p, None)),
+            None => std::fs::read(&p).ok().map(|d| (p, Some(d))),
+        };
+        let Some((path, font)) = path.and_then(read) else {
             self.set_cur_file_name_str(Some(&ff_name));
             self.pdftex_fail("cannot open Type 1 font file for reading");
         };
@@ -174,13 +186,11 @@ impl Globals {
         };
         self.tex_printf(open);
         self.tex_printf(path.as_bytes());
-        let job = subset::Job {
-            fm: &fm,
-            fd,
-            persist,
-            fb_base: self.fb_offset(),
+        let font = match (kept, font) {
+            (Some(k), _) => cache::replay_kept(k, job, self),
+            (None, font) => cache::embed(&font.unwrap_or_default(), job, self)
+                .unwrap_or_else(|e| self.pdftex_fail_bytes(&e.0)),
         };
-        let font = cache::embed(&font, job, self).unwrap_or_else(|e| self.pdftex_fail_bytes(&e.0));
         self.tex_printf(close);
         set_cur_file_name(None);
         super::with_state(|s| s.out.fb.extend_from_slice(&font.bytes));
