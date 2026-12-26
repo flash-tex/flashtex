@@ -47,16 +47,17 @@ use std::collections::HashMap;
 /// (`ExtRecord::warnings`); v6 (lane REOPEN-2): the chunks back to back
 /// (`S0Image::dense`), and the font map's parsed table out of the header,
 /// in a file of its own named by its hash ([`map_path`]), which the magic
-/// is followed by; v7 (lane fuzz-4): the forms its writer had emitted
-/// (`Head::forms`).
-pub const MAGIC: &[u8] = b"flashtex S1 v7";
+/// is followed by; v7: the side table's entries the same as at S₀ by place
+/// too (S₀ v16 holds them, `displaylist::SidePlaces`); v8 (lane fuzz-4): the
+/// forms its writer had emitted (`Head::forms`).
+pub const MAGIC: &[u8] = b"flashtex S1 v8";
 
 /// Lane REOPEN: a ladder's rung stored over the rung before it: the chunks
 /// that differ from that rung's, and its header as a difference from that
 /// rung's header ([`delta`]). After the magic: the rung before's page count
 /// (`File::base`), the font map's hash (as [`MAGIC`]'s), the header's hash,
 /// the difference; then the chunk lists, as an S₁ file's (v2: dense; v3:
-/// the header as S₁ v7's).
+/// the header as S₁ v8's).
 pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v3";
 
 /// One step of a header stored as a difference ([`delta`]): copy `len`
@@ -585,6 +586,7 @@ impl S0Chunks {
             u64::dec(&mut r)?;
             u64::dec(&mut r)?;
             Vec::<crate::displaylist::KeptForm>::dec(&mut r)?;
+            crate::displaylist::SidePlaces::dec(&mut r)?;
             let present = Vec::<u32>::dec(&mut r)?;
             let pages = Vec::<u32>::dec(&mut r)?;
             let data = <[u64; 2]>::dec(&mut r)?;
@@ -848,17 +850,9 @@ pub fn prepare_with_head(
     // S₀'s file.
     let side_r = region(g, "dl_side");
     let scalar_chunks = g.arena.scalar_bytes().div_ceil(CHUNK_BYTES);
-    // The side table's chunks at S₀: an entry the same as there dates from
-    // before S₀, which S₀'s file holds blank (a node made then is restored
-    // without a source span, `super::prepare_s0`), and so does S₁ then; a
-    // run from S₀ in the reopened process has it blank too.
-    let side_s0: HashMap<usize, Vec<u8>> = {
-        let v0 = g.arena.view_at(i.s0_id)?;
-        (side_r.start / CHUNK_BYTES..side_r.end.div_ceil(CHUNK_BYTES))
-            .filter(|&c| c < g.arena.chunks() && g.arena.touched(c))
-            .map(|c| (c, v0.chunk(c).to_vec()))
-            .collect()
-    };
+    // (an entry the same as at S₀ goes by place too: S₀'s file holds its
+    // side table by place (S₀ v16, `displaylist::SidePlaces`), but a chunk
+    // of S₁ replaces S₀'s whole, its side-table words blank)
     let view = g.arena.view_at(i.id)?;
     // (a rung over the one before: its chunks as that rung's file holds
     // them, the side table blanked)
@@ -872,15 +866,10 @@ pub fn prepare_with_head(
     let mut place_at: HashMap<(Vec<u8>, u32, u32), u32> = HashMap::new();
     // (a side-table word's place, by the word: most words share theirs)
     let mut by_word: HashMap<u64, u32> = HashMap::new();
-    // The place of side-table word `v` at `off` of chunk `c` (`None`: a
-    // blank entry, kept blank).
-    let mut place_of = |c: usize, off: usize, v: u64| -> Result<Option<u32>, String> {
-        let lo = c * CHUNK_BYTES;
-        let at_s0 = side_s0
-            .get(&c)
-            .map(|d| &d[off - lo..off - lo + 8])
-            .map(|b| u64::from_le_bytes(b.try_into().unwrap()));
-        if v == 0 || at_s0 == Some(v) {
+    // The place of side-table word `v` (`None`: a blank entry, kept
+    // blank).
+    let mut place_of = |v: u64| -> Result<Option<u32>, String> {
+        if v == 0 {
             return Ok(None);
         }
         if let Some(&p) = by_word.get(&v) {
@@ -916,7 +905,7 @@ pub fn prepare_with_head(
             let d = bv.chunk(c);
             for off in (side_r.start.max(lo)..side_r.end.min(hi)).step_by(8) {
                 let v = u64::from_le_bytes(d[off - lo..off - lo + 8].try_into().unwrap());
-                if let Some(p) = place_of(c, off, v)? {
+                if let Some(p) = place_of(v)? {
                     base_side.push((off as u64, p));
                 }
             }
@@ -945,7 +934,7 @@ pub fn prepare_with_head(
             for off in (a..b).step_by(8) {
                 let w = &mut buf[off - lo..off - lo + 8];
                 let v = u64::from_le_bytes(w.try_into().unwrap());
-                if let Some(p) = place_of(c, off, v)? {
+                if let Some(p) = place_of(v)? {
                     side.push((off as u64, p));
                 }
                 w.fill(0);

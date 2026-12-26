@@ -136,8 +136,14 @@ fn unrestorable(rec: &ExtRecord) -> Result<system::PutBack, String> {
     let put = rewritten_since(rec).map_err(|p| {
         format!("{p} was opened for output again since the checkpoint (and before it), its instance there not kept")
     })?;
-    match system::changed_by_command_since(rec.effects_len, rec.opens) {
-        Some(why) => Err(why),
+    if let Some(why) = system::changed_by_command_since(rec.effects_len, rec.opens) {
+        return Err(why);
+    }
+    // (a file written and closed by `rec`, not opened again after it, that
+    // another program changed or removed since: a run from `rec` leaves it
+    // so, where a run from scratch writes it)
+    match system::closed_output_changed(rec.opens, &open_outputs(rec)) {
+        Some(why) => Err(format!("{why} since the run closed it")),
         None => Ok(put),
     }
 }

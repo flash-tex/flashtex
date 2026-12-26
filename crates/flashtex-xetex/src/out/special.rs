@@ -694,6 +694,16 @@ impl<M: Metrics> Builder<'_, M> {
         self.dpx_reset_fonts = true;
     }
 
+    /// The colour stack's top as `pdf_doc_begin_grabbing` writes it at a
+    /// form's start (fill, stroke).
+    fn grab_colors(&self) -> (Vec<f64>, Vec<f64>) {
+        let (f, s) = self
+            .doc
+            .color_current()
+            .unwrap_or((Col::black(), Col::black()));
+        (super::page::dpx_rounded(f).0, super::page::dpx_rounded(s).0)
+    }
+
     /// `pdf_dev_gsave`: ` q`, and the SAVE item made, dvipdfmx's own.
     fn dpx_gsave(&mut self) {
         self.dpx(b" q");
@@ -1005,26 +1015,9 @@ impl<M: Metrics> Builder<'_, M> {
             );
         match cmd.as_slice() {
             b"pagesize" | b"papersize" => {} // read before the page
-            // PDF 1.4 to 1.7, what the writer writes (dvipdfmx's range); a
-            // version outside it is reported and clamped
-            b"majorversion" => {
-                if let Some(v) = p.number() {
-                    if v != 1.0 {
-                        self.doc
-                            .diag(format!("pdf:majorversion {v}: PDF 1.x is written"));
-                    }
-                }
-            }
-            b"minorversion" => {
-                if let Some(v) = p.number() {
-                    let m = (v as i64).clamp(4, 7) as u32;
-                    if m as f64 != v {
-                        self.doc
-                            .diag(format!("pdf:minorversion {v}: PDF 1.{m} is written"));
-                    }
-                    self.doc.version.1 = m;
-                }
-            }
+            // read before the first page and nowhere else (dvi.c's
+            // prescan, `Doc::ask_version`): spc_pdfm.c does nothing here
+            b"majorversion" | b"minorversion" => {}
             // ` ` and the operators, written as they are
             // (spc_handler_pdfm_code); `pdf:page:` and `pdf:direct:` are
             // spc_pdfm.c's pdft_compat_handlers for the same
@@ -2143,11 +2136,12 @@ impl<M: Metrics> Builder<'_, M> {
             self.cur().unsupported(format!("image {f} not found"), None);
             return;
         };
-        let id = match postscript_as_pdf(&path, self.doc.filter_version()).and_then(|path| {
-            self.doc
-                .images
-                .load(&f, &path, t.page.unwrap_or(1), t.pagebox.unwrap_or(0))
-        }) {
+        let id = match postscript_as_pdf(&path, self.doc.filter_version(), self.grab_colors())
+            .and_then(|path| {
+                self.doc
+                    .images
+                    .load(&f, &path, t.page.unwrap_or(1), t.pagebox.unwrap_or(0))
+            }) {
             Ok(id) => id,
             Err(e) => {
                 self.doc.diag(e.clone());
@@ -2346,9 +2340,7 @@ impl<M: Metrics> Builder<'_, M> {
             self.pst_render(code);
         }
         if exec & PARSE != 0 {
-            let e = "PSTricks clipping path (pdf_copy_clip) not supported".to_string();
-            self.doc.diag(e.clone());
-            self.cur().unsupported(e, None);
+            self.pst_parse_path(code);
         }
         if exec & BEGIN_PUT != 0 {
             self.pst_begin_put(code, exec & ADD_TEMP != 0, exec & REQ_REF != 0);
@@ -2377,6 +2369,73 @@ impl<M: Metrics> Builder<'_, M> {
         if exec & PAGE_DEF != 0 || exec == 0 {
             self.pst_page_def(code);
         }
+    }
+
+    /// `spc_handler_ps_tricks_parse_path`: the path the code makes (its
+    /// ` clip` made a ` stroke `), drawn by Ghostscript and copied into the
+    /// page as a clip (`pdf_copy_clip`). Code with no ` clip` is put in
+    /// `tx@TextPathDict` with `stroke` doing nothing and waits for the next
+    /// drawing; after a drawing waiting so, the code is not used at all:
+    /// the drawing is converted with `flattenpath stroke` after it.
+    fn pst_parse_path(&mut self, code: &[u8]) {
+        let m = self.dev_matrix();
+        let mut gs_in = match self.doc.pst.gs_in.take() {
+            None => {
+                let ((x, y), _) = self.dpx_point();
+                let mut g = self.doc.pst.drawing_start(&m, x, y);
+                // (the C's strstr stops at a NUL)
+                let text = &code[..code.iter().position(|&c| c == 0).unwrap_or(code.len())];
+                let Some(k) = find(text, b" clip") else {
+                    g.extend_from_slice(b"tx@TextPathDict begin /stroke {} def\n");
+                    g.extend_from_slice(code);
+                    g.extend_from_slice(b"\nend\n");
+                    self.doc.pst.gs_in = Some(g);
+                    return;
+                };
+                g.extend_from_slice(&code[..k]);
+                g.extend_from_slice(b" stroke ");
+                // skip_white, parse_ident: the word `clip` (and what an
+                // identifier takes after it)
+                let mut i = skip_white_dpx(code, k);
+                while i < code.len()
+                    && (code[i] == 0
+                        || b"!\"#$&'*+,-.0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ\\^_`abcdefghijklmnopqrstuvwxyz|~"
+                            .contains(&code[i]))
+                {
+                    i += 1;
+                }
+                g.extend_from_slice(&code[i..]);
+                g
+            }
+            Some(mut g) => {
+                g.extend_from_slice(b"flattenpath stroke\n");
+                g
+            }
+        };
+        gs_in.extend_from_slice(b" showpage\n");
+        let content = super::pst::distill(&gs_in, self.doc.filter_version()).and_then(|path| {
+            let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
+            let pdf =
+                flashtex_pdf::reader::PdfFile::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
+            let pages = pdf.pages().map_err(|e| format!("{path}: {e}"))?;
+            let page = pages.first().ok_or_else(|| format!("{path}: no page"))?;
+            pdf.page_content(page).map_err(|e| format!("{path}: {e}"))
+        });
+        let content = match content {
+            Ok(c) => c,
+            Err(e) => {
+                self.doc.diag(e.clone());
+                self.cur().unsupported(e, None);
+                return;
+            }
+        };
+        let (bytes, failed) = super::pst::copy_clip(&content, &invert(&m));
+        if failed {
+            self.doc
+                .diag("PSTricks: Failed to parse the clipping path.".into());
+        }
+        self.dpx(&bytes);
+        self.literal(&bytes);
     }
 
     /// `spc_handler_ps_tricks_pdef`: the code added to the page's
@@ -2553,7 +2612,7 @@ impl<M: Metrics> Builder<'_, M> {
         let f = String::from_utf8_lossy(file).into_owned();
         let path = flashtex_engine::system::find_file(&f, flashtex_engine::resolver::Format::Pict);
         let loaded = match path {
-            Some(path) => postscript_as_pdf(&path, self.doc.filter_version())
+            Some(path) => postscript_as_pdf(&path, self.doc.filter_version(), self.grab_colors())
                 .and_then(|path| self.doc.images.load(&f, &path, 1, 0)),
             None => Err(format!("Failed to read image file: {f}")),
         };
@@ -2588,10 +2647,11 @@ impl<M: Metrics> Builder<'_, M> {
         };
         // image space -> user space with the reference point at (0, 0)
         let place = dev_concat(Mat(m1.map(fx)).then(&Mat(ti.matrix.map(fx))));
-        // The form's /Matrix is flashtex_pdf's (`from_pdf_page_box`):
-        // xdvipdfmx's (`set_transform_matrix`) less (llx, lly) for a
-        // rotated page, made up here; the clip and the link box are in
-        // xdvipdfmx's space.
+        // The display list's image is flashtex_pdf's form
+        // (`from_pdf_page`), whose /Matrix for a rotated page is
+        // xdvipdfmx's (`set_transform_matrix`, the PDF's form) less (llx,
+        // lly): made up here; the clip and the link box are in xdvipdfmx's
+        // space.
         let draw = if !raster && img.rotate != 0 {
             Mat::translate(fx(img.bbox[0]), fx(img.bbox[1])).then(&place)
         } else {
@@ -2603,12 +2663,8 @@ impl<M: Metrics> Builder<'_, M> {
         let ctm = self.cur_ref().gs.ctm;
         let to_stream = place.then(&Mat::translate(x, y)).then(&ctm);
         let clip = ti.clip;
-        // (a BMP is an image XObject too, as main writes it; a rotated
-        // page's form is xdvipdfmx's when its box is at the origin, as the
-        // two /Matrix conventions then agree)
-        let put = (raster || img.rotate == 0 || (img.bbox[0] == 0.0 && img.bbox[1] == 0.0))
-            .then(|| self.doc.image_names.get(&id).cloned())
-            .flatten();
+        // (a BMP is an image XObject too, as main writes it)
+        let put = self.doc.image_names.get(&id).cloned();
         let s = self.cur();
         if clip {
             s.save();
@@ -2655,19 +2711,20 @@ impl<M: Metrics> Builder<'_, M> {
 
 /// A picture xdvipdfmx converts (PostScript, [`super::eps`]) as the
 /// converted PDF's path; any other picture's path as it is.
-fn postscript_as_pdf(path: &str, version: (u32, u32)) -> Result<String, String> {
+fn postscript_as_pdf(
+    path: &str,
+    version: (u32, u32),
+    (fill, stroke): (Vec<f64>, Vec<f64>),
+) -> Result<String, String> {
     use std::io::Read;
     let mut head = Vec::new();
     std::fs::File::open(path)
         .and_then(|f| f.take(16 << 10).read_to_end(&mut head))
         .map_err(|e| format!("cannot read {path}: {e}"))?;
     if super::eps::is_metapost(&head) {
-        // xdvipdfmx draws it itself, in its own coordinates: converted, it
-        // would land offset by its bounding box's corner (review lane
-        // x-review-6)
-        Err(format!(
-            "MetaPost picture {path}: xdvipdfmx draws it itself (mps_include_page), not supported"
-        ))
+        // xdvipdfmx draws it itself, in its own coordinates (gs would move
+        // its bounding box's corner to the origin)
+        super::mpost::convert(path, &fill, &stroke)
     } else if super::eps::is_postscript(&head) {
         super::eps::convert(path, version)
     } else {
