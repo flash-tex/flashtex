@@ -4922,7 +4922,10 @@ impl Observer for Obs {
         }
         // READ-REVALIDATE: at its page, the comparison with the old run
         if let Some(pr) = self.probe.take() {
-            if j < pr.page {
+            // (a read point lies after `pr.page` pages, so that page's own
+            // shipout comes before it when the restart point is a page
+            // earlier: retention far from the cursor keeps one page in two)
+            if j < pr.page || (pr.at.is_some() && j == pr.page) {
                 self.probe = Some(pr);
             } else {
                 let r = if pr.at.is_some() {
@@ -12373,8 +12376,9 @@ fn far_every_is_log_spaced_and_capped() {
 /// spacing `s` = 1, 2, 4, 8, ... doubled an octave at a time, the farthest
 /// first, until the logs fit (docs/evidence/p4-memory-2026-09-30/ measures
 /// what each budget costs). S₀, the newest
-/// checkpoint, `keep_also` and the preamble's line checkpoints
-/// (`Point::PreambleLine`: a preamble edit restarts at one) are always kept. `pages` maps a page
+/// checkpoint, `keep_also`, the preamble's line checkpoints
+/// (`Point::PreambleLine`: a preamble edit restarts at one) and the read
+/// points are always kept, and within the budget the page before each read point. `pages` maps a page
 /// checkpoint to its page, `ck_pages` any checkpoint to the pages before it.
 ///
 /// `stop` is asked after each merge (`Globals::retain_checkpoints_until`):
@@ -12423,6 +12427,27 @@ fn thin(
         .filter(|(_, why)| matches!(why, Point::PreambleLine | Point::FileRead))
         .map(|(id, _)| *id)
         .collect();
+    // ... and the last page's before each read point, where that run starts:
+    // from the page before it, which one page in `far` leaves for the other
+    // parity, every key in the file typesets a whole page more. At most one
+    // a page, so never more than every page's; where the logs do not fit the
+    // budget the steps below thin these like any other page's.
+    let reads: std::collections::HashSet<CheckpointId> = g
+        .layer()
+        .taken
+        .iter()
+        .filter(|(_, why)| *why == Point::FileRead)
+        .map(|(id, _)| *id)
+        .collect();
+    let mut before_reads = std::collections::HashSet::new();
+    let mut page = None;
+    for id in g.checkpoints() {
+        if pages.contains_key(&id) {
+            page = Some(id);
+        } else if reads.contains(&id) {
+            before_reads.extend(page);
+        }
+    }
     // Within the budget too, only page checkpoints stay more than `dense`
     // pages from the cursor (the first step below, taken always). A segment
     // checkpoint there saves only the first edit at that place part of a
@@ -12440,6 +12465,7 @@ fn thin(
             || Some(id) == last_page
             || Some(id) == end_ck
             || preamble.contains(&id)
+            || before_reads.contains(&id)
     };
     // Far from the cursor, one page checkpoint in `far_every`: a far edit
     // restarts at most `far - 1` pages earlier, and its run takes the pages
