@@ -218,14 +218,29 @@ final class EngineV3LinksTests: XCTestCase {
         XCTAssertEqual(model.selection, selectionBefore, "a link click does not reverse-search")
 
         // The \ref: the preview scrolls so that section 2's anchor on page 2 is in view.
+        // At once with Reduce motion; else the hop, under two panes, is
+        // animated, and is there once the animation ends.
         let clip = try XCTUnwrap(pages.enclosingScrollView?.contentView)
-        clip.scroll(to: .zero)
-        try click(ref)
-        XCTAssertEqual(model.navigationNote, "Scrolled to page 2")
         let anchor = try XCTUnwrap(s.pages[1]!.page.dests.first { $0.dataName.hasPrefix("section.2") })
         let target = EngineV3Links.target(of: anchor, page: 1)
         let anchorInView = try XCTUnwrap(pages.viewPoint(page: 1, target.rect.origin))
-        XCTAssertTrue(clip.bounds.contains(anchorInView), "\(anchorInView) in \(clip.bounds)")
+        let page = s.pages[1]!, pageRect = pages.viewRect(page: 1, CGRect(x: 0, y: 0, width: page.widthPt, height: page.heightPt))
+        var rect = pages.viewRect(page: 1, target.rect)
+        rect.size = CGSize(width: max(rect.width, 2), height: max(rect.height, 2))
+        defer { ReduceMotion.override = nil }
+        for instant in [true, false] {
+            ReduceMotion.override = instant
+            clip.scroll(to: .zero)
+            let top = try XCTUnwrap(CaretFollow.revealTop(rect: rect, page: pageRect, visible: clip.bounds, contentHeight: pages.bounds.height, explicit: true))
+            XCTAssertLessThan(top, CaretFollow.animationDistanceLimit * clip.bounds.height, "a hop short enough to animate")
+            try click(ref)
+            XCTAssertEqual(model.navigationNote, "Scrolled to page 2")
+            print("[link-scroll] reduce motion \(instant): right after the click \(clip.bounds.minY), target \(top)")
+            if !instant { try await waitUntil("the scroll to end", timeout: 10) { abs(clip.bounds.minY - top) < 0.5 } }
+            XCTAssertEqual(clip.bounds.minY, top, accuracy: 0.5)
+            XCTAssertEqual(clip.bounds.minX, 0, accuracy: 0.5)
+            XCTAssertTrue(clip.bounds.contains(anchorInView), "\(anchorInView) in \(clip.bounds)")
+        }
         XCTAssertEqual(opened.count, 1)
         XCTAssertEqual(model.selection, selectionBefore)
 

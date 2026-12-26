@@ -280,17 +280,25 @@ public struct DL3SourceIndex: Sendable {
     }
 
     /// Reverse search: the glyph under `point` (page points), else the
-    /// nearest one within `maxDistance`.
+    /// nearest one within `maxDistance`; none under a running head or a page
+    /// number (span 0: the output routine's, from no line).
     public func hit(_ point: CGPoint, maxDistance: CGFloat = 16) -> DL3GlyphRef? {
-        var best: DL3GlyphRef?, bestD = CGFloat.infinity
-        for g in glyphs where g.span != 0 {
+        hitIndex(point, maxDistance: maxDistance).map { glyphs[$0] }
+    }
+
+    /// `hit`, as an index in `glyphs`.
+    public func hitIndex(_ point: CGPoint, maxDistance: CGFloat = 16) -> Int? {
+        var best: Int?, bestD = CGFloat.infinity
+        var unsourced = false
+        for (i, g) in glyphs.enumerated() {
             let r = g.cell
-            if r.contains(point) { return g }
+            if g.span == 0 { unsourced = unsourced || r.contains(point); continue }
+            if r.contains(point) { return i }
             let dx = max(r.minX - point.x, 0, point.x - r.maxX), dy = max(r.minY - point.y, 0, point.y - r.maxY)
             let dd = dx * dx + dy * dy
-            if dd < bestD { bestD = dd; best = g }
+            if dd < bestD { bestD = dd; best = i }
         }
-        return bestD <= maxDistance * maxDistance ? best : nil
+        return !unsourced && bestD <= maxDistance * maxDistance ? best : nil
     }
 
     /// Whether `g` is drawn on the page. pgf hides a covered beamer overlay
