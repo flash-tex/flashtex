@@ -7299,6 +7299,122 @@ fn a_reopen_whose_rungs_all_fail_goes_on_from_s1() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane INCR-AUDIT-3 (review of #3121): the save that writes rungs over
+/// the last one it keeps reads that one's header back from the files, and
+/// the rungs over it store the chunks that differ from this run's state
+/// there. A rung file on disk that is not the one this process holds
+/// (another host's save of the same document, a write that failed) must
+/// not be stacked over: the ladder is written whole again. Here the rungs
+/// an edit on page 1 rewrote are put back as they were before it, and the
+/// save after a late edit keeps none of them.
+#[test]
+fn an_idle_save_does_not_stack_rungs_over_a_rung_file_it_did_not_store() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1-foreign-rung");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    for d in [&proj, &out, &cache] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    let rungs = || -> Vec<(PathBuf, Vec<u8>)> {
+        let mut v: Vec<_> = std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.contains(".s1r") && !n.ends_with(".tmp")
+            })
+            .map(|e| (e.path(), std::fs::read(e.path()).unwrap()))
+            .collect();
+        v.sort();
+        v
+    };
+    let edit_in = |id: i64, text: &str, part: &str, ins: &str| {
+        let key = format!("\\section{{{part}}}\n\n");
+        let at = text.find(&key).unwrap() + key.len();
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        r.edits = vec![Edit {
+            path: "main.tex".into(),
+            offset: at as u64,
+            delete: 0,
+            insert: ins.into(),
+        }];
+        r
+    };
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+    ];
+    let wait_saved = |notes: &std::sync::mpsc::Receiver<String>| -> String {
+        let deadline = Instant::now() + Duration::from_secs(600);
+        let mut ladder = None;
+        while Instant::now() < deadline {
+            match notes.recv_timeout(Duration::from_millis(200)) {
+                Ok(l) if l.contains("\"saved_ladder\"") => ladder = Some(l),
+                Ok(l) if l.contains("\"saved_s1\"") || l.contains("\"no_s1\"") => {
+                    if let Some(x) = ladder.take() {
+                        return x;
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("no ladder saved");
+    };
+    let (tx, notes) = std::sync::mpsc::channel();
+    let host = start_host_lines("s1fr", &env, Some(tx));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+    let first = wait_saved(&notes);
+    let before = rungs();
+    assert!(before.len() >= 3, "{first}: {before:?}");
+    // an edit on page 1: every rung is written again
+    id += 1;
+    let o = compile(&mut c, &mut view, &edit_in(id, &main, "Start", "Early "));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let second = wait_saved(&notes);
+    let main1 = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    // the rung files as another host left them: those of before the edit
+    let mut foreign = vec![];
+    for (p, b) in &before {
+        if std::fs::read(p).is_ok_and(|now| now != *b) {
+            std::fs::write(p, b).unwrap();
+            foreign.push((p.clone(), b.clone()));
+        }
+    }
+    assert!(
+        !foreign.is_empty(),
+        "the edit wrote no rung again: {second}"
+    );
+    // a late edit: the save keeps the rungs before it, and writes over the
+    // last of them
+    id += 1;
+    let o = compile(&mut c, &mut view, &edit_in(id, &main1, "Part 6", "Late "));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let third = wait_saved(&notes);
+    let _ = c.bye();
+    drop(host);
+    let stale: Vec<_> = foreign
+        .iter()
+        .filter(|(p, b)| std::fs::read(p).is_ok_and(|now| now == *b))
+        .map(|(p, _)| p.display().to_string())
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "rungs stacked over files this host did not store: {stale:?} ({third})"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Lane REOPEN: after an edit, the host's next idle save keeps the ladder's
 /// rungs before the edited page (their checkpoints are still the run's) and
 /// writes only those after, over the last that stays; a reopen from that
