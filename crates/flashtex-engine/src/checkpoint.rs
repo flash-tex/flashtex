@@ -1366,12 +1366,27 @@ impl Globals {
     /// READ-TRACK (`crate::dormant::apply`): `f` on the record of every
     /// checkpoint of the live chain after `id`.
     pub fn patch_records_after(&mut self, id: CheckpointId, f: &mut dyn FnMut(&mut ExtRecord)) {
+        self.patch_records_upto(id, None, f)
+    }
+
+    /// `patch_records_after`, up to checkpoint `to` (included) when not
+    /// `None` (RECONVERGE: the old run's records after a barrier stay its
+    /// own).
+    pub fn patch_records_upto(
+        &mut self,
+        id: CheckpointId,
+        to: Option<CheckpointId>,
+        f: &mut dyn FnMut(&mut ExtRecord),
+    ) {
         let chain = self.arena.checkpoint_ids().to_vec();
         let Some(at) = chain.iter().position(|&i| i == id) else {
             return;
         };
+        let end = to
+            .and_then(|t| chain.iter().position(|&i| i == t))
+            .map_or(chain.len(), |e| e + 1);
         let after: std::collections::HashSet<CheckpointId> =
-            chain[at + 1..].iter().copied().collect();
+            chain[at + 1..end.max(at + 1)].iter().copied().collect();
         for (i, r) in self.layer().records.iter_mut() {
             if after.contains(i) {
                 f(r);

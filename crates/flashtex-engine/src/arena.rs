@@ -3311,6 +3311,30 @@ impl Arena {
         self.rewrite_from(from, &offs, &|i, _| words[i].1, "set_from")
     }
 
+    /// `set_from` up to checkpoint `to` when not `None` (as `map_span`):
+    /// the states after `to` keep their values (RECONVERGE: the old run's
+    /// states after a barrier are its own, the comparisons' other side).
+    pub fn set_upto(
+        &mut self,
+        from: CheckpointId,
+        to: Option<CheckpointId>,
+        words: &[(usize, u64)],
+    ) -> Result<usize, String> {
+        let offs: Vec<usize> = words.iter().map(|w| w.0).collect();
+        self.rewrite_span(from, to, &offs, &|i, _| words[i].1, "set_upto")
+    }
+
+    /// `map_from` up to checkpoint `to` when not `None` (`set_upto`).
+    pub fn map_upto(
+        &mut self,
+        from: CheckpointId,
+        to: Option<CheckpointId>,
+        off: usize,
+        f: &dyn Fn(u64) -> u64,
+    ) -> Result<usize, String> {
+        self.rewrite_span(from, to, &[off], &|_, v| f(v), "map_upto")
+    }
+
     /// Put `f` of each copy of the 8-byte word at `off` in its place, in
     /// the state at checkpoint `from`, at every later checkpoint of the live
     /// chain and in the live state, as `set_from` puts a value and `or_from`

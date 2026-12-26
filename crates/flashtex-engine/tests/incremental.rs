@@ -12159,6 +12159,131 @@ fn shifted_counters_converge() {
     }
 }
 
+/// `a_run_converges_again_after_a_barrier`'s document with an index: as
+/// `renumber_doc(edit, Later::Link)`, with an index entry on every page
+/// (page 3's changed by the edit) and makeindex run on page 30.
+fn recon_index_doc(edit: bool) -> String {
+    let dest = "\\pdfdest num 7 xyz\\pdfdest num 9 xyz\n";
+    let mut s = String::from(
+        "\\pdfobjcompresslevel=0\n\\documentclass{article}\n\\usepackage{makeidx}\n\\makeindex\n\
+         \\begin{document}\n",
+    );
+    for p in 1..=40 {
+        if p == 3 && edit {
+            s.push_str(dest);
+        }
+        if p == 4 {
+            s.push_str("\\pdfdest num 8 xyz\n");
+        }
+        s.push_str(&para(p, "lorem"));
+        let entry = match p {
+            3 if edit => "beta".to_string(),
+            3 => "alpha".to_string(),
+            _ => format!("term{}", p % 7),
+        };
+        // (the entries before the `.idx` closes on page 30)
+        if p < 30 {
+            s.push_str(&format!("Indexed\\index{{{entry}}}.\n\n"));
+        }
+        if p == 20 {
+            s.push_str("A \\pdfstartlink goto num 7 link\\pdfendlink.\n\n");
+        }
+        if p == 2 && !edit {
+            s.push_str(dest);
+        }
+        if p == 30 {
+            s.push_str(
+                "\\makeatletter\\immediate\\closeout\\@indexfile\\makeatother\n\
+                 \\immediate\\write18{makeindex -q doc.idx}\n\\printindex\n\\onecolumn\n",
+            );
+        }
+        s.push_str("\\newpage\n");
+    }
+    s.push_str("\\end{document}\n");
+    s
+}
+
+/// RECONVERGE (#2834, `Session::reconverge_from`): after a convergence
+/// whose old run meets a barrier later, the run goes on live from the old
+/// run's last page before the barrier and tests convergence again with the
+/// old run's later pages. Three documents, each edited on page 3 and then
+/// moved back:
+///
+/// * `renumber_doc`'s `Link`: the edit renumbers two destinations, and
+///   page 20 links to one of them by number (the barrier: its annotation
+///   holds the number). Past page 20 the old run touches neither again.
+/// * `regshift_doc`'s `Typeset`: the edit shifts a picture counter, and
+///   page 20 typesets it. Past page 20 the counter is shifted again, and
+///   the names made from it before the barrier (page 6's `\keep`) hold
+///   other digits in the new run's state than in the old run's later ones.
+/// * `regshift_doc`'s `Copy`: as `Typeset`, but page 20 typesets the names.
+/// * `recon_index_doc`: as `Link`, and the edit changes page 3's index
+///   entry, which a makeindex run reads on page 30 (a `\write18`, the
+///   engine's own). The bytes the run before the barrier wrote to the
+///   `.idx` lie before the restart point of the run after it, which
+///   converges on page 21 or so: the makeindex run is a barrier still
+///   (`Obs::recon_dirty`), or the old run's index would be kept.
+///
+/// Each run converges again past page 20 and before the end, and every
+/// compile equals scratch runs. (`FLASHTEX_RECONVERGE=0` turns it off: the
+/// run goes on live from the barrier to the end.)
+#[test]
+fn a_run_converges_again_after_a_barrier() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    // (each pair: the page the run went on live from, and the page it
+    // converged at again, 0 if it did not)
+    let reconverged = |r: &str| -> Vec<(usize, usize)> {
+        let key = "\"reconverged\":[";
+        let Some(at) = r.find(key) else {
+            return vec![];
+        };
+        let rest = &r[at + key.len()..];
+        let body = &rest[..rest.find("]]").map_or(0, |i| i + 1)];
+        body.split("],")
+            .filter_map(|p| {
+                let p = p.trim_matches(|c| c == '[' || c == ']');
+                let (a, b) = p.split_once(',')?;
+                Some((a.parse().ok()?, b.parse().ok()?))
+            })
+            .collect()
+    };
+    for case in ["index", "link", "typeset", "copy"] {
+        let (doc, last): (Box<dyn Fn(bool) -> String>, usize) = match case {
+            "index" => (Box::new(recon_index_doc), 44),
+            "link" => (Box::new(|edit| renumber_doc(edit, Later::Link)), 40),
+            "typeset" => (
+                Box::new(|edit| regshift_doc(edit, RegLater::Typeset, false)),
+                24,
+            ),
+            _ => (
+                Box::new(|edit| regshift_doc(edit, RegLater::Copy, false)),
+                24,
+            ),
+        };
+        let dir = e.dir.join(format!("reconverge-{case}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Host::start_env(&e, &dir, UNTIMED);
+        for _ in 0..2 {
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(false))], "settle");
+        }
+        for (edit, what) in [(true, "the edit"), (false, "moved back")] {
+            let what = format!("{what} ({case})");
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(edit))], &what);
+            let again = reconverged(&r);
+            assert!(
+                again
+                    .iter()
+                    .any(|&(from, at)| from < 20 && at > 20 && at < last),
+                "{what}: no convergence past page 20: {r}"
+            );
+        }
+    }
+}
+
 /// #2834: pdfTeX's `g` (pdftex.web §620, "current glue specification") is
 /// the shipping's scratch: every page leaves the last glue spec it shipped
 /// there. Each page's footer here ends in `\hskip\myskip`, so `g` holds the

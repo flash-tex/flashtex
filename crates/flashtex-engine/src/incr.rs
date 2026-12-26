@@ -333,6 +333,14 @@ pub struct Report {
     /// After the convergence `\end{document}` went on from the old run's
     /// checkpoint inside it, not from its last page's (`end_kept`).
     pub end_kept: bool,
+    /// RECONVERGE (`Session::reconverge_from`): after each barrier, the
+    /// page the run went on live from and the page it converged at again
+    /// (0: it did not).
+    pub reconverged: Vec<(usize, usize)>,
+    /// The page the pass went on live from to its end without testing
+    /// again: `rerun_from`'s, or a later run's after a barrier (pages
+    /// typeset: `rerun_pages` and the pages from here on).
+    pub tail_from: Option<usize>,
     /// Pages this compile typeset.
     pub rerun_pages: usize,
     pub pages: usize,
@@ -448,7 +456,7 @@ pub const GARBAGE_REDO: &str =
 impl Report {
     pub fn json(&self) -> String {
         format!(
-            "{{\"mode\":\"{}\",\"cold_reason\":{},\"status\":{},\"paused\":{},\"restart_pages\":{},\"cursor\":{},\"restart_mid_page\":{},\"restart_preamble\":{},\"restart_midline\":{},\"revalidated\":{},\"revalidated_at_read\":{},\"arm_revalidated\":{},\"preamble_patched\":{},\"restart_gap\":{},\"converged_at\":{},\"rerun_from\":{},\"dormant\":{},\"rerun_pages\":{},\"pages\":{},\"find_s\":{:.6},\"key_s\":{:.6},\"changes_s\":{:.6},\"restore_s\":{:.6},\"page_s\":{:.6},\"total_s\":{:.6},\"tests\":{},\"test_s\":{:.6},\"log_bytes\":{},\"checkpoints\":{},\"diffs\":{:?},\"page_times\":[{}],\"edited\":{},\"passes\":{},\"pass_modes\":{:?},\"pass_s\":[{}],\"oscillation\":{},\"ck_stats\":{},\"l5\":{:?},\"rs_events\":{},\"preempted\":{},\"deferred\":{},\"dead_cells\":{},\"s1_pages\":{},\"s1_error\":{},\"s1_fill_converged\":{},\"provisional\":{},\"end_kept\":{},\"fatal\":{}}}",
+            "{{\"mode\":\"{}\",\"cold_reason\":{},\"status\":{},\"paused\":{},\"restart_pages\":{},\"cursor\":{},\"restart_mid_page\":{},\"restart_preamble\":{},\"restart_midline\":{},\"revalidated\":{},\"revalidated_at_read\":{},\"arm_revalidated\":{},\"preamble_patched\":{},\"restart_gap\":{},\"converged_at\":{},\"rerun_from\":{},\"dormant\":{},\"rerun_pages\":{},\"pages\":{},\"find_s\":{:.6},\"key_s\":{:.6},\"changes_s\":{:.6},\"restore_s\":{:.6},\"page_s\":{:.6},\"total_s\":{:.6},\"tests\":{},\"test_s\":{:.6},\"log_bytes\":{},\"checkpoints\":{},\"diffs\":{:?},\"page_times\":[{}],\"edited\":{},\"passes\":{},\"pass_modes\":{:?},\"pass_s\":[{}],\"oscillation\":{},\"ck_stats\":{},\"l5\":{:?},\"rs_events\":{},\"preempted\":{},\"deferred\":{},\"dead_cells\":{},\"s1_pages\":{},\"s1_error\":{},\"s1_fill_converged\":{},\"provisional\":{},\"end_kept\":{},\"fatal\":{},\"reconverged\":[{}],\"tail_from\":{}}}",
             self.mode,
             self.cold_reason
                 .as_ref()
@@ -531,6 +539,14 @@ impl Report {
             self.provisional,
             self.end_kept,
             self.fatal,
+            self.reconverged
+                .iter()
+                .map(|(a, b)| format!("[{a},{b}]"))
+                .collect::<Vec<_>>()
+                .join(","),
+            self.tail_from
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "null".into()),
         )
     }
 }
@@ -667,6 +683,11 @@ struct Obs {
     /// what the old run reads of one it has open may be neither the text
     /// the edits place nor the file's now.
     stopped_changed: Vec<String>,
+    /// RECONVERGE (`Session::reconverge_from`): the output files (by
+    /// `out_key`) whose bytes before the restart point are not the old
+    /// run's: the run before the barrier wrote others there. `written_same`
+    /// compares only the bytes since the restart point.
+    recon_dirty: Vec<String>,
     /// The convergence keeps the old run's pages only up to this checkpoint
     /// of the old run, and the run goes on live from it (`after_run`): the
     /// last page checkpoint before the old run's first later barrier or
@@ -1010,6 +1031,12 @@ impl Obs {
     /// PDF is written; `crate::pdftex::last_byte_reads`). Then the value
     /// there is dead for the old run's future: every read it made came
     /// after a flush set it anew, and the jump keeps that future.
+    /// `written_same`, but not for a file whose bytes before the restart
+    /// point are not the old run's (RECONVERGE, `recon_dirty`).
+    fn written_same(&self, g: &Globals, o: &ExtRecord, new: &ExtRecord, p: &str) -> bool {
+        !self.recon_dirty.contains(&system::out_key(p)) && written_same(g, o, new, p)
+    }
+
     fn old_last_byte_reads_after(&self, o: &ExtRecord) -> bool {
         self.old_last_byte_reads_end == Some(o.last_byte_reads)
     }
@@ -1360,7 +1387,7 @@ impl Obs {
                         && !reopened_after(g, &o, f)
                         && !*same
                             .entry(system::out_key(p))
-                            .or_insert_with(|| written_same(g, &o, new, p))
+                            .or_insert_with(|| self.written_same(g, &o, new, p))
                         && !reread_same(&o, new, &later[..i], f, &mut now)
                 })
                 .map(|(i, f)| (from + i, f.path.clone()));
@@ -1415,7 +1442,7 @@ impl Obs {
                             || reopened_after(g, &o, f)
                             || *same
                                 .entry(system::out_key(p))
-                                .or_insert_with(|| written_same(g, &o, new, p))
+                                .or_insert_with(|| self.written_same(g, &o, new, p))
                             || reread_same(&o, new, &since[..start - from_all + i], f, &mut now)
                     })
         };
@@ -2284,7 +2311,7 @@ impl Obs {
                 }
                 let same = match tex.get(&k) {
                     Some(t) => {
-                        written_same(g, o, new, t)
+                        self.written_same(g, o, new, t)
                             || (!open(o, t)
                                 && !open(new, t)
                                 && h.is_some()
@@ -2305,7 +2332,7 @@ impl Obs {
                 let now = match left.get(&k) {
                     Some(w) => w.is_some(),
                     None => match tex.get(&k) {
-                        Some(t) => written_same(g, o, new, t) || system::readable(p),
+                        Some(t) => self.written_same(g, o, new, t) || system::readable(p),
                         None => system::readable(p),
                     },
                 };
@@ -5150,6 +5177,11 @@ pub struct Session {
     reloc: HashMap<CheckpointId, Reloc>,
     /// `rs_seen`'s rebuild after such a restore, as the bytes it changed.
     seen_memo: SeenMemo,
+    /// RECONVERGE (`reconverge_from`): what the run after a barrier takes
+    /// from the run that converged before it, while `incremental` sets it
+    /// up; and how many such runs are going on, one inside the other.
+    recon: Option<Carry>,
+    recon_depth: usize,
     /// L5: new meanings of `.aux` entries to put into a checkpoint's state
     /// after restoring it, in order (the checkpoints from `Point::AuxDone`
     /// to where a pass with a changed `.aux` restarted hold the meanings
@@ -5440,6 +5472,8 @@ impl Session {
             touched_from: 0,
             reloc: HashMap::new(),
             seen_memo: SeenMemo::default(),
+            recon: None,
+            recon_depth: 0,
             defpatch: HashMap::new(),
             preempt: None,
             cancel: None,
@@ -7515,6 +7549,7 @@ impl Session {
             rep.tests += p.tests;
             rep.test_s += p.test_s;
             rep.rerun_pages += p.rerun_pages;
+            rep.reconverged.extend(p.reconverged.iter().copied());
             rep.l5
                 .extend(p.l5.iter().map(|s| format!("pass {}: {s}", rep.passes)));
             if rep.diffs.len() < 8 {
@@ -9699,6 +9734,7 @@ impl Session {
             old_lines: HashMap::new(),
             changed_lookup_last: None,
             stopped_changed: vec![],
+            recon_dirty: vec![],
             rerun_from: None,
             dormant: None,
             dormant_off: false,
@@ -9941,22 +9977,29 @@ impl Session {
             .ck_pages
             .get(&r)
             .ok_or("restart point without a page count")?;
-        self.pass_restart = Some(r);
+        // (RECONVERGE, `reconverge_from`: a run after a barrier, in the same
+        // pass, is not where the pass or the user restarted)
+        let recon = self.recon.take();
+        if recon.is_none() {
+            self.pass_restart = Some(r);
+        }
         // The retention cursor (DESIGN.md §5.2: dense near it) is where the
         // user edits: the first pass's restart. A later pass restarts at
         // the `.aux` point or the first read of a changed entry, which is
         // not where the next keystroke comes (#1573's review: an `.aux`
         // pass moved it to page 0, and the edited page lost its segment
         // checkpoints).
-        if self.pass == 1 {
+        if self.pass == 1 && recon.is_none() {
             self.cursor = base;
         }
         // (a restart before S₀ may patch the preamble's state in every
         // checkpoint after it: `pre_patch_jump`)
         self.touched_from = self.touched_from.min(if before_s0 { 0 } else { base });
-        self.last_restart = Some(r);
-        if self.pass == 1 {
-            self.next_edits = edits.clone();
+        if recon.is_none() {
+            self.last_restart = Some(r);
+            if self.pass == 1 {
+                self.next_edits = edits.clone();
+            }
         }
         let journal = self.journal.as_ref().ok_or("no journal")?;
         // (a close reads nothing: the convergence test checks the streams
@@ -9977,6 +10020,20 @@ impl Session {
         obs.old_effects_end = system::external_effects_len();
         obs.old_effects = std::sync::Arc::new(system::external_effects());
         obs.changed_lookup_last = self.changed_lookup_last;
+        // RECONVERGE: the old run's end is the one the run before the
+        // barrier compared with (the live state is not that end here), and
+        // its later lookups whose answer changed were all before that run's
+        // convergence point (its test held there)
+        if let Some(c) = &recon {
+            obs.old_last_byte_reads_end = c.last_byte_reads_end;
+            obs.old_matrix_uses_end = c.matrix_uses_end;
+            obs.old_unset_reads_end = c.unset_reads_end;
+            obs.old_effects_end = c.effects_end;
+            obs.old_effects = c.effects.clone();
+            obs.changed_lookup_last = None;
+            obs.stopped_changed = c.stopped_changed.clone();
+            obs.recon_dirty = c.dirty.clone();
+        }
         crate::os::phase_mark('f');
         let t1 = Instant::now();
         let i1 = crate::os::thread_counts();
@@ -10238,13 +10295,18 @@ impl Session {
                 None => pending.push(p),
             }
         }
-        obs.shifts = pending
-            .into_iter()
-            .map(|p| {
-                let (line, at) = crate::lineshift::level_at(g, &rec, p.names());
-                p.resolve(line, at)
-            })
-            .collect();
+        obs.shifts = match &recon {
+            // (RECONVERGE: the edits' shifts, resolved where the first run
+            // restarted; the old run's later checkpoints are uncorrected)
+            Some(c) => c.shifts.clone(),
+            None => pending
+                .into_iter()
+                .map(|p| {
+                    let (line, at) = crate::lineshift::level_at(g, &rec, p.names());
+                    p.resolve(line, at)
+                })
+                .collect(),
+        };
         // (the definitions this run makes are in the new numbering)
         crate::diag::new_run();
         let jr = self.journal.as_ref().ok_or("no journal")?;
@@ -10297,8 +10359,8 @@ impl Session {
         obs.preempt = self.preempt.clone();
         obs.cancel = self.cancel.clone();
         obs.painted = self.painted.clone();
-        obs.first_incremental = self.pass == 1;
-        obs.protect_edit = self.pass == 1 && self.protect_edit;
+        obs.first_incremental = self.pass == 1 && recon.is_none();
+        obs.protect_edit = obs.first_incremental && self.protect_edit;
         g.checkpoint_every_shipout(true);
         g.layer().timed_s = self.opts.timed_s;
         g.layer().timed_at_objects = false;
@@ -10691,6 +10753,127 @@ impl Session {
         rep
     }
 
+    /// RECONVERGE: whether the run that goes on live from `m` after the
+    /// convergence `obs` found a barrier may test again with the old run's
+    /// checkpoints after `m` (`reconverge_from`). Not past a dormant line
+    /// (READ-TRACK's correction reaches every later state), nor in an S₁
+    /// fill or after a preempted old run.
+    fn reconverge_ok(&mut self, m: CheckpointId, obs: &Obs, paged: bool) -> bool {
+        if !reconverge_enabled()
+            || !self.opts.converge
+            || self.recon_depth >= RECON_MAX
+            || obs.dormant.is_some()
+            || obs.test_only.is_some()
+            || self.unfinished
+            || !paged
+            // (an edit whose place is not known: `reconverge_from` places
+            // the old run's positions past it)
+            || obs.edits.iter().any(|e| e.old_mid >= u64::MAX / 4 || e.new_mid >= u64::MAX / 4)
+        {
+            return false;
+        }
+        self.g
+            .as_mut()
+            .is_some_and(|g| g.checkpoints().contains(&m))
+    }
+
+    /// RECONVERGE (DESIGN.md §5.3, #2834): after a convergence whose old run
+    /// reads something that differs later (a barrier: `Obs::rerun_point`),
+    /// the run goes on live from the old run's last page checkpoint before
+    /// it, `m`, and tests convergence again with the old run's checkpoints
+    /// after `m`, as a restart at `m` would (`incremental`). The jump that
+    /// found the barrier put its corrections into the kept states up to `m`
+    /// only, so those later checkpoints are the old run's own, but for the
+    /// corrections that hold for every old state whatever it does (input
+    /// positions, `redo_to_remapped_with`; PDF positions, the jump's `Step`);
+    /// the next test finds every other difference again and checks it with
+    /// the old run's future from there, as the first one did. On *Infinite
+    /// Descent* x2 the book's second copy places destinations an edit in
+    /// the first renumbered (a real barrier, OBJ-RENUMBER.md §10.4): a few
+    /// pages after each, the run converges again.
+    fn reconverge_from(
+        &mut self,
+        t0: Instant,
+        m: CheckpointId,
+        obs: &Obs,
+        dirty: Vec<String>,
+        rep: &mut Report,
+    ) -> Result<(), String> {
+        let from = self.ck_pages.get(&m).copied().unwrap_or(0);
+        rep.rerun_from = Some(from);
+        if obs.debug {
+            eprintln!("[incr] reconverge: live from {m} (page {from})");
+        }
+        self.recon = Some(Carry {
+            shifts: obs.shifts.clone(),
+            last_byte_reads_end: obs.old_last_byte_reads_end,
+            matrix_uses_end: obs.old_matrix_uses_end,
+            unset_reads_end: obs.old_unset_reads_end,
+            effects_end: obs.old_effects_end,
+            effects: obs.old_effects.clone(),
+            stopped_changed: obs.stopped_changed.clone(),
+            dirty,
+        });
+        // The edits, in the old run's later checkpoints: their input
+        // positions in an edited file are the new file's already (the jump's
+        // `redo_to_remapped_with`), past the change, so an edit of nothing at
+        // the change's end in the new file (a position before it, or another
+        // one, is no convergence).
+        let edits: Vec<Edit> = obs
+            .edits
+            .iter()
+            .map(|e| Edit {
+                path: e.path.clone(),
+                prefix: e.prefix + e.new_mid,
+                old_mid: 0,
+                new_mid: 0,
+            })
+            .collect();
+        self.recon_depth += 1;
+        let r = self.incremental(
+            t0,
+            m,
+            edits,
+            obs.changed.clone(),
+            None,
+            rep.find_s,
+            None,
+            vec![],
+            false,
+            None,
+        );
+        self.recon_depth -= 1;
+        self.recon = None;
+        let r = r?;
+        rep.reconverged.push((from, r.converged_at.unwrap_or(0)));
+        rep.reconverged.extend(r.reconverged.iter().copied());
+        if r.mode == "cold" {
+            rep.mode = r.mode.clone();
+            rep.cold_reason = r.cold_reason.clone();
+        }
+        // (`rerun_from` stays this run's barrier: where the old run's pages
+        // stopped being kept first)
+        rep.tail_from = r.tail_from;
+        rep.rerun_pages += r.rerun_pages;
+        rep.tests += r.tests;
+        rep.test_s += r.test_s;
+        for d in &r.diffs {
+            if rep.diffs.len() < 8 {
+                rep.diffs.push(d.clone());
+            }
+        }
+        rep.page_times.extend(r.page_times.iter().copied());
+        rep.status = r.status;
+        rep.paused = r.paused;
+        rep.preempted = r.preempted;
+        rep.pages = r.pages;
+        rep.log_bytes = r.log_bytes;
+        rep.checkpoints = r.checkpoints;
+        rep.end_kept = r.end_kept;
+        rep.total_s = t0.elapsed().as_secs_f64();
+        Ok(())
+    }
+
     /// Continue a run stopped at its requested page, to convergence or the
     /// end.
     pub fn finish(&mut self) -> Result<Report, String> {
@@ -11003,7 +11186,43 @@ impl Session {
             // run's there (the convergence test does not compare
             // `lo_mem_max` and `hi_mem_min`, `iso::scalar_covered`)
             let rooms = (g.mem_room_of(old), g.mem_room_of(new_id));
+            // RECONVERGE: the output files open here whose bytes up to here
+            // are not the old run's (while the restore's old bytes are
+            // still known: `written_same`); the PDF file always (nothing
+            // the run reads, and too long to compare)
+            let recon_dirty: Vec<String> = if obs.rerun_from.is_some() {
+                let new_rec = g.record_of(new_id)?;
+                let mut d = obs.recon_dirty.clone();
+                for f in &rec_old.files {
+                    if let Stream::Out { path, .. } = &f.stream {
+                        let k = system::out_key(path);
+                        if !d.contains(&k)
+                            && (path.ends_with(".pdf")
+                                || !written_same(g, &rec_old, &new_rec, path))
+                        {
+                            d.push(k);
+                        }
+                    }
+                }
+                d
+            } else {
+                vec![]
+            };
             g.redo_to_remapped_with(old, &in_remap, adopt.take())?;
+            // RECONVERGE (`reconverge_from`): after a barrier the run goes on
+            // from the old run's checkpoint before it and tests again with
+            // the old run's later checkpoints, which then stay its own: the
+            // corrections below that hold only while the old run does not
+            // touch what differs reach that checkpoint and no further.
+            let recon = obs
+                .rerun_from
+                .filter(|&m| self.reconverge_ok(m, &obs, self.ck_pages.contains_key(&m)));
+            let g = self.g.as_mut().unwrap();
+            if obs.debug {
+                if let Some(m) = recon {
+                    eprintln!("[incr] reconverge: the corrections reach {m}");
+                }
+            }
             // READ-TRACK (`crate::dormant`): the dormant line's new words in
             // every kept state from the convergence point on, before the
             // restore of `rerun_from` below
@@ -11051,23 +11270,26 @@ impl Session {
             // and their marks' digits, and the old run's marked lists at the
             // convergence point (the record there is the new run's)
             match &obs.reg_jump {
-                Some(v) => crate::regshift::apply(g, old, &rec_old.lines.regs, v)?,
+                Some(v) => crate::regshift::apply(g, old, recon, &rec_old.lines.regs, v)?,
                 None => {
                     let t = rec_old.lines.regs.taints.clone();
                     g.patch_record(old, &mut |r| r.lines.regs.taints = t.clone());
                 }
             }
             if let Some(oj) = &obs.obj_jump {
-                g.arena.set_from(old, &oj.words)?;
+                g.arena.set_upto(old, recon, &oj.words)?;
                 // (each later stretch of another pool in its own numbering,
                 // from its first checkpoint on: OBJ-RENUMBER.md §10.5)
+                let chain = g.arena.checkpoint_ids().to_vec();
+                let pos = |id: CheckpointId| chain.iter().position(|&i| i == id);
+                let end = recon.and_then(pos);
                 for (id, w) in &oj.segs {
-                    if g.arena.checkpoint_ids().contains(id) {
-                        g.arena.set_from(*id, w)?;
+                    if pos(*id).is_some_and(|p| end.is_none_or(|e| p <= e)) {
+                        g.arena.set_upto(*id, recon, w)?;
                     }
                 }
                 let avl = oj.avl.clone();
-                g.patch_records_after(old, &mut |r| r.cstate.avl.put(&avl));
+                g.patch_records_upto(old, recon, &mut |r| r.cstate.avl.put(&avl));
                 crate::pdftex::with_state(|s| s.avl.put(&avl));
             }
             // (the new run's checkpoint at the convergence point is that
@@ -11076,8 +11298,17 @@ impl Session {
             g.patch_record(new_id, &mut |r| r.dorm = rec_old.dorm);
             // The old run's diagnostics from the convergence point on, in the
             // new numbering (DESIGN.md §5.3 rule (c), `crate::lineshift`).
-            crate::diag::move_lines(notes_new, &obs.shifts);
-            crate::diag::move_def_lines(&obs.shifts);
+            // (RECONVERGE: the notes after the barrier's checkpoint, the old
+            // run's own, are moved by the jump that keeps them; and the
+            // definition sites, all moved by the first jump of the pass)
+            let notes_to = match recon {
+                Some(m) => g.record_of(m)?.notes,
+                None => usize::MAX,
+            };
+            crate::diag::move_lines_in(notes_new, notes_to, &obs.shifts);
+            if self.recon_depth == 0 {
+                crate::diag::move_def_lines(&obs.shifts);
+            }
             // the new run's extra characters, into the old run's states
             // from the convergence point on (see `same_words`)
             for &(off, bits) in &obs.char_or {
@@ -11134,8 +11365,26 @@ impl Session {
             // its PDF file positions: correct them whenever one is restored.
             let chain = g.checkpoints();
             if let Some(at) = chain.iter().position(|&i| i == old) {
-                for &id in &chain[at..] {
-                    self.reloc.entry(id).or_default().push(&step);
+                // (RECONVERGE: after the barrier's checkpoint the old run's
+                // checkpoints take the positions only, but those of the
+                // renumbered rows, which the old run may have written since;
+                // the next run's test shifts their lines, and its jump
+                // corrects them as this one does)
+                let end = recon
+                    .and_then(|m| chain.iter().position(|&i| i == m))
+                    .map_or(chain.len(), |e| e + 1);
+                let later = Step {
+                    threshold: step.threshold,
+                    delta: step.delta,
+                    overrides: match &obs.obj_jump {
+                        Some(oj) => crate::objrows::overrides_outside(g, &oj.words, &obs.positions),
+                        None => obs.positions.clone(),
+                    },
+                    lines: vec![],
+                };
+                for (k, &id) in chain.iter().enumerate().skip(at) {
+                    let s = if k < end { &step } else { &later };
+                    self.reloc.entry(id).or_default().push(s);
                 }
                 // #2309: those checkpoints now stand for a history that had
                 // the new run's room at the convergence point, not the old
@@ -11146,7 +11395,7 @@ impl Session {
                 // converge would. (Unknown for a checkpoint read from S₁'s
                 // file: then none.)
                 if let (Some(o), Some(n)) = rooms {
-                    g.add_mem_debt(&chain[at..], o - n);
+                    g.add_mem_debt(&chain[at..end.max(at)], o - n);
                 }
             }
             // The journal: the new run's so far, then the old run's after
@@ -11166,6 +11415,31 @@ impl Session {
             let old_base = self.pages.len().min(j);
             pages.extend(self.pages[old_base..].iter().cloned());
             self.pages = pages;
+            if let Some(m) = recon {
+                // (the kept checkpoints the line shift cannot be put right
+                // in, as below; those after `m` are the next run's to judge)
+                if !obs.shifts.is_empty() {
+                    let g = self.g.as_mut().unwrap();
+                    let chain = g.checkpoints();
+                    let at = |c: CheckpointId| chain.iter().position(|&i| i == c);
+                    let between: std::collections::HashSet<CheckpointId> = match (at(old), at(m)) {
+                        (Some(a), Some(b)) if a < b => chain[a + 1..b].iter().copied().collect(),
+                        _ => Default::default(),
+                    };
+                    let dirty: std::collections::HashSet<CheckpointId> = g
+                        .checkpoints_where(&|i, r| {
+                            between.contains(&i) && obs.shifts.iter().any(|s| s.dirty(&r.lines))
+                        })
+                        .into_iter()
+                        .collect();
+                    if !dirty.is_empty() {
+                        g.retain_checkpoints(&|i| !dirty.contains(&i));
+                    }
+                }
+                self.journal = Some(jn);
+                drop(busy_jump);
+                return self.reconverge_from(t0, m, &obs, recon_dirty, rep);
+            }
             // `\end{document}` re-runs: from the old run's last page's
             // checkpoint (later ones may be past its re-read of the .aux),
             // or from the last page checkpoint before the old run's first
@@ -11200,6 +11474,7 @@ impl Session {
             let last_pages = *self.ck_pages.get(&last).unwrap_or(&self.pages.len());
             if obs.rerun_from.is_some() {
                 rep.rerun_from = Some(last_pages);
+                rep.tail_from = Some(last_pages);
             }
             let rec_last = g.record_of(last)?;
             if let Err(e) = g.restore_discard(last) {
@@ -12054,6 +12329,35 @@ fn new_positions(g: &Globals, from: u64) -> Vec<(usize, u64)> {
         .filter(|&k| g.obj_tab.raw()[k].int3 == -1 && g.obj_tab.raw()[k].int2 >= from as i64)
         .map(|k| (r.off + k * size + at, g.obj_tab.raw()[k].int2 as u64))
         .collect()
+}
+
+/// RECONVERGE (`Session::reconverge_from`): what a run that goes on live
+/// after a barrier takes from the run that converged before it, for its
+/// own convergence tests with the same old run's later checkpoints. The
+/// old run's end is the same (its counts there), and so are the edits' line
+/// shifts: the jump left the old run's checkpoints after the barrier as the
+/// old run had them (but for the remapped input positions and the PDF
+/// positions, `redo_to_remapped_with` and the jump's `Step`).
+struct Carry {
+    shifts: Vec<crate::lineshift::Shift>,
+    last_byte_reads_end: Option<u64>,
+    matrix_uses_end: Option<u64>,
+    unset_reads_end: Option<u64>,
+    effects_end: usize,
+    effects: std::sync::Arc<Vec<system::ExternalEffect>>,
+    stopped_changed: Vec<String>,
+    /// `Obs::recon_dirty`.
+    dirty: Vec<String>,
+}
+
+/// RECONVERGE: at most this many runs after barriers, one inside the other,
+/// in one pass (each converged again and met another barrier).
+const RECON_MAX: usize = 64;
+
+/// RECONVERGE is on (`FLASHTEX_RECONVERGE=0`: not).
+fn reconverge_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("FLASHTEX_RECONVERGE").as_deref() != Ok("0"))
 }
 
 /// One convergence's PDF file position corrections for a checkpoint an old
