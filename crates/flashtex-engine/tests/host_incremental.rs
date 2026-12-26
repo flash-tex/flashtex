@@ -2083,7 +2083,7 @@ fn a_superseded_compile_still_sends_its_edited_page() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// READ-REVALIDATE's comparison after the run (REVALIDATE.md §9) as a
+/// READ-REVALIDATE's comparison after the run (REVALIDATE.md §10) as a
 /// client sees it: the edited page itself prints whether the chapter is
 /// over a size, so the page sent on trust by the keystroke that crosses it
 /// shows the old text. The right page must follow before that compile's
@@ -2984,6 +2984,78 @@ fn a_font_program_found_anew_gives_every_page_its_new_key() {
         &o2,
         main,
         "after the font program was found anew",
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Review of #3136 (lane pr-review-3): a font file whose signature moves
+/// while its program stays (the same bytes written again, or a file written
+/// within the racy window of the compile that read it) is still checked at
+/// later compiles: a change of its program after that gives every page the
+/// new key. The check dropped the key's memo when only the signature had
+/// moved, and with it every later look at the file, so the pages before
+/// where the next compile restarts kept the old program's key.
+#[test]
+fn a_font_file_rewritten_unchanged_then_changed_gives_every_page_its_new_key() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let kpse = |name: &str| {
+        Command::new("kpsewhich")
+            .arg(name)
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|p| !p.is_empty())
+    };
+    let (Some(cmr10), Some(cmr12)) = (kpse("cmr10.pfb"), kpse("cmr12.pfb")) else {
+        common::no_texlive();
+        return;
+    };
+    let base = common::fresh_dir("flashtex-host-fontsame");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    for d in [&proj, &out] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let main = "main.tex";
+    std::fs::write(proj.join(main), article(6)).unwrap();
+    // the body font's own program, found beside the document
+    let pfb = proj.join("cmr10.pfb");
+    std::fs::copy(&cmr10, &pfb).unwrap();
+    let host = start_host("fsm");
+    let scratch = start_host("fsms");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, main));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    assert!(view.count > 2, "too few pages: {}", view.count);
+    // the same program written again: only its signature moves
+    std::fs::write(&pfb, std::fs::read(&cmr10).unwrap()).unwrap();
+    id += 1;
+    compile(&mut c, &mut view, &req(id, &proj, &out, main));
+    // then another program
+    std::fs::write(&pfb, std::fs::read(&cmr12).unwrap()).unwrap();
+    id += 1;
+    compile(&mut c, &mut view, &req(id, &proj, &out, main));
+    let (p2, o2) = snapshot(&base, &proj, &out, "f0");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        main,
+        "after the font file was rewritten unchanged, then changed",
     );
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
