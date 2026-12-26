@@ -843,6 +843,15 @@ final class BridgeSession {
         onChange()
     }
 
+    /// The pinned file has another name now. Only this mirror moves (its bytes
+    /// then follow edits under the new name); the bridge process learns it
+    /// when the pin is next used (`ShellModel.followBridgePin`).
+    func destinationRenamed(_ path: String, to newPath: String) {
+        guard destination?.path == path else { return }
+        destination?.path = newPath
+        onChange()
+    }
+
     /// Mirrors the bridge's own anchor rule for an ordinary edit
     /// (`DestinationTracking`): a pin the edit overlapped stays listed but
     /// `valid == false` (shown "(invalid)", announced to companions as no

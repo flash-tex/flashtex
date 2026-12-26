@@ -28,13 +28,19 @@ extension ShellModel {
         if let why = engineV3.exportRefusal() { reportExportFailure(why); return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
-        let job = (engineV3.mainFile as NSString).lastPathComponent.replacingOccurrences(of: ".tex", with: "")
-        panel.nameFieldStringValue = "\(job.isEmpty ? "document" : job).pdf"
+        panel.nameFieldStringValue = "\(exportJobName).pdf"
         panel.message = "Export the PDF pdflatex would write for this document"
         if let dir = exportDirectory { panel.directoryURL = dir }
         guard panel.runModal() == .OK, let out = panel.url else { return }
         rememberExportDirectory(of: out)
         exportPDFEngineV3(to: .recordingCurrentDisk(out))
+    }
+
+    /// An exported PDF's suggested name: the main file's as it is now, not
+    /// as it was at the last compile (Save As renames it).
+    var exportJobName: String {
+        let job = (EngineV3Session.mainFile(model: self) as NSString).lastPathComponent.replacingOccurrences(of: ".tex", with: "")
+        return job.isEmpty ? "document" : job
     }
 
     /// Where an export's save panel opens (#2829): the folder this project
@@ -57,6 +63,16 @@ extension ShellModel {
         guard let doc = documentURL else { return }
         var all = EngineV3.defaults.dictionary(forKey: Self.exportFoldersKey) ?? [:]
         all[doc.standardizedFileURL.path] = out.deletingLastPathComponent().standardizedFileURL.path
+        EngineV3.defaults.set(all, forKey: Self.exportFoldersKey)
+    }
+
+    /// Save As in the same folder is the same project: its exports keep going
+    /// where they went. (In another folder that would replace this one's PDF.)
+    func carryExportDirectory(from old: URL, to new: URL) {
+        var all = EngineV3.defaults.dictionary(forKey: Self.exportFoldersKey) ?? [:]
+        let from = old.standardizedFileURL, to = new.standardizedFileURL
+        guard from.deletingLastPathComponent() == to.deletingLastPathComponent(), all[to.path] == nil, let folder = all[from.path] else { return }
+        all[to.path] = folder
         EngineV3.defaults.set(all, forKey: Self.exportFoldersKey)
     }
 

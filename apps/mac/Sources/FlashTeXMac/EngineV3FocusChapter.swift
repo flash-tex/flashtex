@@ -260,10 +260,9 @@ extension ShellModel {
         if let why = engineV3.exportRefusal() { reportExportFailure(why); return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
-        let job = (engineV3.mainFile as NSString).lastPathComponent.replacingOccurrences(of: ".tex", with: "")
         let chapter = ((engineV3.focus.chapters.first?.path ?? "chapter") as NSString).deletingPathExtension
             .replacingOccurrences(of: "/", with: "-")
-        panel.nameFieldStringValue = "\(job.isEmpty ? "document" : job)-\(chapter).pdf"
+        panel.nameFieldStringValue = "\(exportJobName)-\(chapter).pdf"
         panel.message = "Export the focused chapters only: the PDF pdflatex writes with \\includeonly"
         if let dir = exportDirectory { panel.directoryURL = dir } // this project's last export folder or its own, not another project's (#2829)
         guard panel.runModal() == .OK, let out = panel.url else { return }

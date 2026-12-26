@@ -205,6 +205,52 @@ final class BridgeRecoveryTests: XCTestCase {
         model.detachBridge()
     }
 
+    /// A capture pinned in main.tex, then Save As copy.tex, then the old
+    /// main.tex opened beside it with the same text: the capture went into
+    /// main.tex. It goes where it was pinned, also after typing before the pin.
+    func testAPinnedCaptureFollowsItsFileThroughSaveAs() async throws {
+        let store = try BridgeClientTests.tempStore()
+        let model = try await openTwoFiles(in: store)
+        defer { model.detachBridge() }
+        let proposal = try await stage(model, store: store) // pinned in main.tex at byte 5
+        XCTAssertTrue(model.saveTexAs(to: store.appendingPathComponent("copy.tex")), model.captureNote ?? "")
+        let opened = await model.project.openDocument("main.tex")
+        XCTAssertEqual(opened, .opened(path: "main.tex"))
+        model.project.switchDocument(to: "copy.tex")
+        model.updateActiveText("My Main.\n\\input{chapter}\n")
+        model.project.switchDocument(to: "main.tex")
+        XCTAssertEqual(model.nearbyDestination?.path, "copy.tex", "the companion is told the name it has now")
+        let outcome = await model.approveBridgeProposal(proposal, latex: proposal.latex)
+        XCTAssertEqual(outcome, .inserted(byteOffset: 8), model.captureNote ?? "")
+        let pending = try XCTUnwrap(model.pendingEdit)
+        XCTAssertEqual(pending.path, "copy.tex")
+        XCTAssertEqual(model.activePath, "copy.tex")
+        XCTAssertEqual(model.documents.first { $0.path == "main.tex" }?.text, "Main.\n\\input{chapter}\n")
+    }
+
+    /// The pinned file is closed and another one has its name (a tab opened
+    /// again is a new document): nothing is inserted, the capture waits.
+    func testACaptureWhosePinnedFileIsGoneStaysInTheReviewQueue() async throws {
+        let store = try BridgeClientTests.tempStore()
+        let model = try await openTwoFiles(in: store)
+        defer { model.detachBridge() }
+        model.project.switchDocument(to: "chapter.tex")
+        let proposal = try await stage(model, store: store) // pinned in chapter.tex at byte 5
+        model.project.switchDocument(to: "main.tex")
+        _ = await model.project.detachDocument("chapter.tex", discardingEdits: false)
+        XCTAssertFalse(model.project.isOpen("chapter.tex"))
+        let again = await model.project.openDocument("chapter.tex")
+        XCTAssertEqual(again, .opened(path: "chapter.tex"))
+        model.project.switchDocument(to: "chapter.tex")
+        let before = model.documents
+        let outcome = await model.approveBridgeProposal(proposal, latex: proposal.latex)
+        XCTAssertEqual(outcome, .needsReselection("the pinned document is gone"), model.captureNote ?? "")
+        XCTAssertNil(model.pendingEdit)
+        XCTAssertEqual(model.documents, before)
+        XCTAssertTrue(model.proposals.contains { $0.captureId == proposal.captureId }, "still in the review queue")
+        XCTAssertTrue(model.captureNote?.contains("no longer open") == true, model.captureNote ?? "")
+    }
+
     /// #2782: a capture can go into either tab of one attach, and attaching on
     /// a member no longer takes the entry's store (nor fails on it).
     func testAnInsertionInAnotherTabMovesTheLedgerToIt() async throws {

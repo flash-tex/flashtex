@@ -1415,8 +1415,8 @@ extension ShellModel {
     /// With other project documents open it is refused when the destination is
     /// one of their files (the entry text would replace that member on disk) or
     /// lies in another directory (the project root, which the open members'
-    /// paths resolve against, would move out from under them). The entry keeps
-    /// its tab path, as for any Save As.
+    /// paths resolve against, would move out from under them). The entry's
+    /// tab takes the new file's name (`retargetEntry`).
     @discardableResult
     func saveTexAs(to url: URL) -> Bool {
         let members = documents.map(\.path).filter { $0 != project.entryPath }
@@ -1954,7 +1954,13 @@ extension ShellModel {
             let before = documentURL
             // Save As / a first save: no engine open of the new path before
             // its manifest is read (cleared by engineDocumentSaved).
-            if before?.standardizedFileURL != url.standardizedFileURL { engineChoicePending = true }
+            if before?.standardizedFileURL != url.standardizedFileURL {
+                engineChoicePending = true
+                // The entry is named by its file, as when it is opened. Left at
+                // the old name, that name's own file (and its unsaved snapshot)
+                // passed for this document.
+                project.retargetEntry(to: url.lastPathComponent)
+            }
             documentURL = url
             engineDocumentSaved(from: before) // EngineChoice.swift: Save As / first save reads the new project's manifest, records the file
             savedText = text

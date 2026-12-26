@@ -46,6 +46,35 @@ final class InsertionTests: XCTestCase {
 
 @MainActor
 final class ShellModelCaptureTests: XCTestCase {
+    /// The pinned file is renamed and a new file takes its old name: the capture goes to the pinned file.
+    func testAPinFollowsItsFileThroughARename() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("pin-\(UUID().uuidString)").resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let text = "Some chapter text.\n"
+        for (name, body) in ["main.tex": "\\input{a}\n", "a.tex": text] { try body.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        let model = ShellModel()
+        model.files.policy = .disabled(reason: "test: no helper binary")
+        XCTAssertEqual(model.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        _ = await model.project.openDocument("a.tex", role: .included(from: "main.tex"))
+        model.project.switchDocument(to: "a.tex")
+        model.caretUTF16 = 5
+        model.pinAnchorAtCaret()
+        model.project.switchDocument(to: "main.tex")
+        try FileManager.default.moveItem(at: root.appendingPathComponent("a.tex"), to: root.appendingPathComponent("b.tex"))
+        model.project.followRename("a.tex", to: "b.tex")
+        try text.write(to: root.appendingPathComponent("a.tex"), atomically: true, encoding: .utf8)
+        _ = await model.project.openDocument("a.tex", role: .included(from: "main.tex"))
+        XCTAssertTrue(model.project.isOpen("a.tex"))
+        XCTAssertTrue(model.project.isOpen("b.tex"))
+        let p = RuntimeV1.CaptureProposal(captureId: "moved", latex: "z", ambiguities: [], requiredDependencies: [])
+        model.enqueue(p)
+        XCTAssertEqual(model.approveProposal(p, latex: "z"), .inserted(byteOffset: 5))
+        XCTAssertEqual(model.pendingEdit?.path, "b.tex")
+        XCTAssertEqual(model.activePath, "b.tex")
+        XCTAssertEqual(model.anchor?.path, "b.tex")
+    }
+
     func testReviewFlowInsertsOnceAndRequiresAnchor() {
         let model = ShellModel()
         let p = RuntimeV1.CaptureProposal(captureId: "c1", latex: "x^2", ambiguities: [], requiredDependencies: [])

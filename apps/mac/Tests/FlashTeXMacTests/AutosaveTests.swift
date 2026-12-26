@@ -361,7 +361,8 @@ final class AutosaveTests: XCTestCase {
         XCTAssertTrue(model.saveTexAs(to: copy), model.captureNote ?? "")
         XCTAssertEqual(try disk(copy), "\\input{chapter}\n% entry edit\n")
         XCTAssertEqual(model.documentURL, copy)
-        XCTAssertEqual(model.project.entryPath, "main.tex", "the entry keeps its tab path")
+        XCTAssertEqual(model.project.entryPath, "paper.tex", "the entry is named by its file")
+        XCTAssertEqual(model.activePath, "chapter.tex", "the tab on screen stays")
         XCTAssertFalse(model.project.isDirty(model.project.entryPath))
     }
 
