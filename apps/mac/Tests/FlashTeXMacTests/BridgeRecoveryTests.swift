@@ -225,6 +225,12 @@ final class BridgeRecoveryTests: XCTestCase {
         let pending = try XCTUnwrap(model.pendingEdit)
         XCTAssertEqual(pending.path, "copy.tex")
         XCTAssertEqual(model.activePath, "copy.tex")
+        // Jumping away before the editor applied it does not lose it, or put it in the other file.
+        model.project.switchDocument(to: "main.tex")
+        try await T.waitUntil { model.pendingEdit.map { $0.token != pending.token } ?? false }
+        XCTAssertEqual(model.activePath, "copy.tex")
+        XCTAssertEqual(model.pendingEdit?.document, pending.document)
+        XCTAssertEqual(model.pendingEdit?.nsRange, pending.nsRange)
         XCTAssertEqual(model.documents.first { $0.path == "main.tex" }?.text, "Main.\n\\input{chapter}\n")
     }
 
