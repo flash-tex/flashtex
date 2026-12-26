@@ -5282,6 +5282,8 @@ pub struct Session {
     /// The next pass runs from the format, for this reason (a stopped run
     /// read a file a checkpoint had written out ahead: `compile`).
     force_cold: Option<String>,
+    /// The compile under way is the one `mem_rerun` asked for.
+    mem_rerunning: bool,
     /// S₁ (lane COLD-OPEN, `host::s1`), opened from disk: its checkpoint,
     /// while the history before it is not this process's (no checkpoint
     /// between S₀ and it, no read-set or line journal of that stretch). A
@@ -5469,6 +5471,7 @@ impl Session {
             key_cover: (0, vec![]),
             baseline: vec![],
             force_cold: None,
+            mem_rerunning: false,
             s1_open: None,
             s1_fill_due: false,
             s1_fallback_used: false,
@@ -7038,6 +7041,12 @@ impl Session {
     /// file it read (the `.aux` its `\end{document}` rewrote, the `.toc`)
     /// is followed by further passes (`more_passes`, DESIGN.md §5.5).
     pub fn compile(&mut self, stop_at: Option<usize>) -> Result<Report, String> {
+        self.mem_rerunning = false;
+        self.compile_now(stop_at)
+    }
+
+    /// `compile`, for a new compile or `mem_rerun`'s.
+    fn compile_now(&mut self, stop_at: Option<usize>) -> Result<Report, String> {
         let _m = crate::memstat::scope(crate::memstat::tag::ENGINE);
         // (the hosts change the working directory only between compiles)
         let _cwd = crate::os::cwd_scope();
@@ -7377,16 +7386,17 @@ impl Session {
     /// then stopped with `main memory size` did not stop where pdfTeX
     /// does, since a replay takes less of main memory than the call
     /// (`crate::capacity`, #2309); one that ended within an eighth of main
-    /// memory's end may not have stopped where pdfTeX does. The document is
-    /// compiled again from the format with replays off, and that compile is
-    /// the result. Replays come back with the first compile that ends below
-    /// 7/8 of main memory.
+    /// memory's end may not have stopped where pdfTeX does, nor may one whose
+    /// passes converged there with a debt, replays or not (#2566). The
+    /// document is compiled again from the format with replays off, and that
+    /// compile is the result. Replays come back with the first compile that
+    /// ends below 7/8 of main memory.
     fn mem_rerun(
         &mut self,
         rep: &Report,
         stop_at: Option<usize>,
     ) -> Option<Result<Report, String>> {
-        if rep.paused || !crate::capacity::take_rerun() {
+        if rep.paused || !crate::capacity::take_rerun(self.mem_rerunning) {
             return None;
         }
         let why = crate::capacity::rerun_why();
@@ -7394,7 +7404,8 @@ impl Session {
             eprintln!("[incr] {why}: again without replays");
         }
         self.force_cold = Some(format!("{why}: again without replays (#2309)"));
-        Some(self.compile(stop_at))
+        self.mem_rerunning = true;
+        Some(self.compile_now(stop_at))
     }
 
     /// DESIGN.md §5.5: while the last pass changed a file it read (its

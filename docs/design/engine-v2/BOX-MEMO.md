@@ -2746,6 +2746,13 @@ the format with replays and recordings off, by piece 2's path, and that run is s
   than an eighth left) in a converged compile"). `tests/incremental.rs`
   `a_converged_pass_that_ends_near_main_memorys_end_is_compiled_again` is the converged case below
   with BOX-MEMO and D9 off; without the change the edit's compile ships the old run's pages.
+  Any pass of the compile can ask, not only the first that came near
+  (`a_later_pass_that_converges_past_main_memorys_end_is_compiled_again`: the second pass takes the
+  words the third page needs, and pdfTeX stops there). The second compile does not ask for a third:
+  the passes of a document whose `.aux` alternates converge with a debt there too, and its result is
+  shipped (`passes_that_alternate_near_main_memorys_end_are_compiled_again_once`). In a document
+  that stays near the limit, each edit whose passes converge with a debt costs a compile from the
+  format.
 - Replays stay off until a compile ends below 7/8 of main memory (as after piece 2's overflow), so a
   document that stays near the limit is compiled once per edit, without replays, not twice.
 - Cost: one extra compile from the format, once, for a document that uses more than 7/8 of main

@@ -101,7 +101,9 @@
 //! compiled again from the format when it comes within an eighth with a
 //! debt, replays or not (#2566): the old run's later pages, which it kept,
 //! ran with more room than the edited document leaves them, and pdfTeX may
-//! stop in them.
+//! stop in them. That happens once per compile: a document whose passes
+//! never settle can converge with a debt in the second compile too, and
+//! its result is shipped.
 //!
 //! Not covered (the residual the ruling accepts, BOX-MEMO.md K8 and §21): a
 //! document pdfTeX stops on only because the normal path's drift took more
@@ -171,8 +173,9 @@ thread_local! {
     /// The last rerun [`take_rerun`] asked for was the third piece's
     /// ([`rerun_why`]).
     static RERUN_NEAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// [`MEM_FULL`] was set where the run's history had less room than its
+    /// A run came within an eighth where its history had less room than its
     /// allocator shows ([`mem_debt`] above 0: a converged compile), #2566.
+    /// Any pass of a compile sets it, not only the first that came near.
     static MEM_OWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The last rerun [`take_rerun`] asked for was for [`MEM_OWED`] alone,
     /// with no replay behind the run.
@@ -288,10 +291,12 @@ fn rerun_enabled() -> bool {
 /// eighth of it, after replays or in a converged compile with a debt
 /// (#2566), and replays are now off: the host runs the document again from
 /// the format. A run that ended below that switches replays back on.
-pub fn take_rerun() -> bool {
+/// `is_rerun`: the run was itself made for this, so a debt does not ask for
+/// another one, which would end the same way.
+pub fn take_rerun(is_rerun: bool) -> bool {
     let full = MEM_FULL.with(|f| f.replace(false));
     let near = MEM_NEAR.with(|f| f.replace(false));
-    let owed = MEM_OWED.with(|f| f.replace(false));
+    let owed = MEM_OWED.with(|f| f.replace(false)) && !is_rerun;
     if !rerun_enabled() {
         return false;
     }
@@ -412,7 +417,9 @@ impl Globals {
         if crate::system::is_resident() {
             if !MEM_FULL.with(|f| f.replace(true)) {
                 MEM_NEAR.with(|f| f.set(near));
-                MEM_OWED.with(|f| f.set(mem_debt() > 0));
+            }
+            if mem_debt() > 0 {
+                MEM_OWED.with(|f| f.set(true));
             }
         } else if rerun_enabled() && !replays_off() && REPLAYS.with(|r| r.get()) > 0 {
             rerun_process(if near { NEARLY_RAN_OUT } else { RAN_OUT });

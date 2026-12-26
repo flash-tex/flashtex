@@ -764,7 +764,7 @@ impl Session {
                     // (#2309) a run that replayed calls and then ran out of
                     // main memory did not stop where pdfTeX does: again
                     // from the format, without replays (`crate::capacity`)
-                    if crate::capacity::take_rerun() {
+                    if crate::capacity::take_rerun(false) {
                         let mut r = self.cold()?;
                         r.mode = crate::capacity::rerun_mode().into();
                         r.total_s = t0.elapsed().as_secs_f64();
@@ -823,7 +823,7 @@ impl Session {
         let status = status?;
         // (#2309, as in `compile`: replays are off for the second run, so it
         // is not made a third time)
-        if crate::capacity::take_rerun() {
+        if crate::capacity::take_rerun(false) {
             drop(g);
             let mut r = self.cold()?;
             r.mode = crate::capacity::rerun_mode().into();

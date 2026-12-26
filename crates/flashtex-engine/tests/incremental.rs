@@ -4497,7 +4497,103 @@ fn a_converged_pass_that_ends_near_main_memorys_end_is_compiled_again() {
     );
 }
 
-/// The two tests above, with the host's environment `host_env`.
+/// A document whose first page takes about 660,000 words of variable-size
+/// memory for good (as in the test above) when the `.aux` it read, or
+/// `first` with none, says `\flag` is 1, and writes `next` for the run after
+/// it; `\flag` is the same again after the page. Its third page defines
+/// `fill` macros of 10,000 tokens: after the convergence point.
+fn flagged_box_doc(first: u8, next: &str, fill: usize, preamble: &str) -> String {
+    format!(
+        "\\documentclass{{article}}\n\\newcount\\kc \\newcount\\fc\n{preamble}\n\
+         \\def\\kloop{{\\ifnum\\kc<150000\\relax \\advance\\kc 1 \\kern0.1pt \\expandafter\\kloop\\fi}}\n\
+         \\def\\T{{{}}}\n\\def\\lim{{{fill}}}\n\
+         \\def\\fill{{\\ifnum\\fc<\\lim\\relax \\advance\\fc 1 \\message{{\\the\\fc}}\
+         \\expandafter\\edef\\csname m\\the\\fc\\endcsname{{\\T}}\\expandafter\\fill\\fi}}\n\
+         \\gdef\\flag{{{first}}}\n\\begin{{document}}\nPage one.\\par\n\
+         \\immediate\\write\\csname @auxout\\endcsname{{\\gdef\\string\\flag{{{next}}}}}\n\
+         \\ifnum\\flag=1 \\begingroup\\kc=0 \\setbox9\\hbox{{\\kloop}}\\endgroup\\fi\n\
+         \\gdef\\flag{{0}}\\kc=0 \\newpage\nPage two.\\newpage\n\\fill\nPage three.\\newpage\nPage four.\n\
+         \\end{{document}}\n",
+        "t".repeat(10_000),
+    )
+}
+
+/// The step at which a scratch run of [`flagged_box_doc`] without the box
+/// runs out of main memory.
+fn flagged_box_last_step(e: &Env, dir: &Path) -> usize {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("doc.tex"), flagged_box_doc(0, "0", 10_000, "")).unwrap();
+    let mut c = Command::new(e.fmt.join("pdftex"));
+    c.args(ARGS).current_dir(dir);
+    engine_env(&mut c, e);
+    c.stdin(Stdio::null()).stdout(Stdio::null());
+    c.status().unwrap();
+    let log = std::fs::read_to_string(dir.join("doc.log")).unwrap();
+    let at = log
+        .find("TeX capacity exceeded, sorry [main memory size=5000000]")
+        .expect("the scratch run runs out");
+    log[..at]
+        .split_whitespace()
+        .rev()
+        .find_map(|w| w.parse().ok())
+        .expect("the last step's number")
+}
+
+const NO_REPLAYS: &[(&str, &str)] = &[("FLASHTEX_BOXMEMO", "off"), ("FLASHTEX_INTRINSICS", "off")];
+
+/// (#2566) The first pass, from the format, ends within an eighth of main
+/// memory's end with no debt; the second reads the `.aux` line that puts
+/// the box on page 1, converges, and keeps the third page, which pdfTeX
+/// has no room for: a scratch run stops there. A debt any pass has asks for
+/// the compile from the format, not only the first pass that came near.
+#[test]
+fn a_later_pass_that_converges_past_main_memorys_end_is_compiled_again() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("memory-near-later-pass");
+    // (about 500,000 words of room without the box)
+    let fill = flagged_box_last_step(&e, &dir.with_extension("last")) - 50;
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = Host::start_env(&e, &dir, NO_REPLAYS);
+    let doc = flagged_box_doc(0, "1", fill, "");
+    let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc)], "cold");
+    assert!(r.contains("again without replays"), "{r}");
+    let log = std::fs::read_to_string(dir.join("doc.log")).unwrap();
+    assert!(log.contains("[main memory size=5000000]"), "{log}");
+}
+
+/// (#2566) A document whose passes never settle: with the box, without it,
+/// with it again, by the `.aux` line each pass writes for the next. After
+/// an edit of the preamble the first pass has no box and the second, with
+/// it, converges with a debt near main memory's end; so do the passes of
+/// the compile made again, which ends the compile all the same. (Asking
+/// for one more each time never ended: a failure here is a hang.)
+#[test]
+fn passes_that_alternate_near_main_memorys_end_are_compiled_again_once() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("memory-near-alternate");
+    // (about 1,000,000 words of room without the box, 340,000 with it)
+    let fill = flagged_box_last_step(&e, &dir.with_extension("last")) - 100;
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = Host::start_env(&e, &dir, NO_REPLAYS);
+    let doc = |preamble: &str| flagged_box_doc(1, "\\ifnum\\flag=1 0\\else 1\\fi", fill, preamble);
+    let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(""))], "cold");
+    assert!(!r.contains("again without replays"), "{r}");
+    let edited = doc("\\def\\unused{}");
+    let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &edited)], "the preamble");
+    assert!(r.contains("again without replays"), "{r}");
+}
+
+/// The tests of a converged pass near main memory's end, with the host's
+/// environment `host_env`.
 fn converged_pass_near_main_memorys_end(tag: &str, host_env: &[(&str, &str)]) {
     let Some(e) = env() else {
         common::no_texlive();
