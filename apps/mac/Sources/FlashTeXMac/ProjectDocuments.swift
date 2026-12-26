@@ -1108,7 +1108,8 @@ final class ProjectDocuments {
               size <= ProjectIncludes.maxDocumentBytes,
               let data = try? Data(contentsOf: url), let disk = String(exactUTF8: data) else { return false }
         diskBaselines[path] = SourceDigest.sha256Hex(data)
-        guard disk != model.documents[i].text else { return false } // our own save, or a touch
+        // By bytes: the same letters composed differently are another file.
+        guard !disk.sameBytes(as: model.documents[i].text) else { return false } // our own save, or a touch
         baselines[path] = disk
         saveConflicts[path] = nil
         if model.activePath == path { model.updateActiveText(disk) } else { model.documents[i].text = disk }

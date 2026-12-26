@@ -93,6 +93,26 @@ final class VersionHistorySheetTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent("paper/main.tex"), encoding: .utf8), edited)
     }
 
+    /// The sheet is up while another program renames the file and gives its
+    /// old name to another open one: the version goes into the document it is
+    /// of, not into the one with the name.
+    func testARestoreGoesIntoTheSameDocumentAfterARename() async throws {
+        let m = try paper(["main.tex": main, "a.tex": "A.\n", "b.tex": "B.\n"])
+        for p in ["a.tex", "b.tex"] { _ = await m.project.openDocument(p, role: .opened) }
+        m.project.switchDocument(to: "a.tex")
+        m.updateActiveText("A, edited.\n")
+        guard case .saved = m.project.saveDocumentNow("a.tex") else { return XCTFail(m.project.status) }
+        let state = m.versionHistory
+        m.showVersionHistory()
+        await state.loaded()
+        XCTAssertTrue(state.canRestore)
+        m.project.followRename("a.tex", to: "old.tex")
+        m.project.followRename("b.tex", to: "a.tex")
+        await state.restore()
+        XCTAssertEqual(m.documents.first { $0.path == "old.tex" }?.text, "A.\n")
+        XCTAssertEqual(m.documents.first { $0.path == "a.tex" }?.text, "B.\n")
+    }
+
     /// Unsaved text is what is compared, and is kept before it is replaced.
     func testUnsavedTextIsKeptBeforeARestore() async throws {
         let m = try paper(["main.tex": main])

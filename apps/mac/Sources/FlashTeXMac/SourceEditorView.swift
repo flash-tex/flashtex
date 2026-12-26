@@ -194,6 +194,10 @@ struct SourceEditorView: NSViewRepresentable {
         tv.string = text
         context.coordinator.show(documentID, text: $text)
         context.coordinator.documentIdentity = documentIdentity
+        // Edits made while there was no editor (or before this one was made).
+        if let edits = editorLink?.takeHiddenEdits(of: documentID), !edits.isEmpty {
+            context.coordinator.registerUndo(from: nil, through: edits, to: text, in: tv)
+        }
         // A file opens at its start, not after the `string` setter's caret at the end (#2660).
         let caret = initialCaretUTF16() ?? 0
         if caret >= 0, caret <= (tv.string as NSString).length {
@@ -229,6 +233,11 @@ struct SourceEditorView: NSViewRepresentable {
         CGSize(width: proposal.width ?? 400, height: proposal.height ?? 400)
     }
 
+    /// A view taken down may live on for a while; edits go to the model from here on.
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        if let link = coordinator.parent.editorLink, link.editor === coordinator { link.editor = nil }
+    }
+
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         let tv = scroll.documentView as! NSTextView
         let co = context.coordinator
@@ -262,7 +271,9 @@ struct SourceEditorView: NSViewRepresentable {
         if let m = projectIndexMetadata { _ = (tv as? CompletingTextView)?.accept(projectIndex: m) }
         // An edit posted together with a switch waits for the new document's
         // text, below: here it would go into the text of the previous one.
-        if let edit = pendingEdit, edit.token != co.appliedEditToken, documentID == co.lastDocumentID, co.shows(edit) {
+        // So does one posted after a reload the view has not shown yet.
+        let sameText = documentID == co.lastDocumentID && text.sameBytes(as: co.lastKnownText)
+        if let edit = pendingEdit, edit.token != co.appliedEditToken, sameText, co.shows(edit) {
             // While marked text exists the storage is ahead of the model by the
             // composition: the edit's range would land inside it. Wait for the
             // commit (which updates the model and brings the next update here;
@@ -278,13 +289,12 @@ struct SourceEditorView: NSViewRepresentable {
         // composition; every sync waits for the commit (which updates the model
         // and brings the next update here).
         guard !co.awaitingEditDelivery, !tv.hasMarkedText() else { return }
-        // `tv.string` bridges a fresh copy and compares it character by character
-        // (Unicode-normalized) on every update. The coordinator keeps the exact
-        // String instance last exchanged with the text view; when the binding
-        // still holds that instance the comparison is a pointer check.
+        // `tv.string` bridges a fresh copy on every update. The coordinator keeps
+        // the String last exchanged with the text view to compare with instead.
         var textReset = false
         // Another document is a reset even when its text is the same (two empty files).
-        if documentID != co.lastDocumentID || text != co.lastKnownText {
+        // By bytes: another program can save the same letters composed differently.
+        if !sameText {
             // A document's undo stack holds ranges into the text it was
             // recorded on. When that text was replaced (a reload after an
             // outside change, or an edit while another tab was shown), the

@@ -537,7 +537,7 @@ extension ProjectDocuments {
     }
 }
 
-private extension ReferenceRewrite.DocumentEdit {
+extension ReferenceRewrite.DocumentEdit {
     /// The edit as `applyProjectEdits` takes it, on the text it was planned on.
     func fileEdits(in documents: [RuntimeV1.Document], at newPath: String) -> ProjectSearch.FileEdits? {
         guard let text = documents.first(where: { $0.path == path })?.text else { return nil }

@@ -928,12 +928,16 @@ final class VimMode {
     /// undo step of this one, and the characters `R` overwrote are this one's.
     func documentWillChange() {
         closeInsertUndoGroup()
-        resetPending() // half a command (`d`, `"a`) was for this text
-        guard mode == .replace else { return }
+        // Half a command (`d`, `"a`, `:%s/a/b/`) was for this text, and so is
+        // where the insert session began (`.` repeats the text from there).
+        resetPending()
+        commandLine = nil
+        insertStart = nil
+        recordingChange = false
+        recording = []
         replaceStart = nil
         replacedChars = []
-        mode = .normal
-        if recordingChange { finishRecording() }
+        if mode == .replace { mode = .normal }
         publish()
     }
 

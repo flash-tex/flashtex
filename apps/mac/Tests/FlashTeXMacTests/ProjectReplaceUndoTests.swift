@@ -918,4 +918,115 @@ final class ProjectReplaceUndoTests: XCTestCase {
         try await Task.sleep(nanoseconds: 600_000_000)
         XCTAssertEqual(tv.selectedRange(), NSRange(location: 0, length: 0))
     }
+
+    /// A substitution typed but not entered in one chapter, then Return in
+    /// another: it replaced text there. And `.` repeats only what was typed.
+    func testAVimCommandLineDoesNotRunInAnotherChapter() async throws {
+        let (model, tv) = try await open()
+        try await show(seven, model, tv)
+        try await show(one, model, tv)
+        let v = try vimEditor(tv)
+        defer { v.vimEnabledOverride = nil }
+        try await press(":%s/Filler/PRIVATE/g".map { .c($0) }, v)
+        XCTAssertTrue(v.vim.isCommandLineActive)
+        try await show(seven, model, tv)
+        XCTAssertFalse(v.vim.isCommandLineActive)
+        try await press([.enter], v)
+        try await turn()
+        XCTAssertEqual(text(seven, model), sevenText)
+
+        // An insert session begun in one chapter and ended in the other.
+        try await show(one, model, tv)
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        try await press([.c("i")], v)
+        try await show(seven, model, tv)
+        tv.setSelectedRange(NSRange(location: 8, length: 0))
+        try await press([.esc, .c(".")], v)
+        try await turn()
+        XCTAssertEqual(text(seven, model), sevenText, "nothing was typed, so there is nothing to repeat")
+    }
+
+    // MARK: an edit posted to the editor
+
+    /// The file was reloaded and an edit made for the new text arrives before
+    /// the editor shows it: it goes into the new text, never into the old.
+    func testAnEditPostedRightAfterAReloadGoesIntoTheReloadedText() async throws {
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        let reloaded = "Reloaded. " + oneText
+        model.updateActiveText(reloaded)
+        model.pendingEdit = .init(path: one, nsRange: NSRange(location: 10, length: 0), text: "EDIT ", token: model.nextEditToken(), revision: model.editorRevision)
+        try await waitUntil("applied") { model.pendingEdit == nil }
+        try await turn()
+        XCTAssertEqual(text(one, model), "Reloaded. EDIT " + oneText)
+        tv.undoManager?.undo()
+        try await turn()
+        XCTAssertEqual(text(one, model), reloaded)
+        tv.undoManager?.undo()
+        try await turn()
+        XCTAssertEqual(text(one, model), oneText)
+    }
+
+    /// Two edits before the editor takes the first: the first was dropped
+    /// without a word, and a capture was called inserted.
+    func testAnEditReplacedBeforeItWasAppliedIsReported() async throws {
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        model.navigationNote = nil
+        for word in ["FIRST ", "SECOND "] {
+            model.pendingEdit = .init(path: one, nsRange: NSRange(location: 0, length: 0), text: word, token: model.nextEditToken(), revision: model.editorRevision)
+        }
+        try await waitUntil("applied") { model.pendingEdit == nil }
+        try await turn()
+        XCTAssertEqual(text(one, model), "SECOND " + oneText)
+        XCTAssertEqual(model.navigationNote, "Edit not applied to chapters/one.tex: another edit was made before it was applied.")
+    }
+
+    // MARK: an editor made anew
+
+    /// A replace while the window has no editor, then an editor that opens
+    /// with that chapter: Undo goes back over the replace once, in order.
+    func testAReplaceBeforeTheEditorIsMadeIsOneStepInIt() async throws {
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        windows[0].contentView = nil
+        try await waitUntil("no editor") { tv.window == nil }
+        try await turn()
+        try await replaceAll("filler", with: "padding", model)
+        let replaced = oneText.replacingOccurrences(of: "Filler", with: "padding").replacingOccurrences(of: "filler", with: "padding")
+        XCTAssertEqual(text(one, model), replaced)
+        windows[0].contentView = NSHostingView(rootView: EditorPane().environment(model))
+        var found: NSTextView?
+        try await waitUntil("a new editor") { found = TypingBenchDriver.findTextView(in: [self.windows[0].contentView!]); return found?.string == replaced }
+        let new = try XCTUnwrap(found)
+        try await turn()
+        try await type("More.", new)
+        try await show("main.tex", model, new)
+        try await show(one, model, new)
+        var seen: [String] = []
+        while new.undoManager?.canUndo == true, seen.count < 10 {
+            new.undoManager?.undo()
+            try await turn()
+            seen.append(text(one, model) ?? "")
+        }
+        XCTAssertEqual(seen, [replaced, oneText])
+    }
+
+    // MARK: the same letters in other bytes
+
+    /// Another program saves the accents composed differently: that is the
+    /// file now, and typing after it does not put the old bytes back.
+    func testAnOutsideChangeOfOnlyTheBytesIsTaken() async throws {
+        let composed = "Caf\u{E9} filler.\n", decomposed = "Cafe\u{301} filler.\n"
+        try write(seven, composed)
+        let (model, tv) = try await open()
+        try await show(seven, model, tv)
+        try write(seven, decomposed)
+        _ = model.project.memberChangedOnDisk(seven) // or its watcher got there first
+        try await waitUntil("taken") { self.text(self.seven, model).map { Array($0.utf8) == Array(decomposed.utf8) } ?? false }
+        try await turn()
+        try await type("Typed.\n", tv)
+        try await save(model)
+        XCTAssertEqual(Array(try Data(contentsOf: root.appendingPathComponent(seven))), Array((decomposed + "Typed.\n").utf8))
+    }
 }

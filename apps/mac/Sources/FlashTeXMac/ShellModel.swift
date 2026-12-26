@@ -218,6 +218,10 @@ final class ShellModel {
     var pendingEdit: PendingEdit? {
         didSet {
             guard let edit = pendingEdit else { return }
+            if let old = oldValue, old.token != edit.token, editorLink.editor?.appliedEditToken != old.token {
+                // The editor never saw it. Next turn: the refusal can post an edit itself.
+                DispatchQueue.main.async { [weak self] in self?.editRefused(old, reason: "another edit was made before it was applied") }
+            }
             if edit.document == nil, let id = openDocumentID(edit.path) { pendingEdit?.document = id }
             if edit.showsEditor { revealEditor() } // EditorVisibility.swift
         }
