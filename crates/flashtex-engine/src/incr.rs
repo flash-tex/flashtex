@@ -710,6 +710,14 @@ struct Obs {
     /// REG-SHIFT (`crate::regshift`): the shifted registers the jump puts
     /// in.
     reg_jump: Option<Vec<crate::regshift::Shift>>,
+    /// AUX-SHIFT (docs/design/engine-v2/AUX-SHIFT.md): the names the run's
+    /// restart point patched (an `.aux` entry's new meaning, L5), with
+    /// their slots in the live state: the convergence test may find them
+    /// still holding other meanings in the old run's states.
+    aux_names: std::sync::Arc<Vec<(crate::readset::Name, i32)>>,
+    /// AUX-SHIFT: the new meanings the jump puts into the kept states, up
+    /// to the barrier.
+    aux_jump: Option<crate::readset::Patch>,
     /// The converging test compared string pools that differ (#2851's
     /// strings rule): the jump marks the boundary (`objrows::POOL_BREAK`).
     pool_break: bool,
@@ -1540,6 +1548,30 @@ impl Obs {
         let mut objs: Option<crate::objrows::Aside> = None;
         POOLS_DIFFER.with(|c| c.set(false));
         self.reg_jump = None;
+        self.aux_jump = None;
+        if aux_shift_enabled() && !self.aux_names.is_empty() {
+            AUX_REQ.with(|c| {
+                *c.borrow_mut() = Some(AuxReq {
+                    names: self.aux_names.clone(),
+                    marked: o
+                        .lines
+                        .taints
+                        .iter()
+                        .chain(new.lines.taints.iter())
+                        .map(|t| t.head)
+                        .chain(
+                            o.lines
+                                .regs
+                                .taints
+                                .iter()
+                                .chain(new.lines.regs.taints.iter())
+                                .map(|t| t.head),
+                        )
+                        .collect(),
+                    ..Default::default()
+                })
+            });
+        }
         let words = || {
             crate::lineshift::with_active(active, || {
                 crate::iso::toks_scope(|| {
@@ -1566,6 +1598,12 @@ impl Obs {
         } else {
             (words(), Default::default())
         };
+        // AUX-SHIFT: the entries the comparison left out, with the new
+        // meanings (checked below, once the other rules have had their say)
+        let aux = AUX_REQ
+            .with(|c| c.borrow_mut().take())
+            .map(|a| a.patch)
+            .filter(|p| !p.is_empty());
         // READ-TRACK: equal but for a dormant line: the old run's pages are
         // the new run's up to its last page checkpoint before it reads the
         // line, prints a line or opens a level (`dormant::jump_point`),
@@ -1854,6 +1892,63 @@ impl Obs {
             }
             r => r,
         };
+        // AUX-SHIFT (docs/design/engine-v2/AUX-SHIFT.md): equal but for the
+        // meanings of names the restart point patched (`.aux` entries whose
+        // new meanings L5 put in), which the old run's states hold as its
+        // own `.aux` gave them. The old run's pages are the new run's up to
+        // its last page checkpoint before it next reads one of them; the
+        // jump puts the new meanings into the kept states up to there.
+        let r = match (r, aux) {
+            (Ok(n), Some(patch)) => {
+                if self.dormant.is_some() || self.obj_jump.is_some() || self.reg_jump.is_some() {
+                    Err("changed .aux entries with another rule's difference".to_string())
+                } else {
+                    match self.aux_barrier(g, old, &patch) {
+                        Err(e) => Err(e),
+                        Ok(touch) => {
+                            let ok = match touch {
+                                None => Ok(()),
+                                Some(k) => {
+                                    let lines =
+                                        Some(line_barrier.as_ref().map_or(k, |b| b.0.min(k)));
+                                    match self.rerun_point(g, old, o.effects_len, written_idx, lines)
+                                    {
+                                        Some(m) => {
+                                            let ids = g.pending_ids();
+                                            let pos =
+                                                |c: CheckpointId| ids.iter().position(|&i| i == c);
+                                            rerun_from = match rerun_from {
+                                                Some(r0) if pos(r0) <= pos(m) => Some(r0),
+                                                _ => Some(m),
+                                            };
+                                            Ok(())
+                                        }
+                                        None => Err(format!(
+                                            "changed .aux entries ({}): the old run reads one \
+                                             before its next page",
+                                            patch.defs.len()
+                                        )),
+                                    }
+                                }
+                            };
+                            ok.map(|()| {
+                                if self.debug {
+                                    eprintln!(
+                                        "[incr] page {}: changed .aux entries {}, next read in the \
+                                         old run at {touch:?}",
+                                        self.pages_so_far(),
+                                        patch.defs.len()
+                                    );
+                                }
+                                self.aux_jump = Some(patch);
+                                n
+                            })
+                        }
+                    }
+                }
+            }
+            (r, _) => r,
+        };
         // (the old run's pages from here to its end are kept, and its
         // states are this run's: lane REVIEW)
         let r = r.and_then(|n| carry_garbage(g, &o, self.old_unset_reads_end).map(|()| n));
@@ -1861,6 +1956,7 @@ impl Obs {
         if r.is_err() {
             self.obj_jump = None;
             self.reg_jump = None;
+            self.aux_jump = None;
         }
         if r.is_ok() {
             let n = crate::iso::last_dead_cells();
@@ -2366,6 +2462,27 @@ impl Obs {
     /// A checkpoint whose record has made no further effect and has opened
     /// fewer than `read` + 1 files was taken before both. `None` when there
     /// is no such checkpoint after `old`.
+    /// AUX-SHIFT: the place in the old run's checkpoint order of the first
+    /// record after checkpoint `old` whose interval reads one of `patch`'s
+    /// names, or that cannot say (`None`: no later read).
+    fn aux_barrier(
+        &self,
+        g: &Globals,
+        old: CheckpointId,
+        patch: &crate::readset::Patch,
+    ) -> Result<Option<usize>, String> {
+        let recs = g.pending_lines();
+        let at = recs
+            .iter()
+            .position(|(i, _)| *i == old)
+            .ok_or("changed .aux entries: no record of the old checkpoint")?;
+        if std::env::var_os("FLASHTEX_AUX_SHIFT_PROTO").is_some() {
+            return Ok(None);
+        }
+        let keys: Vec<u64> = patch.defs.iter().map(|(n, _)| n.key()).collect();
+        Ok(crate::auxread::first_read(&recs, at, &keys))
+    }
+
     fn rerun_point(
         &self,
         g: &Globals,
@@ -2505,6 +2622,78 @@ thread_local! {
     /// One-word memory (`hi_mem_min` on) is left out: a one-word node is
     /// written whole when it is made.
     static LO_DIFFERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// AUX-SHIFT (`Obs::aux_names`): the names a convergence test may find
+    /// holding other meanings, and what `same_words` found.
+    static AUX_REQ: std::cell::RefCell<Option<AuxReq>> = const { std::cell::RefCell::new(None) };
+}
+
+/// AUX-SHIFT: a convergence test's request (`Obs::aux_names`) and its
+/// outcome: the entries `same_words` left out of the structural comparison
+/// (`iso::with_exempt`), with the new state's meanings.
+#[derive(Default)]
+struct AuxReq {
+    names: std::sync::Arc<Vec<(crate::readset::Name, i32)>>,
+    /// The heads of the lists either state marks (line-number taints,
+    /// REG-SHIFT's): never left out.
+    marked: std::collections::HashSet<i32>,
+    patch: crate::readset::Patch,
+}
+
+fn aux_shift_enabled() -> bool {
+    crate::auxread::enabled()
+}
+
+/// AUX-SHIFT: the requested names whose `eqtb` entry differs between the
+/// old state (`d`) and the live one, a macro in both, at the same slot, with
+/// another body: their slots and the live meanings.
+fn aux_exempt(
+    g: &Globals,
+    d: &crate::arena::ChunkDiff,
+    words: &[crate::statediff::WordDiff],
+    names: &[(crate::readset::Name, i32)],
+    marked: &std::collections::HashSet<i32>,
+) -> Result<(Vec<i32>, crate::readset::Patch), String> {
+    use crate::readset::Meaning;
+    let differ: std::collections::HashSet<i32> = words
+        .iter()
+        .filter(|w| w.region == "eqtb" && w.scalar.is_none())
+        .map(|w| w.index as i32 + 1)
+        .collect();
+    let mut slots = vec![];
+    let mut patch = crate::readset::Patch::default();
+    if differ.is_empty() {
+        return Ok((slots, patch));
+    }
+    let old = crate::readset::View::old(g, d)?;
+    let new = crate::readset::View::live(g)?;
+    // (a meaning a group still open saved: its end restores it, which no
+    // patch of the old run's states can follow; `readset::apply` refuses)
+    let saved: std::collections::HashSet<i32> = (0..g.save_ptr.max(0) as usize)
+        .map(|k| g.save_stack[k].hh())
+        .filter(|e| e.b0() == 0 || e.b0() == 1)
+        .map(|e| e.rh())
+        .collect();
+    for (n, p) in names.iter() {
+        if !differ.contains(p) || saved.contains(p) {
+            continue;
+        }
+        let heads = (old.eqtb(*p) as u32 as i32, new.eqtb(*p) as u32 as i32);
+        if marked.contains(&heads.0) || marked.contains(&heads.1) {
+            continue;
+        }
+        if old.name(*p).as_ref() != Some(n) || new.name(*p).as_ref() != Some(n) {
+            continue;
+        }
+        let (mo, mn) = (old.meaning(*p)?, new.meaning(*p)?);
+        if mo == mn {
+            continue;
+        }
+        if let (Meaning::Macro { .. }, Meaning::Macro { .. }) = (&mo, &mn) {
+            slots.push(*p);
+            patch.defs.push((n.clone(), mn));
+        }
+    }
+    Ok((slots, patch))
 }
 
 /// See `LO_DIFFERED`.
@@ -2613,6 +2802,52 @@ fn same_words_inner(
         return Err(PREEMPTED.into());
     }
     let words = crate::statediff::words(g, &d);
+    // AUX-SHIFT (`Obs::aux_names`): the entries left out of the walk
+    let exempt: Vec<i32> = match AUX_REQ.with(|c| c.borrow().as_ref().map(|r| r.names.clone())) {
+        Some(names) => {
+            let marked = AUX_REQ.with(|c| {
+                c.borrow().as_ref().map(|r| r.marked.clone()).unwrap_or_default()
+            });
+            let (slots, patch) = aux_exempt(g, &d, &words, &names, &marked)?;
+            if std::env::var_os("FLASHTEX_INCR_DEBUG").is_some() {
+                let recs = g.pending_lines();
+                let v: Vec<String> = patch
+                    .defs
+                    .iter()
+                    .map(|(n, _)| {
+                        let k = n.key();
+                        let read = recs.iter().filter(|(_, r)| r.names.binary_search(&k).is_ok()).count();
+                        let untracked = recs
+                            .iter()
+                            .filter(|(_, r)| !crate::auxread::tracks(&r.gens, &[k]))
+                            .count();
+                        format!("{n}: read in {read} of {} intervals, untracked {untracked}", recs.len())
+                    })
+                    .collect();
+                eprintln!("[incr] aux-shift journal: {}", v.join("; "));
+            }
+            if debug && !slots.is_empty() {
+                eprintln!(
+                    "[incr] aux-shift: {} entries differ ({})",
+                    slots.len(),
+                    patch
+                        .defs
+                        .iter()
+                        .take(4)
+                        .map(|(n, _)| n.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+            }
+            AUX_REQ.with(|c| {
+                if let Some(r) = c.borrow_mut().as_mut() {
+                    r.patch = patch;
+                }
+            });
+            slots
+        }
+        None => vec![],
+    };
     // OBJ-RENUMBER (`crate::objrows::check`): the old values of every
     // differing `obj_tab` word
     let obj_old: HashMap<usize, u64> = match objs {
@@ -2885,7 +3120,7 @@ fn same_words_inner(
         };
         // (a convergence test's: without the unchanged macro bodies first,
         // `iso::toks_first`)
-        let mut check = || crate::iso::toks_first(&mut walk);
+        let mut check = || crate::iso::with_exempt(&exempt, || crate::iso::toks_first(&mut walk));
         let check = || {
             if dormant >= 0 {
                 crate::iso::with_dormant(dormant, check)
@@ -2917,6 +3152,18 @@ fn same_words_inner(
             );
         }
         if debug {
+            if let Err(e) = &r {
+                // (the control sequences holding a token list that differs)
+                if let Some(b) = e
+                    .split("(Tok, ")
+                    .nth(1)
+                    .and_then(|s| s.split(',').next())
+                    .and_then(|s| s.trim().parse::<i32>().ok())
+                {
+                    let refs = crate::iso::who_points(g, &layout, &[b], 8);
+                    eprintln!("[incr]   live refs to token list {b}: {}", refs.join(" "));
+                }
+            }
             if let Err(e) = &r {
                 if let Some(p) = e
                     .strip_prefix("mem[")
@@ -9746,6 +9993,8 @@ impl Session {
             dormant_off: false,
             obj_jump: None,
             reg_jump: None,
+            aux_names: Default::default(),
+            aux_jump: None,
             pool_break: false,
             probe: None,
             probe_result: None,
@@ -10268,6 +10517,23 @@ impl Session {
                     Some(format!("cannot patch the .aux entries: {e}")),
                 );
             }
+        }
+        // AUX-SHIFT: the names patched here, and where the live state has
+        // them (a name never leaves the hash)
+        if aux_shift_enabled() && !patches.is_empty() {
+            let v = crate::readset::View::live(g)?;
+            let mut names: Vec<(crate::readset::Name, i32)> = vec![];
+            for p in &patches {
+                for (n, _) in &p.defs {
+                    if names.iter().any(|(m, _)| m == n) {
+                        continue;
+                    }
+                    if let Some(q) = v.lookup(n) {
+                        names.push((n.clone(), q));
+                    }
+                }
+            }
+            obs.aux_names = std::sync::Arc::new(names);
         }
         if let Some(p) = &patch {
             // the checkpoints from the `.aux` read's end to here hold the
@@ -11298,6 +11564,30 @@ impl Session {
                 let avl = oj.avl.clone();
                 g.patch_records_upto(old, recon, &mut |r| r.cstate.avl.put(&avl));
                 crate::pdftex::with_state(|s| s.avl.put(&avl));
+            }
+            // AUX-SHIFT: the new meanings of the `.aux` entries that differed,
+            // in every kept state from the convergence point on, up to the
+            // barrier's checkpoint (`rerun_from`) or the run's end; a restore
+            // of one puts them in (`defpatch`)
+            if let Some(p) = &obs.aux_jump {
+                let chain = g.checkpoints();
+                if let Some(a) = chain.iter().position(|&i| i == old) {
+                    let b = obs
+                        .rerun_from
+                        .and_then(|m| chain.iter().position(|&i| i == m))
+                        .unwrap_or(chain.len().saturating_sub(1));
+                    let p = std::sync::Arc::new(p.clone());
+                    for &id in &chain[a..=b.max(a)] {
+                        self.defpatch.entry(id).or_default().push(p.clone());
+                    }
+                    if obs.debug {
+                        eprintln!(
+                            "[incr] aux-shift: {} meanings into {} kept checkpoints",
+                            p.defs.len(),
+                            b.max(a) + 1 - a
+                        );
+                    }
+                }
             }
             // (the new run's checkpoint at the convergence point is that
             // point too: its counts are the old run's there, so that a later

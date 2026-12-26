@@ -1024,6 +1024,8 @@ pub fn rebuild_seen(g: &mut Globals) {
     let seen: Vec<usize> = events[from..]
         .iter()
         .filter(|e| e.p > 0 && (e.p as usize) < n && name_key(g, e.p) == e.name)
+        // (AUX-SHIFT: a flagged name is never seen, `crate::auxread`)
+        .filter(|e| !crate::auxread::flagged(e.name))
         .map(|e| e.p as usize)
         .collect();
     g.layer().rs.events = events;
@@ -1048,7 +1050,11 @@ pub fn rebuild_seen_diff(g: &mut Globals) -> Vec<(u32, u8)> {
     let from = g.layer().rs.seg().min(events.len());
     let mut want = vec![0u8; n];
     for e in &events[from..] {
-        if e.p > 0 && (e.p as usize) < n && name_key(g, e.p) == e.name {
+        if e.p > 0
+            && (e.p as usize) < n
+            && name_key(g, e.p) == e.name
+            && !crate::auxread::flagged(e.name)
+        {
             want[e.p as usize] = 1;
         }
     }
@@ -1107,7 +1113,17 @@ impl Globals {
     #[cold]
     #[inline(never)]
     pub fn flashtex_cs_read(&mut self, p: i32) {
+        // AUX-SHIFT (`crate::auxread`): a name the `.aux` read defined is
+        // never seen, so that every read of it is journaled; the read-set
+        // logs its first
         let k = name_key(self, p);
+        if crate::auxread::any() && crate::auxread::note(k) {
+            let l = self.layer();
+            if !l.rs.logged(k) {
+                l.rs.push(k, p);
+            }
+            return;
+        }
         self.rs_seen[p as usize] = true;
         self.layer().rs.push(k, p);
     }
@@ -1125,6 +1141,13 @@ impl Globals {
             return;
         }
         let k = key(b'M', (j..j + l).map(|i| self.buffer[i as usize] as u8));
+        if found && crate::auxread::any() && crate::auxread::note(k) {
+            let l = self.layer();
+            if !l.rs.logged(k) {
+                l.rs.push(k, p);
+            }
+            return;
+        }
         if found {
             self.rs_seen[p as usize] = true;
             self.layer().rs.push(k, p);

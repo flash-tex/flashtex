@@ -80,6 +80,10 @@ thread_local! {
     /// (`Iso::toks_only`); `TOKS_RETRY`: the last `check` did, and did not
     /// hold for want of them (`toks_failed`).
     static TOKS_LEFT_OUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// AUX-SHIFT (`with_exempt`): `eqtb` entries the walk does not pair,
+    /// whose macro bodies it covers in each state on its own.
+    static EXEMPT: std::cell::RefCell<std::collections::HashSet<i32>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
     static TOKS_RETRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -586,6 +590,22 @@ pub(crate) fn with_regshift<R>(
         .map(|x| x.found)
         .unwrap_or_default();
     (r, found)
+}
+
+/// Run `f` with the `eqtb` entries `slots` left out of the pairing
+/// (AUX-SHIFT, `crate::incr::Obs::test`, docs/design/engine-v2/AUX-SHIFT.md):
+/// each is a macro in both states whose body no other reference holds (its
+/// reference count null), and the walk covers the cells of each state's
+/// body on its own (`Iso::exempt_entry`), so that the words they hold are
+/// explained. The caller puts the new state's meanings into the old run's
+/// states (`Session::defpatch`): with them the old state's entry is a new
+/// list of the new state's tokens, which no other reference holds either.
+/// An entry whose body another reference holds fails the walk.
+pub(crate) fn with_exempt<R>(slots: &[i32], f: impl FnOnce() -> R) -> R {
+    EXEMPT.with(|c| *c.borrow_mut() = slots.iter().copied().collect());
+    let r = f();
+    EXEMPT.with(|c| c.borrow_mut().clear());
+    r
 }
 
 fn regshift_on() -> bool {
@@ -3740,8 +3760,16 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                 ps
             }
         };
+        let exempt = EXEMPT.with(|c| c.borrow().clone());
         for p in ps {
             let (x, y) = (self.o.eqtb(p), self.n.eqtb(p));
+            if !exempt.is_empty() && exempt.contains(&p) {
+                self.exempt_entry(p, x, y);
+                if self.err.is_some() {
+                    return;
+                }
+                continue;
+            }
             if x == y {
                 let t = b0(x);
                 let pointer = matches!(t, CALL..=LONG_OUTER_CALL | GLUE_REF | SHAPE_REF | BOX_REF)
@@ -3757,6 +3785,38 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             }
         }
         let _ = (GLUE_BASE, LOCAL_BASE);
+    }
+
+    /// AUX-SHIFT (`with_exempt`): entry `p`, `x` in O and `y` in N, is
+    /// not paired: each must be a macro whose body no other reference
+    /// holds, and the cells of each body are covered in its own state.
+    fn exempt_entry(&mut self, p: i32, x: u64, y: u64) {
+        for (w, old) in [(x, true), (y, false)] {
+            if !matches!(b0(w), CALL..=LONG_OUTER_CALL) {
+                fail!(self, "exempt entry {p} is not a macro ({})", b0(w));
+            }
+            let head = rh(w);
+            if !Self::in_mem(head) || head == NULL {
+                fail!(self, "exempt entry {p}: no body ({head})");
+            }
+            let mem = |s: &Self, q: i32| if old { s.o.mem(q) } else { s.n.mem(q) };
+            if lh(mem(self, head)) != NULL {
+                fail!(self, "exempt entry {p}: its body has other references");
+            }
+            let mut cells = vec![];
+            let mut q = head;
+            while q != NULL {
+                if !Self::in_mem(q) || cells.len() > 1 << 20 {
+                    fail!(self, "exempt entry {p}: a body ends outside mem");
+                }
+                cells.push(q);
+                q = rh(mem(self, q));
+            }
+            let cov = if old { &mut self.cov_o } else { &mut self.cov_n };
+            for q in cells {
+                set(cov, q);
+            }
+        }
     }
 
     /// The restricted walk: the nodes the `eqtb` entries it leaves out (in

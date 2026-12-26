@@ -2428,7 +2428,7 @@ impl Globals {
         if let Some(k) = records.iter().rposition(|(i, _)| *i == id) {
             let (_, r) = records.remove(k);
             self.host.rs.unrecord(&r.lines.regs);
-            crate::lineshift::unrecord(r.lines.here, r.lines.objs);
+            crate::lineshift::unrecord(r.lines.here, r.lines.objs, r.lines.names);
         }
     }
 
@@ -2935,7 +2935,13 @@ impl Globals {
         crate::readset::begin_rs_segment(self);
         let l = self.layer();
         l.aux_close_rs = Some(l.rs.len());
+        let at = l.aux_point;
         self.rs_on = true;
+        // AUX-SHIFT (`crate::auxread`): every later read of a name the
+        // `.aux` read defined is journaled
+        if crate::auxread::enabled() {
+            crate::auxread::flag_aux(self, at);
+        }
         if self.request_free() {
             self.ckpt_request = REQ_AUX_DONE;
         } else {
