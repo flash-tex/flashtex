@@ -8745,7 +8745,9 @@ impl edit_fuzz::FuzzHost for PdftexFuzz {
         (Box::new(h), sock)
     }
     fn request(&self, id: i64, proj: &Path, out: &Path, main: &str) -> CompileRequest {
-        req(id, proj, out, main)
+        let mut r = req(id, proj, out, main);
+        fuzz_shell(&mut r);
+        r
     }
     fn scratch(&self, proj: &Path, out: &Path, main: &str, tools: bool) -> CompileRequest {
         let mut r = CompileRequest::new(1, proj.to_str().unwrap(), main);
@@ -8754,7 +8756,16 @@ impl edit_fuzz::FuzzHost for PdftexFuzz {
             r.incremental = true;
             r.external_tools = Some("auto".into());
         }
+        fuzz_shell(&mut r);
         r
+    }
+}
+
+/// FLASHTEX_FUZZ_SHELL: the fuzz's compiles, both sides, with this
+/// `shell_escape` (`on`: `\write18` runs any command).
+fn fuzz_shell(r: &mut CompileRequest) {
+    if let Ok(v) = std::env::var("FLASHTEX_FUZZ_SHELL") {
+        r.shell_escape = v;
     }
 }
 
@@ -8769,7 +8780,7 @@ impl edit_fuzz::FuzzHost for PdftexReopenFuzz {
         PdftexFuzz.start(tag, scratch)
     }
     fn request(&self, id: i64, proj: &Path, out: &Path, main: &str) -> CompileRequest {
-        let mut r = req(id, proj, out, main);
+        let mut r = PdftexFuzz.request(id, proj, out, main);
         // (S₁ and the ladder are stored for a document with a viewport)
         r.viewport = Some(0);
         r
@@ -8778,9 +8789,11 @@ impl edit_fuzz::FuzzHost for PdftexReopenFuzz {
         PdftexFuzz.scratch(proj, out, main, tools)
     }
     fn start_cached(&self, tag: &str, cache: &Path) -> Option<(Box<dyn std::any::Any>, PathBuf)> {
+        // (FLASHTEX_FUZZ_LADDER: another spacing, `auto` or `off`)
+        let ladder = std::env::var("FLASHTEX_FUZZ_LADDER").unwrap_or_else(|_| "2".into());
         let env = [
             ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
-            ("FLASHTEX_S1_LADDER", "2"),
+            ("FLASHTEX_S1_LADDER", ladder.as_str()),
         ];
         let h = start_host_env(tag, &env);
         let sock = h.1.clone();
