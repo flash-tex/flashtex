@@ -1548,6 +1548,91 @@ fn a_write18_of_an_earlier_compile_runs_again() {
     assert!(r.contains("\"mode\":\"incremental\""), "{r}");
 }
 
+/// A `\write18` command reads a file that the run writes only on a later
+/// page (lane incr-audit-2; the fuzz lane's shell-files): what it read is
+/// what the run before left there. An edit between the two changes what the
+/// later page writes; a run from scratch on what that compile left runs the
+/// command again on it (latexmk's next run), but the compile ended after one
+/// pass, and the command's result was the old file's. Two commands: the
+/// engine's makeindex (memoised: the `.idx` it read is compared, though the
+/// run writes it) and bibtex (its reads unknown: the `.aux` the run opened
+/// after it held other bytes at the end than before that open). Each
+/// compile now runs another pass from before the command
+/// (`system::command_input_moved`), and equals a scratch chain.
+#[test]
+fn a_command_reading_a_file_a_later_page_writes_runs_again() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let bib = "@book{a, author={A. Author}, title={Alpha}, publisher={P}, year=2000}\n\
+               @book{b, author={B. Author}, title={Beta}, publisher={P}, year=2001}\n";
+    // the command on page 2, the file it reads written around paragraph 30
+    let doc = |cmd: &str, input: &str, write: &str, key: &str, late: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\newwrite\\w\n\\begin{document}\n");
+        for i in 0..50 {
+            match i {
+                3 => s.push_str(&format!("\\immediate\\write18{{{cmd}}}\\IfFileExists{{{input}}}{{\\makeatletter\\input{{{input}}}\\makeatother}}{{}}\n")),
+                30 => s.push_str(&format!("\\immediate\\openout\\w={write}{key}\\immediate\\closeout\\w\n")),
+                _ => {}
+            }
+            s.push_str(&para(i, if i == 45 { late } else { "lorem" }));
+        }
+        s + "\\end{document}\n"
+    };
+    // (`entry`: the file's lines, as `\write`s; one command a line, as
+    // bibtex reads only the first of each)
+    let w = |t: String| format!("\\immediate\\write\\w{{{t}}}");
+    type Entry<'a> = &'a dyn Fn(&str) -> String;
+    let cases: [(&str, &str, &str, Entry); 2] = [
+        ("makeindex -q other.idx", "other.ind", "other.idx", &|k| {
+            w(format!("\\string\\indexentry{{{k}}}{{\\thepage}}"))
+        }),
+        (
+            "bibtex -terse refs-job",
+            "refs-job.bbl",
+            "refs-job.aux",
+            &|k| {
+                w(format!("\\string\\citation{{{k}}}"))
+                    + &w("\\string\\bibstyle{plain}".into())
+                    + &w("\\string\\bibdata{refs}".into())
+            },
+        ),
+    ];
+    for (cmd, input, write, entry) in cases {
+        let dir = e
+            .dir
+            .join(format!("command-input-{}", &write[write.len() - 3..]));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("refs.bib"), bib).unwrap();
+        let mut h = Host::start(&e, &dir);
+        for _ in 0..3 {
+            compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc(cmd, input, write, &entry("a"), "lorem"))],
+                &format!("{cmd}: settle"),
+            );
+        }
+        let log = std::fs::read_to_string(dir.join("doc.log")).unwrap_or_default();
+        assert!(
+            log.contains("executed"),
+            "{cmd}: the \\write18 did not run: {log}"
+        );
+        for (key, late) in [("b", "lorem"), ("b", "lorme"), ("a", "lorme")] {
+            compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc(cmd, input, write, &entry(key), late))],
+                &format!("{cmd}: {key}, {late}"),
+            );
+        }
+    }
+}
+
 /// `\pdfuniformdeviate`, `\pdfnormaldeviate`, `\pdfrandomseed` and
 /// `\pdfcreationdate` come from the pinned clock and the state the
 /// checkpoints hold: incremental compiles equal from-scratch runs.
@@ -3096,6 +3181,70 @@ fn a_first_compiles_later_passes_start_at_the_aux_point() {
         "the second pass is from the format: {r}"
     );
     check_against(&e, &dir, &reference, &r, "a first compile");
+}
+
+/// The passes after the one that rewrote the `.aux` start from S₀ too, with
+/// the output directory outside the document's, as the app has it. S₀ is
+/// taken after `\document` read the `.aux`'s first line (`\relax`), and
+/// the journal keeps no text of a file outside the working directory, so
+/// every change of the `.aux` counted as a change at its first byte, which
+/// S₀ had consumed: the third pass of every first open ran from the
+/// format, preamble and all. The output is a scratch run's.
+#[test]
+fn a_first_compiles_third_pass_starts_at_s0_with_the_output_elsewhere() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let base = refs_doc("", 8);
+    let root = e.dir.join("first-third-pass");
+    let _ = std::fs::remove_dir_all(&root);
+    let (dir, out) = (root.join("src"), root.join("out"));
+    for d in [&dir, &out] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(dir.join("doc.tex"), &base).unwrap();
+    let flag = format!("-output-directory={}", out.display());
+    let mut h = Host::start_engine(&e, &dir, &[], &[&flag], &[], Stdio::null());
+    let r = h.cmd("compile");
+    drop(h);
+    assert!(
+        field(&r, "passes").parse::<usize>().unwrap_or(0) >= 3,
+        "fewer than three passes: {r}"
+    );
+    assert!(
+        r.contains("\"pass_modes\":[\"cold\", \"incremental\", \"incremental\""),
+        "a later pass is from the format: {r}"
+    );
+    let read = |ext: &str| std::fs::read(out.join(format!("doc.{ext}"))).unwrap();
+    let kept: Vec<_> = ["pdf", "aux", "log"].map(|x| (x, read(x))).into();
+    // the scratch chain in the same directories (the log names them, the
+    // PDF's `/ID` hashes the output file's name), in preview mode as the
+    // host's runs are
+    std::fs::remove_dir_all(&out).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let mut seen = vec![];
+    for _ in 0..5 {
+        seen.push(dir_state(&out));
+        let mut c = Command::new(e.fmt.join("pdftex"));
+        c.arg(&flag).args(ARGS).current_dir(&dir);
+        engine_env(&mut c, &e);
+        c.env("FLASHTEX_PREVIEW", "1");
+        c.stdin(Stdio::null()).stdout(Stdio::null());
+        c.status().unwrap();
+        if seen.contains(&dir_state(&out)) {
+            break;
+        }
+    }
+    for (ext, x) in kept {
+        let y = read(ext);
+        let (x, y) = if ext == "log" {
+            (strict_log(&x), strict_log(&y))
+        } else {
+            (x, y)
+        };
+        assert!(x == y, "doc.{ext} differs from a scratch run\n{r}");
+    }
 }
 
 /// A package that expands `\document` in the preamble and takes its body
@@ -9525,6 +9674,72 @@ fn the_document_start_checkpoint_outlives_retention() {
     }
 }
 
+/// #2834: a pass whose `.aux` changed but gives every entry the meaning it
+/// had (a label defined twice, whose first definition the edit changed: the
+/// second one wins) patches no entry into the kept checkpoints (L5,
+/// `Session::defpatch`). They stay the old run's states, so the next edit
+/// converges with them. Before, the empty patch counted as one, and every
+/// test of the next compile was refused ("holds meanings a later .aux
+/// changed"): on *Infinite Descent* x2, every edit after a `\newpage`
+/// re-typeset the rest of the book. Every compile equals scratch runs.
+#[test]
+fn an_aux_that_changes_no_meaning_patches_nothing() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("aux-no-meaning");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |extra: bool, word: &str| {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        s.push_str(&para(1, "lorem"));
+        if extra {
+            s.push_str("\\begin{equation}b\\end{equation}\n");
+        }
+        s.push_str(
+            "\\begin{equation}a\\label{x}\\end{equation}\n\\newpage\n\
+             \\setcounter{equation}{10}\n\\begin{equation}c\\label{x}\\end{equation}\n\
+             See (\\ref{x}).\n\n",
+        );
+        for p in 2..=30 {
+            s.push_str(&para(p, if p == 25 { word } else { "lorem" }));
+            if p % 3 == 0 {
+                s.push_str("\\newpage\n");
+            }
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    let mut h = Host::start_env(&e, &dir, UNTIMED);
+    for _ in 0..2 {
+        compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc(false, "lorem"))],
+            "settle",
+        );
+    }
+    // (the first label's number changes: the `.aux` changes, no meaning)
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc(true, "lorem"))],
+        "an equation more",
+    );
+    assert!(field(&r, "passes") != "1", "the .aux did not change: {r}");
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc(true, "ipsum"))],
+        "a word on a late page",
+    );
+    assert_ne!(field(&r, "converged_at"), "null", "no convergence: {r}");
+}
+
 /// Lane MEMORY-SAFETY (docs/evidence/mem-soak-2026-10-04/): a long session
 /// of edits that converge keeps the session's bookkeeping the size of its
 /// checkpoints. Every converged compile used to add a position correction,
@@ -12138,6 +12353,13 @@ fn a_call_recorded_after_a_paragraph_that_took_the_expanded_fonts_over() {
 /// `Observe`: page 4 keeps page 3's object number in a macro
 /// (`\pdfpageref`): the TeX side holds a number that differs between the
 /// runs, so no page converges.
+///
+/// `NamedLink` and `NamedDup` (#2834, changes/objexist.ch): as `Named`,
+/// and page 20 links to `d7` by name (`goto name`), or places `d9` again
+/// (a duplicate, ignored with a warning). Each looks the renumbered
+/// destination up but observes only that it exists (and, for the
+/// duplicate, that it is placed), the same in both runs: the old run is
+/// kept to its end.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Later {
     Nothing,
@@ -12146,12 +12368,15 @@ enum Later {
     Named,
     NamedRow,
     Observe,
+    NamedLink,
+    NamedDup,
 }
 
 fn renumber_doc(on_page_3: bool, later: Later) -> String {
     let row = later == Later::NamedRow;
+    let named = matches!(later, Later::Named | Later::NamedLink | Later::NamedDup);
     let dest = match later {
-        Later::Named => "\\pdfdest name{d7} xyz\\pdfdest name{d9} xyz\n",
+        _ if named => "\\pdfdest name{d7} xyz\\pdfdest name{d9} xyz\n",
         Later::NamedRow => "\\pdfdest name{d7} xyz\n",
         _ => "\\pdfdest num 7 xyz\\pdfdest num 9 xyz\n",
     };
@@ -12170,7 +12395,7 @@ fn renumber_doc(on_page_3: bool, later: Later) -> String {
         if p == 5 && row {
             s.push_str(&annots(121));
         }
-        if p == 3 && (row || later == Later::Named) {
+        if p == 3 && (row || named) {
             s.push_str("\\pdfdest name{p3} xyz\n");
         }
         if p == 3 && on_page_3 {
@@ -12187,6 +12412,10 @@ fn renumber_doc(on_page_3: bool, later: Later) -> String {
             match later {
                 Later::Nothing | Later::Named | Later::NamedRow | Later::Observe => {}
                 Later::Link => s.push_str("A \\pdfstartlink goto num 7 link\\pdfendlink.\n\n"),
+                Later::NamedLink => {
+                    s.push_str("A \\pdfstartlink goto name{d7} link\\pdfendlink.\n\n")
+                }
+                Later::NamedDup => s.push_str("\\pdfdest name{d9} xyz\n"),
                 Later::Annot => s.push_str(
                     "A \\pdfannot useobjnum 15 width 1pt height 1pt depth 0pt \
                      {/Subtype /Text /Contents (x)}note.\n\n",
@@ -12218,6 +12447,8 @@ fn renumbered_objects_converge() {
         Later::Named,
         Later::NamedRow,
         Later::Observe,
+        Later::NamedLink,
+        Later::NamedDup,
     ] {
         let dir = e.dir.join(format!("renumber-{later:?}"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -12253,7 +12484,14 @@ fn renumbered_objects_converge() {
             let by = if later == Later::NamedRow { 10 } else { 8 };
             assert!(at <= by, "{what}: converged late: {r}");
             let kept = field(&r, "rerun_from");
-            if matches!(later, Later::Nothing | Later::Named | Later::NamedRow) {
+            if matches!(
+                later,
+                Later::Nothing
+                    | Later::Named
+                    | Later::NamedRow
+                    | Later::NamedLink
+                    | Later::NamedDup
+            ) {
                 assert_eq!(kept, "null", "{what}: {r}");
             } else if on3 || later == Later::Link {
                 // (moving back after the run that stopped at page 20 has no

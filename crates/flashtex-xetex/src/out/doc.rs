@@ -384,6 +384,58 @@ pub struct Built {
     /// that converges with this one builds it again into its own document
     /// (`crate::conv`, `out::replay_page`).
     pub replay: Option<std::sync::Arc<Replay>>,
+    /// The glyphs it draws by font, once read ([`Built::glyph_use`]).
+    pub glyph_use: GlyphUse,
+}
+
+/// The codes of the glyphs a page or form draws, by display-list font and
+/// device font (the glyph's [`DevGlyph::font`], `None` past the
+/// supplement's glyphs), each set sorted: a function of the page alone.
+/// The PDF writer reads it at every PDF to know what each PDF font draws;
+/// a resident run's later PDFs read the same pages again, and a 166-page
+/// book has some 400,000 glyphs. A copy of a page starts without one.
+#[derive(Default)]
+pub struct GlyphUse(std::sync::OnceLock<Vec<FontGlyphs>>);
+
+/// A display-list font and device font, and the sorted codes of the glyphs
+/// a page draws in them ([`GlyphUse`]).
+pub type FontGlyphs = ((u16, Option<u32>), Vec<u16>);
+
+impl Clone for GlyphUse {
+    fn clone(&self) -> Self {
+        GlyphUse::default()
+    }
+}
+
+impl std::fmt::Debug for GlyphUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GlyphUse")
+    }
+}
+
+impl Built {
+    /// The codes of the glyphs it draws, by display-list font and device
+    /// font ([`GlyphUse`]).
+    pub fn glyph_use(&self) -> &[FontGlyphs] {
+        self.glyph_use.0.get_or_init(|| {
+            let mut by: HashMap<(u16, Option<u32>), std::collections::BTreeSet<u16>> =
+                HashMap::new();
+            let mut g = 0;
+            for it in &self.dl.items {
+                if let flashtex_display_list::page::Item::Glyph { font, code, .. } = it {
+                    let dev = self.sup.glyphs.get(g).map(|d| d.font);
+                    g += 1;
+                    by.entry((*font, dev)).or_default().insert(*code);
+                }
+            }
+            let mut v: Vec<_> = by
+                .into_iter()
+                .map(|(k, codes)| (k, codes.into_iter().collect()))
+                .collect();
+            v.sort_unstable_by_key(|(k, _)| *k);
+            v
+        })
+    }
 }
 
 /// The keys of a document's fonts and images by id (`out::encode` hashes a
@@ -466,6 +518,9 @@ pub enum Phantom {
 /// A `pdf:majorversion` and a `pdf:minorversion`, each if given.
 pub type AskedVersion = (Option<i32>, Option<i32>);
 
+/// A MetaPost picture's colours by name, page and box: (fill, stroke).
+pub type MpsColors = HashMap<(String, i32, i32), (Vec<f64>, Vec<f64>)>;
+
 /// The document. A resident engine's page checkpoint keeps a copy
 /// (`crate::ckpt`): the pages and forms are shared, so a copy costs a
 /// pointer a page.
@@ -478,6 +533,12 @@ pub struct Doc {
     /// cache gets them: by image id, and by form id.
     pub image_names: HashMap<u32, String>,
     pub form_names: HashMap<u32, String>,
+    /// The MetaPost pictures loaded, by the name as the special wrote it,
+    /// page and box (`pdf_ximage_findresource`'s key): the colour stack's
+    /// top (fill, stroke) its first load grabbed (`mps_include_page` runs
+    /// once per image, in `pdf_doc_begin_grabbing`), which every later
+    /// use of the picture draws.
+    pub mps_colors: MpsColors,
     pub ximages: u32,
     pub named: HashMap<Vec<u8>, Named>,
     /// Forms a `pdf:uxobj` used before their `pdf:bxobj` (dvipdfmx's
@@ -513,6 +574,11 @@ pub struct Doc {
     pub version_asked: AskedVersion,
     /// dvipdfmx's colour stack: (fill, stroke). It lasts across pages.
     pub colors: Vec<(Col, Col)>,
+    /// `pdf:bcontent`'s coordinate stack (specials.c's `coords`, user
+    /// space, bp) as a page left it: it lasts across pages, so a
+    /// `pdf:bcontent` a page does not end puts the next pages' glyphs
+    /// and rules less its point.
+    pub coords: Vec<(Fx, Fx)>,
     /// The page background (pdfdoc.c's static `bgcolor`): set by
     /// `background`, `pdf:bgcolor`, `x:backgroundcolor`, kept for the
     /// following pages, filled at the end of each page; `None` is white
@@ -589,9 +655,17 @@ pub struct Doc {
     pub dev_fonts: std::collections::HashSet<DevFont>,
     /// spc_dvips.c's PSTricks state.
     pub pst: super::pst::State,
+    /// spc_tpic.c's state.
+    pub tpic: super::tpic::State,
     /// specials.c's `pt_fixee`: the points `x:` transformations fix, a
     /// stack `x:gsave` and `x:grestore` push and pop (empty: (0, 0)).
     pub fixed_points: Vec<(f64, f64)>,
+    /// spc_xtx.c's `scaleFactors`: by `x:bscale`, the factors its
+    /// `x:escale` undoes. The slots outlive `scale_depth`, the entries in
+    /// use (`scaleFactorCount + 1`): a `x:bscale` that fails still takes
+    /// one and leaves what it held.
+    pub scale_factors: Vec<(f64, f64)>,
+    pub scale_depth: usize,
 }
 
 /// A pdfdev.c device font: `pdf_dev_locate_font`'s name (a native font's
@@ -633,11 +707,14 @@ impl Doc {
             forms,
             version,
             colors,
+            coords,
             bgcolor,
             color_base,
             color_spots,
             color_base_spot,
             tracking,
+            scale_factors,
+            scale_depth,
             phantom,
             html_anchor,
             html_base,
@@ -662,7 +739,9 @@ impl Doc {
             dev_fonts,
             version_asked,
             pst,
+            tpic,
             fixed_points,
+            mps_colors,
         } = self;
         // (a page that could not be built may have changed the document)
         if !errors.is_empty() || !old.errors.is_empty() {
@@ -707,11 +786,14 @@ impl Doc {
             name_trees,
             version,
             colors,
+            coords,
             bgcolor,
             color_base,
             color_spots,
             color_base_spot,
             tracking,
+            scale_factors,
+            scale_depth,
             phantom,
             html_anchor,
             html_base,
@@ -733,7 +815,9 @@ impl Doc {
             dev_fonts,
             version_asked,
             pst,
-            fixed_points
+            tpic,
+            fixed_points,
+            mps_colors
         );
         Ok(())
     }
