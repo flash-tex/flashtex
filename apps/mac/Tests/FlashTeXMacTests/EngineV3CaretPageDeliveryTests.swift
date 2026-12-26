@@ -21,6 +21,9 @@ final class EngineV3CaretPageDeliveryTests: XCTestCase {
         return try XCTUnwrap(try DL3Document(frames: Array(try Data(contentsOf: url))).orderedPages.first)
     }
 
+    /// Runs main's run loop for `seconds` (its blocks and timers).
+    private func spin(_ seconds: CFTimeInterval) { _ = CFRunLoopRunInMode(.defaultMode, seconds, false) }
+
     func testTheCaretsPageIsNotHeldForTheNextFrame() throws {
         let s = EngineV3Session(smoothFonts: false)
         let delivery: EngineV3Delivery = s.delivery
@@ -28,7 +31,7 @@ final class EngineV3CaretPageDeliveryTests: XCTestCase {
         // The compile's first event starts a drain.
         delivery.post(.started(.object(["id": .int(1), "keep": .bool(true)])), connection: nil)
         let deadline = Date().addingTimeInterval(10)
-        while delivery.drains == 0, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.0005)) }
+        while delivery.drains == 0, Date() < deadline { spin(0.0005) }
         XCTAssertEqual(delivery.drains, 1)
         let drained = Date()
         // Its caret page, drawn off main, not installed (`committedNs` nil).
@@ -36,7 +39,7 @@ final class EngineV3CaretPageDeliveryTests: XCTestCase {
                                     pixelsPerPoint: 2, hash: page.page.hash)
         XCTAssertTrue(EngineV3Delivery.waitsForMain(.page(page, compileID: 1, timing: .init(), image: raster)))
         delivery.post(.page(page, compileID: 1, timing: .init(), image: raster), connection: nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.002))
+        spin(0.002)
         let after = Date().timeIntervalSince(drained) * 1000
         XCTAssertNotNil(s.pages[Int(page.page.index)], String(format: "the caret's page was not applied %.1f ms after the last drain", after))
         // A page the reader thread installed itself, or one off screen, keeps the frame's pace.
