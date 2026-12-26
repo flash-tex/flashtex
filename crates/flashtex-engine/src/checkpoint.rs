@@ -1147,7 +1147,11 @@ impl Globals {
             rs: self.layer().rs.len(),
             notes: crate::diag::len(),
             opens: system::opens_len(),
-            lines: crate::lineshift::record(self),
+            lines: {
+                let mut l = crate::lineshift::record(self);
+                l.regs = self.host.rs.record();
+                l
+            },
             dorm: self.dorm_record(),
             errors: crate::diag::errors(),
             warnings: crate::diag::warnings(),
@@ -1185,6 +1189,7 @@ impl Globals {
         // (`crate::midline`: set again from a mid-line point's record)
         self.layer().main_read.set(None);
         crate::lineshift::restore(self, &rec.lines);
+        self.host.rs.restore(&rec.lines.regs);
         // (another run from here on: `crate::dormant`)
         self.dorm_new_epoch();
         match err {
@@ -2202,8 +2207,7 @@ impl Globals {
             let mut carried = crate::lineshift::Rec::default();
             for (i, r) in layer.records.iter_mut() {
                 if !keep.contains(i) || *i == id {
-                    carried.here.append(&mut r.lines.here);
-                    carried.objs.append(&mut r.lines.objs);
+                    r.lines.give_journals(&mut carried);
                 }
             }
             at_id.lines.take_journals_before(&mut carried);
@@ -2386,8 +2390,7 @@ impl Globals {
             if ids.contains(&id) {
                 lines.take_journals_before(&mut carry);
             } else {
-                carry.here.append(&mut lines.here);
-                carry.objs.append(&mut lines.objs);
+                lines.give_journals(&mut carry);
             }
         }
         records.retain(|(i, _)| ids.contains(i));
@@ -2415,6 +2418,7 @@ impl Globals {
         let records = &mut self.layer().records;
         if let Some(k) = records.iter().rposition(|(i, _)| *i == id) {
             let (_, r) = records.remove(k);
+            self.host.rs.unrecord(&r.lines.regs);
             crate::lineshift::unrecord(r.lines.here, r.lines.objs);
         }
     }
@@ -2448,8 +2452,7 @@ impl Globals {
             if ids.contains(&id) {
                 lines.take_journals_before(&mut carry);
             } else {
-                carry.here.append(&mut lines.here);
-                carry.objs.append(&mut lines.objs);
+                lines.give_journals(&mut carry);
             }
         }
         p.records.retain(|(i, _)| ids.contains(i));

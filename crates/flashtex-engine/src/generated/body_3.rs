@@ -2000,10 +2000,14 @@ impl Globals {
                                             break 'l_done2_f;
                                         }
                                         if (self.cur_cmd != the) {
-                                            self.expand();
+                                            {
+                                                self.rs_def_expand(macro_def, p);
+                                                self.expand();
+                                            }
                                         } else {
                                             {
                                                 self.ls_the_begin(macro_def);
+                                                self.rs_tail(p);
                                                 q = self.the_toks();
                                                 if (__av_mem[crate::ix::U((temp_head) as usize)].hh_rh() != null) {
                                                     {
@@ -2859,8 +2863,8 @@ impl Globals {
                                 } else {
                                     // §535
                                     {
-                                        self.ls_use(self.cur_chr);
-                                        self.ls_use(__av_eqtb[crate::ix::U(((n) - 1) as usize)].hh_rh());
+                                        self.ls_use_ifx(self.cur_chr);
+                                        self.ls_use_ifx(__av_eqtb[crate::ix::U(((n) - 1) as usize)].hh_rh());
                                         p = __av_mem[crate::ix::U((self.cur_chr) as usize)].hh_rh();
                                         q = __av_mem[crate::ix::U((__av_eqtb[crate::ix::U(((n) - 1) as usize)].hh_rh()) as usize)].hh_rh();
                                         if (p == q) {
@@ -2878,6 +2882,7 @@ impl Globals {
                                                     }
                                                 }
                                                 b = ((p == null) && (q == null));
+                                                self.rs_ifx(self.cur_chr, __av_eqtb[crate::ix::U(((n) - 1) as usize)].hh_rh(), b);
                                             }
                                         }
                                     }

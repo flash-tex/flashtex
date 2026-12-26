@@ -90,18 +90,21 @@ crate::codec_struct!(Taint { head, first, reads });
 /// that the run read or wrote, and the hashes of the `avl` keys it looked
 /// up or inserted (top bit set), sorted, without repeats. It lives here so
 /// that it follows the checkpoints exactly as the line journal does.
+/// `regs` is REG-SHIFT's (`crate::regshift`), likewise.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rec {
     pub here: Vec<LineRead>,
     pub marks: i32,
     pub taints: Vec<Taint>,
     pub objs: Vec<u64>,
+    pub regs: crate::regshift::Rec,
 }
 crate::codec_struct!(Rec {
     here,
     marks,
     taints,
-    objs
+    objs,
+    regs
 });
 
 impl Rec {
@@ -117,6 +120,15 @@ impl Rec {
         objs.sort_unstable();
         objs.dedup();
         self.objs = objs;
+        self.regs.absorb_journal(&mut other.regs);
+    }
+
+    /// Hand this record's interval journals to `carry` (its checkpoint is
+    /// dropped; the next one kept takes them, `take_journals_before`).
+    pub fn give_journals(&mut self, carry: &mut Rec) {
+        carry.here.append(&mut self.here);
+        carry.objs.append(&mut self.objs);
+        carry.regs.absorb_journal(&mut self.regs);
     }
 }
 
@@ -227,6 +239,7 @@ pub fn record(g: &Globals) -> Rec {
             v.dedup();
             v
         },
+        regs: Default::default(),
     })
 }
 
@@ -985,16 +998,19 @@ impl Globals {
     }
 
     /// That `the_toks` has its token: `\inputlineno` itself, read next by
-    /// its `scan_something_internal` and printed into the definition.
+    /// its `scan_something_internal` and printed into the definition (or a
+    /// sparse `\count`, `crate::regshift`).
     pub fn ls_the_direct(&mut self) {
         use crate::generated::consts::{input_line_no_code, last_item};
         if self.cur_cmd == last_item && self.cur_chr == input_line_no_code {
             with(|s| s.confine = true);
         }
+        self.rs_the_direct();
     }
 
     /// `scan_toks` is done; `d`: a definition, whose list is `def_ref`.
     pub fn ls_toks_done(&mut self, d: bool) {
+        self.rs_toks_done(d);
         let reads = with(|s| {
             s.confine = false;
             std::mem::take(&mut s.def_reads)
@@ -1022,6 +1038,22 @@ impl Globals {
         if self.ls_taints != 0 && self.ls_taint_bits & taint_bit(p) != 0 {
             self.ls_use_slow(p, false);
         }
+        if self.host.rs.n != 0 && self.host.rs.has(p) {
+            self.rs_use_slow(p, false);
+        }
+    }
+
+    /// `\ifx` compares list `p` (its reference count) with another:
+    /// `ls_use` for the line journal; REG-SHIFT decides by the answer
+    /// (`rs_ifx`).
+    #[inline(always)]
+    pub fn ls_use_ifx(&mut self, p: i32) {
+        if self.ls_taints != 0 && self.ls_taint_bits & taint_bit(p) != 0 {
+            self.ls_use_slow(p, false);
+        }
+        if self.host.rs.n != 0 && self.host.rs.has(p) {
+            self.rs_use_slow(p, true);
+        }
     }
 
     /// `show_token_list(p)`: `p` a list's first token (or its head). While
@@ -1038,6 +1070,9 @@ impl Globals {
         }
         if self.ls_taints != 0 && self.ls_taint_bits & taint_bit(p) != 0 {
             self.ls_use_slow(p, true);
+        }
+        if self.host.rs.n != 0 && self.host.rs.has(p) {
+            self.rs_show_slow(p);
         }
     }
 
@@ -1067,6 +1102,9 @@ impl Globals {
     pub fn ls_free(&mut self, p: i32) {
         if self.ls_taints != 0 && self.ls_taint_bits & taint_bit(p) != 0 {
             self.ls_free_slow(p);
+        }
+        if self.host.rs.n != 0 && self.host.rs.has(p) {
+            self.rs_free_slow(p);
         }
     }
 

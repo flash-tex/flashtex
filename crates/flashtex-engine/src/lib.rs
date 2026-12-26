@@ -94,6 +94,8 @@ pub mod pdftex;
 pub mod profile;
 #[cfg(not(feature = "tex82"))]
 pub mod readset;
+#[cfg(not(feature = "tex82"))]
+pub mod regshift;
 pub use flashtex_runtime::resolver;
 #[cfg(not(feature = "tex82"))]
 pub mod revalidate;

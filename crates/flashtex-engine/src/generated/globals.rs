@@ -1364,19 +1364,19 @@ pub struct Globals {
     pub bm_hyph_version: i32,
     // §1960
     pub bm_span_cs: halfword,
-    // §1965
+    // §1966
     pub seg_stack: crate::arena::Arr<halfword>,
-    // §1965
+    // §1966
     pub seg_ptr: i32,
-    // §1968
+    // §1969
     pub pk_in_stack: i32,
-    // §1968
+    // §1969
     pub pk_nest_stack: i32,
-    // §1968
+    // §1969
     pub pk_param_stack: i32,
-    // §1968
+    // §1969
     pub pk_buf_stack: i32,
-    // §1968
+    // §1969
     pub pk_save_stack: i32,
     /// The word space every `Arr` above lives in (crates/flashtex-engine/src/arena.rs).
     pub arena: crate::arena::Arena,
