@@ -10703,6 +10703,7 @@ impl Session {
                     Some(format!("cannot patch the .aux entries: {e}")),
                 );
             }
+            crate::auxread::flag_patched(g, p);
         }
         if let Some(p) = &patch {
             // the checkpoints from the `.aux` read's end to here hold the
@@ -11975,6 +11976,7 @@ impl Session {
             }
             for p in self.defpatch.get(&last).cloned().unwrap_or_default() {
                 crate::readset::apply_patch(g, &p)?;
+                crate::auxread::flag_patched(g, &p);
             }
             system::record_reads_into(Some(truncate_journal(
                 &jn,

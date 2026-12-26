@@ -50,12 +50,14 @@ convergence again (RECONVERGE.md).
 ## 3. The journal (`changes/auxshift.ch`, `src/auxread.rs`)
 
 **Flagged names.** At the `.aux` close, the control sequences whose `eqtb` word the `.aux` read
-changed (multi-letter names). Then the target of every `\edef` or
-`\xdef` whose body saw a flagged name is flagged too (*derived*: `\PreviousTotalPages`). A set
-of flagged names has an id (a hash of names and slots); the sets live for the process (`SETS`),
-and the flagged slots are a bitmap outside the word space (`Globals::host.ax`), put back from
-the id at every restore, jump and reattach (`lineshift::restore`). A flagged name's `rs_seen`
-stays false, so every read reaches `flashtex_cs_read`/`flashtex_id_read`.
+changed (multi-letter names). Then the target of every `\edef` or `\xdef` whose body saw a
+flagged name is flagged too (*derived*: `\PreviousTotalPages`). So is every name a restore's
+correction puts in that the set lacks (`flag_patched`): an `.aux` a stopped compile cut short
+has no page count, and the pass that puts it in closes no `.aux` read. A set of flagged names
+has an id (a hash of names and slots); the sets live for the process (`SETS`), and the flagged
+slots are a bitmap outside the word space (`Globals::host.ax`), put back from the id at every
+restore, jump and reattach (`lineshift::restore`). A flagged name's `rs_seen` stays false, so
+every read reaches `flashtex_cs_read`/`flashtex_id_read`.
 
 **Per interval**, in the line record (`lineshift::Rec`, so that it follows the checkpoints
 through every restore, jump, pass and thinning as the line, object and register journals do):

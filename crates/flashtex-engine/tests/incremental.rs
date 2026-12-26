@@ -12314,6 +12314,47 @@ fn changed_aux_entries_converge() {
     }
 }
 
+/// AUX-SHIFT: a document opened on an `.aux` a stopped compile cut short,
+/// which lacks the page count: the second pass puts it in, and the next
+/// change of the page count converges all the same (the name was in no
+/// checkpoint's set, and every such change typeset the whole document).
+#[test]
+fn a_name_the_first_aux_lacked_is_tracked() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("aux-cut-short");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |edit: bool| auxshift_doc(edit, AuxLater::Label, false);
+    let settle = |h: &mut Host| {
+        for _ in 0..3 {
+            compile_and_check(&e, h, &dir, &[("doc.tex", &doc(false))], "settle");
+        }
+    };
+    settle(&mut Host::start_env(&e, &dir, UNTIMED));
+    let aux = std::fs::read_to_string(dir.join("doc.aux")).unwrap();
+    let cut = aux.find("\\gdef \\@abspage@last").unwrap();
+    std::fs::write(dir.join("doc.aux"), &aux[..cut]).unwrap();
+    let mut h = Host::start_env(&e, &dir, UNTIMED);
+    settle(&mut h);
+    // (the pages the open's own passes kept were read before the name was
+    // tracked: the first change may typeset them once more)
+    for (edit, what) in [
+        (true, "a page added"),
+        (false, "taken out"),
+        (true, "added again"),
+    ] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(edit))], what);
+        let pages: usize = field(&r, "rerun_pages").parse().unwrap();
+        assert!(
+            what == "a page added" || pages < 25,
+            "{what}: {pages} pages typeset: {r}"
+        );
+    }
+}
+
 /// AUX-SHIFT: the first key after a page is added on page 15, and the first
 /// after it is taken out again, typeset a few pages wherever they are:
 /// before the page, just after it and far after it. (The kept pages' states

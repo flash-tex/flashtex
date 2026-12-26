@@ -364,6 +364,57 @@ pub fn flag_aux(g: &mut Globals, at: Option<crate::arena::CheckpointId>) {
     ST.with(|s| s.borrow_mut().start_gen = 0);
 }
 
+/// After `patch` was put into a restored state: its names are flagged too,
+/// from this interval on. A name the first `.aux` lacked (one a stopped
+/// compile cut short has no page count) is in no checkpoint's set, and the
+/// passes that patch it in never close an `.aux` read that would flag it.
+pub fn flag_patched(g: &mut Globals, patch: &crate::readset::Patch) {
+    if !enabled() || !g.rs_on {
+        return;
+    }
+    let mut names: Vec<(Name, u64, i32)> = vec![];
+    if let Ok(v) = crate::readset::View::live(g) {
+        for (n, _) in &patch.defs {
+            if !matches!(n, Name::Multi(_)) {
+                continue;
+            }
+            if let Some(p) = v.lookup(n).filter(|&p| !g.host.ax.has(p)) {
+                names.push((n.clone(), n.key(), p));
+            }
+        }
+    }
+    if names.is_empty() {
+        return;
+    }
+    names.sort_by_key(|x| (x.1, x.2));
+    names.dedup_by_key(|x| x.1);
+    for &(_, _, p) in &names {
+        g.host.ax.set(p);
+        if g.rs_seen[p as usize] {
+            g.rs_seen[p as usize] = false;
+        }
+    }
+    ST.with(|s| {
+        let s = &mut *s.borrow_mut();
+        let parent = s.gen;
+        let gen = names.iter().fold(parent, |h, (_, k, p)| mix(h, *k, *p));
+        if debug() {
+            eprintln!(
+                "[aux-shift] {} names flagged at a patched restore (set {gen:x})",
+                names.len()
+            );
+        }
+        SETS.with(|x| {
+            x.borrow_mut()
+                .entry(gen)
+                .or_insert(Set { parent, add: names })
+        });
+        s.gen = gen;
+        // (the restore began an interval, which has read nothing yet)
+        s.start_gen = gen;
+    });
+}
+
 /// The control-sequence slots whose `eqtb` word differs between checkpoint
 /// `id` and the live state.
 fn changed_slots(g: &Globals, id: crate::arena::CheckpointId) -> Vec<i32> {
