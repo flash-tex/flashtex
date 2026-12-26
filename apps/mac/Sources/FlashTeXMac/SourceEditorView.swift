@@ -1364,7 +1364,7 @@ struct SourceEditorView: NSViewRepresentable {
                     }
                     tv.scrollRangeToVisible(inserted)
                     tv.showFindIndicator(for: inserted)
-                    tv.window?.makeFirstResponder(tv)
+                    if !tv.isHiddenOrHasHiddenAncestor { tv.window?.makeFirstResponder(tv) } // EditorVisibility.swift
                     programmaticChanges -= 1
                     applied = true
                 }
@@ -1413,7 +1413,7 @@ struct SourceEditorView: NSViewRepresentable {
             tv.setSelectedRange(vimJump ? NSRange(location: range.location, length: 0) : range)
             tv.scrollRangeToVisible(range) // scrolls only when the range is off screen
             tv.showFindIndicator(for: range)
-            tv.window?.makeFirstResponder(tv)
+            if !tv.isHiddenOrHasHiddenAncestor { tv.window?.makeFirstResponder(tv) } // EditorVisibility.swift
             programmaticChanges -= 1
             // Navigation ("Go to source", a panel row, the rotor) selects the
             // diagnostic's span: the marks at its start are spoken on arrival.

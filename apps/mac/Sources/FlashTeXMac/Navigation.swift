@@ -475,7 +475,7 @@ struct NavigationCommands: Commands {
             Divider()
             Button("Select Environment") { model.selectEnvironment() }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
-            Button("Wrap Selection in Environment…") { model.editorNavigation.wrapShown = true }
+            Button("Wrap Selection in Environment…") { model.presentWrapInEnvironment() }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
             // ⌘⇧R: a chord without ⌘ is no key equivalent, so ⌥⇧R typed
             // `‰` into the file instead (#2724).
