@@ -263,7 +263,8 @@ pub fn copy_clip(content: &[u8], m: &[f64; 6]) -> (Vec<u8>, bool) {
         (*p > s).then(|| content[s..*p].to_vec())
     };
     let mut m = *m;
-    let tr = |m: &[f64; 6], x: f64, y: f64| (x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]);
+    let tr =
+        |m: &[f64; 6], x: f64, y: f64| (x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]);
     let coord = |b: &mut Vec<u8>, (x, y): (f64, f64)| {
         b.push(b' ');
         super::pdfdev::p_dtoa(x, 3, b);
@@ -299,24 +300,10 @@ pub fn copy_clip(content: &[u8], m: &[f64; 6]) -> (Vec<u8>, bool) {
         }
         let c = content[p];
         let obj = match c {
-            b'-' | b'+' | b'.' | b'0'..=b'9' => {
-                let s = p;
-                let mut q = p + usize::from(matches!(c, b'-' | b'+'));
-                let mut dot = false;
-                while q < content.len()
-                    && (content[q].is_ascii_digit() || (content[q] == b'.' && !dot))
-                {
-                    dot |= content[q] == b'.';
-                    q += 1;
-                }
-                std::str::from_utf8(&content[s..q])
-                    .ok()
-                    .and_then(|t| t.parse::<f64>().ok())
-                    .map(|v| {
-                        p = q;
-                        Some(v)
-                    })
-            }
+            b'-' | b'+' | b'.' | b'0'..=b'9' => parse_pdf_number(content, p).map(|(v, q)| {
+                p = q;
+                Some(v)
+            }),
             b'[' | b'(' | b'<' | b'/' => {
                 p = skip_object(content, p);
                 Some(None)
@@ -376,8 +363,9 @@ pub fn copy_clip(content: &[u8], m: &[f64; 6]) -> (Vec<u8>, bool) {
                     v[0] * bb + v[1] * d,
                     v[2] * a + v[3] * c,
                     v[2] * bb + v[3] * d,
-                    m[4] + v[4] * a + v[5] * c,
-                    m[5] + v[4] * bb + v[5] * d,
+                    // (`e += n.e * a + n.f * c`: the sum, then added)
+                    m[4] + (v[4] * a + v[5] * c),
+                    m[5] + (v[4] * bb + v[5] * d),
                 ];
             }
             Act::Clip => {
@@ -397,6 +385,42 @@ pub fn copy_clip(content: &[u8], m: &[f64; 6]) -> (Vec<u8>, bool) {
         out.extend_from_slice(&b);
     }
     (out, false)
+}
+
+/// pdfparse.c's `parse_pdf_number` at `p`: a sign, then digits and at most
+/// one point up to a token separator, the digits after the point added as
+/// `d / 10^k` (not the nearest double to the text: `100.605` under
+/// Ghostscript's `0.1 0 0 0.1 0 0 cm`, less 72, is `-61.94` in TeX Live,
+/// `-61.939` read as Rust reads it). The value and the end; `None` for
+/// anything else there, which the C then reads as an operator.
+fn parse_pdf_number(s: &[u8], mut p: usize) -> Option<(f64, usize)> {
+    // (pdfparse.c's `istokensep`: white space, NUL included, and delimiters)
+    let sep = |c: u8| b" \t\x0c\r\n\0()/<>[]%".contains(&c);
+    let mut sign = 1.0;
+    if matches!(s[p], b'-' | b'+') {
+        if p + 1 >= s.len() {
+            return None;
+        }
+        if s[p] == b'-' {
+            sign = -1.0;
+        }
+        p += 1;
+    }
+    let (mut v, mut nddigits, mut dot) = (0.0f64, 0i32, false);
+    while p < s.len() && !sep(s[p]) {
+        match s[p] {
+            b'.' if dot => return None,
+            b'.' => dot = true,
+            d @ b'0'..=b'9' if dot => {
+                v += f64::from(d - b'0') / 10f64.powf(f64::from(nddigits + 1));
+                nddigits += 1;
+            }
+            d @ b'0'..=b'9' => v = v * 10.0 + f64::from(d - b'0'),
+            _ => return None,
+        }
+        p += 1;
+    }
+    Some((sign * v, p))
 }
 
 /// The end of the object at `p` (an array, a string, a dictionary or a
@@ -500,6 +524,26 @@ mod tests {
             "  10 0 m 40 15 l 40 0 l W n -62 -700 30 40 re h W* n"
         );
         assert!(copy_clip(b"1 m", &m).1);
+    }
+
+    /// Ghostscript writes three decimals below 1000 (`100.605`, its
+    /// 25755/256); the number is pdfparse.c's sum of digits, which under
+    /// the page's `0.1 0 0 0.1 0 0 cm` and the CTM's inverse rounds to
+    /// `-61.94` where the nearest double to the text gives `-61.939`. TeX
+    /// Live 2026 (xetex -ini + xdvipdfmx -z 0, gs 10.08.1, MacTeX,
+    /// 2026-12-25) writes ` -61.94 0 m` for `\special{PST: newpath
+    /// -71.939453125 0 moveto ... clip}` after `\kern10bp`. A number glued
+    /// to letters is no number (an operator, so the stack is cleared).
+    #[test]
+    fn the_clips_numbers_are_read_as_dvipdfmx_reads_them() {
+        let m = [1.0, 0.0, 0.0, 1.0, -72.0, -720.0];
+        let page = b"q 0.1 0 0 0.1 0 0 cm\n100.605 7200 m 1120 7350 l\nS\nQ\n";
+        let (b, err) = copy_clip(page, &m);
+        assert!(!err);
+        assert_eq!(String::from_utf8(b).unwrap(), "  -61.94 0 m 40 15 l W n");
+        assert!(copy_clip(b"q 1 2x m Q", &m).1);
+        assert_eq!(parse_pdf_number(b"1.2.3 ", 0), None);
+        assert_eq!(parse_pdf_number(b"-.5/x", 0), Some((-0.5, 3)));
     }
 
     #[test]
