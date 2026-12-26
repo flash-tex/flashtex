@@ -9832,6 +9832,8 @@ impl Session {
         system::truncate_terminal(0);
         crate::diag::reset();
         system::truncate_external_effects(0);
+        // (and its own missfont.log notes: none yet, not the last run's)
+        system::set_missfont(&[]);
         system::truncate_opens(0);
         system::forget_logical();
         system::guard_outputs(vec![]);

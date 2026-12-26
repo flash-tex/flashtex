@@ -9709,3 +9709,52 @@ fn a_missing_font_mktextfm_cannot_make_is_no_barrier() {
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// A pass that runs from the format is a run of its own: missfont.log
+/// gets its notes, not those of the run before it as well. A compile
+/// after a preamble edit runs cold in a session that already noted the
+/// missing font; each pass notes it once, as each pdflatex run does.
+#[test]
+fn a_cold_pass_notes_only_its_own_missing_fonts() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-missfont-cold");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let doc = "\\documentclass{article}\n\\font\\missing=Prob3xFoo\n\
+               \\begin{document}\n{\\missing A}Text.\n\\end{document}\n";
+    let main = "main.tex";
+    std::fs::write(proj.join(main), doc).unwrap();
+    let host = start_host("missfont-cold");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let notes = || {
+        std::fs::read_to_string(out.join("missfont.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("Prob3xFoo"))
+            .count() as i64
+    };
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert_eq!(o.done.str_field("mode"), Some("cold"), "{}", o.done);
+    let mut passes = o.done.int_field("passes").unwrap();
+    assert_eq!(notes(), passes, "after the first compile: {}", o.done);
+    // the class: no checkpoint before the edit, the compile runs cold
+    let at = doc.find("article").unwrap();
+    let mut r = req(2, &proj, &out, main);
+    r.edits = vec![Edit {
+        path: main.into(),
+        offset: at as u64,
+        delete: "article".len() as u64,
+        insert: "report".into(),
+    }];
+    let o = compile(&mut c, &mut view, &r);
+    assert_eq!(o.done.str_field("mode"), Some("cold"), "{}", o.done);
+    passes += o.done.int_field("passes").unwrap();
+    assert_eq!(notes(), passes, "after the preamble edit: {}", o.done);
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}

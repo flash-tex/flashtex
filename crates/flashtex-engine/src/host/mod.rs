@@ -801,6 +801,8 @@ impl Session {
         system::truncate_terminal(0);
         crate::diag::reset();
         system::truncate_external_effects(0);
+        // (and its own missfont.log notes: none yet, not the last run's)
+        system::set_missfont(&[]);
         system::record_reads(true);
         system::set_command_line(vec![self.first_line.clone()]);
         crate::capacity::new_run();
