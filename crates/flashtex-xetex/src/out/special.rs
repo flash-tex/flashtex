@@ -751,6 +751,15 @@ impl<M: Metrics> Builder<'_, M> {
             .or_else(|| t.strip_prefix(b"psfile"))
         {
             self.ps_file(r);
+        } else if let Some(r) = t
+            .strip_prefix(b"header")
+            .filter(|r| !r.first().is_some_and(u8::is_ascii_alphabetic))
+        {
+            self.ps_header(&r[skip_white_dpx(r, 0)..]);
+        } else if let Some(r) = t.strip_prefix(b"PST:") {
+            self.pst_cmd(&r[skip_white_dpx(r, 0)..]);
+        } else if let Some(r) = t.strip_prefix(b"pst:") {
+            self.pst_render(&r[skip_white_dpx(r, 0)..]);
         } else if t.is_empty() {
         } else {
             let w = t
@@ -862,13 +871,8 @@ impl<M: Metrics> Builder<'_, M> {
             return;
         };
         match cmd.as_slice() {
-            b"gsave" => self.dpx_gsave(),
-            b"grestore" => {
-                // `pdf_dev_grestore`, its fonts and the colour stack's top
-                let ok = self.cur().dev_restore();
-                self.dpx(if ok { b" Q" } else { b"" });
-                self.reset_color(false);
-            }
+            b"gsave" => self.xtx_gsave(),
+            b"grestore" => self.xtx_grestore(),
             b"scale" => {
                 let (Some(sx), Some(sy)) = (p.number(), p.number()) else {
                     self.doc.diag(format!("bad `x:{}'", lossy(r)));
@@ -897,9 +901,30 @@ impl<M: Metrics> Builder<'_, M> {
     /// about the special's point as dvipdfmx has it, `spe->x_user`, which
     /// is not less `pdf:bcontent`'s origin.
     fn xtx_transform(&mut self, [a, b, c, d]: [f64; 4]) {
-        let about = |(x, y): (f64, f64)| [a, b, c, d, (1.0 - a) * x - c * y, (1.0 - d) * y - b * x];
+        self.xtx_do_transform([a, b, c, d, 0.0, 0.0]);
+    }
+
+    /// spc_xtx.c's `spc_handler_xtx_do_transform`: `m` about the current
+    /// point, then the fixed point set to the point less the fixed point.
+    fn xtx_do_transform(&mut self, [a, b, c, d, e, f]: [f64; 6]) {
+        let about = |(x, y): (f64, f64)| {
+            [
+                a,
+                b,
+                c,
+                d,
+                ((1.0 - a) * x - c * y) + e,
+                ((1.0 - d) * y - b * x) + f,
+            ]
+        };
         let ((x, y), _) = self.dpx_point();
-        if !self.dpx_concat(about((x, y))) {
+        let concat = self.dpx_concat(about((x, y)));
+        let (px, py) = self.doc.fixed_points.last().copied().unwrap_or((0.0, 0.0));
+        match self.doc.fixed_points.last_mut() {
+            Some(t) => *t = (x - px, y - py),
+            None => self.doc.fixed_points.push((x - px, y - py)),
+        }
+        if !concat {
             return;
         }
         // The display list's CTM takes points relative to a form's origin
@@ -2105,11 +2130,20 @@ impl<M: Metrics> Builder<'_, M> {
             flashtex_engine::system::find_file(&f, flashtex_engine::resolver::Format::Pict)
         };
         let Some(path) = path else {
+            // pdfximage.c's `pdf_ximage_findresource`: xdvipdfmx stops
+            // ("Image inclusion failed. Could not find file: …", a WARN
+            // only in dvipdfm's compatibility mode). A confined read
+            // (FlashTeX's own mode) refused it: noted, and the PDF is made.
+            if !flashtex_engine::system::reads_are_confined() {
+                self.doc
+                    .fatal(format!("Image inclusion failed. Could not find file: {f}"));
+                return;
+            }
             self.doc.diag(format!("pdf:image: cannot find {f}"));
             self.cur().unsupported(format!("image {f} not found"), None);
             return;
         };
-        let id = match postscript_as_pdf(&path, self.doc.version).and_then(|path| {
+        let id = match postscript_as_pdf(&path, self.doc.filter_version()).and_then(|path| {
             self.doc
                 .images
                 .load(&f, &path, t.page.unwrap_or(1), t.pagebox.unwrap_or(0))
@@ -2166,6 +2200,332 @@ impl<M: Metrics> Builder<'_, M> {
         }
     }
 
+    /// `x:gsave` (`spc_handler_xtx_gsave`): `pdf_dev_gsave` and the fixed
+    /// point duplicated.
+    fn xtx_gsave(&mut self) {
+        self.dpx_gsave();
+        let top = self.doc.fixed_points.last().copied().unwrap_or((0.0, 0.0));
+        self.doc.fixed_points.push(top);
+    }
+
+    /// `x:grestore` (`spc_handler_xtx_grestore`): `pdf_dev_grestore`, the
+    /// fixed point popped, the fonts and the colour stack's top.
+    fn xtx_grestore(&mut self) {
+        let ok = self.cur().dev_restore();
+        self.dpx(if ok { b" Q" } else { b"" });
+        self.doc.fixed_points.pop();
+        self.reset_color(false);
+    }
+
+    /// `pdf_dev_concat` of `m` (in dvipdfmx's device space) by itself.
+    fn dev_concat(&mut self, m: [f64; 6]) {
+        if self.dpx_concat(m) {
+            let m = Mat(m.map(fx));
+            let s = self.cur();
+            s.gs.ctm = m.then(&s.gs.ctm);
+            s.gs.dev_ctm = m.then(&s.gs.dev_ctm);
+        }
+    }
+
+    /// dvips's `header=FILE` (`spc_handler_ps_header`): a PostScript header
+    /// for PSTricks' drawings.
+    fn ps_header(&mut self, r: &[u8]) {
+        if r.len() < 2 || r[0] != b'=' {
+            self.doc
+                .diag("No filename specified for PSfile special.".into());
+            return;
+        }
+        let name = String::from_utf8_lossy(&r[1..]).into_owned();
+        let found =
+            flashtex_engine::system::find_file(&name, flashtex_engine::resolver::Format::PsHeader)
+                .and_then(|p| std::fs::read(p).ok());
+        match found {
+            Some(data) => self.doc.pst.headers.push(data),
+            None => self.doc.diag(format!("PS header {name} not found.")),
+        }
+    }
+
+    /// dvipdfmx's own CTM (`pdf_dev_currentmatrix`), which starts with
+    /// the page's origin.
+    fn dev_matrix(&self) -> [f64; 6] {
+        self.cur_ref().gs.dev_ctm.to_f64()
+    }
+
+    /// `pst:` (`spc_handler_ps_tricksobj`) and the drawing case of `PST:`
+    /// (`spc_handler_ps_tricks_render`): the code added to the drawing, and
+    /// unless a `pst:` follows, the drawing converted to PDF by Ghostscript
+    /// and placed with the CTM undone at the device's origin.
+    fn pst_render(&mut self, code: &[u8]) {
+        let m = self.dev_matrix();
+        let ((x, y), _) = self.dpx_point();
+        let mut gs_in = match self.doc.pst.gs_in.take() {
+            Some(g) => g,
+            None => self.doc.pst.drawing_start(&m, x, y),
+        };
+        gs_in.extend_from_slice(b"\nsave\n");
+        gs_in.extend_from_slice(code);
+        gs_in.extend_from_slice(b"\ncount 1 sub {pop} repeat restore\n");
+        if self.next_pst {
+            self.doc.pst.gs_in = Some(gs_in);
+            return;
+        }
+        gs_in.extend_from_slice(b" showpage\n");
+        let loaded = super::pst::distill(&gs_in, self.doc.filter_version())
+            .and_then(|path| self.doc.images.load(&path, &path, 1, 0));
+        let id = match loaded {
+            Ok(id) => id,
+            Err(e) => {
+                self.doc.diag(e.clone());
+                self.cur().unsupported(e, None);
+                return;
+            }
+        };
+        self.name_image(id);
+        let t = Dims {
+            matrix: Some(invert(&m)),
+            ..Dims::default()
+        };
+        // `spc_put_image(spe, form_id, &p, 0, 0)`: at the device's origin
+        let at = (self.r.h, self.r.v);
+        (self.r.h, self.r.v) = (0, 0);
+        self.place_image(id, &t);
+        (self.r.h, self.r.v) = at;
+    }
+
+    /// `PST:` (`spc_handler_ps_trickscmd`): what its code does is guessed
+    /// from the words in it, as dvipdfmx guesses.
+    fn pst_cmd(&mut self, code: &[u8]) {
+        const RENDER: u32 = 1;
+        const PAGE_DEF: u32 = 1 << 2;
+        const NEW_TEMP: u32 = 1 << 3;
+        const ADD_TEMP: u32 = 1 << 4;
+        const BEGIN_PUT: u32 = 1 << 5;
+        const END_PUT: u32 = 1 << 6;
+        const BEGIN_ROTATE: u32 = 1 << 7;
+        const END_ROTATE: u32 = 1 << 8;
+        const PARSE: u32 = 1 << 9;
+        const REQ_REF: u32 = 1 << 10;
+        const TRANSFORM: u32 = 1 << 11;
+        const KEYS: [(&[u8], u32); 21] = [
+            (b"LPut", ADD_TEMP | REQ_REF),
+            (b"HPutPos", ADD_TEMP | REQ_REF),
+            (b"PutBegin", BEGIN_PUT),
+            (b"RotBegin", BEGIN_ROTATE),
+            (b"clip", PARSE),
+            (b"NewNode", PAGE_DEF | REQ_REF),
+            (b"InitNC", RENDER | NEW_TEMP),
+            (b"/Glbx", ADD_TEMP),
+            (b"NewtonSolving", ADD_TEMP),
+            (b"tx@LightThreeDDict", PAGE_DEF),
+            (b"PutEnd", END_PUT),
+            (b"RotEnd", END_ROTATE),
+            (b"mtrxc", PARSE),
+            (b"stroke", RENDER),
+            (b"fill", RENDER),
+            (b"Fill", RENDER),
+            (b" Glbx", REQ_REF),
+            (b"TextPathShow", PARSE),
+            (b"/rotAngle", PAGE_DEF),
+            (b"NAngle", REQ_REF),
+            (b"TMatrix", TRANSFORM),
+        ];
+        // (the C's strstr stops at a NUL)
+        let text = &code[..code.iter().position(|&c| c == 0).unwrap_or(code.len())];
+        let mut exec = 0;
+        for (k, v) in KEYS {
+            if find(text, k).is_some() {
+                exec |= v;
+            }
+        }
+        if exec & NEW_TEMP != 0 {
+            let mut d = code.to_vec();
+            d.push(b'\n');
+            self.doc.pst.temp_defs = Some(d);
+        }
+        if exec & RENDER != 0 {
+            self.pst_render(code);
+        }
+        if exec & PARSE != 0 {
+            let e = "PSTricks clipping path (pdf_copy_clip) not supported".to_string();
+            self.doc.diag(e.clone());
+            self.cur().unsupported(e, None);
+        }
+        if exec & BEGIN_PUT != 0 {
+            self.pst_begin_put(code, exec & ADD_TEMP != 0, exec & REQ_REF != 0);
+        }
+        if exec & END_PUT != 0 {
+            match self.doc.pst.put_stack.pop() {
+                Some((x, y)) => self.dev_concat([1.0, 0.0, 0.0, 1.0, -x, -y]),
+                None => self.doc.diag("PSTricks: PutEnd without PutBegin".into()),
+            }
+        }
+        if exec & BEGIN_ROTATE != 0 {
+            self.pst_begin_rotate(code);
+        }
+        if exec & END_ROTATE != 0 {
+            match self.doc.pst.rangles.pop() {
+                Some(v) => {
+                    let (c, s) = rot_cos_sin(v);
+                    self.xtx_do_transform([c, -s, s, c, 0.0, 0.0]);
+                }
+                None => self.doc.diag("PSTricks: RotEnd without RotBegin".into()),
+            }
+        }
+        if exec & TRANSFORM != 0 {
+            self.pst_transform(code);
+        }
+        if exec & PAGE_DEF != 0 || exec == 0 {
+            self.pst_page_def(code);
+        }
+    }
+
+    /// `spc_handler_ps_tricks_pdef`: the code added to the page's
+    /// definitions, under the CTM moved to the fixed point.
+    fn pst_page_def(&mut self, code: &[u8]) {
+        let mut m = self.dev_matrix();
+        let (px, py) = self.doc.fixed_points.last().copied().unwrap_or((0.0, 0.0));
+        concat(&mut m, &[1.0, 0.0, 0.0, 1.0, px, py]);
+        let ((x, y), _) = self.dpx_point();
+        let d = self.doc.pst.page_defs.get_or_insert_with(Vec::new);
+        d.extend_from_slice(
+            format!(
+                "gsave initmatrix {} concat {} {} moveto\n",
+                super::pst::matrix(&m),
+                super::pst::f(x - px),
+                super::pst::f(y - py)
+            )
+            .as_bytes(),
+        );
+        d.extend_from_slice(code);
+        d.extend_from_slice(b"\ngrestore\n");
+    }
+
+    /// `spc_handler_ps_tricks_bput`: the translation `PutBegin` makes,
+    /// computed by Ghostscript, concatenated and kept for `PutEnd`.
+    fn pst_begin_put(&mut self, code: &[u8], must_def: bool, pre_def: bool) {
+        let label = must_def
+            && (find(code, b"LPut").is_some_and(|k| k + 4 < code.len())
+                || find(code, b"HPutPos").is_some_and(|k| k + 7 < code.len()));
+        if !pre_def {
+            self.doc.pst.temp_defs = None;
+        }
+        let m = self.dev_matrix();
+        let ((x, y), _) = self.dpx_point();
+        let (mut fx_, mut fy_) = (x, y);
+        if label {
+            // `get_origin`: the page's origin
+            let [_, _, _, _, ox, oy] = self.page_origin();
+            fx_ += ox;
+            fy_ += oy;
+        }
+        let head = format!(
+            "{} concat {} {} moveto\n",
+            super::pst::matrix(&m),
+            super::pst::f(fx_),
+            super::pst::f(fy_)
+        );
+        let mut formula = head.into_bytes();
+        formula.extend_from_slice(code);
+        let Some(k) = find(&formula, b"PutBegin") else {
+            return;
+        };
+        formula.truncate(k);
+        formula.extend_from_slice(b"exch = =");
+        let tr = match self.doc.pst.calculate(&formula, 2) {
+            Ok(v) => {
+                self.doc.pst.put_stack.push((v[0], v[1]));
+                (v[0], v[1])
+            }
+            Err(e) => {
+                self.doc.diag(e.clone());
+                self.cur().unsupported(e, None);
+                (0.0, 0.0)
+            }
+        };
+        self.dev_concat([1.0, 0.0, 0.0, 1.0, tr.0, tr.1]);
+        if must_def {
+            let d = self.doc.pst.temp_defs.get_or_insert_with(Vec::new);
+            d.extend_from_slice(b"gsave\n");
+            if !label {
+                d.extend_from_slice(
+                    format!(
+                        "{} concat {} {} moveto\n",
+                        super::pst::matrix(&m),
+                        super::pst::f(x),
+                        super::pst::f(y)
+                    )
+                    .as_bytes(),
+                );
+            }
+            d.extend_from_slice(code);
+            d.extend_from_slice(b"\ngrestore\n");
+        }
+    }
+
+    /// `spc_handler_ps_tricks_brotate`: the angle `RotBegin` rotates by,
+    /// computed by Ghostscript from the angles before, as `x:rotate`.
+    fn pst_begin_rotate(&mut self, code: &[u8]) {
+        let sum: f64 = self.doc.pst.rangles.iter().sum();
+        let mut cmd =
+            format!("tx@Dict begin /RAngle {{ {} }} def\n", super::pst::f(sum)).into_bytes();
+        cmd.extend_from_slice(code);
+        let Some(k) = find(&cmd, b"RotBegin") else {
+            return;
+        };
+        cmd.truncate(k);
+        cmd.extend_from_slice(b"= end");
+        match self.doc.pst.calculate(&cmd, 1) {
+            Ok(v) => {
+                self.doc.pst.rangles.push(v[0]);
+                let (c, s) = rot_cos_sin(v[0]);
+                self.xtx_do_transform([c, s, -s, c, 0.0, 0.0]);
+            }
+            Err(e) => {
+                self.doc.pst.rangles.push(0.0);
+                self.doc.diag(e.clone());
+                self.cur().unsupported(e, None);
+            }
+        }
+    }
+
+    /// `spc_handler_ps_tricks_transform`: with `concat`, the matrix it
+    /// makes, computed by Ghostscript, as `x:gsave` then the
+    /// transformation; without, `x:grestore`.
+    fn pst_transform(&mut self, code: &[u8]) {
+        let mut cmd = b"matrix setmatrix ".to_vec();
+        cmd.extend_from_slice(code);
+        let Some(k) = find(&cmd, b"concat") else {
+            self.xtx_grestore();
+            return;
+        };
+        cmd.truncate(k);
+        cmd.extend_from_slice(b"concat matrix currentmatrix ==");
+        if let Some(b) = cmd.iter().position(|&c| c == b'{') {
+            cmd[b] = b' ';
+        }
+        match self.doc.pst.calculate(&cmd, 6) {
+            Ok(v) => {
+                self.xtx_gsave();
+                self.xtx_do_transform([v[0], v[1], v[2], v[3], v[4], v[5]]);
+            }
+            Err(e) => {
+                self.doc.diag(e.clone());
+                self.cur().unsupported(e, None);
+            }
+        }
+    }
+
+    /// dvi.c's `get_origin`: the page's origin as dvipdfmx's CTM starts
+    /// with it.
+    fn page_origin(&self) -> [f64; 6] {
+        self.streams[0]
+            .sup
+            .origin
+            .map_or([1.0, 0.0, 0.0, 1.0, 72.0, 72.0], |(x, y)| {
+                [1.0, 0.0, 0.0, 1.0, x, y]
+            })
+    }
+
     /// dvips's `PSfile=FILE` (or `psfile=`) with its dimensions and
     /// transformation (spc_dvips.c's `spc_handler_ps_file`): the file loaded
     /// as `pdf_ximage_load_image` loads it (PostScript converted to PDF,
@@ -2193,7 +2553,7 @@ impl<M: Metrics> Builder<'_, M> {
         let f = String::from_utf8_lossy(file).into_owned();
         let path = flashtex_engine::system::find_file(&f, flashtex_engine::resolver::Format::Pict);
         let loaded = match path {
-            Some(path) => postscript_as_pdf(&path, self.doc.version)
+            Some(path) => postscript_as_pdf(&path, self.doc.filter_version())
                 .and_then(|path| self.doc.images.load(&f, &path, 1, 0)),
             None => Err(format!("Failed to read image file: {f}")),
         };
@@ -2243,8 +2603,10 @@ impl<M: Metrics> Builder<'_, M> {
         let ctm = self.cur_ref().gs.ctm;
         let to_stream = place.then(&Mat::translate(x, y)).then(&ctm);
         let clip = ti.clip;
-        // (a BMP is an image XObject too, as main writes it)
-        let put = (raster || img.rotate == 0)
+        // (a BMP is an image XObject too, as main writes it; a rotated
+        // page's form is xdvipdfmx's when its box is at the origin, as the
+        // two /Matrix conventions then agree)
+        let put = (raster || img.rotate == 0 || (img.bbox[0] == 0.0 && img.bbox[1] == 0.0))
             .then(|| self.doc.image_names.get(&id).cloned())
             .flatten();
         let s = self.cur();
@@ -2311,6 +2673,33 @@ fn postscript_as_pdf(path: &str, version: (u32, u32)) -> Result<String, String> 
     } else {
         Ok(path.to_string())
     }
+}
+
+/// C's `strstr`: where `pat` first is in `s`.
+fn find(s: &[u8], pat: &[u8]) -> Option<usize> {
+    s.windows(pat.len()).position(|w| w == pat)
+}
+
+/// `cos` and `sin` of `deg` degrees, as spc_dvips.c computes them.
+fn rot_cos_sin(deg: f64) -> (f64, f64) {
+    let r = deg * std::f64::consts::PI / 180.0;
+    (r.cos(), r.sin())
+}
+
+/// `pdf_invertmatrix` (the identity for a matrix with no inverse).
+fn invert(m: &[f64; 6]) -> [f64; 6] {
+    let det = m[0] * m[3] - m[1] * m[2];
+    if det.abs() < 2.5e-16 {
+        return [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    }
+    [
+        m[3] / det,
+        -m[1] / det,
+        -m[2] / det,
+        m[0] / det,
+        (m[2] * m[5] - m[3] * m[4]) / det,
+        (m[1] * m[4] - m[0] * m[5]) / det,
+    ]
 }
 
 /// dpxutil.c's `skip_white`.

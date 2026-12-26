@@ -2213,7 +2213,7 @@ pub const MAX_REFUSED_LINE: usize = 4096;
 pub const MAX_REFUSED_BYTES: u64 = 64 * 1024;
 
 /// Whether this process's reads are confined (`FLASHTEX_CONFINE_READS=1`).
-pub(crate) fn reads_are_confined() -> bool {
+pub fn reads_are_confined() -> bool {
     reads_confined()
 }
 

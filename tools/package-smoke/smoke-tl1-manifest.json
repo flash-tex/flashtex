@@ -1,0 +1,3183 @@
+{
+ "packages": [
+  {
+   "package": "a5comb",
+   "file": "tl-a5comb.tex",
+   "source": "doc/latex/a5comb/a5comb.tex",
+   "sha256": "756c2bed36d169befae9590cad169d777ade81cc9549a17b1d4512419a8f1ac5",
+   "licence": "pd"
+  },
+  {
+   "package": "abc",
+   "file": "tl-abc.tex",
+   "source": "doc/latex/abc/mupexa.tex",
+   "sha256": "9e6c20f2c37dba71145877c4dd4d4c9d0471d82c563185423854f88445b3ad76",
+   "licence": "lppl1.2"
+  },
+  {
+   "package": "abraces",
+   "file": "tl-abraces.tex",
+   "source": "doc/latex/abraces/abraces-doc.tex",
+   "sha256": "ec554a612ebebbd26e71f3ba8c8c5d0b48f4c5405d9721a48e85fda7b5c5b829",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "acro",
+   "file": "tl-acro.tex",
+   "source": "doc/latex/acro/examples/acro.example.issue-154.tex",
+   "sha256": "292daad378b2b8fb3de15994790fa3494eac8dd8097647a2ec4652547091d7cb",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "adjmulticol",
+   "file": "tl-adjmulticol.tex",
+   "source": "doc/latex/adjmulticol/sample.tex",
+   "sha256": "be4b1ce9342935b4ad1099ecccb1eec41eeb9bf566742fd332733eb15ca9992c",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "advdate",
+   "file": "tl-advdate.tex",
+   "source": "doc/latex/advdate/advdate.tex",
+   "sha256": "43061d0bcc125078fa95e32c760b9bb687430ab8db4553203369af5592278fd0",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "aeguill",
+   "file": "tl-aeguill.tex",
+   "source": "doc/latex/aeguill/guil-test1.tex",
+   "sha256": "740691eb2b1059b2f6bbee20311e1656c5b90a8db934731f35a93f22457bb0e1",
+   "licence": "lppl"
+  },
+  {
+   "package": "aguplus",
+   "file": "tl-aguplus.tex",
+   "source": "doc/latex/aguplus/geophys.tex",
+   "sha256": "914632a2f779e05e7a5360859754ec87af82cc194181c5ef2d8b07c0214ae76d",
+   "licence": "lppl"
+  },
+  {
+   "package": "amscls",
+   "file": "tl-amscls.tex",
+   "source": "doc/latex/amscls/amsart-template.tex",
+   "sha256": "be065f863d2b4b1e17ced203583641c6b59a2b9d33053203f9ae6582806a1345",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "anima",
+   "file": "tl-anima.tex",
+   "source": "doc/latex/anima/exemplo.tex",
+   "sha256": "3e0e4025a8201965ac36dd1085373328a9b0764c9cb26dcdb95452cb3fa7a10b",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "annee-scolaire",
+   "file": "tl-annee-scolaire.tex",
+   "source": "doc/latex/annee-scolaire/annee-scolaire-eng.tex",
+   "sha256": "8c729c3d5c7f3b63f9c5b75333570951c0a03c3ffbf81d18735f9c9dc3710f17",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "anonchap",
+   "file": "tl-anonchap.tex",
+   "source": "doc/latex/anonchap/anonchap.tex",
+   "sha256": "0488237fc7bd0e1a22b5e9a905f650914ac4f0ad409731f24990a415005b826c",
+   "licence": "lppl"
+  },
+  {
+   "package": "aobs-tikz",
+   "file": "tl-aobs-tikz.tex",
+   "source": "doc/latex/aobs-tikz/example.tex",
+   "sha256": "ed5708b09d6371eff1578561b410246cb5b44621855236e8e94253a61ca271f0",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "apprends-latex",
+   "file": "tl-apprends-latex.tex",
+   "source": "doc/latex/apprends-latex/exemples/slides.tex",
+   "sha256": "a1869009f8a53ae5fce4f118211fba3654f402c4c21a42050f867ed1639fb655",
+   "licence": "lppl"
+  },
+  {
+   "package": "arabtex",
+   "file": "tl-arabtex.tex",
+   "source": "doc/latex/arabtex/malay.tex",
+   "sha256": "ddbd533a09737929604a5de6df20bcf79a8f7741c82b88ef7fa8436f49a1f914",
+   "licence": "lppl"
+  },
+  {
+   "package": "arcs",
+   "file": "tl-arcs.tex",
+   "source": "doc/latex/arcs/arcstest.tex",
+   "sha256": "8cb7a8a7b5d44d37344bbd2fbe2dba3beb91ca00a25122c4f5b80e0bb387ae59",
+   "licence": "lppl"
+  },
+  {
+   "package": "aspectratio",
+   "file": "tl-aspectratio.tex",
+   "source": "doc/latex/aspectratio/ar.tex",
+   "sha256": "8ea39e0f77cd1496b2933a2835d50d093ab81d64d493b3e6bce83a6a54d834fa",
+   "licence": "lppl"
+  },
+  {
+   "package": "assignment",
+   "file": "tl-assignment.tex",
+   "source": "doc/latex/assignment/assignment.tex",
+   "sha256": "16f368df8c418ba5c832fb7fc1f6b1acbe9630dabd2317da64f69215a96d96cb",
+   "licence": "lppl"
+  },
+  {
+   "package": "assoccnt",
+   "file": "tl-assoccnt.tex",
+   "source": "doc/latex/assoccnt/assoccnt_example.tex",
+   "sha256": "859cd02f4b1f60849a44288866acc564ac76b226c0e8ea7ee10e53f6474c0e82",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "asyfig",
+   "file": "tl-asyfig.tex",
+   "source": "doc/latex/asyfig/example/test-asyfig.tex",
+   "sha256": "510ffa4b8e5b86edaa9080762b38ee4cf2831c14c846ce3db4d303dc63ba45b9",
+   "licence": "lppl"
+  },
+  {
+   "package": "aurical",
+   "file": "tl-aurical.tex",
+   "source": "doc/latex/aurical/aurical.tex",
+   "sha256": "1477a22e4fce374a00c21c8d65c1a95527b934a5165099d989877562518d3ece",
+   "licence": "lppl"
+  },
+  {
+   "package": "authoraftertitle",
+   "file": "tl-authoraftertitle.tex",
+   "source": "doc/latex/authoraftertitle/authoraftertitle.tex",
+   "sha256": "7d2318b5147e297def79b02ce3027e74d5bcbec39fe8f57d24b1d534dfbbc251",
+   "licence": "cc0"
+  },
+  {
+   "package": "bangtex",
+   "file": "tl-bangtex.tex",
+   "source": "doc/latex/bangtex/samplett.tex",
+   "sha256": "92fc0f4d23780367de8c48289577240348ceda44465cf45e34612a8c30a6f5a3",
+   "licence": "lppl"
+  },
+  {
+   "package": "barcodes",
+   "file": "tl-barcodes.tex",
+   "source": "doc/latex/barcodes/eandoc.tex",
+   "sha256": "f097b70cc04a353bb7ca697eec4c64e9b4365d60ce9a98bacb09760eb06b935d",
+   "licence": "lppl"
+  },
+  {
+   "package": "bchart",
+   "file": "tl-bchart.tex",
+   "source": "doc/latex/bchart/bchart.tex",
+   "sha256": "93869277cd20174551f2c3c533633a2140966662426a16ef3dc0c3ab6099d2bb",
+   "licence": "mit"
+  },
+  {
+   "package": "beamer-reveal",
+   "file": "tl-beamer-reveal.tex",
+   "source": "doc/latex/beamer-reveal/beamer-reveal-example.tex",
+   "sha256": "972b819fd83a9cc37b20a0bf99d6925a61d5de6858ec1cb67e747b6343e14d00",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "beamerappendixnote",
+   "file": "tl-beamerappendixnote.tex",
+   "source": "doc/latex/beamerappendixnote/example-basic.tex",
+   "sha256": "0e4025fdec5f5d75396e730ea29585abb06f1f6fca7a25771aed1baa9bd640f5",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "beamersubframe",
+   "file": "tl-beamersubframe.tex",
+   "source": "doc/latex/beamersubframe/bsf-example.tex",
+   "sha256": "e2b073fbb8873e20e0e5354795024f532316d1a66919cd11e523f99b7c971eba",
+   "licence": "lppl"
+  },
+  {
+   "package": "beamerswitch",
+   "file": "tl-beamerswitch.tex",
+   "source": "doc/latex/beamerswitch/beamerswitch-example.tex",
+   "sha256": "7d0b5b20a3286d43c5d7ce72fda0906655d09eeb168c04d0fc3018f0e69f5643",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "beamerthemeconcrete",
+   "file": "tl-beamerthemeconcrete.tex",
+   "source": "doc/latex/beamerthemeconcrete/demo-clagrange.tex",
+   "sha256": "dc11e988567da5352144a548e83f49f0b9466dbb8024bdfed754a8f752e8fa78",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "bfh-ci",
+   "file": "tl-bfh-ci.tex",
+   "source": "doc/latex/bfh-ci/DEMO-BFHThesis.tex",
+   "sha256": "df5f0fd0e727e64eccbcb3efdf58f92d7c3189a4cb40d94b3fbe2870a85acf76",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "bgteubner",
+   "file": "tl-bgteubner.tex",
+   "source": "doc/latex/bgteubner/testtimes.tex",
+   "sha256": "3cdd9a9547226b2ae709446d33cd4b3d363ba23da02b450042ec74b404f990da",
+   "licence": "lppl"
+  },
+  {
+   "package": "biblatex-chem",
+   "file": "tl-biblatex-chem.tex",
+   "source": "doc/latex/biblatex-chem/biblatex-chem.tex",
+   "sha256": "cfa6f4b4b5633dc8720684d4651044017a62efdecd801e7cda52f39b9d5d0c69",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "biblatex-readbbl",
+   "file": "tl-biblatex-readbbl.tex",
+   "source": "doc/latex/biblatex-readbbl/biblatex-readbbl.tex",
+   "sha256": "0f2e5b269d4a452b7d5de1da3916e1e81ff394a123f00cb013ec0a7c9554a426",
+   "licence": "lppl"
+  },
+  {
+   "package": "binarytree",
+   "file": "tl-binarytree.tex",
+   "source": "doc/latex/binarytree/examples/binarytree-ex3.tex",
+   "sha256": "1390d8fc4ee45434d7fef09752c6067a4357d0ab045c5fcb2e874e60ec0b8841",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "blochsphere",
+   "file": "tl-blochsphere.tex",
+   "source": "doc/latex/blochsphere/example.tex",
+   "sha256": "2b49a4c597e2ab7dc31a71640d20cfa9102eedea7fb75d42c306066e9cbcfcfe",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "block",
+   "file": "tl-block.tex",
+   "source": "doc/latex/block/block.tex",
+   "sha256": "e7a1dab6b19590eab0310d1068c7819ef113a8ecc09b3aafa4058826ce9db944",
+   "licence": "pd"
+  },
+  {
+   "package": "blowup",
+   "file": "tl-blowup.tex",
+   "source": "doc/latex/blowup/blowup-ex5.tex",
+   "sha256": "e8e11010f72d0a20a002627ce088467adea5893d97fc95e05e37064e76999393",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "bondgraph",
+   "file": "tl-bondgraph.tex",
+   "source": "doc/latex/bondgraph/bondgraph_example.tex",
+   "sha256": "041c613530044ece1d52a1a81257ed20225e199aaa2dbfc5475d2789ff49c939",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "bookest",
+   "file": "tl-bookest.tex",
+   "source": "doc/latex/bookest/bookestdoc-en.tex",
+   "sha256": "7e7495c9a1e0ff7f1b046838b94e0ea7fe104d00234ee738d9dd6b0e719e8bb5",
+   "licence": "lppl"
+  },
+  {
+   "package": "bootstrapicons",
+   "file": "tl-bootstrapicons.tex",
+   "source": "doc/latex/bootstrapicons/exp.tex",
+   "sha256": "a11d90fb0510e411227735abcdab2c250418714b7d8151a25d81a838059aed80",
+   "licence": "mit"
+  },
+  {
+   "package": "braille",
+   "file": "tl-braille.tex",
+   "source": "doc/latex/braille/summary.tex",
+   "sha256": "d87489dbb8e4047f96e8386292ca2a6fcb7d027f746abd8a1a36c3f72b3e42a4",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "brandeis-problemset",
+   "file": "tl-brandeis-problemset.tex",
+   "source": "doc/latex/brandeis-problemset/example.tex",
+   "sha256": "98e2cf8b94e151b564d0b8a3fa5c0f44fe5b9695cf60f4447ca8d461634fdb61",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "bullcntr",
+   "file": "tl-bullcntr.tex",
+   "source": "doc/latex/bullcntr/bullcntr-sam.tex",
+   "sha256": "28cd97846c0880a2991abfb2504a878d38c9681972982c9fc6ab6acc432568e8",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "bussproofs-colorful",
+   "file": "tl-bussproofs-colorful.tex",
+   "source": "doc/latex/bussproofs-colorful/bussproof-colorful-manual.tex",
+   "sha256": "5f5d46a7b1e8434519c4ef5e5708c0fea7b362839e61e135b001f28ba4bf7c1d",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "bxcalc",
+   "file": "tl-bxcalc.tex",
+   "source": "doc/latex/bxcalc/sample-bxcalc.tex",
+   "sha256": "a64ac32367618bae472fc5520fd9cd338241c812f026ae5d7653d97b10b7ff51",
+   "licence": "mit"
+  },
+  {
+   "package": "bxpdfver",
+   "file": "tl-bxpdfver.tex",
+   "source": "doc/latex/bxpdfver/sample-bxpdfver.tex",
+   "sha256": "b2590342d00708f5ae8ee0258bc3f8b9e51c66e42c66cb0ff289d30ea3651bdc",
+   "licence": "mit"
+  },
+  {
+   "package": "captcont",
+   "file": "tl-captcont.tex",
+   "source": "doc/latex/captcont/test.tex",
+   "sha256": "aae19d34ff1910f6245e53bb58f6fd05828dffcf1e31aaa4d86bf0e3a613300a",
+   "licence": "lppl"
+  },
+  {
+   "package": "carbohydrates",
+   "file": "tl-carbohydrates.tex",
+   "source": "doc/latex/carbohydrates/test.tex",
+   "sha256": "957f7d5c8c1fa9c5ae01401e72d36cde75461e3b2b037fd3e320349329ed7b44",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "cascadilla",
+   "file": "tl-cascadilla.tex",
+   "source": "doc/latex/cascadilla/example.tex",
+   "sha256": "9953d67ea19807e60fc29cc3ea620fc4aecaf97d7a8608e793962f34291c8749",
+   "licence": "lppl"
+  },
+  {
+   "package": "causets",
+   "file": "tl-causets.tex",
+   "source": "doc/latex/causets/causets_example1.tex",
+   "sha256": "8af9706bca082250e81889ca58b0db14fcb2c595330e8d48914e5bd91524bfe3",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "cfr-initials",
+   "file": "tl-cfr-initials.tex",
+   "source": "doc/latex/cfr-initials/cfr-initials.tex",
+   "sha256": "c1dd2f2ad4a5edcfe5a61ebf9eec1d22000e7f0e00ac6a494403c67619bd44ce",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "changebar",
+   "file": "tl-changebar.tex",
+   "source": "doc/latex/changebar/cbtest1.tex",
+   "sha256": "e854a95341d8d966b61e17dcca04ea97c1ab0c015d46fef99aa1bb6faa5ce1a6",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "changelog",
+   "file": "tl-changelog.tex",
+   "source": "doc/latex/changelog/example.tex",
+   "sha256": "5d095e817c5d2faec9e59a0eafe5689ec02d109f11897191817208ba7f6de333",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "chbibref",
+   "file": "tl-chbibref.tex",
+   "source": "doc/latex/chbibref/chbibref.tex",
+   "sha256": "2821bd2356e0782375374aca3f44332915b0998cac9ffbd8a06c25f640bfed52",
+   "licence": "lppl"
+  },
+  {
+   "package": "checklistings",
+   "file": "tl-checklistings.tex",
+   "source": "doc/latex/checklistings/example.tex",
+   "sha256": "8b4aa74413ed2f7778cefb31f28b96446e0430583b91b19d1f8e4c12fdba753d",
+   "licence": "lppl1.2"
+  },
+  {
+   "package": "chemcono",
+   "file": "tl-chemcono.tex",
+   "source": "doc/latex/chemcono/example.tex",
+   "sha256": "52618318d6cf7622ec85244f295309a49c88d56f9cdc1cddec6e419b8a88759f",
+   "licence": "lppl"
+  },
+  {
+   "package": "chemformula-ru",
+   "file": "tl-chemformula-ru.tex",
+   "source": "doc/latex/chemformula-ru/chemformula-ru.tex",
+   "sha256": "8cc73704b51b82a357cb38edad1fd00818a33b0940ac39b4ab6882e7c20f5018",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "chemplants",
+   "file": "tl-chemplants.tex",
+   "source": "doc/latex/chemplants/chemplants-changes.tex",
+   "sha256": "e717fee568b28d19ed219dac6eb4755e4004e5fcde301b202c24f147499f7537",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "chemsec",
+   "file": "tl-chemsec.tex",
+   "source": "doc/latex/chemsec/example2.tex",
+   "sha256": "d9824c904526df5d74db7beda827295c83dc55ea4d496f5a30cdb217694bca39",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "chessboard",
+   "file": "tl-chessboard.tex",
+   "source": "doc/latex/chessboard/chessboard-skakps.tex",
+   "sha256": "9be48392b07cee055298c15a95db18e57a647d3a5d11bc146d8547ce65d79305",
+   "licence": "lppl"
+  },
+  {
+   "package": "chkfloat",
+   "file": "tl-chkfloat.tex",
+   "source": "doc/latex/chkfloat/chkfloat.tex",
+   "sha256": "45c2ce504e1e85da064d73eb43095bea20e0fbb1de11cadd39f38aae9b95773f",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "chletter",
+   "file": "tl-chletter.tex",
+   "source": "doc/latex/chletter/chlettmp.tex",
+   "sha256": "93e2a37594aff756088804ed40cfdc5e31c4eaaae0b219ef2a7b12f47032dd0a",
+   "licence": "lppl"
+  },
+  {
+   "package": "chordbars",
+   "file": "tl-chordbars.tex",
+   "source": "doc/latex/chordbars/size_demo.tex",
+   "sha256": "df9e32cec2e8e3e42434497064ef070ddf939dde1f45a2712dd69859478e29ba",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "circuit-macros",
+   "file": "tl-circuit-macros.tex",
+   "source": "doc/latex/circuit-macros/examples/debug1.tex",
+   "sha256": "96c47110b547e3f54fa715bd57eb8d50ee247f5b5fdb542a67883dc3e3d1d522",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "cjhebrew",
+   "file": "tl-cjhebrew.tex",
+   "source": "doc/latex/cjhebrew/cjhebtst.tex",
+   "sha256": "8eb69c05d98f6b62f1c9fd8e552c2ae61bac69d9da10fac911b72af54ed86a9e",
+   "licence": "lppl"
+  },
+  {
+   "package": "classics",
+   "file": "tl-classics.tex",
+   "source": "doc/latex/classics/classics.tex",
+   "sha256": "f281888102714b5fadf90a9ed23534a22aae63ea032d19a4cae4ca7338063efd",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "cleanthesis",
+   "file": "tl-cleanthesis.tex",
+   "source": "doc/latex/cleanthesis/doc/cleanthesis-doc.tex",
+   "sha256": "64d75083141eaf242d3fbacb8d445f15f1fc6fdb7bfe0646bd58d1b113181de0",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "clipboard",
+   "file": "tl-clipboard.tex",
+   "source": "doc/latex/clipboard/clipboard.tex",
+   "sha256": "42fa1f237a60a006a12f18d01f3d5ab98c6f2e7570c2235419a056ae655cc022",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "cntperchap",
+   "file": "tl-cntperchap.tex",
+   "source": "doc/latex/cntperchap/cntperchap_example.tex",
+   "sha256": "9c9847ecc8f18e6a1fc34f71eb806183aae84efea42e6245bfd56fa6a19ffc03",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "collref",
+   "file": "tl-collref.tex",
+   "source": "doc/latex/collref/collsamp.tex",
+   "sha256": "98146a4e4f52175401af29612229899d6c3e2063535c916e64f99cfefef7043c",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "comicneue",
+   "file": "tl-comicneue.tex",
+   "source": "doc/latex/comicneue/comicneue-type1-specimen.tex",
+   "sha256": "ee3d897ecedc1d98c58b5215fee0d7d2ef6cf854c64c01cbcaf96cbed43e15f9",
+   "licence": "ofl"
+  },
+  {
+   "package": "comma",
+   "file": "tl-comma.tex",
+   "source": "doc/latex/comma/comma.tex",
+   "sha256": "7a0ec37d41b87006a474bfad3b23d0989a32973cfc0f0a63f355a2c4a1b4b225",
+   "licence": "lppl"
+  },
+  {
+   "package": "continue",
+   "file": "tl-continue.tex",
+   "source": "doc/latex/continue/trycontinue.tex",
+   "sha256": "28880969a94912c3874d05d08a1d81ea122a43100fd8805b6348f0dce324db9a",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "contract",
+   "file": "tl-contract.tex",
+   "source": "doc/latex/contract/contract-example-en.tex",
+   "sha256": "0c7c676fa7af959ba0e40e3defb471d8716da062a72cc7d71a4cc180233d2fa8",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "conv-xkv",
+   "file": "tl-conv-xkv.tex",
+   "source": "doc/latex/conv-xkv/examples/convert2xkeyval.tex",
+   "sha256": "aa35bb405cc48fb10695fbd7b9ac0859ef7ec0013a151ce4e9c61ccfe082c3b5",
+   "licence": "lppl1.2"
+  },
+  {
+   "package": "coseoul",
+   "file": "tl-coseoul.tex",
+   "source": "doc/latex/coseoul/cosexamp.tex",
+   "sha256": "8d1cd797c1be604749f67a9389f2e9e171d16e49ee30f1dc0c0163923d8f4f38",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "crbox",
+   "file": "tl-crbox.tex",
+   "source": "doc/latex/crbox/crbox-doc.tex",
+   "sha256": "310cf41857bf729e0670c8a00387190abcd37dced8831a6fce042c9e8abba6e7",
+   "licence": "lppl"
+  },
+  {
+   "package": "crossreftools",
+   "file": "tl-crossreftools.tex",
+   "source": "doc/latex/crossreftools/crossreftools_driver.tex",
+   "sha256": "b9c27e20480a06a8e616cf7bec0d208223352d29ee99c9018da68a6b099f19a2",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "cryst",
+   "file": "tl-cryst.tex",
+   "source": "doc/latex/cryst/cryst1.tex",
+   "sha256": "45c2ddc57a61e2d6e5fb04cb9d0e3d79eea65622d07360329ccd00df288ce9ea",
+   "licence": "lppl"
+  },
+  {
+   "package": "csbulletin",
+   "file": "tl-csbulletin.tex",
+   "source": "doc/latex/csbulletin/csbulletin.tex",
+   "sha256": "cf934a3baec8293f4f8411af8f135d8bcf63f36cbb5519a9e182b4b69250c03e",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "csthm",
+   "file": "tl-csthm.tex",
+   "source": "doc/latex/csthm/csthm-example.tex",
+   "sha256": "6852317aa40bfd15423dbcf4eff528b2c7bc8d2c9d3d6504e42b9c9bde7a1823",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "datatool",
+   "file": "tl-datatool.tex",
+   "source": "doc/latex/datatool/samples/sample-europecv-bib.tex",
+   "sha256": "1b6d4da3cf649668d2467dc2febe3b9c6a0f5f884928acca3134edf20ff60809",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "datetime2-basque",
+   "file": "tl-datetime2-basque.tex",
+   "source": "doc/latex/datetime2-basque/datetime2-basque-test.tex",
+   "sha256": "ae2564204fdbf6f44869099a4655e195f8545d106af2aff6b5430fc75bebd859",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "datetime2-en-fulltext",
+   "file": "tl-datetime2-en-fulltext.tex",
+   "source": "doc/latex/datetime2-en-fulltext/sample-en-fulltext.tex",
+   "sha256": "e6c3aaefeb945e0d2b6a1a12b2b1ab79e58c713a47a97154768b304066ee2b54",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "datetime2-english",
+   "file": "tl-datetime2-english.tex",
+   "source": "doc/latex/datetime2-english/datetime2-english-sample.tex",
+   "sha256": "9fe54eb7823e6084ff6a18b678ce89d7a555ec959e12b8ff3afbf0e1f4d7d621",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "datetime2-it-fulltext",
+   "file": "tl-datetime2-it-fulltext.tex",
+   "source": "doc/latex/datetime2-it-fulltext/samples/sample-it-timedatestyle1.tex",
+   "sha256": "d8a61606533e4afe7431b486bab77b512312886fdc5dd6a5071f254426a86d60",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "datetime2-italian",
+   "file": "tl-datetime2-italian.tex",
+   "source": "doc/latex/datetime2-italian/sample/datetime2-sample-calc.tex",
+   "sha256": "0e290616b38079bc7e0e3e4f2ef4a21d2df2810ca1fb59560f8288c5537359b3",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "delimset",
+   "file": "tl-delimset.tex",
+   "source": "doc/latex/delimset/dlmssamp.tex",
+   "sha256": "e1970612317597cc25fa93ef0020c335b97a67c2c5e1b195aa0a0d1b902b9aa3",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "dichokey",
+   "file": "tl-dichokey.tex",
+   "source": "doc/latex/dichokey/dichokey.tex",
+   "sha256": "30454961c5af51e1e43c8f8f551ff7bfa597760986d2fdb234aa4561784d7507",
+   "licence": "pd"
+  },
+  {
+   "package": "dinbrief",
+   "file": "tl-dinbrief.tex",
+   "source": "doc/latex/dinbrief/dbold.tex",
+   "sha256": "c2f1a0cd3b49e057b885965477d1e673bcf5cee8a17c69f7ec9471923dd19196",
+   "licence": "lppl"
+  },
+  {
+   "package": "dnaseq",
+   "file": "tl-dnaseq.tex",
+   "source": "doc/latex/dnaseq/DNAtest.tex",
+   "sha256": "3cdc8feb93583bed33d3ce2b4c356153d4ea9a55c2739781445b80241ad7a933",
+   "licence": "lppl"
+  },
+  {
+   "package": "dotarrow",
+   "file": "tl-dotarrow.tex",
+   "source": "doc/latex/dotarrow/DotArrow.tex",
+   "sha256": "b3565f6630e589762e75198d5f1146368e7e8016ecde0f5cc66f2b17cc9f762d",
+   "licence": "lppl"
+  },
+  {
+   "package": "dpcircling",
+   "file": "tl-dpcircling.tex",
+   "source": "doc/latex/dpcircling/DPcircling.tex",
+   "sha256": "30d3cd082bb4019c204c2b96feff4e7f06a7f9caf69360986cfe55e5febaf534",
+   "licence": "mit"
+  },
+  {
+   "package": "dpfloat",
+   "file": "tl-dpfloat.tex",
+   "source": "doc/latex/dpfloat/dpfloat.tex",
+   "sha256": "9b70ce1d87d0c7fb813f7b35033f5b34ed98bcf17b310bf43c5057c612bd0cc6",
+   "licence": "lppl"
+  },
+  {
+   "package": "draftcopy",
+   "file": "tl-draftcopy.tex",
+   "source": "doc/latex/draftcopy/draftcopy-test-1.tex",
+   "sha256": "a96fa56cfb35a0f60aea07f802ea6e09c6f642f169d401e261965858c6804abb",
+   "licence": "lppl"
+  },
+  {
+   "package": "drawstack",
+   "file": "tl-drawstack.tex",
+   "source": "doc/latex/drawstack/stack-example.tex",
+   "sha256": "c2107f5f157a70aedc00a3396de01b7d290917e7367355b1da44c7830f0320c2",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "drs",
+   "file": "tl-drs.tex",
+   "source": "doc/latex/drs/drsdoc.tex",
+   "sha256": "47830f25f9cf803b7e03a71ce5f56ebbf50d6633ff3e3c411deb4c4928ca51f6",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "easy-todo",
+   "file": "tl-easy-todo.tex",
+   "source": "doc/latex/easy-todo/easy-todo.tex",
+   "sha256": "c788d6fa33ceb8d2e4aec073dbe8dceb9ec6257fd39bc38118afe2d5b8b8cbde",
+   "licence": "apache2"
+  },
+  {
+   "package": "ebong",
+   "file": "tl-ebong.tex",
+   "source": "doc/latex/ebong/eb_tex.tex",
+   "sha256": "f296ac8c506900a80d012d0137ef4931359b9b18ab5517a113c10799a19571a9",
+   "licence": "pd"
+  },
+  {
+   "package": "ecltree",
+   "file": "tl-ecltree.tex",
+   "source": "doc/latex/ecltree/ecltreesample.tex",
+   "sha256": "990329fbec06f7f023efa3d44568cfff7feed4bfa1c8c90914b9eed3a109a39f",
+   "licence": "lppl"
+  },
+  {
+   "package": "econometrics",
+   "file": "tl-econometrics.tex",
+   "source": "doc/latex/econometrics/econometrics.tex",
+   "sha256": "f4120964f4d4d954c278aa4ca2d0b78a74e90503a467afe4d843e811f38100d4",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "ecothesis",
+   "file": "tl-ecothesis.tex",
+   "source": "doc/latex/ecothesis/ecothesis.tex",
+   "sha256": "080baa24dd2fe5e6a299e9ffdf6013098edd1fdd165a2e420f25442b2c1d9ef4",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "ehhline",
+   "file": "tl-ehhline.tex",
+   "source": "doc/latex/ehhline/ehhline.tex",
+   "sha256": "3da8c3d4815406a523a38bbc856405688f3f0e2d6333945ccf2b97a14acd61f6",
+   "licence": "mit"
+  },
+  {
+   "package": "ekaia",
+   "file": "tl-ekaia.tex",
+   "source": "doc/latex/ekaia/ekaia_example.tex",
+   "sha256": "e87f1adf2bef7a6a16e7484f1243484bb0ecfe3dc541d1b8ad044a3441846d71",
+   "licence": "lppl1.2"
+  },
+  {
+   "package": "eledform",
+   "file": "tl-eledform.tex",
+   "source": "doc/latex/eledform/example.tex",
+   "sha256": "77211c720dc6bb6d8778e4120f0aa67b6e1f3104ad0ba2d23740ba5af42fa884",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "elzcards",
+   "file": "tl-elzcards.tex",
+   "source": "doc/latex/elzcards/elzcards-examples.tex",
+   "sha256": "2f250f00781b50833dd388873ccf07dd8e43a6a03eb3aaa533d46ee0e0483cf6",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "endnotes-hy",
+   "file": "tl-endnotes-hy.tex",
+   "source": "doc/latex/endnotes-hy/examples/exmpl-endnotes.tex",
+   "sha256": "b3b150806a93d1d98a8a5a4de5ec8e522f3ea154d6c0e06d6ee919b21220dccc",
+   "licence": "lppl1.2"
+  },
+  {
+   "package": "engpron",
+   "file": "tl-engpron.tex",
+   "source": "doc/latex/engpron/engpron-ex-en.tex",
+   "sha256": "1932d9a35d340d493dd7926a7751342dd70cd316dd202173eb8305f065ff168e",
+   "licence": "lppl"
+  },
+  {
+   "package": "enumsub",
+   "file": "tl-enumsub.tex",
+   "source": "doc/latex/enumsub/enumsub-example.tex",
+   "sha256": "e0d69f6d1c750d988c0c2e383bdfa0cc2f6105efabfcffadc0d940d37a055f32",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "epigraph-keys",
+   "file": "tl-epigraph-keys.tex",
+   "source": "doc/latex/epigraph-keys/epigraph-keys.tex",
+   "sha256": "abe6acff4b5d5385da740e4190902eda72951eab826ee591d859a2cf0405ebde",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "eqexpl",
+   "file": "tl-eqexpl.tex",
+   "source": "doc/latex/eqexpl/eqexpl.tex",
+   "sha256": "82c35fb7ff5322d42aafa2ff2bb19f2b2bd85da894771d8c084869eb62dddb21",
+   "licence": "cc-by-sa-4"
+  },
+  {
+   "package": "europasscv",
+   "file": "tl-europasscv.tex",
+   "source": "doc/latex/europasscv/example/europasscv_en.tex",
+   "sha256": "a37b2b86a274e4dc9ab8990e2067eec0f58461574d089c5994b3dac768e00900",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "exercisepoints",
+   "file": "tl-exercisepoints.tex",
+   "source": "doc/latex/exercisepoints/exercisepoints.tex",
+   "sha256": "7d18673d25cc32ef844947758c0031b1e6709035210601ffedd258c050bcb87c",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "exframe",
+   "file": "tl-exframe.tex",
+   "source": "doc/latex/exframe/exfsamp.tex",
+   "sha256": "935b6e0b3e85bb49d963fad932bf9daee9c6ffd6679fa3606e12e19e98283cc1",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "expex-glossonly",
+   "file": "tl-expex-glossonly.tex",
+   "source": "doc/latex/expex-glossonly/testfiles/covington-expex.tex",
+   "sha256": "f866ea83731c07f97a1d380caf44f53aa83adf986df6e5fdbcf2c1a4a5645e0c",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "exsheets",
+   "file": "tl-exsheets.tex",
+   "source": "doc/latex/exsheets/grading-table.tex",
+   "sha256": "4da974ff30e0f2f3a6af6018a610358a1b199f196ab6e8f7a36792e98ade57b3",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "exsol",
+   "file": "tl-exsol.tex",
+   "source": "doc/latex/exsol/example-inline.tex",
+   "sha256": "da0dee674b09b64d6194957f0cd4263e1b0935be2b57553058fd0c30eb9e297b",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "extsizes",
+   "file": "tl-extsizes.tex",
+   "source": "doc/latex/extsizes/extsizes.tex",
+   "sha256": "392948578ad3bcf1e9790fcbb1bbfddd687cef810c57afb0aa6734ed395a3448",
+   "licence": "lppl"
+  },
+  {
+   "package": "ezedits",
+   "file": "tl-ezedits.tex",
+   "source": "doc/latex/ezedits/ezedits_docs.tex",
+   "sha256": "c15b2639085c1bff17475edc2d846e556f91bd656152c396cef4d467db9bccdb",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "factura",
+   "file": "tl-factura.tex",
+   "source": "doc/latex/factura/factura-ejemplo-membrete.tex",
+   "sha256": "7c29d1c13c8d3a5d82e1da812902ce51e9157f4a6f2c4097b8120c3097c818f8",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "fancyqr",
+   "file": "tl-fancyqr.tex",
+   "source": "doc/latex/fancyqr/qr-minimal.tex",
+   "sha256": "789dc0266c38b53d56e55c55de3b959bfda6c4395395f7488132c45d945c3ec9",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "figbib",
+   "file": "tl-figbib.tex",
+   "source": "doc/latex/figbib/figbib_sample.tex",
+   "sha256": "16007442740a74bf9eb084fce142b807998be02dc274bd629913a428e4adc339",
+   "licence": "lppl"
+  },
+  {
+   "package": "fillwith",
+   "file": "tl-fillwith.tex",
+   "source": "doc/latex/fillwith/fillwith-example.tex",
+   "sha256": "e605a32c5a6ed92ff93ec8e19ec80a381def357de4eaade3c105ff86cfe8cb31",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "first-latex-doc",
+   "file": "tl-first-latex-doc.tex",
+   "source": "doc/latex/first-latex-doc/latex-second-a.tex",
+   "sha256": "6bb3e863dea2bf7e909121382d25df45dba3cfbffda484922998f0052d18e46b",
+   "licence": "pd"
+  },
+  {
+   "package": "fixfoot",
+   "file": "tl-fixfoot.tex",
+   "source": "doc/latex/fixfoot/testfix.tex",
+   "sha256": "e25dd4cce2253cd63e974a743047f2b08d4b8c709b8f3bd5d4b39a2aab8a0af4",
+   "licence": "lppl"
+  },
+  {
+   "package": "flipbook",
+   "file": "tl-flipbook.tex",
+   "source": "doc/latex/flipbook/flipbook-ex.tex",
+   "sha256": "b052eecc66775d376dcdba649a8a136076e667fb120f6e88761eea5a409711ab",
+   "licence": "lppl"
+  },
+  {
+   "package": "flippdf",
+   "file": "tl-flippdf.tex",
+   "source": "doc/latex/flippdf/test-flippdf-1.tex",
+   "sha256": "6d84b1062e42933b3a30bfb8789974bfbef4b55983446191b1af36bc8f4a1732",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "flowfram",
+   "file": "tl-flowfram.tex",
+   "source": "doc/latex/flowfram/samples/sampleRL.tex",
+   "sha256": "025a6402a6ac50c9db1a0ed04b4e38310ebd999a2f388448830e58e2cf2fbdf8",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "fn2end",
+   "file": "tl-fn2end.tex",
+   "source": "doc/latex/fn2end/fn2end.tex",
+   "sha256": "9768e98f48207802c6c7510e8fb1dbc76f3a5fa4b502dd21e362e91bd3c59745",
+   "licence": "pd"
+  },
+  {
+   "package": "fncylab",
+   "file": "tl-fncylab.tex",
+   "source": "doc/latex/fncylab/fncylab-example.tex",
+   "sha256": "b11ff83da2cdae88834ae630906908fea4963ff4b5be320e03648fa26ccedbb6",
+   "licence": "lppl"
+  },
+  {
+   "package": "fnpara",
+   "file": "tl-fnpara.tex",
+   "source": "doc/latex/fnpara/fnpara-doc.tex",
+   "sha256": "6d230c674ddc23bd966e321871c3895f836958ccacd20820c49cca202f54d10d",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "fnspe",
+   "file": "tl-fnspe.tex",
+   "source": "doc/latex/fnspe/fnspe.tex",
+   "sha256": "4bee2cdaf9cb149c65f4ff77f5ecd4b6d22ee4c8e5d3132a05d5f0e3462eb364",
+   "licence": "lppl"
+  },
+  {
+   "package": "fodot",
+   "file": "tl-fodot.tex",
+   "source": "doc/latex/fodot/fodot-doc.tex",
+   "sha256": "c5f3f715cbf89148810b3bc05007bab2b848cc5495c8c9abd996d9b1e3fd8306",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "formation-latex-ul",
+   "file": "tl-formation-latex-ul.tex",
+   "source": "doc/latex/formation-latex-ul/exercice-minimal.tex",
+   "sha256": "ee0c04d5f789460cba81cedb69283485dc8c5de4e519a4307b0b01f18088492f",
+   "licence": "cc-by-4"
+  },
+  {
+   "package": "freealign",
+   "file": "tl-freealign.tex",
+   "source": "doc/latex/freealign/freealign.tex",
+   "sha256": "5c5d14ea8c7f0730c9e5db598227852de8fd2a891c175d0ee4fb6547e2b10d1a",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "frontespizio",
+   "file": "tl-frontespizio.tex",
+   "source": "doc/latex/frontespizio/examplea.tex",
+   "sha256": "96a656e7267e08a261268e7e51ac91bb04aa8d4c59dc2c812f5d17dcbac27813",
+   "licence": "lppl"
+  },
+  {
+   "package": "frpseudocode",
+   "file": "tl-frpseudocode.tex",
+   "source": "doc/latex/frpseudocode/frpseudocode-example.tex",
+   "sha256": "a370501c4c9db28ca26e42e35540ad553f51466b52ac004f5849d58572a3bfdd",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "fullwidth",
+   "file": "tl-fullwidth.tex",
+   "source": "doc/latex/fullwidth/fullwidth-test.tex",
+   "sha256": "273585dc8fef50acd7041183d258b477f50989460f80dc883ec94b5abf371415",
+   "licence": "lppl"
+  },
+  {
+   "package": "g-brief",
+   "file": "tl-g-brief.tex",
+   "source": "doc/latex/g-brief/beispiel.tex",
+   "sha256": "71eb1f0f3ef2c5afef5c54484e675bbe29531fd4b156df6fbd1b31a92302ab97",
+   "licence": "lppl1"
+  },
+  {
+   "package": "gamebook",
+   "file": "tl-gamebook.tex",
+   "source": "doc/latex/gamebook/gamebook-example.tex",
+   "sha256": "9661c6644882f84db503c5d3a791099dcfbc294a7a07cdd5275b090df25d3724",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "gamebooklib",
+   "file": "tl-gamebooklib.tex",
+   "source": "doc/latex/gamebooklib/gamebooklib_test.tex",
+   "sha256": "22126554fbc6e25f4d6bdf0934e9e53b91438a7466517c8261f91e90a41058b9",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "gauss",
+   "file": "tl-gauss.tex",
+   "source": "doc/latex/gauss/gauss-ex.tex",
+   "sha256": "2657819aa0ad7b07d7490905c6c820e992f8add17e1bc6f5145abb1bf4eccd6b",
+   "licence": "lppl"
+  },
+  {
+   "package": "gcard",
+   "file": "tl-gcard.tex",
+   "source": "doc/latex/gcard/gcardminexample.tex",
+   "sha256": "6fb54b00633ea77d51523b857c33b345cf1453b658f3be8ddb5824c47ebab40e",
+   "licence": "lppl"
+  },
+  {
+   "package": "geradwp",
+   "file": "tl-geradwp.tex",
+   "source": "doc/latex/geradwp/geradwp.tex",
+   "sha256": "db1b0ac85ce17c04351b715193e98111bc64e708419ff81eaa0ca69d2d2aafb2",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "ghab",
+   "file": "tl-ghab.tex",
+   "source": "doc/latex/ghab/ghab-doc.tex",
+   "sha256": "14a3e81d2bb75582b15e395f0559df7c7b11c0779c388a8586570995adb11f52",
+   "licence": "lppl"
+  },
+  {
+   "package": "gillcm",
+   "file": "tl-gillcm.tex",
+   "source": "doc/latex/gillcm/sample.tex",
+   "sha256": "df58c4021fb21903784576e3c7b82ce069748eb935a68a58d9b9502cfd7cfb24",
+   "licence": "bsd"
+  },
+  {
+   "package": "gindex",
+   "file": "tl-gindex.tex",
+   "source": "doc/latex/gindex/gindex.tex",
+   "sha256": "49dc687a2a963321155dbc3e55235f752032a658819c014a27b79d2e0bf7ab9a",
+   "licence": "mit"
+  },
+  {
+   "package": "gitinfo2",
+   "file": "tl-gitinfo2.tex",
+   "source": "doc/latex/gitinfo2/gitinfotest.tex",
+   "sha256": "6b02a1df7f682554e22464bf5146f5503ca210db36079bc1fb6a0c38cd180373",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "globalvals",
+   "file": "tl-globalvals.tex",
+   "source": "doc/latex/globalvals/globalvals.tex",
+   "sha256": "499842b8b3b19b20bdd1dd5526e837b7155f32b3b313933fd4314af09803427b",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "gloss",
+   "file": "tl-gloss.tex",
+   "source": "doc/latex/gloss/sample.tex",
+   "sha256": "d277584df36b3abe32df51cd821656c0fa6cbfdb825de9cc57084ab301ef216e",
+   "licence": "lppl"
+  },
+  {
+   "package": "glossaries",
+   "file": "tl-glossaries.tex",
+   "source": "doc/latex/glossaries/glossaries-user-examples/glossaries-user-example027.tex",
+   "sha256": "0b8566963bf00e6603c037975f49b279d08aab7393f9122c0b7ab4de7c407a03",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "glossaries-extra",
+   "file": "tl-glossaries-extra.tex",
+   "source": "doc/latex/glossaries-extra/samples/sample-suppl.tex",
+   "sha256": "e0d774368a8cbb5583e22546221c48e1a0f0d7a51444a5793e41ac2a86d1909c",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "gratzer-color-scheme",
+   "file": "tl-gratzer-color-scheme.tex",
+   "source": "doc/latex/gratzer-color-scheme/example.tex",
+   "sha256": "1ff941bb6347cfc0bd81043c3de4bdc4677f9c3849623c7a9bb53894d09914dd",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "greek-inputenc",
+   "file": "tl-greek-inputenc.tex",
+   "source": "doc/latex/greek-inputenc/inputenc-iso-8859-7.tex",
+   "sha256": "01dbb292466aa417acecb1252094ca6a1ea7e9378840871f52bcc0ea5a34a165",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "grfpaste",
+   "file": "tl-grfpaste.tex",
+   "source": "doc/latex/grfpaste/grfp1.tex",
+   "sha256": "733fd71fd6e2af09e9d3239e74e23207fdee7dea1002cafd2ebf8c439fd6416d",
+   "licence": "lppl"
+  },
+  {
+   "package": "gridpapers",
+   "file": "tl-gridpapers.tex",
+   "source": "doc/latex/gridpapers/examples/custom-colors.tex",
+   "sha256": "5c90110f7880abfc3fc0f7ff473c419d05bfd57aa7b6fc03b7fb2a0ed97d7ad6",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "gridset",
+   "file": "tl-gridset.tex",
+   "source": "doc/latex/gridset/gridsetexample.tex",
+   "sha256": "2a6ebae59d43c96f92e4804dea649d3cbb4f302df9011d28832c02325a7dea64",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "gs1",
+   "file": "tl-gs1.tex",
+   "source": "doc/latex/gs1/EANControlDigit.tex",
+   "sha256": "f86481c76d5393b661fb8d431105830ba1f07482c7f41ebe4c3d3e047b89b9ad",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "gtrcrd",
+   "file": "tl-gtrcrd.tex",
+   "source": "doc/latex/gtrcrd/gtrcrd-doc.tex",
+   "sha256": "d9bb63fa9592f7276f042054806ca173c078c2bad338c4f12477d486be4eddcd",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "gu",
+   "file": "tl-gu.tex",
+   "source": "doc/latex/gu/gudemo.tex",
+   "sha256": "f9aec29674ac3d88a648e6e4d7fea0da03d07ec1c4dd082058ac165321e30934",
+   "licence": "lppl"
+  },
+  {
+   "package": "guitartabs",
+   "file": "tl-guitartabs.tex",
+   "source": "doc/latex/guitartabs/nothingelsematters.tex",
+   "sha256": "a322c7fa51c5c0718ee5d2c2506aae7a225514278adab6080e03af4d8b3c5ac6",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "guitlogo",
+   "file": "tl-guitlogo.tex",
+   "source": "doc/latex/guitlogo/guittest.tex",
+   "sha256": "342b2c6a18dac2fc6d6eb9bae73c4feacbd2bb631e300040258fed4ed1b14682",
+   "licence": "lppl1.3a"
+  },
+  {
+   "package": "hackthefootline",
+   "file": "tl-hackthefootline.tex",
+   "source": "doc/latex/hackthefootline/doc/hackthefootline-examples.tex",
+   "sha256": "11b01708c90c376698683316fc431046a6ceade93d91b81385f9447deeb6a065",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "har2nat",
+   "file": "tl-har2nat.tex",
+   "source": "doc/latex/har2nat/har2nat.tex",
+   "sha256": "898980eb7f89b2d729cb690ecd4484e9c8b04b9edb55b649b101c40e0e242ce8",
+   "licence": "lppl"
+  },
+  {
+   "package": "harmony",
+   "file": "tl-harmony.tex",
+   "source": "doc/latex/harmony/harmony.tex",
+   "sha256": "40864d34e3ddf738226661240c5f138c7643c585ff0d7fe75110d2f14d533051",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "harnon-cv",
+   "file": "tl-harnon-cv.tex",
+   "source": "doc/latex/harnon-cv/sample.tex",
+   "sha256": "e9f1a90ae4ffed6296d2f25c7376a5b4bd7b6615e7e338b0b9b944af2986aacf",
+   "licence": "pd"
+  },
+  {
+   "package": "he-she",
+   "file": "tl-he-she.tex",
+   "source": "doc/latex/he-she/he-she.tex",
+   "sha256": "e068413d35fb126daa557d942b258bfa88b216248884a7995518e29e83ccd72e",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "hep-acronym",
+   "file": "tl-hep-acronym.tex",
+   "source": "doc/latex/hep-acronym/hep-acronym-test.tex",
+   "sha256": "2853a8b1c949078568183066bc8949750c1231bf847d70f306571006cecb012d",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "hep-float",
+   "file": "tl-hep-float.tex",
+   "source": "doc/latex/hep-float/hep-float-test.tex",
+   "sha256": "7881244728e94398efc78cf3e5ddbb991a7ae74d8f9d0b2a549fe7a1d4aa5dcd",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "hep-math",
+   "file": "tl-hep-math.tex",
+   "source": "doc/latex/hep-math/hep-math-test.tex",
+   "sha256": "794f7b1d43a3bded8ff6fb2ff0e0e93310a5fb2f55590524dad9cafcb2e896cd",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "hep-reference",
+   "file": "tl-hep-reference.tex",
+   "source": "doc/latex/hep-reference/hep-reference-test.tex",
+   "sha256": "df39ed8464f1d19e5c5cd4480e39fde3903dc09e41a1242bbe99ff73731ff2c9",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "hepparticles",
+   "file": "tl-hepparticles.tex",
+   "source": "doc/latex/hepparticles/testhepparticles.tex",
+   "sha256": "8cdcab074ab9cc8dd645e98fb4f1bb2a0221f6a1ede744418dca044785578911",
+   "licence": "lppl"
+  },
+  {
+   "package": "hideproofs",
+   "file": "tl-hideproofs.tex",
+   "source": "doc/latex/hideproofs/hideproofs-doc.tex",
+   "sha256": "3e53f8fa65aa2d3ae85f5b14611117075c15eb8aa1a450a27b729703790bdb43",
+   "licence": "lppl"
+  },
+  {
+   "package": "hitec",
+   "file": "tl-hitec.tex",
+   "source": "doc/latex/hitec/hitec_doc.tex",
+   "sha256": "60068486578300d882b0b38322dd87e51f5c05987826621e9acf67fcc1c3986f",
+   "licence": "lppl"
+  },
+  {
+   "package": "hletter",
+   "file": "tl-hletter.tex",
+   "source": "doc/latex/hletter/Testletter3.tex",
+   "sha256": "1443dd2489b8b133172c1bed167c9fc4cb1bf8d5c5d15279903b4128975f21cb",
+   "licence": "lppl1.2"
+  },
+  {
+   "package": "hobsub",
+   "file": "tl-hobsub.tex",
+   "source": "doc/latex/hobsub/hobsub.tex",
+   "sha256": "adc4ba7d954013a028ef3ab2e40372ac1b20004737c9971fcacd17ee1fc6139f",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "hrefhide",
+   "file": "tl-hrefhide.tex",
+   "source": "doc/latex/hrefhide/hrefhide-example.tex",
+   "sha256": "d3a509f371cdbf89576811d19871f164d2c4bc2fef9601cc6391d4698e98878e",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "hrlatex",
+   "file": "tl-hrlatex.tex",
+   "source": "doc/latex/hrlatex/sample.minimal.cp1250.tex",
+   "sha256": "9536ea9a30c005f66a3792d7a2f8023cfb8782d29bac4e33ac79bce700933480",
+   "licence": "lppl"
+  },
+  {
+   "package": "hyperbar",
+   "file": "tl-hyperbar.tex",
+   "source": "doc/latex/hyperbar/example.tex",
+   "sha256": "9e9ec9d87105be5680cff8d1b7db4ae0e7ea7f321b798e1218760ca5c17bdcbf",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "ibycus-babel",
+   "file": "tl-ibycus-babel.tex",
+   "source": "doc/latex/ibycus-babel/ibycus-babel-test.tex",
+   "sha256": "d67b96fe4a678b8b02322ca4f31c50bb80cdb858cbbf09a15e14808c78d45ff4",
+   "licence": "lppl"
+  },
+  {
+   "package": "indextra",
+   "file": "tl-indextra.tex",
+   "source": "doc/latex/indextra/indextra-doc-demo.tex",
+   "sha256": "9ef473715933d072b51f3d7482d265da77ed2218fe336b134ce4ddced2d646f8",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "interval",
+   "file": "tl-interval.tex",
+   "source": "doc/latex/interval/interval.tex",
+   "sha256": "f6846ac7f1f14e5539f3f3aa2221bb74d84eb7fbc980a829febe576a9e69216c",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "isodate",
+   "file": "tl-isodate.tex",
+   "source": "doc/latex/isodate/testdate.tex",
+   "sha256": "bef7f2ca0001fb068deeab26606dfd85936508b605ccb20aa3f1a4a77704366c",
+   "licence": "lppl"
+  },
+  {
+   "package": "isomath",
+   "file": "tl-isomath.tex",
+   "source": "doc/latex/isomath/isomath-test.tex",
+   "sha256": "0f0a65dbb0d56d4bb5228cf4c7081fb5f4ceea208a77e705bce06120c20b7b8a",
+   "licence": "lppl"
+  },
+  {
+   "package": "isonums",
+   "file": "tl-isonums.tex",
+   "source": "doc/latex/isonums/isonums.tex",
+   "sha256": "f1ab22da1377c9822126d1a21826ab7775e557597ff2b47f14e1b40b02fa23cd",
+   "licence": "lppl"
+  },
+  {
+   "package": "jkmath",
+   "file": "tl-jkmath.tex",
+   "source": "doc/latex/jkmath/jkmath.tex",
+   "sha256": "121c070d3e64b62bce3783b2591d655103628e1951b27345fe38eb5d0294ad8f",
+   "licence": "lppl"
+  },
+  {
+   "package": "jlabels",
+   "file": "tl-jlabels.tex",
+   "source": "doc/latex/jlabels/jlabels.tex",
+   "sha256": "b7979542da094dc4a33e17a36e1d54e637088af68024d326849179591ca70501",
+   "licence": "lppl"
+  },
+  {
+   "package": "jneurosci",
+   "file": "tl-jneurosci.tex",
+   "source": "doc/latex/jneurosci/jneurosci.tex",
+   "sha256": "a4f10202ec63b20a7e2b7a90fb7a918ca5270c12968d498537923cba16a20b18",
+   "licence": "lppl"
+  },
+  {
+   "package": "jsonparse",
+   "file": "tl-jsonparse.tex",
+   "source": "doc/latex/jsonparse/jason/jason.tex",
+   "sha256": "b6644277b9cd9aa92693f37375feaf1fab39bda5fb0a9abf3282630a53572ad9",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "jumplines",
+   "file": "tl-jumplines.tex",
+   "source": "doc/latex/jumplines/jumplines_example.tex",
+   "sha256": "9f822fdc885c0bb8be29a3fc66569fdbad76ea1a94701931a158b87439a18bb9",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "jvlisting",
+   "file": "tl-jvlisting.tex",
+   "source": "doc/latex/jvlisting/examples.tex",
+   "sha256": "adaacfb23f71799f4aa5b61dbafc5459f24d58bb56ce7ff36353878f437928e9",
+   "licence": "lppl"
+  },
+  {
+   "package": "kerntest",
+   "file": "tl-kerntest.tex",
+   "source": "doc/latex/kerntest/t1-ptm-m-n-shortexample.tex",
+   "sha256": "2ff12e356d991413df7bdbdfdd815ca36fc6c35ac8deeb4c1c6697284394098a",
+   "licence": "lppl"
+  },
+  {
+   "package": "keycommand",
+   "file": "tl-keycommand.tex",
+   "source": "doc/latex/keycommand/keycommand-example.tex",
+   "sha256": "6e48285104f218507ff116d829d27e8794e6e6e4ee4dd54e875a54a7f09d5e78",
+   "licence": "lppl"
+  },
+  {
+   "package": "keyreader",
+   "file": "tl-keyreader.tex",
+   "source": "doc/latex/keyreader/keyreader-example1.tex",
+   "sha256": "c5e24b0057dfc4ea22c8f32c60043102ae21a34e6698fd8930895b2e161912ed",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "kfupm-math-exam",
+   "file": "tl-kfupm-math-exam.tex",
+   "source": "doc/latex/kfupm-math-exam/kfupm-math-exam.tex",
+   "sha256": "5357bd91bffa3633e41fad48df50c4a27518a935ddd178927c056224135ef62b",
+   "licence": "mit"
+  },
+  {
+   "package": "kix",
+   "file": "tl-kix.tex",
+   "source": "doc/latex/kix/kix.tex",
+   "sha256": "1da55924a157c252963611df6264b642330398f88f34ab15f620799ec0f5b7e2",
+   "licence": "lppl1"
+  },
+  {
+   "package": "knowledge",
+   "file": "tl-knowledge.tex",
+   "source": "doc/latex/knowledge/knowledge-example.tex",
+   "sha256": "5bf1189ee9fe45bdb0cc09680358ec61ebe7efc72f56f97c695d96e0110a5638",
+   "licence": "lppl1.2"
+  },
+  {
+   "package": "koma-script",
+   "file": "tl-koma-script.tex",
+   "source": "doc/latex/koma-script/examples/letter-example-00-en.tex",
+   "sha256": "932bcec62da0739afd4b97618f6c7ad57595d7d7684d90c3112639bb77ce2adf",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "koma-script-sfs",
+   "file": "tl-koma-script-sfs.tex",
+   "source": "doc/latex/koma-script-sfs/SFSesim.tex",
+   "sha256": "8798caa158d46ef4ff847655868cb4a26f2351cb0a3ce1a5e4f75aa40f187e25",
+   "licence": "lppl"
+  },
+  {
+   "package": "kotex-oblivoir",
+   "file": "tl-kotex-oblivoir.tex",
+   "source": "doc/latex/kotex-oblivoir/obchapterstyles-doc.tex",
+   "sha256": "1c54ec83da86b2620887a444b0c885023b5721557725bdbd7d7925d9b38958db",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "kvsetkeys",
+   "file": "tl-kvsetkeys.tex",
+   "source": "doc/latex/kvsetkeys/kvsetkeys-example.tex",
+   "sha256": "c034769360bcaa8177d6946b62dcbe67dd147bb55564aa7d6c2f79c6a68a8ff9",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "labbook",
+   "file": "tl-labbook.tex",
+   "source": "doc/latex/labbook/labboode.tex",
+   "sha256": "b413555c9055c4ad5d62704d8c1f278fac4b43b1f969ad58a1ce86fd36539e3d",
+   "licence": "lppl"
+  },
+  {
+   "package": "labels",
+   "file": "tl-labels.tex",
+   "source": "doc/latex/labels/test/test6.tex",
+   "sha256": "8fde71cde1d2c56fd3219d28ae06a13f7d0012e1ad586cdd8df45dee939d496b",
+   "licence": "lppl1.2"
+  },
+  {
+   "package": "labels4easylist",
+   "file": "tl-labels4easylist.tex",
+   "source": "doc/latex/labels4easylist/labels4easylist.tex",
+   "sha256": "ffb560ab185814c148773b1e1ef5ed4d98410c291ac380d4a7a8ae34ecd87d75",
+   "licence": "mit"
+  },
+  {
+   "package": "latex-graphics-companion",
+   "file": "tl-latex-graphics-companion.tex",
+   "source": "doc/latex/latex-graphics-companion/veracx.tex",
+   "sha256": "747379d94e989ff047c8556fe526c2e37535c7db6467921b140412ba74f16cce",
+   "licence": "lppl"
+  },
+  {
+   "package": "latex-refsheet",
+   "file": "tl-latex-refsheet.tex",
+   "source": "doc/latex/latex-refsheet/acknowledgements.tex",
+   "sha256": "a44e10b50e8aed1b9081e99b585f84c80281b0c448c5f755c048c97e40f39aa8",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "latex-uni8",
+   "file": "tl-latex-uni8.tex",
+   "source": "doc/latex/latex-uni8/example_pm.tex",
+   "sha256": "2a35b98e39846046a580774ee571095ea9bcf601463b93e4826969d791a14b11",
+   "licence": "lppl"
+  },
+  {
+   "package": "latex-via-exemplos",
+   "file": "tl-latex-via-exemplos.tex",
+   "source": "doc/latex/latex-via-exemplos/latex-via-exemplos-todonotes.tex",
+   "sha256": "92b89c2e013adee26175bca354c5f7abf0e491a681919bf3e106f4ca66c6c986",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "lcd",
+   "file": "tl-lcd.tex",
+   "source": "doc/latex/lcd/example.tex",
+   "sha256": "0824565144ded067e0c357b50fb9018df79ad1a2259691e324fea9d51e95c823",
+   "licence": "lppl"
+  },
+  {
+   "package": "lcyw",
+   "file": "tl-lcyw.tex",
+   "source": "doc/latex/lcyw/example-lcyw.tex",
+   "sha256": "4d550d8d205655c420635b449a470ed648d108f9be6f3a0a4e2f402ccec13c43",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "leaflet",
+   "file": "tl-leaflet.tex",
+   "source": "doc/latex/leaflet/leaflet-manual.tex",
+   "sha256": "0b048cc7e7a2a1b4fb413201614317c740cdfcf9d72d42c7881c107e1bce9b89",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "lectureslides",
+   "file": "tl-lectureslides.tex",
+   "source": "doc/latex/lectureslides/lectureslides-doc.tex",
+   "sha256": "13ce152f4c3b5aa0eb57bc116106dd0faf2dd4db8056e7599501fb5a029d2389",
+   "licence": "cc-by-4"
+  },
+  {
+   "package": "leporello",
+   "file": "tl-leporello.tex",
+   "source": "doc/latex/leporello/doc/layout.tex",
+   "sha256": "178426198135f4f8913e2bb3af739bdcd8826900d24146c02ed9c55f0d233d7d",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "lexikon",
+   "file": "tl-lexikon.tex",
+   "source": "doc/latex/lexikon/lexikon-doc.tex",
+   "sha256": "cce39d21f7fc093b216e1ce15194199fef9e8e29ce0304471b19051cd7960a8b",
+   "licence": "lppl"
+  },
+  {
+   "package": "linguex",
+   "file": "tl-linguex.tex",
+   "source": "doc/latex/linguex/ps-trees-doc.tex",
+   "sha256": "8de0dc6433ba7f5de0d833effeda7461700d77933193e152dd1a603df12e1fbb",
+   "licence": "lppl"
+  },
+  {
+   "package": "linkedthm",
+   "file": "tl-linkedthm.tex",
+   "source": "doc/latex/linkedthm/linkedthm-example.tex",
+   "sha256": "30a073568bf30deedf32dfb0b1e07ef34120fe873df55538afd1534e38e9fb0c",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "lion-msc",
+   "file": "tl-lion-msc.tex",
+   "source": "doc/latex/lion-msc/minimal.tex",
+   "sha256": "b065f60179a52c1e07c3e190b7dd6076f7a1be1bfc985cee7ea43d88959d93c5",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "listing",
+   "file": "tl-listing.tex",
+   "source": "doc/latex/listing/listing.tex",
+   "sha256": "1b160a6f11b574ecbba7d6149f60417bc063f6443b498416a27f183c5e8224fe",
+   "licence": "lppl"
+  },
+  {
+   "package": "litetable",
+   "file": "tl-litetable.tex",
+   "source": "doc/latex/litetable/litetable-demo.tex",
+   "sha256": "5c01d764cda6fbc382f93fcd454e927d6fc86de24baac73ab6e89d2ce9994b3c",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "lithuanian",
+   "file": "tl-lithuanian.tex",
+   "source": "doc/latex/lithuanian/testlt-urw.tex",
+   "sha256": "8135273e3ea9daba3a71cce1391813dce1b6e7fe8be745ee69e8b8ef7d5c4ee8",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "liturg",
+   "file": "tl-liturg.tex",
+   "source": "doc/latex/liturg/test.tex",
+   "sha256": "479f5dff2ba1d7445f333d889c2e07ae464c63d3e443039ee835655be71fc287",
+   "licence": "lppl"
+  },
+  {
+   "package": "llncsconf",
+   "file": "tl-llncsconf.tex",
+   "source": "doc/latex/llncsconf/example/example.tex",
+   "sha256": "e8e7b39e27ad44737fa3b653c67a3ccb052366f9f42b15abb6e895f7ab7373f9",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "lni",
+   "file": "tl-lni.tex",
+   "source": "doc/latex/lni/lni-author-template.tex",
+   "sha256": "75140222656143a17a77f40103b3656f0970967661375023663a506bb2252168",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "logpap",
+   "file": "tl-logpap.tex",
+   "source": "doc/latex/logpap/example.tex",
+   "sha256": "e2114f500d1ed921d6890117950abf0173adb7de99dadac0fbc2dcd25e806b3d",
+   "licence": "lppl"
+  },
+  {
+   "package": "longtwocolumn",
+   "file": "tl-longtwocolumn.tex",
+   "source": "doc/latex/longtwocolumn/longtwocolumn-example.tex",
+   "sha256": "05047fcd2bacf2483b6ceef22204801ad0ff6be9c149dee537e7b05ac811d145",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "lps",
+   "file": "tl-lps.tex",
+   "source": "doc/latex/lps/lpstemplate.tex",
+   "sha256": "f3f401babb0b64435d2b510dc16b568121bc32431cdc063d1eea7d7a3040ed53",
+   "licence": "lppl"
+  },
+  {
+   "package": "lstbayes",
+   "file": "tl-lstbayes.tex",
+   "source": "doc/latex/lstbayes/examples.tex",
+   "sha256": "d58f2cf88dcd6168f6a9e28e0b686d63117194053ac0188931a0ed36f94bf9c5",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "ltablex",
+   "file": "tl-ltablex.tex",
+   "source": "doc/latex/ltablex/ltablex.tex",
+   "sha256": "72e0623137917803eeefa7575009f188440a636aefd929ac5a0f2bb7ec57e715",
+   "licence": "lppl"
+  },
+  {
+   "package": "ltxkeys",
+   "file": "tl-ltxkeys.tex",
+   "source": "doc/latex/ltxkeys/ltxkeys-test-20121122.tex",
+   "sha256": "67e0347b24697ad6b871fb1234177b3cc5a171f856409e62b703a697408c202d",
+   "licence": "lppl"
+  },
+  {
+   "package": "makebase",
+   "file": "tl-makebase.tex",
+   "source": "doc/latex/makebase/makebase-test.tex",
+   "sha256": "6c0d6bd00fbb92e2488114b3a2084721c58604051c65679cbd2e163c3f920000",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "makebox",
+   "file": "tl-makebox.tex",
+   "source": "doc/latex/makebox/testmakebox.tex",
+   "sha256": "31462e54e9ef2ddada9955d4a76febb25bd53e1fdde2807bb68911deeb158c9a",
+   "licence": "lppl"
+  },
+  {
+   "package": "makelabels",
+   "file": "tl-makelabels.tex",
+   "source": "doc/latex/makelabels/makelabels-example.tex",
+   "sha256": "c84b52b049e99ed1dd3cfb87bb376f31e6ffb2baf05c8534f6365d7637568ccd",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "makerobust",
+   "file": "tl-makerobust.tex",
+   "source": "doc/latex/makerobust/makerobust.tex",
+   "sha256": "f16f6dfa9a2c68e229c818c4a4f46b3ce1d78f42f155b87d9596873bd908dfd2",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "maritime",
+   "file": "tl-maritime.tex",
+   "source": "doc/latex/maritime/maritime-doc.tex",
+   "sha256": "dfbae9e5c3cd5aaf6f01e888817f81cec8701a636534fae63ea30b76ecb96afc",
+   "licence": "mit"
+  },
+  {
+   "package": "mathexam",
+   "file": "tl-mathexam.tex",
+   "source": "doc/latex/mathexam/sample.tex",
+   "sha256": "6cb061bdb966786a5b76d1ef5000b95eb4b62cc19718e718f39a3eb33cb34928",
+   "licence": "lppl"
+  },
+  {
+   "package": "mathfixs",
+   "file": "tl-mathfixs.tex",
+   "source": "doc/latex/mathfixs/mafxsamp.tex",
+   "sha256": "f5fdef6b2514721bdf7a0a76c0c4ae8c8eb2837ccb12aafec8f3f0e3eec48f61",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "maths-symbols",
+   "file": "tl-maths-symbols.tex",
+   "source": "doc/latex/maths-symbols/maths-symbols.tex",
+   "sha256": "f59d42a246d1ba99f1473b2fca0ba5c4e83e1a8e77890c2943659a95b7c6d2b8",
+   "licence": "lppl1.2"
+  },
+  {
+   "package": "matrix-skeleton",
+   "file": "tl-matrix-skeleton.tex",
+   "source": "doc/latex/matrix-skeleton/example.tex",
+   "sha256": "7068edf8ca743d763b35999a21df8a32d42a69bc5c34a0663ebba85e14b6bbbf",
+   "licence": "isc"
+  },
+  {
+   "package": "maybemath",
+   "file": "tl-maybemath.tex",
+   "source": "doc/latex/maybemath/maybemath.tex",
+   "sha256": "c86b389e98beadedc462836f79fdd263886c3c6eed41bd40899ec42569bd1ec7",
+   "licence": "lppl"
+  },
+  {
+   "package": "mcaption",
+   "file": "tl-mcaption.tex",
+   "source": "doc/latex/mcaption/example.tex",
+   "sha256": "01945ffc43c25d18e68b40aef6a34e7cf24d2b95b120a43946f602837066e3bc",
+   "licence": "lppl"
+  },
+  {
+   "package": "medmath",
+   "file": "tl-medmath.tex",
+   "source": "doc/latex/medmath/medmath.tex",
+   "sha256": "62c5d31e5d8afda029e7f9a6610752082f435a15e6385bb7c40487285843e05a",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "meetingmins",
+   "file": "tl-meetingmins.tex",
+   "source": "doc/latex/meetingmins/samples/agenda.tex",
+   "sha256": "2b96626153419451c0c763bae088f51ef1e64160b29a74e42ffb0332041f0169",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "memoir",
+   "file": "tl-memoir.tex",
+   "source": "doc/latex/memoir/trims-example.tex",
+   "sha256": "c3cb309b524c062e7a623011ad563d9df61c126dc87ef4d6c8aad9d03f98c4df",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "method",
+   "file": "tl-method.tex",
+   "source": "doc/latex/method/methtest.tex",
+   "sha256": "091c85e051cdcff6416713893c4b703fbbc28782771bd1a29e8dd410c80dca7d",
+   "licence": "lppl"
+  },
+  {
+   "package": "mfpic4ode",
+   "file": "tl-mfpic4ode.tex",
+   "source": "doc/latex/mfpic4ode/demo/demo.tex",
+   "sha256": "dba0e7238ce20f3efdfed886f0d3b2f8c64efb7ce2c4e2ed775e8d2304f6aebe",
+   "licence": "lppl"
+  },
+  {
+   "package": "mhequ",
+   "file": "tl-mhequ.tex",
+   "source": "doc/latex/mhequ/mhequ-example.tex",
+   "sha256": "55b246a742622ed77501a3c73ecca21d8aad8d83b81cdd92e2b6bbc3cb6895ed",
+   "licence": "pd"
+  },
+  {
+   "package": "midpage",
+   "file": "tl-midpage.tex",
+   "source": "doc/latex/midpage/midpage.tex",
+   "sha256": "76c561abcbeacd004c2d8bc833dd50e3cfa6c56bc1bee9f76bbf6f1721e12d4e",
+   "licence": "lppl"
+  },
+  {
+   "package": "miller",
+   "file": "tl-miller.tex",
+   "source": "doc/latex/miller/millertest.tex",
+   "sha256": "a0388fd0e980eb1561b7846f79524c07cbc28ecb700a32f85f302fd0b65fdae8",
+   "licence": "lppl"
+  },
+  {
+   "package": "minitoc",
+   "file": "tl-minitoc.tex",
+   "source": "doc/latex/minitoc/examples/mtc-mem.tex",
+   "sha256": "cfb15833b28088abcf422272619b2b3a53370d78d7026ccad52a44f83b17a837",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "minorrevision",
+   "file": "tl-minorrevision.tex",
+   "source": "doc/latex/minorrevision/minorrevision.tex",
+   "sha256": "f33521ab344e0745a299c77d5079f0f7cb9e7d6ec00434bb4d90770e0253d799",
+   "licence": "lppl1.2"
+  },
+  {
+   "package": "mltex",
+   "file": "tl-mltex.tex",
+   "source": "doc/latex/mltex/testmlft.tex",
+   "sha256": "1f73076316b341c06e2b6fd534dc535f217fa2fa6f517f3902d2fd732bc616a7",
+   "licence": "knuth"
+  },
+  {
+   "package": "modernposter",
+   "file": "tl-modernposter.tex",
+   "source": "doc/latex/modernposter/demo.tex",
+   "sha256": "3504e884a81b8aa10b4cc51a2c36b8d2d23baa2e5fbe78f19dd5a437648b3f4b",
+   "licence": "cc-by-sa-4"
+  },
+  {
+   "package": "moreenum",
+   "file": "tl-moreenum.tex",
+   "source": "doc/latex/moreenum/moreenum-doc.tex",
+   "sha256": "2f43645b69651ef83e85e1501aab4c39db7dea8a7eb47e0cfd32349c94195cbb",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "morefloats",
+   "file": "tl-morefloats.tex",
+   "source": "doc/latex/morefloats/morefloats-example.tex",
+   "sha256": "a4791466c7a33a6b3527ec1dff39aa0af194152e09b178b7984d4be48247af53",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "morehype",
+   "file": "tl-morehype.tex",
+   "source": "doc/latex/morehype/wiki_mwe.tex",
+   "sha256": "6b84e2728c2b25e45318b117695f08ea500a75e34d2faa833fa0e9ef13cad217",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "moresize",
+   "file": "tl-moresize.tex",
+   "source": "doc/latex/moresize/msizetst.tex",
+   "sha256": "ea81f0e501955d1570e0660befb2274d1c991e650700a352ea851b4279e0241a",
+   "licence": "lppl"
+  },
+  {
+   "package": "movie15",
+   "file": "tl-movie15.tex",
+   "source": "doc/latex/movie15/overlay-example.tex",
+   "sha256": "40c187f64b642d9dc7f039078dd87b5912802a3295b32e1464beedbf1ee0ced5",
+   "licence": "lppl"
+  },
+  {
+   "package": "msg",
+   "file": "tl-msg.tex",
+   "source": "doc/latex/msg/msgtest.tex",
+   "sha256": "b63fccb1d55a8834a2187e42f2104dd6066feefdd9e7fec481f26eb71fe8019c",
+   "licence": "lppl"
+  },
+  {
+   "package": "multidef",
+   "file": "tl-multidef.tex",
+   "source": "doc/latex/multidef/multidef-test.tex",
+   "sha256": "ce988ad4f8e4e640d924373bb9b30ea035dd18800a12388e48bf82bd1e6879e6",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "multiple-choice",
+   "file": "tl-multiple-choice.tex",
+   "source": "doc/latex/multiple-choice/multiple-choice-doc.tex",
+   "sha256": "e60915b5b9a5ae5b694a7d388bb8f0ceb034f42e1284ce9b00e3fcfc7d38b25c",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "munich",
+   "file": "tl-munich.tex",
+   "source": "doc/latex/munich/documenation_munich_Bibtex_style.tex",
+   "sha256": "b56804cbb0ac5eee2d643a51049d45e7812b7c674556cc09b19ec08a307d8045",
+   "licence": "lppl"
+  },
+  {
+   "package": "musicography",
+   "file": "tl-musicography.tex",
+   "source": "doc/latex/musicography/musicography.tex",
+   "sha256": "7e57a0b45183924337ae656c72135ca13cd1db0ce49c0e34227d178296a4c765",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "newenviron",
+   "file": "tl-newenviron.tex",
+   "source": "doc/latex/newenviron/newenviron-examples.tex",
+   "sha256": "a6f1a46556f45d1b59beb560932992aa652b749039e2a5a1db0144edaffd06cc",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "newpax",
+   "file": "tl-newpax.tex",
+   "source": "doc/latex/newpax/doc-input2.tex",
+   "sha256": "d4f6da1fd984f34547cfa95a383c5fbbfef6b16a297ff7fe0ab0afc4fa6597cc",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "niceframe",
+   "file": "tl-niceframe.tex",
+   "source": "doc/latex/niceframe/example.tex",
+   "sha256": "6f745950ee46d670ec2c48945e88adbdfe9af6c84e977469c5c5acfda9d56270",
+   "licence": "lppl"
+  },
+  {
+   "package": "nih",
+   "file": "tl-nih.tex",
+   "source": "doc/latex/nih/example-nih-cls.tex",
+   "sha256": "466f23d4aa17d94cd4631fd1a09d55a24d930c7506598695f3d686e37f20d395",
+   "licence": "lppl"
+  },
+  {
+   "package": "nl-interval",
+   "file": "tl-nl-interval.tex",
+   "source": "doc/latex/nl-interval/nl-interval.tex",
+   "sha256": "6df286bb8f8d025dcc0212ac98d974f7362cfeb095646196c09a8511e77c9388",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "nmbib",
+   "file": "tl-nmbib.tex",
+   "source": "doc/latex/nmbib/nmbib-sample.tex",
+   "sha256": "190186bb872b2bd43df0b502c072a604d92d4995262638cde53a41a53052aa9f",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "nolbreaks",
+   "file": "tl-nolbreaks.tex",
+   "source": "doc/latex/nolbreaks/nolbreaks.tex",
+   "sha256": "9e615a8c834401bebec081ba8e6d5375b0707ca9723454118cc50f9d79a4374b",
+   "licence": "pd"
+  },
+  {
+   "package": "nomentbl",
+   "file": "tl-nomentbl.tex",
+   "source": "doc/latex/nomentbl/example.tex",
+   "sha256": "3c88e7054b66b9e22732672fa505f4392c79680895307eb3ab2269e162795a09",
+   "licence": "lppl"
+  },
+  {
+   "package": "normalcolor",
+   "file": "tl-normalcolor.tex",
+   "source": "doc/latex/normalcolor/normalcolor-example.tex",
+   "sha256": "9c74e3042d2f06e65fd22276e5e98b93e2797761e36b23aebc869a05d1717a4c",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "notes",
+   "file": "tl-notes.tex",
+   "source": "doc/latex/notes/testnotes.tex",
+   "sha256": "1301601ebe88e3fc26e01d1e563280d9b35aab656640c8c86a644eb67955530d",
+   "licence": "lppl"
+  },
+  {
+   "package": "notoccite",
+   "file": "tl-notoccite.tex",
+   "source": "doc/latex/notoccite/notoccite.tex",
+   "sha256": "a735da82122d9e347a75948fe6edbc9c00b1a0a8854303ef0f41d9540f20017a",
+   "licence": "pd"
+  },
+  {
+   "package": "novabeamer-theme",
+   "file": "tl-novabeamer-theme.tex",
+   "source": "doc/latex/novabeamer-theme/doc/novabeamer-doc.tex",
+   "sha256": "4480f13c6c0319c017a0da82998a1595485d6311aee3ee6d7c1578788f465979",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "nox",
+   "file": "tl-nox.tex",
+   "source": "doc/latex/nox/nox.tex",
+   "sha256": "ede879991abe13a0bcd1783779f9eabff406421c2b25bb150a0be1eaf0135960",
+   "licence": "lppl"
+  },
+  {
+   "package": "ntgclass",
+   "file": "tl-ntgclass.tex",
+   "source": "doc/latex/ntgclass/brief-sample.tex",
+   "sha256": "f62d4cc9de9a91fff5cf8cd70d7c5dc5b046d9ae366256f5b34491f370cc59cf",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "nuc",
+   "file": "tl-nuc.tex",
+   "source": "doc/latex/nuc/nuc.tex",
+   "sha256": "01fa1b6e248642b443b223c57077923e0e22939b5a93edb620329f357af9b3f2",
+   "licence": "lppl"
+  },
+  {
+   "package": "numberedblock",
+   "file": "tl-numberedblock.tex",
+   "source": "doc/latex/numberedblock/testnumberedblock.tex",
+   "sha256": "f1f97706ec73efd3eb8494b31844b8660b5d8412f39636dcced6b91b600e1b29",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "numname",
+   "file": "tl-numname.tex",
+   "source": "doc/latex/numname/numname.tex",
+   "sha256": "499f9de4f6666931bb742269edea1927a09a886609be05f615a5e88666dc14c3",
+   "licence": "lppl"
+  },
+  {
+   "package": "numnameru",
+   "file": "tl-numnameru.tex",
+   "source": "doc/latex/numnameru/numnameru.tex",
+   "sha256": "2505fd2400be8a103be817027a8ce37318744d212e3a10a833063a9237555321",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "numprint",
+   "file": "tl-numprint.tex",
+   "source": "doc/latex/numprint/nbaseprttest.tex",
+   "sha256": "bafa230ee3df167d305a556736855c8afacd952db8c3ed16c41670d7e9c93ebd",
+   "licence": "lppl"
+  },
+  {
+   "package": "oberdiek",
+   "file": "tl-oberdiek.tex",
+   "source": "doc/latex/oberdiek/chemarr-example.tex",
+   "sha256": "aecb89e320dfbcd208e49d0838b2635e176afc3f594558e2df68ff4888619457",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "objectz",
+   "file": "tl-objectz.tex",
+   "source": "doc/latex/objectz/oztest.tex",
+   "sha256": "d45dd1c4c66d49ae76ca3ce102094cc667f988fa4b8657cb98145d2bb0234b8f",
+   "licence": "lppl"
+  },
+  {
+   "package": "ocg-p",
+   "file": "tl-ocg-p.tex",
+   "source": "doc/latex/ocg-p/examples/ocg-p_example_1.tex",
+   "sha256": "382101faad9dacf5980bc7e04230f087686ac3ff64f6da606b9c786545b7e4da",
+   "licence": "lppl"
+  },
+  {
+   "package": "octave",
+   "file": "tl-octave.tex",
+   "source": "doc/latex/octave/octave.tex",
+   "sha256": "16e3ebbefcd1e469111fce0b79a05157ce5f61f7ffb58e0e83a6e245bf64dd6d",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "onedown",
+   "file": "tl-onedown.tex",
+   "source": "doc/latex/onedown/Examples/Fontsizes.tex",
+   "sha256": "1748fd2d8bacdd2d6e278f54f7b6dd1045a6f5edffe4cbd4674b3435729174fd",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "onlinebrief24",
+   "file": "tl-onlinebrief24.tex",
+   "source": "doc/latex/onlinebrief24/examples/example-onlinebrief24-basic.tex",
+   "sha256": "2c8141a28432b94bed1ac25e6964dfbc9da57f2230eac1c531d07dfa7b0d0411",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "onlyamsmath",
+   "file": "tl-onlyamsmath.tex",
+   "source": "doc/latex/onlyamsmath/onlyamsmathtest.tex",
+   "sha256": "447630834d8631855ffe3ed47180787dd3d52d6443f0d9e8d00d66f78f483c8d",
+   "licence": "lppl"
+  },
+  {
+   "package": "open-everyday-symbols",
+   "file": "tl-open-everyday-symbols.tex",
+   "source": "doc/latex/open-everyday-symbols/open-everyday-symbols-doc.tex",
+   "sha256": "3af051183c33011d49d39bfa201a8df88adec509523e8bb0c639d5d96166d7ea",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "opencolor",
+   "file": "tl-opencolor.tex",
+   "source": "doc/latex/opencolor/demo-opencolor.tex",
+   "sha256": "d1cb4b2d716e2b442c1dcef305fd6e4db0032fc736162c235bc47da891ec13bf",
+   "licence": "mit"
+  },
+  {
+   "package": "ot-tableau",
+   "file": "tl-ot-tableau.tex",
+   "source": "doc/latex/ot-tableau/ot-tableau.tex",
+   "sha256": "498557bc74d9cf29d90f02ff8fe008af21262011d4a0110543a3c0433232a23d",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "ou-tma",
+   "file": "tl-ou-tma.tex",
+   "source": "doc/latex/ou-tma/SampleTMA.tex",
+   "sha256": "1c027e98d09a68639334c6d80e66c1295e431fd12bb11eb17adc7ed21da05792",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "outline",
+   "file": "tl-outline.tex",
+   "source": "doc/latex/outline/outline-sample.tex",
+   "sha256": "4653c4770d394b712d32f87768946f207436296b8fd4e8890cdcd544545caed8",
+   "licence": "lppl"
+  },
+  {
+   "package": "outlines",
+   "file": "tl-outlines.tex",
+   "source": "doc/latex/outlines/outlines.tex",
+   "sha256": "4a112af7a24683421dae7b54e596142beb1b36458e0b3d9211a2756ebc60aa9d",
+   "licence": "lppl"
+  },
+  {
+   "package": "pagecolor",
+   "file": "tl-pagecolor.tex",
+   "source": "doc/latex/pagecolor/pagecolor-example.tex",
+   "sha256": "af643a876808d048829301959bedc8a326547e3388df3197f88f342eb8f89393",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "papercdcase",
+   "file": "tl-papercdcase.tex",
+   "source": "doc/latex/papercdcase/example.tex",
+   "sha256": "dd4a31918e921a537b9f04456e69982e8318edcc0e21a1ec5fa68973939c8166",
+   "licence": "lppl"
+  },
+  {
+   "package": "papermas",
+   "file": "tl-papermas.tex",
+   "source": "doc/latex/papermas/papermas-example.tex",
+   "sha256": "cdea57d4be99039c2a0abcb9694e26d1c499b964c290097be93f29a3994d009d",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "parallel",
+   "file": "tl-parallel.tex",
+   "source": "doc/latex/parallel/example2.tex",
+   "sha256": "f8e57ff6a7cb5aa96b3cc75b5c0da92c9a1848883ff6eee198b3998e0e49158f",
+   "licence": "lppl"
+  },
+  {
+   "package": "paresse",
+   "file": "tl-paresse.tex",
+   "source": "doc/latex/paresse/paresse-eng.tex",
+   "sha256": "79014437af5559faa7e7b052aeb31234e214deae5e9f2ee90e5f299ac2998ea9",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "pats-resume",
+   "file": "tl-pats-resume.tex",
+   "source": "doc/latex/pats-resume/pats-resume-example.tex",
+   "sha256": "295d59a03c31376156ba8306433307d6ee301454336b6720f5b720b63b569cb4",
+   "licence": "mit"
+  },
+  {
+   "package": "pdf14",
+   "file": "tl-pdf14.tex",
+   "source": "doc/latex/pdf14/test-pdf14.tex",
+   "sha256": "dd41ae27392a97a916cf0f1a7ca2c4cbe8007f52277eb26edbb04f78ca2e9605",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "pdfscreen",
+   "file": "tl-pdfscreen.tex",
+   "source": "doc/latex/pdfscreen/slide.tex",
+   "sha256": "ace8957e02dc88e1a41f1a2b2f913cb9b6126c390d40d427d79a8e9a2ef6a836",
+   "licence": "lppl"
+  },
+  {
+   "package": "perltex",
+   "file": "tl-perltex.tex",
+   "source": "doc/latex/perltex/example.tex",
+   "sha256": "0e5a64a71c8418cd6e8b19590e99f0e1dcd5636ffe9137baea7e91a58318f4b6",
+   "licence": "lppl"
+  },
+  {
+   "package": "pfdicons",
+   "file": "tl-pfdicons.tex",
+   "source": "doc/latex/pfdicons/pfdicons-changelog.tex",
+   "sha256": "8e155ecdd85088be6e337de48681a235510788711ec7f4162c47e19b28b33034",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "pgfmorepages",
+   "file": "tl-pgfmorepages.tex",
+   "source": "doc/latex/pgfmorepages/pgfmorepages.tex",
+   "sha256": "b12e46141fb58fd694752963642aecc288a6777e3712c9adb6064488c1996055",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "phimisci",
+   "file": "tl-phimisci.tex",
+   "source": "doc/latex/phimisci/phimisci-quick-reference-sheet.tex",
+   "sha256": "14982c37a66d97f51bb6a2a6f9352d602fa7554d9eb41c385dd5dbc97b50691e",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "photo",
+   "file": "tl-photo.tex",
+   "source": "doc/latex/photo/photo_test.tex",
+   "sha256": "50c045a906e2e098bcb0cd6eb2880832eb14be6662efb91acf83cbf74c5c9d91",
+   "licence": "lppl"
+  },
+  {
+   "package": "picture",
+   "file": "tl-picture.tex",
+   "source": "doc/latex/picture/picture-example.tex",
+   "sha256": "0e380548d8de4f6ee35ee01aec06ce6f3e8feadbeed62ed38929e5dc1e7ca56f",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "piff",
+   "file": "tl-piff.tex",
+   "source": "doc/latex/piff/time-doc.tex",
+   "sha256": "d3e1e97bc9fa4e15ed192193c6fe7a8c3fb8789507f8ae345c6bbacff77a0f16",
+   "licence": "pd"
+  },
+  {
+   "package": "plantslabels",
+   "file": "tl-plantslabels.tex",
+   "source": "doc/latex/plantslabels/example/tex/example.tex",
+   "sha256": "f9d01c51ed6c36430298aa3a32b525e5e6ce0f243ca179a11307d8f736da30de",
+   "licence": "lppl"
+  },
+  {
+   "package": "poemscol",
+   "file": "tl-poemscol.tex",
+   "source": "doc/latex/poemscol/poemscolcheatsheet.tex",
+   "sha256": "511afc3986a7f5caec6f5e7d7e1cbf7554640e9958ee02753aef083d4acdc684",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "polyhedra",
+   "file": "tl-polyhedra.tex",
+   "source": "doc/latex/polyhedra/polyhedra-doc.tex",
+   "sha256": "2b92ecc4f51577863cf8afc22bab30c4c699afdcc54cea807c420fdd253e48e3",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "polynom",
+   "file": "tl-polynom.tex",
+   "source": "doc/latex/polynom/polydemo.tex",
+   "sha256": "1616feddc2fa08be22419c90ff12101e7c2fdcaed01d3182af5c244db10795e1",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "precattl",
+   "file": "tl-precattl.tex",
+   "source": "doc/latex/precattl/precattl.tex",
+   "sha256": "58e27689a873ad4f7db3ca6f2ab78fa1bd4b831a1d98486422e7c49a044334fe",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "pressrelease",
+   "file": "tl-pressrelease.tex",
+   "source": "doc/latex/pressrelease/samples/sample-pressrelease.tex",
+   "sha256": "6b7b48822c806d74fd274df04e86be1549a35567b4d8ad8df6607ae912ec1e11",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "printlen",
+   "file": "tl-printlen.tex",
+   "source": "doc/latex/printlen/printlen-doc.tex",
+   "sha256": "1d06646d6c54396815a4d8a2a2d54c7de769d7e63cd7b2a8dc00bf0012713c6f",
+   "licence": "lppl"
+  },
+  {
+   "package": "prisma-flow-diagram",
+   "file": "tl-prisma-flow-diagram.tex",
+   "source": "doc/latex/prisma-flow-diagram/example.tex",
+   "sha256": "cc8fcada3875a6e0178294e1133b7e113bcfb245deee21dbef1c4ef00036966b",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "prociagssymp",
+   "file": "tl-prociagssymp.tex",
+   "source": "doc/latex/prociagssymp/TESTprocIAGssymp.tex",
+   "sha256": "3f4d0573aae86a5016fb27c1e15fd22a536c30db3e9f07330b8bb0f4527ae6ca",
+   "licence": "lppl"
+  },
+  {
+   "package": "progress",
+   "file": "tl-progress.tex",
+   "source": "doc/latex/progress/progress.tex",
+   "sha256": "53a5097aafda1d74b6d5585fd64a5d561d0aa9ac3b638ba9e50dcbc507e4506c",
+   "licence": "lppl"
+  },
+  {
+   "package": "progressbar",
+   "file": "tl-progressbar.tex",
+   "source": "doc/latex/progressbar/progressbar.tex",
+   "sha256": "b48d73a042adec1c939210ccc5701e3966223ec1023b9a68d57cda999e269abd",
+   "licence": "lppl"
+  },
+  {
+   "package": "proofread",
+   "file": "tl-proofread.tex",
+   "source": "doc/latex/proofread/example.tex",
+   "sha256": "3db16eb4d39a4db22e2de12f21b441b07100e6b9b83540491cef2c8930ec335b",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "properties",
+   "file": "tl-properties.tex",
+   "source": "doc/latex/properties/testprop.tex",
+   "sha256": "74b66fb9405cf12fe73433d0e45845210eeb15330ba49015bcc52d19dc2eb82b",
+   "licence": "lppl"
+  },
+  {
+   "package": "protocol",
+   "file": "tl-protocol.tex",
+   "source": "doc/latex/protocol/protest.tex",
+   "sha256": "eb9d5c726c2753dd3c1e280366a254b2862b825574545a0e99465dc32bd22ca3",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "przechlewski-book",
+   "file": "tl-przechlewski-book.tex",
+   "source": "doc/latex/przechlewski-book/p32.tex",
+   "sha256": "d77052a12b617257d63bc614b0a70dbc7a964f78060748ca7f5c202540882a27",
+   "licence": "lppl"
+  },
+  {
+   "package": "pseudo",
+   "file": "tl-pseudo.tex",
+   "source": "doc/latex/pseudo/test/beamertest.tex",
+   "sha256": "153c186f5971d85373c83124390f0ca1b67bc85bae4a43fcfbeddd8f6a14e1e9",
+   "licence": "mit"
+  },
+  {
+   "package": "pseudocode",
+   "file": "tl-pseudocode.tex",
+   "source": "doc/latex/pseudocode/pseudocode.tex",
+   "sha256": "8d9eeba6b655d16f523e023e6346925c3d531c780e5794254b373969efc841a0",
+   "licence": "lppl"
+  },
+  {
+   "package": "psnfss",
+   "file": "tl-psnfss.tex",
+   "source": "doc/latex/psnfss/test/test2.tex",
+   "sha256": "cde1a07711e5e9a65d6935fce1d4ecb1f7a02830f6632c1cbe9333d2c6b4d247",
+   "licence": "lppl"
+  },
+  {
+   "package": "ptptex",
+   "file": "tl-ptptex.tex",
+   "source": "doc/latex/ptptex/template.tex",
+   "sha256": "35f25e9b2d4fb503f505b317debce19ffcda24e0fbb64801def358f80ca824ba",
+   "licence": "lppl"
+  },
+  {
+   "package": "puyotikz",
+   "file": "tl-puyotikz.tex",
+   "source": "doc/latex/puyotikz/puyotikz.tex",
+   "sha256": "95f309ae53408b0df7e17dec040f87ebd349de6f42db004e6969b112eb62cfed",
+   "licence": "mit"
+  },
+  {
+   "package": "qrbill",
+   "file": "tl-qrbill.tex",
+   "source": "doc/latex/qrbill/qrbill-epc-demo.tex",
+   "sha256": "9de54172d1582f828f251e68aa836e5b00ccaee1e4b3ff4b37dcde875a7bac68",
+   "licence": "lppl1.3c bsd3"
+  },
+  {
+   "package": "qtree",
+   "file": "tl-qtree.tex",
+   "source": "doc/latex/qtree/qarrows.tex",
+   "sha256": "97c350854c359cb229f51390908d43559f59ebb609fe41c36c4bc65bde5abd37",
+   "licence": "lppl"
+  },
+  {
+   "package": "quantum-chemistry-bonn",
+   "file": "tl-quantum-chemistry-bonn.tex",
+   "source": "doc/latex/quantum-chemistry-bonn/quantum-chemistry-bonn-example.tex",
+   "sha256": "f30e0a9c7da77ffd0515964faff2221d67175a5169a3b2935d16a347b7a7cf1e",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "quantumarticle",
+   "file": "tl-quantumarticle.tex",
+   "source": "doc/latex/quantumarticle/quantum-bibliographystyle-demo.tex",
+   "sha256": "3540a7c6adc65939c6005af143d468fd6ef418f215cc747169b0b073af236362",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "quiz2socrative",
+   "file": "tl-quiz2socrative.tex",
+   "source": "doc/latex/quiz2socrative/sample-quiz2socrative-socrativeQuiz+standalone.tex",
+   "sha256": "1d682a9d3d415afd07769cc5a6ca8cb6b9e183a1e82383c9a3e4482f9d87b522",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "quotmark",
+   "file": "tl-quotmark.tex",
+   "source": "doc/latex/quotmark/sample.tex",
+   "sha256": "a9e25849cfa1843a76bb16a1fc03445ecca3ed3d0efd30d9072ade1cf99785a8",
+   "licence": "lppl"
+  },
+  {
+   "package": "ran_toks",
+   "file": "tl-ran-toks.tex",
+   "source": "doc/latex/ran_toks/examples/rt-cb.tex",
+   "sha256": "f574cf1c68d734dd22757add56c1c1d73b921fcd9378ad6c33ad6d49cde75388",
+   "licence": "lppl1"
+  },
+  {
+   "package": "rbt-mathnotes",
+   "file": "tl-rbt-mathnotes.tex",
+   "source": "doc/latex/rbt-mathnotes/examples/cheat-sheet.tex",
+   "sha256": "9b2a23e3cd771654c150d952f00c7723a607b230602728e16ca64b629a2ed409",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "recipe",
+   "file": "tl-recipe.tex",
+   "source": "doc/latex/recipe/sample.tex",
+   "sha256": "454c767334d9e325738a4e6ef0ef212fd7b741314956a9288d9e083d48d7d493",
+   "licence": "pd"
+  },
+  {
+   "package": "rectopma",
+   "file": "tl-rectopma.tex",
+   "source": "doc/latex/rectopma/TestTitle.tex",
+   "sha256": "b7696314290dc44e531a45e4dd629e437eb7ce5676afc4e7938b68e1f1705ed9",
+   "licence": "lppl"
+  },
+  {
+   "package": "refenums",
+   "file": "tl-refenums.tex",
+   "source": "doc/latex/refenums/demo.tex",
+   "sha256": "bb2b120d43171654efd34a52c15cf0a61c456d55271e61868257a1c4c0a7836d",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "reledmac",
+   "file": "tl-reledmac.tex",
+   "source": "doc/latex/reledmac/examples/2-lemma_disambigution.tex",
+   "sha256": "1890ca45b5ab0e495099c045aca0740743ea19166bdd873f9b822b76199fe189",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "relenc",
+   "file": "tl-relenc.tex",
+   "source": "doc/latex/relenc/reldemo.tex",
+   "sha256": "6caa3fb37161d8c75512f3200b4d265c811bd1e5be1135e1b185b7caa4b4d7f1",
+   "licence": "lppl1"
+  },
+  {
+   "package": "romanbar",
+   "file": "tl-romanbar.tex",
+   "source": "doc/latex/romanbar/romanbar-example.tex",
+   "sha256": "28ddd8f8b3a047ef5163412ad77b2277fb38447633f910e17ebe11002d9b1d94",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "rotpages",
+   "file": "tl-rotpages.tex",
+   "source": "doc/latex/rotpages/Examples/rotpages-singlecolumn-ex.tex",
+   "sha256": "6bf55e312d5b91ca916a7491f7e04a383adbbc62897352c546213da39b00353b",
+   "licence": "lppl"
+  },
+  {
+   "package": "rterface",
+   "file": "tl-rterface.tex",
+   "source": "doc/latex/rterface/rterface.tex",
+   "sha256": "05ab5e84541daa2adbc0662cccf8c8eb5cb3e1832469803642186d9bfa3d7bad",
+   "licence": "lppl1.2"
+  },
+  {
+   "package": "rvwrite",
+   "file": "tl-rvwrite.tex",
+   "source": "doc/latex/rvwrite/test.tex",
+   "sha256": "84dc0c4d48de9258f95f83777674123682f28fa71d939e924523caa965237430",
+   "licence": "lppl"
+  },
+  {
+   "package": "sacsymb",
+   "file": "tl-sacsymb.tex",
+   "source": "doc/latex/sacsymb/sacsymb-doc.tex",
+   "sha256": "5f99c75dd7b7f21aef22cc03eee93b427918083f0aa194f51c8cae5eca8cc1dc",
+   "licence": "lppl1"
+  },
+  {
+   "package": "saveenv",
+   "file": "tl-saveenv.tex",
+   "source": "doc/latex/saveenv/saveenv.tex",
+   "sha256": "7aa1b562324ba6cf5cdec2e207fd7f6c84684c500d5d7b712bd7cff06831c459",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "scalebar",
+   "file": "tl-scalebar.tex",
+   "source": "doc/latex/scalebar/scalebar_examples.tex",
+   "sha256": "437dad9aeca2cd0c5863cde0713c1c179f07aa901a8c62b7d4a7e864472727be",
+   "licence": "lppl"
+  },
+  {
+   "package": "schooldocs",
+   "file": "tl-schooldocs.tex",
+   "source": "doc/latex/schooldocs/schooldocs-examples.tex",
+   "sha256": "ab66a2e99cedac0c3001798b7b7b3ee259e94a4f06c04704c18305e5fda710e5",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "screenplay-pkg",
+   "file": "tl-screenplay-pkg.tex",
+   "source": "doc/latex/screenplay-pkg/screenplay-pkg-example.tex",
+   "sha256": "ac51429783bde9c760ba700f7031b7b45021fc3bf05158df8ad990f7dee10fbf",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "scrlttr2copy",
+   "file": "tl-scrlttr2copy.tex",
+   "source": "doc/latex/scrlttr2copy/letter-copy-test.tex",
+   "sha256": "edae61b46ca12649ae4d9bbcb345297a02f4aaf92172ea317b164cd0527294d7",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "secretx",
+   "file": "tl-secretx.tex",
+   "source": "doc/latex/secretx/secretx-demo-slides.tex",
+   "sha256": "f368a2c49698764a3303fdb363ae38e48498844022dc3fcb25da6b2e04ee0ce9",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "semioneside",
+   "file": "tl-semioneside.tex",
+   "source": "doc/latex/semioneside/example.tex",
+   "sha256": "78c82231ad7ab5dd5481322ae51da2be5a366de814380a42db698ed1f4a553c2",
+   "licence": "lppl"
+  },
+  {
+   "package": "semproc",
+   "file": "tl-semproc.tex",
+   "source": "doc/latex/semproc/example.tex",
+   "sha256": "300071bae72cd4e3dabe0fcf879ca916fc77e3030092ef788b71fd33efa424c4",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "semtex",
+   "file": "tl-semtex.tex",
+   "source": "doc/latex/semtex/semtex.tex",
+   "sha256": "7eafbd7bbbe9b3f87f6eb9610133d8a9fe3c1d104c0e619ea550ca680b7a2c35",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "seqcalc",
+   "file": "tl-seqcalc.tex",
+   "source": "doc/latex/seqcalc/seqcalc-doc.tex",
+   "sha256": "7153d886bdb349a2d5f8cd3d17534c6bbafeaa63b22306f21851d11fd3d804e3",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "serbian-apostrophe",
+   "file": "tl-serbian-apostrophe.tex",
+   "source": "doc/latex/serbian-apostrophe/serbian-apostrophe.tex",
+   "sha256": "e40d56d60443fab461f04b167e9478f3ba95b5d2bfe791540ebbaa53c5af650a",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "serbian-def-cyr",
+   "file": "tl-serbian-def-cyr.tex",
+   "source": "doc/latex/serbian-def-cyr/usage.tex",
+   "sha256": "a07c28bcd7129efda12b70d283502fa69887ff36d238cab202850755bf861da5",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "serbian-lig",
+   "file": "tl-serbian-lig.tex",
+   "source": "doc/latex/serbian-lig/serbian-lig.tex",
+   "sha256": "2bdf2709fb7c1e9d30ece26b8b724be436d12627c26d4a4a4b94978855330808",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "sf298",
+   "file": "tl-sf298.tex",
+   "source": "doc/latex/sf298/sample298.tex",
+   "sha256": "e8ed49641bddf965564c1196e6b1c202a9eb95b416cbd88fda61de82a0d5abbc",
+   "licence": "lppl1.2"
+  },
+  {
+   "package": "shadethm",
+   "file": "tl-shadethm.tex",
+   "source": "doc/latex/shadethm/shadetest.tex",
+   "sha256": "8189c730b83e79f5fbbb3300e0e175cb6e0ec9cd099c6332011de7d4e1eb8862",
+   "licence": "lppl"
+  },
+  {
+   "package": "shadow",
+   "file": "tl-shadow.tex",
+   "source": "doc/latex/shadow/shadow-doc.tex",
+   "sha256": "3548b029bd0b64f8b181c7bbf749d40c644328f814c22f2051568a25811a1533",
+   "licence": "lppl"
+  },
+  {
+   "package": "shadowtext",
+   "file": "tl-shadowtext.tex",
+   "source": "doc/latex/shadowtext/shadowtext.tex",
+   "sha256": "30ecd30c28186a04ee569196e0dbac3b95e6250bc53cafa6eae813f410aaa3c6",
+   "licence": "lppl"
+  },
+  {
+   "package": "shipunov",
+   "file": "tl-shipunov.tex",
+   "source": "doc/latex/shipunov/etiketka-ex1-en.tex",
+   "sha256": "3622638f849604b0b49f33656364d69d9e22d6e6c5787f0a92f293bcfdc73579",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "showtags",
+   "file": "tl-showtags.tex",
+   "source": "doc/latex/showtags/showtags-doc.tex",
+   "sha256": "511bba7be81f776fa81ced75bd1c30af11c9cad4d57670a35bbb12538fa8cc59",
+   "licence": "pd"
+  },
+  {
+   "package": "simplecd",
+   "file": "tl-simplecd.tex",
+   "source": "doc/latex/simplecd/examples.tex",
+   "sha256": "216342fa502d9eeb49b469523b5a13bff332d46b431a8fe1b485bffa188d8260",
+   "licence": "lppl1.2"
+  },
+  {
+   "package": "simplecv",
+   "file": "tl-simplecv.tex",
+   "source": "doc/latex/simplecv/testcv.tex",
+   "sha256": "cb961469bb9b9bca5f10272ea8b752c7e0a48ff01664e1ded340038c72dd6036",
+   "licence": "lppl"
+  },
+  {
+   "package": "simpleoptics",
+   "file": "tl-simpleoptics.tex",
+   "source": "doc/latex/simpleoptics/simpleoptics.tex",
+   "sha256": "c68b859fe806e61e2bc4676175315e44c20ca9f795ba8e77ab7ae1a00ed21a44",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "simplex",
+   "file": "tl-simplex.tex",
+   "source": "doc/latex/simplex/simplex.tex",
+   "sha256": "4d2bb5988aaff8adaecacfed787cb1d4654523e00cc66c74e7a81a53b0ccab1a",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "skeldoc",
+   "file": "tl-skeldoc.tex",
+   "source": "doc/latex/skeldoc/skeldoc.tex",
+   "sha256": "da8e5636fbe5b37925a4b43a674bbf86ef0a205a10eab19938d523e694efbd56",
+   "licence": "mit"
+  },
+  {
+   "package": "slantsc",
+   "file": "tl-slantsc.tex",
+   "source": "doc/latex/slantsc/testslantsc.tex",
+   "sha256": "eec542b3b73db767a0b6823ff7aa398297d9540edcd1ad84fe4a47e66cdeb296",
+   "licence": "lppl"
+  },
+  {
+   "package": "smalltableof",
+   "file": "tl-smalltableof.tex",
+   "source": "doc/latex/smalltableof/smalltableof-doc-fr.tex",
+   "sha256": "6e468e2e6011be7698cfe9e260d465f7342933d0431557ab9093d327b7ccfe34",
+   "licence": "lppl"
+  },
+  {
+   "package": "smartref",
+   "file": "tl-smartref.tex",
+   "source": "doc/latex/smartref/smartref-doc.tex",
+   "sha256": "8bf6a4476304deb0e61efdf394c165182c983844600ff473c00ec2c564bd28c2",
+   "licence": "lppl"
+  },
+  {
+   "package": "spotcolor",
+   "file": "tl-spotcolor.tex",
+   "source": "doc/latex/spotcolor/readme.tex",
+   "sha256": "0f581f6c14a887a11addf123bafadc1df3bb45e21933c431345728267dc49b03",
+   "licence": "lppl"
+  },
+  {
+   "package": "sslides",
+   "file": "tl-sslides.tex",
+   "source": "doc/latex/sslides/land-sample-slide.tex",
+   "sha256": "3e7b361d32451d7ab20fd5b13501aee65a4a687f5aaa5c2c94a52dc3001d4d86",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "stage",
+   "file": "tl-stage.tex",
+   "source": "doc/latex/stage/stage-documentation.tex",
+   "sha256": "53fe755381510ed70dba70466dbf245c94eccce620ca4dd2aeadeb0d2a6a861c",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "statex",
+   "file": "tl-statex.tex",
+   "source": "doc/latex/statex/statex-example.tex",
+   "sha256": "f00ecbed16c5847e1b60924a0887a0256d3f9ac66b627e98068602c7e6471d6d",
+   "licence": "lppl"
+  },
+  {
+   "package": "statex2",
+   "file": "tl-statex2.tex",
+   "source": "doc/latex/statex2/statex2-example.tex",
+   "sha256": "7d9901e3aa06b4f98f44d6b80e0479155e9c77952b4f9ae40df68a1a20d44aaf",
+   "licence": "lppl"
+  },
+  {
+   "package": "stdpage",
+   "file": "tl-stdpage.tex",
+   "source": "doc/latex/stdpage/stdpage-test.tex",
+   "sha256": "916271c90650efc810bffddb127d857233a2daa74fa8b47dfbd3ffdbe835eac7",
+   "licence": "lppl1.2"
+  },
+  {
+   "package": "steinmetz",
+   "file": "tl-steinmetz.tex",
+   "source": "doc/latex/steinmetz/steinmetz-test.tex",
+   "sha256": "ec1db95e566b84ff5ad2e1971e7a9e0541064e57c63d678613d9ab0fbbc18e85",
+   "licence": "lppl"
+  },
+  {
+   "package": "struktex",
+   "file": "tl-struktex.tex",
+   "source": "doc/latex/struktex/struktex-test-1.tex",
+   "sha256": "dacafc50ee6caf4f713ac03fde69b1e75aa10b333722ef3659e874469143ff8c",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "subeqn",
+   "file": "tl-subeqn.tex",
+   "source": "doc/latex/subeqn/subeqn-sample.tex",
+   "sha256": "cec1b5382183a84e9c34fc003977dd014e6e6f1403779798d0d8d8b801aaa0cd",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "subfigmat",
+   "file": "tl-subfigmat.tex",
+   "source": "doc/latex/subfigmat/subfigmat-doc.tex",
+   "sha256": "91e21e2f2dc453825aa7ec66930717df00bd2e4e3cec3d2035605ead68ec28dd",
+   "licence": "lppl"
+  },
+  {
+   "package": "substr",
+   "file": "tl-substr.tex",
+   "source": "doc/latex/substr/testsubstr.tex",
+   "sha256": "5f9d195ec35152e1ccf6566763c1ef4bc41711b4421b06a21282b66eece7e4ae",
+   "licence": "lppl1"
+  },
+  {
+   "package": "subsupscripts",
+   "file": "tl-subsupscripts.tex",
+   "source": "doc/latex/subsupscripts/SubSupScripts.tex",
+   "sha256": "cf0d3c88a2a115180665a64bd0412892d66341d5f785936cc4426b2d8d32626d",
+   "licence": "lppl"
+  },
+  {
+   "package": "superiors",
+   "file": "tl-superiors.tex",
+   "source": "doc/latex/superiors/footsnippet4.tex",
+   "sha256": "bf9ab287148cec30000bb506eae852e1504e8d426f2e73753a65e15ba00079dc",
+   "licence": "lppl"
+  },
+  {
+   "package": "suppose",
+   "file": "tl-suppose.tex",
+   "source": "doc/latex/suppose/suppose-doc.tex",
+   "sha256": "f12848b22af95d1de59100dd7982597eb841be7734b25186caea90ccf9539718",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "syllogism",
+   "file": "tl-syllogism.tex",
+   "source": "doc/latex/syllogism/Examples.tex",
+   "sha256": "004f408f80a8b860b717f90068764e15c0e6176d16a5001a4d64e8563187f8f9",
+   "licence": "lppl"
+  },
+  {
+   "package": "synthslant",
+   "file": "tl-synthslant.tex",
+   "source": "doc/latex/synthslant/synthslant-minimal-test.tex",
+   "sha256": "028091cbd39b8db6717ea17994283fde634dd71b63bceafef212eebf7d9abc2c",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "tableof",
+   "file": "tl-tableof.tex",
+   "source": "doc/latex/tableof/tableoftest.tex",
+   "sha256": "4909cbeb9072ca0e0d19663a1460600a96159cb9fffcde1a8d92cdf99fd6c57e",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "tabto-ltx",
+   "file": "tl-tabto-ltx.tex",
+   "source": "doc/latex/tabto-ltx/tabto-doc.tex",
+   "sha256": "0bb71233fe33742d4d3392d5cd19c52191f905d57085726da3cd4f294bbba15d",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "talk",
+   "file": "tl-talk.tex",
+   "source": "doc/latex/talk/simple-example.tex",
+   "sha256": "cc9a2b880d8b10f53aa724d8356145a8f79822b92fd9a808cab6affd97e0bf43",
+   "licence": "lppl"
+  },
+  {
+   "package": "tamefloats",
+   "file": "tl-tamefloats.tex",
+   "source": "doc/latex/tamefloats/fltfltdk.tex",
+   "sha256": "5964caeea6beefbe7c18dbe663ca07b17dcfa7241e306af976b3a1186f5bb8ad",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "tblr-extras",
+   "file": "tl-tblr-extras.tex",
+   "source": "doc/latex/tblr-extras/test-tblr-extras.tex",
+   "sha256": "6128ae9fef9cfc6a3f4510d8db22a8984af9174fd05143a35c9f459dfb650599",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "templates-fenn",
+   "file": "tl-templates-fenn.tex",
+   "source": "doc/latex/templates-fenn/vermerk.tex",
+   "sha256": "ec4d99dbe47f623dbc9c176782f0c97a8432b835505c290ee94802f5a75645f7",
+   "licence": "lppl"
+  },
+  {
+   "package": "tensind",
+   "file": "tl-tensind.tex",
+   "source": "doc/latex/tensind/tensind.tex",
+   "sha256": "58a53d3e057b19da6240d5079f6ca9908d05e9489b390573618fcda418ff9428",
+   "licence": "mit"
+  },
+  {
+   "package": "tex-label",
+   "file": "tl-tex-label.tex",
+   "source": "doc/latex/tex-label/tex-label-demo.tex",
+   "sha256": "2225ac09b5ed93c944d025e6e88970242de59c08605f64fafdb37cbd3b264d8f",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "thermodynamics",
+   "file": "tl-thermodynamics.tex",
+   "source": "doc/latex/thermodynamics/thermodynamics-examples.tex",
+   "sha256": "7e075da063e70107ae933ffa65ad629b399aac041400d9ddbe827f2c4ded0827",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "threeparttablex",
+   "file": "tl-threeparttablex.tex",
+   "source": "doc/latex/threeparttablex/threeparttablex.tex",
+   "sha256": "11a462eaf6531c6b183d409b2f8c441625024b09aae3fe524776d4b31acbbf08",
+   "licence": "lppl"
+  },
+  {
+   "package": "ticket",
+   "file": "tl-ticket.tex",
+   "source": "doc/latex/ticket/ex_marks.tex",
+   "sha256": "61cca370e3d8372247148f5f428c5b0740fd455c9717724b6182c336791d88ca",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "tikz-palattice",
+   "file": "tl-tikz-palattice.tex",
+   "source": "doc/latex/tikz-palattice/example1_linear.tex",
+   "sha256": "c75c48fb717a42231e95ce06cff26515fe72f2ce0c7f6a1cc878342b5fec8563",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "tikz-sfc",
+   "file": "tl-tikz-sfc.tex",
+   "source": "doc/latex/tikz-sfc/BeamerAnimation.tex",
+   "sha256": "cccb687c5d39e2e8b0b6d4b98371a901df03c9604e25f38b7134df251893b8e7",
+   "licence": "lppl1"
+  },
+  {
+   "package": "tikz-trackschematic",
+   "file": "tl-tikz-trackschematic.tex",
+   "source": "doc/latex/tikz-trackschematic/tikz-trackschematic-examples/minimal_working_example.tex",
+   "sha256": "5e05390dd294e7a19c026dfba3a2a05473d79d2f186b5cb13499d66a3ad75436",
+   "licence": "isc"
+  },
+  {
+   "package": "tikzpackets",
+   "file": "tl-tikzpackets.tex",
+   "source": "doc/latex/tikzpackets/tikzPackets.tex",
+   "sha256": "d8de50ed4755030a1cfb063fdb87580a5bb1d27624736caa59a969167e837f3e",
+   "licence": "mit"
+  },
+  {
+   "package": "tikzposter",
+   "file": "tl-tikzposter.tex",
+   "source": "doc/latex/tikzposter/tikzposter-example.tex",
+   "sha256": "5a4e10ded7fca561845720d3c924a13e8f3f1fd3d8a9cb34c4e771fbd68b16e4",
+   "licence": "lppl1.2"
+  },
+  {
+   "package": "timing-diagrams",
+   "file": "tl-timing-diagrams.tex",
+   "source": "doc/latex/timing-diagrams/diagrams-examples.tex",
+   "sha256": "b7204c3406bb28c9431dfa96c3f9680a967d9bfc4271e91c6272df626039699f",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "tiscreen",
+   "file": "tl-tiscreen.tex",
+   "source": "doc/latex/tiscreen/tiscreen-doc.tex",
+   "sha256": "574eed2d0072e0e9876799fb05656a2d3a394635378ee7ed8bed1bdaa255ea38",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "tkz-berge",
+   "file": "tl-tkz-berge.tex",
+   "source": "doc/latex/tkz-berge/examples/latex/Grid.tex",
+   "sha256": "a478b4eacdadc3387e4cb2449700d78381a4690f5e22d214e188da13d56e5817",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "tkz-graph",
+   "file": "tl-tkz-graph.tex",
+   "source": "doc/latex/tkz-graph/test-graph.tex",
+   "sha256": "043411169f9682759242e58e8ca2633e18135e337f4a7c179c11c69cf57e7275",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "tokenizer",
+   "file": "tl-tokenizer.tex",
+   "source": "doc/latex/tokenizer/tokenizer.tex",
+   "sha256": "d4baa7176d72c5ebbfdfbe6c3fc55f197ac52074093b60f33370a7676c619845",
+   "licence": "lppl"
+  },
+  {
+   "package": "trajan",
+   "file": "tl-trajan.tex",
+   "source": "doc/latex/trajan/trytrajan.tex",
+   "sha256": "bae7a6c8c09f07d770f4c34ef9ad2edcf4518f67a52407b81ebb9db7d6541210",
+   "licence": "lppl"
+  },
+  {
+   "package": "tram",
+   "file": "tl-tram.tex",
+   "source": "doc/latex/tram/tram-doc.tex",
+   "sha256": "07dc0d534a9f79a8e4411969ec0836601dbb072f197daaef727288dabecc7faf",
+   "licence": "lppl"
+  },
+  {
+   "package": "treesvr",
+   "file": "tl-treesvr.tex",
+   "source": "doc/latex/treesvr/treedoc.tex",
+   "sha256": "115087033a5dbffb6ef7cfc87178ac67a2cd5851ae7c5738f0541df261ac09e3",
+   "licence": "lppl1.2"
+  },
+  {
+   "package": "turnstile",
+   "file": "tl-turnstile.tex",
+   "source": "doc/latex/turnstile/turnstile_article.tex",
+   "sha256": "06eaae5f87c14906132dd86beed23d0a29bfe2476093509529bf7c331a11a7d5",
+   "licence": "lppl"
+  },
+  {
+   "package": "twoinone",
+   "file": "tl-twoinone.tex",
+   "source": "doc/latex/twoinone/twoinone.tex",
+   "sha256": "09e2e5de73c55a56f41c8f329de6edf75e1da625760ee69ee0d976e8509d88f2",
+   "licence": "pd"
+  },
+  {
+   "package": "type1cm",
+   "file": "tl-type1cm.tex",
+   "source": "doc/latex/type1cm/type1cm-doc.tex",
+   "sha256": "84af1ce0b5f2f6a9699a0dea83d2d9f942aa46afe7c9b7eaa80278c6755d2585",
+   "licence": "lppl"
+  },
+  {
+   "package": "typog",
+   "file": "tl-typog.tex",
+   "source": "doc/latex/typog/typog-minimal-test.tex",
+   "sha256": "1fafc9ebe275b26d0cba5398eae7d601f0bc317e6d32723a113b4a57ef1bc76d",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "typogrid",
+   "file": "tl-typogrid.tex",
+   "source": "doc/latex/typogrid/testtypogrid.tex",
+   "sha256": "d19f1c71f0232a0980500cc45b4df23ae88de668bd6803549104e819a4b949ee",
+   "licence": "lppl"
+  },
+  {
+   "package": "uantwerpendocs",
+   "file": "tl-uantwerpendocs.tex",
+   "source": "doc/latex/uantwerpendocs/uantwerpencoursetext-example.tex",
+   "sha256": "9789c21c4175174845cf73c20224f88b859c156d1e79abdedcc1f79ef5752a83",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "ucbthesis",
+   "file": "tl-ucbthesis.tex",
+   "source": "doc/latex/ucbthesis/ucbthesis.tex",
+   "sha256": "4d4cd87dafb5b457dbc52f61716fbd21dd8c9acb2b32d6fa0f8b3c05542df052",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "ucph-revy",
+   "file": "tl-ucph-revy.tex",
+   "source": "doc/latex/ucph-revy/Example.tex",
+   "sha256": "4920d4254a3601a528e9105c6c7d18aa1c7c8b19a5311eb8d1f5d470da73cca4",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "uebungsblatt",
+   "file": "tl-uebungsblatt.tex",
+   "source": "doc/latex/uebungsblatt/uebungsblatt-doc.tex",
+   "sha256": "decceb9e519b560ee7d4d5b4c23f3bd9d93ef520b2ec89e64f6e74ee192b9d24",
+   "licence": "lppl"
+  },
+  {
+   "package": "undolabl",
+   "file": "tl-undolabl.tex",
+   "source": "doc/latex/undolabl/undolabl-example.tex",
+   "sha256": "2e9ca0b7c096121027805995c9d3228932061af4cbbc10e985a02f06a5d9fb13",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "uni-titlepage",
+   "file": "tl-uni-titlepage.tex",
+   "source": "doc/latex/uni-titlepage/titlepage-JT-Aufsaetze.tex",
+   "sha256": "cfc50a8cb6e734159a00b268001f66e0ed9219d24898efc3e9d43851e182bee8",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "unifront",
+   "file": "tl-unifront.tex",
+   "source": "doc/latex/unifront/unifront-example.tex",
+   "sha256": "83ed39fa72d6a7acde4309763b5f9489ecae06cb853e8343a6b4f7e8ca83a3b2",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "unitn-bimrep",
+   "file": "tl-unitn-bimrep.tex",
+   "source": "doc/latex/unitn-bimrep/examples/example.tex",
+   "sha256": "9fd56dbf684bec99d13064d911996e445ef8c07d20745fbef701badd28869d47",
+   "licence": "mit"
+  },
+  {
+   "package": "univie-ling",
+   "file": "tl-univie-ling.tex",
+   "source": "doc/latex/univie-ling/templates/template-handout-english.tex",
+   "sha256": "2e4d0f28f1c5b4d6f9e6a2209e89ac24b8a9d68204dbf60a4deec1ae7aec3f65",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "uri",
+   "file": "tl-uri.tex",
+   "source": "doc/latex/uri/uri-example.tex",
+   "sha256": "9743bb4523034f3f0e04a0058a909f42e34d300c2b7ce95c86cd08f4fda343bd",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "uvaletter",
+   "file": "tl-uvaletter.tex",
+   "source": "doc/latex/uvaletter/demo/uvaletter-demo.tex",
+   "sha256": "ef10aae74b654410f031a401abcbc858ad0a525fc92ff90b8ea9c6a5309911ad",
+   "licence": "mit"
+  },
+  {
+   "package": "vcell",
+   "file": "tl-vcell.tex",
+   "source": "doc/latex/vcell/vcell.tex",
+   "sha256": "53848afad1fc803723afe5e493e86964c4422efa4c9c64858eefe50899506323",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "vdmlisting",
+   "file": "tl-vdmlisting.tex",
+   "source": "doc/latex/vdmlisting/vdmlisting.tex",
+   "sha256": "dd5eb2e53bad95b23e27dee7626f0203aa9114e7ca3f9786ae3535c32eafe7bf",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "venndiagram",
+   "file": "tl-venndiagram.tex",
+   "source": "doc/latex/venndiagram/samples/venn-sample.tex",
+   "sha256": "35f21e4b86f59f8fc0e970110120fba34f98c9e838ba09769e9d8cfe6d593851",
+   "licence": "lppl"
+  },
+  {
+   "package": "verbatimcopy",
+   "file": "tl-verbatimcopy.tex",
+   "source": "doc/latex/verbatimcopy/verbatimcopy.tex",
+   "sha256": "bd5c0b176198b95f6cf8e08225ab182d2cf3d2868c5a2978fecce25c69c67642",
+   "licence": "lppl"
+  },
+  {
+   "package": "verbdef",
+   "file": "tl-verbdef.tex",
+   "source": "doc/latex/verbdef/verbdef.tex",
+   "sha256": "23b83dfce7fdc633f6577a7cda338f4fd2b6195384573bd1e8369beb323fea02",
+   "licence": "lppl"
+  },
+  {
+   "package": "verifica",
+   "file": "tl-verifica.tex",
+   "source": "doc/latex/verifica/example3.tex",
+   "sha256": "76fb2d3d611d458b8cd450f8d0015ae39425c214ef7531eba43d7a4004ec2534",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "versions",
+   "file": "tl-versions.tex",
+   "source": "doc/latex/versions/versions-doc.tex",
+   "sha256": "aa4be38c32363575fd98a2d4c8370c89bebb28d11dc0d6f0867d9c53d848052a",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "vertbars",
+   "file": "tl-vertbars.tex",
+   "source": "doc/latex/vertbars/vertbars.tex",
+   "sha256": "8183457f4d6f559a64b96671cf49b4cf8601946eb106d5a10e866b3d2798c2f0",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "visualfaq-fr",
+   "file": "tl-visualfaq-fr.tex",
+   "source": "doc/latex/visualfaq-fr/source/fuzzytext.tex",
+   "sha256": "8fb1e07ff0a4e49484048d6a76b871a38e45dda17822251d8d89b3429a52bed9",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "vtable",
+   "file": "tl-vtable.tex",
+   "source": "doc/latex/vtable/vtable.tex",
+   "sha256": "641b0548d7cfa99c5631b739e2b7424117677523d8c721fa41e95de6cebd6915",
+   "licence": "mit"
+  },
+  {
+   "package": "warning",
+   "file": "tl-warning.tex",
+   "source": "doc/latex/warning/warning-doc.tex",
+   "sha256": "085faf6aec9feed60bfe20a97f1e777c6d6b79b62e61689ac36a2916ab134077",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "whatsnote",
+   "file": "tl-whatsnote.tex",
+   "source": "doc/latex/whatsnote/whatsnote-demo.tex",
+   "sha256": "93d9a8628018d2e9df55a223a0657f1a6a5fbc2481a79c1a0f834f65009ed191",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "wrapstuff-doc-en",
+   "file": "tl-wrapstuff-doc-en.tex",
+   "source": "doc/latex/wrapstuff-doc-en/wrapstuff-doc-en.tex",
+   "sha256": "ac696489836f292a27e1a84be6d4aedeeed802d8060eef69c903e5c69970fff3",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "writeongrid",
+   "file": "tl-writeongrid.tex",
+   "source": "doc/latex/writeongrid/WriteOnGrid-Milli-A4.tex",
+   "sha256": "dce577b55d56d11d7263174bf33c8c05848d525f689d040ed2f0a553d2447aa7",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "wsemclassic",
+   "file": "tl-wsemclassic.tex",
+   "source": "doc/latex/wsemclassic/wsemclassic-test.tex",
+   "sha256": "682c5f1c4f773dde16289ae5383c8b1c5681f8239b882066364c2f5f2e7091b2",
+   "licence": "bsd"
+  },
+  {
+   "package": "wtref",
+   "file": "tl-wtref.tex",
+   "source": "doc/latex/wtref/wtref.tex",
+   "sha256": "b6c8e1b79d4a5bc0ea7fa06694f7420103e247c6a3bc0b40d616e49add53d1ed",
+   "licence": "mit"
+  },
+  {
+   "package": "xassoccnt",
+   "file": "tl-xassoccnt.tex",
+   "source": "doc/latex/xassoccnt/xassoccnt_counterhierarchy_example.tex",
+   "sha256": "2359682002b036b44f4a77e20ee4e25316810a7797b2c30f2ef5e6a9cf30d4ee",
+   "licence": "lppl1.3"
+  },
+  {
+   "package": "xbmks",
+   "file": "tl-xbmks.tex",
+   "source": "doc/latex/xbmks/examples/doc2.tex",
+   "sha256": "3836db6ada757ffed639a1e9e5f3f06e93275077a8735fd7131cf912955cdb78",
+   "licence": "lppl1.2"
+  },
+  {
+   "package": "xfor",
+   "file": "tl-xfor.tex",
+   "source": "doc/latex/xfor/sample.tex",
+   "sha256": "2b4852f0c31578573975bd2697e8d355eabeb12ea3a3c1aca9880b5972ca533f",
+   "licence": "lppl"
+  },
+  {
+   "package": "xsim",
+   "file": "tl-xsim.tex",
+   "source": "doc/latex/xsim/examples/xsim.texsx-308883.tex",
+   "sha256": "06280df336b4672212174201c0e963ac8536eac4fae79de54194390ca9eceb4c",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "xsipa",
+   "file": "tl-xsipa.tex",
+   "source": "doc/latex/xsipa/xsipa_doc.tex",
+   "sha256": "ae6bf4cb73550bdc69b0f6562528007adc6ee5c240e3f801e69018624f7951d1",
+   "licence": "lppl1.3c"
+  },
+  {
+   "package": "yplan",
+   "file": "tl-yplan.tex",
+   "source": "doc/latex/yplan/yplan00a.tex",
+   "sha256": "699f4466e218a2583667ce34d4db4d34ce72e3562b63fb91b97266ed6d570b5c",
+   "licence": "lppl"
+  },
+  {
+   "package": "zebra-goodies",
+   "file": "tl-zebra-goodies.tex",
+   "source": "doc/latex/zebra-goodies/zebra-goodies-demo-twocol.tex",
+   "sha256": "ef79a8c2cf057321c5fa94dacb01e2a91cee8521fcd01a83282885f83a84928c",
+   "licence": "lppl1.3c"
+  }
+ ],
+ "skipped": []
+}

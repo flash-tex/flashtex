@@ -56,6 +56,10 @@ pub enum Format {
     /// `cmap files` (`CMAPFONTS`): PostScript CMaps, for xdvipdfmx's
     /// `pdf:tounicode` special (crates/flashtex-xetex).
     Cmap,
+    /// `PostScript header` (`kpse_tex_ps_header_format`): dvips's
+    /// `header=` files, for xdvipdfmx's PSTricks support
+    /// (crates/flashtex-xetex).
+    PsHeader,
 }
 
 impl Format {
@@ -80,6 +84,7 @@ impl Format {
             Format::Ist => "ist",
             Format::Pict => "graphic/figure",
             Format::Cmap => "cmap files",
+            Format::PsHeader => "PostScript header",
         }
     }
 
@@ -104,6 +109,7 @@ impl Format {
             Format::Ist,
             Format::Pict,
             Format::Cmap,
+            Format::PsHeader,
         ]
     }
 
@@ -2485,6 +2491,27 @@ mod tests {
         r.set_make_tex_discard_errors(false);
         assert!(!r.make_tex_discard_errors(), "the instance, set again");
         assert!(!super::kpathsea_make_tex_discard_errors(), "the next one");
+    }
+
+    /// A name kpathsea declines to give an mktex script (tex-make.c: a
+    /// space, as in a system font's name that fontspec tries as a TFM) runs
+    /// no script, so the lookup is no external effect: TeX Live 2026's
+    /// `xetex` with `\font\x="TeX Gyre Prob3x"` prints no `Running
+    /// mktextfm` and writes no missfont.log. Reported as one, it made
+    /// every page checkpoint after such a lookup unusable.
+    #[cfg(feature = "kpathsea")]
+    #[test]
+    fn a_name_kpathsea_gives_no_script_is_no_mktex_run() {
+        use super::{FileResolver, Format, KpathseaResolver};
+        let Some(bin) = super::find_texlive_bin() else {
+            return;
+        };
+        let mut r = KpathseaResolver::for_texlive(&bin, "xelatex", "xetex");
+        assert_eq!(
+            r.find_ex("TeX Gyre Prob3x", Format::Tfm, true),
+            (None, false)
+        );
+        assert_eq!(r.find_ex("-Prob3x", Format::Tfm, true), (None, false));
     }
 
     /// Instances started at the same time in several threads (two documents
