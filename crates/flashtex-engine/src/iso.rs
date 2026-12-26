@@ -180,6 +180,15 @@ fn garbage<S: Space>(
     let mut todo: Vec<(i32, i32)> = vec![];
     // (`why_p`: say why that cell is live)
     let mut parent: HashMap<i32, (i32, String)> = HashMap::new();
+    // `intr_pre` holds `eqtb` words, pointers among them, but is read only
+    // for an entry the recording in progress wrote (`rec_read`, after
+    // `rec_write` set it): dead while none is in progress, which
+    // `S_REC_SLOT` = 0 says (`incr::dead_word`'s rule for its words). Its
+    // 630,000 words were most of the scan: 18 M instructions of the old
+    // state's and 5 M of the live one's in each convergence test on
+    // full-1000's late pages, which found nothing there.
+    let rec_idle =
+        s.l.intr_state != usize::MAX && s.i32_at(s.l.intr_state, crate::intrinsics::REC_SLOT) == 0;
     let mark = |p: i32,
                 span: i32,
                 from: i32,
@@ -200,7 +209,12 @@ fn garbage<S: Space>(
         // `ROOT_SCALARS`, and those it holds dead, `DEAD_SCALARS`; the
         // others hold integers, and a counter equal to a cell's address,
         // `max_param_stack` = 79, made every cell after it live)
-        if r.name == "mem" || r.name == "(scalars)" || walked_region(r.name) || plain_data(r.name) {
+        if r.name == "mem"
+            || r.name == "(scalars)"
+            || walked_region(r.name)
+            || plain_data(r.name)
+            || (r.name == "intr_pre" && rec_idle)
+        {
             continue;
         }
         let end = scanned_bytes(r, s);
@@ -5207,6 +5221,40 @@ mod tests {
             assert!(!bit(&dead, p), "cell {p} is live (pdf_mem -> 9500 -> 3000)");
         }
         assert!(bit(&dead, 4000), "the unrelated node is still dead");
+    }
+
+    /// `intr_pre` (what an `eqtb` entry held before the recording in
+    /// progress wrote it) keeps the cells it points at live only while a
+    /// recording is in progress: it is read only then, for an entry that
+    /// recording wrote (`S_REC_SLOT`, element 1 of `intr_state`, is 0 when
+    /// none is).
+    #[test]
+    fn intr_pre_keeps_cells_live_only_while_recording() {
+        let (mut w, mut l, mut regions) = dead_space();
+        let (state, pre) = (STACK + 64, STACK + 128);
+        l.intr_state = state;
+        regions.push(crate::arena::RegionInfo {
+            name: "intr_state",
+            off: state,
+            bytes: 64,
+            elem: 4,
+        });
+        regions.push(crate::arena::RegionInfo {
+            name: "intr_pre",
+            off: pre,
+            bytes: 64,
+            elem: 8,
+        });
+        w.put(3000, hh(10, 9, NULL));
+        w.put(3001, halves(NULL, 0));
+        // intr_pre[1]: an equiv pointing at 3000
+        w.0.insert(pre + 8, halves(3000, 0));
+        let slot_word = state + crate::intrinsics::REC_SLOT * 4;
+        for (slot, live) in [(0u64, false), (7, true)] {
+            w.0.insert(slot_word & !7, slot << ((slot_word & 7) * 8));
+            let dead = dead_of(&w, &l, &regions, &[3000, 3001]);
+            assert_eq!(!bit(&dead, 3000), live, "recording slot {slot}");
+        }
     }
 
     /// `pdf_mem` is scanned up to `pdf_mem_ptr` only (`scanned_bytes`): a
