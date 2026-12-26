@@ -147,7 +147,8 @@ final class EngineV3RealDocTypingTests: XCTestCase {
             ["keys": keys.count, "wanted": wanted, "key_to_storage_ms": MainThreadStall.stats(keys.map(\.ms)),
              "not_in_storage": keys.filter { !$0.inStorage }.count, "main": report.summary,
              "key_to_commit_ms": MainThreadStall.stats(pixels.map(\.ms)),
-             "offscreen": offscreen, "unchanged": unchanged, "pending": pending]
+             "offscreen": offscreen, "unchanged": unchanged, "pending": pending,
+             "stages": EngineV3Latency.stageStats(pixels)]
         }
     }
 
@@ -186,6 +187,46 @@ final class EngineV3RealDocTypingTests: XCTestCase {
             print("RealDocTyping \(name): " + String(decoding: d, as: UTF8.self))
         }
         return phase
+    }
+
+    /// `FLASHTEX_REALDOC_SCROLL=<seconds>` (reported, not gated): once the first compile has
+    /// settled, scrolls the preview down and back at `FLASHTEX_REALDOC_SCROLL_SPEED` pt/s (default
+    /// 2400) in 8 ms steps from main, as a trackpad does, and prints main's turns, the longest
+    /// scroll step and the tile jobs (all off main), like `EngineV3ScrollBench` but in the
+    /// off-screen hosted window.
+    private func scrollPhase(_ seconds: Double, session s: EngineV3Session) async throws {
+        let e = ProcessInfo.processInfo.environment
+        let speed = e["FLASHTEX_REALDOC_SCROLL_SPEED"].flatMap(Double.init) ?? 2400
+        guard let pages = s.view, let scroll = pages.enclosingScrollView else { XCTFail("scroll: no preview"); return }
+        let clip = scroll.contentView
+        EngineV3TileGrid.resetCounters()
+        let monitor = MainThreadStallMonitor()
+        monitor.start()
+        var steps: [Double] = []
+        var direction: CGFloat = 1
+        var last = MainThreadStall.nowNs()
+        let end = last + UInt64(seconds * 1e9)
+        while MainThreadStall.nowNs() < end {
+            try await Task.sleep(nanoseconds: 8_000_000)
+            let now = MainThreadStall.nowNs()
+            let dt = Double(now &- last) / 1e9
+            last = now
+            let live = s.view ?? pages
+            let maxY = max(0, live.frame.height - clip.bounds.height)
+            var y = clip.bounds.origin.y + direction * CGFloat(speed * dt)
+            if y >= maxY { y = maxY; direction = -1 } else if y <= 0 { y = 0; direction = 1 }
+            let t0 = MainThreadStall.nowNs()
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+            scroll.reflectScrolledClipView(clip)
+            steps.append(Double(MainThreadStall.nowNs() &- t0) / 1e6)
+        }
+        let report = monitor.stop()
+        let summary: [String: Any] = ["seconds": seconds, "speed": speed, "steps": steps.count, "scroll_step_ms": MainThreadStall.stats(steps),
+                                      "main": report.summary, "tile_jobs_off_main": EngineV3TileGrid.jobs, "tile_job_ms_max": EngineV3TileGrid.maxJobMs,
+                                      "tiled": pages.tiled, "pages": s.pageCount]
+        if let d = try? JSONSerialization.data(withJSONObject: summary, options: [.sortedKeys]) {
+            print("RealDocTyping scroll: " + String(decoding: d, as: UTF8.self))
+        }
     }
 
     /// The budget: one frame (`MainThreadStall.frameMs`), or `FLASHTEX_REALDOC_STALL_MS` (the PR
@@ -346,6 +387,8 @@ final class EngineV3RealDocTypingTests: XCTestCase {
         try await waitUntil("the first compile settled", timeout: 1800) { !s.compiling && s.pageCount > 0 }
         try await Task.sleep(nanoseconds: 500_000_000)
         print("RealDocTyping after the first compile: pages \(s.pageCount), status \(s.statusNote)")
+
+        if let seconds = e["FLASHTEX_REALDOC_SCROLL"].flatMap(Double.init), seconds > 0 { try await scrollPhase(seconds, session: s) }
 
         // late: typing at the late page, each key a compile there; timed until it settles. The
         // preview shows the caret's page, as when the user types where they look (caret follow
