@@ -1018,6 +1018,7 @@ mod tests {
                 digest: std::sync::OnceLock::new(),
                 forms_at: 0,
                 replay: None,
+                pdf: Default::default(),
                 glyph_use: Default::default(),
             };
             send_page(&mut out, &b, |_, _, _| None);

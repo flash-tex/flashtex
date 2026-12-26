@@ -384,6 +384,9 @@ pub struct Built {
     /// that converges with this one builds it again into its own document
     /// (`crate::conv`, `out::replay_page`).
     pub replay: Option<std::sync::Arc<Replay>>,
+    /// A page: its content stream as the last PDF written of it made it,
+    /// for a later PDF to take where it holds (`pdf::PdfMemo`).
+    pub pdf: super::pdf::PdfMemo,
     /// The glyphs it draws by font, once read ([`Built::glyph_use`]).
     pub glyph_use: GlyphUse,
 }
