@@ -325,5 +325,11 @@ were not differences between the runs.
   source position differs". `iso.rs` (`roots`) gives, use by use, why nothing reads it before
   writing it. The convergence test shares the comparison, so it converges sooner too.
 
-Tests: `a_revalidation_holds_from_a_page_before_the_read` (both parities) and
+With only those two, P0 stayed a page early for one parity, and every key in such a chapter
+typeset that page before the comparison (on the ×2 book's modular-arithmetic chapter 572 M
+instructions a key instead of 316 M; before, the failed first key had left checkpoints there).
+Retention (`thin`) now keeps the page checkpoint just before each read point, as it keeps the
+read point: the two are used together. It does not depend on the parity any more.
+
+Tests: `a_far_revalidation_starts_at_the_page_before_the_read` (both parities) and
 `a_running_heads_template_on_a_scratch_head_does_not_hold_convergence`.

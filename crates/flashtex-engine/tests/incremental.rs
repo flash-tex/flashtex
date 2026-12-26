@@ -13482,8 +13482,8 @@ fn attend_host(
     for (n, t) in &files {
         std::fs::write(dir.join(n), t).unwrap();
     }
-    // (one page checkpoint in two but at the cursor)
-    // (and no checkpoint by the clock: at shipouts and reads)
+    // (one page checkpoint in two but at the cursor, and none by the clock:
+    // at shipouts and reads)
     let mut vars = vec![
         ("FLASHTEX_DENSE", "1"),
         ("FLASHTEX_FAR", "2"),
@@ -13491,7 +13491,8 @@ fn attend_host(
         ("FLASHTEX_TIMED_S", "0"),
     ];
     vars.extend(extra_env);
-    let mut h = Host::start_env(e, &dir, &vars);
+    let err = std::fs::File::create(dir.with_extension("err")).unwrap();
+    let mut h = Host::start_full(e, &dir, &[], &vars, err.into());
     for _ in 0..5 {
         if h.cmd("compile").contains("\"mode\":\"unchanged\"") {
             break;
@@ -13510,20 +13511,27 @@ fn attend_edit(e: &Env, h: &mut Host, dir: &Path, text: &str, what: &str) -> Str
     r
 }
 
-/// Far from the last edit retention keeps one page checkpoint in two, so the
-/// restart point before `\include`'s read of the chapter's size is a page
-/// earlier for one parity of the chapter's first page. That page's shipout
-/// comes before the read point, and must not end the comparison there: the
-/// first key in Infinite Descent's section on random variables typeset 16
-/// pages for it (lane inf-first).
+/// The first key in a chapter far from the last edit, where retention keeps
+/// one page checkpoint in two: the comparison at `\include`'s read of the
+/// chapter's size holds (it used to stop at the shipout before the read when
+/// the run started a page earlier: 16 pages typeset for the first key in
+/// *Infinite Descent*'s section on random variables, lane INF-FIRST), and
+/// its run starts at the page checkpoint just before the read, kept for
+/// either parity of the chapter's first page: from the page before, every
+/// key in the chapter typeset that page too.
 #[test]
-fn a_revalidation_holds_from_a_page_before_the_read() {
+fn a_far_revalidation_starts_at_the_page_before_the_read() {
     let Some(e) = env() else {
         common::no_texlive();
         return;
     };
     for extra in 0..2 {
-        let (mut h, dir, ch3) = attend_host(&e, &format!("reval-far-{extra}"), extra, &[]);
+        let (mut h, dir, ch3) = attend_host(
+            &e,
+            &format!("reval-far-{extra}"),
+            extra,
+            &[("FLASHTEX_INCR_DEBUG", "1")],
+        );
         let text = ch3.replacen("paragraph 75 with", "paragraph 75 withx", 1);
         let r = attend_edit(&e, &mut h, &dir, &text, "the first key");
         assert_eq!(field(&r, "revalidated"), "true", "extra {extra}: {r}");
@@ -13531,6 +13539,21 @@ fn a_revalidation_holds_from_a_page_before_the_read() {
             field(&r, "revalidated_at_read"),
             "true",
             "extra {extra}: {r}"
+        );
+        // "revalidation window: restart C (page N), compare at C (a read
+        // point after page N), ...": the window the comparison held in
+        let log = std::fs::read_to_string(dir.with_extension("err")).unwrap();
+        let held = log.split("revalidation at the read point").next().unwrap();
+        let window = held.rsplit("revalidation window: ").next().unwrap();
+        let page = |after: &str| -> usize {
+            let at = window.find(after).unwrap_or_else(|| panic!("{window}")) + after.len();
+            let digits = window[at..].split(')').next().unwrap();
+            digits.parse().unwrap()
+        };
+        assert_eq!(
+            page("(page "),
+            page("(a read point after page "),
+            "extra {extra}: {window}"
         );
     }
 }
