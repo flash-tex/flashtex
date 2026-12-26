@@ -253,17 +253,22 @@ public struct EditorColorTheme: Equatable, Sendable, Identifiable {
     public struct Legibility: Sendable {
         /// Text on the ground, on the current line and in the gutter.
         public var text: Double
-        /// Text on a selection or a matching bracket.
+        /// Plain text on a selection, and brackets on their match.
         public var textOnBands: Double
-        /// The most the selection band stands out from the ground. Every syntax
-        /// colour has to read on it, so a stronger band washes all of them out.
+        /// Syntax colours on a selection. Less than plain text needs (never
+        /// under 3:1): a selection is brief, and has to be easy to see. Asking
+        /// for 4.5:1 on a dark one would wash every syntax colour out.
+        public var syntaxOnSelection: [Variant: Double]
+        /// The most the selection band stands out from the ground.
         public var selection: [Variant: Double]
         public var bracketMatch: Double
 
         /// WCAG AA for text, in every built-in theme.
-        public static let standard = Legibility(text: 4.5, textOnBands: 4.5, selection: [.light: 1.35, .dark: 1.42], bracketMatch: 1.6)
+        public static let standard = Legibility(text: 4.5, textOnBands: 4.5, syntaxOnSelection: [.light: 4.5, .dark: 3.55],
+                                                selection: [.light: 1.35, .dark: 1.8], bracketMatch: 1.6)
         /// With the system's Increase Contrast on.
-        public static let increased = Legibility(text: 7, textOnBands: 4.5, selection: [.light: 1.6, .dark: 1.8], bracketMatch: 1.8)
+        public static let increased = Legibility(text: 7, textOnBands: 4.5, syntaxOnSelection: [.light: 4.5, .dark: 4],
+                                                 selection: [.light: 1.6, .dark: 2], bracketMatch: 1.8)
     }
 
     /// `self` with its text colours darkened (light) or lightened (dark) until
@@ -283,13 +288,12 @@ public struct EditorColorTheme: Equatable, Sendable, Identifiable {
             if let band = p[.bracketMatch] {
                 p[.bracketMatch] = band.composited(over: ground).tint(over: ground, contrastAtMost: l.bracketMatch)
             }
-            let selected = accentSelection.contains(variant)
-                ? (color: ground, minimum: l.textOnBands * l.selection[variant]!)
-                : (color: p[.selection] ?? ground, minimum: l.textOnBands)
-            let grounds = [(color: ground, minimum: l.text), (color: line, minimum: l.text), selected]
+            let accented = accentSelection.contains(variant)
             for role in Role.syntaxRoles + [.foreground, .conceal] {
                 let matched = Self.bracketRoles.contains(role) ? [(color: p[.bracketMatch] ?? ground, minimum: l.textOnBands)] : []
-                p[role] = p[role]?.readable(on: grounds + matched)
+                let onSelection = role == .foreground ? l.textOnBands : l.syntaxOnSelection[variant]!
+                let selected = accented ? (color: ground, minimum: onSelection * l.selection[variant]!) : (color: p[.selection] ?? ground, minimum: onSelection)
+                p[role] = p[role]?.readable(on: [(color: ground, minimum: l.text), (color: line, minimum: l.text), selected] + matched)
             }
             let gutter = p[.gutterBackground]?.composited(over: ground) ?? ground
             p[.gutterText] = p[.gutterText]?.readable(on: [(color: gutter, minimum: l.text)])
