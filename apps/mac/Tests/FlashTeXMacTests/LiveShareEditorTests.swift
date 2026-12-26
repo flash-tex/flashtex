@@ -31,10 +31,10 @@ final class LiveShareEditorTests: XCTestCase {
         var body: some View {
             SourceEditorView(text: Binding(get: { model.activeText }, set: { model.updateActiveText($0) }),
                              selection: model.selection, pendingEdit: model.pendingEdit,
-                             onCaretChange: { model.caretUTF16 = $0 },
-                             onSelectionChange: { model.caretLengthUTF16 = $0.length },
                              editorLink: model.editorLink,
                              documentID: model.editorDocumentIdentity,
+                             onCaretChange: { model.caretUTF16 = $0 },
+                             onSelectionChange: { model.caretLengthUTF16 = $0.length },
                              onEditApplied: { model.editApplied($0, newText: $1) },
                              autoClosePairs: ["{"],
                              liveShare: link)
