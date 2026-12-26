@@ -962,6 +962,39 @@ impl<M: Metrics> Builder<'_, M> {
                 };
                 self.xtx_transform([sx, 0.0, 0.0, sy]);
             }
+            b"bscale" => {
+                // spc_handler_xtx_bscale: the slot taken before the numbers
+                // are read
+                let depth = self.doc.scale_depth + 1;
+                self.doc.scale_depth = depth;
+                if self.doc.scale_factors.len() < depth {
+                    self.doc.scale_factors.resize(depth, (0.0, 0.0));
+                }
+                let (Some(sx), Some(sy)) = (p.number(), p.number()) else {
+                    self.doc.diag(format!("bad `x:{}'", lossy(r)));
+                    return;
+                };
+                if sx.abs() < 1e-7 || sy.abs() < 1e-7 {
+                    self.doc.diag(format!("bad `x:{}'", lossy(r)));
+                    return;
+                }
+                self.doc.scale_factors[depth - 1] = (1.0 / sx, 1.0 / sy);
+                self.xtx_transform([sx, 0.0, 0.0, sy]);
+            }
+            b"escale" => {
+                // spc_handler_xtx_escale: the last factors undone. With
+                // none taken dvipdfmx reads before its array; TeX Live
+                // 2026 measurably gets zeros there, a matrix it refuses
+                // (no `cm`) but whose point it fixes.
+                let (fx, fy) = match self.doc.scale_depth.checked_sub(1) {
+                    Some(depth) => {
+                        self.doc.scale_depth = depth;
+                        self.doc.scale_factors[depth]
+                    }
+                    None => (0.0, 0.0),
+                };
+                self.xtx_transform([fx, 0.0, 0.0, fy]);
+            }
             b"rotate" => {
                 let Some(a) = p.number() else {
                     self.doc.diag(format!("bad `x:{}'", lossy(r)));
