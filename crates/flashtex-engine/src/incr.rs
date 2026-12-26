@@ -731,6 +731,11 @@ struct Obs {
     /// The previous run's page frames, and the first page of this run
     /// whose frame differs (`Report::edited`).
     old_frames: Vec<[u64; 2]>,
+    /// The previous run is an unfinished one (`Session::unfinished`): its
+    /// pages end before the document's, and a run converging with it at
+    /// its last page goes on from there (the dead-cell verifier compares
+    /// the pages it has only).
+    old_unfinished: bool,
     edited: Option<(usize, f64, f64)>,
     instr0: Option<u64>,
     edited_instr: Option<u64>,
@@ -4788,8 +4793,11 @@ impl Observer for Obs {
         let cpu = thread_cpu_s() - self.cpu0;
         self.page_times.push((j, self.page_s, cpu));
         let unchanged = self.old_frames.get(j - 1) == Some(&frame);
+        // (past an unfinished old run's last page there is no old page:
+        // the jump would have gone on from there, as the live run does)
         if let Some((from, _)) = self.dead_verify {
-            if j > from && !unchanged && self.dead_verify_bad.is_none() {
+            let past_old = self.old_unfinished && j > self.old_frames.len();
+            if j > from && !unchanged && !past_old && self.dead_verify_bad.is_none() {
                 self.dead_verify_bad = Some(format!(
                     "page {j}: its PDF bytes differ from the old run's ({} of {})",
                     frame_len,
@@ -9702,6 +9710,7 @@ impl Session {
             known_ck: self.ck_pages.clone(),
             branch_ck: self.ck_pages.clone(),
             old_frames: self.pages.iter().map(|p| p.frame).collect(),
+            old_unfinished: self.unfinished,
             edited: None,
             patched: self.defpatch.keys().copied().collect(),
             preempt: None,
@@ -10840,13 +10849,19 @@ impl Session {
         if let Some((from, n)) = obs.dead_verify {
             let pages = obs.base + obs.new_pages.len();
             let bad = obs.dead_verify_bad.clone().or_else(|| {
-                (status != STOPPED && pages != obs.old_frames.len())
+                let old = obs.old_frames.len();
+                (status != STOPPED && (pages < old || (pages > old && !obs.old_unfinished)))
                     .then(|| format!("{pages} pages, the old run {}", obs.old_frames.len()))
             });
             match bad {
                 Some(why) => panic!(
                     "dead-cell verify FAILED: the convergence at page {from} ({n} words in dead cells) \
                      would have kept pages that differ from a live run: {why} (a root the walk lacks)"
+                ),
+                None if status != STOPPED && obs.old_unfinished => eprintln!(
+                    "[dead-cells] verified: the convergence at page {from} ({n} words in dead cells) \
+                     equals the live run to the unfinished old run's last page ({} of {pages} pages)",
+                    obs.old_frames.len()
                 ),
                 None if status != STOPPED => eprintln!(
                     "[dead-cells] verified: the convergence at page {from} ({n} words in dead cells) \
