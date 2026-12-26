@@ -188,6 +188,9 @@ pub struct Stream {
     pub form_ref: (f64, f64),
     /// A form's number in dvipdfmx's image cache.
     pub form_ximage: u32,
+    /// The `/ExtGState` resources given to the stream after the first
+    /// `gs` whose name it did not have yet ([`Builder::later_gstates`]).
+    pub later_gstates: Option<Vec<Obj>>,
 }
 
 impl Stream {
@@ -215,6 +218,7 @@ impl Stream {
             form_colors: (Vec::new(), Vec::new()),
             form_ref: (0.0, 0.0),
             form_ximage: 0,
+            later_gstates: None,
         }
     }
 
@@ -555,6 +559,10 @@ pub struct Builder<'a, M: Metrics> {
     /// all scale with it. `pdf:pagesize` lengths are magnified too, and
     /// an annotation's `width`/`height`/`depth` once more on top.
     pub mag: i32,
+    /// The page's XDV commands, and where the one after the command being
+    /// carried out starts ([`Builder::later_gstates`]).
+    bytes: &'a [u8],
+    next: usize,
     pub r: Regs,
     pub stack: Vec<Regs>,
     pub font: Option<FontRef>,
@@ -629,7 +637,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         metrics: &'a M,
         mag: i32,
         page_no: u32,
-        bytes: &[u8],
+        bytes: &'a [u8],
     ) -> Result<Built, String> {
         Self::page_marked(doc, metrics, mag, page_no, bytes, Vec::new())
     }
@@ -640,7 +648,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         metrics: &'a M,
         mag: i32,
         page_no: u32,
-        bytes: &[u8],
+        bytes: &'a [u8],
         marks: Vec<(u32, u32, u16)>,
     ) -> Result<Built, String> {
         let mag = if mag > 0 { mag } else { 1000 };
@@ -655,6 +663,8 @@ impl<'a, M: Metrics> Builder<'a, M> {
             doc,
             metrics,
             mag,
+            bytes,
+            next: 0,
             r: Regs::default(),
             stack: Vec::new(),
             font: None,
@@ -932,6 +942,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
                     let s = b.get(i..i + k).ok_or("XDV special truncated")?;
                     i += k;
                     self.after_special = true;
+                    self.next = i;
                     self.next_pst = next_is_pst(&b[i..]);
                     self.special(s);
                     self.next_pst = false;
