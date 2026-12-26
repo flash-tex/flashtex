@@ -466,6 +466,9 @@ pub enum Phantom {
 /// A `pdf:majorversion` and a `pdf:minorversion`, each if given.
 pub type AskedVersion = (Option<u32>, Option<u32>);
 
+/// A MetaPost picture's colours by name, page and box: (fill, stroke).
+pub type MpsColors = HashMap<(String, i32, i32), (Vec<f64>, Vec<f64>)>;
+
 /// The document. A resident engine's page checkpoint keeps a copy
 /// (`crate::ckpt`): the pages and forms are shared, so a copy costs a
 /// pointer a page.
@@ -478,6 +481,12 @@ pub struct Doc {
     /// cache gets them: by image id, and by form id.
     pub image_names: HashMap<u32, String>,
     pub form_names: HashMap<u32, String>,
+    /// The MetaPost pictures loaded, by the name as the special wrote it,
+    /// page and box (`pdf_ximage_findresource`'s key): the colour stack's
+    /// top (fill, stroke) its first load grabbed (`mps_include_page` runs
+    /// once per image, in `pdf_doc_begin_grabbing`), which every later
+    /// use of the picture draws.
+    pub mps_colors: MpsColors,
     pub ximages: u32,
     pub named: HashMap<Vec<u8>, Named>,
     /// Forms a `pdf:uxobj` used before their `pdf:bxobj` (dvipdfmx's
@@ -666,6 +675,7 @@ impl Doc {
             pst,
             tpic,
             fixed_points,
+            mps_colors,
         } = self;
         // (a page that could not be built may have changed the document)
         if !errors.is_empty() || !old.errors.is_empty() {
@@ -737,7 +747,8 @@ impl Doc {
             version_asked,
             pst,
             tpic,
-            fixed_points
+            fixed_points,
+            mps_colors
         );
         Ok(())
     }

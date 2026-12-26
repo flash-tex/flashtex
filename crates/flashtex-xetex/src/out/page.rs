@@ -568,6 +568,10 @@ pub struct Builder<'a, M: Metrics> {
     pub dpx_buf: Option<Vec<u8>>,
     /// The special resets dvipdfmx's fonts after its bytes.
     pub dpx_reset_fonts: bool,
+    /// The colour writes before the special's bytes, where the special
+    /// wrote some itself before them (a MetaPost picture's load,
+    /// `pdf_doc_end_grabbing`); else those before the special.
+    pub dpx_cw: Option<usize>,
     /// The DVI command after the special being carried out is a `pst:`
     /// special (spc_dvips.c's `check_next_obj`).
     pub next_pst: bool,
@@ -642,6 +646,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             angle_reset: false,
             dpx_buf: None,
             dpx_reset_fonts: false,
+            dpx_cw: None,
             next_pst: false,
         };
         // dvipdfmx's MediaBox is the size to 0.01 bp; its content starts
@@ -2816,13 +2821,16 @@ pub(crate) mod tests {
         let mut doc = Doc::new();
         let pt = |x: f64| (x * 65536.0).round() as i32;
         let mut body = Vec::new();
-        // fnt_def1 0: a TFM font at 10 pt (NoTfm: 5 pt wide, 7 high, 2 deep)
+        // fnt_def1 0: a TFM font at 10 pt (NoTfm: 5 pt wide, 7 high, 2 deep).
+        // A font with a map entry: a name with none falls back to its PK
+        // bitmaps, and kpathsea notes the mktexpk that fails in the working
+        // directory's missfont.log (the crate directory under cargo test).
         body.extend_from_slice(&[243, 0]);
         body.extend_from_slice(&[0; 4]);
         body.extend_from_slice(&pt(10.0).to_be_bytes());
         body.extend_from_slice(&pt(10.0).to_be_bytes());
-        body.extend_from_slice(&[0, 6]);
-        body.extend_from_slice(b"nofont");
+        body.extend_from_slice(&[0, 5]);
+        body.extend_from_slice(b"cmr10");
         body.push(171);
         body.extend(special("dvipdfmx:catch_phantom true height 20pt depth 5pt"));
         body.extend(link("a"));

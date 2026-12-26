@@ -731,6 +731,11 @@ struct Obs {
     /// The previous run's page frames, and the first page of this run
     /// whose frame differs (`Report::edited`).
     old_frames: Vec<[u64; 2]>,
+    /// The previous run is an unfinished one (`Session::unfinished`): its
+    /// pages end before the document's, and a run converging with it at
+    /// its last page goes on from there (the dead-cell verifier compares
+    /// the pages it has only).
+    old_unfinished: bool,
     edited: Option<(usize, f64, f64)>,
     instr0: Option<u64>,
     edited_instr: Option<u64>,
@@ -4788,8 +4793,11 @@ impl Observer for Obs {
         let cpu = thread_cpu_s() - self.cpu0;
         self.page_times.push((j, self.page_s, cpu));
         let unchanged = self.old_frames.get(j - 1) == Some(&frame);
+        // (past an unfinished old run's last page there is no old page:
+        // the jump would have gone on from there, as the live run does)
         if let Some((from, _)) = self.dead_verify {
-            if j > from && !unchanged && self.dead_verify_bad.is_none() {
+            let past_old = self.old_unfinished && j > self.old_frames.len();
+            if j > from && !unchanged && !past_old && self.dead_verify_bad.is_none() {
                 self.dead_verify_bad = Some(format!(
                     "page {j}: its PDF bytes differ from the old run's ({} of {})",
                     frame_len,
@@ -7635,6 +7643,17 @@ impl Session {
         if self.paused.is_some() {
             return None;
         }
+        // A command whose inputs the run changed after it: the next pass
+        // runs it again on them, from a checkpoint before it (its compile's
+        // commands are stale now too: `system::stale_command_before`), as
+        // a run from scratch on what this one left does.
+        if let Some(why) = system::command_input_moved() {
+            if self.opts.debug {
+                eprintln!("[incr] another pass: {why}");
+            }
+            system::commands_stale_now();
+            return Some(true);
+        }
         let (clock, first_line) = (self.clock, self.first_line.clone());
         match self.s0.as_mut() {
             Some(s0) => {
@@ -9008,7 +9027,10 @@ impl Session {
                 .map(|v| v.as_slice());
             for f in &rec.files {
                 if let Stream::In { path, offset } = &f.stream {
-                    if *path == e.path && read_through(*offset, e, now) > e.prefix {
+                    if *path == e.path
+                        && read_through(*offset, e, now) > e.prefix
+                        && !(now.is_none() && self.prefix_as_keyed(path, *offset))
+                    {
                         return Some(format!(
                             "{} changed at {} after S0's key was checked (S0 read it to {offset})",
                             e.path, e.prefix
@@ -9018,6 +9040,43 @@ impl Session {
             }
         }
         None
+    }
+
+    /// For `s0_consumed_an_edit`, a file the journal keeps no text of (the
+    /// run's own `.aux`, which `\document` opens before S₀ and reads its
+    /// first line of: the whole file is the edit): whether the version
+    /// `changes` took in (`hash`, made from the bytes it read) begins with
+    /// the `offset` bytes S₀'s key checked (`Key::prefixes`). Then S₀
+    /// consumed nothing the edit changed, whenever the file changed. Without
+    /// this, every pass after the one that rewrote the `.aux` ran from the
+    /// format.
+    fn prefix_as_keyed(&self, path: &str, offset: u64) -> bool {
+        let (Some(j), Some(s0)) = (self.journal.as_ref(), self.s0.as_ref()) else {
+            return false;
+        };
+        let Some(taken) = j
+            .files
+            .iter()
+            .find(|f| f.path == path && f.content.is_none())
+            .map(|f| f.hash)
+        else {
+            return false;
+        };
+        let Some(keyed) = s0
+            .key
+            .prefixes
+            .iter()
+            .find(|(p, len, _, _)| p == path && *len == offset)
+            .map(|(_, _, h, _)| *h)
+        else {
+            return false;
+        };
+        let Ok(now) = std::fs::read(crate::os::name_path(path)) else {
+            return false;
+        };
+        hash128(&now) == taken
+            && now.len() as u64 >= offset
+            && hash128(&now[..offset as usize]) == keyed
     }
 
     /// PREAMBLE-FAST: S₀'s key failed. If the run, its clock and its
@@ -9702,6 +9761,7 @@ impl Session {
             known_ck: self.ck_pages.clone(),
             branch_ck: self.ck_pages.clone(),
             old_frames: self.pages.iter().map(|p| p.frame).collect(),
+            old_unfinished: self.unfinished,
             edited: None,
             patched: self.defpatch.keys().copied().collect(),
             preempt: None,
@@ -10840,13 +10900,19 @@ impl Session {
         if let Some((from, n)) = obs.dead_verify {
             let pages = obs.base + obs.new_pages.len();
             let bad = obs.dead_verify_bad.clone().or_else(|| {
-                (status != STOPPED && pages != obs.old_frames.len())
+                let old = obs.old_frames.len();
+                (status != STOPPED && (pages < old || (pages > old && !obs.old_unfinished)))
                     .then(|| format!("{pages} pages, the old run {}", obs.old_frames.len()))
             });
             match bad {
                 Some(why) => panic!(
                     "dead-cell verify FAILED: the convergence at page {from} ({n} words in dead cells) \
                      would have kept pages that differ from a live run: {why} (a root the walk lacks)"
+                ),
+                None if status != STOPPED && obs.old_unfinished => eprintln!(
+                    "[dead-cells] verified: the convergence at page {from} ({n} words in dead cells) \
+                     equals the live run to the unfinished old run's last page ({} of {pages} pages)",
+                    obs.old_frames.len()
                 ),
                 None if status != STOPPED => eprintln!(
                     "[dead-cells] verified: the convergence at page {from} ({n} words in dead cells) \
