@@ -62,6 +62,9 @@ fn a_negative_character_reads_as_no_character() {
     let log = std::fs::read_to_string(dir.join("t.log")).unwrap_or_default();
     assert!(log.contains(BOX), "{log}");
     let xdv = std::fs::read(dir.join("t.xdv")).unwrap_or_default();
-    assert!(xdv == std::fs::read(data.join("hyph.xdv")).unwrap(), "{log}");
+    assert!(
+        xdv == std::fs::read(data.join("hyph.xdv")).unwrap(),
+        "{log}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
