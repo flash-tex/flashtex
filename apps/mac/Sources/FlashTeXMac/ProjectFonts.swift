@@ -306,7 +306,7 @@ struct ProjectFontsSheet: View {
         VStack(alignment: .leading, spacing: DS.Space.l) {
             Text("Project Fonts").font(.title2.bold())
             Text("Written to \(file) as its [fonts] table — the families the document's text, mathematics, sans and mono default to. A \\setmainfont, \\setmathfont, \\setsansfont or \\setmonofont in the document still wins.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: DS.Space.m) {
                 ForEach(ProjectFontsState.Role.allCases) { role in
                     FontRoleRow(role: role, family: $state.selection[role], families: state.families(for: role), listing: state.listing)
