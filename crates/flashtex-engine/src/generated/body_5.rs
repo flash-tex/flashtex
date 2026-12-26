@@ -520,7 +520,11 @@ impl Globals {
                     if (__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_lh() == null) {
                         {
                             self.pdf_print(1955i32);
+                            if ((__av_mem[crate::ix::U((p) as usize)].hh_b1() % 2i32) == 1i32) {
+                                self.objrows_exist(true);
+                            }
                             d = self.get_obj(obj_type_dest, __av_mem[crate::ix::U((p) as usize)].hh_rh(), (((__av_mem[crate::ix::U((p) as usize)].hh_b1() % 2i32)) != 0));
+                            self.objrows_exist(false);
                         }
                     } else {
                         self.pdf_print(1956i32);
@@ -543,7 +547,13 @@ impl Globals {
                 {
                     self.pdf_print(1957i32);
                     if (__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_lh() == null) {
-                        d = self.get_obj(obj_type_thread, __av_mem[crate::ix::U((p) as usize)].hh_rh(), (((__av_mem[crate::ix::U((p) as usize)].hh_b1() % 2i32)) != 0));
+                        {
+                            if ((__av_mem[crate::ix::U((p) as usize)].hh_b1() % 2i32) == 1i32) {
+                                self.objrows_exist(true);
+                            }
+                            d = self.get_obj(obj_type_thread, __av_mem[crate::ix::U((p) as usize)].hh_rh(), (((__av_mem[crate::ix::U((p) as usize)].hh_b1() % 2i32)) != 0));
+                            self.objrows_exist(false);
+                        }
                     }
                     if ((__av_mem[crate::ix::U((p) as usize)].hh_b1() % 2i32) == 1i32) {
                         {
@@ -968,6 +978,7 @@ impl Globals {
         if self.doing_leaders {
             return;
         }
+        self.objrows_mark();
         if (__av_mem[crate::ix::U(((p).wrapping_add(6i32)) as usize)].hh_rh() == null) {
             k = self.get_obj(obj_type_dest, __av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_rh(), ((__av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_b1()) != 0));
         } else {
@@ -975,6 +986,7 @@ impl Globals {
         }
         if (self.obj_tab[crate::ix::U((k) as usize)].int4 != null) {
             {
+                self.objrows_dup();
                 self.warn_dest_dup(__av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_rh(), __av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_b1(), 1875i32, 1876i32);
                 return;
             }

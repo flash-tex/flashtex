@@ -11705,6 +11705,13 @@ fn a_call_recorded_after_a_paragraph_that_took_the_expanded_fonts_over() {
 /// `Observe`: page 4 keeps page 3's object number in a macro
 /// (`\pdfpageref`): the TeX side holds a number that differs between the
 /// runs, so no page converges.
+///
+/// `NamedLink` and `NamedDup` (#2834, changes/objexist.ch): as `Named`,
+/// and page 20 links to `d7` by name (`goto name`), or places `d9` again
+/// (a duplicate, ignored with a warning). Each looks the renumbered
+/// destination up but observes only that it exists (and, for the
+/// duplicate, that it is placed), the same in both runs: the old run is
+/// kept to its end.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Later {
     Nothing,
@@ -11713,12 +11720,15 @@ enum Later {
     Named,
     NamedRow,
     Observe,
+    NamedLink,
+    NamedDup,
 }
 
 fn renumber_doc(on_page_3: bool, later: Later) -> String {
     let row = later == Later::NamedRow;
+    let named = matches!(later, Later::Named | Later::NamedLink | Later::NamedDup);
     let dest = match later {
-        Later::Named => "\\pdfdest name{d7} xyz\\pdfdest name{d9} xyz\n",
+        _ if named => "\\pdfdest name{d7} xyz\\pdfdest name{d9} xyz\n",
         Later::NamedRow => "\\pdfdest name{d7} xyz\n",
         _ => "\\pdfdest num 7 xyz\\pdfdest num 9 xyz\n",
     };
@@ -11737,7 +11747,7 @@ fn renumber_doc(on_page_3: bool, later: Later) -> String {
         if p == 5 && row {
             s.push_str(&annots(121));
         }
-        if p == 3 && (row || later == Later::Named) {
+        if p == 3 && (row || named) {
             s.push_str("\\pdfdest name{p3} xyz\n");
         }
         if p == 3 && on_page_3 {
@@ -11754,6 +11764,10 @@ fn renumber_doc(on_page_3: bool, later: Later) -> String {
             match later {
                 Later::Nothing | Later::Named | Later::NamedRow | Later::Observe => {}
                 Later::Link => s.push_str("A \\pdfstartlink goto num 7 link\\pdfendlink.\n\n"),
+                Later::NamedLink => {
+                    s.push_str("A \\pdfstartlink goto name{d7} link\\pdfendlink.\n\n")
+                }
+                Later::NamedDup => s.push_str("\\pdfdest name{d9} xyz\n"),
                 Later::Annot => s.push_str(
                     "A \\pdfannot useobjnum 15 width 1pt height 1pt depth 0pt \
                      {/Subtype /Text /Contents (x)}note.\n\n",
@@ -11785,6 +11799,8 @@ fn renumbered_objects_converge() {
         Later::Named,
         Later::NamedRow,
         Later::Observe,
+        Later::NamedLink,
+        Later::NamedDup,
     ] {
         let dir = e.dir.join(format!("renumber-{later:?}"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -11820,7 +11836,14 @@ fn renumbered_objects_converge() {
             let by = if later == Later::NamedRow { 10 } else { 8 };
             assert!(at <= by, "{what}: converged late: {r}");
             let kept = field(&r, "rerun_from");
-            if matches!(later, Later::Nothing | Later::Named | Later::NamedRow) {
+            if matches!(
+                later,
+                Later::Nothing
+                    | Later::Named
+                    | Later::NamedRow
+                    | Later::NamedLink
+                    | Later::NamedDup
+            ) {
                 assert_eq!(kept, "null", "{what}: {r}");
             } else if on3 || later == Later::Link {
                 // (moving back after the run that stopped at page 20 has no

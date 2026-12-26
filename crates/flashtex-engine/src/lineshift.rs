@@ -25,9 +25,11 @@
 //!   of the edited file from `after` on must be the old one + δ in the new
 //!   state (`crate::iso` asks [`held_ok`]), any other must be equal; the
 //!   old run's later checkpoints are corrected by the same rule.
-//!   `pack_begin_line` and conditionals deeper than the tags reach have no
-//!   file: they must be equal, and an old checkpoint where one may be a
-//!   moved line is *dirty* ([`Rec::marks`]).
+//!   Conditionals deeper than the tags reach have no file: their lines
+//!   must be equal, and an old checkpoint where one may be a moved line is
+//!   *dirty* ([`Rec::marks`]). So is one where `pack_begin_line` (a copy of
+//!   a level's line, for the box reports) may be: it is corrected by no
+//!   one, though a box report knows its file (`ls_pack_tag`).
 //! * SyncTeX's file tag and line in nodes (changes/synctex.ch): written by
 //!   `get_node`, copied by `copy_node_list`, read by nothing in a resident
 //!   run (which writes no `.synctex` file, src/synctex.rs). `crate::iso`
@@ -146,6 +148,12 @@ struct St {
     taken: u64,
     /// OBJ-RENUMBER's notes since the last checkpoint (`Rec::objs`).
     objs: Vec<u64>,
+    /// The next `avl` lookup only asks whether its key exists
+    /// (`Globals::objrows_exist`).
+    exist_only: bool,
+    /// `objs.len()` (plus `taken`) where `do_dest` began
+    /// (`Globals::objrows_mark`).
+    dest_mark: u64,
 }
 
 thread_local! {
@@ -170,9 +178,24 @@ fn note_obj_row_cold(k: usize) {
 }
 
 /// OBJ-RENUMBER: the engine looked up or inserted the `avl` key whose hash
-/// is `h`.
+/// is `h` (62 bits): `avl_note(h)`, or `avl_exist_note(h)` for the lookup
+/// `Globals::objrows_exist` announced, whose answer is used only as found
+/// or not.
 pub fn note_avl_key(h: u64) {
-    with(|s| s.objs.push(h | 1 << 63));
+    with(|s| {
+        let n = if std::mem::take(&mut s.exist_only) {
+            avl_exist_note(h)
+        } else {
+            avl_note(h)
+        };
+        s.objs.push(n)
+    });
+}
+
+/// An insertion (`pdf_create_obj` after a lookup found nothing) is never
+/// only a question.
+pub fn note_avl_put(h: u64) {
+    with(|s| s.objs.push(avl_note(h)));
 }
 
 /// For BOX-MEMO: how many object notes the journal holds since the last
@@ -198,6 +221,66 @@ pub fn renote(notes: &[u64]) {
 /// OBJ-RENUMBER's note for an `avl` key `h` (as `note_avl_key` stores it).
 pub fn avl_note(h: u64) -> u64 {
     h | 1 << 63
+}
+
+/// ... and for a lookup of it that only asks whether it exists.
+pub fn avl_exist_note(h: u64) -> u64 {
+    h | 3 << 62
+}
+
+/// ... and for a duplicate destination's lookup (`Globals::objrows_dup`):
+/// the hash's 61 low bits (fewer bits: a collision too many, never one too
+/// few).
+pub fn avl_dup_note(h: u64) -> u64 {
+    h & ((1 << 61) - 1) | 3 << 61
+}
+
+/// The note of a duplicate destination's read of row `k`
+/// (`Globals::objrows_dup`).
+pub fn row_dup_note(k: u64) -> u64 {
+    k | 1 << 62
+}
+
+impl Globals {
+    /// `write_action` looks a named destination or thread up only to make
+    /// it if it does not exist (`get_obj`; the action names it, not its
+    /// object): `true` just before, for its one `avl_find_obj`, `false`
+    /// after (a flag the lookup did not take would mark another; so does
+    /// a restore and a new job: `restore`, `reset`).
+    pub fn objrows_exist(&mut self, b: bool) {
+        with(|s| s.exist_only = b);
+    }
+
+    /// A duplicate destination's check begins: it looks the destination
+    /// up and reads whether its row's `obj_dest_ptr` is null
+    /// (changes/objexist.ch: `\pdfdest` as it is scanned, `do_dest`).
+    pub fn objrows_mark(&mut self) {
+        with(|s| s.dest_mark = s.taken + s.objs.len() as u64);
+    }
+
+    /// ... and that is all it observed: whether the key exists and whether
+    /// its row's `obj_dest_ptr` is null (a duplicate is ignored with a
+    /// warning that names it by its name or number, never its object's).
+    /// Its notes since `objrows_mark` become the notes that say so
+    /// (`avl_dup_note`, `row_dup_note`), which the convergence test counts
+    /// as touches only where the two states answer differently
+    /// (`crate::objrows::dup_touches`).
+    pub fn objrows_dup(&mut self) {
+        with(|s| {
+            let Some(from) = s.dest_mark.checked_sub(s.taken) else {
+                return;
+            };
+            for n in s.objs.iter_mut().skip(from as usize) {
+                *n = match *n {
+                    // `avl_note` (not exist-only, not `POOL_BREAK`)
+                    v if v >> 62 == 2 => avl_dup_note(v & !(3 << 62)),
+                    // a row
+                    v if v >> 62 == 0 => row_dup_note(v),
+                    v => v,
+                };
+            }
+        });
+    }
 }
 
 fn set_obj_below(g: &Globals) {
@@ -295,6 +378,8 @@ pub fn restore(g: &mut Globals, r: &Rec) {
         s.taints = r.taints.clone();
         s.confine = false;
         s.def_reads.clear();
+        s.exist_only = false;
+        s.dest_mark = u64::MAX;
     });
     (g.ls_taints, g.ls_taint_bits) = taint_state(&r.taints);
     g.ls_the_def = false;
@@ -1138,9 +1223,26 @@ impl Globals {
     }
 
     /// A box report prints `pack_begin_line` (when not 0) and `line`.
+    ///
+    /// `pack_begin_line`, when not 0, is a copy `line_break` or `fin_align`
+    /// made of a semantic level's `mode_line`, and `ls_pack_tag` that
+    /// level's file (changes/lineshift.ch). A state where it may hold a
+    /// moved line is never restored after a convergence (`Rec::marks`), so
+    /// the copy is never older than the line it copied.
     pub fn ls_box_lines(&mut self) {
         let v = self.pack_begin_line;
-        self.ls_print_unknown(v);
+        match self.ls_pack_tag {
+            t if v != 0 && t >= 0 => {
+                with(|s| {
+                    s.events.push(LineRead {
+                        tag: t,
+                        known: true,
+                        line: v,
+                    })
+                });
+            }
+            _ => self.ls_print_unknown(v),
+        }
         let j = self.in_open;
         self.ls_print_level(j);
     }
