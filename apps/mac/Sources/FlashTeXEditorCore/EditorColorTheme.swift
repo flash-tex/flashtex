@@ -292,11 +292,17 @@ public struct EditorColorTheme: Equatable, Sendable, Identifiable {
                 p[role] = p[role]?.readable(on: grounds + matched)
             }
             let gutter = p[.gutterBackground]?.composited(over: ground) ?? ground
-            for role in [Role.gutterText, .gutterActiveText] { p[role] = p[role]?.readable(on: [(color: gutter, minimum: l.text)]) }
+            p[.gutterText] = p[.gutterText]?.readable(on: [(color: gutter, minimum: l.text)])
+            // The caret's line has to stand out from the numbers around it.
+            let numbers = p[.gutterText].map { $0.contrast(with: gutter) } ?? l.text
+            p[.gutterActiveText] = p[.gutterActiveText]?.readable(on: [(color: gutter, minimum: numbers * Self.activeLineNumberLead)])
             if variant == .light { t.light = p } else { t.dark = p }
         }
         return t
     }
+
+    /// How much more contrast the current line's number has than the others.
+    public static let activeLineNumberLead = 1.75
 
     /// The roles a bracket can be drawn in, so the ones that sit on `bracketMatch`.
     public static let bracketRoles: Set<Role> = [.brace, .bracket, .math, .mathDelimiter]

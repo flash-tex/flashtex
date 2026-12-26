@@ -162,10 +162,10 @@ enum DS {
         // Text.
         static let editorForeground = dynamic(light: 0x080808, dark: 0xBCBEC4)
         static let textPrimary = dynamic(light: 0x080808, dark: 0xCED0D6, increased: (0x000000, 0xFFFFFF))
-        static let textSecondary = dynamic(light: 0x505460, dark: 0xB0B3BA, increased: (0x2B2D33, 0xE4E6EB))
+        static let textSecondary = dynamic(light: 0x4A4E59, dark: 0xBBBEC4, increased: (0x2B2D33, 0xE4E6EB))
         /// Counts, source line numbers, revisions: quieter than secondary, but
         /// still information, so still readable.
-        static let textTertiary = dynamic(light: 0x5C606D, dark: 0xA4A7AE, increased: (0x3A3D45, 0xD3D6DC))
+        static let textTertiary = dynamic(light: 0x585C69, dark: 0xAFB2B8, increased: (0x3A3D45, 0xD3D6DC))
 
         // Editor internals.
         static let editorCurrentLine = dynamic(light: 0xF5F8FE, dark: 0x1F2024)
@@ -173,16 +173,16 @@ enum DS {
         // Lists and trees. JetBrains keeps the row's own text colour on a muted
         // selection band — no white-on-accent macOS band. The band is a tint of
         // the user's accent colour; unfocused it is a fainter neutral grey.
-        static let selectionFocused = Accent.band(light: 1.35, dark: 1.45, increased: (1.6, 1.8))
-        static let selectionUnfocused = dynamic(light: 0xECEDF1, dark: 0x2D2F32, increased: (0xDFE1E5, 0x393B40))
+        static let selectionFocused = Accent.band(Accent.rowBand)
+        static let selectionUnfocused = dynamic(light: 0xDFE1E5, dark: 0x393B40, increased: (0xDADCE1, 0x3E4148))
         static let hover = dynamic(light: 0x000000, dark: 0xFFFFFF,
                                    lightAlpha: hoverAlpha.light, darkAlpha: hoverAlpha.dark)
         static let hoverAlpha: (light: CGFloat, dark: CGFloat) = (0.05, 0.07)
 
         // Tabs.
-        static let tabSelected = Accent.band(light: 1.2, dark: 1.35, increased: (1.45, 1.6))
+        static let tabSelected = Accent.band((light: 1.2, dark: 1.43, increased: (1.45, 1.6)))
         static let tabSelectedInactive = dynamic(light: 0xE9EAEE, dark: 0x26282C)
-        static let tabUnderline = Accent.band(light: 1.8, dark: 2.2, increased: (4.5, 4.5))
+        static let tabUnderline = Accent.band((light: 1.8, dark: 2.2, increased: (4.5, 4.5)))
 
         // Lines.
         /// Panel-to-panel boundary: the chrome tone, so regions separate by
@@ -194,10 +194,10 @@ enum DS {
         static let focus = Accent.color
 
         // State. These colour words as well as symbols, so they read as text.
-        static let severityError = dynamic(light: 0xB41200, dark: 0xFF8279, increased: (0x8F0E00, 0xFFB1AB))
-        static let severityWarning = dynamic(light: 0x7A5200, dark: 0xCCA700, increased: (0x5C3D00, 0xE8C33A))
-        static let severityInfo = dynamic(light: 0x0055B8, dark: 0x6BAEFA, increased: (0x00408A, 0xA5CEFD))
-        static let severitySuccess = dynamic(light: 0x166B2E, dark: 0x63B866, increased: (0x0F5022, 0x8FD391))
+        static let severityError = dynamic(light: 0xB41200, dark: 0xFF948C, increased: (0x8F0E00, 0xFFB1AB))
+        static let severityWarning = dynamic(light: 0x7A5200, dark: 0xD1AF17, increased: (0x5C3D00, 0xE8C33A))
+        static let severityInfo = dynamic(light: 0x0055B8, dark: 0x7AB6FA, increased: (0x00408A, 0xA5CEFD))
+        static let severitySuccess = dynamic(light: 0x166A2E, dark: 0x7AC37D, increased: (0x0F5022, 0x8FD391))
         /// The same two states as marks in the gutter, which need no more than
         /// 3:1 and are easier to tell apart in VS Code's brighter colours.
         static let errorMark = dynamic(light: 0xE51400, dark: 0xF14C4C)
@@ -237,10 +237,11 @@ enum DS {
         /// The accent as text (links, inline actions): darker or lighter where
         /// the accent alone is too faint to read.
         static let text = dynamic { accent, dark, increased in
-            let grounds = (dark ? [0x191A1C, 0x26282C, 0x2B2D30, 0x2D2F32] : [0xFFFFFF, 0xE9EAEE, 0xECEDF1]).map { RGB($0) }
-            let band = tint(accent, over: grounds[0], contrastAtMost: increased ? (dark ? 1.8 : 1.6) : (dark ? 1.45 : 1.35))
+            let grounds = (dark ? [0x191A1C, 0x26282C, 0x2B2D30] : [0xFFFFFF, 0xE9EAEE]).map { RGB($0) }
+            let row = RGB(dark ? (increased ? 0x3E4148 : 0x393B40) : (increased ? 0xDADCE1 : 0xDFE1E5)) // Palette.selectionUnfocused
+            let band = tint(accent, over: grounds[0], contrastAtMost: ratio(rowBand, dark: dark, increased: increased))
             let hovered = grounds.map { $0.mixed(with: RGB(dark ? 0xFFFFFF : 0x000000), by: dark ? Palette.hoverAlpha.dark : Palette.hoverAlpha.light) }
-            return accent.readable(on: grounds.map { (color: $0, minimum: increased ? 7 : 4.5) } + (hovered + [band]).map { (color: $0, minimum: 4.5) })
+            return accent.readable(on: grounds.map { (color: $0, minimum: increased ? 7 : 4.5) } + (hovered + [row, band]).map { (color: $0, minimum: 4.5) })
         }
 
         /// The fill of a default button, and the label on it: white where the
@@ -251,11 +252,19 @@ enum DS {
         static let buttonLabel = dynamic { accent, _, _ in carriesWhite(accent) ? RGB(0xFFFFFF) : RGB(0x000000) }
         private static func carriesWhite(_ accent: RGB) -> Bool { accent.contrast(with: RGB(0xFFFFFF)) >= 3 }
 
-        /// A tint over the panels that stands out from them by at most these ratios.
-        static func band(light: Double, dark: Double, increased: (light: Double, dark: Double)) -> NSColor {
-            dynamic { accent, isDark, isIncreased in
-                let ratio = isIncreased ? (isDark ? increased.dark : increased.light) : (isDark ? dark : light)
-                return tint(accent, over: RGB(isDark ? 0x191A1C : 0xFFFFFF), contrastAtMost: ratio)
+        /// How far a band stands out from the panel under it.
+        typealias Band = (light: Double, dark: Double, increased: (light: Double, dark: Double))
+        /// A selected row: as visible as JetBrains' own band. The text colours
+        /// are chosen to read on it, so raising this means raising them too.
+        static let rowBand: Band = (light: 1.47, dark: 1.8, increased: (1.7, 2.0))
+        private static func ratio(_ b: Band, dark: Bool, increased: Bool) -> Double {
+            increased ? (dark ? b.increased.dark : b.increased.light) : (dark ? b.dark : b.light)
+        }
+
+        /// A tint over the panels that stands out from them by at most `band`.
+        static func band(_ band: Band) -> NSColor {
+            dynamic { accent, dark, increased in
+                tint(accent, over: RGB(dark ? 0x191A1C : 0xFFFFFF), contrastAtMost: ratio(band, dark: dark, increased: increased))
             }
         }
 
