@@ -63,6 +63,10 @@ thread_local! {
     static SKIP_ROWS: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
     static RENUMBER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RENAMED: std::cell::RefCell<Renamed> = std::cell::RefCell::new(Renamed::default());
+    /// REG-SHIFT (`with_regshift`): the marked lists of each state by
+    /// head, and what the walk found.
+    static REGSHIFT: std::cell::RefCell<Option<RegShift>> = const { std::cell::RefCell::new(None) };
+    static REGSHIFT_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The differing mem words the last `Iso::check` found only in dead
     /// cells (`garbage`).
     static DEAD_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -233,7 +237,9 @@ fn garbage<S: Space>(
         };
         if r.off & 7 == 0 {
             // (8 bytes at a time, as two 4-byte elements in their order;
-            // a zero word is two zeros)
+            // a zero word is two zeros, which mark cell 0 if it is
+            // unreached, and nothing once it is live: then the batch reads
+            // the nonzero words only)
             // (in batches, `stop` asked before each)
             let zero = is_unr(0);
             let n = end / 8;
@@ -243,13 +249,19 @@ fn garbage<S: Space>(
                 if tick(stop, 2 * m) {
                     return None;
                 }
-                s.sp.for_words(r.off + at * 8, m, |i, w| {
-                    let rel = (at + i) * 8;
-                    if w != 0 || zero {
-                        hit(rel, w as u32 as i32, &mut live, &mut todo);
-                        hit(rel + 4, (w >> 32) as u32 as i32, &mut live, &mut todo);
-                    }
-                });
+                let mut each =
+                    |i: usize, w: u64, live: &mut Vec<u64>, todo: &mut Vec<(i32, i32)>| {
+                        let rel = (at + i) * 8;
+                        hit(rel, w as u32 as i32, live, todo);
+                        hit(rel + 4, (w >> 32) as u32 as i32, live, todo);
+                    };
+                if zero && !bit(&live, 0) {
+                    s.sp.for_words(r.off + at * 8, m, |i, w| each(i, w, &mut live, &mut todo));
+                } else {
+                    s.sp.for_nonzero_words(r.off + at * 8, m, |i, w| {
+                        each(i, w, &mut live, &mut todo)
+                    });
+                }
                 at += m;
             }
             if end - n * 8 >= 4 {
@@ -548,6 +560,49 @@ pub(crate) fn with_renumber<R>(rows: &[i32], f: impl FnOnce() -> R) -> (R, Renam
     RENUMBER.with(|c| c.set(false));
     SKIP_ROWS.with(|c| c.borrow_mut().clear());
     (r, RENAMED.with(|c| std::mem::take(&mut *c.borrow_mut())))
+}
+
+/// REG-SHIFT's part of the walk (`with_regshift`).
+struct RegShift {
+    o: std::collections::HashMap<i32, std::sync::Arc<crate::regshift::Taint>>,
+    n: std::collections::HashMap<i32, std::sync::Arc<crate::regshift::Taint>>,
+    found: crate::regshift::Found,
+}
+
+/// Run `f` under REG-SHIFT (`crate::regshift`): a sparse `\count`'s value
+/// that differs is collected, not a difference, and so are the digits of a
+/// mark (of the marked lists `o` of the old state and `n` of the new) where
+/// the paired lists have the same marks. `crate::regshift::analyze` decides
+/// whether what was found is a shift.
+pub(crate) fn with_regshift<R>(
+    o: &[std::sync::Arc<crate::regshift::Taint>],
+    n: &[std::sync::Arc<crate::regshift::Taint>],
+    f: impl FnOnce() -> R,
+) -> (R, crate::regshift::Found) {
+    REGSHIFT.with(|c| {
+        *c.borrow_mut() = Some(RegShift {
+            o: o.iter().map(|t| (t.head, t.clone())).collect(),
+            n: n.iter().map(|t| (t.head, t.clone())).collect(),
+            found: Default::default(),
+        })
+    });
+    REGSHIFT_ON.with(|c| c.set(true));
+    let r = f();
+    REGSHIFT_ON.with(|c| c.set(false));
+    let found = REGSHIFT
+        .with(|c| c.borrow_mut().take())
+        .map(|x| x.found)
+        .unwrap_or_default();
+    (r, found)
+}
+
+fn regshift_on() -> bool {
+    REGSHIFT_ON.with(|c| c.get())
+}
+
+/// Whether token `t` is a decimal digit (`other_char`).
+fn digit_tok(t: i32) -> bool {
+    (0x0c30..=0x0c39).contains(&t)
 }
 
 fn skipped_row(k: i32) -> bool {
@@ -1017,6 +1072,40 @@ pub trait Space {
             f(i, self.word(off + i * 8));
         }
     }
+    /// [`for_words`](Self::for_words) for the nonzero words only.
+    fn for_nonzero_words(&self, off: usize, n: usize, mut f: impl FnMut(usize, u64)) {
+        self.for_words(off, n, |i, w| {
+            if w != 0 {
+                f(i, w)
+            }
+        });
+    }
+}
+
+/// `f(base + i, w)` for the nonzero words `w` of `ws` (at `i`), in order,
+/// eight at a time past zeros: the dead-cell scan reads 5 MB of
+/// `intr_pre` in both states of every convergence test, all zeros between
+/// recordings, and a word-by-word pass took 5 M instructions in the live
+/// space and 21 M through the old state's chunk table (Infinite Descent
+/// x2's late pages).
+fn nonzero_words(ws: &[u64], base: usize, f: &mut impl FnMut(usize, u64)) {
+    let (blocks, rest) = ws.as_chunks::<8>();
+    for (k, b) in blocks.iter().enumerate() {
+        if b.iter().fold(0, |a, &w| a | w) == 0 {
+            continue;
+        }
+        for (j, &w) in b.iter().enumerate() {
+            if w != 0 {
+                f(base + k * 8 + j, w);
+            }
+        }
+    }
+    let at = base + blocks.len() * 8;
+    for (j, &w) in rest.iter().enumerate() {
+        if w != 0 {
+            f(at + j, w);
+        }
+    }
 }
 
 /// The live space.
@@ -1037,6 +1126,21 @@ impl Space for Live<'_> {
             .enumerate()
         {
             f(i, u64::from_le_bytes(*b));
+        }
+    }
+    fn for_nonzero_words(&self, off: usize, n: usize, mut f: impl FnMut(usize, u64)) {
+        let (blocks, rest) = self.bytes[off..off + n * 8].as_chunks::<64>();
+        for (k, b) in blocks.iter().enumerate() {
+            let ws: [u64; 8] =
+                std::array::from_fn(|j| u64::from_le_bytes(*b[j * 8..].first_chunk().unwrap()));
+            nonzero_words(&ws, k * 8, &mut f);
+        }
+        let at = blocks.len() * 8;
+        for (j, b) in rest.as_chunks::<8>().0.iter().enumerate() {
+            let w = u64::from_le_bytes(*b);
+            if w != 0 {
+                f(at + j, w);
+            }
         }
     }
 }
@@ -1076,6 +1180,30 @@ impl Space for Old<'_> {
                 _ => {
                     for j in 0..m {
                         f(i + j, self.d.old_word(&self.g.arena, o + j * 8));
+                    }
+                }
+            }
+            i += m;
+        }
+    }
+    fn for_nonzero_words(&self, off: usize, n: usize, mut f: impl FnMut(usize, u64)) {
+        let mut i = 0;
+        while i < n {
+            let o = off + i * 8;
+            let at = (o & (CHUNK_BYTES - 1)) >> 3;
+            let m = (CHUNK_BYTES / 8 - at).min(n - i);
+            match self.table.get(o >> CHUNK_SHIFT) {
+                Some(&p) if !p.is_null() => {
+                    // SAFETY: as in `word`; `at + m` <= the chunk's words.
+                    let ws = unsafe { std::slice::from_raw_parts(p.add(at), m) };
+                    nonzero_words(ws, i, &mut f);
+                }
+                _ => {
+                    for j in 0..m {
+                        let w = self.d.old_word(&self.g.arena, o + j * 8);
+                        if w != 0 {
+                            f(i + j, w);
+                        }
                     }
                 }
             }
@@ -2485,7 +2613,91 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
         self.cover(a, b, 1);
         let (x, y) = (self.o.mem(a), self.n.mem(b));
         self.eq("token list reference count", lh(x), lh(y));
+        if regshift_on() {
+            if let Some(spans) = self.marked(a, b) {
+                return self.chain_marked(rh(x), rh(y), &spans);
+            }
+        }
         self.chain_from(rh(x), rh(y));
+    }
+
+    /// REG-SHIFT: lists `a` and `b` (paired) where either is marked: the
+    /// token spans whose digits may differ (the marks both have in the
+    /// same places), the values collected. `None`: neither is marked, or
+    /// their marks are not in the same places (then the walk compares
+    /// every token, and a shift is refused, `regshift::analyze`).
+    fn marked(&mut self, a: i32, b: i32) -> Option<Vec<(i32, i32)>> {
+        REGSHIFT.with(|c| {
+            let mut c = c.borrow_mut();
+            let c = c.as_mut()?;
+            let (to, tn) = (c.o.get(&a).cloned(), c.n.get(&b).cloned());
+            if to.is_none() && tn.is_none() {
+                return None;
+            }
+            c.found.visited.push((a, b));
+            let (mo, mn) = match (&to, &tn) {
+                (Some(x), Some(y)) => (&x.marks, &y.marks),
+                _ => {
+                    c.found.mismatch.get_or_insert_with(|| {
+                        format!("token list {a}/{b} is marked in one state only")
+                    });
+                    return None;
+                }
+            };
+            let same = mo.len() == mn.len()
+                && mo
+                    .iter()
+                    .zip(mn.iter())
+                    .all(|(x, y)| (x.off, x.reg, x.nodes.len()) == (y.off, y.reg, y.nodes.len()));
+            if !same {
+                c.found
+                    .mismatch
+                    .get_or_insert_with(|| format!("token list {a}/{b}: marks in other places"));
+                return None;
+            }
+            for (x, y) in mo.iter().zip(mn.iter()) {
+                c.found.marks.push((x.reg, x.val, y.val));
+            }
+            Some(
+                mo.iter()
+                    .map(|m| (m.off, m.off + m.nodes.len() as i32))
+                    .collect(),
+            )
+        })
+    }
+
+    /// `chain_from` for a marked list: token `i` (0: the first) in one of
+    /// `spans` may be another digit in each state.
+    fn chain_marked(&mut self, mut a: i32, mut b: i32, spans: &[(i32, i32)]) {
+        let mut i = 0;
+        loop {
+            if a == NULL && b == NULL {
+                return;
+            }
+            if a == NULL || b == NULL {
+                fail!(self, "a token list is longer in one state");
+            }
+            match self.pair(a, b) {
+                None => fail!(self, "token {a}/{b} paired inconsistently"),
+                Some(false) => return,
+                Some(true) => {}
+            }
+            self.cover(a, b, 1);
+            let (x, y) = (self.o.mem(a), self.n.mem(b));
+            if lh(x) != lh(y)
+                && !(digit_tok(lh(x))
+                    && digit_tok(lh(y))
+                    && spans.iter().any(|&(lo, hi)| (lo..hi).contains(&i)))
+            {
+                self.eq("token", lh(x), lh(y));
+            }
+            if self.dead_tok(lh(x)) {
+                fail!(self, "a token names a control sequence whose name differs");
+            }
+            a = rh(x);
+            b = rh(y);
+            i += 1;
+        }
     }
 
     fn chain(&mut self, a: i32, b: i32) {
@@ -2703,7 +2915,15 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             self.cover(a, b, WORD_NODE_SIZE);
             self.eq("sa register number", rh(x), rh(y));
             let (x, y) = w(self, 2);
-            if int(x) != int(y) {
+            if int(x) != int(y) && i < 0x10 && regshift_on() {
+                // REG-SHIFT: collected (`with_regshift`)
+                let r = rh(w(self, 1).0);
+                REGSHIFT.with(|c| {
+                    if let Some(c) = c.borrow_mut().as_mut() {
+                        c.found.sa.push((r, a, int(x), int(y)));
+                    }
+                });
+            } else if int(x) != int(y) {
                 // (the register by its number: which one a document's
                 // package allocated it as is for `\meaning` to say)
                 let kind = if i < 0x10 { "count" } else { "dimen" };
@@ -5207,6 +5427,81 @@ mod tests {
             assert!(!bit(&dead, p), "cell {p} is live (pdf_mem -> 9500 -> 3000)");
         }
         assert!(bit(&dead, 4000), "the unrelated node is still dead");
+    }
+
+    /// A zero word outside the walk points at cell 0: when cell 0 is
+    /// unreached, the scan's zeros make it live, and a pointer after them
+    /// still keeps its cell live (the scan reads the nonzero words only once
+    /// cell 0 is live).
+    #[test]
+    fn zero_words_keep_cell_0_live_and_the_scan_goes_on() {
+        let (mut w, l, mut regions) = dead_space();
+        regions[1].bytes = 8 * 40;
+        w.put(0, hh(10, 9, NULL));
+        // (linked to itself: a null link would point at cell 0 too)
+        w.put(4000, hh(10, 9, 4000));
+        w.put(4100, hh(10, 9, 4100));
+        w.put(4500, hh(10, 9, NULL));
+        // pdf_mem: zeros, 4000 twice in word 20, zeros, 4100 twice in word 39
+        w.0.insert(STACK + 8 * 20, 4000u64 << 32 | 4000);
+        w.0.insert(STACK + 8 * 39, 4100u64 << 32 | 4100);
+        let dead = dead_of(&w, &l, &regions, &[0, 4000, 4100, 4500]);
+        assert!(!bit(&dead, 0), "the zeros keep cell 0 live");
+        assert!(!bit(&dead, 4000), "pdf_mem's word 20 keeps 4000 live");
+        assert!(!bit(&dead, 4100), "pdf_mem's last word keeps 4100 live");
+        assert!(bit(&dead, 4500), "nothing points at 4500");
+        // with no zero in the region (its words name the free cell 4000),
+        // cell 0 is dead like any other
+        let (mut w, l, regions) = dead_space();
+        w.put(0, hh(10, 9, NULL));
+        for k in 0..8 {
+            w.0.insert(STACK + 8 * k, 4000u64 << 32 | 4000);
+        }
+        let dead = dead_of(&w, &l, &regions, &[0]);
+        assert!(bit(&dead, 0), "nothing points at cell 0");
+    }
+
+    /// `for_nonzero_words` gives what `for_words` gives, less the zeros,
+    /// in the live space (eight words at a time past zeros) and in the
+    /// default one, for spans that start and end anywhere in a block.
+    #[test]
+    fn nonzero_words_are_the_words_less_the_zeros() {
+        let mut bytes = vec![0u8; 8 * 300];
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        for k in 0..300 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            // (runs of zeros: a nonzero word one time in five)
+            if x.is_multiple_of(5) {
+                bytes[8 * k..8 * k + 8].copy_from_slice(&(x | 1).to_le_bytes());
+            }
+        }
+        let live = Live { bytes: &bytes };
+        let mut words = Words::default();
+        for k in 0..300 {
+            words.0.insert(8 * k, live.word(8 * k));
+        }
+        for (a, n) in [(0, 300), (0, 7), (3, 64), (5, 200), (299, 1), (17, 0)] {
+            let mut want = vec![];
+            live.for_words(8 * a, n, |i, w| {
+                if w != 0 {
+                    want.push((i, w))
+                }
+            });
+            let mut got = vec![];
+            live.for_nonzero_words(8 * a, n, |i, w| got.push((i, w)));
+            assert_eq!(got, want, "live, {n} words from {a}");
+            let mut got = vec![];
+            words.for_nonzero_words(8 * a, n, |i, w| got.push((i, w)));
+            assert_eq!(got, want, "default, {n} words from {a}");
+        }
+        let mut got = vec![];
+        let ws: Vec<u64> = (0..300).map(|k| live.word(8 * k)).collect();
+        nonzero_words(&ws[3..250], 3, &mut |i, w| got.push((i, w)));
+        let mut want = vec![];
+        live.for_nonzero_words(24, 247, |i, w| want.push((i + 3, w)));
+        assert_eq!(got, want, "nonzero_words, from word 3");
     }
 
     /// `pdf_mem` is scanned up to `pdf_mem_ptr` only (`scanned_bytes`): a

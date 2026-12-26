@@ -328,6 +328,11 @@ struct Writer<'a> {
     bop_eop: HashMap<usize, u32>,
     /// Pages' content streams made ahead ([`Writer::prepare_pages`]).
     prepared: HashMap<usize, Prepared>,
+    /// The ICC profile streams written, by their checksum
+    /// ([`icc_checksum`]): pdfcolor.c's `iccp_load_profile` finds a
+    /// profile it has already defined (`compare_iccbased`) and uses it
+    /// again.
+    icc: HashMap<[u8; 16], u32>,
 }
 
 /// A page's content stream made ahead: its resources, its data and the
@@ -372,6 +377,7 @@ impl<'a> Writer<'a> {
             warnings: Vec::new(),
             bop_eop: HashMap::new(),
             prepared: HashMap::new(),
+            icc: HashMap::new(),
         }
     }
 
@@ -477,15 +483,14 @@ impl<'a> Writer<'a> {
             self.pages.push(p);
         }
         // What every PDF font draws, from every page and form.
+        // (each page's own glyphs by font, read once per page: `Built::glyph_use`)
         for b in doc.pages.iter().chain(doc.forms.iter()) {
-            let mut g = 0;
-            for it in &b.dl.items {
-                if let Item::Glyph { font, code, .. } = it {
-                    let dev = b.sup.glyphs.get(g).map(|d| d.font);
-                    g += 1;
-                    let f = doc.fonts.pdf_font(*font, dev);
-                    self.used.entry(f).or_default().insert(*code);
-                }
+            for &((font, dev), ref codes) in b.glyph_use() {
+                let f = doc.fonts.pdf_font(font, dev);
+                self.used
+                    .entry(f)
+                    .or_default()
+                    .extend(codes.iter().copied());
             }
         }
         // A CFF font's two Type 0 fonts (its writing modes) share one
@@ -1916,7 +1921,20 @@ impl<'a> Writer<'a> {
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
                     nl!();
                     c.extend_from_slice(b"q ");
-                    write_matrix(&mut c, &off(p.matrix(*mk)));
+                    let mut m = p.matrix(*mk);
+                    // a rotated page's form has xdvipdfmx's /Matrix, which
+                    // moves the box's corner; the display list's has not
+                    // (special.rs `place_image`)
+                    if let Some(i) = doc
+                        .images
+                        .get(*id)
+                        .filter(|i| i.kind == Kind::Pdf && i.rotate != 0)
+                    {
+                        let (x, y) = (i.bbox[0], i.bbox[1]);
+                        m[4] -= x * m[0] + y * m[2];
+                        m[5] -= x * m[1] + y * m[3];
+                    }
+                    write_matrix(&mut c, &off(m));
                     let _ = write!(Bytes(&mut c), " cm /{name} ");
                     if let Some(m) = marks.as_deref_mut() {
                         m.push(Mark::place(c.len(), idx));
@@ -1995,9 +2013,19 @@ impl<'a> Writer<'a> {
             if !icc_accepted(icc, n_base, self.doc.version) {
                 return device.to_string();
             }
-            let o = self.alloc();
-            let d = format!(" /N {n_base} /Filter /FlateDecode");
-            self.stream(o, d.as_bytes(), icc, false);
+            let key = flashtex_pdf::inflate::inflate_zlib(icc, 1 << 26)
+                .map(|p| icc_checksum(&p))
+                .unwrap_or_default();
+            let o = match self.icc.get(&key) {
+                Some(&o) => o,
+                None => {
+                    let o = self.alloc();
+                    let d = format!(" /N {n_base} /Filter /FlateDecode");
+                    self.stream(o, d.as_bytes(), icc, false);
+                    self.icc.insert(key, o);
+                    o
+                }
+            };
             format!("[/ICCBased {o} 0 R]")
         } else {
             cal_space(col, n_base).unwrap_or_else(|| device.to_string())
@@ -2123,14 +2151,15 @@ impl<'a> Writer<'a> {
         let x = match img.kind {
             Kind::Png => flashtex_pdf::images::from_png(&data),
             Kind::Jpeg => flashtex_pdf::images::from_jpeg(&data),
-            // xdvipdfmx's box (`set_bounding_box`); the placement
-            // (special.rs `place_image`) makes up for /Matrix's convention
-            // names' raw high bytes dropped, as dvipdfmx's parser drops them
+            // xdvipdfmx's box (`set_bounding_box`) and /Matrix
+            // (`set_transform_matrix`); names' raw high bytes dropped, as
+            // dvipdfmx's parser drops them
             Kind::Pdf => flashtex_pdf::images::from_pdf_page_box(
                 &data,
                 img.page.max(1) as u32,
                 Some(img.bbox),
                 flashtex_pdf::reader::HighNameBytes::Drop,
+                true,
             ),
             Kind::Bmp => unreachable!("BMP images are written above"),
         };
@@ -2149,6 +2178,10 @@ impl<'a> Writer<'a> {
         });
         // a JPEG's ICC profile: an ICCBased space in place of the Device one
         let icc_space = jpeg_profile.map(|p| {
+            let key = icc_checksum(&p);
+            if let Some(&o) = self.icc.get(&key) {
+                return format!("[/ICCBased {o} 0 R]");
+            }
             let o = self.alloc();
             let comps = if p.len() > 20 && &p[16..20] == b"GRAY" {
                 1
@@ -2159,6 +2192,7 @@ impl<'a> Writer<'a> {
             };
             let d = format!(" /N {comps}");
             self.stream(o, d.as_bytes(), &p, true);
+            self.icc.insert(key, o);
             format!("[/ICCBased {o} 0 R]")
         });
         let icc_space = icc_space.or(png_space);
@@ -2954,7 +2988,7 @@ impl<'a> Writer<'a> {
         // names (pdfnames.c's `flat_table` with the `gotos` filter), in
         // the order of the new names (`cmp_key`)
         let mut sorted: BTreeMap<Vec<u8>, Obj> = BTreeMap::new();
-        for (k, v) in &doc.dests {
+        for (k, v) in doc.dests.iter() {
             let k = if doc.check_gotos {
                 match doc.gotos.get(k) {
                     Some(n) => n.clone(),
@@ -4398,18 +4432,24 @@ fn icc_accepted(icc: &[u8], n_base: u8, version: (u32, u32)) -> bool {
     }
     // the checksum, with the device attributes, intent and ID zero
     let id = &p[84..100];
-    if id.iter().any(|&b| b != 0) {
-        let mut m = Vec::with_capacity(n);
-        m.extend_from_slice(&p[..56]);
-        m.extend_from_slice(&[0; 12]);
-        m.extend_from_slice(&p[68..84]);
-        m.extend_from_slice(&[0; 16]);
-        m.extend_from_slice(&p[100..]);
-        if flashtex_engine::pdftex::md5::digest(&m) != id {
-            return false;
-        }
+    !(id.iter().any(|&b| b != 0) && icc_checksum(&p) != id)
+}
+
+/// pdfcolor.c's `iccp_get_checksum`: the MD5 of an ICC profile (of at
+/// least 128 bytes) with its device attributes, rendering intent (bytes
+/// 56 to 67) and profile ID (84 to 99) zero, which is the profile ID when
+/// it has one.
+fn icc_checksum(p: &[u8]) -> [u8; 16] {
+    if p.len() < 128 {
+        return [0; 16];
     }
-    true
+    let mut m = Vec::with_capacity(p.len());
+    m.extend_from_slice(&p[..56]);
+    m.extend_from_slice(&[0; 12]);
+    m.extend_from_slice(&p[68..84]);
+    m.extend_from_slice(&[0; 16]);
+    m.extend_from_slice(&p[100..]);
+    flashtex_engine::pdftex::md5::digest(&m)
 }
 
 /// ` /Intent /...` for a PNG's `sRGB` chunk without an `iCCP` one.
@@ -4664,18 +4704,7 @@ fn icc_profile_accepted(p: &[u8], want: &[u8; 4]) -> bool {
         return false;
     }
     let id = &p[84..100];
-    if id.iter().any(|&b| b != 0) {
-        let mut m = Vec::with_capacity(p.len());
-        m.extend_from_slice(&p[..56]);
-        m.extend_from_slice(&[0; 12]);
-        m.extend_from_slice(&p[68..84]);
-        m.extend_from_slice(&[0; 16]);
-        m.extend_from_slice(&p[100..]);
-        if flashtex_engine::pdftex::md5::digest(&m) != id {
-            return false;
-        }
-    }
-    true
+    !(id.iter().any(|&b| b != 0) && icc_checksum(p) != id)
 }
 
 /// libpng's 8-bit gamma table for `png_set_gamma(png_ptr, 2.2, G)`, which
@@ -5948,6 +5977,7 @@ mod tests {
             digest: std::sync::OnceLock::new(),
             forms_at: 0,
             replay: None,
+            glyph_use: Default::default(),
         }));
         let opts = Options {
             producer: "test".into(),
@@ -5955,6 +5985,67 @@ mod tests {
             compress: false,
         };
         write(&doc, &opts).unwrap().0
+    }
+
+    /// A page's glyphs by display-list font and device font, each set
+    /// sorted, read once per page and kept by it (a copy keeps none).
+    #[test]
+    fn a_pages_glyphs_by_font_are_read_once() {
+        use super::super::doc::{DevGlyph, FontGlyphs};
+        let mut p = Page::new(StreamKind::Page, 0);
+        let glyph = |font, code| Item::Glyph {
+            font,
+            code,
+            x: 0,
+            y: 0,
+            col: flashtex_display_list::page::NO_COLUMN,
+        };
+        p.items = vec![
+            glyph(0, 5),
+            glyph(0, 3),
+            Item::Matrix(0),
+            glyph(0, 9),
+            glyph(1, 5),
+            glyph(0, 5),
+            glyph(0, 2),
+        ];
+        let mut sup = Supplement::default();
+        for font in [7, 7, 8] {
+            sup.glyphs.push(DevGlyph {
+                font,
+                xpos: 0,
+                ypos: 0,
+                width: 0,
+                look: 0,
+                after_special: false,
+                angle_reset: false,
+            });
+        }
+        let b = Built {
+            dl: p,
+            sup,
+            fonts: vec![0, 1],
+            images: vec![],
+            forms: vec![],
+            frame: std::sync::OnceLock::new(),
+            geometry: std::sync::OnceLock::new(),
+            digest: std::sync::OnceLock::new(),
+            forms_at: 0,
+            replay: None,
+            glyph_use: Default::default(),
+        };
+        let want: Vec<FontGlyphs> = vec![
+            ((0, None), vec![2, 5]),
+            ((0, Some(7)), vec![3, 5]),
+            ((0, Some(8)), vec![9]),
+            ((1, None), vec![5]),
+        ];
+        assert_eq!(b.glyph_use(), &want[..]);
+        let kept = b.glyph_use().as_ptr();
+        assert_eq!(b.glyph_use().as_ptr(), kept);
+        let copy = b.clone();
+        assert_eq!(copy.glyph_use(), &want[..]);
+        assert_ne!(copy.glyph_use().as_ptr(), kept);
     }
 
     /// The `/ID` hash, on its thread or in line, is the SHA-256 of the
@@ -6392,7 +6483,7 @@ mod tests {
             "d10", "d02", "d03", "d04", "d05", "d06", "d07", "d08", "d09", "d1", "d1",
         ] {
             let dest = O::Array(vec![O::Name(b"Fit".to_vec())]);
-            doc.dests.push((n.as_bytes().to_vec(), dest));
+            std::sync::Arc::make_mut(&mut doc.dests).push((n.as_bytes().to_vec(), dest));
         }
         doc.catalog.set(
             b"Names",
@@ -6447,7 +6538,7 @@ mod tests {
         // 8 names or fewer: the root holds them, without `/Limits`
         let mut doc = Doc::new();
         doc.check_gotos = false;
-        doc.dests
+        std::sync::Arc::make_mut(&mut doc.dests)
             .push((b"a".to_vec(), O::Array(vec![O::Name(b"Fit".to_vec())])));
         let bytes = write(&doc, &opts).unwrap().0;
         let pdf = PdfFile::parse(&bytes).unwrap();

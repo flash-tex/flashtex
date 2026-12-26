@@ -1341,6 +1341,8 @@ pub struct Globals {
     // §1956
     pub ls_cond_depth: i32,
     // §1956
+    pub ls_pack_tag: i32,
+    // §1956
     pub ls_taints: i32,
     // §1956
     pub ls_taint_bits: i32,
@@ -1364,19 +1366,19 @@ pub struct Globals {
     pub bm_hyph_version: i32,
     // §1960
     pub bm_span_cs: halfword,
-    // §1965
+    // §1967
     pub seg_stack: crate::arena::Arr<halfword>,
-    // §1965
+    // §1967
     pub seg_ptr: i32,
-    // §1968
+    // §1970
     pub pk_in_stack: i32,
-    // §1968
+    // §1970
     pub pk_nest_stack: i32,
-    // §1968
+    // §1970
     pub pk_param_stack: i32,
-    // §1968
+    // §1970
     pub pk_buf_stack: i32,
-    // §1968
+    // §1970
     pub pk_save_stack: i32,
     /// The word space every `Arr` above lives in (crates/flashtex-engine/src/arena.rs).
     pub arena: crate::arena::Arena,
@@ -1926,6 +1928,7 @@ pub const SCALAR_BYTES: usize = 0
     + crate::arena::slot::<bool>()
     + crate::arena::slot::<bool>()
     + crate::arena::slot::<bool>()
+    + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
@@ -2794,6 +2797,7 @@ impl Globals {
             ls_grp_tag: __arena.arr(__r_ls_grp_tag, 256),
             ls_cond_tag: __arena.arr(__r_ls_cond_tag, 1001),
             ls_cond_depth: 0,
+            ls_pack_tag: 0,
             ls_taints: 0,
             ls_taint_bits: 0,
             ls_the_def: false,
@@ -3362,6 +3366,7 @@ impl Globals {
         v.pod(&mut self.intr_all);
         v.pod(&mut self.intr_weak);
         v.pod(&mut self.ls_cond_depth);
+        v.pod(&mut self.ls_pack_tag);
         v.pod(&mut self.ls_taints);
         v.pod(&mut self.ls_taint_bits);
         v.pod(&mut self.ls_the_def);

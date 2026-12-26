@@ -12,12 +12,14 @@
 //! ([`ubidi`], a port of the ICU TeX Live 2026 builds xetex with), as in
 //! XeTeX.
 //!
-//! Not in S1: AAT (Core Text) shaping, out of scope by the Commander's
-//! ruling (PLAN.md §3.1): a font XeTeX on macOS would shape with AAT is
-//! shaped with HarfBuzz; OpenType math (S2). A Graphite font (`/GR`) is
-//! shaped by HarfBuzz's `graphite2` shaper, as in TeX Live, and answers the
-//! Graphite feature queries ([`graphite`]).
+//! On macOS a font found by name that XeTeX would lay out with AAT (`/AAT`,
+//! or no `GSUB`/`GPOS` table) goes through Core Text as in XeTeX
+//! (`XeTeX_mac.c`, [`aat`]); elsewhere every font is shaped with HarfBuzz.
+//! A Graphite font (`/GR`) is shaped by HarfBuzz's `graphite2` shaper, as
+//! in TeX Live, and answers the Graphite feature queries ([`graphite`]).
 
+#[cfg(target_os = "macos")]
+pub mod aat;
 pub mod cache;
 pub mod font_inst;
 pub mod graphite;
@@ -122,6 +124,25 @@ fn read_double(s: &[u8], mut cp: usize) -> (f64, usize) {
         }
     }
     (if neg { -val } else { val }, cp)
+}
+
+/// The check for a plain `vertical` option (`f[cp1..cp2]` starts with it):
+/// C walks back from the option's end over its separator (`;`, `:` or
+/// `,`), blanks and the string's NUL, and the option is `vertical` if
+/// that ends right after the word.
+fn is_plain_vertical(f: &[u8], cp1: usize, cp2: usize) -> bool {
+    let at = |k: usize| f.get(k).copied().unwrap_or(0);
+    let mut cp3 = cp2 as isize;
+    if matches!(at(cp3 as usize), b';' | b':' | b',') {
+        cp3 -= 1;
+    }
+    while cp3 >= 0 && matches!(at(cp3 as usize), 0 | b' ' | b'\t') {
+        cp3 -= 1;
+    }
+    if cp3 >= 0 && at(cp3 as usize) != 0 {
+        cp3 += 1;
+    }
+    cp3 == (cp1 + 8) as isize
 }
 
 fn tag_from(s: &[u8]) -> hb::hb_tag_t {
@@ -340,9 +361,8 @@ impl Globals {
 
     /// The other branch of `findnativefont`: a font looked up by name
     /// through the font manager (`crate::fontmgr`, XeTeXFontMgr's rules
-    /// over the platform-free index). A font XeTeX on macOS would shape
-    /// with AAT (`/AAT`, or no `GSUB`/`GPOS` table) is loaded as an
-    /// OpenType font, shaped by HarfBuzz (PLAN.md §3.1, out of scope).
+    /// over the platform-free index), loaded as [`Self::load_by_name`]
+    /// decides (AAT through Core Text on macOS).
     fn find_native_font_by_name(
         &mut self,
         name: &[u8],
@@ -453,13 +473,59 @@ impl Globals {
         if let Some(font) =
             self.create_font_from_file(located.path.as_bytes(), located.face_index, scaled_size)
         {
-            rval = self.load_ot_font(font, scaled_size, feat.as_deref());
+            rval = self.load_by_name(&located, font, scaled_size, feat.as_deref());
         }
         // The style and feature strings are appended, so that \show of the
         // font gives a full result.
         let nof = located.name_of_file.unwrap_or(full_name);
         self.set_name_of_file_bytes(nof.as_bytes());
         rval
+    }
+
+    /// `findnativefont`'s choice of layout for a font found by name. On
+    /// macOS (`XETEX_MAC`): AAT through Core Text when `/AAT` asks for it,
+    /// or when neither `/OT` nor `/GR` does and the font has no `GSUB` or
+    /// `GPOS` table; OpenType otherwise. Elsewhere always OpenType.
+    #[cfg(target_os = "macos")]
+    fn load_by_name(
+        &mut self,
+        located: &crate::fontmgr::Located,
+        font: FontInst,
+        scaled_size: i32,
+        feat: Option<&[u8]>,
+    ) -> i32 {
+        const GSUB: u32 = u32::from_be_bytes(*b"GSUB");
+        const GPOS: u32 = u32::from_be_bytes(*b"GPOS");
+        let path = located.path.as_bytes();
+        let ps_name = aat::ps_name(&font);
+        let req = self.host.req_engine;
+        if req == b'A' {
+            return self.load_aat_font(path, located.face_index, ps_name, scaled_size, feat);
+        }
+        let mut rval = 0;
+        if req == b'O'
+            || req == b'G'
+            || font.font_table(GSUB).is_some()
+            || font.font_table(GPOS).is_some()
+        {
+            rval = self.load_ot_font(font, scaled_size, feat);
+        }
+        // loadOTfont failed or the above check was false
+        if rval == 0 {
+            rval = self.load_aat_font(path, located.face_index, ps_name, scaled_size, feat);
+        }
+        rval
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn load_by_name(
+        &mut self,
+        _located: &crate::fontmgr::Located,
+        font: FontInst,
+        scaled_size: i32,
+        feat: Option<&[u8]>,
+    ) -> i32 {
+        self.load_ot_font(font, scaled_size, feat)
     }
 
     /// `name_of_file` (and `name_length`) set to `s`, NUL-terminated as
@@ -615,22 +681,10 @@ impl Globals {
                                     end: u32::MAX,
                                 });
                                 ok = true;
-                            } else if opt.starts_with(b"vertical") {
-                                // `vertical`, allowing trailing blanks.
-                                let mut cp3 = cp2 as isize;
-                                if matches!(at(cp3 as usize), b';' | b':' | b',') {
-                                    cp3 -= 1;
-                                }
-                                while cp3 >= 0 && matches!(at(cp3 as usize), 0 | b' ' | b'\t') {
-                                    cp3 -= 1;
-                                }
-                                if cp3 >= 0 && at(cp3 as usize) != 0 {
-                                    cp3 += 1;
-                                }
-                                if cp3 == (cp1 + 8) as isize {
-                                    self.loaded_font_flags |= FONT_FLAGS_VERTICAL;
-                                    ok = true;
-                                }
+                            } else if opt.starts_with(b"vertical") && is_plain_vertical(f, cp1, cp2)
+                            {
+                                self.loaded_font_flags |= FONT_FLAGS_VERTICAL;
+                                ok = true;
                             }
                         }
                     }
@@ -787,7 +841,7 @@ impl Globals {
 
     /// `releasefontengine`.
     pub fn release_font_engine(&mut self, engine: i32, type_flag: i32) {
-        if type_flag == otgr_font_flag {
+        if type_flag == otgr_font_flag || type_flag == crate::generated::consts::aat_font_flag {
             self.host.handles.free(engine);
         }
     }
@@ -832,7 +886,7 @@ impl Globals {
         }
     }
 
-    /// AAT fonts are never made (PLAN.md §3.1), so this is never reached.
+    /// `aatgetfontmetrics` (macOS; elsewhere no AAT font is made).
     pub fn aat_get_font_metrics(
         &mut self,
         _engine: i32,
@@ -842,7 +896,13 @@ impl Globals {
         ch: &mut i32,
         sl: &mut i32,
     ) {
-        (*a, *d, *xh, *ch, *sl) = (0, 0, 0, 0, 0);
+        #[cfg(target_os = "macos")]
+        let m = self.aat_engine(_engine).map(|e| e.font_metrics());
+        #[cfg(not(target_os = "macos"))]
+        let m = None;
+        if let Some(m) = m {
+            (*a, *d, *xh, *ch, *sl) = m;
+        }
     }
 
     // ---- native word nodes ---------------------------------------------
@@ -883,6 +943,37 @@ impl Globals {
     /// `measure_native_node` (`set_native_metrics`).
     pub fn set_native_metrics(&mut self, p: i32, use_glyph_metrics: bool) {
         let f = self.native_font_of(p);
+        #[cfg(target_os = "macos")]
+        if let Some(a) = self.aat_font(f) {
+            // DoAATLayout(node, 0)
+            let text = self.node_text(p);
+            self.dl_native_word(p, &text);
+            let lay = a.layout(&text, None);
+            let mut info = GlyphInfo {
+                locations: lay.locations,
+                ids: lay.ids,
+            };
+            self.mem[(p + 1) as usize].set_int(lay.width);
+            let ls = self.font_letter_space[f as usize];
+            if !info.ids.is_empty() && ls != 0 {
+                let mut delta = 0i32;
+                for (loc, &adv) in info.locations.iter_mut().zip(&lay.advances) {
+                    if adv == 0 && delta != 0 {
+                        delta -= ls;
+                    }
+                    loc.0 += delta;
+                    delta += ls;
+                }
+                if delta != 0 {
+                    delta -= ls;
+                    let w = self.mem[(p + 1) as usize].int();
+                    self.mem[(p + 1) as usize].set_int(w + delta);
+                }
+            }
+            self.set_glyph_info(p, Some(info));
+            self.set_native_height_depth(p, f, use_glyph_metrics, &|g| a.glyph_bbox(g));
+            return;
+        }
         let Some(engine) = self.font_engine(f) else {
             eprintln!("\n! Internal error: bad native font flag in `measure_native_node'");
             crate::system::exit_process(self, 3);
@@ -980,9 +1071,20 @@ impl Globals {
                 self.mem[(p + 1) as usize].set_int(w + delta);
             }
         }
-        let count = info.ids.len();
         self.set_glyph_info(p, Some(info));
+        self.set_native_height_depth(p, f, use_glyph_metrics, &|g| cached_bbox(&engine, g));
+    }
 
+    /// The end of `measure_native_node`, for either layout: the node's
+    /// height and depth, the font's or the glyphs' (`bbox`, cached).
+    fn set_native_height_depth(
+        &mut self,
+        p: i32,
+        f: i32,
+        use_glyph_metrics: bool,
+        bbox: &dyn Fn(u16) -> GlyphBBox,
+    ) {
+        let count = self.mem[(p + 4) as usize].qqqq_b3();
         if !use_glyph_metrics || count == 0 {
             // For efficiency, height and depth are the font's ascent and
             // descent unless glyph metrics are asked for.
@@ -994,7 +1096,7 @@ impl Globals {
             let mut y_max = -65536.0f32;
             for i in 0..gi.ids.len() {
                 let y = fix2d(-gi.locations[i].1) as f32; // negative is upwards
-                let bbox = cached_bbox(&engine, gi.ids[i]);
+                let bbox = bbox(gi.ids[i]);
                 let ht = bbox.y_max;
                 let dp = -bbox.y_min;
                 if y + ht > y_max {
@@ -1012,6 +1114,21 @@ impl Globals {
     /// `store_justified_native_glyphs` (`set_justified_native_glyphs`).
     pub fn set_justified_native_glyphs(&mut self, p: i32) {
         let f = self.native_font_of(p);
+        #[cfg(target_os = "macos")]
+        if let Some(a) = self.aat_font(f) {
+            // DoAATLayout(node, 1): the width stays.
+            let text = self.node_text(p);
+            self.dl_native_word(p, &text);
+            let lay = a.layout(&text, Some(self.mem[(p + 1) as usize].int()));
+            self.set_glyph_info(
+                p,
+                Some(GlyphInfo {
+                    locations: lay.locations,
+                    ids: lay.ids,
+                }),
+            );
+            return;
+        }
         let saved_width = self.mem[(p + 1) as usize].int();
         self.set_native_metrics(p, false);
         let width = self.mem[(p + 1) as usize].int();
@@ -1059,6 +1176,19 @@ impl Globals {
     pub fn set_native_glyph_metrics(&mut self, p: i32, use_glyph_metrics: bool) {
         let gid = self.mem[(p + 4) as usize].qqqq_b2() as u32;
         let f = self.native_font_of(p);
+        #[cfg(target_os = "macos")]
+        if let Some(a) = self.aat_font(f) {
+            self.mem[(p + 1) as usize].set_int(d2fix(a.glyph_width(gid as u16)));
+            if use_glyph_metrics {
+                let (ht, dp) = a.glyph_height_depth(gid as u16);
+                self.mem[(p + 3) as usize].set_int(d2fix(ht as f64));
+                self.mem[(p + 2) as usize].set_int(d2fix(dp as f64));
+            } else {
+                self.mem[(p + 3) as usize].set_int(self.height_base[f as usize]);
+                self.mem[(p + 2) as usize].set_int(self.depth_base[f as usize]);
+            }
+            return;
+        }
         let Some(engine) = self.font_engine(f) else {
             eprintln!("\n! Internal error: bad native font flag in `measure_native_glyph'");
             crate::system::exit_process(self, 3);
@@ -1080,6 +1210,10 @@ impl Globals {
         let Some(gi) = self.glyph_info_of(p) else {
             return 0;
         };
+        #[cfg(target_os = "macos")]
+        if let (Some(&g), Some(a)) = (gi.ids.last(), self.aat_font(f)) {
+            return d2fix(a.glyph_ital_corr(g)) + self.font_letter_space[f as usize];
+        }
         match (gi.ids.last(), self.font_engine(f)) {
             (Some(&g), Some(e)) => {
                 d2fix(e.glyph_ital_corr(g as u32) as f64) + self.font_letter_space[f as usize]
@@ -1092,6 +1226,10 @@ impl Globals {
     pub fn get_native_glyph_italic_correction(&mut self, p: i32) -> i32 {
         let gid = self.mem[(p + 4) as usize].qqqq_b2() as u32;
         let f = self.native_font_of(p);
+        #[cfg(target_os = "macos")]
+        if let Some(a) = self.aat_font(f) {
+            return d2fix(a.glyph_ital_corr(gid as u16));
+        }
         match self.font_engine(f) {
             Some(e) => d2fix(e.glyph_ital_corr(gid) as f64),
             None => 0,
@@ -1101,12 +1239,25 @@ impl Globals {
     /// `getnativecharheightdepth`, with the snapping to the baseline,
     /// x-height and cap-height within 4% of the em.
     pub fn get_native_char_height_depth(&mut self, f: i32, c: i32, h: &mut i32, d: &mut i32) {
-        let Some(e) = self.font_engine(f) else {
-            eprintln!("\n! Internal error: bad native font flag in `get_native_char_height_depth`");
-            crate::system::exit_process(self, 3);
+        #[cfg(target_os = "macos")]
+        let aat = self
+            .aat_font(f)
+            .map(|a| a.glyph_height_depth(a.map_char_to_glyph(c as u32) as u16));
+        #[cfg(not(target_os = "macos"))]
+        let aat = None;
+        let (ht, dp) = match aat {
+            Some(hd) => hd,
+            None => {
+                let Some(e) = self.font_engine(f) else {
+                    eprintln!(
+                        "\n! Internal error: bad native font flag in `get_native_char_height_depth`"
+                    );
+                    crate::system::exit_process(self, 3);
+                };
+                let gid = e.font.map_char_to_glyph(c as u32);
+                e.font.glyph_height_depth(gid)
+            }
         };
-        let gid = e.font.map_char_to_glyph(c as u32);
-        let (ht, dp) = e.font.glyph_height_depth(gid);
         *h = d2fix(ht as f64);
         *d = d2fix(dp as f64);
         let pb = self.param_base[f as usize];
@@ -1140,6 +1291,14 @@ impl Globals {
 
     /// `getnativecharsidebearings`.
     pub fn get_native_char_sidebearings(&mut self, f: i32, c: i32, lsb: &mut i32, rsb: &mut i32) {
+        #[cfg(target_os = "macos")]
+        if let Some(a) = self.aat_font(f) {
+            let gid = a.map_char_to_glyph(c as u32);
+            let (l, r) = a.glyph_sidebearings(gid as u16);
+            *lsb = d2fix(l as f64);
+            *rsb = d2fix(r as f64);
+            return;
+        }
         let Some(e) = self.font_engine(f) else {
             eprintln!(
                 "\n! Internal error: bad native font flag in `get_native_char_side_bearings'"
@@ -1154,6 +1313,15 @@ impl Globals {
 
     /// `getglyphbounds`: edge 1, 2, 3, 4 is left, top, right, bottom.
     pub fn get_glyph_bounds(&mut self, f: i32, edge: i32, gid: i32) -> i32 {
+        #[cfg(target_os = "macos")]
+        if let Some(a) = self.aat_font(f) {
+            let (x, y) = if edge & 1 != 0 {
+                a.glyph_sidebearings(gid as u16)
+            } else {
+                a.glyph_height_depth(gid as u16)
+            };
+            return d2fix(if edge <= 2 { x } else { y } as f64);
+        }
         let Some(e) = self.font_engine(f) else {
             eprintln!("\n! Internal error: bad native font flag in `get_glyph_bounds'");
             crate::system::exit_process(self, 3);
@@ -1179,6 +1347,11 @@ impl Globals {
 
     /// `getnativecharwd`.
     pub fn getnativecharwd(&mut self, f: i32, c: i32) -> i32 {
+        #[cfg(target_os = "macos")]
+        if let Some(a) = self.aat_font(f) {
+            let gid = a.map_char_to_glyph(c as u32);
+            return d2fix(a.glyph_width(gid as u16));
+        }
         let Some(e) = self.font_engine(f) else {
             eprintln!("\n! Internal error: bad native font flag in `get_native_char_wd'");
             crate::system::exit_process(self, 3);
@@ -1191,6 +1364,10 @@ impl Globals {
     pub fn map_char_to_glyph(&mut self, f: i32, c: i32) -> i32 {
         if !(0..=0x10FFFF).contains(&c) || (0xD800..=0xDFFF).contains(&c) {
             return 0;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(a) = self.aat_font(f) {
+            return a.map_char_to_glyph(c as u32);
         }
         match self.font_engine(f) {
             Some(e) => e.font.map_char_to_glyph(c as u32) as i32,
@@ -1209,6 +1386,10 @@ impl Globals {
             .copied()
             .take_while(|&b| b != 0)
             .collect();
+        #[cfg(target_os = "macos")]
+        if let Some(a) = self.aat_font(f) {
+            return a.map_glyph_to_index(&name);
+        }
         match self.font_engine(f) {
             Some(e) => e.font.map_glyph_to_index(&name) as i32,
             None => {
@@ -1220,6 +1401,10 @@ impl Globals {
 
     /// `getfontcharrange`.
     pub fn get_font_char_range(&mut self, f: i32, first: bool) -> i32 {
+        #[cfg(target_os = "macos")]
+        if let Some(a) = self.aat_font(f) {
+            return a.font_char_range(first);
+        }
         match self.font_engine(f) {
             Some(e) if first => e.font.first_char_code(),
             Some(e) => e.font.last_char_code(),
@@ -1232,6 +1417,13 @@ impl Globals {
 
     /// `printglyphname`.
     pub fn print_glyph_name(&mut self, f: i32, gid: i32) {
+        #[cfg(target_os = "macos")]
+        if let Some(a) = self.aat_font(f) {
+            for b in a.glyph_name(gid as u16) {
+                self.print_char(b as i32);
+            }
+            return;
+        }
         let Some(e) = self.font_engine(f) else {
             eprintln!("\n! Internal error: bad native font flag in `print_glyph_name'");
             crate::system::exit_process(self, 3);
@@ -1373,28 +1565,71 @@ impl Globals {
     /// (`define_native_font` after the font number) into `xdv_buffer`;
     /// the length.
     pub fn make_font_def(&mut self, f: i32) -> i32 {
+        #[cfg(target_os = "macos")]
+        if let Some(a) = self.aat_font(f) {
+            let Some((filename, index)) = a.file.clone() else {
+                eprintln!("xetex: getFileNameFromCTFont gave no file in `make_font_def'");
+                crate::system::exit_process(self, 3);
+            };
+            let (vertical, rgba, extend, slant, embolden, size) = a.font_def_parts();
+            let flags = if vertical { XDV_FLAG_VERTICAL } else { 0 };
+            return self.write_font_def(
+                f,
+                flags,
+                size,
+                &filename,
+                index,
+                rgba.unwrap_or(0),
+                (extend, slant, embolden),
+            );
+        }
         let Some(e) = self.font_engine(f) else {
             eprintln!("\n! Internal error: bad native font flag in `make_font_def'");
             crate::system::exit_process(self, 3);
         };
-        let mut flags: u16 = 0;
+        let flags = if self.font_flags[f as usize] & FONT_FLAGS_VERTICAL != 0 {
+            XDV_FLAG_VERTICAL
+        } else {
+            0
+        };
+        self.write_font_def(
+            f,
+            flags,
+            d2fix(e.font.point_size as f64),
+            &e.font.filename,
+            e.font.index,
+            e.rgb_value,
+            (e.extend, e.slant, e.embolden),
+        )
+    }
+
+    /// The record `makefontdef` writes: size, flags, the file name (its
+    /// length cut to a byte, as C's `uint8_t`), the face index, then the
+    /// colour (for a coloured font), extend, slant and embolden where they
+    /// are not the defaults.
+    #[allow(clippy::too_many_arguments)]
+    fn write_font_def(
+        &mut self,
+        f: i32,
+        mut flags: u16,
+        size: i32,
+        filename: &[u8],
+        index: u32,
+        rgba: u32,
+        (extend, slant, embolden): (f32, f32, f32),
+    ) -> i32 {
         let font_flags = self.font_flags[f as usize];
-        if font_flags & FONT_FLAGS_VERTICAL != 0 {
-            flags |= XDV_FLAG_VERTICAL;
-        }
-        let size = d2fix(e.font.point_size as f64);
-        let filename = &e.font.filename;
         let filename_len = filename.len() as u8;
         if font_flags & FONT_FLAGS_COLORED != 0 {
             flags |= XDV_FLAG_COLORED;
         }
-        if e.extend != 1.0 {
+        if extend != 1.0 {
             flags |= XDV_FLAG_EXTEND;
         }
-        if e.slant != 0.0 {
+        if slant != 0.0 {
             flags |= XDV_FLAG_SLANT;
         }
-        if e.embolden != 0.0 {
+        if embolden != 0.0 {
             flags |= XDV_FLAG_EMBOLDEN;
         }
         let mut out = vec![];
@@ -1402,18 +1637,18 @@ impl Globals {
         out.extend_from_slice(&flags.to_be_bytes());
         out.push(filename_len);
         out.extend_from_slice(&filename[..filename_len as usize]);
-        out.extend_from_slice(&e.font.index.to_be_bytes());
+        out.extend_from_slice(&index.to_be_bytes());
         if font_flags & FONT_FLAGS_COLORED != 0 {
-            out.extend_from_slice(&e.rgb_value.to_be_bytes());
+            out.extend_from_slice(&rgba.to_be_bytes());
         }
         if flags & XDV_FLAG_EXTEND != 0 {
-            out.extend_from_slice(&d2fix(e.extend as f64).to_be_bytes());
+            out.extend_from_slice(&d2fix(extend as f64).to_be_bytes());
         }
         if flags & XDV_FLAG_SLANT != 0 {
-            out.extend_from_slice(&d2fix(e.slant as f64).to_be_bytes());
+            out.extend_from_slice(&d2fix(slant as f64).to_be_bytes());
         }
         if flags & XDV_FLAG_EMBOLDEN != 0 {
-            out.extend_from_slice(&d2fix(e.embolden as f64).to_be_bytes());
+            out.extend_from_slice(&d2fix(embolden as f64).to_be_bytes());
         }
         self.write_xdv_buffer(&out)
     }

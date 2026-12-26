@@ -682,6 +682,9 @@ struct Obs {
     /// OBJ-RENUMBER (`crate::objrows`): the renumbered objects' rows and
     /// `avl` entries the jump puts in.
     obj_jump: Option<crate::objrows::Jump>,
+    /// REG-SHIFT (`crate::regshift`): the shifted registers the jump puts
+    /// in.
+    reg_jump: Option<Vec<crate::regshift::Shift>>,
     /// The converging test compared string pools that differ (#2851's
     /// strings rule): the jump marks the boundary (`objrows::POOL_BREAK`).
     pool_break: bool,
@@ -729,6 +732,11 @@ struct Obs {
     /// The previous run's page frames, and the first page of this run
     /// whose frame differs (`Report::edited`).
     old_frames: Vec<[u64; 2]>,
+    /// The previous run is an unfinished one (`Session::unfinished`): its
+    /// pages end before the document's, and a run converging with it at
+    /// its last page goes on from there (the dead-cell verifier compares
+    /// the pages it has only).
+    old_unfinished: bool,
     edited: Option<(usize, f64, f64)>,
     instr0: Option<u64>,
     edited_instr: Option<u64>,
@@ -1505,23 +1513,33 @@ impl Obs {
         });
         let mut objs: Option<crate::objrows::Aside> = None;
         POOLS_DIFFER.with(|c| c.set(false));
-        let r = crate::lineshift::with_active(active, || {
-            crate::iso::toks_scope(|| {
-                same_words(
-                    g,
-                    old,
-                    last_byte_dead,
-                    dest_dims_dead,
-                    self.relabel,
-                    self.debug,
-                    stop,
-                    &mut char_or,
-                    aside.as_mut(),
-                    Some(&mut objs),
-                    Some(&mut hist),
-                )
+        self.reg_jump = None;
+        let words = || {
+            crate::lineshift::with_active(active, || {
+                crate::iso::toks_scope(|| {
+                    same_words(
+                        g,
+                        old,
+                        last_byte_dead,
+                        dest_dims_dead,
+                        self.relabel,
+                        self.debug,
+                        stop,
+                        &mut char_or,
+                        aside.as_mut(),
+                        Some(&mut objs),
+                        Some(&mut hist),
+                    )
+                })
             })
-        });
+        };
+        // REG-SHIFT (`crate::regshift`): a sparse `\count`'s value and its
+        // marks' digits are collected, for the rule below to decide
+        let (r, regs) = if crate::regshift::enabled() {
+            crate::iso::with_regshift(&o.lines.regs.taints, &new.lines.regs.taints, words)
+        } else {
+            (words(), Default::default())
+        };
         // READ-TRACK: equal but for a dormant line: the old run's pages are
         // the new run's up to its last page checkpoint before it reads the
         // line, prints a line or opens a level (`dormant::jump_point`),
@@ -1603,7 +1621,17 @@ impl Obs {
         let r = match r {
             Ok(n) if objs.is_some() || !avl_diffs.is_empty() => {
                 let rows = objs.as_ref().map(|a| a.rows.clone()).unwrap_or_default();
+                // (a lookup that only asks whether a key exists touches it
+                // only when it exists in one state alone, and a duplicate
+                // destination only where its answers differ: `objexist.ch`)
                 let mut keys: Vec<u64> = avl_diffs.iter().map(|d| d.note()).collect();
+                keys.extend(
+                    avl_diffs
+                        .iter()
+                        .filter(|d| d.this == 0 || d.other == 0)
+                        .map(|d| d.exist_note()),
+                );
+                keys.extend(crate::objrows::dup_touches(g, objs.as_ref(), &avl_diffs));
                 // (names put in hold string numbers of this test's old
                 // pool; past a jump that kept states of another pool they
                 // name other texts: that boundary is a touch)
@@ -1656,11 +1684,112 @@ impl Obs {
                                         .collect::<Vec<_>>()
                                         .join(", ")
                                 );
+                                if let Some(k) = touch {
+                                    let o = &recs[k].1.objs;
+                                    let hit = |n: u64| {
+                                        keys.binary_search(&n).is_ok() && o.binary_search(&n).is_ok()
+                                    };
+                                    let hit_rows: Vec<String> = rows
+                                        .iter()
+                                        .filter_map(|&r| {
+                                            if o.binary_search(&(r as u64)).is_ok() {
+                                                Some(r.to_string())
+                                            } else if hit(crate::lineshift::row_dup_note(r as u64)) {
+                                                Some(format!("{r} (duplicate)"))
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .collect();
+                                    let hit_keys: Vec<String> = avl_diffs
+                                        .iter()
+                                        .filter_map(|d| {
+                                            if hit(d.note()) {
+                                                Some(d.show())
+                                            } else if hit(d.exist_note()) {
+                                                Some(format!("{} (exists?)", d.show()))
+                                            } else if hit(d.dup_note()) {
+                                                Some(format!("{} (duplicate)", d.show()))
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .collect();
+                                    eprintln!(
+                                        "[incr]   touched there: rows {hit_rows:?}, keys {hit_keys:?}{}",
+                                        if o.binary_search(&crate::objrows::POOL_BREAK).is_ok() {
+                                            ", the pool boundary"
+                                        } else {
+                                            ""
+                                        }
+                                    );
+                                }
                             }
                             self.obj_jump = Some(crate::objrows::Jump {
                                 words,
                                 avl: std::mem::take(&mut avl_diffs),
                             });
+                            n
+                        })
+                    }
+                }
+            }
+            r => r,
+        };
+        // REG-SHIFT (`crate::regshift`, REG-SHIFT.md): equal but for
+        // sparse `\count`s shifted by a constant whose marks' digits follow.
+        // The old run's pages are the new run's up to its last page
+        // checkpoint before it first reads one in another way, or gives one
+        // a value the shift cannot carry; the jump puts the shift in.
+        let r = match r {
+            Ok(n) if !regs.sa.is_empty() || regs.marks.iter().any(|m| m.1 != m.2) => {
+                let shifts =
+                    crate::regshift::analyze(&regs, &o.lines.regs.taints, &new.lines.regs.taints);
+                let recs = g.pending_lines();
+                match (shifts, recs.iter().position(|(i, _)| *i == old)) {
+                    (Err(e), _) => Err(format!("registers differ: {e}")),
+                    (Ok(v), _) if v.is_empty() => Ok(n),
+                    (Ok(_), _) if self.dormant.is_some() => {
+                        Err("shifted registers past a dormant line".to_string())
+                    }
+                    (Ok(_), None) => {
+                        Err("shifted registers: no record of the old checkpoint".to_string())
+                    }
+                    (Ok(v), Some(at)) => {
+                        let touch = crate::regshift::first_touch(&recs, at, &v);
+                        let ok = match touch {
+                            None => Ok(()),
+                            Some(k) => {
+                                let lines = Some(line_barrier.as_ref().map_or(k, |b| b.0.min(k)));
+                                match self.rerun_point(g, old, o.effects_len, written_idx, lines) {
+                                    Some(m) => {
+                                        let ids = g.pending_ids();
+                                        let pos =
+                                            |c: CheckpointId| ids.iter().position(|&i| i == c);
+                                        rerun_from = match rerun_from {
+                                            Some(r0) if pos(r0) <= pos(m) => Some(r0),
+                                            _ => Some(m),
+                                        };
+                                        Ok(())
+                                    }
+                                    None => Err(format!(
+                                        "shifted registers ({}): the old run reads one before \
+                                         its next page",
+                                        v.len()
+                                    )),
+                                }
+                            }
+                        };
+                        ok.map(|()| {
+                            if self.debug {
+                                eprintln!(
+                                    "[incr] page {}: shifted registers {:?}, first touched in the \
+                                     old run at {touch:?}",
+                                    self.pages_so_far(),
+                                    v
+                                );
+                            }
+                            self.reg_jump = Some(v);
                             n
                         })
                     }
@@ -1674,6 +1803,7 @@ impl Obs {
         self.pool_break = r.is_ok() && POOLS_DIFFER.with(|c| c.get());
         if r.is_err() {
             self.obj_jump = None;
+            self.reg_jump = None;
         }
         if r.is_ok() {
             let n = crate::iso::last_dead_cells();
@@ -4693,8 +4823,11 @@ impl Observer for Obs {
         let cpu = thread_cpu_s() - self.cpu0;
         self.page_times.push((j, self.page_s, cpu));
         let unchanged = self.old_frames.get(j - 1) == Some(&frame);
+        // (past an unfinished old run's last page there is no old page:
+        // the jump would have gone on from there, as the live run does)
         if let Some((from, _)) = self.dead_verify {
-            if j > from && !unchanged && self.dead_verify_bad.is_none() {
+            let past_old = self.old_unfinished && j > self.old_frames.len();
+            if j > from && !unchanged && !past_old && self.dead_verify_bad.is_none() {
                 self.dead_verify_bad = Some(format!(
                     "page {j}: its PDF bytes differ from the old run's ({} of {})",
                     frame_len,
@@ -5416,6 +5549,7 @@ impl Session {
     /// once for the process (`mapfile::MapCache`), then set the process up
     /// for this session's job again. Returns the seconds it took.
     pub fn warm_up(&mut self, dir: &str) -> Result<f64, String> {
+        system::missfont_run_starts();
         let t = Instant::now();
         let here = std::env::current_dir().map_err(|e| e.to_string())?;
         std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
@@ -5879,6 +6013,11 @@ impl Session {
         }
         let f = &fs[last];
         let (id, n) = rungs[last];
+        // (lane fuzz-4: the forms the old run wrote before it, which this
+        // process never builds)
+        if let Some(g) = self.g.as_ref() {
+            g.dl_keep_s1_forms(&f.head.forms);
+        }
         self.pages = f
             .head
             .frames
@@ -6962,6 +7101,9 @@ impl Session {
         // (the hosts change the working directory only between compiles)
         let _cwd = crate::os::cwd_scope();
         let t0 = Instant::now();
+        // (the commands run so far ran on the files as they were then:
+        // `system::stale_command_before`)
+        system::commands_stale_now();
         // the disk as it is now for this compile's lookups and checks (its
         // directories outside the document as the watches vouch for them)
         // (and the display list's font keys kept from before, as they vouch
@@ -7681,6 +7823,17 @@ impl Session {
         if self.paused.is_some() {
             return None;
         }
+        // A command whose inputs the run changed after it: the next pass
+        // runs it again on them, from a checkpoint before it (its compile's
+        // commands are stale now too: `system::stale_command_before`), as
+        // a run from scratch on what this one left does.
+        if let Some(why) = system::command_input_moved() {
+            if self.opts.debug {
+                eprintln!("[incr] another pass: {why}");
+            }
+            system::commands_stale_now();
+            return Some(true);
+        }
         let (clock, first_line) = (self.clock, self.first_line.clone());
         match self.s0.as_mut() {
             Some(s0) => {
@@ -7773,6 +7926,9 @@ impl Session {
     /// One pass: from scratch, or from the newest checkpoint before what
     /// changed.
     fn compile_pass(&mut self, t0: Instant, stop_at: Option<usize>) -> Result<Report, String> {
+        // (a pass is a run of its own, whatever restores and redoes it
+        // makes: what the last one noted in missfont.log stays)
+        system::missfont_run_starts();
         crate::pdftex::take_garbage_read();
         let rep = self.compile_pass_once(t0, stop_at)?;
         if rep.paused || !crate::pdftex::take_garbage_read() {
@@ -7959,7 +8115,28 @@ impl Session {
                     pos(*e).is_some() && pos(*e) >= pos(s0_id)
                 })
         });
-        if changed.is_empty() && bad_lookup.is_none() && reemit.is_none() && self.reemit_pages == 0
+        // A command an earlier compile ran reads what no journal lists: a
+        // run from scratch runs it again, on the files as they are now
+        // (`system::stale_command_before`). The run goes on from a
+        // checkpoint before it (`Globals::restorable`), or from scratch.
+        let stale_command = system::stale_command_before(usize::MAX);
+        // An output the last run wrote that another program changed or
+        // removed since (its PDF, its log, a file a page writes and never
+        // reads) is no unchanged compile: a run from scratch writes it
+        // again. The run goes on from a checkpoint that can give it back
+        // (`Globals::restorable`), or from scratch.
+        let outputs_changed = system::closed_output_changed(usize::MAX, &[]);
+        if self.opts.debug {
+            if let Some(why) = stale_command.as_ref().or(outputs_changed.as_ref()) {
+                eprintln!("[incr] not unchanged: {why}");
+            }
+        }
+        if changed.is_empty()
+            && bad_lookup.is_none()
+            && reemit.is_none()
+            && self.reemit_pages == 0
+            && stale_command.is_none()
+            && outputs_changed.is_none()
         {
             self.fixed_created.clear();
             self.stopped_base = false;
@@ -9030,7 +9207,10 @@ impl Session {
                 .map(|v| v.as_slice());
             for f in &rec.files {
                 if let Stream::In { path, offset } = &f.stream {
-                    if *path == e.path && read_through(*offset, e, now) > e.prefix {
+                    if *path == e.path
+                        && read_through(*offset, e, now) > e.prefix
+                        && !(now.is_none() && self.prefix_as_keyed(path, *offset))
+                    {
                         return Some(format!(
                             "{} changed at {} after S0's key was checked (S0 read it to {offset})",
                             e.path, e.prefix
@@ -9040,6 +9220,43 @@ impl Session {
             }
         }
         None
+    }
+
+    /// For `s0_consumed_an_edit`, a file the journal keeps no text of (the
+    /// run's own `.aux`, which `\document` opens before S₀ and reads its
+    /// first line of: the whole file is the edit): whether the version
+    /// `changes` took in (`hash`, made from the bytes it read) begins with
+    /// the `offset` bytes S₀'s key checked (`Key::prefixes`). Then S₀
+    /// consumed nothing the edit changed, whenever the file changed. Without
+    /// this, every pass after the one that rewrote the `.aux` ran from the
+    /// format.
+    fn prefix_as_keyed(&self, path: &str, offset: u64) -> bool {
+        let (Some(j), Some(s0)) = (self.journal.as_ref(), self.s0.as_ref()) else {
+            return false;
+        };
+        let Some(taken) = j
+            .files
+            .iter()
+            .find(|f| f.path == path && f.content.is_none())
+            .map(|f| f.hash)
+        else {
+            return false;
+        };
+        let Some(keyed) = s0
+            .key
+            .prefixes
+            .iter()
+            .find(|(p, len, _, _)| p == path && *len == offset)
+            .map(|(_, _, h, _)| *h)
+        else {
+            return false;
+        };
+        let Ok(now) = std::fs::read(crate::os::name_path(path)) else {
+            return false;
+        };
+        hash128(&now) == taken
+            && now.len() as u64 >= offset
+            && hash128(&now[..offset as usize]) == keyed
     }
 
     /// PREAMBLE-FAST: S₀'s key failed. If the run, its clock and its
@@ -9698,6 +9915,7 @@ impl Session {
             dormant: None,
             dormant_off: false,
             obj_jump: None,
+            reg_jump: None,
             pool_break: false,
             probe: None,
             probe_result: None,
@@ -9723,8 +9941,17 @@ impl Session {
             known_ck: self.ck_pages.clone(),
             branch_ck: self.ck_pages.clone(),
             old_frames: self.pages.iter().map(|p| p.frame).collect(),
+            old_unfinished: self.unfinished,
             edited: None,
-            patched: self.defpatch.keys().copied().collect(),
+            // (a patch of no entries -- an `.aux` that changed and gave every
+            // entry the meaning it had -- leaves the old run's state as it
+            // was: #2834, every test after a `\newpage` compile refused)
+            patched: self
+                .defpatch
+                .iter()
+                .filter(|(_, v)| v.iter().any(|p| !p.is_empty()))
+                .map(|(&k, _)| k)
+                .collect(),
             preempt: None,
             cancel: None,
             painted: None,
@@ -9752,6 +9979,9 @@ impl Session {
         stop_at: Option<usize>,
         reason: Option<String>,
     ) -> Result<Report, String> {
+        if self.opts.debug {
+            eprintln!("[incr] pass {} runs cold: {reason:?}", self.pass);
+        }
         self.touched_from = 0;
         // (a run from the format: its memory is a scratch run's)
         crate::pdftex::set_garbage(false);
@@ -9851,6 +10081,8 @@ impl Session {
         system::truncate_terminal(0);
         crate::diag::reset();
         system::truncate_external_effects(0);
+        // (and its own missfont.log notes: none yet, not the last run's)
+        system::set_missfont(&[]);
         system::truncate_opens(0);
         system::forget_logical();
         system::guard_outputs(vec![]);
@@ -10200,7 +10432,7 @@ impl Session {
                 );
             }
         }
-        if let Some(p) = &patch {
+        if let Some(p) = patch.as_ref().filter(|p| !p.is_empty()) {
             // the checkpoints from the `.aux` read's end to here hold the
             // meanings it gave before
             let g = self.g.as_mut().unwrap();
@@ -10859,13 +11091,19 @@ impl Session {
         if let Some((from, n)) = obs.dead_verify {
             let pages = obs.base + obs.new_pages.len();
             let bad = obs.dead_verify_bad.clone().or_else(|| {
-                (status != STOPPED && pages != obs.old_frames.len())
+                let old = obs.old_frames.len();
+                (status != STOPPED && (pages < old || (pages > old && !obs.old_unfinished)))
                     .then(|| format!("{pages} pages, the old run {}", obs.old_frames.len()))
             });
             match bad {
                 Some(why) => panic!(
                     "dead-cell verify FAILED: the convergence at page {from} ({n} words in dead cells) \
                      would have kept pages that differ from a live run: {why} (a root the walk lacks)"
+                ),
+                None if status != STOPPED && obs.old_unfinished => eprintln!(
+                    "[dead-cells] verified: the convergence at page {from} ({n} words in dead cells) \
+                     equals the live run to the unfinished old run's last page ({} of {pages} pages)",
+                    obs.old_frames.len()
                 ),
                 None if status != STOPPED => eprintln!(
                     "[dead-cells] verified: the convergence at page {from} ({n} words in dead cells) \
@@ -11032,6 +11270,16 @@ impl Session {
                         "[incr] pools differ at the jump: break before {:?}",
                         at.and_then(|a| chain.get(a + 1))
                     );
+                }
+            }
+            // REG-SHIFT (`crate::regshift`): the shifted registers' values
+            // and their marks' digits, and the old run's marked lists at the
+            // convergence point (the record there is the new run's)
+            match &obs.reg_jump {
+                Some(v) => crate::regshift::apply(g, old, &rec_old.lines.regs, v)?,
+                None => {
+                    let t = rec_old.lines.regs.taints.clone();
+                    g.patch_record(old, &mut |r| r.lines.regs.taints = t.clone());
                 }
             }
             if let Some(oj) = &obs.obj_jump {
@@ -11800,6 +12048,10 @@ fn thin(
     stop: &mut dyn FnMut() -> bool,
 ) -> bool {
     let (aux_done, aux_point) = (g.layer().aux_done, g.layer().aux_point);
+    // (`\document`'s checkpoint before its `.aux` lookup, where
+    // `Session::arm_window` restarts: the `.aux` point of a first compile
+    // that found no `.aux`, which a later pass's `.aux` point replaces)
+    let arm_ck = g.layer().arm_ck;
     // the last page's checkpoint: where `\end{document}` re-runs from
     let last_page = pages.iter().max_by_key(|(_, &j)| j).map(|(&c, _)| c);
     // ... and the newest checkpoint after it, inside `\end{document}`,
@@ -11838,6 +12090,7 @@ fn thin(
             || keep_also.contains(&id)
             || Some(id) == aux_done
             || Some(id) == aux_point
+            || Some(id) == arm_ck
             || Some(id) == last_page
             || Some(id) == end_ck
             || preamble.contains(&id)
@@ -11890,6 +12143,7 @@ fn thin(
                 || keep_also.contains(&id)
                 || Some(id) == aux_done
                 || Some(id) == aux_point
+                || Some(id) == arm_ck
                 || Some(id) == last_page
                 || Some(id) == end_ck
                 || preamble.contains(&id)
@@ -12011,6 +12265,18 @@ fn pdf_len(r: &ExtRecord) -> u64 {
         .unwrap_or(0)
 }
 
+/// The last `obj_tab` row that may hold an object: `sys_obj_ptr`, not
+/// `obj_ptr`. pdfTeX takes an object stream's number from `sys_obj_ptr` and
+/// moves `obj_ptr` back behind it (`pdf_os_prepare_obj`) until the next
+/// object is made; a stream whose members were all numbered before it began
+/// is written with its row past `obj_ptr`, and a checkpoint may be taken
+/// there (LaTeX's tagging at the end of a paper). The position corrections
+/// walked the rows up to `obj_ptr` and left that stream's offset as the old
+/// run wrote it: its xref entry was off by the edit's delta (lane fuzz-4).
+fn obj_rows(g: &Globals) -> usize {
+    (g.sys_obj_ptr.max(g.obj_ptr).max(0) as usize).min(g.obj_tab.len().saturating_sub(1))
+}
+
 /// The `obj_offset` words (byte offset in the space, value) of every object
 /// the live run wrote at or after `from` in the PDF file: where the run
 /// that converges put them (`Reloc::overrides`).
@@ -12020,7 +12286,7 @@ fn new_positions(g: &Globals, from: u64) -> Vec<(usize, u64)> {
     };
     let size = std::mem::size_of::<crate::generated::types::obj_entry>();
     let at = std::mem::offset_of!(crate::generated::types::obj_entry, int2);
-    let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
+    let n = obj_rows(g);
     (1..=n)
         .filter(|&k| g.obj_tab.raw()[k].int3 == -1 && g.obj_tab.raw()[k].int2 >= from as i64)
         .map(|k| (r.off + k * size + at, g.obj_tab.raw()[k].int2 as u64))
@@ -12058,7 +12324,7 @@ impl Step {
             if g.pdf_stream_length_offset > 0 {
                 g.pdf_stream_length_offset = mv(g.pdf_stream_length_offset);
             }
-            let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
+            let n = obj_rows(g);
             for k in 1..=n {
                 let e = g.obj_tab.raw()[k];
                 if e.int3 == -1 && e.int2 >= t {
@@ -12316,7 +12582,7 @@ impl Reloc {
             if g.pdf_stream_length_offset > 0 {
                 g.pdf_stream_length_offset = self.moved(g.pdf_stream_length_offset);
             }
-            let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
+            let n = obj_rows(g);
             for k in 1..=n {
                 let e = g.obj_tab.raw()[k];
                 if e.int3 == -1 {
@@ -12338,7 +12604,7 @@ impl Reloc {
             .map(|r| r.off);
         let size = std::mem::size_of::<crate::generated::types::obj_entry>();
         let at = std::mem::offset_of!(crate::generated::types::obj_entry, int2);
-        let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
+        let n = obj_rows(g);
         for &(off, raw, shifted) in &self.overrides {
             // its entry, if it is an entry's obj_offset word the steps
             // shift
@@ -12391,7 +12657,7 @@ struct RelocWords {
 }
 
 fn reloc_words(g: &Globals) -> RelocWords {
-    let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
+    let n = obj_rows(g);
     RelocWords {
         scalars: [g.pdf_gone, g.pdf_save_offset, g.pdf_stream_length_offset],
         objs: (0..=n)
@@ -12584,6 +12850,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// An object stream written with its row past `obj_ptr` (its number
+    /// from `sys_obj_ptr`, every member numbered before it: `obj_rows`) is
+    /// moved by the corrections and its offset is one the convergence keeps
+    /// (lane fuzz-4).
+    #[test]
+    fn an_object_stream_row_past_obj_ptr_is_corrected() {
+        use super::{new_positions, Reloc, Step};
+        let mut g = crate::Globals::new();
+        g.obj_tab.alloc_len(20);
+        let (stream, at) = (11usize, 5_000i64);
+        for k in 1..stream {
+            g.obj_tab.raw_mut()[k].int2 = 7;
+            g.obj_tab.raw_mut()[k].int3 = k as i32;
+        }
+        g.obj_tab.raw_mut()[stream].int2 = at;
+        g.obj_tab.raw_mut()[stream].int3 = -1;
+        g.obj_ptr = stream as i32 - 1;
+        g.sys_obj_ptr = stream as i32;
+        assert_eq!(new_positions(&g, 4_000).len(), 1);
+        let mut r = Reloc::default();
+        r.push(&Step {
+            threshold: 4_000,
+            delta: 3,
+            overrides: vec![],
+            lines: vec![],
+        });
+        r.apply(&mut g);
+        assert_eq!(g.obj_tab.raw()[stream].int2, at + 3);
     }
 
     /// Edits that come back to the same places keep a checkpoint's composed

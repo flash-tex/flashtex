@@ -786,6 +786,16 @@ fn merge_sealed(older: &Log, newer: &Log) -> Log {
         } else if i == a.len() || b[j].c < a[i].c {
             deltas.push(copy(&b[j], &newer.bytes, &mut bytes));
             j += 1;
+        } else if b[j].mask[0] & !a[i].mask[0] == 0 && b[j].mask[1] & !a[i].mask[1] == 0 {
+            // (every word of the newer delta is in the older one, whose
+            // value wins: the older delta as it is. Most are: a chunk
+            // written on every page is in every log, the older side of a
+            // retention's merges grows to hold all of its words, and
+            // unpacking and packing them again was 60 % of thinning the
+            // old run behind a pass of Infinite Descent x2)
+            deltas.push(copy(&a[i], &older.bytes, &mut bytes));
+            i += 1;
+            j += 1;
         } else {
             let (x, y) = (&a[i], &b[j]);
             x.unpack(&older.bytes, &mut xv);
@@ -2299,30 +2309,42 @@ impl Core {
         for log in logs {
             self.free_log(log);
         }
-        // Only chunks the old run wrote after `old` differ between old@old
-        // and the old latest state.
-        let mut mark = std::mem::take(&mut self.mark);
-        mark.fill(0);
-        for log in &keep_logs {
-            for c in log.chunk_ids() {
-                set_bit(&mut mark, c as usize);
+        // The redo is the old run's latest state of every chunk it wrote
+        // after the restore target. All of it goes in: where the old run
+        // wrote nothing after `old`, that is its state at `old`, which the
+        // live state equals (the precondition), so the copy changes
+        // nothing. Telling those chunks apart went through every kept log's
+        // chunks: 11 M instructions at each jump on Infinite Descent x2's
+        // late pages (739,000 chunk ids in 187 logs), to leave out 1-7 of
+        // 8,500. `FLASHTEX_VERIFY_JUMP` still tells them apart and checks
+        // that each equals the live chunk.
+        if verify_jump() {
+            let mut mark = std::mem::take(&mut self.mark);
+            mark.fill(0);
+            for log in &keep_logs {
+                for c in log.chunk_ids() {
+                    set_bit(&mut mark, c as usize);
+                }
             }
-        }
-        let mut jobs = Vec::new();
-        let mut unused = Vec::new();
-        for (c, p) in redo {
-            if bit(&mark, c as usize) {
-                jobs.push((c, p));
-            } else {
-                unused.push(p);
+            for &(c, p) in &redo {
+                // SAFETY: a live chunk and a slab chunk of CHUNK_WORDS words.
+                let (live, kept) = unsafe {
+                    (
+                        std::slice::from_raw_parts(self.chunk_ptr(c as usize), CHUNK_WORDS),
+                        std::slice::from_raw_parts(p as *const u64, CHUNK_WORDS),
+                    )
+                };
+                if !bit(&mark, c as usize) && live != kept {
+                    eprintln!(
+                        "FLASHTEX_VERIFY_JUMP: chunk {c}, which the old run did not write after checkpoint {old}, differs from the live state's"
+                    );
+                    std::process::abort();
+                }
             }
+            self.mark = mark;
         }
-        self.mark = mark;
-        self.copy_in(&jobs);
-        for (_, p) in jobs {
-            self.slab.give(p);
-        }
-        for p in unused {
+        self.copy_in(&redo);
+        for (_, p) in redo {
             self.slab.give(p);
         }
         self.ids.extend(keep_ids);
@@ -2842,6 +2864,13 @@ type OldAt = (CheckpointId, u64, ChunkMap<usize>, Vec<Vec<u64>>);
 /// grew it held its own buffers (BOX-MEMO.md §19.20).
 const OLD_CACHE_BLOCK: usize = 64;
 
+/// `FLASHTEX_VERIFY_JUMP` (read once): the jump checks the redo it copies
+/// in (`Core::converge`).
+fn verify_jump() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var_os("FLASHTEX_VERIFY_JUMP").is_some())
+}
+
 /// Checkpoints `OldCache` keeps, and the chunks it keeps in all (1 KB each).
 const OLD_CACHE_CHECKPOINTS: usize = 4;
 const OLD_CACHE_CHUNKS: usize = 16 * 1024;
@@ -3332,11 +3361,39 @@ impl Arena {
         self.rewrite_from(from, &[off], &|_, v| f(v), "map_from")
     }
 
+    /// `map_from` for the states at checkpoints `from` to `to` (later in
+    /// the live chain, or `from` itself) only: the checkpoints before
+    /// `from` and after `to` keep their values (REG-SHIFT,
+    /// `crate::regshift`: a token list's words, rewritten for as long as
+    /// the list lives). When `to` is the newest checkpoint the live state
+    /// counts as one of them. One pass for all the words.
+    pub fn map_span(
+        &mut self,
+        from: CheckpointId,
+        to: CheckpointId,
+        offs: &[usize],
+        f: &dyn Fn(usize, u64) -> u64,
+    ) -> Result<usize, String> {
+        self.rewrite_span(from, Some(to), offs, f, "map_span")
+    }
+
     /// `or_from` and `set_from`: every copy of word `offs[i]` from `from`
     /// on, and the live word, becomes `f(i, itself)`.
     fn rewrite_from(
         &mut self,
         from: CheckpointId,
+        offs: &[usize],
+        f: &dyn Fn(usize, u64) -> u64,
+        what: &str,
+    ) -> Result<usize, String> {
+        self.rewrite_span(from, None, offs, f, what)
+    }
+
+    /// `rewrite_from`, up to checkpoint `to` when not `None` (`map_span`).
+    fn rewrite_span(
+        &mut self,
+        from: CheckpointId,
+        to: Option<CheckpointId>,
         offs: &[usize],
         f: &dyn Fn(usize, u64) -> u64,
         what: &str,
@@ -3358,6 +3415,19 @@ impl Arena {
         let k = core
             .index_of(from)
             .ok_or_else(|| format!("{what}: checkpoint {from} is not in the live chain"))?;
+        // the last log rewritten, when not the open one (and the live word)
+        let upto = match to {
+            None => None,
+            Some(t) => {
+                let k2 = core
+                    .index_of(t)
+                    .ok_or_else(|| format!("{what}: checkpoint {t} is not in the live chain"))?;
+                if k2 < k {
+                    return Err(format!("{what}: checkpoint {t} is before {from}"));
+                }
+                (k2 + 1 < core.logs.len()).then_some(k2)
+            }
+        };
         core.history_gen += 1;
         // each word's chunk and place in it
         let pos: Vec<(u32, usize)> = offs
@@ -3409,8 +3479,40 @@ impl Arena {
                 core.sealed_bytes = core.sealed_bytes + prev.sealed_bytes() - before;
             }
         }
+        // The checkpoints after `to` keep the words too: the log out of
+        // `to` (sealed) must hold their values at `to`, which are their
+        // values at the next checkpoint unless that interval wrote them.
+        if let Some(k2) = upto {
+            let live = |cc: u32| core.chunk_ptr(cc as usize) as *const u64;
+            let at = rewound(core.nchunks, &cs, &live, &core.logs[k2 + 1..]);
+            let last = &mut core.logs[k2];
+            if !last.entries.is_empty() {
+                return Err(format!(
+                    "{what}: the log after the last checkpoint is not sealed"
+                ));
+            }
+            let missing: Vec<(u32, usize, u64)> = pos
+                .iter()
+                .filter(|&&(c, w)| !last.deltas.iter().any(|d| held_in(d, c, w)))
+                .map(|&(c, w)| {
+                    let ci = cs.binary_search(&c).expect("a chunk of the words");
+                    (c, w, at[ci * CHUNK_WORDS + w])
+                })
+                .collect();
+            if !missing.is_empty() {
+                let before = last.sealed_bytes();
+                for &(c, w, v) in &missing {
+                    last.edit_chunk(c, |mask, vals| {
+                        vals.insert(place(mask, w), v);
+                        mask[w / 64] |= 1u64 << (w % 64);
+                    });
+                }
+                core.sealed_bytes = core.sealed_bytes + last.sealed_bytes() - before;
+            }
+        }
+        let end = upto.map_or(core.logs.len(), |k2| k2 + 1);
         let mut n = 0;
-        for log in &mut core.logs[k..] {
+        for log in &mut core.logs[k..end] {
             for &(cc, p) in &log.entries {
                 if cs.binary_search(&cc).is_err() {
                     continue;
@@ -3448,6 +3550,9 @@ impl Arena {
             if edited {
                 core.sealed_bytes = core.sealed_bytes + log.sealed_bytes() - before;
             }
+        }
+        if upto.is_some() {
+            return Ok(n);
         }
         for (i, &off) in offs.iter().enumerate() {
             // SAFETY: inside the mapping, 8-byte aligned.
@@ -5191,6 +5296,48 @@ mod tests {
         assert_eq!(a.checkpoint_ids(), &ids[..=5]);
     }
 
+    /// A jump to a checkpoint after the restore target: the old run's
+    /// redo holds chunks it wrote before that checkpoint and not after,
+    /// which go in with the rest (their state there, which the live state
+    /// equals) -- the old run's latest state, and its later checkpoints,
+    /// come back whole.
+    #[test]
+    fn a_jump_past_the_restore_target_takes_the_old_runs_state() {
+        let (mut a, mut arr) = space(200_000);
+        scribble(&mut arr, 1, 5000);
+        let mut ids = vec![];
+        let mut copies = vec![];
+        let n = arr.len();
+        for k in 0..10 {
+            ids.push(a.checkpoint());
+            copies.push(arr.to_vec());
+            // (each stretch its own chunk, far from arr[7]'s)
+            for j in 0..30 {
+                arr[n / 2 + k * 30 + j] = shaped(k as u64 * 1000 + j as u64 + 1);
+            }
+            if k == 2 {
+                // (its chunk: written only between checkpoints 2 and 3)
+                arr[7] = 0x1234_5678_9abc;
+            }
+        }
+        let end = arr.to_vec();
+        let br = a.restore_branch(ids[1]).unwrap();
+        assert!(arr[..] == copies[1][..]);
+        // the new run reaches checkpoint 3's state
+        for (i, &v) in copies[3].iter().enumerate() {
+            if arr[i] != v {
+                arr[i] = v;
+            }
+        }
+        a.checkpoint();
+        a.converge(br, ids[3]).unwrap();
+        assert!(arr[..] == end[..], "the old run's latest state");
+        for i in [8usize, 5, 3] {
+            a.restore_discard(ids[i]).unwrap();
+            assert!(arr[..] == copies[i][..], "its checkpoint {i}");
+        }
+    }
+
     /// P4-TYPING-200WPM (a): a preparation stopped part way (at every kind
     /// of step: looking through the logs, copying, rewinding, the redo) is
     /// kept and goes on from there, in the next `prepare_restore` to the
@@ -5674,6 +5821,62 @@ mod tests {
         }
     }
 
+    /// `map_span`: the states from the first checkpoint named to the second
+    /// get the map, those before and after keep their values; to the newest,
+    /// the live state too.
+    #[test]
+    fn map_span_rewrites_a_stretch_of_the_history() {
+        for (from, to) in [(7usize, 12usize), (7, 7), (0, 3), (15, 19)] {
+            let (mut a, mut arr) = space(200_000);
+            scribble(&mut arr, 1, 5000);
+            let mut ids = vec![];
+            let mut copies = vec![];
+            for k in 0..20 {
+                ids.push(a.checkpoint());
+                copies.push(arr.to_vec());
+                scribble(&mut arr, 100 + k, 3000);
+            }
+            let end = arr.to_vec();
+            // a word written inside the stretch and after it, and one none
+            // write
+            let w = (0..arr.len())
+                .find(|&i| copies[9][i] != copies[8][i] && copies[16][i] != copies[13][i])
+                .unwrap();
+            let quiet = (0..arr.len())
+                .find(|&i| copies.iter().all(|c| c[i] == end[i]) && i != w)
+                .unwrap();
+            let off = |i: usize| (&arr[i] as *const u64 as usize) - (a.bytes().as_ptr() as usize);
+            let f = |_: usize, v: u64| v ^ 0x00ff_0000_0000_0001;
+            a.map_span(ids[from], ids[to], &[off(w), off(quiet)], &f)
+                .unwrap();
+            let live = to == 19;
+            let expect = |c: &Vec<u64>, k: usize| {
+                let mut c = c.clone();
+                if (from..=to).contains(&k) {
+                    c[w] = f(0, c[w]);
+                    c[quiet] = f(1, c[quiet]);
+                }
+                c
+            };
+            let mut end_now = end.clone();
+            if live {
+                end_now[w] = f(0, end[w]);
+                end_now[quiet] = f(1, end[quiet]);
+            }
+            assert!(arr[..] == end_now[..], "{from}..={to}: the live state");
+            for i in [0usize, 3, 6, 7, 8, 12, 13, 15, 19] {
+                let br = a.restore_branch(ids[i]).unwrap();
+                assert!(
+                    arr[..] == expect(&copies[i], i)[..],
+                    "{from}..={to}: restore to {i}"
+                );
+                a.converge(br, ids[i]).unwrap();
+            }
+            a.restore_discard(ids[10]).unwrap();
+            assert!(arr[..] == expect(&copies[10], 10)[..]);
+        }
+    }
+
     #[test]
     fn reattach_abandons_the_new_run() {
         let (mut a, mut arr) = space(200_000);
@@ -5977,6 +6180,86 @@ mod tests {
         assert_eq!(a.read(0, 4), &[9, 9, 9, 9]);
         a.restore_discard(id).unwrap();
         assert_eq!(a.read(0, 4), &[1, 2, 3, 4]);
+    }
+
+    /// A sealed log of `(chunk, [(word, value)])`, chunks in order.
+    fn sealed_log(chunks: &[(u32, &[(usize, u64)])]) -> Log {
+        let mut log = Log::default();
+        for &(c, words) in chunks {
+            let mut mask = [0u64; MASK_WORDS];
+            for &(w, _) in words {
+                mask[w / 64] |= 1 << (w % 64);
+            }
+            let mut ws = words.to_vec();
+            ws.sort();
+            let vals: Vec<u64> = ws.iter().map(|&(_, v)| v).collect();
+            let at = log.bytes.len() as u32;
+            pack_words(&vals, &mut log.bytes);
+            log.deltas.push(Delta { c, at, mask });
+        }
+        log
+    }
+
+    /// A log's words, by (chunk, word).
+    fn log_words(log: &Log) -> Vec<((u32, usize), u64)> {
+        let mut out = vec![];
+        let mut v = [0u64; CHUNK_WORDS];
+        for d in &log.deltas {
+            d.unpack(&log.bytes, &mut v);
+            let mut k = 0;
+            for w in 0..CHUNK_WORDS {
+                if d.mask[w / 64] >> (w % 64) & 1 == 1 {
+                    out.push(((d.c, w), v[k]));
+                    k += 1;
+                }
+            }
+        }
+        out
+    }
+
+    /// Merging two sealed logs keeps every word either holds, the older
+    /// log's value where both do: where the newer delta's words are all in
+    /// the older one (in either half of the mask), where it adds words in
+    /// either half, and in chunks one log alone holds.
+    #[test]
+    fn a_merge_keeps_the_older_value_of_every_word() {
+        let older = sealed_log(&[
+            (1, &[(0, 10), (5, 11), (70, 12), (127, 13)]),
+            (2, &[(3, 20), (64, 21)]),
+            (3, &[(1, 30), (2, 1 << 40), (65, 32)]),
+            (5, &[(9, 50)]),
+        ]);
+        let newer = sealed_log(&[
+            // all in the older delta
+            (1, &[(5, 99), (70, 98), (127, 97)]),
+            // one more word in the low half
+            (2, &[(3, 99), (4, 24)]),
+            // one more word in the high half
+            (3, &[(2, 99), (100, 33)]),
+            (4, &[(0, 40), (127, u64::MAX)]),
+        ]);
+        let m = merge_sealed(&older, &newer);
+        let want: Vec<((u32, usize), u64)> = vec![
+            ((1, 0), 10),
+            ((1, 5), 11),
+            ((1, 70), 12),
+            ((1, 127), 13),
+            ((2, 3), 20),
+            ((2, 4), 24),
+            ((2, 64), 21),
+            ((3, 1), 30),
+            ((3, 2), 1 << 40),
+            ((3, 65), 32),
+            ((3, 100), 33),
+            ((4, 0), 40),
+            ((4, 127), u64::MAX),
+            ((5, 9), 50),
+        ];
+        assert_eq!(log_words(&m), want);
+        assert_eq!(
+            m.deltas.iter().map(|d| d.c).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5]
+        );
     }
 
     #[test]

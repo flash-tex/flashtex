@@ -572,6 +572,9 @@ pub struct Engine {
     /// A save of S₀ asked for and not made yet ([`Engine::save_s0`],
     /// [`Engine::save_pending`]).
     pending_save: Option<PendingSave>,
+    /// A fresh run's zero pages are still to be given back
+    /// ([`Engine::release_zero_pages`]).
+    zero_pages_due: bool,
     /// The state of the font directories ([`Fonts::dirs`]) that the
     /// catalog of the page checkpoints' lookups by name was made from,
     /// when a lookup was made after S₀ (S₀'s key watches the directories
@@ -705,6 +708,7 @@ impl Engine {
             writers: vec![],
             lean_save: false,
             pending_save: None,
+            zero_pages_due: false,
             named_dirs: None,
             named_catalog: None,
         }
@@ -938,6 +942,30 @@ impl Engine {
         self.pending_save.is_some()
     }
 
+    /// Whether a fresh run's zero pages wait to be given back
+    /// ([`Engine::release_zero_pages`]).
+    pub fn zero_pages_due(&self) -> bool {
+        self.zero_pages_due
+    }
+
+    /// Give back the pages a fresh run left all zero (`initialize` cleared
+    /// them and the format left them empty; the pdfTeX engine's host gives
+    /// them back at its idle trim; 77 MB of 277 on a fontspec book, in
+    /// 14 ms). The host calls it when the engine is idle, after the S₀
+    /// save the run asked for: the save reads every chunk the run wrote,
+    /// and on macOS a read of a page given back maps a fresh zeroed page
+    /// into the process again (lane mem-1: the save of a 44-page xeCJK
+    /// report brought 80 MB back, 224 -> 301 MB, to the host's end).
+    pub fn release_zero_pages(&mut self) {
+        self.zero_pages_due = false;
+        if let Some(g) = self.g.as_mut() {
+            let n = g.arena.release_zero_pages();
+            if std::env::var_os("FLASHTEX_UNICODE_MEMSTAT").is_some() {
+                eprintln!("[memstat] zero pages given back: {n}");
+            }
+        }
+    }
+
     /// Make the save [`Engine::save_s0`] asked for: the engine thread takes
     /// S₀ out of the engine (or, in Low Memory, writes it from the engine),
     /// a thread of its own writes the copy (through a temporary file and a
@@ -1158,7 +1186,19 @@ impl Engine {
         }
         match now.and_then(|now| self.restart_page(now)) {
             Some(i) => (Start::Page(i), None),
-            None => (Start::S0, None),
+            None => match self
+                .s0
+                .as_ref()
+                .and_then(|s0| self.closed_output_changed(s0.opens, &s0.rec))
+            {
+                // (a run from S₀ would not write it again either)
+                Some(why) => {
+                    self.s0 = None;
+                    self.pages.clear();
+                    (no_s0, Some(format!("{why} since the run closed it")))
+                }
+                None => (Start::S0, None),
+            },
         }
     }
 
@@ -1224,10 +1264,20 @@ impl Engine {
                     .find(|f| f.path == p)
                     .and_then(|f| f.content.clone())
             });
+            // (`\filemoddate`'s read since S₀: the time changing alone changes
+            // it, as an edit after all of the file, which that whole read has
+            // consumed; the pdfTeX engine's `changes` likewise)
+            let moved = || {
+                j.files[s0.reads.0.min(j.files.len())..].iter().any(|f| {
+                    f.path == p
+                        && f.stamp
+                            .is_some_and(|t| flashtex_engine::system::mtime_secs(p) != Some(t))
+                })
+            };
             let change = match old {
                 // the user's file: where it changed
                 Some(old) => match now.get(p) {
-                    Some(new) if new[..] == old[..] => None,
+                    Some(new) if new[..] == old[..] => moved().then_some(Some(old.len() as u64)),
                     Some(new) => Some(Some(common_prefix(&old, new) as u64)),
                     None => Some(None),
                 },
@@ -1237,7 +1287,7 @@ impl Engine {
                     let f = j.files.iter().find(|f| f.path == p)?;
                     let same = StatSig::of(p).is_some_and(|s| s == f.stat)
                         || flashtex_engine::hashcache::hash_file(p).ok() == Some(f.hash);
-                    (!same).then_some(None)
+                    (!same || moved()).then_some(None)
                 }
             };
             if let Some(c) = change {
@@ -1349,9 +1399,34 @@ impl Engine {
                     }
                 }
             }
+            if self.closed_output_changed(ck.opens, &ck.rec).is_some() {
+                continue;
+            }
             return Some(i);
         }
         None
+    }
+
+    /// An output file the runs opened before the first `n` output opens,
+    /// closed at `rec` and not opened again after it, that another program
+    /// changed or removed since (`None`: there is none). A run from `rec`
+    /// writes nothing of it, where a run from scratch writes it again (a
+    /// file a page writes and closes, never read back, deleted between two
+    /// compiles).
+    fn closed_output_changed(&self, n: usize, rec: &crate::ckpt::Record) -> Option<String> {
+        let open: Vec<&str> = rec
+            .files
+            .iter()
+            .filter_map(|f| match &f.stream {
+                crate::system::Stream::Out { path, .. } => Some(path.as_str()),
+                _ => None,
+            })
+            .collect();
+        let (before, after) = self.opens.split_at(n.min(self.opens.len()));
+        before
+            .iter()
+            .filter(|p| !open.contains(&p.as_str()) && !after.contains(p))
+            .find_map(|p| flashtex_engine::system::left_otherwise(p))
     }
 
     /// Run the engine once, as `spec` asks.
@@ -1823,6 +1898,8 @@ impl Engine {
         if !start.in_body() {
             flashtex_engine::system::truncate_external_effects(0);
         }
+        // (a run of its own: what the last one noted in missfont.log stays)
+        flashtex_engine::system::missfont_run_starts();
         // (the result's type is spelled out: a closure ending in `!` is
         // otherwise inferred as returning `()` by the toolchain CI pins)
         let ran: std::thread::Result<std::convert::Infallible> = match resumed {
@@ -2058,12 +2135,10 @@ impl Engine {
         }
         self.retain(retention);
         if start == Start::Fresh {
-            // the pages `initialize` cleared and the format left empty
-            // (the pdfTeX engine's host gives them back at its idle trim;
-            // 77 MB of 277 on a fontspec book, in 14 ms)
-            if let Some(g) = self.g.as_mut() {
-                g.arena.release_zero_pages();
-            }
+            // the pages `initialize` cleared and the format left empty go
+            // back when the engine is next idle, after the S₀ save that
+            // follows the run (`release_zero_pages`)
+            self.zero_pages_due = true;
         }
         // (`FLASHTEX_UNICODE_MEMSTAT=1`: what the engine holds after each
         // run, and each thinning pass, `ckpt::thin`, on standard error)

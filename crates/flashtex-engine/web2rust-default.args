@@ -58,6 +58,12 @@
 # BOX-MEMO (docs/design/engine-v2/BOX-MEMO.md): guarded replay of macro calls
 # that typeset only what they discard (changes nothing the program computes).
 --change crates/flashtex-engine/changes/boxmemo.ch
+# REG-SHIFT's journal of sparse \count registers (changes/regshift.ch;
+# changes nothing the program computes).
+--change crates/flashtex-engine/changes/regshift.ch
+# OBJ-RENUMBER: a lookup that asks only whether a named destination exists
+# (changes/objexist.ch; changes nothing the program computes).
+--change crates/flashtex-engine/changes/objexist.ch
 # LAZY-FLUSH (docs/design/engine-v2/CONTIG-TOKENS.md): flush_list without
 # walking its list; every node keeps pdfTeX's address and order.
 --change crates/flashtex-engine/changes/lazyflush.ch

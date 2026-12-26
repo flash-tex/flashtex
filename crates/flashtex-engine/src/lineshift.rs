@@ -25,9 +25,11 @@
 //!   of the edited file from `after` on must be the old one + δ in the new
 //!   state (`crate::iso` asks [`held_ok`]), any other must be equal; the
 //!   old run's later checkpoints are corrected by the same rule.
-//!   `pack_begin_line` and conditionals deeper than the tags reach have no
-//!   file: they must be equal, and an old checkpoint where one may be a
-//!   moved line is *dirty* ([`Rec::marks`]).
+//!   Conditionals deeper than the tags reach have no file: their lines
+//!   must be equal, and an old checkpoint where one may be a moved line is
+//!   *dirty* ([`Rec::marks`]). So is one where `pack_begin_line` (a copy of
+//!   a level's line, for the box reports) may be: it is corrected by no
+//!   one, though a box report knows its file (`ls_pack_tag`).
 //! * SyncTeX's file tag and line in nodes (changes/synctex.ch): written by
 //!   `get_node`, copied by `copy_node_list`, read by nothing in a resident
 //!   run (which writes no `.synctex` file, src/synctex.rs). `crate::iso`
@@ -90,18 +92,21 @@ crate::codec_struct!(Taint { head, first, reads });
 /// that the run read or wrote, and the hashes of the `avl` keys it looked
 /// up or inserted (top bit set), sorted, without repeats. It lives here so
 /// that it follows the checkpoints exactly as the line journal does.
+/// `regs` is REG-SHIFT's (`crate::regshift`), likewise.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rec {
     pub here: Vec<LineRead>,
     pub marks: i32,
     pub taints: Vec<Taint>,
     pub objs: Vec<u64>,
+    pub regs: crate::regshift::Rec,
 }
 crate::codec_struct!(Rec {
     here,
     marks,
     taints,
-    objs
+    objs,
+    regs
 });
 
 impl Rec {
@@ -117,7 +122,53 @@ impl Rec {
         objs.sort_unstable();
         objs.dedup();
         self.objs = objs;
+        self.regs.absorb_journal(&mut other.regs);
     }
+
+    /// Hand this record's interval journals to `carry` (its checkpoint is
+    /// dropped; the next one kept takes them, `take_journals_before`).
+    pub fn give_journals(&mut self, carry: &mut Rec) {
+        carry.here.append(&mut self.here);
+        carry.objs.append(&mut self.objs);
+        carry.regs.absorb_journal(&mut self.regs);
+    }
+}
+
+/// `v` sorted, without repeats. A journal holds most notes many times
+/// (each access to a row notes it again), and almost all of them are rows:
+/// at the end of Infinite Descent x2, 102,000 of 104,000 notes, of 16,000
+/// distinct ones, which `sort_unstable` took 14 M instructions to sort at
+/// each keystroke's record. The rows, small numbers (below `obj_ptr`), go
+/// into a bitmap instead, read back in order; the key hashes (top bit set,
+/// so after every row) are sorted.
+fn sorted_distinct(mut v: Vec<u64>) -> Vec<u64> {
+    let max_row = v.iter().filter(|&&x| x >> 63 == 0).max().copied();
+    let Some(max_row) = max_row.filter(|&m| v.len() >= 1024 && m / 64 <= v.len() as u64) else {
+        v.sort_unstable();
+        v.dedup();
+        return v;
+    };
+    let mut bits = vec![0u64; max_row as usize / 64 + 1];
+    let mut keys = Vec::new();
+    for &x in &v {
+        if x >> 63 == 0 {
+            bits[x as usize >> 6] |= 1 << (x & 63);
+        } else {
+            keys.push(x);
+        }
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    v.clear();
+    for (w, &b) in bits.iter().enumerate() {
+        let mut b = b;
+        while b != 0 {
+            v.push((w as u64) << 6 | b.trailing_zeros() as u64);
+            b &= b - 1;
+        }
+    }
+    v.extend_from_slice(&keys);
+    v
 }
 
 #[derive(Default)]
@@ -134,6 +185,12 @@ struct St {
     taken: u64,
     /// OBJ-RENUMBER's notes since the last checkpoint (`Rec::objs`).
     objs: Vec<u64>,
+    /// The next `avl` lookup only asks whether its key exists
+    /// (`Globals::objrows_exist`).
+    exist_only: bool,
+    /// `objs.len()` (plus `taken`) where `do_dest` began
+    /// (`Globals::objrows_mark`).
+    dest_mark: u64,
 }
 
 thread_local! {
@@ -158,9 +215,24 @@ fn note_obj_row_cold(k: usize) {
 }
 
 /// OBJ-RENUMBER: the engine looked up or inserted the `avl` key whose hash
-/// is `h`.
+/// is `h` (62 bits): `avl_note(h)`, or `avl_exist_note(h)` for the lookup
+/// `Globals::objrows_exist` announced, whose answer is used only as found
+/// or not.
 pub fn note_avl_key(h: u64) {
-    with(|s| s.objs.push(h | 1 << 63));
+    with(|s| {
+        let n = if std::mem::take(&mut s.exist_only) {
+            avl_exist_note(h)
+        } else {
+            avl_note(h)
+        };
+        s.objs.push(n)
+    });
+}
+
+/// An insertion (`pdf_create_obj` after a lookup found nothing) is never
+/// only a question.
+pub fn note_avl_put(h: u64) {
+    with(|s| s.objs.push(avl_note(h)));
 }
 
 /// For BOX-MEMO: how many object notes the journal holds since the last
@@ -186,6 +258,66 @@ pub fn renote(notes: &[u64]) {
 /// OBJ-RENUMBER's note for an `avl` key `h` (as `note_avl_key` stores it).
 pub fn avl_note(h: u64) -> u64 {
     h | 1 << 63
+}
+
+/// ... and for a lookup of it that only asks whether it exists.
+pub fn avl_exist_note(h: u64) -> u64 {
+    h | 3 << 62
+}
+
+/// ... and for a duplicate destination's lookup (`Globals::objrows_dup`):
+/// the hash's 61 low bits (fewer bits: a collision too many, never one too
+/// few).
+pub fn avl_dup_note(h: u64) -> u64 {
+    h & ((1 << 61) - 1) | 3 << 61
+}
+
+/// The note of a duplicate destination's read of row `k`
+/// (`Globals::objrows_dup`).
+pub fn row_dup_note(k: u64) -> u64 {
+    k | 1 << 62
+}
+
+impl Globals {
+    /// `write_action` looks a named destination or thread up only to make
+    /// it if it does not exist (`get_obj`; the action names it, not its
+    /// object): `true` just before, for its one `avl_find_obj`, `false`
+    /// after (a flag the lookup did not take would mark another; so does
+    /// a restore and a new job: `restore`, `reset`).
+    pub fn objrows_exist(&mut self, b: bool) {
+        with(|s| s.exist_only = b);
+    }
+
+    /// A duplicate destination's check begins: it looks the destination
+    /// up and reads whether its row's `obj_dest_ptr` is null
+    /// (changes/objexist.ch: `\pdfdest` as it is scanned, `do_dest`).
+    pub fn objrows_mark(&mut self) {
+        with(|s| s.dest_mark = s.taken + s.objs.len() as u64);
+    }
+
+    /// ... and that is all it observed: whether the key exists and whether
+    /// its row's `obj_dest_ptr` is null (a duplicate is ignored with a
+    /// warning that names it by its name or number, never its object's).
+    /// Its notes since `objrows_mark` become the notes that say so
+    /// (`avl_dup_note`, `row_dup_note`), which the convergence test counts
+    /// as touches only where the two states answer differently
+    /// (`crate::objrows::dup_touches`).
+    pub fn objrows_dup(&mut self) {
+        with(|s| {
+            let Some(from) = s.dest_mark.checked_sub(s.taken) else {
+                return;
+            };
+            for n in s.objs.iter_mut().skip(from as usize) {
+                *n = match *n {
+                    // `avl_note` (not exist-only, not `POOL_BREAK`)
+                    v if v >> 62 == 2 => avl_dup_note(v & !(3 << 62)),
+                    // a row
+                    v if v >> 62 == 0 => row_dup_note(v),
+                    v => v,
+                };
+            }
+        });
+    }
 }
 
 fn set_obj_below(g: &Globals) {
@@ -222,11 +354,9 @@ pub fn record(g: &Globals) -> Rec {
         taints: s.taints.clone(),
         objs: {
             s.taken += s.objs.len() as u64;
-            let mut v = std::mem::take(&mut s.objs);
-            v.sort_unstable();
-            v.dedup();
-            v
+            sorted_distinct(std::mem::take(&mut s.objs))
         },
+        regs: Default::default(),
     })
 }
 
@@ -282,6 +412,8 @@ pub fn restore(g: &mut Globals, r: &Rec) {
         s.taints = r.taints.clone();
         s.confine = false;
         s.def_reads.clear();
+        s.exist_only = false;
+        s.dest_mark = u64::MAX;
     });
     (g.ls_taints, g.ls_taint_bits) = taint_state(&r.taints);
     g.ls_the_def = false;
@@ -985,16 +1117,19 @@ impl Globals {
     }
 
     /// That `the_toks` has its token: `\inputlineno` itself, read next by
-    /// its `scan_something_internal` and printed into the definition.
+    /// its `scan_something_internal` and printed into the definition (or a
+    /// sparse `\count`, `crate::regshift`).
     pub fn ls_the_direct(&mut self) {
         use crate::generated::consts::{input_line_no_code, last_item};
         if self.cur_cmd == last_item && self.cur_chr == input_line_no_code {
             with(|s| s.confine = true);
         }
+        self.rs_the_direct();
     }
 
     /// `scan_toks` is done; `d`: a definition, whose list is `def_ref`.
     pub fn ls_toks_done(&mut self, d: bool) {
+        self.rs_toks_done(d);
         let reads = with(|s| {
             s.confine = false;
             std::mem::take(&mut s.def_reads)
@@ -1022,6 +1157,22 @@ impl Globals {
         if self.ls_taints != 0 && self.ls_taint_bits & taint_bit(p) != 0 {
             self.ls_use_slow(p, false);
         }
+        if self.host.rs.n != 0 && self.host.rs.has(p) {
+            self.rs_use_slow(p, false);
+        }
+    }
+
+    /// `\ifx` compares list `p` (its reference count) with another:
+    /// `ls_use` for the line journal; REG-SHIFT decides by the answer
+    /// (`rs_ifx`).
+    #[inline(always)]
+    pub fn ls_use_ifx(&mut self, p: i32) {
+        if self.ls_taints != 0 && self.ls_taint_bits & taint_bit(p) != 0 {
+            self.ls_use_slow(p, false);
+        }
+        if self.host.rs.n != 0 && self.host.rs.has(p) {
+            self.rs_use_slow(p, true);
+        }
     }
 
     /// `show_token_list(p)`: `p` a list's first token (or its head). While
@@ -1038,6 +1189,9 @@ impl Globals {
         }
         if self.ls_taints != 0 && self.ls_taint_bits & taint_bit(p) != 0 {
             self.ls_use_slow(p, true);
+        }
+        if self.host.rs.n != 0 && self.host.rs.has(p) {
+            self.rs_show_slow(p);
         }
     }
 
@@ -1067,6 +1221,9 @@ impl Globals {
     pub fn ls_free(&mut self, p: i32) {
         if self.ls_taints != 0 && self.ls_taint_bits & taint_bit(p) != 0 {
             self.ls_free_slow(p);
+        }
+        if self.host.rs.n != 0 && self.host.rs.has(p) {
+            self.rs_free_slow(p);
         }
     }
 
@@ -1100,9 +1257,26 @@ impl Globals {
     }
 
     /// A box report prints `pack_begin_line` (when not 0) and `line`.
+    ///
+    /// `pack_begin_line`, when not 0, is a copy `line_break` or `fin_align`
+    /// made of a semantic level's `mode_line`, and `ls_pack_tag` that
+    /// level's file (changes/lineshift.ch). A state where it may hold a
+    /// moved line is never restored after a convergence (`Rec::marks`), so
+    /// the copy is never older than the line it copied.
     pub fn ls_box_lines(&mut self) {
         let v = self.pack_begin_line;
-        self.ls_print_unknown(v);
+        match self.ls_pack_tag {
+            t if v != 0 && t >= 0 => {
+                with(|s| {
+                    s.events.push(LineRead {
+                        tag: t,
+                        known: true,
+                        line: v,
+                    })
+                });
+            }
+            _ => self.ls_print_unknown(v),
+        }
         let j = self.in_open;
         self.ls_print_level(j);
     }
@@ -1111,6 +1285,43 @@ impl Globals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `sorted_distinct` is `sort_unstable` then `dedup`: for short
+    /// journals, for long ones of rows (many times each, the bitmap's case)
+    /// and key hashes, of keys alone, and of rows too far apart to map.
+    #[test]
+    fn a_records_notes_are_sorted_without_repeats() {
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for n in [0usize, 1, 100, 1023, 1024, 4096, 99_000] {
+            for (rows_in, spread) in [(15, 1), (0, 1), (16, 1), (16, 1 << 40)] {
+                let mut v = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let r = next();
+                    // (about one distinct row in six, as on Infinite Descent)
+                    let k = r % (n as u64 / 6 + 1);
+                    v.push(if r >> 60 < rows_in {
+                        k * spread
+                    } else {
+                        avl_note(k.wrapping_mul(0x9E37_79B9))
+                    });
+                }
+                let mut want = v.clone();
+                want.sort_unstable();
+                want.dedup();
+                assert_eq!(
+                    sorted_distinct(v),
+                    want,
+                    "{n} notes, {rows_in}/16 rows, spread {spread}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn line_ends_count_as_tex_reads_lines() {
