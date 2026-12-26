@@ -1,0 +1,63 @@
+%%
+%% This is file `titlepage-JT-Aufsaetze.tex',
+%% generated with the docstrip utility.
+%%
+%% The original source files were:
+%%
+%% uni-titlepage.dtx  (with options: `doc,example,JT-Aufsaetze')
+%% Copyright (c) 2009-2022 by Markus Kohm <komascript(at)gmx.info>
+%% 
+%% This file was generated from file(s) of uni-titlepage distribution.
+%% 
+%% ----------------------------------------------------------------------
+%% 
+%% This work may be distributed and/or modified under the conditions of
+%% the LaTeX Project Public License, version 1.3c of the license.
+%% The latest version of this license is in
+%%   http://www.latex-project.org/lppl.txt
+%% and version 1.3c or later is part of all distributions of LaTeX
+%% version 2005/12/01 or later.
+%% 
+%% This work has the LPPL maintenance status "maintained".
+%% 
+%% The Current Maintainer and author of this work is Markus Kohm.
+%% 
+%% This file may only be distributed together with
+%% the file `uni-titlepage.dtx'.
+%% You may however distribute the file `uni-titlepage.dtx' without this file.
+%% 
+\ProvidesFile{%
+  titlepage%
+  -JT-Aufsaetze%
+  .tex%
+}[%
+2025-08-12 v1.4
+KOMA presents the title page project
+]
+\documentclass[a4paper,pagesize]{scrbook}
+\usepackage[ngerman]{babel}
+\usepackage{iftex}
+\iftutex
+\else
+  \usepackage[T1]{fontenc}
+  \usepackage{lmodern}
+\fi
+\usepackage{xcolor}
+\usepackage{uni-titlepage}
+\begin{document}
+\TitlePageStyle{JT-Aufsaetze}
+\maketitle[%
+  % There are only three official elements:
+  author={\textcolor{red}{Markus Kohm}},%
+  title={\textcolor{red}{Titel der Arbeit angelehnt an Jan Tschicholds
+      ausgewählte Aufsätze über Fragen der Gestalt des Buches und der
+      Typographie}},
+  titlefont=\normalfont,% You may change the font of the main title
+  publisher={\textcolor{red}{Der Verlag}}
+  % Nevertheless, you may use extratitle, lowertitleback and uppertitleback.
+  % See Markus-2 for more information about those.
+]
+\end{document}
+\endinput
+%%
+%% End of file `titlepage-JT-Aufsaetze.tex'.

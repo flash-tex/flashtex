@@ -139,6 +139,9 @@ struct Out {
     pdf: Vec<u8>,
     log: String,
     aux: String,
+    /// The other files the run wrote that the comparison names (`.txt`
+    /// in the output directory), by name.
+    written: Vec<(String, Vec<u8>)>,
     /// The pages' display lists, each with its header's hash zeroed: the
     /// hash takes in the image keys (below), so it is compared as they are.
     pages: Vec<Vec<u8>>,
@@ -400,6 +403,21 @@ fn run(
             pdf: std::fs::read(out.join("main.pdf")).unwrap_or_default(),
             log: std::fs::read_to_string(out.join("main.log")).unwrap_or_default(),
             aux: std::fs::read_to_string(out.join("main.aux")).unwrap_or_default(),
+            written: {
+                let mut v: Vec<(String, Vec<u8>)> = std::fs::read_dir(&out)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.ends_with(".txt"))
+                    .map(|n| {
+                        let d = std::fs::read(out.join(&n)).unwrap_or_default();
+                        (n, d)
+                    })
+                    .collect();
+                v.sort();
+                v
+            },
             pages,
             page_hashes,
             fonts,
@@ -464,6 +482,9 @@ fn check(name: &str, steps: &[Step]) {
         }
         if a.aux != b.aux {
             what.push(".aux".into());
+        }
+        if a.written != b.written {
+            what.push("written files".into());
         }
         if a.pages != b.pages {
             let n = a
@@ -1229,4 +1250,34 @@ fn a_file_modification_date_read_in_the_body() {
         step(vec![w("data.txt", "the same\n")]),
     ];
     check("moddate", &steps);
+}
+
+/// Output files another program removed or changed between two compiles
+/// (lane incr-audit): `notes.txt`, which page 2 writes and closes and no
+/// run reads. A run from scratch writes it again; a restart from a page
+/// checkpoint after the `\closeout` (the newest, with nothing edited, or
+/// one before a late edit) wrote nothing of it, and left it as the other
+/// program had.
+#[test]
+fn an_output_removed_or_changed_between_compiles() {
+    let doc = |last: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\newwrite\\nw\n\\begin{{document}}\n\\section{{One}}\n{}\\immediate\\openout\\nw=notes.txt \\immediate\\write\\nw{{notes of page \\thepage}}\\immediate\\closeout\\nw\n{}\\section{{Two}}\n{}{last}\n\\end{{document}}\n",
+            filler("A", 6),
+            filler("B", 8),
+            filler("C", 8),
+        )
+    };
+    let notes = "../out/notes.txt";
+    let steps = vec![
+        step(vec![w("main.tex", doc("See this."))]),
+        step(vec![w("main.tex", doc("See that."))]),
+        step(vec![Op::Remove(notes.into())]),
+        step(vec![w(notes, "changed by hand\n")]),
+        step(vec![
+            Op::Remove(notes.into()),
+            w("main.tex", doc("See this.")),
+        ]),
+    ];
+    check("output-removed", &steps);
 }

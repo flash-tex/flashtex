@@ -56,6 +56,8 @@ pub struct Host {
     /// BOX-MEMO's recording state that `get_next`'s hook reads
     /// (`crate::boxmemo::Fast`)
     pub(crate) bm: crate::boxmemo::Fast,
+    /// REG-SHIFT's journal and marked lists (`crate::regshift::Fast`)
+    pub(crate) rs: crate::regshift::Fast,
 }
 
 impl Default for Host {
@@ -67,6 +69,7 @@ impl Default for Host {
             hits: 0,
             misses: 0,
             bm: Default::default(),
+            rs: Default::default(),
         }
     }
 }

@@ -341,7 +341,7 @@ The frame pictures above use none of these, so in this document the difference n
 is still real TeX state that the old run reads at every later picture, and whether it shows
 depends on what later pictures do.
 
-### 8.4 What a sound rule would need (not built)
+### 8.4 What a sound rule would need (built since: [REG-SHIFT.md](REG-SHIFT.md))
 
 A rule exists only in a narrow form. Let the convergence test find that the states differ only
 in the values of sparse `\count` registers S, each by δ. The old run's future from *k* computes

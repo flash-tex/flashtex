@@ -2546,6 +2546,65 @@ fn a_toc_written_by_hand_between_compiles_is_read_as_it_is() {
     }
 }
 
+/// Output files another program removed or changed between two compiles
+/// (lane incr-audit): `notes.txt`, which page 2 writes and closes and no
+/// run reads, and the PDF and the log. A run from scratch writes each
+/// again. An edit on a later page restored a checkpoint after the
+/// `\closeout`, so no part of the run wrote `notes.txt` again; with no
+/// edit the compile was "unchanged" and left all three as the other
+/// program had.
+#[test]
+fn an_output_removed_or_changed_between_compiles_is_written_again() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |word: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\newwrite\\nw\n\\begin{document}\n");
+        for i in 0..40 {
+            if i == 8 {
+                s.push_str(
+                    "\\immediate\\openout\\nw=notes.txt \\immediate\\write\\nw{notes of page \
+                     \\thepage}\\immediate\\closeout\\nw\n",
+                );
+            }
+            s.push_str(&para(i, if i == 30 { word } else { "lorem" }));
+        }
+        s + "\\end{document}\n"
+    };
+    let dir = e.dir.join("output-removed");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..3 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("alpha"))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    let steps: [(&str, Option<&str>, &str); 5] = [
+        ("notes.txt", None, "beta"),
+        ("notes.txt", Some("changed by hand\n"), "alpha"),
+        ("notes.txt", None, "alpha"),
+        ("doc.pdf", None, "alpha"),
+        ("doc.log", None, "alpha"),
+    ];
+    for (file, now, word) in steps {
+        let what = format!("{file} {now:?}, then {word}");
+        match now {
+            Some(t) => std::fs::write(dir.join(file), t).unwrap(),
+            None => std::fs::remove_file(dir.join(file)).unwrap(),
+        }
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], &what);
+        let reference = dir.with_extension("ref");
+        assert!(
+            std::fs::read(dir.join("notes.txt")).ok()
+                == std::fs::read(reference.join("notes.txt")).ok(),
+            "{what}: notes.txt differs from a scratch run's\n{r}"
+        );
+    }
+}
+
 /// genvol.py's vol-closed, shorter: three blocks, each writes a file with
 /// `\immediate\write`, closes it, ships a page or two and `\input`s it.
 fn vol_closed_doc() -> String {
@@ -11998,6 +12057,138 @@ fn renumbered_objects_converge() {
                 let what = format!("{what}, compiled again");
                 let r = compile_and_check(&e, &mut h, &dir, &[], &what);
                 assert_eq!(field(&r, "fatal"), "true", "{what}: {r}");
+            }
+        }
+    }
+}
+
+/// #2834, REG-SHIFT (docs/design/engine-v2/REG-SHIFT.md): an edit that
+/// makes a document draw two more pictures shifts pgf's picture counter (a
+/// sparse `\count`) by 2 for the rest of the run, and the digits of every
+/// name made from it. Here each page draws two "pictures" the way pgf
+/// numbers them: `\global\advance` of the counter, its value read into a
+/// name by `\the` in an `\edef`, the name copied by `\xdef` and compared
+/// with `\ifx`. The edit (and its revert) converges on the next test and
+/// the jump puts the shift in. What comes later decides how much of the old
+/// run is kept:
+///
+/// * `Nothing`: all of it.
+/// * `Typeset` (the counter's value typeset on page 20), `Copy` (names
+///   copied on page 2, before the shift, and 6 typeset there), `Ifx` (an `\ifx` against a literal name whose
+///   answer the shift flips), `Local` (a local assignment): up to before
+///   page 20.
+/// * `Digits` (the counter starts at 70: its values cross 99 to 100 on
+///   page 15 in one run, 14 in the other): up to before page 15.
+///
+/// Between the two, an edit on page 10 restarts from a state the jump
+/// rewrote. Every compile equals scratch runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RegLater {
+    Nothing,
+    Typeset,
+    Copy,
+    Ifx,
+    Local,
+    Digits,
+}
+
+fn regshift_doc(edit: bool, later: RegLater, ten: bool) -> String {
+    let start = if later == RegLater::Digits { 70 } else { 10 };
+    let mut s = format!(
+        "\\documentclass{{article}}\n\\countdef\\serial=300 \\serial={start}\n\
+         \\def\\pic{{\\global\\advance\\serial by 1 \\edef\\picid{{pid\\the\\serial}}%\n\
+         \\xdef\\lastpic{{\\picid}}\\ifx\\lastpic\\picid\\else\\errmessage{{bad}}\\fi}}\n\
+         \\begin{{document}}\n"
+    );
+    for p in 1..=24 {
+        s.push_str(&para(p, if p == 10 && ten { "ipsum" } else { "lorem" }));
+        s.push_str("\\pic\\pic\n");
+        if p == 3 && edit {
+            s.push_str("\\pic\\pic\n");
+        }
+        if p == 2 {
+            // (a copy made before the shift: the same in both runs)
+            s.push_str("\\xdef\\early{\\picid}\n");
+        }
+        if p == 6 {
+            // (a copy that lives on: its digits in the states the jump keeps
+            // are the new run's)
+            s.push_str("\\xdef\\keep{\\picid}\n");
+        }
+        if p == 20 {
+            s.push_str(match later {
+                RegLater::Nothing | RegLater::Digits => "",
+                RegLater::Typeset => "Serial \\the\\serial.\n\n",
+                RegLater::Copy => "Pictures \\early, \\keep.\n\n",
+                // (50 unedited, 52 edited)
+                RegLater::Ifx => "\\def\\lit{pid52}\\ifx\\lit\\picid A\\else B\\fi.\n\n",
+                RegLater::Local => "{\\serial=5 }Local.\n\n",
+            });
+        }
+        s.push_str("\\newpage\n");
+    }
+    s.push_str("\\end{document}\n");
+    s
+}
+
+#[test]
+fn shifted_counters_converge() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    for later in [
+        RegLater::Nothing,
+        RegLater::Typeset,
+        RegLater::Copy,
+        RegLater::Ifx,
+        RegLater::Local,
+        RegLater::Digits,
+    ] {
+        let dir = e.dir.join(format!("regshift-{later:?}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Host::start_env(&e, &dir, UNTIMED);
+        for _ in 0..2 {
+            compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &regshift_doc(false, later, false))],
+                "settle",
+            );
+        }
+        for (edit, ten, what) in [
+            (true, false, "two more pictures"),
+            (true, true, "then page 10"),
+            (false, true, "back"),
+            (false, false, "page 10 back"),
+        ] {
+            let what = format!("{what} ({later:?})");
+            let r = compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &regshift_doc(edit, later, ten))],
+                &what,
+            );
+            if what.starts_with("then") || what.starts_with("page 10") {
+                continue;
+            }
+            let at: usize = field(&r, "converged_at")
+                .parse()
+                .unwrap_or_else(|_| panic!("{what}: no convergence: {r}"));
+            assert!(at <= 5, "{what}: converged late: {r}");
+            let kept = field(&r, "rerun_from");
+            match later {
+                RegLater::Nothing => assert_eq!(kept, "null", "{what}: {r}"),
+                _ => {
+                    let by = if later == RegLater::Digits { 14 } else { 20 };
+                    let k: usize = kept
+                        .parse()
+                        .unwrap_or_else(|_| panic!("{what}: kept past page {by}: {r}"));
+                    assert!(k < by, "{what}: kept past page {by}: {r}");
+                }
             }
         }
     }
