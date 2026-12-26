@@ -1352,6 +1352,62 @@ pub fn keep_forms(id: u64, forms: Vec<KeptForm>) {
     keep_at(id, Arc::new(forms));
 }
 
+/// The display list's side table as a persisted S₀ carries it (v16), as
+/// S₁ carries its own: each entry that names a span by its place (the
+/// file's name as TeX names it, the line, the column), since a process
+/// numbers its spans afresh; an entry that names none is blank. Without
+/// it, the nodes the preamble made and a page ships (a box it saved, what
+/// an error typeset before `\begin{document}`) had no source span in a
+/// process that opened S₀, where a run from scratch gives them theirs
+/// (lane fuzz-3).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SidePlaces {
+    /// (name, line, column)
+    pub places: Vec<(Vec<u8>, u32, u32)>,
+    /// (`mem` location, index of its place)
+    pub at: Vec<(u32, u32)>,
+}
+
+crate::codec_struct!(SidePlaces { places, at });
+
+/// [`SidePlaces`] of the side table's nonzero entries `words` (location,
+/// packed entry), by this process's spans.
+pub fn side_places(words: impl Iterator<Item = (u32, u64)>) -> SidePlaces {
+    let mut sp = SidePlaces::default();
+    let mut index: HashMap<(Vec<u8>, u32, u32), u32> = HashMap::new();
+    for (p, v) in words {
+        let Some((name, line, col)) = entry_place(v) else {
+            continue;
+        };
+        let n = sp.places.len() as u32;
+        let k = *index
+            .entry((name, line, col as u32))
+            .or_insert_with_key(|k| {
+                sp.places.push(k.clone());
+                n
+            });
+        sp.at.push((p, k));
+    }
+    sp
+}
+
+impl Globals {
+    /// Put back the side table a persisted S₀ carries ([`SidePlaces`]),
+    /// with this process's spans for its places.
+    pub(crate) fn dl_side_restore(&mut self, sp: &SidePlaces) {
+        let entries: Vec<u64> = sp
+            .places
+            .iter()
+            .map(|(name, line, col)| entry_at(name, *line, *col as u16).unwrap_or(0))
+            .collect();
+        for &(p, k) in &sp.at {
+            if let Some(&v) = entries.get(k as usize) {
+                self.side_set(p as i32, v);
+            }
+        }
+    }
+}
+
 impl Globals {
     /// At S₀ and the `.aux` point (checkpoint `id`): keep the forms the
     /// engine has written by now (pdfTeX's `is_obj_written`), each as the

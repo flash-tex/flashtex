@@ -2391,6 +2391,41 @@ fn a_reopen_from_a_persisted_s0_draws_the_preambles_fadings() {
     }
 }
 
+/// The nodes a persisted S₀'s preamble made keep their source spans in a
+/// process that opens S₀, as in a from-scratch compile: a box the preamble
+/// saved, which every page ships. The display list's side table, which
+/// holds the spans, was left out of S₀'s file, so its glyphs came without
+/// a span (edit fuzz, lane fuzz-3: what an error in an `\input` preamble
+/// file typeset before `\begin{document}`, after a reopen).
+#[test]
+fn a_reopen_from_a_persisted_s0_keeps_the_preambles_spans() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let src = common::fresh_dir("flashtex-s0-side");
+    let body = "Some words of the page, enough for a line or two. ".repeat(8);
+    let mut t = String::from(
+        "\\documentclass{article}\n\\newsavebox\\keptbox\n\\sbox\\keptbox{Saved in the preamble}\n\
+         \\begin{document}\n",
+    );
+    for i in 0..3 {
+        t += &format!("Page {i}: \\usebox\\keptbox\n\n{body}\n\\newpage\n");
+    }
+    t += "\\end{document}\n";
+    std::fs::write(src.join("main.tex"), &t).unwrap();
+    // (the reopen is compared before the first step: a letter typed)
+    let typed = t.rfind("Some words").unwrap() + 5;
+    let steps = format!(
+        "{{\"file\":\"main.tex\",\"at\":{typed},\"delete\":0,\"insert\":\"x\",\"wire\":true}}\n"
+    );
+    let r = edit_fuzz::replay(&PdftexReopenFuzz, &src, "main.tex", &steps);
+    let _ = std::fs::remove_dir_all(&src);
+    if let Err(e) = r {
+        panic!("{e}");
+    }
+}
+
 /// Racy signatures (git's racy-clean rule; review of #1549): a source
 /// changed to the same length within the modification-time tick in which
 /// the run took its signature keeps the same signature. Simulated here on
