@@ -859,6 +859,9 @@ pub type Preempt = std::rc::Rc<dyn Fn(usize, usize) -> bool>;
 /// (`Session::set_painted`).
 pub type Painted = std::rc::Rc<dyn Fn() -> usize>;
 
+/// `Session::set_on_provisional`'s callback, given `Session::owed_pages`.
+pub type OnProvisional = std::rc::Rc<dyn Fn(Option<std::ops::Range<usize>>)>;
+
 /// `Session::set_kept_pages`'s check: the pages before the last stored
 /// checkpoint loaded, and the hash of their frames.
 pub type KeptPages = Box<dyn FnMut(usize, [u64; 2]) -> bool>;
@@ -5500,7 +5503,7 @@ pub struct Session {
     /// tools' follow-up).
     user_edit: bool,
     /// `set_on_provisional` (`None`: no provisional pass is run).
-    on_provisional: Option<std::rc::Rc<dyn Fn()>>,
+    on_provisional: Option<OnProvisional>,
     /// The compile's first pass is to take the last run's own outputs as
     /// fixed inputs and is provisional if they changed (`compile`).
     provisional_due: bool,
@@ -6824,12 +6827,13 @@ impl Session {
     /// re-typesets from near the start) runs its first pass on those
     /// outputs as that run read them (§5.5: the previous run's `.aux` is
     /// fixed input): it restarts at the edit and ships the edited page at
-    /// once, instead of after every page before it. `c()` is told before
+    /// once, instead of after every page before it. `c(owed)` is told before
     /// that pass ships a page: its pages are provisional, and the passes
     /// after it, which take up the changed outputs, replace them
-    /// (`Report::provisional`). `None` (the default): the first pass takes
-    /// up every change, as before.
-    pub fn set_on_provisional(&mut self, c: Option<std::rc::Rc<dyn Fn()>>) {
+    /// (`Report::provisional`). `owed` (`owed_pages`): the pages an
+    /// abandoned run shipped, which the provisional pass may leave to them.
+    /// `None` (the default): the first pass takes up every change, as before.
+    pub fn set_on_provisional(&mut self, c: Option<OnProvisional>) {
         self.on_provisional = c;
     }
 
@@ -7123,9 +7127,9 @@ impl Session {
             };
             self.reemit_pages = self.reemit_pages.max(o.pages_so_far());
         }
-        self.reemit_from = obs
-            .filter(|o| !o.new_pages.is_empty())
-            .and_then(|o| o.keep_r);
+        // (a run that shipped none but was to ship an earlier one's again
+        // leaves them owed)
+        self.reemit_from = obs.filter(|_| self.reemit_pages > 0).and_then(|o| o.keep_r);
         // (the old run's output tails are put back cheaply: a tail the
         // restore kept in its file gets back only the bytes the abandoned
         // run wrote over, `system::put_back_kept`; #1608's deferral of the
@@ -7351,7 +7355,7 @@ impl Session {
                     // (a provisional run's pages stay provisional)
                     if self.paused.as_ref().is_some_and(|p| p.report.provisional) {
                         if let Some(c) = self.on_provisional.clone() {
-                            c();
+                            c(self.owed_pages());
                         }
                     }
                     if let Some(c) = self.on_continue.clone() {
@@ -7441,7 +7445,7 @@ impl Session {
         if settled_provisional {
             if let Some(c) = self.on_provisional.clone() {
                 self.provisional = true;
-                c();
+                c(self.owed_pages());
             }
         }
         // (After an abandoned run the fixed inputs are already the complete
@@ -7593,11 +7597,19 @@ impl Session {
     }
 
     /// A compile whose runs ended (none paused) has shipped again what
-    /// abandoned runs had shipped (`reemit_pages`, #2808).
+    /// abandoned runs had shipped (`reemit_pages`, #2808), unless its last
+    /// run left that to one that did not come (`owed_pages`).
     fn reshipped_if_done(&mut self) {
-        if self.paused.is_none() {
+        if self.paused.is_none() && self.owed_pages().is_none() {
             self.reemit_pages = 0;
         }
+    }
+
+    /// The pages of which a display may hold an abandoned run's version,
+    /// while no run has started that ships them again.
+    pub fn owed_pages(&self) -> Option<std::ops::Range<usize>> {
+        (self.reemit_from.or(self.reemit_later).is_some() && self.reemit_pages > 0)
+            .then_some(self.reemit_after..self.reemit_pages)
     }
 
     /// After a compile's runs ended (`rep`): a run that replayed calls and
@@ -7722,18 +7734,25 @@ impl Session {
                 rep.fatal = true;
                 break;
             }
-            let Some(lookup_or_key) = self.dirty() else {
+            let dirty = self.dirty();
+            // Nothing the run read has changed, but a provisional first pass
+            // left an abandoned run's pages to the pass after it: this one
+            // ships them again, and converges behind them.
+            let reship = dirty.is_none() && self.owed_pages().is_some();
+            if dirty.is_none() && !reship {
                 break;
-            };
-            if self
-                .defer
-                .as_ref()
-                .is_some_and(|d| d(self.journal.as_ref()))
+            }
+            if !reship
+                && self
+                    .defer
+                    .as_ref()
+                    .is_some_and(|d| d(self.journal.as_ref()))
             {
                 rep.deferred = true;
                 break;
             }
-            if !lookup_or_key {
+            max += usize::from(reship);
+            if dirty == Some(false) {
                 if seen.is_empty() {
                     seen.push(self.read_state());
                 }
@@ -8170,7 +8189,7 @@ impl Session {
                     );
                 }
                 if let Some(c) = self.on_provisional.clone() {
-                    c();
+                    c(self.owed_pages());
                 }
             } else {
                 let later = self.reemit_later.take();
@@ -8226,14 +8245,19 @@ impl Session {
         }
         // pages an abandoned run shipped are to be shipped again (from a
         // retained restart point of this engine at or after S₀, which has a
-        // page count)
-        let reemit = self.reemit_from.take().filter(|e| {
-            self.ck_pages.contains_key(e)
-                && self.g.as_ref().is_some_and(|g| {
-                    let ids = g.checkpoints();
-                    let pos = |id: CheckpointId| ids.iter().position(|&i| i == id);
-                    pos(*e).is_some() && pos(*e) >= pos(s0_id)
-                })
+        // page count; where that one is no longer kept, or comes after an
+        // owed page, from the last one that does not)
+        let reemit = self.reemit_from.take().and_then(|e| {
+            let ids = self.g.as_ref()?.checkpoints();
+            let ids = &ids[ids.iter().position(|&i| i == s0_id)?..];
+            let owes = self.reemit_pages > 0;
+            let pages = |id: &CheckpointId| self.ck_pages.get(id).copied();
+            let early = |id: &CheckpointId| pages(id).is_some_and(|n| n <= self.reemit_after);
+            if ids.contains(&e) && pages(&e).is_some() && (!owes || early(&e)) {
+                return Some(e);
+            }
+            let last = ids.iter().rev().copied().find(early);
+            owes.then(|| last.unwrap_or(s0_id))
         });
         // A command an earlier compile ran reads what no journal lists: a
         // run from scratch runs it again, on the files as they are now
@@ -8297,8 +8321,9 @@ impl Session {
         // re-send point (an abandoned background pass's, from near the
         // start) to the passes after it, which re-typeset from there anyway
         // (`reemit_later`); with nothing else changed it restarts there.
-        let defer_reemit =
-            self.provisional && !(edits.is_empty() && changed.is_empty() && bad_lookup.is_none());
+        let defer_reemit = self.provisional
+            && self.pass == 1
+            && !(edits.is_empty() && changed.is_empty() && bad_lookup.is_none());
         if let Some(e) = reemit {
             let g = self.g.as_mut().unwrap();
             let ids = g.checkpoints();
@@ -10198,6 +10223,7 @@ impl Session {
         self.seen_memo = SeenMemo::default();
         self.defpatch.clear();
         self.reemit_from = None;
+        self.reemit_later = None;
         crate::pdftex::reset_state();
         crate::pdftex::utils::arm_pinned_seed();
         // (a new run: a new `.fls`, #2291)

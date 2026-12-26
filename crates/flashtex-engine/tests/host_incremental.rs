@@ -1888,6 +1888,378 @@ fn type_in_a_book(revalidate: &str) {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// What `type_over_passes` saw of the last compile, and whether each edit
+/// but the first came when it was to (`missed`: the compile before it had
+/// ended).
+struct Typed {
+    done: Json,
+    status: Json,
+    sent: Vec<u32>,
+    /// The pages the client was sent of the compiles that were stopped,
+    /// but for the first pass's at the document's end.
+    stopped: std::collections::BTreeSet<u32>,
+    missed: bool,
+}
+
+/// Send `reqs`, each but the first when the compile before it sends the
+/// page given with it. No page listed as current while the last one ran
+/// differs from `right`'s, those of its text, where its first pass was
+/// provisional (after another one, a later pass replaces current pages).
+fn type_over_passes(
+    c: &mut Client,
+    view: &mut View,
+    reqs: &[(u32, CompileRequest)],
+    right: &HashMap<u32, [u8; 32]>,
+) -> Typed {
+    let end = right.len() as u32 - 1;
+    let (mut cur, mut next, mut last) = (0, 1, 0);
+    let mut wrong = None;
+    let mut t = Typed {
+        done: Json::Null,
+        status: Json::Null,
+        sent: vec![],
+        stopped: Default::default(),
+        missed: false,
+    };
+    c.compile(&reqs[0].1).unwrap();
+    loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Started(j) => {
+                assert_eq!(j.get("keep").and_then(Json::as_bool), Some(true), "{j}");
+                last = j.int_field("id").unwrap();
+                cur = reqs.iter().position(|r| r.1.id == last).unwrap();
+                t.sent.clear();
+            }
+            Event::Font(f) => {
+                view.fonts.insert(f.id, f.key);
+            }
+            Event::Sources(s) => {
+                view.files.extend(s.files);
+                view.spans
+                    .extend(s.spans.into_iter().map(|(i, f, l)| (i, (f, l))));
+            }
+            Event::Page(p) => {
+                let i = p.index;
+                t.sent.push(i);
+                if cur + 1 < reqs.len() && i != end {
+                    t.stopped.insert(i);
+                }
+                view.page_fonts.insert(i, view.fonts.clone());
+                view.pages.insert(i, p);
+                if next < reqs.len() && next == cur + 1 && reqs[next].0 == i {
+                    c.compile(&reqs[next].1).unwrap();
+                    next += 1;
+                }
+            }
+            Event::Pages(j) => {
+                for r in j.get("current").and_then(Json::as_array).unwrap() {
+                    let r = r.as_array().unwrap();
+                    let n = |i: usize| r[i].as_i64().unwrap() as u32;
+                    let bad = (n(0)..=n(1)).find(|i| view.pages[i].hash != right[i]);
+                    wrong = wrong.or(bad.map(|i| (cur, i, j.to_string())));
+                }
+                t.status = j;
+            }
+            Event::Done(d) if cur + 1 == reqs.len() => {
+                assert_eq!(d.int_field("id"), Some(last));
+                if let Some((_, i, status)) = wrong.filter(|w| {
+                    w.0 == cur && d.get("provisional").and_then(Json::as_bool) == Some(true)
+                }) {
+                    panic!("page {i} is a stopped run's, listed as current: {status}, {d}");
+                }
+                t.done = d;
+                return t;
+            }
+            Event::Done(_) if next == cur + 1 => {
+                t.missed = true;
+                c.compile(&reqs[next].1).unwrap();
+                next += 1;
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    }
+}
+
+/// A label set at the end of the document and shown in every page's head is
+/// changed and, while a pass sends the pages with it, changed back. The run
+/// for the second key reads the `.aux` as the first one's first pass did
+/// (its page is provisional) and leaves it so: no pass is due after it. The
+/// pages the stopped pass had sent are sent again all the same, and only
+/// then are they current. They stayed as they were: marked, all but the
+/// last, as current, and after a save as the document's, but for the first
+/// two.
+#[test]
+fn pages_of_a_stopped_pass_are_sent_again_when_no_pass_is_due() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-prov-last");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let mut text = String::from(
+        "\\documentclass{article}\n\\pagestyle{myheadings}\n\\markright{\\ref{last}}\n\\begin{document}\n",
+    );
+    for p in 0..240 {
+        text += &format!("Paragraph {p}: {}\n\n", "some words of prose. ".repeat(45));
+    }
+    text +=
+        "\\makeatletter\\def\\@currentlabel{first}\\makeatother\\label{last}\n\\end{document}\n";
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let label = text.find("{first}").unwrap() as u64 + 1;
+    let word = text.find("Paragraph 120: some").unwrap() as u64 + 19;
+    let (host, scratch) = (start_host("pl"), start_host("pls"));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let right: HashMap<u32, [u8; 32]> = view.pages.iter().map(|(i, p)| (*i, p.hash)).collect();
+    let end = right.len() as u32 - 1;
+    assert!(end > 50, "{end} pages");
+    let key = |id: i64, offset: u64, delete: u64, insert: &str| {
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.edits = vec![Edit {
+            path: "main.tex".into(),
+            offset,
+            delete,
+            insert: insert.into(),
+        }];
+        r
+    };
+    // The page of the compile before it at which each key comes, by turns
+    // changing the label and changing it back; the page in view.
+    let cases: [(&str, &[u32], Option<u32>); 5] = [
+        ("the first page sent", &[0], None),
+        ("40 pages sent", &[40], None),
+        ("40 pages sent, none of them in view", &[40], Some(end)),
+        ("in the first pass", &[end], None),
+        (
+            "stopped again while they are sent again",
+            &[40, 5, 20],
+            None,
+        ),
+    ];
+    for (what, at, viewport) in cases {
+        // (a key can come when the compile it is to stop is over already)
+        let mut typed = None;
+        for _ in 0..8 {
+            let mut reqs = vec![(0, key(id + 1, label, 0, "x"))];
+            for (k, &page) in at.iter().enumerate() {
+                let (delete, insert) = if k % 2 == 0 { (1, "") } else { (0, "x") };
+                reqs.push((page, key(id + 2 + k as i64, label, delete, insert)));
+            }
+            for (_, r) in &mut reqs {
+                r.viewport = viewport;
+            }
+            id += reqs.len() as i64;
+            let t = type_over_passes(&mut c, &mut view, &reqs, &right);
+            let provisional = t.done.get("provisional").and_then(Json::as_bool);
+            // (stopped in its first pass, the label is as the `.aux` has it)
+            let came = !t.missed && (at == [end] || provisional == Some(true));
+            for (i, h) in &right {
+                assert!(
+                    view.pages[i].hash == *h,
+                    "{what}: page {i} is a stopped run's: {}, {}",
+                    t.status,
+                    t.done
+                );
+            }
+            assert_eq!(
+                t.status.get("complete").and_then(Json::as_bool),
+                Some(true),
+                "{what}: stale with no compile to come: {}, {}",
+                t.status,
+                t.done
+            );
+            // (as many pages as were owed, and the few to converge behind)
+            let owed = t.stopped.last().map_or(0, |l| *l as i64 + 1);
+            let typeset = t.done.int_field("rerun_pages").unwrap();
+            assert!(
+                typeset <= owed + 12,
+                "{what}: {typeset} pages typeset for {owed}: {}",
+                t.done
+            );
+            if came {
+                typed = Some(t);
+                break;
+            }
+        }
+        assert!(typed.is_some(), "{what}: no key came in time");
+        view.count = right.len();
+        let tag = format!("{id}");
+        let (p2, o2) = snapshot(&base, &proj, &out, &tag);
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", what);
+        // A save finds nothing to do.
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        assert_eq!(
+            o.done.str_field("mode"),
+            Some("unchanged"),
+            "{what}: {}",
+            o.done
+        );
+        // A key with nothing stopped before it runs one pass, at its page.
+        for (delete, insert) in [(0, "z"), (1, "")] {
+            id += 1;
+            let o = compile(&mut c, &mut view, &key(id, word, delete, insert));
+            assert_eq!(o.done.int_field("passes"), Some(1), "{what}: {}", o.done);
+            let n = o.done.int_field("rerun_pages").unwrap();
+            assert!(n <= 6, "{what}: {n} pages for a key: {}", o.done);
+        }
+    }
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The mark is not cleared early. A file of the document's own, written at
+/// its end and read at its start (as a `.toc` is), sets every page's head,
+/// and the `.aux` never changes. Each key changes that file, so its compile
+/// owes a second pass, which sends page 0 again: until then no `PAGES` says
+/// the pages are current, and a provisional run's page is listed as stale.
+/// The first key of a pair comes with the last `PAGES` of the compile before
+/// it (which may not have said `settled` yet), the second stops the first
+/// one's second pass, and its own first pass is provisional.
+#[test]
+fn pages_stay_provisional_while_a_pass_is_owed() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-prov-owed");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let mut text = String::from(
+        "\\documentclass{article}\n\\pagestyle{myheadings}\n\\newwrite\\lst\n\\begin{document}\n\\def\\headtext{none}\\InputIfFileExists{main.lst}{}{}\\markright{\\headtext}\n",
+    );
+    for p in 0..240 {
+        text += &format!("Paragraph {p}: {}\n\n", "some words of prose. ".repeat(45));
+    }
+    text += "\\immediate\\openout\\lst=main.lst\n\\immediate\\write\\lst{\\def\\string\\headtext{first}}\n\\immediate\\closeout\\lst\n\\end{document}\n";
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let at = text.find("{first}").unwrap() as u64 + 1;
+    let (host, scratch) = (start_host("po"), start_host("pos"));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let aux = std::fs::read(out.join("main.aux")).unwrap();
+    let key = |id: i64| {
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.edits = vec![Edit {
+            path: "main.tex".into(),
+            offset: at,
+            delete: 0,
+            insert: "x".into(),
+        }];
+        r
+    };
+    let is = |j: &Json, k: &str| j.get(k).and_then(Json::as_bool) == Some(true);
+    let (first, last) = (id + 1, id + 10);
+    c.compile(&key(first)).unwrap();
+    let mut sent = first;
+    let mut cur = 0;
+    // (the current compile sent page 0; the last page it sent before that)
+    let (mut again, mut early) = (false, None::<u32>);
+    let mut status = Json::Null;
+    let mut provisional = 0;
+    let done = loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Started(j) => {
+                cur = j.int_field("id").unwrap();
+                (again, early) = (false, None);
+            }
+            Event::Font(f) => {
+                view.fonts.insert(f.id, f.key);
+            }
+            Event::Sources(s) => {
+                view.files.extend(s.files);
+                view.spans
+                    .extend(s.spans.into_iter().map(|(i, f, l)| (i, (f, l))));
+            }
+            Event::Page(p) => {
+                if p.index == 0 {
+                    again = true;
+                    // the second key of a pair, in the first one's second pass
+                    if (cur - first) % 2 == 0 && sent == cur {
+                        sent += 1;
+                        c.compile(&key(sent)).unwrap();
+                    }
+                } else if !again {
+                    early = Some(p.index);
+                }
+                view.page_fonts.insert(p.index, view.fonts.clone());
+                view.pages.insert(p.index, p);
+            }
+            Event::Pages(j) => {
+                assert!(
+                    again || !is(&j, "complete"),
+                    "key {}: every page current before the pass it owed: {j}",
+                    cur - first
+                );
+                // (the second key of a pair: its first pass is provisional
+                // where it stopped the first one's second pass)
+                if let Some(e) = early.filter(|_| !again && (cur - first) % 2 == 1) {
+                    let stale = j.get("stale").and_then(Json::as_array);
+                    let listed = stale.unwrap_or(&[]).iter().any(|r| {
+                        let r = r.as_array().unwrap();
+                        let n = |i: usize| r[i].as_i64().unwrap();
+                        n(0) <= e as i64 && e as i64 <= n(1)
+                    });
+                    provisional += usize::from(listed);
+                }
+                // the next pair, before or after this compile's `settled`
+                if is(&j, "complete") && sent == cur && sent < last {
+                    sent += 1;
+                    c.compile(&key(sent)).unwrap();
+                }
+                status = j;
+            }
+            Event::Done(d) => {
+                let n = d.int_field("id").unwrap();
+                if d.str_field("status") == Some("ok") {
+                    assert!(is(&status, "complete"), "key {}: {status}", n - first);
+                    assert!(d.int_field("passes") >= Some(2), "no pass was owed: {d}");
+                }
+                if n == last {
+                    break d;
+                }
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    };
+    assert_eq!(done.str_field("status"), Some("ok"), "{done}");
+    assert!(provisional > 0, "no key's first pass was provisional");
+    assert_eq!(
+        std::fs::read(out.join("main.aux")).unwrap(),
+        aux,
+        "the .aux changed: the test is of another file's change"
+    );
+    view.count = done.int_field("pages").unwrap_or(0) as usize;
+    let (p2, o2) = snapshot(&base, &proj, &out, "owed");
+    let what = "keys that each owe a pass";
+    compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", what);
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Issue #2808: an undo while the edit's long run is still shipping pages.
 /// The edit (a word replaced on every page) runs, ships several pages, and
 /// is stopped by the undo, which puts the text back as the complete run

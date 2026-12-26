@@ -1350,8 +1350,23 @@ fn an_edit_before_the_document_converged_gets_its_page_first_marked_provisional(
     let mut first_page: std::collections::HashMap<i64, u32> = Default::default();
     let mut marked: std::collections::HashMap<i64, bool> = Default::default();
     let (mut cur, mut dones) = (0i64, vec![]);
+    let mut complete = None;
     loop {
-        match c.next_event().unwrap().expect("host closed the connection") {
+        let event = c.next_event().unwrap().expect("host closed the connection");
+        match &event {
+            Event::Pages(j) => complete = j.get("complete").and_then(Json::as_bool),
+            // (a provisional pass that leaves the rest to the tools' follow-up
+            // leaves its pages marked for it)
+            Event::Done(d)
+                if ["deferred", "provisional"]
+                    .iter()
+                    .all(|k| d.get(k).and_then(Json::as_bool) == Some(true)) =>
+            {
+                assert_eq!(complete, Some(false), "current with a pass owed: {d}");
+            }
+            _ => {}
+        }
+        match event {
             Event::Started(j) => cur = j.int_field("id").unwrap_or(0),
             Event::Page(p) if cur >= 2 && !first_page.contains_key(&cur) => {
                 first_page.insert(cur, p.index);

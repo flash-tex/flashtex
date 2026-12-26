@@ -221,8 +221,12 @@ struct Target {
     /// The compile's first pass is provisional (`incr::Session::
     /// set_on_provisional`, DESIGN.md §5.4): the pages it re-typesets are
     /// sent stale, from its first one on, until a later pass sends them
-    /// again (and at the end, if no later pass ran).
+    /// again.
     provisional: bool,
+    /// While `provisional`: the pages of which the client may hold a stopped
+    /// run's version, which that pass leaves to a later one
+    /// (`incr::Session::owed_pages`): stale too.
+    unsent: std::ops::Range<usize>,
 }
 
 impl Target {
@@ -283,15 +287,23 @@ impl Target {
         let complete = complete && !self.provisional;
         let mut current = vec![];
         let mut stale = vec![];
-        // (pages below `cur` the client was not sent are stale: `missing`)
+        // (pages below `cur` the client was not sent are stale: `missing`;
+        // so are those it may hold a stopped run's version of: `unsent`)
+        let missing = self.missing.range(..cur.min(count) as u32);
+        let mut holes: Vec<_> = missing.map(|&m| (m as usize, m as usize)).collect();
+        let unsent = self.unsent.start..self.unsent.end.min(cur).min(count);
+        if self.provisional && !unsent.is_empty() {
+            holes.retain(|(m, _)| !unsent.contains(m));
+            holes.push((unsent.start, unsent.end - 1));
+            holes.sort_unstable();
+        }
         let mut from = 0;
-        for &m in self.missing.range(..cur.min(count) as u32) {
-            let m = m as usize;
-            if m > from {
-                current.push(range(from, m - 1));
+        for (a, b) in holes {
+            if a > from {
+                current.push(range(from, a - 1));
             }
-            stale.push(range(m, m));
-            from = m + 1;
+            stale.push(range(a, b));
+            from = b + 1;
         }
         if cur.min(count) > from {
             current.push(range(from, cur.min(count) - 1));
@@ -1487,6 +1499,7 @@ impl Engine {
             missing: Default::default(),
             owed: Vec::new(),
             provisional: false,
+            unsent: 0..0,
         });
         let stop_at = req
             .int_field("viewport")
@@ -1546,9 +1559,10 @@ impl Engine {
                 }));
             let live = self.live.clone();
             doc.session
-                .set_on_provisional(Some(std::rc::Rc::new(move || {
+                .set_on_provisional(Some(std::rc::Rc::new(move |owed| {
                     if let Some(t) = live.borrow_mut().target.as_mut() {
                         t.provisional = true;
+                        t.unsent = owed.unwrap_or(0..0);
                     }
                 })));
             let live = self.live.clone();
@@ -1774,9 +1788,15 @@ impl Engine {
                 live.pages.truncate(count);
                 live.catch_up(&mut t, count as u32);
                 // A provisional first pass's pages are replaced by the
-                // passes after it; with none (the tools are due first),
-                // they stay stale for the tools' follow-up compile.
-                if rep.passes > 1 {
+                // passes after it. With none after it, they are the
+                // document's where nothing the run read has changed; they
+                // stay stale while a compile is owed that takes up a change
+                // (the tools' follow-up, `deferred`; the one that goes on
+                // from this stopped run), and while the client may hold a
+                // stopped run's version of a page (a fatal error ended the
+                // compile before the pass that sends it again).
+                let owed = rep.deferred || rep.paused || rep.fatal;
+                if doc.session.owed_pages().is_none() && (rep.passes > 1 || !owed) {
                     t.provisional = false;
                 }
                 let mut extra = vec![

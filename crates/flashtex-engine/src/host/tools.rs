@@ -250,7 +250,7 @@ fn iserve_on_this_thread(o: crate::system::RunOptions, ho: &HostOpts) -> i32 {
     // that path's final output against scratch.
     let provisional = std::env::var("FLASHTEX_PROVISIONAL").as_deref() == Ok("1");
     if provisional {
-        s.set_on_provisional(Some(std::rc::Rc::new(|| {})));
+        s.set_on_provisional(Some(std::rc::Rc::new(|_| {})));
     }
     let mut reason = "end of input";
     // (a sweep's stopped preparations: below)
