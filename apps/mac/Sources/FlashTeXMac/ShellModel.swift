@@ -34,6 +34,7 @@ final class ShellModel {
         didSet {
             guard activePath != oldValue else { return }
             navigationToken &+= 1; refreshDocumentMirror()
+            if pendingEdit != nil { refuseEditOfHiddenDocument() }
             if engineV3Enabled { engineV3.scheduleCaretMark() }
             projectPackages.caretMoved()
         }
@@ -161,6 +162,10 @@ final class ShellModel {
     // Capture review / insertion (contract: "Capture and insertion").
     struct PendingEdit: Equatable {
         var path: String; var nsRange: NSRange; var text: String; var token: Int
+        /// The document `path` was when the edit was posted (EditorDocuments.swift;
+        /// `ShellModel.pendingEdit` fills it in). The editor applies the edit
+        /// to that document only, and only that document gets the result.
+        var document: String? = nil
         /// Editor revision `nsRange` was computed for; the editor refuses the
         /// edit if the buffer moved on (an IME commit, a keystroke) before it
         /// could apply it. nil: not bound (bridge-verified edits).
@@ -201,7 +206,11 @@ final class ShellModel {
     var anchor: InsertionAnchor?
     var proposals: [RuntimeV1.CaptureProposal] = []
     var reviewing: RuntimeV1.CaptureProposal?
-    var pendingEdit: PendingEdit?
+    var pendingEdit: PendingEdit? {
+        didSet {
+            if let edit = pendingEdit, edit.document == nil, let id = openDocumentID(edit.path) { pendingEdit?.document = id }
+        }
+    }
     /// Tokens only ever grow: the editor remembers the last token it consumed,
     /// so a token that restarted at 1 after `pendingEdit` was cleared (an
     /// applied or refused edit) would never be applied.
@@ -1341,7 +1350,8 @@ final class ShellModel {
     /// Called by the editor once it has applied a pending edit (with undo registered).
     func editApplied(_ edit: PendingEdit, newText: String) {
         if pendingEdit == edit { pendingEdit = nil }
-        updateEditorText(newText, of: editorDocumentIDs.id(for: edit.path)) // the edit's document, active still or not
+        // The edit's own document, active still or not; nothing when it was closed.
+        if let id = edit.document ?? openDocumentID(edit.path) { updateEditorText(newText, of: id) }
         reviewHistory.recordApplied(edit, editorRevision: editorRevision)
         // The insertion is the edit that bumped the revision; the anchor is exact for it.
         if let a = anchor, a.path == edit.path {
