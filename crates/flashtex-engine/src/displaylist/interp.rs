@@ -188,6 +188,16 @@ enum Obj {
     Other,
 }
 
+impl Obj {
+    /// The value, if it is a number.
+    fn num(&self) -> Option<Fx> {
+        match self {
+            Obj::Num(v, _) => Some(*v),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Col {
     /// 1, 3 or 4 components; 0 for an unsupported space.
@@ -1079,10 +1089,7 @@ impl<'a, E: Env> Interp<'a, E> {
             }
             b"d" => {
                 if let (Some(Obj::Arr(a)), Some(Obj::Num(p, _))) = (ops.first(), ops.get(1)) {
-                    self.gs.dash = a
-                        .iter()
-                        .filter_map(|o| if let Obj::Num(v, _) = o { Some(*v) } else { None })
-                        .collect();
+                    self.gs.dash = a.iter().filter_map(Obj::num).collect();
                     self.gs.phase = *p;
                     self.gs.inherited &= !state::DASH;
                 }
@@ -1256,10 +1263,7 @@ impl<'a, E: Env> Interp<'a, E> {
                     Some((Obj::Name(nm), rest)) => (Some(nm.clone()), rest),
                     _ => (None, ops),
                 };
-                let v: Vec<Fx> = nums
-                    .iter()
-                    .filter_map(|o| if let Obj::Num(v, _) = o { Some(*v) } else { None })
-                    .collect();
+                let v: Vec<Fx> = nums.iter().filter_map(Obj::num).collect();
                 let pat = match name {
                     Some(nm) if v.len() == base as usize && nums.len() == v.len() => {
                         self.env.pattern(&nm).ok()
@@ -1280,10 +1284,7 @@ impl<'a, E: Env> Interp<'a, E> {
                 } else {
                     self.gs.stroke.n
                 };
-                let v: Vec<Fx> = ops
-                    .iter()
-                    .filter_map(|o| if let Obj::Num(v, _) = o { Some(*v) } else { None })
-                    .collect();
+                let v: Vec<Fx> = ops.iter().filter_map(Obj::num).collect();
                 let c = if n != 0 && v.len() == n as usize && ops.len() == v.len() {
                     Col::device(n, v)
                 } else {
@@ -2475,7 +2476,8 @@ mod tests {
         let pgf = b"1 0 0 1 21.818 172.275 cm 1 0 0 1 2000.02579 2000.02579 cm \
             1 0 0 1 -2000.02579 -2000.02579 cm 1 0 0 1 0 -10.974 cm 1 0 0 1 -21.818 -161.301 cm \
             BT /F75 11.9552 Tf 21.818 152.999 Td [(o)]TJ ET";
-        let y = (((172275.0 * 0.001 + 2000.02579) - 2000.02579) + -(10974.0 * 0.001)
+        let y = (((172275.0 * 0.001 + 2000.02579) - 2000.02579)
+            + -(10974.0 * 0.001)
             + -(161301.0 * 0.001))
             + 152999.0 * 0.001;
         assert_eq!(origin(pgf)[1], y);
@@ -2485,7 +2487,10 @@ mod tests {
         let o = origin(b"BT /F75 10 Tf 1 32.999000 Td [(o)]TJ ET");
         assert_eq!(o[1], 32999000.0 * 1e-6);
         assert!(o[1] < 32.999);
-        assert_eq!(origin(b"BT /F75 10 Tf 1 32.9990000 Td [(o)]TJ ET")[1], 32.999);
+        assert_eq!(
+            origin(b"BT /F75 10 Tf 1 32.9990000 Td [(o)]TJ ET")[1],
+            32.999
+        );
     }
 
     #[test]

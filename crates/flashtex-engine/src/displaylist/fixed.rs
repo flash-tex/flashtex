@@ -426,7 +426,16 @@ mod tests {
         assert!(viewer_read(b"1.2.3").is_none());
         assert!(viewer_read(b"-").is_none());
         // A token in its shortest form reads as its Fx does.
-        for s in ["172.275", "-161.301", "11.9552", "0.99626", "1000.02579", "123456.78", "0.5", "72"] {
+        for s in [
+            "172.275",
+            "-161.301",
+            "11.9552",
+            "0.99626",
+            "1000.02579",
+            "123456.78",
+            "0.5",
+            "72",
+        ] {
             assert_eq!(r(s).to_bits(), fx(s).viewer_f64().to_bits(), "{s}");
         }
     }
