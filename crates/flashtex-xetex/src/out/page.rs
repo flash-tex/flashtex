@@ -2815,13 +2815,16 @@ pub(crate) mod tests {
         let mut doc = Doc::new();
         let pt = |x: f64| (x * 65536.0).round() as i32;
         let mut body = Vec::new();
-        // fnt_def1 0: a TFM font at 10 pt (NoTfm: 5 pt wide, 7 high, 2 deep)
+        // fnt_def1 0: a TFM font at 10 pt (NoTfm: 5 pt wide, 7 high, 2 deep).
+        // A font with a map entry: a name with none falls back to its PK
+        // bitmaps, and kpathsea notes the mktexpk that fails in the working
+        // directory's missfont.log (the crate directory under cargo test).
         body.extend_from_slice(&[243, 0]);
         body.extend_from_slice(&[0; 4]);
         body.extend_from_slice(&pt(10.0).to_be_bytes());
         body.extend_from_slice(&pt(10.0).to_be_bytes());
-        body.extend_from_slice(&[0, 6]);
-        body.extend_from_slice(b"nofont");
+        body.extend_from_slice(&[0, 5]);
+        body.extend_from_slice(b"cmr10");
         body.push(171);
         body.extend(special("dvipdfmx:catch_phantom true height 20pt depth 5pt"));
         body.extend(link("a"));
