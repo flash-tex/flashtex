@@ -154,6 +154,44 @@ final class ProjectReplaceUndoTests: XCTestCase {
         XCTAssertEqual(text("chapters/new.tex", model), "")
     }
 
+    /// Every Undo press takes something back: no action leaves a step that
+    /// does nothing (an undo group with nothing in it takes a press of its own).
+    func testEveryUndoPressChangesTheText() async throws {
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        try await show(seven, model, tv)
+        let end = { NSRange(location: (tv.string as NSString).length, length: 0) }
+        let actions: [(String, () async throws -> Void)] = [
+            ("typing", { try await self.type("word", tv) }),
+            ("an auto-closed pair", { try await self.type("(", tv) }),
+            ("typing over the closer", { for c in "(a)" { tv.insertText(String(c), replacementRange: tv.selectedRange()); try await self.turn() } }),
+            ("Backspace between a pair", { try await self.type("(", tv); tv.doCommand(by: #selector(NSResponder.deleteBackward(_:))) }),
+            ("Return", { tv.doCommand(by: #selector(NSResponder.insertNewline(_:))) }),
+            ("Tab", { tv.doCommand(by: #selector(NSResponder.insertTab(_:))) }),
+            ("Shift-Tab with nothing to outdent", { tv.doCommand(by: #selector(NSResponder.insertBacktab(_:))) }),
+            ("Backspace at the very start", { tv.setSelectedRange(NSRange(location: 0, length: 0)); tv.doCommand(by: #selector(NSResponder.deleteBackward(_:))) }),
+            ("Delete at the very end", { tv.doCommand(by: #selector(NSResponder.deleteForward(_:))) }),
+            ("leaving and coming back", { try await self.show(self.one, model, tv); try await self.show(self.seven, model, tv) }),
+            ("typing, then leaving and coming back", { try await self.type("x", tv); try await self.show(self.one, model, tv); try await self.show(self.seven, model, tv) }),
+        ]
+        for (name, action) in actions {
+            tv.undoManager?.removeAllActions()
+            tv.setSelectedRange(end())
+            let before = tv.string
+            try await action()
+            try await turn()
+            var presses = 0
+            while tv.undoManager?.canUndo == true, presses < 12 {
+                let was = tv.string
+                tv.undoManager?.undo()
+                try await turn()
+                presses += 1
+                XCTAssertNotEqual(tv.string, was, "\(name): Undo press \(presses) did nothing")
+            }
+            XCTAssertEqual(tv.string, before, "\(name): all undone")
+        }
+    }
+
     // MARK: files with the same text
 
     private func type(_ text: String, _ tv: NSTextView) async throws {
