@@ -5848,6 +5848,11 @@ impl Session {
         }
         let f = &fs[last];
         let (id, n) = rungs[last];
+        // (lane fuzz-4: the forms the old run wrote before it, which this
+        // process never builds)
+        if let Some(g) = self.g.as_ref() {
+            g.dl_keep_s1_forms(&f.head.forms);
+        }
         self.pages = f
             .head
             .frames

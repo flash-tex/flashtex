@@ -6048,6 +6048,62 @@ fn a_reopen_from_a_stored_s1_equals_a_scratch_compile() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane fuzz-4: a form the run wrote on a page before S₁ and a page after
+/// it draws again. A reopen from S₁ never builds that form, so it did not
+/// know what the form reads of the state it is drawn in, took it to read
+/// everything, and gave the page an unsupported item where the line width
+/// differs from a new page's (beamer-multi's page 12 in the edit fuzz). S₁
+/// now keeps the forms written before it, as S₀ keeps its preamble's.
+#[test]
+fn a_reopen_from_s1_knows_the_forms_written_before_it() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1form");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    // a form that fills only, written after the first page, drawn again on
+    // the last in a wider line
+    let main = main
+        .replacen(
+            "\\begin{document}\n",
+            "\\begin{document}\n\\setbox0\\hbox{\\pdfliteral{0 0 10 10 re f}}\\wd0=10bp \\ht0=10bp \
+             \\pdfxform0 \\edef\\fm{\\the\\pdflastxform}\\noindent\\pdfrefxform\\fm\\par\n",
+            1,
+        )
+        .replacen(
+            "The end.\n",
+            "The end. \\pdfliteral{3 w}\\pdfrefxform\\fm\\pdfliteral{1 w}\n",
+            1,
+        );
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store(&proj, &out, &cache, "s1fa");
+    let scratch = start_host("s1fs");
+    let host = start_host_env("s1fb", &[("FLASHTEX_S0_CACHE", cache.to_str().unwrap())]);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    let o = s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+    assert_eq!(o.done.str_field("mode"), Some("open"), "{}", o.done);
+    assert!(
+        o.done.int_field("s1_pages").is_some(),
+        "S1 not used: {}",
+        o.done
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "s1fx");
+    compare_with_scratch(
+        &scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", "reopen",
+    );
+    let _ = c.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Lane speed-3: a reopen, nothing changed since the host stored S₀, makes
 /// none of S₀'s lookups again. S₀'s file keeps the signatures its run took
 /// while it wrote the output directory the lookups depend on, so every

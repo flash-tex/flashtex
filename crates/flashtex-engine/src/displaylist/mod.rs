@@ -1360,6 +1360,12 @@ impl Globals {
         if !enabled() {
             return;
         }
+        keep_at(id, Arc::new(self.dl_written_forms()));
+    }
+
+    /// The forms pdfTeX has written by now (`is_obj_written`), by `/Fm`
+    /// number, oldest first.
+    fn dl_written_form_ids(&self) -> Vec<u32> {
         // pdfTeX's list of form objects, newest first (`head_tab`,
         // `obj_link`); `obj_info` is the form's `/Fm` number
         let mut written = vec![];
@@ -1375,7 +1381,17 @@ impl Globals {
             left -= 1;
         }
         written.reverse();
-        let forms = with(|st| {
+        written
+    }
+
+    /// The forms pdfTeX has written by now, each as the display list last
+    /// emitted it ([`KeptForm`]; one it has not emitted is left out).
+    pub fn dl_written_forms(&self) -> Vec<KeptForm> {
+        if !enabled() {
+            return vec![];
+        }
+        let written = self.dl_written_form_ids();
+        with(|st| {
             written
                 .iter()
                 .filter_map(|&n| {
@@ -1404,8 +1420,30 @@ impl Globals {
                 })
                 .collect::<Vec<KeptForm>>()
         })
-        .unwrap_or_default();
-        keep_at(id, Arc::new(forms));
+        .unwrap_or_default()
+    }
+
+    /// S₁ was loaded (`host::s1`) with `forms`, those its writer had written
+    /// when it stored it ([`Globals::dl_written_forms`]): of them, the ones
+    /// written by S₁ go with S₀'s ([`keep_forms`]). This process never
+    /// builds a form the old run wrote on a page before S₁, and a page after
+    /// it that draws the form again asks what it reads (lane fuzz-4: taken
+    /// for everything, a line width that differs from a new page's made the
+    /// page incomplete), and its client may never have had it.
+    pub fn dl_keep_s1_forms(&self, forms: &[KeptForm]) {
+        if !enabled() || forms.is_empty() {
+            return;
+        }
+        let written: HashSet<u32> = self.dl_written_form_ids().into_iter().collect();
+        with(|st| {
+            for f in forms {
+                if written.contains(&f.index) && !st.kept_reads.contains_key(&f.index) {
+                    st.kept_reads
+                        .insert(f.index, (f.reads, Arc::new(f.deferred.clone())));
+                    st.kept_pending.push(f.clone());
+                }
+            }
+        });
     }
 
     /// Emit the forms a persisted S₀ brought ([`keep_forms`]), once, before
