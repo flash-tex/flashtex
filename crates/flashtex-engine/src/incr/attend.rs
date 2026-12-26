@@ -267,7 +267,7 @@ impl Session {
                     |f| matches!(&f.stream, system::Stream::In { path, .. } if *path == changed[0]),
                 )
             });
-            if !open && false {
+            if !open {
                 break;
             }
             p2 = Some(pr.p2);
