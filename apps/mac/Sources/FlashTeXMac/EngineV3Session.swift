@@ -169,7 +169,7 @@ final class EngineV3Session {
     @ObservationIgnored var caretBasisPlace: (id: Int, path: String, at: Int, line: Int, col: Int)?
     /// The tools of the last compile that allowed them have settled.
     var toolsSettled: Bool { lastSettledID >= lastToolsAutoID }
-    @ObservationIgnored private var lastSentID = 0
+    @ObservationIgnored private(set) var lastSentID = 0
     /// DIAGNOSTIC messages of the compile in progress (published at its DONE).
     @ObservationIgnored private var diagnostics: [DL3JSON] = []
     /// The image files (project-relative) the runs since the last full one
@@ -183,6 +183,9 @@ final class EngineV3Session {
     @ObservationIgnored private(set) var hostOffersDiagV1 = false
     /// The connected host offers `trim-v1` (memory pressure: TRIM frames).
     @ObservationIgnored private(set) var hostOffersTrim = false
+    /// The connected host takes `ATTEND` (where the user is, EngineV3Attend.swift).
+    @ObservationIgnored private(set) var hostTakesAttend = false
+    @ObservationIgnored let attend = EngineV3Attend()
     /// TRIM frames sent, and memory-pressure events applied (tests, evidence).
     @ObservationIgnored private(set) var trimsSent = 0
     @ObservationIgnored private(set) var pressureEvents = 0
@@ -414,7 +417,7 @@ final class EngineV3Session {
     /// The project copy the host compiles in (tests).
     var projectCopyRoot: URL? { project?.root }
     /// The page the view shows (sent as `viewport`).
-    @ObservationIgnored var visiblePage = 0
+    @ObservationIgnored var visiblePage = 0 { didSet { if visiblePage != oldValue { attend.moved(self) } } }
     /// A reopen's stored page to scroll to (`EngineV3Snapshot.visiblePage`),
     /// until the view has laid out with a width and scrolled there
     /// (`EngineV3PagesView.relayout`). Until then the compile sends it as
@@ -1073,10 +1076,20 @@ final class EngineV3Session {
         hostOffersDiagV1 = caps.contains(.string(DL3Diag.capability))
         hostHonoursHaltOnError = caps.contains(.string(DL3CompileRequest.haltOnErrorCapability))
         hostOffersTrim = caps.contains(.string(DL3.trimCapability))
+        hostTakesAttend = caps.contains(.string(DL3.attendCapability))
+        attend.reset()
     }
 
     /// Tests: a connection to a stand-in host, adopted as `connect` does.
     func adoptForTesting(_ c: DL3Connection) { adopt(c) }
+
+    /// Tests: the same with `model`, ready, as if its compiles had sent the texts `sent`.
+    func adoptForTesting(_ c: DL3Connection, model: ShellModel, sent: [String: String]) {
+        self.model = model
+        adopt(c)
+        phase = .ready
+        sentTexts = sent
+    }
 
     private func closed(_ err: DL3Error?, connection c: DL3Connection) {
         guard c === connection else { return }
@@ -1193,6 +1206,7 @@ final class EngineV3Session {
         hostBytes[path] = total
         fastPending.insert(path)
         send(req, keystrokeNs: key, editNs: now, path: path)
+        attend.typed(.init(viewport: req.viewport ?? 0, path: path, utf16: NSMaxRange(r)))
         fastSentID[path] = req.id
         fastEditsSent &+= 1
     }
@@ -1767,8 +1781,33 @@ final class EngineV3Session {
             if req.externalTools == "auto" { lastToolsAutoID = req.id }
             if !compiling { compiling = true }
             if statusNote == Self.userStoppedNote { statusNote = "" } // compiling again, not stopped (#2755)
-            if keystrokeNs != nil { view?.keystroke() }
+            if keystrokeNs != nil { view?.keystroke() } else { attend.moved(self) } // (it may have sent the caret's file)
             if let keystrokeNs { latency.sent(compile: req.id, keystrokeNs: keystrokeNs, editNs: editNs, path: path, at: MonotonicClock.nowNs()) }
+        }
+    }
+
+    /// Where the user is now, for `ATTEND`: the visible page, and the caret
+    /// when the host has the active document's text (nil: not known yet).
+    func attendPlace() -> EngineV3Attend.Place? {
+        guard phase == .ready, connection != nil, let model, model.engineV3Enabled, pageCount > 0 else { return nil }
+        let path = model.activePath
+        let held = sentTexts[path] != nil && !attendWaits && !editsWaiting
+        return .init(viewport: restoreScrollPage ?? visiblePage, path: held ? path : nil, utf16: held ? model.caretUTF16 : 0)
+    }
+
+    /// A key went out ahead of the model's text (the fast path): `sentTexts`
+    /// has it a few milliseconds later.
+    var attendWaits: Bool { (model?.activePath).map(fastPending.contains) ?? false }
+
+    /// Sends `ATTEND` on the send queue, after every COMPILE sent before it:
+    /// the caret's byte is counted there, in the text the host holds.
+    func sendAttend(_ place: EngineV3Attend.Place) {
+        guard let c = connection else { return }
+        let text = place.path.flatMap { sentTexts[$0] }
+        Self.sendQueue.async {
+            var caret: (path: String, offset: Int)?
+            if let path = place.path, let text, let at = CaretSync.byteOffset(ofCaretUTF16: place.utf16, in: text) { caret = (path, at) }
+            try? c.attend(viewport: place.viewport, caret: caret) // a dead socket: the reader reports it
         }
     }
 
