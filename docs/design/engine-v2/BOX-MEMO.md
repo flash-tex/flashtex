@@ -1714,10 +1714,22 @@ is the span's own); the plots' one group still kept whole.
 F may be a token list: a macro's argument (`\scalebox{0.8}{\begin{tikzpicture}..}`, a parameter
 level), its body, or a backed-up or inserted list. The key is the line, the list's type and name and
 `in_open`; a variant is taken only if the list's next tokens are the ones the recording read
-(`SpanEntry::toks`). A replay moves `loc` past them. A token list read is refused when it holds a
-macro parameter (`out_param`: the macro's argument, which the key does not hold). Reading a token
-list moves nothing in the buffer or the file; the buffer's high mark is kept as for a file (§19.2),
-counted from 0.
+(`SpanEntry::toks`). A replay moves `loc` past them. Reading a token list moves nothing in the
+buffer or the file; the buffer's high mark is kept as for a file (§19.2), counted from 0.
+
+A macro's body may hold its parameters (`out_param`, `#1`..`#9`): get_next pushes the argument,
+`param_stack[limit + n - 1]` of F's level, as a list of its own (tex.web §359), and the picture reads
+it. A picture drawn by a document's own `\newcommand` reads them so (the tikz paper's `\nuTree`
+takes seven). Such a picture was refused (`SpanParam`). Now the arguments its `out_param` tokens name
+are part of the key (`SpanEntry::params`: each parameter's number and tokens, once), and a variant is
+taken only where F's level holds the same ones (`bm_span_params_hold`). What the picture does with
+them is the recording's as for any list it reads. Refused still: an `out_param` in a list that is not
+a macro's body, and an argument longer than `MAX_LIST`. A body whose picture is its last token is
+popped before the picture ends (F is gone: `SpanFile`), as before. F ended by `back_input` or
+`macro_call` (tex.web §325, §390) abandons the recording there (`flashtex_bm_list_ended`): a body
+whose last token is `#3`, an argument that calls the same macro again, gets the new call's level at
+F's place, with the same body and `param_start` and other arguments, which the end could not tell
+from F (review; test `a_span_whose_macro_level_is_ended_for_another_call_is_not_kept`).
 
 ### 19.12 The whole-state verifier in the host (measurement only)
 
