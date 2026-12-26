@@ -349,7 +349,7 @@ without leaving the app, or open an existing `.tex` file.
 - **`\left` … `\right`**: in math mode, typing `\left(`, `\left[`,
   `\left\{`, `\left|` or `\left.` inserts the matching `\right…` after
   the caret; typing it by hand steps over the inserted one.
-- **Go to definition** (⌘-click a `\foo`, or ⌃⌘J): selects the
+- **Go to definition** (⌘-click a `\foo`, or ⌃⌘J): goes to the
   `\newcommand`/`\renewcommand`/`\def`/`\let`/`\DeclareMathOperator`/
   `\NewDocumentCommand` (for `\begin{X}`: `\newenvironment`/`\newtheorem`)
   definition in whichever open document holds it, else in a file the
@@ -574,10 +574,10 @@ when you save. Developer details:
   fits the widest page to the pane, ⌘⇧9 fits a whole page; ⌘0 shows 1 PDF
   point per screen point. The title bar's buttons and pinch-to-zoom do the
   same. Wide pages scroll horizontally.
-- **Click-to-source**: click any glyph in the preview to select the source
-  character it came from, opening an `\input`/`\include` file if it is not
-  open yet. If you edited that region since the last compile the click is
-  refused with "recompile to navigate" rather than selecting the wrong text.
+- **Click-to-source**: click any glyph in the preview to put the caret beside
+  the source character it came from, opening an `\input`/`\include` file if
+  it is not open yet. If you edited that region since the last compile the click is
+  refused with "recompile to navigate" rather than going to the wrong text.
 - **Caret sync**: the caret's line is marked on the page (a faint band, the
   caret's glyph tinted, a caret bar); *Navigate › Reveal Caret in Preview*
   (⌘⇧J) scrolls to the caret's glyph and flashes it.
@@ -661,7 +661,7 @@ page: added, removed and changed text and figures, each with its page and,
 for a change, old → new. Renumbered labels (an equation that became (4)) and
 passages that only moved are listed lighter, grouped apart. Clicking a change
 scrolls the PDF to it and outlines it. *Go to Source*, or a double-click,
-closes the sheet and selects its line in the editor; *Compare With…* then shows
+closes the sheet and goes to its line in the editor; *Compare With…* then shows
 the list again. What a class makes, such as the table of contents, has no line.
 *Save Marked PDF…* keeps the PDF. When
 nothing differs the sheet says *No differences*; when a version cannot be
@@ -1010,7 +1010,7 @@ not shared** each one left out and why.
 | ⌘⇧M | Toggle Problems panel |
 | ⌘⌥C | Copy diagnostics as text |
 | ⌘⇧J | Reveal caret in preview |
-| Click preview text | Select its source |
+| Click preview text | Go to its source |
 | ⌘= / ⌘- | Zoom preview in / out (×1.25, 25–400 %) |
 | ⌘0 / ⌘9 | Preview actual size / fit width |
 | ⌘⌥= / ⌘⌥- / ⌘⌥0 | Editor font size larger / smaller / reset (13 pt) |

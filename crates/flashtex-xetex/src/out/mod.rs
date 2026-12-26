@@ -46,6 +46,7 @@ pub mod pdf;
 pub mod pdfdev;
 pub mod pdfobj;
 pub mod pkfont;
+pub mod psinline;
 pub mod pst;
 pub mod special;
 pub mod t1char;
@@ -341,18 +342,26 @@ pub fn page_done(g: &mut Globals, f: &mut ByteFile) {
         .map(|m| ((m.pos as i64 - start) as u32, m.span, m.col))
         .collect();
     g.host.dl.page_done();
-    let replay = (resident && missing.is_none()).then(|| doc::Replay {
-        xdv: bytes.clone(),
-        marks: marks.clone(),
-        mag,
-        pictures,
-    });
+    let keep = resident && missing.is_none();
+    let (xdv, page_marks) = if keep {
+        (bytes.clone(), marks.clone())
+    } else {
+        (vec![], vec![])
+    };
+    let reads = keep.then(flashtex_engine::system::reads_len);
     let built = match missing {
         Some(p) => Err(format!("byte {p} of the XDV stream is not in memory")),
         None => {
             page::Builder::page_marked(&mut out.doc, &EngineMetrics(g), mag, page_no, &bytes, marks)
         }
     };
+    let replay = reads.map(|n| doc::Replay {
+        xdv,
+        marks: page_marks,
+        mag,
+        pictures,
+        inputs: flashtex_engine::system::reads_since(n),
+    });
     match built {
         Ok(mut b) => {
             b.forms_at = out.doc.forms.len();
@@ -386,6 +395,7 @@ pub fn replay_page(
     let r = old.replay.clone().ok_or("the page's XDV was not kept")?;
     let mut out = g.host.out.take().ok_or("no output")?;
     out.doc.pictures.extend(r.pictures.iter().cloned());
+    let reads = flashtex_engine::system::reads_len();
     let built = page::Builder::page_marked(
         &mut out.doc,
         &EngineMetrics(g),
@@ -394,6 +404,19 @@ pub fn replay_page(
         &r.xdv,
         r.marks.clone(),
     );
+    // (what this build read: the old one's, unless the files differ now)
+    let inputs = flashtex_engine::system::reads_since(reads);
+    let r = if inputs == r.inputs {
+        r
+    } else {
+        std::sync::Arc::new(doc::Replay {
+            xdv: r.xdv.clone(),
+            marks: r.marks.clone(),
+            mag: r.mag,
+            pictures: r.pictures.clone(),
+            inputs,
+        })
+    };
     match built {
         Ok(mut b) => {
             b.forms_at = out.doc.forms.len();
@@ -427,10 +450,12 @@ pub fn replay_page(
 /// built in turn ([`page_done`]; a run from a page checkpoint goes on from
 /// a copy of that checkpoint's document), and the builder is a function of
 /// the document, the page's XDV bytes, its markers, `\mag`, the pictures
-/// found for it and the engine's metrics of the fonts the XDV names (the
-/// same fonts: the XDV defines them, here or on an earlier page). So two
-/// documents are alike when they have the same pages, each the same one or
-/// built from the same inputs ([`Replay`](doc::Replay)) after the same
+/// found for it, the files it reads and the lookups it makes (a
+/// `pdf:fstream`, a font program: [`doc::Inputs`]) and the engine's metrics
+/// of the fonts the XDV names (the same fonts: the XDV defines them, here
+/// or on an earlier page). So two documents are alike when they have the
+/// same pages, each the same one or built from the same inputs
+/// ([`Replay`](doc::Replay)) after the same
 /// number of forms, and the same paper, XDV comment and pictures. A
 /// document with an error is never alike: a page that could not be built
 /// leaves an error, not a page, and may have changed the document.
@@ -445,6 +470,7 @@ pub fn same_doc(new: &doc::Doc, old: &doc::Doc) -> bool {
                                 && x.xdv == y.xdv
                                 && x.marks == y.marks
                                 && x.pictures == y.pictures
+                                && x.inputs == y.inputs
                     }
                     _ => false,
                 }

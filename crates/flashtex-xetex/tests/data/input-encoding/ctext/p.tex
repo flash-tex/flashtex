@@ -1,0 +1,12 @@
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6 \endlinechar=-1
+\def\p#1{\ifx#1\relax\else\message{\number`#1}\expandafter\p\fi}
+\def\l{\readline1 to\x \ifeof1 \else\message{[\x]}\expandafter\p\x\relax\expandafter\l\fi}
+\immediate\write17{}
+\def\t#1#2{\message{â˜ƒâ˜ƒ#1â˜ƒâ˜ƒ}\XeTeXdefaultencoding "#1"\relax\openin1=#2\relax\XeTeXdefaultencoding "utf8"\relax\l\message{|}}
+\t{x11-compound-text}{d0.dat}
+\t{COMPOUND_TEXT}{d0.dat}
+\t{x-compound-text}{d0.dat}
+\XeTeXinputencoding "x11-compound-text"\relax
+\message{-B±£}
+\message{±}-A
+\end

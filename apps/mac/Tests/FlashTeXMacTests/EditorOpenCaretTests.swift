@@ -89,7 +89,7 @@ final class EditorOpenCaretTests: XCTestCase {
         try await turn()
         XCTAssertEqual(model.caretUTF16, caret)
         let changed = text.replacingOccurrences(of: "Paragraph 70 ", with: "Paragraph seventy ")
-        model.replaceProject(entryText: changed, named: "paper.tex") // adoptOpenedText's reload path
+        model.replaceProject(entryText: changed, named: "paper.tex", sameFile: true) // adoptOpenedText's reload path
         try await waitUntil("the reloaded text reaches the view") { tv.string == changed }
         try await turn()
         XCTAssertEqual(tv.selectedRange(), NSRange(location: caret, length: 0), "a reload keeps the caret")

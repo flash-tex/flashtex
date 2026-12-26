@@ -10,7 +10,8 @@
 
 Expected data is only ever produced by the oracle pdfTeX (DESIGN §8); it is
 cached outside the repository by the SHA-256 of the source tree, the pdfTeX
-version and the capture settings, and never edited.
+version, the TeX Live installation (`oracle_installation`) and the capture
+settings, and never edited.
 
 qpdf runs as an external program (Apache-2.0). The PDF object parser is
 tools/parity/pdftext.py, which the scoreboard already uses.
@@ -19,6 +20,7 @@ tools/parity/pdftext.py, which the scoreboard already uses.
 import collections
 import contextlib
 import filecmp
+import functools
 import glob
 import gzip
 import hashlib
@@ -347,11 +349,35 @@ def trace_complete(log):
 ORACLE_CACHE_V = 6
 
 
-def oracle_key(doc, version, trace, tree_hash, v=ORACLE_CACHE_V):
+@functools.lru_cache(maxsize=None)
+def oracle_installation(pdftex):
+    """The TeX Live installation an oracle pdfTeX reads its files from, for the
+    cache key: its root (<root>/bin/<arch>/pdftex, symlinks resolved) and the
+    sha256 of its package database, or None for no such binary. A traced log
+    names every input by its absolute path and a `tlmgr update` changes what
+    the files say, while the version string is the same for every TeX Live 2026
+    tree: keyed by version alone, a run of another tree on the same host (a
+    lane's LaTeX 2026-11 copy under ~/.cache) left entries the board then read,
+    and its fixtures read P-T1 0/88 on `(<that tree>/article.cls` (#2904)."""
+    if not pdftex:
+        return None
+    exe = os.path.realpath(shutil.which(pdftex) or pdftex)
+    if not os.path.isfile(exe):
+        return None
+    root = os.path.dirname(os.path.dirname(os.path.dirname(exe)))
+    tlpdb = os.path.join(root, "tlpkg", "texlive.tlpdb")
+    return json.dumps({"root": root, "tlpdb": pharness.sha256_file(tlpdb) if os.path.isfile(tlpdb) else None},
+                      sort_keys=True)
+
+
+def oracle_key(doc, version, trace, tree_hash, v=ORACLE_CACHE_V, texlive=None):
+    """`texlive`: the oracle's `oracle_installation` (None only for a stub binary)."""
     k = {"tree": tree_hash, "entry": doc["entry"], "pdftex": version, "fmt": FMT,
          "trace": pcapture.TRACE if trace else None, "env": pcapture.TRACE_ENV,
          "passes": PASSES, "shell_escape": pcapture.SHELL_ESCAPE, "argv0": pcapture.PROGRAM,
          "seed": pcapture.SEED, "v": v}
+    if texlive is not None:
+        k["texlive"] = texlive
     if not pcapture.HALT_ON_ERROR:  # only then, so every halting entry keeps its key
         k["halt_on_error"] = False
         k["no_halt_v"] = pcapture.NO_HALT_V
@@ -496,7 +522,7 @@ def oracle(doc, pdftex, cache, trace, tree_hash, load_log=True):
     disk; one over the budget is kept only as its fingerprint
     (`oracle_fingerprint`)."""
     version = engine_version(pdftex)
-    key = oracle_key(doc, version, trace, tree_hash)
+    key = oracle_key(doc, version, trace, tree_hash, texlive=oracle_installation(pdftex))
     odir = os.path.join(cache, "pt-oracle", key[:2], key)
     meta_path = os.path.join(odir, "oracle.json")
     pdf, logz = os.path.join(odir, "reference.pdf"), os.path.join(odir, "log.gz")
