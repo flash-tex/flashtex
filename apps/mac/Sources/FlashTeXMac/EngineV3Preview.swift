@@ -525,6 +525,13 @@ final class EngineV3PagesView: NSView {
     /// The inputs of the last layout: page count/size revision, zoom, width,
     /// and the widest page then (bp).
     private var laidOut: (revision: Int, zoom: CGFloat, width: CGFloat, widest: Double)?
+    /// What the last layout made of the pane, and whether the pages were
+    /// shorter than it (the view then fills it).
+    private var laidFit: PaneFit?
+    private var fillsPane = false
+    /// The pages as last laid out: the widest, their heights together (both
+    /// at scale 1) and how many. `paneFit` reads them.
+    private var extent: (widest: Double, heights: Double, count: Int) = (612, 0, 0)
     /// The reading position of the last layout that had a width, held while
     /// the pane lays out without one (collapsed), for the next layout with a
     /// width to restore (its y; its x starts again at the pages' left edge).
@@ -581,7 +588,7 @@ final class EngineV3PagesView: NSView {
     /// now, not at the next scroll (#2579).
     override func viewDidUnhide() {
         super.viewDidUnhide()
-        if abs(available - (laidOut?.width ?? -1)) > 0.5 { relayout() } else { updateVisible() }
+        if paneChanged { relayout() } else { updateVisible() }
     }
 
     @objc func scrolled() { updateVisible() }
@@ -882,7 +889,7 @@ final class EngineV3PagesView: NSView {
     /// Page `i`'s view, when the pane holds one (near the visible area).
     func heldPageView(_ i: Int) -> EngineV3PageView? { pageViews[i] }
 
-    /// The clip view's frame changed. Same width: no new layout, but the
+    /// The clip view's frame changed. Same pane: no new layout, but the
     /// pages under the visible rect are held again (#2598). While the pane
     /// was collapsed (the narrow layout, a window squeezed under the
     /// minimum, a sidebar toggle) its visible rect was empty and every page
@@ -890,7 +897,7 @@ final class EngineV3PagesView: NSView {
     /// it out again and it stayed blank until a scroll, a zoom or an edit
     /// moved it. A compile at the same page sizes did not repaint it either.
     @objc func resized() {
-        if abs(available - (laidOut?.width ?? -1)) > 0.5 { relayout() } else { updateVisible(); publishFitPage() }
+        if paneChanged { relayout() } else { updateVisible(); publishFitPage() }
     }
 
     /// Whether a page under the visible rect has no view (the pane came
@@ -936,10 +943,63 @@ final class EngineV3PagesView: NSView {
         return max((height - bar - 2 * margin) / pageHeight, 1)
     }
 
-    private var available: CGFloat { enclosingScrollView?.contentSize.width ?? bounds.width }
+    /// How the pages sit in a pane: the width they are fitted to, and the
+    /// room the view fills at least.
+    struct PaneFit: Equatable {
+        var width: CGFloat
+        var room: CGSize
+    }
+
+    /// Fits the pages to a pane without asking which scroll bars show now.
+    /// Always-visible bars take room, so a layout that read the room left
+    /// over decided whether the bars were needed, and that changed the room:
+    /// a page a little too tall for the pane got a bar, fitted the narrower
+    /// pane, lost the bar and was too tall again, until AppKit stopped the
+    /// app. `room(h, v)` is the pane less those bars; `content` is the size of
+    /// the pages fitted to a width.
+    nonisolated static func paneFit(room: (_ horizontal: Bool, _ vertical: Bool) -> CGSize, content: (CGFloat) -> CGSize) -> PaneFit {
+        let full = room(false, false), narrow = room(false, true).width
+        func withoutVerticalBar(_ width: CGFloat) -> PaneFit? {
+            let size = content(width), left = room(size.width > full.width + 0.5, false)
+            return size.height <= left.height + 0.5 ? PaneFit(width: width, room: left) : nil
+        }
+        if let fit = withoutVerticalBar(full.width) { return fit }
+        // Too tall at the whole width, but not beside a bar: that width, and no bar.
+        if narrow < full.width, let fit = withoutVerticalBar(narrow) { return fit }
+        return PaneFit(width: narrow, room: room(content(narrow).width > narrow + 0.5, true))
+    }
+
+    private var paneFit: PaneFit {
+        guard let scroll = enclosingScrollView else { return PaneFit(width: bounds.width, room: CGSize(width: bounds.width, height: 0)) }
+        guard scroll.autohidesScrollers else { return PaneFit(width: scroll.contentSize.width, room: scroll.contentSize) }
+        return Self.paneFit(room: { horizontal, vertical in
+            NSScrollView.contentSize(forFrameSize: scroll.frame.size,
+                                     horizontalScrollerClass: horizontal && scroll.hasHorizontalScroller ? NSScroller.self : nil,
+                                     verticalScrollerClass: vertical && scroll.hasVerticalScroller ? NSScroller.self : nil,
+                                     borderType: scroll.borderType, controlSize: .regular, scrollerStyle: scroll.scrollerStyle)
+        }, content: { width in
+            let scale = self.pageScale(self.fitScale(width, widest: self.extent.widest))
+            return CGSize(width: self.extent.widest * scale + 2 * self.margin,
+                          height: self.extent.heights * scale + 2 * self.margin + self.gap * CGFloat(self.extent.count - 1))
+        })
+    }
+
+    /// Whether the pane is another size to lay out for than the last time.
+    private var paneChanged: Bool {
+        guard let laidFit else { return true }
+        let fit = paneFit
+        return abs(fit.width - laidFit.width) > 0.5 || abs(fit.room.width - laidFit.room.width) > 0.5
+            || (fillsPane && abs(fit.room.height - laidFit.room.height) > 0.5)
+    }
+
+    /// The scale that fits the widest page to `width`, and the scale drawn at.
+    private func fitScale(_ width: CGFloat, widest: Double) -> Double { max(Self.fitFloor, Double((width - 2 * margin) / widest)) }
+    private func pageScale(_ fit: Double) -> Double {
+        Self.fixedPixelsPerPoint.map { $0 / Double(backingScale) } ?? fit * Double(PreviewZoom.clamped(zoom))
+    }
     /// The fit-to-width scale never goes below this.
     nonisolated static let fitFloor = 0.1
-    /// Whether a layout `available` wide had a real fit scale rather than
+    /// Whether a layout fitted to `available` had a real fit scale rather than
     /// `fitFloor`: room beside the two margins for the widest page at more
     /// than the floor. Over 2 × `margin` is not enough: up to 2 × `margin` +
     /// 0.1 × `widest` (68.4 pt for a 364 bp beamer slide, 93.2 pt for a
@@ -953,7 +1013,7 @@ final class EngineV3PagesView: NSView {
     /// Lays out again only when its inputs changed (SwiftUI's updateNSView).
     func update(revision: Int, zoom newZoom: CGFloat) {
         let z = PreviewZoom.clamped(newZoom)
-        if let l = laidOut, l.revision == revision, l.zoom == z, abs(l.width - available) <= 0.5 {
+        if let l = laidOut, l.revision == revision, l.zoom == z, !paneChanged {
             if missesVisiblePages { updateVisible() } // (#2598: any SwiftUI update repaints a pane left blank)
             return
         }
@@ -970,12 +1030,14 @@ final class EngineV3PagesView: NSView {
         let probe = MainThreadProbe.begin()
         defer { MainThreadProbe.end("v3.relayout", probe) }
         let n = session.pageCount
-        let avail = available
         // `pageSize`: a compiled page, or a stored one of an instant reopen.
         let widest = (0 ..< n).compactMap { session.pageSize($0).map { Double($0.width) } }.max() ?? 612
-        let fit = max(Self.fitFloor, Double((avail - 2 * margin) / widest))
+        extent = (widest, (0 ..< n).reduce(0) { $0 + Double(session.pageSize($1)?.height ?? CGFloat(widest * 1.294)) }, n)
+        let pane = paneFit
+        let avail = pane.width
+        let fit = fitScale(avail, widest: widest)
         let bs = backingScale
-        let newScale = Self.fixedPixelsPerPoint.map { $0 / Double(bs) } ?? fit * Double(PreviewZoom.clamped(zoom))
+        let newScale = pageScale(fit)
         let scaleChanged = abs(newScale - scale) > 1e-9
         // The page point under the anchor, and where it is in the viewport.
         // Kept on a scale change, and also when the pages above the anchor
@@ -1007,7 +1069,8 @@ final class EngineV3PagesView: NSView {
         }
         heldReading = Self.hadWidth(avail, widest: widest, margin: margin) ? nil : keep
         func px(_ v: CGFloat) -> CGFloat { (v * bs).rounded() / bs }
-        let width = max(avail, CGFloat(widest * newScale) + 2 * margin)
+        let pagesWidth = CGFloat(widest * newScale) + 2 * margin
+        let width = pagesWidth > pane.room.width + 0.5 ? pagesWidth : pane.room.width
         var y = margin
         var f: [CGRect] = []
         for i in 0 ..< n {
@@ -1017,7 +1080,10 @@ final class EngineV3PagesView: NSView {
             f.append(CGRect(x: px((width - w) / 2), y: px(y), width: w, height: h))
             y += h + gap
         }
-        let height = max(y + margin - gap, enclosingScrollView?.contentSize.height ?? 0)
+        let pagesHeight = y + margin - gap
+        fillsPane = pagesHeight <= pane.room.height + 0.5
+        let height = fillsPane ? pane.room.height : pagesHeight
+        laidFit = pane
         frames = f
         scale = newScale
         fitScale = fit
