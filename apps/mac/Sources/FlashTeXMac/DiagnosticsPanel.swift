@@ -42,6 +42,18 @@ final class DiagnosticsPanelState {
     func currentOccurrence(of group: EditorDiagnostics.Group) -> Int {
         min(max(occurrence[group.id] ?? 0, 0), max(group.count - 1, 0))
     }
+
+    /// The list goes from `old` to `new`: each group stays on the occurrence
+    /// it stood on, whatever its number is now. One that is gone leaves its
+    /// group at the same number.
+    func carryOccurrences(from old: ProblemsModel, to new: ProblemsModel) {
+        guard !occurrence.isEmpty else { return }
+        let carrier = new.carrying(from: old)
+        for (id, k) in occurrence where k > 0 {
+            guard let group = old.group(id: id), let now = carrier.occurrence(k, of: group), now != k else { continue }
+            occurrence[id] = now
+        }
+    }
 }
 
 struct DiagnosticsPanelFocusedKey: FocusedValueKey {
@@ -196,9 +208,10 @@ extension EditorDiagnostics {
                                  index: Int? = nil, total: Int? = nil,
                                  status: RuntimeV1.Status, explanation: String? = nil,
                                  lines: Lines) -> DiagnosticRowAccessibility {
-        let d = diagnostics[group.first]
+        let k = min(max(k, 0), group.count - 1)
+        let d = diagnostics[group.occurrences[k]]
         let info = groupInfo(group, occurrence: k, in: diagnostics, lines: lines)
-        let location = d.source == nil ? nil : occurrenceLocation(0, of: group, in: diagnostics, lines: lines)
+        let location = d.source == nil ? nil : occurrenceLocation(k, of: group, in: diagnostics, lines: lines)
         return DiagnosticRowAccessibility(d, index: index ?? group.first, total: total ?? diagnostics.count, status: status,
                                          explanation: explanation, group: info, location: location, gap: isGap(d))
     }
@@ -266,19 +279,34 @@ struct DiagnosticsAnnouncer: Equatable {
 // MARK: - Shell actions
 
 extension ShellModel {
-    /// Jumps to occurrence `k` of `group` and makes it the group's current
+    /// What the status bar says when a row's problem is not in the latest result.
+    static let problemGoneNote = "Your last edit changed or fixed that problem. The list is updating."
+
+    /// Occurrence `k` of `group`, a row of `shown`, in the latest result: the
+    /// one place every action on a row (jump, Fix…) gets its problem from.
+    /// The list may be up to `problemsListInterval` older than that result,
+    /// and its indices and offsets are its own compile's. nil when the
+    /// problem is gone; the status bar then says so.
+    private func latest(_ k: Int, of group: EditorDiagnostics.Group, in shown: ProblemsModel) -> (group: EditorDiagnostics.Group, k: Int)? {
+        let found = engineV3Problems.occurrence(k, of: group, from: shown)
+        showLatestProblems()
+        guard let found, let now = engineV3Problems.group(id: group.id) else {
+            navigationNote = Self.problemGoneNote
+            return nil
+        }
+        return (now, found)
+    }
+
+    /// Jumps to occurrence `k` of `listed` and makes it the group's current
     /// occurrence (spoken as "k+1 of n" on the row) and the caret's current
     /// diagnostic for ⌘⇧] / ⌘⇧[. The footer names the occurrence.
-    func goToOccurrence(_ k: Int, of listed: EditorDiagnostics.Group, panel: DiagnosticsPanelState) {
-        let diags = displayedDiagnostics
-        // The panel's list may be up to `problemsListInterval` older than the
-        // diagnostics: its group's indices are found again by the group's identity.
-        let group = problems === engineV3Problems ? listed : engineV3Problems.group(id: listed.id) ?? listed
-        guard group.occurrences.indices.contains(k) else { return }
+    /// `shown`: the list the row is in (nil: the Problems panel's).
+    func goToOccurrence(_ k: Int, of listed: EditorDiagnostics.Group, panel: DiagnosticsPanelState, in shown: ProblemsModel? = nil) {
+        guard let (group, k) = latest(k, of: listed, in: shown ?? problems) else { return }
+        let result = engineV3Problems
         panel.selection = group.id
         panel.occurrence[group.id] = k
-        let index = group.occurrences[k]
-        let source = EditorDiagnostics.occurrence(k, of: group, in: diags)
+        let source = result.diagnostics[group.occurrences[k]].source
         // A problem inside a package input that is not open (a `.sty` next
         // to the entry, a `texinputs` mount, a resolved package): open it
         // first — read-only when it has no rooted file — then select the
@@ -286,8 +314,7 @@ extension ShellModel {
         if let source, !documents.contains(where: { $0.path == source.path }), packageInputs.contains(where: { $0.path == source.path }) {
             Task { @MainActor [weak self] in
                 guard let self, await self.openPackageInput(at: source.path) else { return }
-                self.navigate(to: source)
-                self.noteOccurrence(k, of: group, in: diags, index: index)
+                self.land(on: k, of: group, in: result)
             }
             return
         }
@@ -298,30 +325,40 @@ extension ShellModel {
                 guard let self else { return }
                 let opened = await self.openAndSwitch(source.path, role: .included(from: self.project.entryPath)) { self.navigationNote = $0 }
                 guard opened else { return }
-                self.navigate(to: source)
-                self.noteOccurrence(k, of: group, in: diags, index: index)
+                self.land(on: k, of: group, in: result)
             }
             return
         }
-        navigate(to: source)
-        noteOccurrence(k, of: group, in: diags, index: index)
+        land(on: k, of: group, in: result)
     }
 
-    private func noteOccurrence(_ k: Int, of group: EditorDiagnostics.Group, in diags: [RuntimeV1.Diagnostic], index: Int) {
-        if let source = markSource, let id = EditorDiagnostics.identity(resultID: source.id, index: index, in: source.result) {
+    /// Selects the text of occurrence `k` of `group` in `result`, from the
+    /// texts that result's offsets are in, and names it in the status bar.
+    private func land(on k: Int, of group: EditorDiagnostics.Group, in result: ProblemsModel) {
+        let source = result.diagnostics[group.occurrences[k]].source
+        navigateExactly(to: source, compiledText: source.flatMap { result.text(of: $0.path) })
+        // Opening the file took a moment: a compile may have finished meanwhile.
+        if let now = engineV3Problems.occurrence(k, of: group, from: result), let index = engineV3Problems.group(id: group.id)?.occurrences[now],
+           let marks = markSource, let id = EditorDiagnostics.identity(resultID: marks.id, index: index, in: marks.result) {
             currentDiagnosticID = id.key
         }
-        let label = EditorDiagnostics.occurrenceLabel(k, of: group, in: diags, texts: compiledDocuments)
+        let label = EditorDiagnostics.occurrenceLabel(k, of: group, in: result.diagnostics, lines: result.lines(over: compiledDocuments))
         navigationNote = (group.count > 1 ? "\(label) — " : "") + group.message
             + (navigationNote.map { " (" + $0 + ")" } ?? "")
+    }
+
+    /// "Fix…" on a row: the fix of the occurrence it shows, previewed.
+    func previewQuickFix(_ k: Int, of listed: EditorDiagnostics.Group, in shown: ProblemsModel) {
+        guard let (group, k) = latest(k, of: listed, in: shown) else { return }
+        previewQuickFix(diagnosticIndex: group.occurrences[k])
     }
 
     /// ⌘⌥] / ⌘⌥[: the next (previous) occurrence of the panel's selected
     /// group — else the group under the caret's current diagnostic, else
     /// the first group with more than one place — wrapping within the group.
     func stepOccurrence(forward: Bool, panel: DiagnosticsPanelState) {
-        let diags = displayedDiagnostics
-        let groups = EditorDiagnostics.groups(of: diags, documentOrder: documents.map(\.path))
+        showLatestProblems()
+        let groups = engineV3Problems.groups
         guard !groups.isEmpty else { navigationNote = "No diagnostics to step through."; return }
         let group: EditorDiagnostics.Group
         if let g = groups.first(where: { $0.id == panel.selection }) {
@@ -338,15 +375,13 @@ extension ShellModel {
         var k = (panel.occurrence[group.id] ?? 0) + (forward ? 1 : -1)
         if k >= group.count { k = 0 }
         if k < 0 { k = group.count - 1 }
-        goToOccurrence(k, of: group, panel: panel)
+        goToOccurrence(k, of: group, panel: panel, in: engineV3Problems)
         if group.count == 1 { navigationNote = "Only one place: " + (navigationNote ?? group.message) }
     }
 
     /// Return in the panel: the selected group's current occurrence.
     func goToSelectedOccurrence(panel: DiagnosticsPanelState) {
-        let diags = displayedDiagnostics
-        let groups = EditorDiagnostics.groups(of: diags, documentOrder: documents.map(\.path))
-        guard let g = groups.first(where: { $0.id == panel.selection }) else {
+        guard let g = problems.group(id: panel.selection) else {
             navigationNote = "Select a diagnostic first (↑/↓), then press Return."; return
         }
         goToOccurrence(panel.currentOccurrence(of: g), of: g, panel: panel)
@@ -549,7 +584,7 @@ struct DiagnosticsListView: View {
             // says "Diagnostics, 3 errors, 1 warning" on landing; Return,
             // Esc and ⌘C (its text made when pressed) are the table's.
             ProblemsTable(model: model, problems: problems, groups: groups, filter: severityFilter, status: status,
-                          panel: panel, selection: panel.selection, revision: model.problemsRevision)
+                          panel: panel, selection: panel.selection, occurrence: panel.selection.flatMap { panel.occurrence[$0] }, revision: model.problemsRevision)
                 .background(DS.Colors.surfacePrimary)
                 .frame(minHeight: DS.Layout.diagnosticsListMinHeight, maxHeight: maxHeight)
         }
@@ -564,8 +599,9 @@ struct DiagnosticRow: View {
     let group: EditorDiagnostics.Group
     /// The group's diagnostics, in its order.
     let occurrences: [RuntimeV1.Diagnostic]
-    /// How many diagnostics the list has (VoiceOver: "3 of 40").
-    let total: Int
+    /// The list the row is in: with the group and an occurrence's number it
+    /// names the problem shown, which every action looks up in the latest result.
+    let problems: ProblemsModel
     let status: RuntimeV1.Status
     let panel: DiagnosticsPanelState
 
@@ -597,8 +633,9 @@ struct DiagnosticRow: View {
     private func row(_ g: EditorDiagnostics.Group, local lg: EditorDiagnostics.Group, status: RuntimeV1.Status) -> some View {
         let diags = occurrences // indexed by `lg`
         let k = panel.currentOccurrence(of: g)
-        let i = g.first
-        let d = diags[0]
+        // The occurrence the row stands on: its location, fix, notes and jump are all this one's.
+        let i = g.occurrences[k]
+        let d = diags[k]
         let selected = panel.selection == g.id
         let group = EditorDiagnostics.groupInfo(lg, occurrence: k, in: diags, lines: model.problemsLines)
         let gap = EditorDiagnostics.isGap(d) // FlashTeX gap, not an authoring error: grey puzzle piece
@@ -626,7 +663,7 @@ struct DiagnosticRow: View {
                 // Row actions are JetBrains inline links, not bezelled push
                 // buttons (owner on #653: no glass/bezel controls).
                 if fixable {
-                    DiagnosticHelpFixSlot(diagnostic: d, index: i)
+                    DiagnosticHelpFixSlot(diagnostic: d, group: g, occurrence: k, problems: problems)
                 } else {
                     MissingIncludeFixButton(diagnostic: d)
                 }
@@ -673,7 +710,7 @@ struct DiagnosticRow: View {
                     Menu("\(g.count) places") {
                         ForEach(0..<g.count, id: \.self) { j in
                             Button(EditorDiagnostics.occurrenceLabel(j, of: lg, in: diags, lines: model.problemsLines)) {
-                                model.goToOccurrence(j, of: g, panel: panel)
+                                model.goToOccurrence(j, of: g, panel: panel, in: problems)
                             }
                             .disabled(EditorDiagnostics.occurrence(j, of: lg, in: diags) == nil)
                         }
@@ -701,24 +738,24 @@ struct DiagnosticRow: View {
                     if let line = EditorDiagnostics.recoveryLine(recovery: d.recovery, status: status) {
                         Text("↳ \(line)").font(DS.Fonts.secondary).foregroundStyle(d.recovery == nil ? DS.Colors.textTertiary : DS.Colors.textSecondary)
                     }
-                    WithheldUnderlineNote(index: i) // reads the editor's marks, which follow every key
+                    WithheldUnderlineNote(diagnostic: d, index: i) // reads the editor's marks, which follow every key
                 }
                 .padding(.leading, DS.Space.xxl)
             }
         }
         .frame(minHeight: DS.Row.problem - 2 * DS.Space.xxs)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { model.goToOccurrence(k, of: g, panel: panel) }
+        .onTapGesture(count: 2) { model.goToOccurrence(k, of: g, panel: panel, in: problems) }
         .simultaneousGesture(TapGesture().onEnded { panel.select(g.id) }) // a click selects, as in a List
         .contextMenu {
-            if d.source != nil { Button("Go to source") { model.goToOccurrence(k, of: g, panel: panel) } }
+            if d.source != nil { Button("Go to source") { model.goToOccurrence(k, of: g, panel: panel, in: problems) } }
         }
         .controlSize(.small) // 30 TeX diagnostics must fit a 260 pt panel: small trailing controls, tight rows
         .modifier(SecondaryLabelHelp(text: secondaryHelp))
-        .accessibleDiagnostic(EditorDiagnostics.rowAccessibility(lg, occurrence: k, in: diags, index: i, total: total, status: status,
+        .accessibleDiagnostic(EditorDiagnostics.rowAccessibility(lg, occurrence: k, in: diags, index: g.first, total: problems.diagnostics.count, status: status,
                                                                  explanation: nil,
                                                                  lines: model.problemsLines)) {
-            model.goToOccurrence(k, of: g, panel: panel)
+            model.goToOccurrence(k, of: g, panel: panel, in: problems)
         } // FlashTeXAccessibility: one spoken element, "Go to source" as the default action
     }
 }
@@ -731,17 +768,15 @@ struct DiagnosticRow: View {
 struct DiagnosticHelpFixSlot: View {
     @Environment(ShellModel.self) private var model
     let diagnostic: RuntimeV1.Diagnostic
-    let index: Int
+    /// The occurrence shown (`diagnostic`) and the list it is in.
+    let group: EditorDiagnostics.Group
+    let occurrence: Int
+    let problems: ProblemsModel
 
     var body: some View {
         if EditorDiagnostics.canApplyHelpReplacement(diagnostic, path: model.activePath, currentText: model.activeText,
                                                      compiledRevision: model.fixCompiledRevision, editorRevision: model.editorRevision) {
-            InlineActionButton(title: "Fix…") {
-                // `index` is the panel list's, which may trail the diagnostics (`ShellModel.problemsList`).
-                let diags = model.displayedDiagnostics
-                let i = diags.indices.contains(index) && diags[index] == diagnostic ? index : diags.firstIndex(of: diagnostic)
-                if let i { model.previewQuickFix(diagnosticIndex: i) } else { model.navigationNote = "The list is updating: try Fix… again." }
-            }
+            InlineActionButton(title: "Fix…") { model.previewQuickFix(occurrence, of: group, in: problems) }
                 .help(diagnostic.help?.message ?? "Preview a suggested fix")
         } else {
             MissingIncludeFixButton(diagnostic: diagnostic)
@@ -767,10 +802,13 @@ struct MissingIncludeFixButton: View {
 /// editor's marks follow every key.
 struct WithheldUnderlineNote: View {
     @Environment(ShellModel.self) private var model
+    let diagnostic: RuntimeV1.Diagnostic
     let index: Int
 
     var body: some View {
-        if let source = model.markSource,
+        // The marks are the latest result's: nothing to say while the list still shows an earlier one.
+        if model.displayedDiagnostics.indices.contains(index), model.displayedDiagnostics[index] == diagnostic,
+           let source = model.markSource,
            let id = EditorDiagnostics.identity(resultID: source.id, index: index, in: source.result),
            model.editorMarkReport.staleIdentities.contains(id) {
             Text("underline withheld: span edited since the compile").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityWarning)
