@@ -395,7 +395,11 @@ pub struct Built {
 /// a resident run's later PDFs read the same pages again, and a 166-page
 /// book has some 400,000 glyphs. A copy of a page starts without one.
 #[derive(Default)]
-pub struct GlyphUse(std::sync::OnceLock<Vec<((u16, Option<u32>), Vec<u16>)>>);
+pub struct GlyphUse(std::sync::OnceLock<Vec<FontGlyphs>>);
+
+/// A display-list font and device font, and the sorted codes of the glyphs
+/// a page draws in them ([`GlyphUse`]).
+pub type FontGlyphs = ((u16, Option<u32>), Vec<u16>);
 
 impl Clone for GlyphUse {
     fn clone(&self) -> Self {
@@ -412,7 +416,7 @@ impl std::fmt::Debug for GlyphUse {
 impl Built {
     /// The codes of the glyphs it draws, by display-list font and device
     /// font ([`GlyphUse`]).
-    pub fn glyph_use(&self) -> &[((u16, Option<u32>), Vec<u16>)] {
+    pub fn glyph_use(&self) -> &[FontGlyphs] {
         self.glyph_use.0.get_or_init(|| {
             let mut by: HashMap<(u16, Option<u32>), std::collections::BTreeSet<u16>> =
                 HashMap::new();

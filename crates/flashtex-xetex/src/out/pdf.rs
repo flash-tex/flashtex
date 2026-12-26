@@ -5975,7 +5975,7 @@ mod tests {
     /// sorted, read once per page and kept by it (a copy keeps none).
     #[test]
     fn a_pages_glyphs_by_font_are_read_once() {
-        use super::super::doc::DevGlyph;
+        use super::super::doc::{DevGlyph, FontGlyphs};
         let mut p = Page::new(StreamKind::Page, 0);
         let glyph = |font, code| Item::Glyph {
             font,
@@ -6018,7 +6018,7 @@ mod tests {
             replay: None,
             glyph_use: Default::default(),
         };
-        let want: Vec<((u16, Option<u32>), Vec<u16>)> = vec![
+        let want: Vec<FontGlyphs> = vec![
             ((0, None), vec![2, 5]),
             ((0, Some(7)), vec![3, 5]),
             ((0, Some(8)), vec![9]),
