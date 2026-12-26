@@ -120,6 +120,43 @@ impl Rec {
     }
 }
 
+/// `v` sorted, without repeats. A journal holds most notes many times
+/// (each access to a row notes it again), and almost all of them are rows:
+/// at the end of Infinite Descent x2, 102,000 of 104,000 notes, of 16,000
+/// distinct ones, which `sort_unstable` took 14 M instructions to sort at
+/// each keystroke's record. The rows, small numbers (below `obj_ptr`), go
+/// into a bitmap instead, read back in order; the key hashes (top bit set,
+/// so after every row) are sorted.
+fn sorted_distinct(mut v: Vec<u64>) -> Vec<u64> {
+    let max_row = v.iter().filter(|&&x| x >> 63 == 0).max().copied();
+    let Some(max_row) = max_row.filter(|&m| v.len() >= 1024 && m / 64 <= v.len() as u64) else {
+        v.sort_unstable();
+        v.dedup();
+        return v;
+    };
+    let mut bits = vec![0u64; max_row as usize / 64 + 1];
+    let mut keys = Vec::new();
+    for &x in &v {
+        if x >> 63 == 0 {
+            bits[x as usize >> 6] |= 1 << (x & 63);
+        } else {
+            keys.push(x);
+        }
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    v.clear();
+    for (w, &b) in bits.iter().enumerate() {
+        let mut b = b;
+        while b != 0 {
+            v.push((w as u64) << 6 | b.trailing_zeros() as u64);
+            b &= b - 1;
+        }
+    }
+    v.extend_from_slice(&keys);
+    v
+}
+
 #[derive(Default)]
 struct St {
     /// The next `\inputlineno` read goes into the definition being scanned.
@@ -222,10 +259,7 @@ pub fn record(g: &Globals) -> Rec {
         taints: s.taints.clone(),
         objs: {
             s.taken += s.objs.len() as u64;
-            let mut v = std::mem::take(&mut s.objs);
-            v.sort_unstable();
-            v.dedup();
-            v
+            sorted_distinct(std::mem::take(&mut s.objs))
         },
     })
 }
@@ -1111,6 +1145,43 @@ impl Globals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `sorted_distinct` is `sort_unstable` then `dedup`: for short
+    /// journals, for long ones of rows (many times each, the bitmap's case)
+    /// and key hashes, of keys alone, and of rows too far apart to map.
+    #[test]
+    fn a_records_notes_are_sorted_without_repeats() {
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for n in [0usize, 1, 100, 1023, 1024, 4096, 99_000] {
+            for (rows_in, spread) in [(15, 1), (0, 1), (16, 1), (16, 1 << 40)] {
+                let mut v = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let r = next();
+                    // (about one distinct row in six, as on Infinite Descent)
+                    let k = r % (n as u64 / 6 + 1);
+                    v.push(if r >> 60 < rows_in {
+                        k * spread
+                    } else {
+                        avl_note(k.wrapping_mul(0x9E37_79B9))
+                    });
+                }
+                let mut want = v.clone();
+                want.sort_unstable();
+                want.dedup();
+                assert_eq!(
+                    sorted_distinct(v),
+                    want,
+                    "{n} notes, {rows_in}/16 rows, spread {spread}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn line_ends_count_as_tex_reads_lines() {
