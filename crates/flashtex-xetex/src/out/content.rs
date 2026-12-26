@@ -2,13 +2,13 @@
 //! `pdf:literal`, `pdf:content`), read as a PDF viewer reads them into
 //! display-list items: the graphics state (`q`, `Q`, `cm`, line state,
 //! colours, constant alpha through `gs`), paths and their painting and
-//! clipping, and the shadings it carries (spec §4.8). What the display
-//! list cannot express (other shadings, patterns, inline images, text
-//! shown by the operators, other `ExtGState` keys,
+//! clipping, and the shadings and soft masks it carries (spec §4.8,
+//! §4.10). What the display list cannot express (other shadings, patterns,
+//! inline images, text shown by the operators, other `ExtGState` keys,
 //! XObjects not made by the specials) is an UNSUPPORTED item whose
 //! operators the PDF writer copies ([`super::doc::Raw`]).
 
-use super::doc::{Col, Raw};
+use super::doc::{Col, Named, Raw};
 use super::page::{Builder, Metrics};
 use super::pdfobj::{is_delim, is_white, Obj, Parser, Writer};
 use flashtex_display_list::page::{paint, Item, Path, Seg, StreamKind};
@@ -476,6 +476,7 @@ impl<M: Metrics> Builder<'_, M> {
             );
             return;
         };
+        let mut mask = None;
         // A form starts with the alphas where it is drawn (spec §4.9): one it
         // sets is told, even 1 (NaN: the reader's is not known).
         let in_form = self.cur_ref().dl.kind == StreamKind::Form;
@@ -509,36 +510,47 @@ impl<M: Metrics> Builder<'_, M> {
                 b"Type" => {}
                 b"AIS" if v == Obj::Bool(false) => {}
                 b"BM" if matches!(v.as_name(), Some(b"Normal" | b"Compatible")) => {}
-                b"SMask" if v.as_name() == Some(b"None") => {}
+                // (a reader's mask is a clip: it cannot widen one in effect)
+                b"SMask" if !self.cur_ref().gs.soft_mask => {
+                    if v.as_name() != Some(b"None") {
+                        mask = Some(self.luminosity_form(&v));
+                        self.cur().gs.soft_mask = true;
+                    }
+                }
                 _ => other = true,
             }
         }
+        // (an entry that sets something else too is copied whole)
+        let mask = match mask {
+            Some(Some(form)) if !other => Some(form),
+            m => {
+                other |= m.is_some();
+                None
+            }
+        };
+        if let Some(form) = mask {
+            let ctm = self.cur_ref().gs.ctm.to_f64();
+            let s = self.cur();
+            let matrix = s.matrix(ctm);
+            s.use_form(form);
+            let at = s.dl.items.len();
+            let ops = Raw {
+                ops: self.mask_ops(text),
+                ctm,
+                paints: false,
+            };
+            let s = self.cur();
+            s.sup.item_ops.insert(at, ops);
+            s.push(Item::SoftMask { form, matrix });
+        }
         if other {
-            // A soft mask's coordinates are those of the CTM in effect when
-            // `gs` sets it (PDF 32000 11.6.5.2): in xdvipdfmx's stream that
-            // is the CTM the specials built (pgf's shadows: `cm /pgfsmaskN
-            // gs`). This writer keeps the CTM in its own state and writes a
-            // state-only `gs` at the stream's own, so the mask is set under
-            // the CTM and the stream's put back after it.
             let smask = d
                 .get(b"SMask")
                 .is_some_and(|v| self.doc.deref(v).as_name() != Some(b"None"));
-            let ctm = self.cur_ref().gs.ctm;
-            let ops = match (smask && ctm != Mat::IDENTITY)
-                .then(|| invert(&ctm.to_f64()))
-                .flatten()
-            {
-                Some(inv) => {
-                    let mut o = Vec::new();
-                    push_matrix(&mut o, &ctm.to_f64());
-                    o.extend_from_slice(b" cm ");
-                    o.extend_from_slice(text);
-                    o.push(b' ');
-                    push_matrix(&mut o, &inv);
-                    o.extend_from_slice(b" cm");
-                    o
-                }
-                None => text.to_vec(),
+            let ops = if smask {
+                self.mask_ops(text)
+            } else {
+                text.to_vec()
             };
             self.raw(
                 &format!(
@@ -549,6 +561,55 @@ impl<M: Metrics> Builder<'_, M> {
                 false,
             );
         }
+    }
+
+    /// The form a luminosity soft mask draws (spec §4.10): `v`, an
+    /// ExtGState's `/SMask`, is `<< /S /Luminosity /G @form >>`, and the
+    /// form is made. Any other key (`/BC`, `/TR`) is not carried.
+    fn luminosity_form(&self, v: &Obj) -> Option<u32> {
+        let d = v.as_dict()?;
+        let known = |k: &[u8]| matches!(k, b"Type" | b"S" | b"G");
+        if !d.0.iter().all(|(k, _)| known(k)) {
+            return None;
+        }
+        if self.doc.deref(d.get(b"S")?).as_name() != Some(b"Luminosity") {
+            return None;
+        }
+        let Obj::Named(g) = d.get(b"G")? else {
+            return None;
+        };
+        // (its text would start in the page's text render mode)
+        let gs = &self.cur_ref().gs;
+        if gs.told_tr != 0 || gs.told_line.is_some() {
+            return None;
+        }
+        match self.doc.named.get(g.as_slice())? {
+            Named::Form(id) if !self.doc.is_reserved(*id) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// `text`, a `gs` that sets a soft mask, as the PDF writer writes it. A
+    /// soft mask's coordinates are those of the CTM in effect when `gs`
+    /// sets it (PDF 32000 11.6.5.2): in xdvipdfmx's stream that is the CTM
+    /// the specials built (pgf's shadows: `cm /pgfsmaskN gs`). The writer
+    /// keeps the CTM in its own state and writes a state-only `gs` at the
+    /// stream's own, so the mask is set under the CTM and the stream's put
+    /// back after it.
+    fn mask_ops(&self, text: &[u8]) -> Vec<u8> {
+        let ctm = self.cur_ref().gs.ctm;
+        let inv = (ctm != Mat::IDENTITY).then(|| invert(&ctm.to_f64()));
+        let Some(inv) = inv.flatten() else {
+            return text.to_vec();
+        };
+        let mut o = Vec::new();
+        push_matrix(&mut o, &ctm.to_f64());
+        o.extend_from_slice(b" cm ");
+        o.extend_from_slice(text);
+        o.push(b' ');
+        push_matrix(&mut o, &inv);
+        o.extend_from_slice(b" cm");
+        o
     }
 }
 
@@ -758,5 +819,44 @@ mod tests {
         };
         let pdf = super::super::pdf::write(&doc, &opts).unwrap().0;
         assert!(pdf.windows(10).any(|w| w == b"/pgfsh1 sh"));
+    }
+
+    /// pgf's fadings: an ExtGState's luminosity `/SMask` is a SOFT_MASK of
+    /// the group's form under the CTM; the reader cannot put a second mask
+    /// in place of the one in effect.
+    #[test]
+    fn a_fading_is_a_soft_mask_item() {
+        let mut doc = Doc::new();
+        let built = page_of(
+            &mut doc,
+            1000,
+            &[
+                "pdf:obj @gs <<>>",
+                "pdf:bxobj @pgfsmask1 width 10pt height 10pt",
+                "pdf:code 0.5 g 0 0 5 5 re f",
+                "pdf:exobj <</Group <</S/Transparency /CS/DeviceGray>> >>",
+                "pdf:put @resources << /ExtGState @gs >>",
+                "pdf:put @gs << /pgfsmask1 << /SMask << /S /Luminosity /G @pgfsmask1 >> >> >>",
+                "pdf:code q 2 0 0 2 0 0 cm /pgfsmask1 gs 0 0 9 9 re f Q",
+                "pdf:code q /pgfsmask1 gs /pgfsmask1 gs Q",
+            ],
+        );
+        let items = built.dl.items.iter().enumerate();
+        let masks: Vec<_> = items
+            .filter_map(|(k, i)| match i {
+                Item::SoftMask { form, matrix } => Some((k, *form, built.dl.matrix(*matrix))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(masks.len(), 2);
+        assert_eq!(masks[0].1, 1);
+        assert_eq!(masks[0].2, [2.0, 0.0, 0.0, 2.0, 72.0, 720.0]);
+        assert_eq!(built.forms, [1]);
+        let ops = &built.sup.item_ops[&masks[0].0].ops;
+        assert!(ops.windows(13).any(|w| w == b"/pgfsmask1 gs"));
+        assert_eq!(
+            built.dl.unsupported,
+            ["ExtGState /pgfsmask1 beyond constant alpha"]
+        );
     }
 }
