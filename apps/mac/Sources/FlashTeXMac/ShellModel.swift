@@ -189,6 +189,7 @@ final class ShellModel {
             guard caretUTF16 != oldValue else { return }
             caretFollow.noteCaretMove() // CaretFollow.swift: re-arms across a line/page boundary
             if engineV3Enabled { engineV3.scheduleCaretMark() } // the caret on the v3 page, outside SwiftUI (EngineV3CaretMark.swift)
+            if engineV3Enabled { engineV3.recheckHeldProblems() } // leaving a half-typed \begin{…} shows its problems (EngineV3ProblemHold.swift)
             projectPackages.caretMoved() // ProjectPackages.swift: leaving a half-typed \usepackage{…} shows its sheet
         }
     }
@@ -295,7 +296,7 @@ final class ShellModel {
         // At once after a quiet spell, and when the list empties or fills.
         if now &- problemsListAt >= interval || problems.diagnostics.isEmpty || latest.diagnostics.isEmpty {
             problemsListAt = now
-            problemsLines = latest.lines(over: compiledDocuments)
+            problemsLines = latest.lines(over: problemTexts)
             problems = latest
             return
         }
@@ -386,11 +387,18 @@ final class ShellModel {
         // a document opened): not at each reply while typing.
         didSet {
             // (The labels also hold the unopened files' texts, ProblemsModel.unopenedTexts.)
+            heldProblemTexts = nil
             if Set(problemsLines.texts.keys) != Set(compiledDocuments.keys).union(problems.unopenedTexts.keys) {
                 problemsLines = problems.lines(over: compiledDocuments)
             }
         }
     }
+
+    /// The texts the shown Problems are from, while a newer compile's are
+    /// held (EngineV3ProblemHold.swift); nil: `compiledDocuments`.
+    private var heldProblemTexts: [String: String]?
+    /// The texts the shown Problems' byte offsets refer to.
+    var problemTexts: [String: String] { heldProblemTexts ?? compiledDocuments }
 
     /// The engine's diagnostics of its last completed compile.
     var displayedDiagnostics: [RuntimeV1.Diagnostic] { engineV3Diagnostics }
@@ -438,7 +446,8 @@ final class ShellModel {
     private(set) var engineV3CompiledEditorRevision: Int?
     /// The revision a diagnostic's mechanical fix was computed against:
     /// "Fix…" and Tab apply it only while the editor is at that revision.
-    var fixCompiledRevision: Int? { engineV3CompiledEditorRevision }
+    /// (Never while a newer compile's rows are held: the shown ones are older.)
+    var fixCompiledRevision: Int? { heldProblemTexts == nil ? engineV3CompiledEditorRevision : nil }
 
     /// What the editor marks (underlines, gutter, Error Lens, ⌘⇧]/[) are built
     /// from: the host's rows of the last completed compile as one result, with
@@ -584,7 +593,7 @@ final class ShellModel {
             markPlanCache = (engineV3MarksRevision, path, plan)
         }
         return EditorDiagnostics.report(for: source.result, resultID: source.id, path: path,
-                                        compiledText: compiledDocuments[path], currentText: currentText, plan: plan)
+                                        compiledText: problemTexts[path], currentText: currentText, plan: plan)
     }
     @ObservationIgnored private var markPlanCache: (revision: Int, path: String, plan: EditorDiagnostics.PathPlan)?
     @ObservationIgnored private var editorMarksCache: (key: EditorMarksKey, report: EditorDiagnostics.Report)?
@@ -870,13 +879,23 @@ final class ShellModel {
     /// texts (EngineV3Session, at DONE): the baseline that the Problems panel's
     /// line labels and navigation rebase from, as an old result's request
     /// text was.
-    func setEngineV3CompiledDocuments(_ docs: [String: String]) {
+    /// `keepingProblems`: the shown Problems stay an earlier compile's, on its texts.
+    func setEngineV3CompiledDocuments(_ docs: [String: String], keepingProblems: Bool = false) {
+        let shown = keepingProblems ? problemTexts : nil
         // The editor revision the compile's texts are, when the editor still
         // has them: a mechanical fix applies only then (`fixCompiledRevision`).
         let current = documents.allSatisfy { doc in docs[doc.path].map { $0.sameBytes(as: doc.text) } ?? true }
         engineV3CompiledEditorRevision = current ? editorRevision : nil
-        guard compiledDocuments != docs else { return }
+        guard compiledDocuments != docs || (heldProblemTexts != nil && shown == nil) else { return }
         compiledDocuments = docs
+        heldProblemTexts = shown
+        engineV3MarksRevision &+= 1
+    }
+
+    /// The held Problems are about to show: they are `compiledDocuments`'.
+    func showProblemsOfCompiledDocuments() {
+        guard heldProblemTexts != nil else { return }
+        heldProblemTexts = nil
         engineV3MarksRevision &+= 1
     }
 
@@ -1128,6 +1147,7 @@ final class ShellModel {
     /// now (and, after the host stopped, restarts).
     func compileCommand() {
         projectPackages.explicitRequest(compiling: true) // ProjectPackages.swift: ⌘B ends the typing grace period
+        engineV3.recheckHeldProblems(asked: true)
         engineV3.compileNow(model: self)
     }
 
