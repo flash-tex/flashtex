@@ -6048,6 +6048,54 @@ fn a_reopen_from_a_stored_s1_equals_a_scratch_compile() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane fuzz-4: a document whose preamble writes to the PDF (an
+/// `\immediate\pdfobj`, as beamer, TikZ and LaTeX's tagging do) has the PDF
+/// open at S₀. The open put S₀'s bytes of it back before it checked S₁, so
+/// the PDF was cut to them and every S₁ and ladder of such a document was
+/// refused ("is not the one S1 was taken with"). Now the PDF stays whole
+/// when it begins with S₀'s bytes: the reopen goes on from S₁, and equals a
+/// scratch compile.
+#[test]
+fn a_reopen_uses_s1_when_the_pdf_is_open_at_s0() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1pdf");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    let main = main.replacen(
+        "\\begin{document}\n",
+        "\\immediate\\pdfobj{<</Preamble true>>}\n\\begin{document}\n",
+        1,
+    );
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store(&proj, &out, &cache, "s1pa");
+    let scratch = start_host("s1ps");
+    let host = start_host_env("s1pb", &[("FLASHTEX_S0_CACHE", cache.to_str().unwrap())]);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    let o = s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+    assert_eq!(o.done.str_field("mode"), Some("open"), "{}", o.done);
+    assert!(
+        o.done.int_field("s1_pages").is_some(),
+        "S1 not used: {}",
+        o.done
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "s1px");
+    compare_with_scratch(
+        &scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", "reopen",
+    );
+    let _ = c.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Lane speed-3: a reopen, nothing changed since the host stored S₀, makes
 /// none of S₀'s lookups again. S₀'s file keeps the signatures its run took
 /// while it wrote the output directory the lookups depend on, so every

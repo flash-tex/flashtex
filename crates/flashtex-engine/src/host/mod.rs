@@ -333,6 +333,24 @@ fn peek_in(c: &[u8], offset: u64) -> Peek {
     }
 }
 
+/// Whether `rec` has the PDF `path` open for output (`read_s0`).
+fn open_pdf(rec: &ExtRecord, path: &str) -> bool {
+    path.ends_with(".pdf")
+        && rec
+            .files
+            .iter()
+            .any(|f| matches!(&f.stream, Stream::Out { path: p, .. } if p == path))
+}
+
+/// Whether the file at `path` begins with `bytes`.
+fn begins_with(path: &str, bytes: &[u8]) -> bool {
+    use std::io::Read;
+    let mut have = Vec::with_capacity(bytes.len());
+    std::fs::File::open(path)
+        .and_then(|f| f.take(bytes.len() as u64).read_to_end(&mut have))
+        .is_ok_and(|n| n == bytes.len() && have == bytes)
+}
+
 fn hash_prefix(path: &str, len: u64) -> Result<[u64; 2], String> {
     let (h, n) =
         crate::persist::hash128_file(path, Some(len)).map_err(|e| format!("{path}: {e}"))?;
@@ -1733,6 +1751,18 @@ pub fn read_s0(
 
         let t3 = Instant::now();
         for (p, d) in &outputs {
+            // A PDF open at S₀ (a preamble's `\immediate\pdfobj`: beamer,
+            // TikZ, LaTeX's tagging) whose file begins with S₀'s bytes stays
+            // whole: `restore_ext` reopens it at S₀'s length, and an S₁ or a
+            // ladder's rung loaded next holds the old run's bytes past it
+            // (its check hashes them). Written back, the file was cut to
+            // S₀'s bytes before that check, which then refused every S₁ of
+            // such a document ("is not the one S1 was taken with", lane
+            // fuzz-4).
+            if open_pdf(&rec, p) && begins_with(p, d) {
+                system::stamp_output(p);
+                continue;
+            }
             std::fs::write(p, d).map_err(|e| format!("{p}: {e}"))?;
             system::stamp_output(p);
         }
