@@ -786,6 +786,16 @@ fn merge_sealed(older: &Log, newer: &Log) -> Log {
         } else if i == a.len() || b[j].c < a[i].c {
             deltas.push(copy(&b[j], &newer.bytes, &mut bytes));
             j += 1;
+        } else if b[j].mask[0] & !a[i].mask[0] == 0 && b[j].mask[1] & !a[i].mask[1] == 0 {
+            // (every word of the newer delta is in the older one, whose
+            // value wins: the older delta as it is. Most are: a chunk
+            // written on every page is in every log, the older side of a
+            // retention's merges grows to hold all of its words, and
+            // unpacking and packing them again was 60 % of thinning the
+            // old run behind a pass of Infinite Descent x2)
+            deltas.push(copy(&a[i], &older.bytes, &mut bytes));
+            i += 1;
+            j += 1;
         } else {
             let (x, y) = (&a[i], &b[j]);
             x.unpack(&older.bytes, &mut xv);
@@ -3334,6 +3344,30 @@ impl Arena {
     ) -> Result<usize, String> {
         let offs: Vec<usize> = words.iter().map(|w| w.0).collect();
         self.rewrite_from(from, &offs, &|i, _| words[i].1, "set_from")
+    }
+
+    /// `set_from` up to checkpoint `to` when not `None` (as `map_span`):
+    /// the states after `to` keep their values (RECONVERGE: the old run's
+    /// states after a barrier are its own, the comparisons' other side).
+    pub fn set_upto(
+        &mut self,
+        from: CheckpointId,
+        to: Option<CheckpointId>,
+        words: &[(usize, u64)],
+    ) -> Result<usize, String> {
+        let offs: Vec<usize> = words.iter().map(|w| w.0).collect();
+        self.rewrite_span(from, to, &offs, &|i, _| words[i].1, "set_upto")
+    }
+
+    /// `map_from` up to checkpoint `to` when not `None` (`set_upto`).
+    pub fn map_upto(
+        &mut self,
+        from: CheckpointId,
+        to: Option<CheckpointId>,
+        off: usize,
+        f: &dyn Fn(u64) -> u64,
+    ) -> Result<usize, String> {
+        self.rewrite_span(from, to, &[off], &|_, v| f(v), "map_upto")
     }
 
     /// Put `f` of each copy of the 8-byte word at `off` in its place, in
@@ -6170,6 +6204,86 @@ mod tests {
         assert_eq!(a.read(0, 4), &[9, 9, 9, 9]);
         a.restore_discard(id).unwrap();
         assert_eq!(a.read(0, 4), &[1, 2, 3, 4]);
+    }
+
+    /// A sealed log of `(chunk, [(word, value)])`, chunks in order.
+    fn sealed_log(chunks: &[(u32, &[(usize, u64)])]) -> Log {
+        let mut log = Log::default();
+        for &(c, words) in chunks {
+            let mut mask = [0u64; MASK_WORDS];
+            for &(w, _) in words {
+                mask[w / 64] |= 1 << (w % 64);
+            }
+            let mut ws = words.to_vec();
+            ws.sort();
+            let vals: Vec<u64> = ws.iter().map(|&(_, v)| v).collect();
+            let at = log.bytes.len() as u32;
+            pack_words(&vals, &mut log.bytes);
+            log.deltas.push(Delta { c, at, mask });
+        }
+        log
+    }
+
+    /// A log's words, by (chunk, word).
+    fn log_words(log: &Log) -> Vec<((u32, usize), u64)> {
+        let mut out = vec![];
+        let mut v = [0u64; CHUNK_WORDS];
+        for d in &log.deltas {
+            d.unpack(&log.bytes, &mut v);
+            let mut k = 0;
+            for w in 0..CHUNK_WORDS {
+                if d.mask[w / 64] >> (w % 64) & 1 == 1 {
+                    out.push(((d.c, w), v[k]));
+                    k += 1;
+                }
+            }
+        }
+        out
+    }
+
+    /// Merging two sealed logs keeps every word either holds, the older
+    /// log's value where both do: where the newer delta's words are all in
+    /// the older one (in either half of the mask), where it adds words in
+    /// either half, and in chunks one log alone holds.
+    #[test]
+    fn a_merge_keeps_the_older_value_of_every_word() {
+        let older = sealed_log(&[
+            (1, &[(0, 10), (5, 11), (70, 12), (127, 13)]),
+            (2, &[(3, 20), (64, 21)]),
+            (3, &[(1, 30), (2, 1 << 40), (65, 32)]),
+            (5, &[(9, 50)]),
+        ]);
+        let newer = sealed_log(&[
+            // all in the older delta
+            (1, &[(5, 99), (70, 98), (127, 97)]),
+            // one more word in the low half
+            (2, &[(3, 99), (4, 24)]),
+            // one more word in the high half
+            (3, &[(2, 99), (100, 33)]),
+            (4, &[(0, 40), (127, u64::MAX)]),
+        ]);
+        let m = merge_sealed(&older, &newer);
+        let want: Vec<((u32, usize), u64)> = vec![
+            ((1, 0), 10),
+            ((1, 5), 11),
+            ((1, 70), 12),
+            ((1, 127), 13),
+            ((2, 3), 20),
+            ((2, 4), 24),
+            ((2, 64), 21),
+            ((3, 1), 30),
+            ((3, 2), 1 << 40),
+            ((3, 65), 32),
+            ((3, 100), 33),
+            ((4, 0), 40),
+            ((4, 127), u64::MAX),
+            ((5, 9), 50),
+        ];
+        assert_eq!(log_words(&m), want);
+        assert_eq!(
+            m.deltas.iter().map(|d| d.c).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5]
+        );
     }
 
     #[test]

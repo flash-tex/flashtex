@@ -630,10 +630,11 @@ fn adopt_s1(
             .iter()
             .map_while(|&(k, id)| {
                 let i = stored.iter().position(|s| s.0 == k)?;
-                let (_, map, _, _) = stored.swap_remove(i);
+                let (_, map, hb, _) = stored.swap_remove(i);
                 // (its header as encoded is read again when a save writes
-                // over it, `save_s1`)
-                Some((k, id, Vec::new(), map, false))
+                // over it, `save_s1`, and must hash as this one)
+                let h = crate::persist::hash128(&hb);
+                Some((k, id, Vec::new(), map, false, h))
             })
             .collect();
         doc.s1_last_s0 = Some(s0_data);
@@ -887,9 +888,18 @@ fn save_pages(
 
 /// [`Doc::ladder`]'s rung: page, checkpoint, header as encoded (empty
 /// between saves: `save_s1` reads it from the files), font map
-/// hash, and whether this process stored it (a rung stored over it holds
-/// its side table's differences: `s1::RungBase::side_over`).
-type Rung = (usize, crate::arena::CheckpointId, Vec<u8>, [u64; 2], bool);
+/// hash, whether this process stored it (a rung stored over it holds
+/// its side table's differences: `s1::RungBase::side_over`), and the hash
+/// of its header as encoded (the one read back must be it: lane
+/// INCR-AUDIT-3).
+type Rung = (
+    usize,
+    crate::arena::CheckpointId,
+    Vec<u8>,
+    [u64; 2],
+    bool,
+    [u64; 2],
+);
 
 /// [`Doc::s1_last`]: its page, the run's page count then, the S₀ file's
 /// content hash it was stored over and its font map hash.
@@ -2439,7 +2449,7 @@ impl Engine {
         // whatever its id: a reopen's fills take those afresh, `incr::
         // Session::s1_fill_one`)
         let mut stay = 0;
-        for (k, id, _, m, _) in kept.iter_mut() {
+        for (k, id, _, m, _, _) in kept.iter_mut() {
             let now = doc.session.page_checkpoint(*k);
             let holds = spacing.is_some()
                 && same_s0
@@ -2466,12 +2476,25 @@ impl Engine {
         // each on a 1,152-page book; the one this save writes over comes
         // back from the files, `s1::ladder_head`. If it does not, a file
         // changed under the host: the ladder is written whole again.)
+        // (Lane INCR-AUDIT-3: and only the header this process stored or
+        // loaded: the rung written over it stores the chunks that differ
+        // from this run's state there, so a file another host saved, or one
+        // a failed write left, would put that one's chunks under ours. The
+        // header in memory, which the rung over it was a delta of, made a
+        // reopen refuse such a chain before; its hash does now.)
         let t_head = Instant::now();
-        match kept
-            .last()
-            .filter(|r| r.2.is_empty())
-            .map(|r| super::s1::ladder_head(&p1, r.0))
-        {
+        match kept.last().filter(|r| r.2.is_empty()).map(|r| {
+            super::s1::ladder_head(&p1, r.0).and_then(|h| {
+                if crate::persist::hash128(&h) == r.5 {
+                    Ok(h)
+                } else {
+                    Err(format!(
+                        "the rung at page {} on disk is not the one this process holds",
+                        r.0
+                    ))
+                }
+            })
+        }) {
             Some(Ok(h)) => {
                 if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
                     eprintln!(
@@ -2534,7 +2557,7 @@ impl Engine {
                 for p in tries {
                     let over = base
                         .as_ref()
-                        .map(|(k, id, h, _, mine)| (*id, *k, h.as_slice(), *mine));
+                        .map(|(k, id, h, _, mine, _)| (*id, *k, h.as_slice(), *mine));
                     match doc.session.prepare_rung(p, &p0.to_string_lossy(), over) {
                         Ok((k, id, image, head, map)) => {
                             store_map(&map, &mut maps_used);
@@ -2568,7 +2591,8 @@ impl Engine {
                                 b.2 = Vec::new();
                                 kept.push(b);
                             }
-                            base = Some((k, id, head, map.hash, true));
+                            let hh = crate::persist::hash128(&head);
+                            base = Some((k, id, head, map.hash, true, hh));
                             why = None;
                             break;
                         }

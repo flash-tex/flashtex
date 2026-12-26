@@ -35,6 +35,62 @@ pub fn div_round(n: i128, d: i128) -> i128 {
     }
 }
 
+/// 10^-k, the double nearest to it.
+const NEG_POW10: [f64; 13] = [
+    1.0, 0.1, 0.01, 0.001, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12,
+];
+
+/// The most digits (integer and fraction, as written) of a number Core
+/// Graphics reads as `digits × 10^-k`; it reads a longer one as the double
+/// nearest to it. Measured (#2609): `32.999000` (8 digits) is
+/// `32999000 × 1e-6`, one ulp below 32.999, but `32.9990000` (9 digits) and
+/// `2000.02579` are the nearest doubles; trailing zeros count.
+pub const VIEWER_FAST_DIGITS: usize = 8;
+
+/// A content-stream number token as Core Graphics reads it ([`Fx::viewer_f64`]
+/// for its rule), from the token as written: its trailing zeros count, both
+/// as digits and as fraction digits. `None` if [`Fx::parse`] rejects it.
+pub fn viewer_read(b: &[u8]) -> Option<f64> {
+    let (neg, mut s) = match b.first()? {
+        b'-' => (true, &b[1..]),
+        b'+' => (false, &b[1..]),
+        _ => (false, b),
+    };
+    if let Some(b'-') = s.first() {
+        s = &s[1..];
+    }
+    let mut m: u64 = 0;
+    let mut digits = 0usize;
+    let mut k = 0usize;
+    let mut seen_dot = false;
+    for &c in s {
+        match c {
+            b'0'..=b'9' => {
+                digits += 1;
+                if digits <= VIEWER_FAST_DIGITS {
+                    m = m * 10 + (c - b'0') as u64;
+                }
+                if seen_dot {
+                    k += 1;
+                }
+            }
+            b'.' if !seen_dot => seen_dot = true,
+            _ => return None,
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    let v = if digits <= VIEWER_FAST_DIGITS {
+        m as f64 * NEG_POW10[k]
+    } else {
+        // The double nearest to the decimal (Rust's parse rounds correctly;
+        // it reads `5.` and `.5` too).
+        std::str::from_utf8(s).ok()?.parse::<f64>().ok()?
+    };
+    Some(if neg && v != 0.0 { -v } else { v })
+}
+
 impl Fx {
     pub const ZERO: Fx = Fx(0);
     pub const ONE: Fx = Fx(ONE);
@@ -169,17 +225,16 @@ impl Fx {
     }
 
     /// The number as the reference PDF viewer (Core Graphics) reads it from
-    /// a content stream: its digits as an integer `m`, times the double
-    /// nearest to 10^-k for k fraction digits (`2.475` is `2475 × 0.001`),
-    /// which is not always the double nearest to the decimal. Measured on
-    /// the parity fixtures (DESIGN.md §6.2, J1): this, not the nearest
-    /// double, puts every glyph on the same side of a pixel edge as Core
-    /// Graphics' rendering of the PDF. Trailing zeros do not count as
-    /// digits; beyond 12 fraction digits the value is already rounded.
+    /// a content stream, when it is written in its shortest form (no
+    /// trailing zeros, as pdfTeX writes positions): see [`viewer_read`],
+    /// which reads the written token itself. With at most
+    /// [`VIEWER_FAST_DIGITS`] digits, its digits as an integer `m` times the
+    /// double nearest to 10^-k for k fraction digits (`2.475` is
+    /// `2475 × 0.001`), which is not always the double nearest to the
+    /// decimal; with more (pgf's `2000.02579`), the double nearest to it.
+    /// Measured on the parity fixtures (DESIGN.md §6.2, J1) and on Core
+    /// Graphics' own rendering of glyphs on a pixel edge (#2609).
     pub fn viewer_f64(self) -> f64 {
-        const NEG_POW10: [f64; 13] = [
-            1.0, 0.1, 0.01, 0.001, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12,
-        ];
         let a = self.0.unsigned_abs();
         if a == 0 {
             return 0.0;
@@ -208,7 +263,9 @@ impl Fx {
                 (m, k)
             }
         };
-        if m > 1u128 << 53 {
+        // The digits written: `m`'s, and a leading `0` below 1 (`0.5`).
+        let digits = (k + 1).max(m.checked_ilog10().map_or(1, |l| l as usize + 1));
+        if digits > VIEWER_FAST_DIGITS {
             return self.to_f64();
         }
         let v = m as u64 as f64 * NEG_POW10[k];
@@ -345,6 +402,44 @@ mod tests {
         assert_ne!(p("237.283").viewer_f64(), 237.283);
     }
 
+    /// Core Graphics' read of a number token (#2609), measured on glyphs it
+    /// draws on a pixel edge: up to 8 digits as written, `digits × 10^-k`;
+    /// more, the nearest double.
+    #[test]
+    fn viewer_read_is_core_graphics_read() {
+        let r = |s: &str| viewer_read(s.as_bytes()).unwrap();
+        // pgf's pair: 9 digits, the nearest double, not 200002579 × 1e-5.
+        assert_eq!(r("2000.02579"), 2000.02579);
+        assert_eq!(r("-2000.02579"), -2000.02579);
+        assert_ne!(200002579.0 * 1e-5, 2000.02579);
+        assert_eq!(fx("2000.02579").viewer_f64(), 2000.02579);
+        // Trailing zeros count, as digits and as fraction digits.
+        assert_eq!(r("32.999000"), 32999000.0 * 1e-6);
+        assert!(r("32.999000") < 32.999);
+        assert_eq!(r("32.9990000"), 32.999);
+        // Up to 8 digits: digits × 10^-k.
+        assert_eq!(r("237.283"), 237283.0 * 0.001);
+        assert_eq!(r("-10.516"), -(10516.0 * 0.001));
+        assert_eq!(r(".5"), 0.5);
+        assert_eq!(r("5."), 5.0);
+        assert_eq!(r("-0"), 0.0);
+        assert!(viewer_read(b"1.2.3").is_none());
+        assert!(viewer_read(b"-").is_none());
+        // A token in its shortest form reads as its Fx does.
+        for s in [
+            "172.275",
+            "-161.301",
+            "11.9552",
+            "0.99626",
+            "1000.02579",
+            "123456.78",
+            "0.5",
+            "72",
+        ] {
+            assert_eq!(r(s).to_bits(), fx(s).viewer_f64().to_bits(), "{s}");
+        }
+    }
+
     fn fx(s: &str) -> Fx {
         Fx::parse(s.as_bytes()).unwrap()
     }
@@ -418,16 +513,20 @@ mod tests {
         s.parse().unwrap_or(0.0)
     }
     fn viewer_f64_ref(x: Fx) -> f64 {
-        const NEG_POW10: [f64; 13] = [
-            1.0, 0.1, 0.01, 0.001, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12,
-        ];
         let mut m = x.0.unsigned_abs();
+        if m == 0 {
+            return 0.0;
+        }
         let mut k = 12;
         while k > 0 && m.is_multiple_of(10) {
             m /= 10;
             k -= 1;
         }
-        if m > 1u128 << 53 {
+        // Written in its shortest form: m's digits, with a `0` before the
+        // point below 1, and the decimal as strtod reads it beyond 8.
+        let written = format!("{}", m);
+        let digits = written.len().max(k + 1);
+        if digits > 8 {
             return to_f64_ref(x);
         }
         let v = m as f64 * NEG_POW10[k];

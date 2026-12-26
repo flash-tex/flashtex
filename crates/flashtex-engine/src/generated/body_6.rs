@@ -1555,6 +1555,7 @@ impl Globals {
         // §981
         self.save_ptr = (self.save_ptr).wrapping_sub(2i32);
         self.pack_begin_line = (self.cur_list.ml_field).wrapping_neg();
+        self.ls_pack_tag = (*self.ls_nest_tag.at::<1001>(crate::ix::U((self.nest_ptr) as usize)));
         if (self.cur_list.mode_field == (1i32).wrapping_neg()) {
             {
                 rule_save = __av_eqtb[crate::ix::U(((29919i32) - 1) as usize)].int();
@@ -5211,6 +5212,7 @@ impl Globals {
         let mut __av_mem = self.mem.view::<5000000>();
         'l_done_f: {
             self.pack_begin_line = self.cur_list.ml_field;
+            self.ls_pack_tag = (*self.ls_nest_tag.at::<1001>(crate::ix::U((self.nest_ptr) as usize)));
             // §993
             { let __v1428 = __av_mem[crate::ix::U((self.cur_list.head_field) as usize)].hh_rh(); __av_mem[crate::ix::U((temp_head) as usize)].set_hh_rh(__v1428); }
             if (self.cur_list.tail_field >= self.hi_mem_min) {

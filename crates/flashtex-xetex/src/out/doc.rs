@@ -384,6 +384,9 @@ pub struct Built {
     /// that converges with this one builds it again into its own document
     /// (`crate::conv`, `out::replay_page`).
     pub replay: Option<std::sync::Arc<Replay>>,
+    /// A page: its content stream as the last PDF written of it made it,
+    /// for a later PDF to take where it holds (`pdf::PdfMemo`).
+    pub pdf: super::pdf::PdfMemo,
     /// The glyphs it draws by font, once read ([`Built::glyph_use`]).
     pub glyph_use: GlyphUse,
 }
@@ -466,15 +469,27 @@ impl DocKeys {
 }
 
 /// What a page was built from ([`Built::replay`]): its XDV bytes, the
-/// source map's markers in them, `\mag`, and the pictures the engine's
-/// lookup found for it.
+/// source map's markers in them, `\mag`, the pictures the engine's
+/// lookup found for it, and what the builder read for it.
 #[derive(Debug)]
 pub struct Replay {
     pub xdv: Vec<u8>,
     pub marks: Vec<(u32, u32, u16)>,
     pub mag: i32,
     pub pictures: Vec<String>,
+    pub inputs: Inputs,
 }
+
+/// What building a page read beyond its XDV and the document: the files
+/// (each path with its content's hash) and the lookups, as the read journal
+/// lists them (`reads_since`): a `pdf:fstream`'s file, a font program, its
+/// encoding, the font map, a VF, a CMap, a picture. Two builds of the same
+/// XDV into the same document that read different bytes make different
+/// documents (the old profile of an output intent, the old font program).
+pub type Inputs = (
+    Vec<(String, [u64; 2])>,
+    Vec<flashtex_engine::system::Lookup>,
+);
 
 /// A link annotation being tracked between `pdf:bann` and `pdf:eann`.
 #[derive(Clone, Debug, PartialEq)]
@@ -516,7 +531,7 @@ pub enum Phantom {
 }
 
 /// A `pdf:majorversion` and a `pdf:minorversion`, each if given.
-pub type AskedVersion = (Option<u32>, Option<u32>);
+pub type AskedVersion = (Option<i32>, Option<i32>);
 
 /// A MetaPost picture's colours by name, page and box: (fill, stroke).
 pub type MpsColors = HashMap<(String, i32, i32), (Vec<f64>, Vec<f64>)>;
@@ -655,9 +670,17 @@ pub struct Doc {
     pub dev_fonts: std::collections::HashSet<DevFont>,
     /// spc_dvips.c's PSTricks state.
     pub pst: super::pst::State,
+    /// spc_tpic.c's state.
+    pub tpic: super::tpic::State,
     /// specials.c's `pt_fixee`: the points `x:` transformations fix, a
     /// stack `x:gsave` and `x:grestore` push and pop (empty: (0, 0)).
     pub fixed_points: Vec<(f64, f64)>,
+    /// spc_xtx.c's `scaleFactors`: by `x:bscale`, the factors its
+    /// `x:escale` undoes. The slots outlive `scale_depth`, the entries in
+    /// use (`scaleFactorCount + 1`): a `x:bscale` that fails still takes
+    /// one and leaves what it held.
+    pub scale_factors: Vec<(f64, f64)>,
+    pub scale_depth: usize,
 }
 
 /// A pdfdev.c device font: `pdf_dev_locate_font`'s name (a native font's
@@ -705,6 +728,8 @@ impl Doc {
             color_spots,
             color_base_spot,
             tracking,
+            scale_factors,
+            scale_depth,
             phantom,
             html_anchor,
             html_base,
@@ -729,6 +754,7 @@ impl Doc {
             dev_fonts,
             version_asked,
             pst,
+            tpic,
             fixed_points,
             mps_colors,
         } = self;
@@ -781,6 +807,8 @@ impl Doc {
             color_spots,
             color_base_spot,
             tracking,
+            scale_factors,
+            scale_depth,
             phantom,
             html_anchor,
             html_base,
@@ -802,6 +830,7 @@ impl Doc {
             dev_fonts,
             version_asked,
             pst,
+            tpic,
             fixed_points,
             mps_colors
         );
@@ -827,34 +856,29 @@ impl Doc {
     /// before the page (dvipdfmx.c's `dvi_scan_specials(0, ...)`): the
     /// version for the whole document, writer and filters alike, as no
     /// other page's and no later reading changes it (spc_pdfm.c's handlers
-    /// do nothing). PDF 1.4 to 1.7 is written (dvipdfmx's own range is 1.3
-    /// to 2.0); another minor version is reported and clamped, and a major
-    /// version other than 1 is reported.
+    /// do nothing). Each replaces its half of the configured 1.7
+    /// (`dvipdfmx.cfg`'s `V 7`), and pdfobj.c's `pdf_out_set_version` takes
+    /// the pair where `10 * major + minor` is in 13..=20
+    /// (`PDF_VERSION_MIN`, `PDF_VERSION_MAX`); else it warns and keeps
+    /// `pdf_out_init_struct`'s 1 and `PDF_VERSION_DEFAULT`, 15, as the
+    /// minor version: TeX Live writes `%PDF-1.?` (`'0' + 15`) for
+    /// `pdf:majorversion 2` alone.
     pub fn ask_version(&mut self, asked: AskedVersion) {
         self.version_asked = asked;
-        if let Some(v) = asked.0 {
-            if v != 1 {
-                self.diag(format!("pdf:majorversion {v}: PDF 1.x is written"));
-            }
-        }
-        if let Some(v) = asked.1 {
-            let m = v.clamp(4, 7);
-            if m != v {
-                self.diag(format!("pdf:minorversion {v}: PDF 1.{m} is written"));
-            }
-            self.version.1 = m;
-        }
+        let (maj, min) = (asked.0.unwrap_or(1), asked.1.unwrap_or(7));
+        let v = i64::from(maj) * 10 + i64::from(min);
+        self.version = if (13..=20).contains(&v) {
+            (maj as u32, min as u32)
+        } else {
+            self.diag(format!("Unsupported PDF version {maj}.{min} ... Ignoring."));
+            (1, 15)
+        };
     }
 
     /// The version dvipdfmx has (`pdf_get_version`), which its `D`
-    /// command's `%v` gives Ghostscript: PDF 2.0 where the first page asks
-    /// for it (the writer writes [`Doc::version`], a 1.x), else the
-    /// writer's.
+    /// command's `%v` gives Ghostscript: the writer's.
     pub fn filter_version(&self) -> (u32, u32) {
-        match self.version_asked {
-            (Some(2), Some(0)) => (2, 0),
-            _ => self.version,
-        }
+        self.version
     }
 
     /// pdfcolor.c's pdf_color_push: at most `DEV_COLOR_STACK_MAX` (128)

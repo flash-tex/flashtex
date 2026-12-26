@@ -1931,15 +1931,27 @@ pub fn compile_scope() -> CompileScope {
             return false;
         }
         // (a racy or missing signature equals nothing)
-        let p = found.as_deref();
-        if p.is_none_or(|p| sig.is_some() && crate::fswatch::sig(p) == *sig) {
+        let Some(p) = found.as_deref() else {
+            return true;
+        };
+        if sig.is_some() && crate::fswatch::sig(p) == *sig {
             return true;
         }
-        // (one that only moved holds the same program)
-        if p.is_some_and(|p| read_program(p).is_none_or(|(_, sha, _)| sha != m.sha)) {
-            changed.get_or_insert_with(|| format!("{name}: the font file changed"));
+        // (one that only moved holds the same program: the key holds, and
+        // is kept with the signature taken before that read, so that a
+        // later change is seen too; review of #3136)
+        match read_program(p) {
+            Some((_, sha, now)) if sha == m.sha => {
+                if let Some(f) = m.file.as_mut() {
+                    f.3 = Some(now);
+                }
+                true
+            }
+            _ => {
+                changed.get_or_insert_with(|| format!("{name}: the font file changed"));
+                false
+            }
         }
-        false
     });
     with(|st| {
         for m in memo.values_mut() {

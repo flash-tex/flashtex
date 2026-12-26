@@ -523,8 +523,11 @@ pub fn readable_dep(path: &str) -> String {
 }
 
 /// The signature of an entry of `system::ReadLog::dirs`: a directory's
-/// `StatSig`; for [`DEP_READABLE`], whether the file is readable; for
-/// [`DEP_UNKNOWN`], none.
+/// `StatSig` ([`DIR_ABSENT`] where there is none: a `TEXINPUTS` directory
+/// under `-output-directory` that was never made is searched by every
+/// `\graphicspath` lookup, and without a signature it had every compile
+/// make every lookup again); for [`DEP_READABLE`], whether the file is
+/// readable; for [`DEP_UNKNOWN`], none.
 pub fn dep_sig(entry: &str) -> Option<StatSig> {
     if let Some(p) = entry.strip_prefix(DEP_READABLE) {
         // (kpathsea's READABLE: `access(R_OK)`, and not a directory; inside
@@ -538,5 +541,57 @@ pub fn dep_sig(entry: &str) -> Option<StatSig> {
     if entry.starts_with('\0') {
         return None;
     }
-    crate::fswatch::sig(entry)
+    crate::fswatch::sig(entry).or_else(|| {
+        let gone = |e: std::io::Error| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            )
+        };
+        std::fs::symlink_metadata(entry)
+            .is_err_and(gone)
+            .then_some(DIR_ABSENT)
+    })
+}
+
+/// [`dep_sig`] of a directory that is not there: a lookup finds nothing in
+/// it for as long as that stays so. No directory's own signature (a length
+/// no file has), nor the default one, which stands for "never looked at".
+pub const DIR_ABSENT: StatSig = StatSig {
+    len: u64::MAX,
+    mtime_ns: 0,
+    ctime_ns: 0,
+    ino: 0,
+    racy: false,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A search-path directory that was never made has a signature of its
+    /// own, the same each time, so the lookups that searched it are not made
+    /// again at every compile; making it, and removing it, changes it.
+    #[test]
+    fn a_directory_that_is_not_there_has_a_signature() {
+        let root = std::env::temp_dir().join(format!("ftx-dep-sig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = root.join("media");
+        let entry = dir.to_str().unwrap();
+        assert_eq!(dep_sig(entry), Some(DIR_ABSENT));
+        assert_eq!(dep_sig(entry), dep_sig(entry));
+        // (nothing below a file, either)
+        std::fs::write(root.join("f"), "x").unwrap();
+        assert_eq!(
+            dep_sig(root.join("f/media").to_str().unwrap()),
+            Some(DIR_ABSENT)
+        );
+        std::fs::create_dir(&dir).unwrap();
+        let made = dep_sig(entry);
+        assert!(made.is_some() && made != Some(DIR_ABSENT), "{made:?}");
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(dep_sig(entry), Some(DIR_ABSENT));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
