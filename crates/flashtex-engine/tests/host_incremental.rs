@@ -1995,9 +1995,18 @@ fn pages_of_a_stopped_pass_are_sent_again_when_no_pass_is_due() {
         common::no_texlive();
         return;
     }
+    // The output beside the source, and beside the project as the app has it:
+    // there the stopped pass cannot be given up and the run goes on from it.
+    key_changed_back_over_passes("proj/out");
+    key_changed_back_over_passes("out");
+}
+
+fn key_changed_back_over_passes(output: &str) {
     let base = common::fresh_dir("flashtex-host-prov-last");
     let _ = std::fs::remove_dir_all(&base);
-    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&base).unwrap();
+    let base = std::fs::canonicalize(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join(output));
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(&out).unwrap();
     let mut text = String::from(
@@ -2080,11 +2089,12 @@ fn pages_of_a_stopped_pass_are_sent_again_when_no_pass_is_due() {
                 t.status,
                 t.done
             );
-            // (as many pages as were owed, and the few to converge behind)
+            // (as many pages as were owed, and the few to converge behind;
+            // a pass not given up goes on to the edit, and one follows)
             let owed = t.stopped.last().map_or(0, |l| *l as i64 + 1);
             let typeset = t.done.int_field("rerun_pages").unwrap();
             assert!(
-                typeset <= owed + 12,
+                typeset <= owed + if output == "out" { 2 * end as i64 } else { 12 },
                 "{what}: {typeset} pages typeset for {owed}: {}",
                 t.done
             );
@@ -2108,7 +2118,8 @@ fn pages_of_a_stopped_pass_are_sent_again_when_no_pass_is_due() {
             o.done
         );
         // A key with nothing stopped before it runs one pass, at its page.
-        for (delete, insert) in [(0, "z"), (1, "")] {
+        // (a letter the font's subset has already)
+        for (delete, insert) in [(0, "w"), (1, "")] {
             id += 1;
             let o = compile(&mut c, &mut view, &key(id, word, delete, insert));
             assert_eq!(o.done.int_field("passes"), Some(1), "{what}: {}", o.done);

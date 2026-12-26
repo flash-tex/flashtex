@@ -225,7 +225,7 @@ struct Target {
     provisional: bool,
     /// While `provisional`: the pages of which the client may hold a stopped
     /// run's version, which that pass leaves to a later one
-    /// (`incr::Session::owed_pages`): stale too.
+    /// (`incr::Session::stale_pages`): stale too.
     unsent: std::ops::Range<usize>,
 }
 

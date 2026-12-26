@@ -859,7 +859,16 @@ pub type Preempt = std::rc::Rc<dyn Fn(usize, usize) -> bool>;
 /// (`Session::set_painted`).
 pub type Painted = std::rc::Rc<dyn Fn() -> usize>;
 
-/// `Session::set_on_provisional`'s callback, given `Session::owed_pages`.
+/// The smallest range that holds both, an empty one being nothing.
+fn hull(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> std::ops::Range<usize> {
+    match (a.is_empty(), b.is_empty()) {
+        (true, _) => b.clone(),
+        (_, true) => a.clone(),
+        _ => a.start.min(b.start)..a.end.max(b.end),
+    }
+}
+
+/// `Session::set_on_provisional`'s callback, given `Session::stale_pages`.
 pub type OnProvisional = std::rc::Rc<dyn Fn(Option<std::ops::Range<usize>>)>;
 
 /// `Session::set_kept_pages`'s check: the pages before the last stored
@@ -5437,6 +5446,10 @@ pub struct Session {
     /// `reemit_pages` is set: a READ-REVALIDATE jump to there or earlier
     /// ships them all again, one past it would leave some.
     reemit_after: usize,
+    /// The pages a later pass had shipped when it was stopped and kept: a
+    /// change typed since may have made what they show (a label) old again,
+    /// which the pass after the next one puts right. Until a compile ends.
+    kept_later: std::ops::Range<usize>,
     /// `arm_window`'s run from `\document`'s start: S₀, the key's cover,
     /// the pass's flag and the anchor's bookkeeping, put back when its
     /// comparison at the anchor holds.
@@ -5672,6 +5685,7 @@ impl Session {
             reemit_from: None,
             reemit_pages: 0,
             reemit_after: 0,
+            kept_later: 0..0,
             anchor_saved: None,
             midline_refill: None,
             stale_midline: vec![],
@@ -6868,7 +6882,7 @@ impl Session {
     /// once, instead of after every page before it. `c(owed)` is told before
     /// that pass ships a page: its pages are provisional, and the passes
     /// after it, which take up the changed outputs, replace them
-    /// (`Report::provisional`). `owed` (`owed_pages`): the pages an
+    /// (`Report::provisional`). `owed` (`stale_pages`): the pages an
     /// abandoned run shipped, which the provisional pass may leave to them.
     /// `None` (the default): the first pass takes up every change, as before.
     pub fn set_on_provisional(&mut self, c: Option<OnProvisional>) {
@@ -6938,6 +6952,9 @@ impl Session {
             .take()
             .and_then(|o| o.into_any().downcast::<Obs>().ok())
             .ok_or("the paused run lost its observer")?;
+        if self.pass > 1 && !obs.new_pages.is_empty() {
+            self.kept_later = hull(&self.kept_later, &(obs.base..obs.pages_so_far()));
+        }
         // The files it truncated after its restart point hold its partial
         // output, not the last complete run's: keep that run's content (the
         // branch the restore detached holds it) for a restart before them
@@ -7492,7 +7509,7 @@ impl Session {
                     // (a provisional run's pages stay provisional)
                     if self.paused.as_ref().is_some_and(|p| p.report.provisional) {
                         if let Some(c) = self.on_provisional.clone() {
-                            c(self.owed_pages());
+                            c(self.stale_pages());
                         }
                     }
                     if let Some(c) = self.on_continue.clone() {
@@ -7582,7 +7599,7 @@ impl Session {
         if settled_provisional {
             if let Some(c) = self.on_provisional.clone() {
                 self.provisional = true;
-                c(self.owed_pages());
+                c(self.stale_pages());
             }
         }
         // (After an abandoned run the fixed inputs are already the complete
@@ -7725,6 +7742,9 @@ impl Session {
     /// abandoned runs had shipped (`reemit_pages`, #2808), unless its last
     /// run left that to one that did not come (`owed_pages`).
     fn reshipped_if_done(&mut self) {
+        if self.paused.is_none() {
+            self.kept_later = 0..0;
+        }
         if self.paused.is_none() && self.owed_pages().is_none() {
             self.reemit_pages = 0;
         }
@@ -7735,6 +7755,13 @@ impl Session {
     pub fn owed_pages(&self) -> Option<std::ops::Range<usize>> {
         (self.reemit_from.or(self.reemit_later).is_some() && self.reemit_pages > 0)
             .then_some(self.reemit_after..self.reemit_pages)
+    }
+
+    /// The pages the client may hold as a stopped pass left them: stale while
+    /// a provisional first pass runs.
+    fn stale_pages(&self) -> Option<std::ops::Range<usize>> {
+        let owed = self.owed_pages().unwrap_or(0..0);
+        Some(hull(&owed, &self.kept_later)).filter(|r| !r.is_empty())
     }
 
     /// After a compile's runs ended (`rep`): a run that replayed calls and
@@ -8345,7 +8372,7 @@ impl Session {
                     );
                 }
                 if let Some(c) = self.on_provisional.clone() {
-                    c(self.owed_pages());
+                    c(self.stale_pages());
                 }
             } else {
                 let later = self.reemit_later.take();
