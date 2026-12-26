@@ -56,7 +56,7 @@ use flashtex_display_list::{kind, PROTOCOL, VERSION_MAJOR};
 use flashtex_engine::profile::Mode;
 use std::collections::HashMap;
 use std::io::{BufReader, BufWriter};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -304,27 +304,18 @@ fn serve(
     children: proc::Children,
 ) -> i32 {
     let _ = std::fs::remove_file(&opts.socket);
-    let listener = match UnixListener::bind(&opts.socket) {
+    // Owner-only from the start, or not at all, and the file there only
+    // once the socket listens (`os::bind_owner_only`, as `flashtex-host`).
+    let listener = match flashtex_engine::os::bind_owner_only(&opts.socket) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("flashtex-host-unicode: {}: {e}", opts.socket.display());
-            return 1;
-        }
-    };
-    {
-        // owner only, or not at all (as `flashtex-host`, os::bind_owner_only)
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(e) =
-            std::fs::set_permissions(&opts.socket, std::fs::Permissions::from_mode(0o600))
-        {
-            let _ = std::fs::remove_file(&opts.socket);
             eprintln!(
-                "flashtex-host-unicode: {}: cannot restrict the socket to its owner: {e}",
+                "flashtex-host-unicode: {}: cannot listen there, owner-only: {e}",
                 opts.socket.display()
             );
             return 1;
         }
-    }
+    };
     println!(
         "flashtex-host-unicode: listening on {}",
         opts.socket.display()

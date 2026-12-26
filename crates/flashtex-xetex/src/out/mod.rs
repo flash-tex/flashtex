@@ -39,6 +39,7 @@ pub mod eps;
 pub mod fontmap;
 pub mod fonts;
 pub mod images;
+pub mod mpost;
 pub mod num;
 pub mod page;
 pub mod pdf;
@@ -234,6 +235,10 @@ impl page::Metrics for EngineMetrics<'_> {
         let f = k + font_base + 1;
         if f < 0 || f > self.0.font_ptr {
             return None;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(a) = self.0.aat_font(f) {
+            return Some(a.file_path());
         }
         self.0.font_engine(f).map(|e| e.font.filename.clone())
     }
@@ -454,7 +459,8 @@ pub fn same_doc(new: &doc::Doc, old: &doc::Doc) -> bool {
 }
 
 /// The convergence jump (`crate::conv`) where this run's document at page
-/// `k`, the convergence point, is the old run's there ([`same_doc`]): the
+/// `k`, the convergence point, is the old run's there ([`same_doc`]), or is
+/// but for its pages ([`doc::Doc::alike`]): the
 /// old run's document at its later checkpoint, `at_l`, is what building its
 /// pages after `k` again would make. It is taken over, with this run's
 /// pages up to `k` and its font cache, and the pages after `k` are sent

@@ -1158,7 +1158,19 @@ impl Engine {
         }
         match now.and_then(|now| self.restart_page(now)) {
             Some(i) => (Start::Page(i), None),
-            None => (Start::S0, None),
+            None => match self
+                .s0
+                .as_ref()
+                .and_then(|s0| self.closed_output_changed(s0.opens, &s0.rec))
+            {
+                // (a run from S₀ would not write it again either)
+                Some(why) => {
+                    self.s0 = None;
+                    self.pages.clear();
+                    (no_s0, Some(format!("{why} since the run closed it")))
+                }
+                None => (Start::S0, None),
+            },
         }
     }
 
@@ -1349,9 +1361,34 @@ impl Engine {
                     }
                 }
             }
+            if self.closed_output_changed(ck.opens, &ck.rec).is_some() {
+                continue;
+            }
             return Some(i);
         }
         None
+    }
+
+    /// An output file the runs opened before the first `n` output opens,
+    /// closed at `rec` and not opened again after it, that another program
+    /// changed or removed since (`None`: there is none). A run from `rec`
+    /// writes nothing of it, where a run from scratch writes it again (a
+    /// file a page writes and closes, never read back, deleted between two
+    /// compiles).
+    fn closed_output_changed(&self, n: usize, rec: &crate::ckpt::Record) -> Option<String> {
+        let open: Vec<&str> = rec
+            .files
+            .iter()
+            .filter_map(|f| match &f.stream {
+                crate::system::Stream::Out { path, .. } => Some(path.as_str()),
+                _ => None,
+            })
+            .collect();
+        let (before, after) = self.opens.split_at(n.min(self.opens.len()));
+        before
+            .iter()
+            .filter(|p| !open.contains(&p.as_str()) && !after.contains(p))
+            .find_map(|p| flashtex_engine::system::left_otherwise(p))
     }
 
     /// Run the engine once, as `spec` asks.
@@ -1823,6 +1860,8 @@ impl Engine {
         if !start.in_body() {
             flashtex_engine::system::truncate_external_effects(0);
         }
+        // (a run of its own: what the last one noted in missfont.log stays)
+        flashtex_engine::system::missfont_run_starts();
         // (the result's type is spelled out: a closure ending in `!` is
         // otherwise inferred as returning `()` by the toolchain CI pins)
         let ran: std::thread::Result<std::convert::Infallible> = match resumed {

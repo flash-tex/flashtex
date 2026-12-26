@@ -243,6 +243,10 @@ struct State {
     /// What those forms read (`KeptForm::reads`), by `/Fm` number, for a
     /// form `memo` does not have (`WidthEnv::written_form_reads`).
     kept_reads: HashMap<u32, (u32, Deferred)>,
+    /// Those forms, and the ones a loaded S₁ brought
+    /// (`Globals::dl_keep_s1_forms`), by `/Fm` number: this process never
+    /// builds them, and an S₁ it stores holds them too ([`emitted_forms`]).
+    kept_forms: HashMap<u32, KeptForm>,
     /// The raw objects pdfTeX has written (`\pdfobj`, `dl_obj`), by
     /// number: the last bytes each was written with, in this run or an
     /// earlier one. Names: they outlive restores (each use says which).
@@ -322,6 +326,7 @@ impl State {
             memo: HashMap::new(),
             kept_pending: Vec::new(),
             kept_reads: HashMap::new(),
+            kept_forms: HashMap::new(),
             objs: HashMap::new(),
             streams: HashMap::new(),
             waiting: Vec::new(),
@@ -1348,8 +1353,118 @@ pub fn keep_forms(id: u64, forms: Vec<KeptForm>) {
             .map(|f| (f.index, (f.reads, Arc::new(f.deferred.clone()))))
             .collect();
         st.kept_pending = forms.clone();
+        st.kept_forms = forms.iter().map(|f| (f.index, f.clone())).collect();
     });
     keep_at(id, Arc::new(forms));
+}
+
+/// The display list's side table as a persisted S₀ carries it (v16), as
+/// S₁ carries its own: each entry that names a span by its place (the
+/// file's name as TeX names it, the line, the column), since a process
+/// numbers its spans afresh; an entry that names none is blank. Without
+/// it, the nodes the preamble made and a page ships (a box it saved, what
+/// an error typeset before `\begin{document}`) had no source span in a
+/// process that opened S₀, where a run from scratch gives them theirs
+/// (lane fuzz-3).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SidePlaces {
+    /// (name, line, column)
+    pub places: Vec<(Vec<u8>, u32, u32)>,
+    /// (`mem` location, index of its place)
+    pub at: Vec<(u32, u32)>,
+}
+
+crate::codec_struct!(SidePlaces { places, at });
+
+/// [`SidePlaces`] of the side table's nonzero entries `words` (location,
+/// packed entry), by this process's spans.
+pub fn side_places(words: impl Iterator<Item = (u32, u64)>) -> SidePlaces {
+    let mut sp = SidePlaces::default();
+    let mut index: HashMap<(Vec<u8>, u32, u32), u32> = HashMap::new();
+    for (p, v) in words {
+        let Some((name, line, col)) = entry_place(v) else {
+            continue;
+        };
+        let n = sp.places.len() as u32;
+        let k = *index
+            .entry((name, line, col as u32))
+            .or_insert_with_key(|k| {
+                sp.places.push(k.clone());
+                n
+            });
+        sp.at.push((p, k));
+    }
+    sp
+}
+
+impl Globals {
+    /// Put back the side table a persisted S₀ carries ([`SidePlaces`]),
+    /// with this process's spans for its places.
+    pub(crate) fn dl_side_restore(&mut self, sp: &SidePlaces) {
+        let entries: Vec<u64> = sp
+            .places
+            .iter()
+            .map(|(name, line, col)| entry_at(name, *line, *col as u16).unwrap_or(0))
+            .collect();
+        for &(p, k) in &sp.at {
+            if let Some(&v) = entries.get(k as usize) {
+                self.side_set(p as i32, v);
+            }
+        }
+    }
+}
+
+/// Every form the display list has emitted, each as it last emitted it,
+/// by `/Fm` number ([`KeptForm`]): for S₁ (`host::s1::Head::forms`), whose
+/// writer may hold another state than S₁'s when it stores it, so that the
+/// reopen picks those written by S₁ ([`Globals::dl_keep_s1_forms`]). A
+/// form's last emission is the live run's: pdfTeX writes a form once in a
+/// run, and a run that restarts before that writes it again. With them,
+/// the forms an opened S₀ or S₁ brought that this process has not built
+/// (a reopen of a process that was itself reopened from S₁, with no fill
+/// before its save: lane fuzz-4).
+pub fn emitted_forms() -> Vec<KeptForm> {
+    with(|st| {
+        let mut n: Vec<u32> = st.memo.keys().filter(|k| k.0).map(|k| k.1).collect();
+        n.extend(
+            st.kept_forms
+                .keys()
+                .filter(|k| !st.memo.contains_key(&(true, **k))),
+        );
+        n.sort_unstable();
+        n.into_iter()
+            .filter_map(|n| st.kept_form(n).or_else(|| st.kept_forms.get(&n).cloned()))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+impl State {
+    /// Form `/Fm<n>` as the display list last emitted it.
+    fn kept_form(&self, n: u32) -> Option<KeptForm> {
+        let m = self.memo.get(&(true, n))?;
+        let e = &m.emitted;
+        let places = e
+            .spans
+            .iter()
+            .filter_map(|&s| {
+                let &(f, line) = self.spans.get((s as usize).checked_sub(1)?)?;
+                let name = self.files.get((f as usize).checked_sub(1)?)?;
+                Some((s, name.clone(), line))
+            })
+            .collect();
+        Some(KeptForm {
+            index: n,
+            body: e.body.bytes().as_ref().clone(),
+            hash: e.hash,
+            fonts: e.fonts.clone(),
+            images: e.images.clone(),
+            forms: e.forms.clone(),
+            places,
+            reads: m.reads,
+            deferred: m.deferred.as_ref().clone(),
+        })
+    }
 }
 
 impl Globals {
@@ -1360,6 +1475,12 @@ impl Globals {
         if !enabled() {
             return;
         }
+        keep_at(id, Arc::new(self.dl_written_forms()));
+    }
+
+    /// The forms pdfTeX has written by now (`is_obj_written`), by `/Fm`
+    /// number, oldest first.
+    fn dl_written_form_ids(&self) -> Vec<u32> {
         // pdfTeX's list of form objects, newest first (`head_tab`,
         // `obj_link`); `obj_info` is the form's `/Fm` number
         let mut written = vec![];
@@ -1375,37 +1496,38 @@ impl Globals {
             left -= 1;
         }
         written.reverse();
-        let forms = with(|st| {
-            written
-                .iter()
-                .filter_map(|&n| {
-                    let m = st.memo.get(&(true, n))?;
-                    let e = &m.emitted;
-                    let places = e
-                        .spans
-                        .iter()
-                        .filter_map(|&s| {
-                            let &(f, line) = st.spans.get((s as usize).checked_sub(1)?)?;
-                            let name = st.files.get((f as usize).checked_sub(1)?)?;
-                            Some((s, name.clone(), line))
-                        })
-                        .collect();
-                    Some(KeptForm {
-                        index: n,
-                        body: e.body.bytes().as_ref().clone(),
-                        hash: e.hash,
-                        fonts: e.fonts.clone(),
-                        images: e.images.clone(),
-                        forms: e.forms.clone(),
-                        places,
-                        reads: m.reads,
-                        deferred: m.deferred.as_ref().clone(),
-                    })
-                })
-                .collect::<Vec<KeptForm>>()
-        })
-        .unwrap_or_default();
-        keep_at(id, Arc::new(forms));
+        written
+    }
+
+    /// The forms pdfTeX has written by now, each as the display list last
+    /// emitted it ([`KeptForm`]; one it has not emitted is left out).
+    fn dl_written_forms(&self) -> Vec<KeptForm> {
+        let written = self.dl_written_form_ids();
+        with(|st| written.iter().filter_map(|&n| st.kept_form(n)).collect()).unwrap_or_default()
+    }
+
+    /// S₁ was loaded (`host::s1`) with `forms`, those its writer's display
+    /// list had emitted when it stored it ([`emitted_forms`]): of them, the
+    /// ones pdfTeX had written by S₁ go with S₀'s ([`keep_forms`]). This process never
+    /// builds a form the old run wrote on a page before S₁, and a page after
+    /// it that draws the form again asks what it reads (lane fuzz-4: taken
+    /// for everything, a line width that differs from a new page's made the
+    /// page incomplete), and its client may never have had it.
+    pub fn dl_keep_s1_forms(&self, forms: &[KeptForm]) {
+        if !enabled() || forms.is_empty() {
+            return;
+        }
+        let written: HashSet<u32> = self.dl_written_form_ids().into_iter().collect();
+        with(|st| {
+            for f in forms {
+                if written.contains(&f.index) && !st.kept_reads.contains_key(&f.index) {
+                    st.kept_reads
+                        .insert(f.index, (f.reads, Arc::new(f.deferred.clone())));
+                    st.kept_pending.push(f.clone());
+                    st.kept_forms.insert(f.index, f.clone());
+                }
+            }
+        });
     }
 
     /// Emit the forms a persisted S₀ brought ([`keep_forms`]), once, before
