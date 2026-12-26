@@ -1,0 +1,19 @@
+% u15-opacity: constant opacity through the dvipdfmx driver (pgf's ExtGState ca/CA): fills, strokes, text, nested scopes
+\documentclass{article}
+\usepackage{tikz}
+\begin{document}
+\begin{tikzpicture}
+\fill[red] (0,0) rectangle (2,2);
+\fill[blue, opacity=0.5] (1,1) rectangle (3,3);
+\fill[green!60!black, fill opacity=0.3] (2,0) circle (1);
+\draw[line width=4pt, draw opacity=0.4] (0,3) -- (4,0);
+\node[text opacity=0.5, font=\Huge] at (5,1.5) {Opacité};
+\begin{scope}[opacity=0.6]
+  \fill[orange] (6,0) rectangle (8,2);
+  \fill[purple, opacity=0.5] (7,1) circle (1);
+\end{scope}
+\fill[black] (9,0) rectangle (10,1);
+\end{tikzpicture}
+
+Text after the picture, at full opacity: Ünïcödé.
+\end{document}

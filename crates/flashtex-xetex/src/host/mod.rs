@@ -470,6 +470,9 @@ fn connection(host: &Arc<Host>, conn: UnixStream, n: u64) {
         color_spaces: accepted
             .iter()
             .any(|a| a == flashtex_display_list::accept::COLOR_SPACES),
+        alpha: accepted
+            .iter()
+            .any(|a| a == flashtex_display_list::accept::ALPHA),
         line_state: accepted
             .iter()
             .any(|a| a == flashtex_display_list::accept::LINE_STATE),
