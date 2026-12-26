@@ -2141,7 +2141,6 @@ final class EngineV3Session {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    /// View ▸ Show TeX Log: opens the last compile's `.log` in the default app.
     /// The run stopped on an error in a file it wrote (#2793: a half-typed
     /// `\section` left an end-of-file token in `main.toc`, and every later
     /// run stopped reading it, before reaching the fixed source): those
@@ -2178,9 +2177,10 @@ final class EngineV3Session {
         return removed
     }
 
+    /// Show TeX Log: the last compile's `.log`, in a window of the app (TeXLogWindow.swift).
     func showTeXLog() {
         guard let url = texLogURL else { model?.navigationNote = "No TeX log yet: compile first (⌘B)."; return }
-        NSWorkspace.shared.open(url)
+        TeXLogWindow.shared.show(url, of: mainFile)
     }
 
     /// TeX's rows of the last compile, then the tools' (Problems panel):

@@ -105,8 +105,8 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Compile")
         case .stopCompile:
             return Entry(command: self, title: "Stop compile", shortcuts: ["⌘."], menu: "File",
-                         description: "Ends a compile that runs too long under the engine-v3 preview (an endless macro loop, say); the next edit or ⌘B compiles again.",
-                         requires: "the engine-v3 preview and a compile running",
+                         description: "Ends a compile that runs too long (an endless macro loop, say); the next edit or ⌘B compiles again.",
+                         requires: "a compile running",
                          menuItem: "Stop Compile")
         case .exportPDF:
             return Entry(command: self, title: "Export PDF", shortcuts: ["⌘⇧E"], menu: "File",
@@ -160,29 +160,29 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Package for Submission…")
         case .pinInsertionPoint:
             return Entry(command: self, title: "Pin insertion point", shortcuts: ["⌘⌥P"], menu: "Edit",
-                         description: "Records the caret as the destination anchor for capture proposals; the capture bar reads it back.",
+                         description: "Captures from your iPad or iPhone go where the caret is now, wherever you move it later; the capture bar says where.",
                          menuItem: "Pin Insertion Point")
         case .openCaptureProposal:
             return Entry(command: self, title: "Open capture proposal", shortcuts: ["Edit > Open Capture Proposal…"], menu: "Edit",
-                         description: "Queues a capture_proposal file for review; Return in the sheet approves and inserts one undoable edit.",
+                         description: "Opens a saved capture so you can review its LaTeX; Return in the sheet inserts it, as one edit you can undo.",
                          menuItem: "Open Capture Proposal…")
         case .toggleCaptures:
             return Entry(command: self, title: "Toggle Captures inspector", shortcuts: ["⌘⇧I"], menu: "View",
-                         description: "Shows or hides the Captures inspector: every capture the paired iPad sent with its image, instruction and state (received, converting, proposal ready, inserted), the proposed LaTeX/TikZ, and Insert at caret / Edit / Review… / Reject. Opening it starts advertising and attaches the capture bridge; Pairing code… opens the Nearby window with a code.",
+                         description: "Shows or hides the Captures panel: each drawing or photo your iPad or iPhone sent, its LaTeX, and buttons to insert, edit or reject it. Opening it does not make this Mac visible on the network: Turn On in the panel does.",
                          menuItem: "Toggle Captures")
         case .submitSampleCapture:
             return Entry(command: self, title: "Submit sample capture", shortcuts: ["⌘⇧U"], menu: "Edit",
-                         description: "Sends a chosen PNG/JPEG as capture_submit through the attached bridge.",
-                         requires: "an attached capture bridge",
+                         description: "Sends a PNG or JPEG you choose, as if it came from your iPad, to try the conversion to LaTeX.",
+                         requires: "image conversion on (Attach Capture Bridge)",
                          menuItem: "Submit Sample Capture…")
         case .convertCapture:
             return Entry(command: self, title: "Convert capture", shortcuts: ["⌘⌥G"], menu: "Edit",
-                         description: "Sends capture_convert for the latest received capture; the proposal opens for review.",
+                         description: "Converts the latest capture to LaTeX and opens it for review.",
                          requires: "a received capture",
                          menuItem: "Convert Capture")
         case .nearbyCompanion:
             return Entry(command: self, title: "Nearby Companion", shortcuts: ["⌘⇧N"], menu: "Edit",
-                         description: "Opens the window that advertises this Mac to a paired iPad/iPhone companion: pairing code (also as a QR image; Copy code or ⌘C on the code copies the digits), paired devices with a per-companion permission pop-up (Captures allowed / View only), received captures (nearby-v1 proposal). Return shows or resumes a pairing code, Esc cancels it or dismisses a banner; the status row, step indicator and every announcement are VoiceOver text.",
+                         description: "Opens the window where you pair an iPad or iPhone with this Mac: turn on nearby connections, show a pairing code (or its QR image), and choose what each paired device may do. Return shows or resumes a code; Esc cancels it.",
                          menuItem: "Nearby Companion…")
         case .undo:
             return Entry(command: self, title: "Undo", shortcuts: ["⌘Z"], menu: "Edit",
@@ -601,7 +601,7 @@ public enum PanelFocusOrder {
               initialFocus: "Show Pairing Code (Return); focus follows the pairing state: the code while it is shown or verified, Resume when interrupted, Dismiss on paired/error, Cancel while receiving",
               closing: "Esc cancels the current pairing step (or dismisses a banner); ⌘W closes the window; the editor text view is first responder again. The whole pairing is keyboard-only: Return shows or resumes a code, Esc cancels it.",
               controls: [
-                Control(name: "Advertise on the local network (switch)", sourceMarker: "Toggle(\"Advertise\""),
+                Control(name: "Allow nearby devices to connect (switch)", sourceMarker: "Toggle(\"Allow nearby devices to connect\""),
                 Control(name: "Dismiss", sourceMarker: "accessibilityIdentifier(\"nearby.pairing.dismiss\")", when: "after an error"),
                 Control(name: "Show New Code", sourceMarker: "showCodeButton(title: \"Show New Code\")", when: "after an error"),
                 Control(name: "Dismiss", sourceMarker: "accessibilityIdentifier(\"nearby.pairing.dismiss\")", when: "paired banner"),
@@ -616,6 +616,7 @@ public enum PanelFocusOrder {
                 Control(name: "Show New Code", sourceMarker: "showCodeButton(title: \"Show New Code\")", when: "interrupted, code expired"),
                 Control(name: "Permission for <companion> (pop-up: Captures allowed / View only)", sourceMarker: "Picker(\"Permission\"", when: "one per paired companion"),
                 Control(name: "Forget <companion>", sourceMarker: "Button(\"Forget\")", when: "one per paired companion"),
+                Control(name: "Show Captures", sourceMarker: "Button(\"Show Captures\")"),
                 Control(name: "Clear refused captures", sourceMarker: "Button(\"Clear\")", when: "after a refused capture"),
               ],
               sourceFile: "NearbyView.swift"),

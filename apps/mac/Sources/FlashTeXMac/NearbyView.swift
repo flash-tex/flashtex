@@ -332,8 +332,9 @@ final class PairingFlowController: ObservableObject {
 
 // MARK: - window
 
-/// `Edit > Nearby Companion…` (⌘⇧N): advertising, the pairing flow, paired
-/// devices and received captures. Everything shown is the real listener state
+/// `Edit > Nearby Companion…` (⌘⇧N): whether nearby devices may connect, the
+/// pairing flow and the paired devices; how the connection is made (port,
+/// identity, log) is behind Details. Everything shown is the real listener state
 /// as seen through `PairingFlowController`; captures land in an in-memory
 /// inbox until the bridge client takes over.
 struct NearbyView: View {
@@ -380,6 +381,7 @@ struct NearbyFlowView: View {
 
     enum Focus: Hashable { case showCode, code, resume, dismiss, cancel }
     @FocusState private var focus: Focus?
+    @State private var showsDetails = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.l) {
@@ -389,17 +391,16 @@ struct NearbyFlowView: View {
             Divider()
             pairedSection
             Divider()
-            CapturesSection(inbox: model.nearbyInbox, bridgeCaptures: model.bridgeCaptures,
-                            lastCaptureId: nearby.lastReceivedCaptureId)
+            capturesSection
             if let e = nearby.lastReceiveError {
                 Divider()
                 refusedSection(e)
             }
             Divider()
-            logSection
+            detailsSection
         }
         .padding(DS.Space.xl)
-        .frame(minWidth: DS.Layout.nearbyWindowMinWidth, idealWidth: DS.Layout.nearbyWindowIdealWidth, minHeight: DS.Layout.nearbyWindowMinHeight)
+        .frame(minWidth: DS.Layout.nearbyWindowMinWidth, idealWidth: DS.Layout.nearbyWindowIdealWidth)
         .onChange(of: controller.phase) { _, phase in moveFocus(for: phase) }
     }
 
@@ -417,48 +418,33 @@ struct NearbyFlowView: View {
 
     private var advertisingSection: some View {
         VStack(alignment: .leading, spacing: DS.Space.s) {
-            HStack {
-                Text("Nearby companion").font(.headline)
-                Spacer()
-                Toggle("Advertise", isOn: Binding(
-                    get: { nearby.isAdvertising },
-                    set: { controller.setAdvertising($0) }))
-                .toggleStyle(.switch)
-                .accessibilityLabel("Advertise on the local network")
-                .accessibilityValue(nearby.isAdvertising ? "on, port \(nearby.port.map(String.init) ?? "unknown")" : "off")
-                .accessibilityIdentifier("nearby.advertise")
-            }
-            Text(nearby.status).font(.caption).foregroundStyle(.secondary)
-                .accessibilityLabel("Listener status")
-                .accessibilityValue(nearby.status)
+            Toggle("Allow nearby devices to connect", isOn: Binding(
+                get: { nearby.isAdvertising },
+                set: { controller.setAdvertising($0) }))
+            .toggleStyle(.switch)
+            .font(.headline)
+            .accessibilityValue(nearby.isAdvertising ? "on" : "off")
+            .accessibilityIdentifier("nearby.advertise")
+            Text(Self.connectionText(on: nearby.isAdvertising, status: nearby.status, macName: nearby.macName))
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("nearby.listener.status")
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 2) {
-                GridRow { Text("Bonjour").foregroundStyle(.secondary); Text("\(nearby.serviceType)  “\(nearby.macName)”") }
-                GridRow { Text("Port").foregroundStyle(.secondary); Text(nearby.port.map(String.init) ?? "—") }
-                GridRow { Text("Mac id (fp)").foregroundStyle(.secondary); Text(nearby.fingerprint).font(.system(.body, design: .monospaced)) }
-                GridRow { Text("TLS").foregroundStyle(.secondary); Text("1.2, \(nearby.cipherSuite), no resumption") }
-                GridRow {
-                    Text("Transport").foregroundStyle(.secondary)
-                    Text(nearby.metrics.line)
-                        .accessibilityLabel("Transport metrics")
-                        .accessibilityValue(nearby.metrics.line)
-                        .accessibilityIdentifier("nearby.transport.metrics")
-                }
-            }
-            .font(.callout)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Service details")
-            .accessibilityValue("Bonjour \(nearby.serviceType) named \(nearby.macName); port \(nearby.port.map(String.init) ?? "none"); Mac id \(nearby.fingerprint); TLS 1.2 \(nearby.cipherSuite); transport \(nearby.metrics.line)")
-            Text("Proposal nearby-v1 — not yet a published contract. Captures are kept in memory only (durable: false).")
-                .font(.caption2).foregroundStyle(.secondary)
         }
+    }
+
+    /// What the switch means now. `status` is the listener's own line: only a
+    /// failure is told, and its wording is in Details.
+    static func connectionText(on: Bool, status: String, macName: String) -> String {
+        if on { return "Your iPad or iPhone can find this Mac on the local network as “\(macName)”. Only devices you pair can send to it." }
+        if status.hasPrefix("listener") { return "FlashTeX could not start listening. Check that Local Network is allowed for FlashTeX in System Settings › Privacy & Security, then turn this on again." }
+        return "This Mac is not visible to your iPad or iPhone. Turn this on, or show a pairing code, to connect one."
     }
 
     // MARK: pairing flow
 
     private var pairingSection: some View {
         VStack(alignment: .leading, spacing: DS.Space.m) {
-            Text("Pair a companion").font(.headline)
+            Text("Pair an iPad or iPhone").font(.headline)
             statusRow
             if let step = controller.phase.step {
                 PairingStepIndicator(step: step)
@@ -466,7 +452,7 @@ struct NearbyFlowView: View {
             switch controller.phase {
             case .codeShown(let a), .verifying(let a):
                 codeRow(a, verifying: { if case .verifying = controller.phase { return true }; return false }())
-                Text("Enter this code on the companion while “\(nearby.macName)” is selected. The code is valid for one pairing.")
+                Text("On the iPad or iPhone, choose “\(nearby.macName)”, then scan or type this code. It pairs one device.")
                     .font(.caption).foregroundStyle(.secondary)
             case .interrupted(let a, _, _):
                 interruptedRow(a)
@@ -501,7 +487,7 @@ struct NearbyFlowView: View {
                 .accessibilityValue(controller.phase.accessibilityValue())
                 .accessibilityIdentifier("nearby.pairing.receiving")
                 HStack {
-                    Text("Cancel closes the companion's session; it can resend with the same capture_id.")
+                    Text("If you cancel, the device can send it again.")
                         .font(.caption2).foregroundStyle(.secondary)
                     Spacer()
                     Button("Cancel") { controller.cancel() }
@@ -513,7 +499,7 @@ struct NearbyFlowView: View {
             case .off, .advertising:
                 HStack {
                     showCodeButton(title: "Show Pairing Code")
-                    Text("A QR code to scan (or a code to type), valid for \(Int(Pairing.codeLifetime)) s; starts advertising if needed.")
+                    Text("Lets nearby devices connect and shows a code to scan or type, valid for \(Int(Pairing.codeLifetime)) seconds.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -567,7 +553,7 @@ struct NearbyFlowView: View {
             .keyboardShortcut(.defaultAction)
             .focused($focus, equals: .showCode)
             .disabled(!controller.phase.canShowCode())
-            .accessibilityHint("Shows a QR code to scan with the companion, and the same code as text; starts advertising if needed.")
+            .accessibilityHint("Shows a QR code to scan, and the same code as text. Nearby devices can then connect.")
             .accessibilityIdentifier("nearby.pairing.show")
     }
 
@@ -675,10 +661,10 @@ struct NearbyFlowView: View {
 
     private var pairedSection: some View {
         VStack(alignment: .leading, spacing: DS.Space.s) {
-            Text("Paired companions").font(.headline)
+            Text("Paired devices").font(.headline)
             if nearby.pairs.isEmpty {
                 Text("None yet.").font(.callout).foregroundStyle(.secondary)
-                    .accessibilityLabel("Paired companions: none yet")
+                    .accessibilityLabel("Paired devices: none yet")
             } else {
                 ForEach(nearby.pairs) { pair in
                     let connected = nearby.connectedPairIds.contains(pair.pairId)
@@ -692,8 +678,8 @@ struct NearbyFlowView: View {
                                         .background(DS.Colors.severitySuccess.opacity(DS.State.badgeFillOpacity), in: Capsule())
                                 }
                             }
-                            Text("\(pair.pairId) · paired \(pair.createdAt.formatted(date: .abbreviated, time: .shortened))"
-                                 + (pair.lastSeenAt.map { " · seen \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""))
+                            Text("Paired \(pair.createdAt.formatted(date: .abbreviated, time: .shortened))"
+                                 + (pair.lastSeenAt.map { " · last seen \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         .accessibilityElement(children: .ignore)
@@ -710,7 +696,7 @@ struct NearbyFlowView: View {
                         .labelsHidden()
                         .fixedSize()
                         .accessibilityLabel("Permission for \(pair.companionName)")
-                        .accessibilityHint("Captures allowed, or view only: a view-only companion's captures are refused with capture_not_permitted.")
+                        .accessibilityHint("Captures allowed, or view only: nothing a view-only device sends is accepted.")
                         .accessibilityIdentifier("nearby.device.\(pair.pairId).permission")
                         Button("Forget") { controller.forget(pairId: pair.pairId) }
                             .accessibilityLabel("Forget \(pair.companionName)")
@@ -719,8 +705,19 @@ struct NearbyFlowView: View {
                     }
                 }
             }
-            Text("Keys live in \(nearby.store.url.path) (mode 0600), not the Keychain.")
-                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: captures
+
+    /// The captures themselves are the Captures panel's.
+    private var capturesSection: some View {
+        HStack {
+            Text("What your devices send appears in the Captures panel.")
+                .font(.callout).foregroundStyle(.secondary)
+            Spacer()
+            Button("Show Captures") { model.captureInboxVisible = true }
+                .accessibilityIdentifier("nearby.captures.show")
         }
     }
 
@@ -730,14 +727,16 @@ struct NearbyFlowView: View {
     /// window's Tab order (`PanelFocusOrder`, checked by the accessibility tests).
     private func refusedSection(_ e: NearbyState.ReceiveError) -> some View {
         VStack(alignment: .leading, spacing: DS.Space.xs) {
-            Text("Refused capture").font(.headline).foregroundStyle(DS.Colors.severityError)
-            Text(e.summary).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+            Text("A capture was refused").font(.headline).foregroundStyle(DS.Colors.severityError)
+            Text(e.message).font(.callout).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityLabel("Last refused capture")
-                .accessibilityValue(e.summary)
+                .accessibilityValue(e.message)
                 .accessibilityIdentifier("nearby.refused.last")
             HStack {
-                Text("\(nearby.receiveErrors.count) refusal(s), \(nearby.duplicateCaptureCount) duplicate(s) acknowledged")
-                    .font(.caption).foregroundStyle(.secondary)
+                if nearby.receiveErrors.count > 1 {
+                    Text("\(nearby.receiveErrors.count) refused in all").font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("Clear") { nearby.clearReceiveErrors() }
                     .accessibilityLabel("Clear refused captures")
@@ -746,11 +745,45 @@ struct NearbyFlowView: View {
         }
     }
 
-    // MARK: activity
+    // MARK: details
+
+    /// For finding out why a device does not connect: the service as the
+    /// network sees it, each capture's record, where the keys are, the log.
+    private var detailsSection: some View {
+        DisclosureGroup("Details", isExpanded: $showsDetails) {
+            VStack(alignment: .leading, spacing: DS.Space.m) {
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: DS.Space.l, verticalSpacing: DS.Space.xxs) {
+                    detail("Status", nearby.status)
+                    detail("Bonjour", "\(nearby.serviceType) “\(nearby.macName)”")
+                    detail("Port", nearby.port.map(String.init) ?? "none")
+                    detail("Mac id", nearby.fingerprint)
+                    detail("Security", "TLS 1.2, \(nearby.cipherSuite)")
+                    detail("Traffic", nearby.metrics.line)
+                    detail("Keys", nearby.store.url.path)
+                    detail("Resent", "\(nearby.duplicateCaptureCount)")
+                    if let e = nearby.lastReceiveError { detail("Refused", e.summary) }
+                }
+                .font(.caption)
+                CapturesSection(inbox: model.nearbyInbox, bridgeCaptures: model.bridgeCaptures,
+                                lastCaptureId: nearby.lastReceivedCaptureId)
+                logSection
+            }
+            .padding(.top, DS.Space.s)
+        }
+        .accessibilityIdentifier("nearby.details")
+    }
+
+    private func detail(_ name: String, _ value: String) -> some View {
+        GridRow {
+            Text(name).foregroundStyle(.secondary)
+            Text(value).textSelection(.enabled).lineLimit(2).truncationMode(.middle)
+        }
+        .accessibilityElement(children: .combine)
+    }
 
     private var logSection: some View {
         VStack(alignment: .leading, spacing: DS.Space.xs) {
-            Text("Activity").font(.headline)
+            Text("Activity").font(.caption).foregroundStyle(.secondary)
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Size.hairline) {
                     ForEach(Array(nearby.log.suffix(30).enumerated()), id: \.offset) { _, line in
@@ -840,7 +873,7 @@ struct CapturesSection: View {
     var body: some View {
         let rows = rows
         VStack(alignment: .leading, spacing: DS.Space.xs) {
-            Text("Received captures").font(.headline)
+            Text("Received").font(.caption).foregroundStyle(.secondary)
             Text("Last capture id: \(lastId)")
                 .font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                 .accessibilityLabel("Last capture id")
