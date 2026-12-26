@@ -1767,12 +1767,11 @@ final class CompletionTests: XCTestCase {
     // MARK: keystroke path cost on the sample document
 
     private static let demo: String = {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Samples/demo.tex")
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/completion-notebook.tex")
         return try! String(contentsOf: url, encoding: .utf8)
     }()
 
-    /// The synchronous candidate scan on `Samples/demo.tex` stays under 2 ms on
+    /// The synchronous candidate scan on `Fixtures/completion-notebook.tex` stays under 2 ms on
     /// the main thread in every context (the popup computes off-main anyway).
     @MainActor
     func testCandidateComputationOnDemoTexStaysUnderTwoMilliseconds() throws {
@@ -1788,7 +1787,7 @@ final class CompletionTests: XCTestCase {
         for (name, insert) in cases {
             let text = ns.replacingCharacters(in: NSRange(location: endDoc.location, length: 0), with: insert + "\n")
             let caret = endDoc.location + (insert as NSString).length
-            if name != "reference" { // demo.tex has no labels
+            if name != "reference" { // the text has no labels
                 XCTAssertFalse(Completion.suggestions(in: text, caretUTF16: caret, metadata: metadata).isEmpty, name)
             }
             var best = Double.infinity, total = 0.0
@@ -1805,12 +1804,12 @@ final class CompletionTests: XCTestCase {
             // A budget for this machine's speed (CI measured 2.9 ms on a shared
             // runner, merge group 36875650932): reported everywhere, gating only
             // where the speed is known and the machine is not loaded.
-            TimingBudget.assertWithin(avg, 2.0, "\(name) completion on demo.tex (\(text.utf8.count) B), average of \(iterations)")
+            TimingBudget.assertWithin(avg, 2.0, "\(name) completion on completion-notebook.tex (\(text.utf8.count) B), average of \(iterations)")
         }
-        print("completion on demo.tex (\(demo.utf8.count) B, main thread, avg of 50): " + report.joined(separator: "; "))
+        print("completion on completion-notebook.tex (\(demo.utf8.count) B, main thread, avg of 50): " + report.joined(separator: "; "))
     }
 
-    /// With the list open, each keystroke on demo.tex costs the editor's own
+    /// With the list open, each keystroke on completion-notebook.tex costs the editor's own
     /// insertion plus a text copy and an enqueue; the scan runs off-main.
     @MainActor
     func testKeystrokeThroughOpenListOnDemoTexDoesNotScanOnMain() async throws {
@@ -1844,7 +1843,7 @@ final class CompletionTests: XCTestCase {
             try await waitUntil("narrowed to \(expected)") { tv.session?.range.length == (expected as NSString).length && tv.session?.items.first?.label == "\\subsection{...}" }
         }
         let maxKeystroke = keystrokeMs.max()!, bestKeystroke = keystrokeMs.min()!
-        print("keystroke through open list on demo.tex: best \(String(format: "%.3f", bestKeystroke)) ms, max \(String(format: "%.3f", maxKeystroke)) ms, all \(keystrokeMs.map { String(format: "%.3f", $0) }); first off-main scan \(String(format: "%.3f", firstCompute)) ms; last \(String(format: "%.3f", tv.lastOutcome?.computeMs ?? -1)) ms")
+        print("keystroke through open list on completion-notebook.tex: best \(String(format: "%.3f", bestKeystroke)) ms, max \(String(format: "%.3f", maxKeystroke)) ms, all \(keystrokeMs.map { String(format: "%.3f", $0) }); first off-main scan \(String(format: "%.3f", firstCompute)) ms; last \(String(format: "%.3f", tv.lastOutcome?.computeMs ?? -1)) ms")
         key(tv, "\r", code: 36)
         XCTAssertTrue(tv.string.contains("\\subsection{}\n\\end{document}"))
         XCTAssertNil(tv.session)

@@ -48,8 +48,7 @@ enum TimingGate {
 @MainActor
 final class CompletionLatencyTests: XCTestCase {
     private static let demo: String = {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Samples/demo.tex")
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/completion-notebook.tex")
         return try! String(contentsOf: url, encoding: .utf8)
     }()
 
@@ -106,7 +105,7 @@ final class CompletionLatencyTests: XCTestCase {
         var summary: String { String(format: "best %.2f / median %.2f / max %.2f ms", best, median, worst) }
     }
 
-    /// Places `\s` before `\end{document}` of demo.tex and the caret after it.
+    /// Places `\s` before `\end{document}` of completion-notebook.tex and the caret after it.
     private func resetProbe() -> Int {
         let demo = Self.demo as NSString
         let endDoc = demo.range(of: "\\end{document}").location
@@ -183,7 +182,7 @@ final class CompletionLatencyTests: XCTestCase {
         }
         XCTAssertEqual(tv.scheduler.statistics.refusedStale, 0, "every delivered outcome was current")
         XCTAssertEqual(tv.scheduler.statistics.delivered, iterations * 2)
-        print("completion latency on demo.tex (\(Self.demo.utf8.count) B, best of \(iterations), 1-min load \(String(format: "%.1f", load))): "
+        print("completion latency on completion-notebook.tex (\(Self.demo.utf8.count) B, best of \(iterations), 1-min load \(String(format: "%.1f", load))): "
               + "pickup ⌃Space→list \(pickup.summary); narrow key→list \(narrow.summary); "
               + "arrow ↓→selection \(arrow.summary); Return→inserted \(accept.summary); "
               + "pickup breakdown: keystroke on main \(keystroke.summary); queue wait \(queued.summary); off-main scan \(compute.summary); "

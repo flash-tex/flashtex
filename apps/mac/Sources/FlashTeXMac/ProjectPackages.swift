@@ -12,11 +12,12 @@ import FlashTeXProtocol
 /// project-files helper's `resolve_packages`, which answers from the
 /// manifest's local libraries and the per-user package cache without
 /// touching the network. What is neither there is, under the manifest's
-/// `fetch` policy, the subject of ONE consent sheet per project listing what
-/// would be fetched from where — Fetch, Not now, Never for this project —
-/// and nothing is ever fetched without it (`fetch = "always"` is the
-/// remembered answer of an earlier sheet, written when "Remember" was
-/// ticked). Resolved files reach the compiler as documents at
+/// `fetch` policy, offered in one banner over the editor (Fetch, Details…,
+/// Not Now); Details… and Fetch Missing Packages… open the sheet that lists
+/// what would be fetched from where, with Never for this project. Nothing
+/// opens by itself, and nothing is ever fetched without an answer (`fetch =
+/// "always"` is the remembered answer of an earlier sheet, written when
+/// "Remember" was ticked). Resolved files reach the compiler as documents at
 /// `packages/<name>/<file>` (ProjectDocuments.implicitClosureDocuments, the
 /// direct route) and show under the sidebar's Packages group; a delivery
 /// bumps `revision` and the engine compiles again (`recompile`).
@@ -33,7 +34,7 @@ import FlashTeXProtocol
 /// (`engineV3Documents`): an unpinned cached copy never shadows TeX Live.
 /// Under the new engine nothing is sent to the package source before
 /// consent: a missing package is looked up in the libraries and the cache
-/// (offline), and the sheet offers it by name; its description is asked
+/// (offline), and the banner offers it by name; its description is asked
 /// for only on Look Up, and its files only on Fetch (or `fetch = "always"`).
 ///
 /// Attached to the model as an associated object (`model.projectPackages`),
@@ -73,8 +74,15 @@ final class ProjectPackagesState {
         var files: [ProjectDocuments.ImplicitDocument]
     }
 
-    /// The sheet is up (ContentView attaches it).
+    /// The sheet is up (ContentView attaches it): only ever because the user asked.
     var shown = false
+    /// The user asked for the sheet (the menu, a Problems row): it opens
+    /// once there is something to offer. A compile only fills the banner.
+    @ObservationIgnored private var sheetAsked = false
+    /// Why the last Fetch did not bring everything (the banner says so).
+    private(set) var failure: String?
+    /// Something for the banner to say; the sheet says it when it is up.
+    var bannerShown: Bool { !shown && (!offers.isEmpty || failure != nil) }
     /// "Remember: fetch without asking for this project" (writes `fetch = "always"`).
     var remember = false
     private(set) var offers: [Offer] = []
@@ -233,7 +241,7 @@ final class ProjectPackagesState {
         declined.subtract(names)
         for name in names { unavailable[name] = nil }
         if manifestFetch == "never" || manifestSource == "none" {
-            model.navigationNote = "\(ProjectManifest.fileName) says [packages] fetch = \"\(manifestFetch)\", source = \"\(manifestSource)\": nothing is fetched for this project (edit the manifest to change that)."
+            model.navigationNote = "Fetching packages is turned off for this project (the [packages] settings in \(ProjectManifest.fileName))."
             return
         }
         let pending = Set(offers.map(\.name))
@@ -246,7 +254,7 @@ final class ProjectPackagesState {
         }
         if wanted.allSatisfy(pending.contains) { shown = true; return }
         let todo = wanted.filter { !pending.contains($0) }
-        spawn { await $0.resolveForEngineV3(todo) }
+        spawn { await $0.resolveAsked(todo) }
     }
 
     /// Called from the engine's DONE with its rows (`diagnostics`):
@@ -263,6 +271,7 @@ final class ProjectPackagesState {
         guard let projectRoot = model.project.projectRoot else { return }
         if root != projectRoot { reset(for: projectRoot) }
         if holdWhileTyping(found, engineV3: true) { return }
+        withdrawOffers(except: found)
         let pending = Set(offers.map(\.name))
         let names = found.filter { name in
             delivered[name] == nil && unavailable[name] == nil && !declined.contains(name) && !inFlight.contains(name) && !pending.contains(name)
@@ -271,12 +280,23 @@ final class ProjectPackagesState {
         spawn { await $0.resolveForEngineV3(names) }
     }
 
+    /// What this compile no longer misses is not offered any more (its
+    /// `\usepackage` is gone, or the file is there now). Not under an open
+    /// sheet or a running fetch; a pin's offer stays, TeX never misses it.
+    private func withdrawOffers(except found: [String]) {
+        guard !shown, !applying else { return }
+        if offers.contains(where: { engineV3Missing.contains($0.name) && !found.contains($0.name) }) {
+            offers.removeAll { engineV3Missing.contains($0.name) && !found.contains($0.name) }
+        }
+        if found.isEmpty, failure != nil { failure = nil }
+    }
+
     // MARK: the grace period while a name is being typed
 
     /// A compile while the caret is in a `\usepackage{…}` (or `\documentclass`,
     /// `\RequirePackage`, `\input`, `\includegraphics`, …) argument edited
     /// less than `graceDelay` ago names a half-typed package (`a` on the way
-    /// to `amsmath`): the sheet and the not-found underline wait. They come
+    /// to `amsmath`): the banner and the not-found underline wait. They come
     /// once that argument has gone `graceDelay` without an edit, at once when
     /// the caret leaves it, on ⌘B or ⌘S, and through Fetch Missing Packages…
     /// as before. Compiling and the preview are unaffected; both engines
@@ -426,6 +446,7 @@ final class ProjectPackagesState {
         errorDetails = nil
         declined = []
         unavailable = [:]
+        failure = nil
         if !offers.isEmpty { shown = true; return }
         let names = model.engineV3Problems.unresolvedPackages.filter { delivered[$0] == nil && !inFlight.contains($0) }
         guard !names.isEmpty else {
@@ -433,9 +454,18 @@ final class ProjectPackagesState {
             return
         }
         if manifestFetch == "never" || manifestSource == "none" {
-            model.navigationNote = "\(ProjectManifest.fileName) says [packages] fetch = \"\(manifestFetch)\", source = \"\(manifestSource)\": nothing is fetched for this project (edit the manifest to change that)."
+            model.navigationNote = "Fetching packages is turned off for this project (the [packages] settings in \(ProjectManifest.fileName))."
         }
-        spawn { await $0.resolveForEngineV3(names) }
+        spawn { await $0.resolveAsked(names) }
+    }
+
+    /// The user's own request: the sheet opens for what needs an answer, and
+    /// a failure is told.
+    private func resolveAsked(_ names: [String]) async {
+        sheetAsked = true
+        await resolveForEngineV3(names)
+        if sheetAsked, offers.isEmpty { failure = note }
+        sheetAsked = false
     }
 
     /// Starts a resolution unless the window's model is gone by the time it
@@ -488,6 +518,8 @@ final class ProjectPackagesState {
         declined = []
         inFlight = []
         shown = false
+        sheetAsked = false
+        failure = nil
         remember = false
         note = nil
         errorDetails = nil
@@ -584,9 +616,15 @@ final class ProjectPackagesState {
                 revision += 1
                 recompile()
             }
-            if !offers.isEmpty, !consent { shown = true }
+            if !consent { showSheetIfAsked() }
             return true
         }
+    }
+
+    private func showSheetIfAsked() {
+        guard sheetAsked, !offers.isEmpty else { return }
+        sheetAsked = false
+        shown = true
     }
 
     private func recompile() {
@@ -598,7 +636,7 @@ final class ProjectPackagesState {
 
     /// Packages the new engine's TeX reported missing: the libraries and the
     /// cache first (offline). What is in neither is offered by name in the
-    /// sheet (`fetch = "ask"`): nothing about it leaves this Mac until the
+    /// banner (`fetch = "ask"`): nothing about it leaves this Mac until the
     /// user asks (Look Up) or agrees (Fetch). `fetch = "always"` is the
     /// manifest's standing consent: fetched at once. `never` and `source =
     /// "none"`: the offline answer stands.
@@ -611,7 +649,7 @@ final class ProjectPackagesState {
         offerByName(names.filter { delivered[$0] == nil && !declined.contains($0) })
     }
 
-    /// Name-only offers: the sheet shows them, nothing has been sent anywhere.
+    /// Name-only offers: the banner shows them, nothing has been sent anywhere.
     private func offerByName(_ names: [String]) {
         guard !names.isEmpty else { return }
         let source = manifestSource == "ctan" ? "https://mirrors.ctan.org/" : manifestSource
@@ -619,7 +657,7 @@ final class ProjectPackagesState {
             unavailable[name] = nil // the offline answer ("not cached") is not the source's
             offers.append(Offer(name: name, version: nil, sourceURL: source, files: [], lookedUp: false))
         }
-        shown = true
+        showSheetIfAsked()
     }
 
     /// Look Up (the sheet): asks the source to describe the name-only
@@ -755,7 +793,7 @@ final class ProjectPackagesState {
         return engineV3Holding
     }
 
-    // MARK: the sheet's three answers
+    // MARK: the answers
 
     /// Fetch: the helper fetches every offered package into the cache (the
     /// consent), the files join the next compile; "Remember" writes
@@ -768,12 +806,14 @@ final class ProjectPackagesState {
         let names = offers.map(\.name)
         let before = delivered.count
         note = nil
+        failure = nil
         errorDetails = nil
         let replySucceeded = await resolve(names, consent: true)
         let failed = names.filter { delivered[$0] == nil }
-        if !replySucceeded { return false }
+        if !replySucceeded { failure = note; return false }
         if !failed.isEmpty {
             note = failed.map { "\($0): \(unavailable[$0] ?? "not fetched")" }.joined(separator: "\n")
+            failure = note
             return false
         }
         offers = []
@@ -787,6 +827,8 @@ final class ProjectPackagesState {
 
     /// Not now: nothing fetched, not asked again this session.
     func notNow() {
+        failure = nil
+        guard !offers.isEmpty else { shown = false; return } // (only a failure to dismiss)
         declined.formUnion(offers.map(\.name))
         offers = []
         shown = false
@@ -801,7 +843,7 @@ final class ProjectPackagesState {
         declined.formUnion(offers.map(\.name))
         offers = []
         let ok = await writePolicy(fetch: "never")
-        if ok { shown = false; model.navigationNote = "\(ProjectManifest.fileName): [packages] fetch = \"never\" — nothing is fetched for this project" }
+        if ok { shown = false; model.navigationNote = "FlashTeX will not fetch packages for this project (\(ProjectManifest.fileName))" }
         return ok
     }
 
@@ -884,10 +926,63 @@ extension ShellModel {
     }
 }
 
+// MARK: - the banner
+
+/// Over the editor while a package the document uses is not on this Mac:
+/// which, and the button that gets it. Nothing is asked of the source until
+/// Fetch is clicked; Details… opens the sheet.
+struct MissingPackagesBanner: View {
+    @Environment(ShellModel.self) var model
+
+    static func headline(_ names: [String]) -> String {
+        names.count == 1 ? "The package \(names[0]) is not on this Mac."
+            : "\(names.count) packages are not on this Mac: \(names.joined(separator: ", "))."
+    }
+
+    var body: some View {
+        let state = model.projectPackages
+        if state.bannerShown {
+            let offers = state.offers
+            let source = offers.first?.sourceLabel ?? ""
+            let title = offers.isEmpty ? "A package could not be fetched." : Self.headline(offers.map(\.name))
+            HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
+                Image(systemName: "shippingbox").foregroundStyle(DS.Colors.textSecondary).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: DS.Space.xs) {
+                    Text(title).font(DS.Fonts.secondary.weight(.semibold)).lineLimit(2)
+                    if let failure = state.failure {
+                        Text(failure).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityWarning)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 0)
+                if !offers.isEmpty {
+                    Button(state.applying ? "Fetching…" : "Fetch from \(source)") { Task { await state.fetch() } }
+                        .ideDefault()
+                        .disabled(state.applying)
+                        .help("Downloads the package's LaTeX files to this Mac and compiles again")
+                        .accessibilityIdentifier("editor.packages.fetch")
+                    Button("Details…") { state.shown = true }
+                        .ideSecondary()
+                        .disabled(state.applying)
+                }
+                Button(offers.isEmpty ? "Dismiss" : "Not Now") { state.notNow() }
+                    .ideSecondary()
+                    .disabled(state.applying)
+                    .help("File › Fetch Missing Packages… asks again")
+            }
+            .padding(DS.Space.m)
+            .background(DS.Colors.surfaceSecondary)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(title)
+            .accessibilityIdentifier("editor.packages")
+        }
+    }
+}
+
 // MARK: - the consent sheet
 
-/// One sheet per project: what would be fetched, from where, and the three
-/// answers. Never shown for a `fetch = "always"` project (the answer is
+/// What would be fetched, from where, and the three answers; opened by the
+/// banner's Details…, a Problems row or Fetch Missing Packages…. Never shown for a `fetch = "always"` project (the answer is
 /// remembered) and never fetches on its own.
 struct ProjectPackagesSheet: View {
     @Environment(ShellModel.self) var model
@@ -900,7 +995,7 @@ struct ProjectPackagesSheet: View {
         let sources = Set(offers.map(\.sourceLabel)).sorted().joined(separator: ", ")
         VStack(alignment: .leading, spacing: DS.Space.l) {
             Text("Fetch Missing Packages").font(.title2.bold())
-            Text("The document uses \(offerCount) package\(offerCount == 1 ? "" : "s") that \(offerCount == 1 ? "is" : "are") not in this project, a local library or the package cache. FlashTeX can fetch the LaTeX source files below from \(sources.isEmpty ? "the source" : sources) into the per-user cache. Nothing is fetched until you say so, and nothing fetched is ever executed outside the typesetter.")
+            Text("The document uses \(offerCount) package\(offerCount == 1 ? "" : "s") that \(offerCount == 1 ? "is" : "are") not on this Mac. FlashTeX can download the LaTeX files from \(sources.isEmpty ? "the source" : sources) and keep them for your other projects too. Nothing is downloaded until you click Fetch.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: DS.Space.s) {
                 ForEach(offers, id: \.name) { offer in
@@ -911,7 +1006,7 @@ struct ProjectPackagesSheet: View {
                             if offer.lookedUp {
                                 Text(offer.sourceURL).font(DS.Fonts.monoSecondary).foregroundStyle(DS.Colors.textSecondary).lineLimit(1).truncationMode(.middle)
                             } else {
-                                Text("Not looked up: nothing has been sent to \(offer.sourceLabel) yet").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                                Text("Nothing has been sent to \(offer.sourceLabel) yet").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                             }
                         }
                     }
@@ -928,8 +1023,9 @@ struct ProjectPackagesSheet: View {
                     .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityWarning).fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Unavailable: " + state.unavailable.keys.sorted().joined(separator: ", "))
             }
-            Toggle("Remember: fetch without asking for this project (writes fetch = \"always\" to \(file))", isOn: $state.remember)
+            Toggle("Always fetch missing packages for this project", isOn: $state.remember)
                 .font(DS.Fonts.secondary)
+                .help("Saved in the project's \(file)")
                 .accessibilityIdentifier("project.packages.remember")
             if let note = state.note {
                 VStack(alignment: .leading, spacing: DS.Space.xs) {
@@ -949,7 +1045,7 @@ struct ProjectPackagesSheet: View {
             }
             HStack {
                 Button("Never for This Project") { Task { await state.never() } }
-                    .accessibilityHint("Writes fetch = \"never\" to \(file); FlashTeX will not ask again and fetches nothing for this project.")
+                    .accessibilityHint("FlashTeX will not ask again and fetches nothing for this project.")
                     .accessibilityIdentifier("project.packages.never")
                 Spacer()
                 if state.offers.contains(where: { !$0.lookedUp }) {

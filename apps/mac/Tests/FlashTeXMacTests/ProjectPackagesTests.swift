@@ -129,9 +129,10 @@ final class ProjectPackagesTests: XCTestCase {
         // The compile reports two missing packages: one offline resolve, no
         // request to the source, the sheet offering them by name.
         compiled(model, unresolved: ["cancel", "siunitx"])
-        try await settle { state.shown }
+        try await settle { state.bannerShown }
         XCTAssertEqual(offline, [["cancel", "siunitx"]])
         XCTAssertTrue(calls.isEmpty, "ask never fetches by itself, nor asks the source")
+        XCTAssertFalse(state.shown, "no sheet over the document unasked")
         XCTAssertEqual(state.offers.map(\.name), ["cancel", "siunitx"])
         XCTAssertEqual(state.offers[0].summary, "cancel")
         XCTAssertEqual(state.offers[0].sourceLabel, "CTAN")
@@ -185,7 +186,7 @@ final class ProjectPackagesTests: XCTestCase {
             return .success(self.resolvePayload(names.map { self.needsConsent($0) }))
         }
         compiled(model, unresolved: ["mathrsfs"])
-        try await settle { state.shown }
+        try await settle { state.bannerShown }
 
         let task = Task { await state.fetch() }
         await fulfillment(of: [started], timeout: 1)
@@ -214,7 +215,7 @@ final class ProjectPackagesTests: XCTestCase {
             return .success(self.resolvePayload(names.map { self.needsConsent($0) }))
         }
         compiled(model, unresolved: ["mathrsfs"])
-        try await settle { state.shown }
+        try await settle { state.bannerShown }
         let priorFailure = await state.resolve(["other"], consent: true)
         XCTAssertFalse(priorFailure)
         XCTAssertEqual(state.errorDetails, "background resolve failed")
@@ -247,7 +248,7 @@ final class ProjectPackagesTests: XCTestCase {
             return .success(ProjectFilesV1.SetPackages(path: root.appendingPathComponent("flashtex.toml").path, exists: true, changed: true, text: text))
         }
         compiled(model, unresolved: ["cancel"])
-        try await settle { state.shown }
+        try await settle { state.bannerShown }
         XCTAssertEqual(offline.count, 1)
         state.notNow()
         XCTAssertFalse(state.shown)
@@ -283,7 +284,7 @@ final class ProjectPackagesTests: XCTestCase {
         }
         state.resolver = { _, names, _ in .success(self.resolvePayload(names.map { self.needsConsent($0) })) }
         compiled(model, unresolved: ["cancel"])
-        try await settle { state.shown }
+        try await settle { state.bannerShown }
         _ = await model.project.openDocument("flashtex.toml")
         model.project.switchDocument(to: "flashtex.toml")
         model.updateActiveText("[packages]\nfetch = \"ask\"\n# mine, unsaved\n")
@@ -314,7 +315,7 @@ final class ProjectPackagesTests: XCTestCase {
             return .success(ProjectFilesV1.SetPackages(path: root.appendingPathComponent("flashtex.toml").path, exists: true, changed: true, text: "[packages]\nfetch = \"\(fetch ?? "")\"\n"))
         }
         compiled(asked, unresolved: ["cancel"])
-        try await settle { s2.shown }
+        try await settle { s2.bannerShown }
         s2.remember = true
         let fetchedOK = await s2.fetch()
         XCTAssertTrue(fetchedOK, s2.note ?? "")
@@ -358,7 +359,7 @@ final class ProjectPackagesTests: XCTestCase {
             return .success(self.resolvePayload(["{\"name\":\"lipsum\",\"status\":\"not_available\",\"reason\":\"needs docstrip: lipsum ships only lipsum.dtx, lipsum.ins\"}"]))
         }
         compiled(model, unresolved: ["lipsum"])
-        try await settle { state.shown }
+        try await settle { state.bannerShown }
         let looked = await state.lookUp()
         XCTAssertTrue(looked, state.note ?? "")
         XCTAssertEqual(online, 1)
@@ -380,7 +381,7 @@ final class ProjectPackagesTests: XCTestCase {
             return .success(self.resolvePayload(names.map { self.needsConsent($0) }))
         }
         compiled(model, unresolved: ["mathrsfs"])
-        try await settle { state.shown }
+        try await settle { state.bannerShown }
 
         let fetched = await state.fetch()
         XCTAssertFalse(fetched)
@@ -388,6 +389,32 @@ final class ProjectPackagesTests: XCTestCase {
         XCTAssertEqual(state.errorDetails, raw)
         XCTAssertFalse(state.note?.contains(raw) == true)
         XCTAssertEqual(state.offers.map(\.name), ["mathrsfs"], "failed offers remain available for retry")
+        XCTAssertTrue(state.bannerShown)
+        XCTAssertEqual(state.failure, state.note, "the banner says why")
+    }
+
+    /// The banner follows the document: a package it no longer loads is not
+    /// offered, and only asking opens the sheet.
+    func testTheBannerGoesWithThePackageAndOnlyAskingOpensTheSheet() async throws {
+        let model = try project(fetch: "ask")
+        let state = model.projectPackages
+        compiled(model, unresolved: ["cancel"])
+        try await settle { state.bannerShown }
+        compiled(model, unresolved: [])
+        XCTAssertFalse(state.bannerShown, "the \\usepackage is gone")
+        compiled(model, unresolved: ["cancel"])
+        try await settle { state.bannerShown }
+        XCTAssertFalse(state.shown)
+        state.presentFetch(["cancel"]) // a Problems row's Fetch
+        XCTAssertTrue(state.shown)
+        XCTAssertFalse(state.bannerShown, "the sheet says it now")
+        state.notNow()
+        XCTAssertFalse(state.bannerShown)
+        state.presentFetch(["siunitx"])
+        try await settle { state.shown }
+        XCTAssertEqual(state.offers.map(\.name), ["siunitx"])
+        XCTAssertEqual(MissingPackagesBanner.headline(["a"]), "The package a is not on this Mac.")
+        XCTAssertEqual(MissingPackagesBanner.headline(["a", "b"]), "2 packages are not on this Mac: a, b.")
     }
 
     func testSuccessfulResolveClearsPreviousErrorDetails() async throws {

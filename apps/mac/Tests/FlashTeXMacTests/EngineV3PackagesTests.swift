@@ -238,7 +238,7 @@ final class EngineV3PackagesTests: XCTestCase {
         let s = m.engineV3
         let state = m.projectPackages
         try await EngineV3TestHost.awaitReady(s)
-        try await waitUntil("the sheet", timeout: 60) { state.shown }
+        try await waitUntil("the banner", timeout: 60) { state.bannerShown }
         let row = try XCTUnwrap(m.engineV3Diagnostics.first { ProjectPackagesState.texMissingFile(in: $0.message) == "fxpkgtest.sty" },
                                 "\(m.engineV3Diagnostics.map(\.message))")
         // DiagnosticsListView's condition for the row's "Create fxpkgtest.sty" and "Fetch fxpkgtest…".
@@ -308,7 +308,7 @@ final class EngineV3PackagesTests: XCTestCase {
         XCTAssertEqual(state.engineV3Preparations, 1)
         XCTAssertEqual(state.engineV3Failures, 0, state.status)
         XCTAssertEqual(state.engineV3Documents().map(\.path), ["packages/mylib/mylib.sty"])
-        try await waitUntil("the pin's offer", timeout: 10) { state.shown }
+        try await waitUntil("the pin's offer", timeout: 10) { state.bannerShown }
         XCTAssertEqual(state.offers.map(\.name), ["lipsum"])
         XCTAssertFalse(state.offers[0].lookedUp, "the source was not asked")
         XCTAssertTrue(state.unavailable.isEmpty, "a request to the missing archive would have made it unavailable: \(state.unavailable)")
@@ -494,14 +494,14 @@ final class EngineV3PackagesTests: XCTestCase {
             return .success(Self.reply(packages: p))
         }
         state.noteCompileResult(diagnostics: [Self.texMissing("myprivateclass.cls"), Self.texMissing("mytypo.sty")])
-        try await waitUntil("the sheet", timeout: 5) { state.shown }
+        try await waitUntil("the banner", timeout: 5) { state.bannerShown }
         XCTAssertEqual(offline, [["myprivateclass", "mytypo"]])
         XCTAssertTrue(online.isEmpty, "nothing left the machine: \(online)")
         XCTAssertEqual(state.offers.map(\.name), ["myprivateclass", "mytypo"])
         XCTAssertTrue(state.offers.allSatisfy { !$0.lookedUp && $0.version == nil })
         XCTAssertEqual(state.offers[0].sourceLabel, "CTAN")
         // The same compile result again: not asked again.
-        state.noteCompileResult(diagnostics: [Self.texMissing("mytypo.sty")])
+        state.noteCompileResult(diagnostics: [Self.texMissing("myprivateclass.cls"), Self.texMissing("mytypo.sty")])
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertTrue(online.isEmpty)
 
