@@ -328,6 +328,11 @@ struct Writer<'a> {
     bop_eop: HashMap<usize, u32>,
     /// Pages' content streams made ahead ([`Writer::prepare_pages`]).
     prepared: HashMap<usize, Prepared>,
+    /// The ICC profile streams written, by their checksum
+    /// ([`icc_checksum`]): pdfcolor.c's `iccp_load_profile` finds a
+    /// profile it has already defined (`compare_iccbased`) and uses it
+    /// again.
+    icc: HashMap<[u8; 16], u32>,
 }
 
 /// A page's content stream made ahead: its resources, its data and the
@@ -372,6 +377,7 @@ impl<'a> Writer<'a> {
             warnings: Vec::new(),
             bop_eop: HashMap::new(),
             prepared: HashMap::new(),
+            icc: HashMap::new(),
         }
     }
 
@@ -2008,9 +2014,19 @@ impl<'a> Writer<'a> {
             if !icc_accepted(icc, n_base, self.doc.version) {
                 return device.to_string();
             }
-            let o = self.alloc();
-            let d = format!(" /N {n_base} /Filter /FlateDecode");
-            self.stream(o, d.as_bytes(), icc, false);
+            let key = flashtex_pdf::inflate::inflate_zlib(icc, 1 << 26)
+                .map(|p| icc_checksum(&p))
+                .unwrap_or_default();
+            let o = match self.icc.get(&key) {
+                Some(&o) => o,
+                None => {
+                    let o = self.alloc();
+                    let d = format!(" /N {n_base} /Filter /FlateDecode");
+                    self.stream(o, d.as_bytes(), icc, false);
+                    self.icc.insert(key, o);
+                    o
+                }
+            };
             format!("[/ICCBased {o} 0 R]")
         } else {
             cal_space(col, n_base).unwrap_or_else(|| device.to_string())
@@ -2163,6 +2179,10 @@ impl<'a> Writer<'a> {
         });
         // a JPEG's ICC profile: an ICCBased space in place of the Device one
         let icc_space = jpeg_profile.map(|p| {
+            let key = icc_checksum(&p);
+            if let Some(&o) = self.icc.get(&key) {
+                return format!("[/ICCBased {o} 0 R]");
+            }
             let o = self.alloc();
             let comps = if p.len() > 20 && &p[16..20] == b"GRAY" {
                 1
@@ -2173,6 +2193,7 @@ impl<'a> Writer<'a> {
             };
             let d = format!(" /N {comps}");
             self.stream(o, d.as_bytes(), &p, true);
+            self.icc.insert(key, o);
             format!("[/ICCBased {o} 0 R]")
         });
         let icc_space = icc_space.or(png_space);
@@ -4412,18 +4433,24 @@ fn icc_accepted(icc: &[u8], n_base: u8, version: (u32, u32)) -> bool {
     }
     // the checksum, with the device attributes, intent and ID zero
     let id = &p[84..100];
-    if id.iter().any(|&b| b != 0) {
-        let mut m = Vec::with_capacity(n);
-        m.extend_from_slice(&p[..56]);
-        m.extend_from_slice(&[0; 12]);
-        m.extend_from_slice(&p[68..84]);
-        m.extend_from_slice(&[0; 16]);
-        m.extend_from_slice(&p[100..]);
-        if flashtex_engine::pdftex::md5::digest(&m) != id {
-            return false;
-        }
+    !(id.iter().any(|&b| b != 0) && icc_checksum(&p) != id)
+}
+
+/// pdfcolor.c's `iccp_get_checksum`: the MD5 of an ICC profile (of at
+/// least 128 bytes) with its device attributes, rendering intent (bytes
+/// 56 to 67) and profile ID (84 to 99) zero, which is the profile ID when
+/// it has one.
+fn icc_checksum(p: &[u8]) -> [u8; 16] {
+    if p.len() < 128 {
+        return [0; 16];
     }
-    true
+    let mut m = Vec::with_capacity(p.len());
+    m.extend_from_slice(&p[..56]);
+    m.extend_from_slice(&[0; 12]);
+    m.extend_from_slice(&p[68..84]);
+    m.extend_from_slice(&[0; 16]);
+    m.extend_from_slice(&p[100..]);
+    flashtex_engine::pdftex::md5::digest(&m)
 }
 
 /// ` /Intent /...` for a PNG's `sRGB` chunk without an `iCCP` one.
@@ -4678,18 +4705,7 @@ fn icc_profile_accepted(p: &[u8], want: &[u8; 4]) -> bool {
         return false;
     }
     let id = &p[84..100];
-    if id.iter().any(|&b| b != 0) {
-        let mut m = Vec::with_capacity(p.len());
-        m.extend_from_slice(&p[..56]);
-        m.extend_from_slice(&[0; 12]);
-        m.extend_from_slice(&p[68..84]);
-        m.extend_from_slice(&[0; 16]);
-        m.extend_from_slice(&p[100..]);
-        if flashtex_engine::pdftex::md5::digest(&m) != id {
-            return false;
-        }
-    }
-    true
+    !(id.iter().any(|&b| b != 0) && icc_checksum(p) != id)
 }
 
 /// libpng's 8-bit gamma table for `png_set_gamma(png_ptr, 2.2, G)`, which
