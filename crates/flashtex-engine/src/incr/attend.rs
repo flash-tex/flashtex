@@ -148,7 +148,7 @@ impl Session {
     /// and the history before its pages its own.
     fn cannot_attend(&mut self) -> Option<String> {
         let no = |s: &str| Some(s.to_string());
-        if self.paused.is_some() || self.g.is_none() || self.journal.is_none() {
+        if self.paused.is_some() || self.unfinished || self.g.is_none() || self.journal.is_none() {
             return no("no complete run");
         }
         if self.s0.is_none() || self.s1_open.is_some() {
