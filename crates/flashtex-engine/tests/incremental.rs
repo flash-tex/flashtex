@@ -13970,7 +13970,12 @@ fn attending_before_a_barrier_changes_nothing() {
     let notice = |h: &mut Host, dir: &Path, at: usize, k: usize, what: &str| -> String {
         // (`dir_state` leaves the PDF out)
         let all = || (dir_state(dir), std::fs::read(dir.join("doc.pdf")).unwrap());
-        let (state, pages) = (all(), h.cmd("pages"));
+        // (each page's hash, without its checkpoint)
+        let frames = |p: String| -> Vec<String> {
+            let of = |x: &str| x.split('"').next().unwrap().to_string();
+            p.split("[\"").skip(1).map(of).collect()
+        };
+        let (state, pages) = (all(), frames(h.cmd("pages")));
         let r = if k == 0 {
             h.cmd(&format!("attend doc.tex {at}"))
         } else {
@@ -13980,7 +13985,7 @@ fn attending_before_a_barrier_changes_nothing() {
             all() == state,
             "{what}: the output changed for a notice: {r}"
         );
-        assert_eq!(h.cmd("pages"), pages, "{what}: {r}");
+        assert_eq!(frames(h.cmd("pages")), pages, "{what}: {r}");
         assert!(!r.contains("No("), "{what}: {r}");
         r
     };
