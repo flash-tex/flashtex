@@ -464,7 +464,7 @@ pub enum Phantom {
 }
 
 /// A `pdf:majorversion` and a `pdf:minorversion`, each if given.
-pub type AskedVersion = (Option<u32>, Option<u32>);
+pub type AskedVersion = (Option<i32>, Option<i32>);
 
 /// The document. A resident engine's page checkpoint keeps a copy
 /// (`crate::ckpt`): the pages and forms are shared, so a copy costs a
@@ -757,34 +757,29 @@ impl Doc {
     /// before the page (dvipdfmx.c's `dvi_scan_specials(0, ...)`): the
     /// version for the whole document, writer and filters alike, as no
     /// other page's and no later reading changes it (spc_pdfm.c's handlers
-    /// do nothing). PDF 1.4 to 1.7 is written (dvipdfmx's own range is 1.3
-    /// to 2.0); another minor version is reported and clamped, and a major
-    /// version other than 1 is reported.
+    /// do nothing). Each replaces its half of the configured 1.7
+    /// (`dvipdfmx.cfg`'s `V 7`), and pdfobj.c's `pdf_out_set_version` takes
+    /// the pair where `10 * major + minor` is in 13..=20
+    /// (`PDF_VERSION_MIN`, `PDF_VERSION_MAX`); else it warns and keeps
+    /// `pdf_out_init_struct`'s 1 and `PDF_VERSION_DEFAULT`, 15, as the
+    /// minor version: TeX Live writes `%PDF-1.?` (`'0' + 15`) for
+    /// `pdf:majorversion 2` alone.
     pub fn ask_version(&mut self, asked: AskedVersion) {
         self.version_asked = asked;
-        if let Some(v) = asked.0 {
-            if v != 1 {
-                self.diag(format!("pdf:majorversion {v}: PDF 1.x is written"));
-            }
-        }
-        if let Some(v) = asked.1 {
-            let m = v.clamp(4, 7);
-            if m != v {
-                self.diag(format!("pdf:minorversion {v}: PDF 1.{m} is written"));
-            }
-            self.version.1 = m;
-        }
+        let (maj, min) = (asked.0.unwrap_or(1), asked.1.unwrap_or(7));
+        let v = i64::from(maj) * 10 + i64::from(min);
+        self.version = if (13..=20).contains(&v) {
+            (maj as u32, min as u32)
+        } else {
+            self.diag(format!("Unsupported PDF version {maj}.{min} ... Ignoring."));
+            (1, 15)
+        };
     }
 
     /// The version dvipdfmx has (`pdf_get_version`), which its `D`
-    /// command's `%v` gives Ghostscript: PDF 2.0 where the first page asks
-    /// for it (the writer writes [`Doc::version`], a 1.x), else the
-    /// writer's.
+    /// command's `%v` gives Ghostscript: the writer's.
     pub fn filter_version(&self) -> (u32, u32) {
-        match self.version_asked {
-            (Some(2), Some(0)) => (2, 0),
-            _ => self.version,
-        }
+        self.version
     }
 
     /// pdfcolor.c's pdf_color_push: at most `DEV_COLOR_STACK_MAX` (128)
