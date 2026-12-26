@@ -688,6 +688,11 @@ struct Obs {
     /// run's: the run before the barrier wrote others there. `written_same`
     /// compares only the bytes since the restart point.
     recon_dirty: Vec<String>,
+    /// RECONVERGE: this is a run after a barrier (`reconverge_from`), whose
+    /// pass's first jump moved the definition sites already. Kept with the
+    /// run: one stopped by newer work and continued (`finish`) jumps
+    /// outside `reconverge_from`, where `recon_depth` is 0 again.
+    recon_inner: bool,
     /// The convergence keeps the old run's pages only up to this checkpoint
     /// of the old run, and the run goes on live from it (`after_run`): the
     /// last page checkpoint before the old run's first later barrier or
@@ -9735,6 +9740,7 @@ impl Session {
             changed_lookup_last: None,
             stopped_changed: vec![],
             recon_dirty: vec![],
+            recon_inner: false,
             rerun_from: None,
             dormant: None,
             dormant_off: false,
@@ -10033,6 +10039,7 @@ impl Session {
             obs.changed_lookup_last = None;
             obs.stopped_changed = c.stopped_changed.clone();
             obs.recon_dirty = c.dirty.clone();
+            obs.recon_inner = true;
         }
         crate::os::phase_mark('f');
         let t1 = Instant::now();
@@ -11306,7 +11313,7 @@ impl Session {
                 None => usize::MAX,
             };
             crate::diag::move_lines_in(notes_new, notes_to, &obs.shifts);
-            if self.recon_depth == 0 {
+            if !obs.recon_inner {
                 crate::diag::move_def_lines(&obs.shifts);
             }
             // the new run's extra characters, into the old run's states

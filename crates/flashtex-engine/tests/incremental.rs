@@ -12284,6 +12284,111 @@ fn a_run_converges_again_after_a_barrier() {
     }
 }
 
+/// RECONVERGE: a run after a barrier that newer work stops, and that goes
+/// on later (`finish`), moves the definition sites no further than one
+/// that does not stop: the first jump of the pass moved them already. The
+/// edit on page 3 adds a line, `\bodydef` is defined on page 10 (kept from
+/// the old run), the link on page 20 is the barrier; the run after it is
+/// stopped and continued. A later compile from page 35 meets an error in
+/// `\bodydef`, whose trace names its definition: its line in the file.
+#[test]
+fn a_stopped_run_after_a_barrier_moves_the_definitions_once() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |edit: bool, late: &str| {
+        let dest = "\\pdfdest num 7 xyz\\pdfdest num 9 xyz\n";
+        let mut s =
+            String::from("\\pdfobjcompresslevel=0\n\\documentclass{article}\n\\begin{document}\n");
+        for p in 1..=40 {
+            if p == 3 && edit {
+                s.push_str(dest);
+                s.push_str("%\n");
+            }
+            if p == 4 {
+                s.push_str("\\pdfdest num 8 xyz\n");
+            }
+            s.push_str(&para(p, if p == 35 { late } else { "lorem" }));
+            if p == 10 {
+                s.push_str("\\def\\bodydef{\\bodynothere y}\n");
+            }
+            if p == 20 {
+                s.push_str("A \\pdfstartlink goto num 7 link\\pdfendlink.\n\n");
+            }
+            if p == 36 {
+                s.push_str("A body \\bodydef{} use.\n\n");
+            }
+            if p == 2 && !edit {
+                s.push_str(dest);
+            }
+            s.push_str("\\newpage\n");
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    let def_line = |h: &mut Host| -> Option<i64> {
+        // (not `cmd`: the diagnostics hold `"error"`)
+        writeln!(h.stdin, "diagnostics").unwrap();
+        h.stdin.flush().unwrap();
+        let mut d = String::new();
+        h.stdout.read_line(&mut d).unwrap();
+        let at = d.find("bodydef")?;
+        let rest = &d[at..];
+        let def = rest.find("\"def\":")?;
+        let rest = &rest[def..];
+        let l = rest.find("\"line\":")? + "\"line\":".len();
+        let rest = &rest[l..];
+        rest[..rest.find([',', '}'])?].parse().ok()
+    };
+    let line_of = |d: &str| {
+        d.lines()
+            .position(|l| l.contains("\\def\\bodydef"))
+            .unwrap() as i64
+            + 1
+    };
+    // (stopped at the NTH stop point after its first page: the first ones
+    // are the run's before the barrier, then the one after it)
+    let mut hit = false;
+    for nth in 1..=60 {
+        let dir = e.dir.join(format!("recon-defs-{nth}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Host::start_env(&e, &dir, UNTIMED);
+        for _ in 0..2 {
+            compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc(false, "lorem"))],
+                "settle",
+            );
+        }
+        std::fs::write(dir.join("doc.tex"), doc(true, "lorem")).unwrap();
+        let r = h.cmd(&format!("compile-interrupt 1 1 {nth}"));
+        if field(&r, "paused") != "true" {
+            break;
+        }
+        // (the run after the barrier was stopped: it did not converge yet)
+        if !r.contains("\"reconverged\":[[19,0]") {
+            let _ = std::fs::remove_dir_all(&dir);
+            continue;
+        }
+        hit = true;
+        let r = h.cmd("finish");
+        assert_ne!(field(&r, "converged_at"), "null", "{r}");
+        let late = doc(true, "ipsum");
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &late)], "late edit");
+        assert_eq!(
+            def_line(&mut h),
+            Some(line_of(&late)),
+            "the definition site"
+        );
+        break;
+    }
+    assert!(hit, "no stop inside the run after the barrier");
+}
+
 /// #2834: pdfTeX's `g` (pdftex.web §620, "current glue specification") is
 /// the shipping's scratch: every page leaves the last glue spec it shipped
 /// there. Each page's footer here ends in `\hskip\myskip`, so `g` holds the
