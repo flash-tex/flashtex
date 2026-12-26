@@ -1268,6 +1268,9 @@ struct SpanRec {
 struct Rec {
     /// A command ran during the recording (`flashtex_bm_command`).
     commanded: bool,
+    /// A span's place ([`span_place`]), where its abandon is noted
+    /// ([`Fruit::abandoned`]).
+    place: Option<u64>,
     cs: i32,
     /// The macro called: `cs` itself, or for a span `\begin` (`cs` is then
     /// the environment's control sequence, the store's key).
@@ -1491,6 +1494,14 @@ struct Fruit {
     seen_recorded: Option<u64>,
     /// A recording made because the lines settled, since the last hit.
     settled: bool,
+    /// What a recording abandoned there read (`seen_recorded` then): an
+    /// offer that reads the same is not recorded again, as a doomed entry
+    /// (`Entry::doomed`) would make it. That entry holds the whole key up
+    /// to the refusal; a picture refused for what it does (it writes to the
+    /// log, `Output`; its log outgrows `MAX_LOG_BYTES`, `Log`) read
+    /// hundreds of thousands of operations first, and a key that differs
+    /// in any of them cost that again at every keystroke (§19.23).
+    abandoned: Option<u64>,
 }
 
 /// The recording's hot state, outside `ST`'s `RefCell` borrow: the body's
@@ -4819,13 +4830,17 @@ impl Globals {
         if refused {
             return;
         }
-        if let Some(place) = span_key.as_deref().map(|k| span_place(k, ctx.mode)) {
+        let place = span_key.as_deref().map(|k| span_place(k, ctx.mode));
+        if let Some(place) = place {
             if !Self::bm_span_fruitful(cs, place, hash) {
                 return;
             }
         }
         let (k2, k4) = (self.bm_k2(), k4_now);
         self.bm_start(cs, call, spanning, scanner, k1, ctx, k2, k4, None);
+        if place.is_some() {
+            self.bm_with_rec(|r| r.place = place);
+        }
     }
 
     /// Whether a span that missed at its place (environment `cs`, `place`:
@@ -4846,6 +4861,12 @@ impl Globals {
                 s.fruit.clear();
             }
             let f = s.fruit.entry((cs, place)).or_default();
+            if f.abandoned == Some(read) {
+                f.seen = Some(read);
+                f.skipped += 1;
+                s.stats.fruitless += 1;
+                return false;
+            }
             let settled = !f.settled && Some(read) == f.seen && Some(read) != f.seen_recorded;
             f.seen = Some(read);
             let gap = if f.recorded < FRUITLESS_FREE {
@@ -4935,6 +4956,7 @@ impl Globals {
         let pk_saved = self.peaks_begin();
         let rec = Rec {
             commanded: false,
+            place: None,
             pk_saved,
             pk_base,
             pk_rel: None,
@@ -5072,6 +5094,9 @@ impl Globals {
                 }
             } else {
                 *s.aborts.entry(rec.cs).or_default() += 1;
+                if let Some(f) = rec.place.and_then(|p| s.fruit.get_mut(&(rec.cs, p))) {
+                    f.abandoned = f.seen_recorded;
+                }
                 // (what the call read up to the refusal is its key: the same
                 // reads take it to the same refusal)
                 s.clock += 1;
