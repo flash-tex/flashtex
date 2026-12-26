@@ -490,9 +490,18 @@ final class EditorFoldingTests: XCTestCase {
     /// `foldScanOffMainUTF16` the revalidation waits for the debounced
     /// off-main rescan, which must still drop a fold an edit elsewhere broke.
     func testKeystrokesWhileFoldedDoNotScanALongBufferOnTheMainThread() async throws {
+        try await typeBesideAFold(utf16: 2_000_000)
+    }
+
+    /// Nor a book chapter's: its scan is 5 to 10 ms, in the next key's way.
+    func testKeystrokesWhileFoldedDoNotScanAChapterOnTheMainThread() async throws {
+        try await typeBesideAFold(utf16: 40_000)
+    }
+
+    private func typeBesideAFold(utf16 size: Int) async throws {
         var text = "\\documentclass{article}\n\\begin{document}\n\\begin{itemize}\n\\item folded\n\\end{itemize}\n"
         let block = "\\section{Section}\nSome prose with a few words in it, then a display.\n\\begin{equation}\n  x = y\n\\end{equation}\n\n"
-        while text.utf16.count < 2_000_000 { text += block }
+        while text.utf16.count < size { text += block }
         text += "tail\n\\end{document}\n"
         let ns = text as NSString
         XCTAssertGreaterThan(ns.length, SourceEditorView.Coordinator.foldScanOffMainUTF16)
@@ -546,6 +555,59 @@ final class EditorFoldingTests: XCTestCase {
         print(String(format: "fold revalidated off main %.2f s after the breaking edit", Date().timeIntervalSince(inserted)))
         XCTAssertTrue(tv.folds.isEmpty, "a fold that no longer parses is dropped after the debounced rescan")
         XCTAssertEqual(tv.folds.regionComputeCount, scans, "that rescan ran off the main thread")
+    }
+
+    /// A chapter's triangles, found off the main thread, are the lines a scan
+    /// of the text on screen gives; and a scan begun before an edit that adds
+    /// a line above them all never shows its older lines after it.
+    func testAChaptersTrianglesAreTheTextsAndAnOlderScanNeverWins() async throws {
+        let block = "\\section{Section}\nSome prose with a few words in it, then a display.\n\\begin{equation}\n  x = y\n\\end{equation}\n\n"
+        let text = "\\documentclass{article}\n\\begin{document}\n" + String(repeating: block, count: 400) + "\\end{document}\n"
+        XCTAssertGreaterThan(text.utf16.count, SourceEditorView.Coordinator.foldScanOffMainUTF16)
+        func lines(_ text: String) -> Set<Int> {
+            var table = SyntaxHighlighter()
+            table.reset(text as NSString)
+            return Set(EditorFolding.regions(in: text as NSString).map { table.line(at: $0.header.location) })
+        }
+        let probe = FoldHostProbe(text: text)
+        HostedWindowSupport.prepare()
+        let window = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled])
+        var hosting: NSHostingView<FoldHost>? = NSHostingView(rootView: FoldHost(probe: probe))
+        window.contentView = hosting
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil); window.contentView = nil; hosting = nil }
+        func wait(_ what: String, _ done: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(15)
+            while !done() {
+                if Date() > deadline { return XCTFail("timed out: \(what)") }
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+        }
+        var found: CompletingTextView?
+        try await wait("the editor") {
+            found = TypingBenchDriver.findTextView(in: [window.contentView!]) as? CompletingTextView
+            return found != nil
+        }
+        let tv = try XCTUnwrap(found), co = try XCTUnwrap(tv.delegate as? SourceEditorView.Coordinator), gutter = try XCTUnwrap(co.gutter)
+        let before = lines(text)
+        try await wait("the chapter's triangles") { gutter.foldableLines == before }
+        XCTAssertEqual(tv.folds.regionComputeCount, 0, "no scan on the main thread")
+
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        tv.insertText("% one\n", replacementRange: tv.selectedRange()) // the cache is stale from here
+        let generation = tv.folds.currentGeneration
+        co.scanFoldRegionsOffMain(tv) // of the text with one line more
+        tv.insertText("% two\n", replacementRange: tv.selectedRange()) // in the same turn: that scan is now the older one
+        XCTAssertNotEqual(tv.folds.currentGeneration, generation)
+        let after = lines(tv.string), older = lines("% one\n" + text)
+        XCTAssertNotEqual(after, older)
+        var sawOlder = false
+        try await wait("the edited chapter's triangles") {
+            sawOlder = sawOlder || gutter.foldableLines == older
+            return tv.folds.cacheIsWarm && gutter.foldableLines == after
+        }
+        XCTAssertFalse(sawOlder, "the older scan's lines were shown")
+        XCTAssertEqual(tv.folds.regionComputeCount, 0, "no scan on the main thread")
     }
 
     func testTextResetRescansFoldGutterForTheNewDocument() async throws {
