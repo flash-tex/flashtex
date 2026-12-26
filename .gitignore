@@ -36,5 +36,5 @@ apps/mac/snapshot-artifacts/
 apps/mac/Package.resolved
 
 # kpathsea writes missfont.log into the working directory when a test asks
-# for a font no mktex script can make (flashtex-xetex out::page tests).
+# for a font no mktex script can make.
 missfont.log
