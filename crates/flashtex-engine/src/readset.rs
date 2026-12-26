@@ -1053,16 +1053,34 @@ pub fn rebuild_seen_diff(g: &mut Globals) -> Vec<(u32, u8)> {
         }
     }
     g.layer().rs.events = events;
-    let diff: Vec<(u32, u8)> = g
-        .arena
-        .read(off, n)
-        .iter()
-        .zip(&want)
-        .enumerate()
-        .filter(|(_, (a, b))| a != b)
-        .map(|(i, (_, &b))| (i as u32, b))
-        .collect();
+    let diff = byte_diff(g.arena.read(off, n), &want);
     apply_seen_diff(g, &diff);
+    diff
+}
+
+/// The bytes of `want` that differ from `cur` (same length), as (index,
+/// byte), in order: eight bytes compared at a time, and only a differing
+/// eight byte by byte. `rs_seen` is 630,000 bytes, and the convergence
+/// jump's rebuild of it (no `SeenMemo` hit: the correction count moves on
+/// each keystroke) compared them one by one, 5 M instructions a keystroke.
+fn byte_diff(cur: &[u8], want: &[u8]) -> Vec<(u32, u8)> {
+    let mut diff = vec![];
+    let (cw, _) = cur.as_chunks::<8>();
+    let (ww, _) = want.as_chunks::<8>();
+    for (k, (a, b)) in cw.iter().zip(ww).enumerate() {
+        if a != b {
+            for j in 0..8 {
+                if a[j] != b[j] {
+                    diff.push(((k * 8 + j) as u32, b[j]));
+                }
+            }
+        }
+    }
+    for i in cw.len() * 8..want.len() {
+        if cur[i] != want[i] {
+            diff.push((i as u32, want[i]));
+        }
+    }
     diff
 }
 
@@ -1133,6 +1151,35 @@ impl Globals {
             if !l.rs.logged(k) {
                 l.rs.push(k, 0);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `byte_diff` gives what a byte-by-byte comparison gives: every
+    /// differing byte, in order, also in an eight the slice ends inside.
+    #[test]
+    fn byte_diff_gives_every_differing_byte_in_order() {
+        for n in [0usize, 1, 7, 8, 9, 64, 1003] {
+            let cur: Vec<u8> = (0..n).map(|i| (i * 7 % 3 == 0) as u8).collect();
+            let mut want = cur.clone();
+            for i in (0..n).step_by(5) {
+                want[i] ^= 1;
+            }
+            if n > 0 {
+                want[n - 1] ^= 1;
+            }
+            let slow: Vec<(u32, u8)> = cur
+                .iter()
+                .zip(&want)
+                .enumerate()
+                .filter(|(_, (a, b))| a != b)
+                .map(|(i, (_, &b))| (i as u32, b))
+                .collect();
+            assert_eq!(byte_diff(&cur, &want), slow, "{n} bytes");
         }
     }
 }
