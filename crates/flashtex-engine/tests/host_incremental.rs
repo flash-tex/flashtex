@@ -6390,6 +6390,64 @@ fn with_absent_chunks_filled(f: &[u8], fill: impl Fn(u32) -> bool) -> (Vec<u8>, 
     (o, more)
 }
 
+/// Lane mem-1: an S₁ save reads none of the word space this process never
+/// wrote. It compared every such chunk with the S₀ file by reading it, and
+/// on macOS a read of a page never written maps a fresh zeroed page into
+/// the process: the first idle save of a 51-page paper took the host from
+/// 233 to 684 MB. `obj_tab`, about 177 MB reserved and a few pages used
+/// here, is the measure: after the save, a compile's `mem` (FLASHTEX_MEMSTAT)
+/// lists only the regions with 1 MB or more resident.
+#[test]
+fn an_s1_save_reads_none_of_the_space_never_written() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1-noread");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    let cache_env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_MEMSTAT", "1"),
+    ];
+    let (tx, notes) = std::sync::mpsc::channel();
+    let host = start_host_lines("nr", &cache_env, Some(tx));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+    let deadline = Instant::now() + Duration::from_secs(900);
+    let mut said = None;
+    while said.is_none() && Instant::now() < deadline {
+        match notes.recv_timeout(Duration::from_millis(200)) {
+            Ok(l) if l.contains("\"saved_s1\"") || l.contains("\"no_s1\"") => said = Some(l),
+            Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    assert!(
+        said.as_deref().is_some_and(|l| l.contains("\"saved_s1\"")),
+        "no S1 was stored: {said:?}"
+    );
+    id += 1;
+    let mut r = req(id, &proj, &out, "main.tex");
+    r.viewport = Some(S1_VIEW);
+    let o = compile(&mut c, &mut view, &r);
+    let _ = c.bye();
+    let mem = o.done.get("mem").expect("DONE has no mem");
+    let obj_tab = mem.int_field("res_obj_tab").unwrap_or(0);
+    assert!(
+        obj_tab < 16 << 20,
+        "after the S1 save {} MB of obj_tab are resident: {mem}",
+        obj_tab >> 20
+    );
+}
+
 /// Lane COLD-OPEN: BOX-MEMO records only in an edit's window, in a session
 /// reopened from S₁ too. Its open from S₀ left the window unset, which
 /// records every registered call, and its fill ran as an edit's first pass,
