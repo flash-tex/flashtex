@@ -694,7 +694,7 @@ final class EngineV3PagesView: NSView {
         if let g = session.sourceIndex(page: i)?.hit(pagePoint) {
             flash(viewRect(page: i, g.cell))
         }
-        session.model?.navigateEngineV3(path: src.path, line: src.line, col: src.col)
+        session.model?.navigateEngineV3(path: src.path, line: src.line, col: src.col, click: session.clickedText(page: i, at: pagePoint))
     }
 
     // MARK: hyperref links (EngineV3Links.swift)

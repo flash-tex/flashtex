@@ -1191,7 +1191,7 @@ final class ProjectDocuments {
         let restored = Self.clamp(carets[path] ?? NSRange(location: 0, length: 0), to: text)
         model.caretUTF16 = restored.location
         model.caretLengthUTF16 = restored.length
-        model.selection = .init(path: path, nsRange: restored, token: (model.selection?.token ?? 0) + 1, passive: passive)
+        model.selection = .init(path: path, nsRange: restored, token: (model.selection?.token ?? 0) + 1, restores: true, passive: passive)
         status = "editing \(path)"
         return .switched(to: path, restoredCaret: restored)
     }

@@ -124,6 +124,12 @@ checkpoint the run goes on from. In every kept state from *k* on:
   over whole), so its marked lists become the old run's, mapped. A jump with no shift puts the
   old run's lists in too.
 
+When the old run meets a barrier later, the jump puts the value, the digits and the records'
+marks into the states up to the last page checkpoint before it only, and the run tests
+convergence again after it (RECONVERGE.md). The old run's later states then hold a marked
+list whose first cell is the same in both runs and whose later digits differ, so the
+convergence test walks every body that holds a mark in full (`iso::marked_head`).
+
 ## 6. Native writers
 
 - **BOX-MEMO** replays a call's assignments itself, so its replay runs no hook. A recording

@@ -928,6 +928,7 @@ pub fn digit_spans(recs: &[Rec], shifts: &[Shift]) -> Vec<DigitSpan> {
 pub fn apply(
     g: &mut Globals,
     old: crate::arena::CheckpointId,
+    upto: Option<crate::arena::CheckpointId>,
     rec_old: &Rec,
     shifts: &[Shift],
 ) -> Result<(), String> {
@@ -941,17 +942,29 @@ pub fn apply(
     let word = |p: i32| base + p as usize * 8;
     for s in shifts {
         let d = s.delta;
-        g.arena.map_from(old, word(s.leaf + 2), &move |v: u64| {
-            (v & !0xffff_ffff) | u64::from((v as u32 as i32).wrapping_add(d) as u32)
-        })?;
+        g.arena
+            .map_upto(old, upto, word(s.leaf + 2), &move |v: u64| {
+                (v & !0xffff_ffff) | u64::from((v as u32 as i32).wrapping_add(d) as u32)
+            })?;
     }
     let chain = g.checkpoints();
     let at = chain
         .iter()
         .position(|&i| i == old)
         .ok_or("REG-SHIFT: the convergence point is not in the chain")?;
+    // (RECONVERGE: the old run's states after a barrier `upto` stay its own)
+    let end = match upto {
+        Some(t) => {
+            chain
+                .iter()
+                .position(|&i| i == t)
+                .ok_or("REG-SHIFT: the barrier is not in the chain")?
+                + 1
+        }
+        None => chain.len(),
+    };
     let mut recs = vec![rec_old.clone()];
-    for &id in &chain[at + 1..] {
+    for &id in &chain[at + 1..end.max(at + 1)] {
         recs.push(g.record_of(id)?.lines.regs);
     }
     for (j1, j2, digits) in digit_spans(&recs, shifts) {
@@ -964,7 +977,9 @@ pub fn apply(
     }
     let first = shifted(rec_old, shifts).taints;
     g.patch_record(old, &mut |r| r.lines.regs.taints = first.clone());
-    g.patch_records_after(old, &mut |r| r.lines.regs = shifted(&r.lines.regs, shifts));
+    g.patch_records_upto(old, upto, &mut |r| {
+        r.lines.regs = shifted(&r.lines.regs, shifts)
+    });
     Ok(())
 }
 
