@@ -643,6 +643,10 @@ fn tl_file(n: &str) -> Vec<u8> {
         .or_else(|| {
             flashtex_engine::system::find_file(n, flashtex_engine::resolver::Format::TrueType)
         })
+        .or_else(|| flashtex_engine::system::find_file(n, flashtex_engine::resolver::Format::Type1))
+        .or_else(|| {
+            flashtex_engine::system::find_file(n, flashtex_engine::resolver::Format::MiscFonts)
+        })
         .unwrap_or_else(|| panic!("{n} (TeX Live)"));
     std::fs::read(f).unwrap()
 }
@@ -1332,4 +1336,50 @@ fn an_output_removed_or_changed_between_compiles() {
         ]),
     ];
     check("output-removed", &steps);
+}
+
+/// Files only XeTeX's output reads, or that the engine reads outside its
+/// input files, replaced in place with nothing else edited (lane
+/// incr-audit-4): the restart goes back before the page that read each, as
+/// the lookup that found it notes it, and the run rebuilds that page from
+/// the same XDV. The convergence test then compares the engine's state,
+/// which none of these files is part of, and the documents as built from
+/// their XDV: the same, so the jump took over the old run's later document
+/// with what the old file gave it:
+/// * an ICC profile embedded with `pdf:fstream` for an output intent (as
+///   pdfx writes it under XeTeX; attachments likewise): the old profile;
+/// * the Type 1 program of a TFM font, which only the output reads: the
+///   old program;
+/// * a TECkit mapping a font in the body names: the later pages' text
+///   mapped by the old one.
+#[test]
+fn files_only_the_output_reads_replaced_in_place() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live"); // before `tl_file`, which needs it
+        return;
+    }
+    let mut later = String::new();
+    for k in 0..24 {
+        later.push_str(&format!(
+            "B {k}. {} {{\\cm Computer Modern {k}.}} {{\\mapped ``Mapped'' -- {k}.}}\n\n",
+            PARA.repeat(3)
+        ));
+    }
+    let doc = format!(
+        "\\documentclass{{article}}\n\\begin{{document}}\n\\special{{pdf:fstream @icc (profile.icc) <</N 3>>}}\\special{{pdf:put @catalog <</OutputIntents [<</Type/OutputIntent/S/GTS_PDFX/OutputConditionIdentifier (x)/DestOutputProfile @icc>>]>>}}\n\\font\\cm=cmr10 \\font\\mapped=\"[lmroman10-regular.otf]:mapping=mymap\"\n{{\\cm Computer Modern words.}} {{\\mapped ``Quoted'' -- text (a) [b].}}\n\n{}{later}\\end{{document}}\n",
+        filler("A", 2),
+    );
+    let steps = vec![
+        step(vec![
+            w("main.tex", &doc),
+            w("profile.icc", tl_file("sRGB.icc")),
+            w("cmr10.pfb", tl_file("cmr10.pfb")),
+            w("mymap.tec", tl_file("tex-text.tec")),
+        ]),
+        step(vec![w("profile.icc", tl_file("FOGRA39L_coated.icc"))]),
+        step(vec![w("cmr10.pfb", tl_file("cmr12.pfb"))]),
+        step(vec![w("mymap.tec", tl_file("mirrorpunct.tec"))]),
+        step(vec![w("main.tex", doc.replacen("B 20.", "B 20, late,", 1))]),
+    ];
+    check("output-reads", &steps);
 }

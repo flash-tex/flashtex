@@ -61,7 +61,7 @@ final class WorkspaceShellTests: XCTestCase {
         XCTAssertEqual(DocumentOutline.scan(big), [], "beyond the bound the sidebar shows nothing rather than paying for the scan")
     }
 
-    func testRevealOutlineItemSelectsTheCommandInTheEditor() {
+    func testRevealOutlineItemGoesToTheCommandInTheEditor() {
         let model = ShellModel()
         model.replaceProject(entryText: Self.sample)
         let items = model.outline
@@ -71,7 +71,7 @@ final class WorkspaceShellTests: XCTestCase {
         XCTAssertEqual(model.selection?.path, "main.tex")
         XCTAssertEqual(model.selection?.nsRange, items[3].utf16)
         XCTAssertEqual(model.caretUTF16, items[3].utf16.location)
-        XCTAssertEqual(model.caretLengthUTF16, items[3].utf16.length)
+        XCTAssertEqual(model.caretLengthUTF16, 0, "shown, not selected")
         XCTAssertEqual(model.navigationNote, "\\subsection at line 6.")
         let token = model.selection?.token
         // A stale item (buffer shrank) is refused with a note, never applied.

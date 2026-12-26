@@ -1128,7 +1128,7 @@ final class EngineV3Session {
         let typing = nextKeystrokeNs != nil || NSApp.currentEvent?.type == .keyDown
         let path = model.activePath
         guard typing, let base = hostBytes[path], sentTexts[path] != nil || fastPending.contains(path) else { return }
-        guard project?.exists == true else { return } // the slow path re-creates it
+        guard let project, project.exists, recreatingCopy !== project else { return } // the slow path re-creates it
         let r = storage.editedRange, delta = storage.changeInLength
         let oldLength = r.length - delta
         guard r.location != NSNotFound, r.length <= 4096, oldLength >= 0, oldLength <= 4096 else { return }
@@ -1538,6 +1538,9 @@ final class EngineV3Session {
         return { line in EngineV3Session.onMain { ref.value?.log(line) } }
     }
     @ObservationIgnored private var walkToken = 0
+    /// The project copy that vanished and is being made again on the walk
+    /// queue (`compile`): nothing is sent until the restart that follows.
+    @ObservationIgnored private var recreatingCopy: EngineV3Mirror?
     @ObservationIgnored private var walkInFlight = false
 
     /// Walks the project copy's source on `walkQueue` (links, input
@@ -1766,9 +1769,12 @@ final class EngineV3Session {
             // whole (checked there first, `settleTakeOver`): the point of taking it over.
             if let p = project {
                 let keep = made && p.takenOver
+                let log = Self.logOnMain(self)
                 Self.walkQueue.async {
+                    let t0 = MonotonicClock.nowNs()
                     if made { p.settleTakeOver() }
                     p.clear(keepingOutput: keep)
+                    log(String(format: "project copy readied (taken over %@): %.1f ms", p.takenOver ? "yes" : "no", Double(MonotonicClock.nowNs() &- t0) / 1e6))
                 }
             }
             generation = model.projectGeneration
@@ -1791,18 +1797,36 @@ final class EngineV3Session {
         }
         mainFile = Self.mainFile(model: model)
         guard let project else { return }
+        // The copy is being made again (below): the restart compiles.
+        if recreatingCopy === project { return }
         if !project.exists {
             // Something removed the copy the host runs in (its cwd is gone):
             // make it again and start a fresh host on it; the restart
-            // compiles every document again as a buffer.
+            // compiles every document again as a buffer. The walk that
+            // links the project runs on the walk queue, not on main (#1333);
+            // until it ends nothing is sent (`recreatingCopy`), so no edit
+            // reaches the old host or a half-linked copy.
             log("the project copy \(project.base.lastPathComponent) vanished; re-creating it and restarting the host")
-            project.ensure()
+            recreatingCopy = project
             // (in a shared folder, no other download until the next walk has read the document)
-            let sharedLinks = projectRoot.flatMap { r in
-                EngineV3Trust.isShared(r) ? EngineV3Trust.SharedLinks(main: r.appendingPathComponent(mainFile), referenced: []) : nil
+            let main = mainFile
+            let editorPaths = Set(docs.map(\.path))
+            let log = Self.logOnMain(self)
+            Self.walkQueue.async { [weak self] in
+                let t0 = MonotonicClock.nowNs()
+                project.ensure()
+                let sharedLinks = projectRoot.flatMap { r in
+                    EngineV3Trust.isShared(r) ? EngineV3Trust.SharedLinks(main: r.appendingPathComponent(main), referenced: []) : nil
+                }
+                _ = project.sync(except: editorPaths, fingerprints: false, quarantine: false, sharedLinks: sharedLinks)
+                log(String(format: "the project copy is linked again: %.1f ms (walk queue)", Double(MonotonicClock.nowNs() &- t0) / 1e6))
+                EngineV3Session.onMain {
+                    guard let self, self.recreatingCopy === project else { return }
+                    self.recreatingCopy = nil
+                    guard self.project === project else { return } // another project since: it has its own copy
+                    self.restart("the project copy vanished")
+                }
             }
-            _ = project.sync(except: Set(docs.map(\.path)), fingerprints: false, quarantine: false, sharedLinks: sharedLinks)
-            restart("the project copy vanished")
             return
         }
         // Linking the project's other files walks its directory: on open and
@@ -2651,9 +2675,9 @@ final class EngineV3Session {
     func restoreCaret(_ s: EngineV3Snapshot, model: ShellModel) {
         guard let path = s.caretPath, let at = s.caretUTF16,
               let doc = model.documents.first(where: { $0.path == path }), at <= doc.text.utf16.count else { return }
-        if path != model.activePath, case .refused = model.project.switchDocument(to: path) { return }
+        if path != model.activePath, case .refused = model.project.switchDocument(to: path, passive: true) { return }
         let ns = NSRange(location: at, length: 0)
-        model.selection = .init(path: path, nsRange: ns, token: (model.selection?.token ?? 0) + 1)
+        model.selection = .init(path: path, nsRange: ns, token: (model.selection?.token ?? 0) + 1, passive: true)
         model.caretUTF16 = at
         model.caretLengthUTF16 = 0
     }
@@ -3359,8 +3383,9 @@ struct EngineV3LineIndexes {
 /// Counts, by thread, the send queue's COMPILE writes and project-copy file
 /// writes: the test that they stay off main reads it (a counter bump per send).
 final class EngineV3SendThreads: @unchecked Sendable {
-    enum Kind { case compile, file }
-    struct Counts: Equatable { var compileOnMain = 0, compileOffMain = 0, fileOnMain = 0, fileOffMain = 0 }
+    /// `walk`: a project walk (`EngineV3Mirror.sync`), never on main either (#1333).
+    enum Kind { case compile, file, walk }
+    struct Counts: Equatable { var compileOnMain = 0, compileOffMain = 0, fileOnMain = 0, fileOffMain = 0, walkOnMain = 0, walkOffMain = 0 }
     private let lock = NSLock()
     private var counts = Counts()
     func note(_ kind: Kind) {
@@ -3371,6 +3396,8 @@ final class EngineV3SendThreads: @unchecked Sendable {
         case (.compile, false): counts.compileOffMain += 1
         case (.file, true): counts.fileOnMain += 1
         case (.file, false): counts.fileOffMain += 1
+        case (.walk, true): counts.walkOnMain += 1
+        case (.walk, false): counts.walkOffMain += 1
         }
     }
     var current: Counts { lock.lock(); defer { lock.unlock() }; return counts }
@@ -4076,16 +4103,73 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
     /// How long a project's last copy waits for the project to be opened again.
     static let keptCopyDays = 30
 
-    /// Empties this instance's copy (another project or file now uses it).
+    /// Empties this instance's copy (another project or file now uses it,
+    /// or a reopen took it over) of everything the next `sync` would not
+    /// make again: what is left is exactly what emptying it and walking
+    /// again would leave, without relinking the whole project (#1333: a
+    /// reopen of a 2,300-file project spent ~80 ms removing its links and
+    /// ~100 ms more making them again). Kept: the folders the project
+    /// still has, and each link `sync` made to a project file that is
+    /// still there (a link reads the file as it is now, so nothing changed
+    /// needs relinking). Removed: links to files gone, links made by
+    /// `linkTexInputs` (it makes them again), files the host wrote (the
+    /// editor's text of the last session: every document is sent again),
+    /// hidden entries but `packagesDirectory` (`materializePackages`
+    /// rewrites what changed in it). A walk past `EngineV3Snapshot.maxEntries`
+    /// does not link everything: `sync` then empties the copy and walks
+    /// again (`pruned`), as it links only the first entries it sees.
     /// `keepingOutput`: the output folder of a copy just taken over stays
     /// (its `.aux` is the next run's input).
     func clear(keepingOutput: Bool = false) {
         texInputLock.lock(); texInputNames = []; texInputLock.unlock()
         let fm = FileManager.default
-        for dir in keepingOutput ? [root] : [root, output] {
-            for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] { try? fm.removeItem(at: dir.appendingPathComponent(name)) }
+        if !keepingOutput {
+            for name in (try? fm.contentsOfDirectory(atPath: output.path)) ?? [] { try? fm.removeItem(at: output.appendingPathComponent(name)) }
         }
+        prune(root, source: source.map { $0.standardizedFileURL.path + "/" }, rel: "")
+        texInputLock.lock(); pruned = true; texInputLock.unlock()
         ensure()
+    }
+
+    /// The copy was emptied by `clear` keeping links: a `sync` that stops
+    /// linking at its bound empties it whole and walks again. (Under `texInputLock`.)
+    private var pruned = false
+
+    /// Removes under `dir` (the copy's folder for the project-relative
+    /// folder `rel`, "" for the root) what `clear` does not keep.
+    /// `source`: the project folder's path with a trailing "/", nil when
+    /// there is none (an untitled document: everything goes).
+    private func prune(_ dir: URL, source: String?, rel: String) {
+        let fm = FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
+            let url = dir.appendingPathComponent(name)
+            if rel.isEmpty, url.lastPathComponent == packagesDirectory.lastPathComponent { continue }
+            let path = rel + name
+            var keep = false
+            var st = stat(), sst = stat()
+            if let source, !name.hasPrefix("."), lstat(url.path, &st) == 0 {
+                let srcPath = source + path
+                switch st.st_mode & S_IFMT {
+                case S_IFDIR:
+                    // A folder the project still has (not a package, whose
+                    // insides the walk skips): its entries are pruned in turn.
+                    if lstat(srcPath, &sst) == 0, sst.st_mode & S_IFMT == S_IFDIR,
+                       (try? URL(fileURLWithPath: srcPath).resourceValues(forKeys: [.isPackageKey]))?.isPackage != true {
+                        prune(url, source: source, rel: path + "/")
+                        keep = true
+                    }
+                case S_IFLNK:
+                    // `sync`'s link to a project file still there (not a folder: the walk enters those).
+                    // (The walk's link names the file as the enumerator gave it:
+                    // `/private/var/…` for a project under `/var/…`.)
+                    if let dest = try? fm.destinationOfSymbolicLink(atPath: url.path),
+                       dest == srcPath || URL(fileURLWithPath: dest).standardizedFileURL.path == srcPath,
+                       lstat(srcPath, &sst) == 0, sst.st_mode & S_IFMT != S_IFDIR { keep = true }
+                default: break
+                }
+            }
+            if !keep { try? fm.removeItem(at: url) }
+        }
     }
 
     /// Links every project file not in `editorPaths` (which the host writes)
@@ -4249,6 +4333,8 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
               bound: Int = EngineV3Snapshot.maxEntries, quarantineBound: Int? = nil) -> Walk {
         guard let source else { return Walk(inputs: nil, quarantined: []) }
         let fm = FileManager.default
+        texInputLock.lock(); let afterPrune = pruned; pruned = false; texInputLock.unlock()
+        EngineV3Session.sendThreads.note(.walk)
         guard let e = fm.enumerator(at: source, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return Walk(inputs: nil, quarantined: []) }
         var n = 0
         var inputs: [String: String]? = fingerprints ? [:] : nil
@@ -4260,6 +4346,15 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
         for case let url as URL in e {
             n += 1
             if linking, n > bound {
+                if afterPrune {
+                    // The links `clear` kept may not be the first `bound`
+                    // entries this walk sees: empty the copy and walk again.
+                    for name in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] where name != packagesDirectory.lastPathComponent {
+                        try? fm.removeItem(at: root.appendingPathComponent(name))
+                    }
+                    return sync(except: editorPaths, fingerprints: fingerprints, quarantine: quarantine,
+                                sharedLinks: sharedLinks, bound: bound, quarantineBound: quarantineBound)
+                }
                 inputs = nil
                 linking = false
                 if !quarantine { truncated = true; break }
