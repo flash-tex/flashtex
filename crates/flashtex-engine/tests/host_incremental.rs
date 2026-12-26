@@ -7030,7 +7030,10 @@ fn a_document_never_scrolled_still_saves_its_ladder_for_the_reopen() {
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
-        assert!(saved.is_some(), "no ladder or kept pages saved without a viewport");
+        assert!(
+            saved.is_some(),
+            "no ladder or kept pages saved without a viewport"
+        );
         let _ = c.bye();
         drop(host);
     }
