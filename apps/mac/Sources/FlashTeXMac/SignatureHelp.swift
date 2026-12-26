@@ -356,7 +356,13 @@ final class SignatureHelpPanel: NSPanel {
     static let docLines = 3
     private let pattern = NSTextField(labelWithString: "")
     private let doc = NSTextField(labelWithString: "")
+    private var chrome: PopupChrome?
     private(set) var info: SignatureHelp.Info?
+    private var anchorX: CGFloat = 0
+    private var side = PopupPlacement.Side.above
+    private var caret = 0
+    /// Placed past the completion list, away from the line.
+    private(set) var isBeyondList = false
 
     init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: Self.height),
@@ -368,11 +374,12 @@ final class SignatureHelpPanel: NSPanel {
         isReleasedWhenClosed = false
         isExcludedFromWindowsMenu = true
         animationBehavior = .none
-        let content = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: Self.width, height: Self.height))
-        content.material = .popover
-        content.state = .active
+        backgroundColor = .clear
+        isOpaque = false
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: Self.width, height: Self.height))
         content.wantsLayer = true
-        content.layer?.cornerRadius = 6
+        content.layer?.cornerRadius = DS.Radius.panel
+        content.layer?.borderWidth = DS.Size.hairline
         pattern.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         pattern.lineBreakMode = .byTruncatingTail
         pattern.frame = NSRect(x: 10, y: Self.height - 22, width: Self.width - 20, height: 17)
@@ -390,6 +397,8 @@ final class SignatureHelpPanel: NSPanel {
         doc.setAccessibilityIdentifier("signature-help-doc")
         content.addSubview(doc)
         contentView = content
+        chrome = PopupChrome(view: content) // the completion list's surface: the two are read together
+        chrome?.refresh()
         setAccessibilityLabel("Signature help")
     }
 
@@ -424,26 +433,42 @@ final class SignatureHelpPanel: NSPanel {
         return 29 + lines * lineHeight
     }
 
-    func show(_ info: SignatureHelp.Info, above caretRect: NSRect, parent: NSWindow) {
+    func show(_ info: SignatureHelp.Info, caret: Int, at placement: PopupPlacement, avoiding list: NSRect?, parent: NSWindow) {
         self.info = info
         pattern.attributedStringValue = Self.attributed(info)
         doc.stringValue = info.detail
         let height = Self.height(for: info.detail)
+        if frame.height != height { setContentSize(NSSize(width: Self.width, height: height)) }
         doc.frame = NSRect(x: 10, y: 4, width: Self.width - 20, height: height - 27)
         pattern.frame = NSRect(x: 10, y: height - 22, width: Self.width - 20, height: 17)
-        var origin = NSPoint(x: caretRect.minX - 6, y: caretRect.maxY + 4)
-        if let screen = parent.screen ?? NSScreen.main {
-            let visible = screen.visibleFrame
-            if origin.y + height > visible.maxY { origin.y = caretRect.minY - height - 4 } // flip below
-            origin.x = min(max(origin.x, visible.minX), max(visible.minX, visible.maxX - Self.width))
-        }
-        let target = NSRect(origin: origin, size: NSSize(width: Self.width, height: height))
-        if frame != target { setFrame(target, display: false) }
+        anchorX = placement.line.minX - 6
+        place(caret: caret, at: placement, avoiding: list)
+        guard self.info != nil else { return }
         if self.parent !== parent {
             self.parent?.removeChildWindow(self)
             parent.addChildWindow(self, ordered: .above)
         }
         if !isVisible { orderFront(nil) }
+    }
+
+    /// Moves the panel off the line being typed and off the completion list
+    /// (`list`, when one is open). It keeps its side of the line when it can,
+    /// and closes when the screen has room for it on neither.
+    func place(caret: Int, at placement: PopupPlacement, avoiding list: NSRect?) {
+        self.caret = caret
+        guard let spot = placement.help(size: frame.size, x: anchorX, avoiding: list, keeping: isVisible ? side : nil) else {
+            hide()
+            return
+        }
+        side = spot.side
+        isBeyondList = spot.beyondList
+        if frame != spot.frame { setFrame(spot.frame, display: false) }
+    }
+
+    /// Whether the caret, now at `location`, may have wrapped onto a line the
+    /// panel covers: only back up into a panel above it, or on into one below.
+    func mayCover(caret location: Int) -> Bool {
+        side == .above ? location < caret : location > caret
     }
 
     func hide() {

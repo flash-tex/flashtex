@@ -24,7 +24,7 @@ final class CompletionSnapshotTests: XCTestCase {
             .init(label: "\\subsection", insertText: "\\subsection", kind: .command, detail: "supported by this compiler"),
             .init(label: "figure", insertText: "figure", kind: .environment, detail: "supported by this compiler"),
             .init(label: "fig:results", insertText: "fig:results", kind: .reference, detail: "defined in chapters/results.tex"),
-            .init(label: "knuth84", insertText: "knuth84", kind: .citation, detail: "refs.bib · Knuth 1984"),
+            .init(label: "knuth84", insertText: "knuth84", kind: .citation, detail: "@book · refs.bib", documentation: "Knuth 1984 · The TeXbook"),
             .init(label: "sectional", insertText: "sectional", kind: .word, detail: "used in this document"),
         ]
     }
@@ -37,7 +37,7 @@ final class CompletionSnapshotTests: XCTestCase {
             parent.makeKeyAndOrderFront(nil)
             let popup = CompletionPopup()
             popup.show(items: suggestions, selected: 0,
-                       below: NSRect(x: 40, y: 320, width: 1, height: 16), parent: parent)
+                       at: PopupPlacement(line: NSRect(x: 40, y: 320, width: 1, height: 16), parent: parent), parent: parent)
             assertWindowCapture(popup, named: "completion", appearance: appearance)
             popup.hide()
             parent.orderOut(nil)

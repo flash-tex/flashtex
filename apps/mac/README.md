@@ -600,9 +600,9 @@ suggestions are still reachable via ⌃Space). The open fires `automaticCompleti
 (50 ms) after the keystroke, so one fast burst of typing costs one document
 scan rather than one per character; Esc or ⌃Space also open it explicitly at
 any time. It is the editor's own non-activating completion
-list (`CompletionPopup`, a child panel that never becomes key): ↑/↓ or Tab/⇧Tab
-choose (wrapping, each choice announced to VoiceOver as "n of m: candidate, kind,
-origin"), Return/Enter inserts the chosen entry over the partial token as one
+list (`CompletionPopup`, a child panel that never becomes key): ↑/↓ choose
+(⇧Tab also moves up; wrapping, each choice announced to VoiceOver as "n of m: candidate, kind,
+origin"), Tab/Return/Enter inserts the chosen entry over the partial token as one
 undo step, Esc closes; typing narrows the list and any other caret move closes
 it. Candidates are computed off the main thread and delivered only while the
 buffer and caret are unchanged (`CompletionLatencyTests` measures pickup,
@@ -799,7 +799,7 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌘J | Jump to Selection (scrolls the focused editor's current selection into view and centers it) |
 | ⌘Z | Undo (including an approved capture insertion) |
 | Esc / ⌃Space | Completion popup (supported commands, `\end{…}` for open environments, labels, citation keys, document words; never takes the keyboard from the editor) |
-| ↑ / ↓ / Tab / ⇧Tab / Page Up / Page Down / Home / End / Return | Completion list keys, while the list is open: ↑/↓ or Tab/⇧Tab choose the candidate (wrapping; VoiceOver announces “n of m: candidate, kind, origin”), Page Up/Page Down move by a screenful of rows and Home/End go to the first/last row (never wrapping), Return/Enter inserts it over the typed token, Esc closes without inserting; typing narrows the list, any other caret move closes it |
+| ↑ / ↓ / Tab / ⇧Tab / Page Up / Page Down / Home / End / Return | Completion list keys, while the list is open: ↑/↓ choose the candidate (⇧Tab also moves up; wrapping; VoiceOver announces “n of m: candidate, kind, origin”), Page Up/Page Down move by a screenful of rows and Home/End go to the first/last row (never wrapping), Tab/Return/Enter inserts it over the typed token, Esc closes without inserting; typing narrows the list, any other caret move closes it |
 | ⌘⇧Space | Signature help for the command whose argument the caret is in (also opens on `{`/`[` typed after a command name; `}`, Esc or leaving the argument closes it) |
 | ⌘/ | Toggle `% ` line comment on the selection's lines |
 | ⌘L | Go to line… (1-based line, line:column, or +N/−N relative to the caret; out-of-range numbers clamp; `:42` in the command palette jumps directly) |

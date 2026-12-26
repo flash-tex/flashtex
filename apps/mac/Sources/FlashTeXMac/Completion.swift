@@ -45,7 +45,7 @@ enum Completion {
         /// the caret inside it (one undoable edit).
         var snippet: Snippet? = nil
         /// A documentation line the origin supplies itself (a `.bib` record's
-        /// title; BibScanner.swift). Nil means the pane derives one from the
+        /// author, year and title; BibScanner.swift). Nil means the pane derives one from the
         /// kind and name (`CompletionPopup.displayedDocumentation`).
         var documentation: String? = nil
         /// An installed font family (`\setmainfont{` and its kin): the row
@@ -1274,7 +1274,7 @@ enum Completion {
     /// (which says how to declare the .bib). Declared-bibliography records
     /// rank first among the index keys, unresolved keys last.
     /// Then the records `BibScanner` read straight from the project's `.bib`
-    /// files (`@article · refs.bib`, the title as documentation line): with
+    /// files (`@article · refs.bib`; author, year and title as documentation line): with
     /// no helper attached they are the only `.bib` keys there are; with one,
     /// the helper's row for a key wins and only gains the record's line.
     private static func citationSuggestions(prefix: String, text: String, metadata: Metadata?,
@@ -2503,6 +2503,146 @@ struct CompletionSession: Equatable {
     var selected: Completion.Suggestion? { items.indices.contains(selectedIndex) ? items[selectedIndex] : nil }
 }
 
+/// Where the completion list and the argument help go around the line being
+/// typed: on opposite sides of it when both fit, so neither covers the line or
+/// the other. Screen coordinates, y up.
+struct PopupPlacement {
+    enum Side { case above, below }
+    /// The caret's line.
+    var line: NSRect
+    /// The part of the caret's display the panels may use.
+    var visible: NSRect
+
+    init(line: NSRect, visible: NSRect) {
+        self.line = line
+        self.visible = visible
+    }
+
+    /// The display is the one the caret is on, which for a window across two
+    /// displays need not be the window's own.
+    @MainActor
+    init(line: NSRect, parent: NSWindow) {
+        let caret = NSPoint(x: line.minX, y: line.midY)
+        var screen = parent.screen
+        if screen?.frame.contains(caret) != true {
+            screen = NSScreen.screens.first { $0.frame.contains(caret) } ?? screen ?? NSScreen.main
+        }
+        self.init(line: line, visible: screen?.visibleFrame ?? .infinite)
+    }
+
+    private static let listGap: CGFloat = 2
+    private static let helpGap: CGFloat = 4
+
+    private func room(_ side: Side) -> CGFloat {
+        side == .above ? visible.maxY - line.maxY : line.minY - visible.minY
+    }
+
+    private func frame(_ size: NSSize, x: CGFloat, _ side: Side, of edge: NSRect, gap: CGFloat) -> NSRect {
+        NSRect(x: min(max(x, visible.minX), max(visible.minX, visible.maxX - size.width)),
+               y: side == .above ? edge.maxY + gap : edge.minY - gap - size.height,
+               width: size.width, height: size.height)
+    }
+
+    /// The list's frame for `rows` rows over `extra` points of footer: under
+    /// the line, or on the side `keeping` names while the list is open, or
+    /// else where it fits. With room on neither side it shows fewer rows.
+    func list(rows: Int, rowHeight: CGFloat, extra: CGFloat, width: CGFloat, keeping: Side?) -> (frame: NSRect, side: Side) {
+        var height = CGFloat(rows) * rowHeight + extra
+        let first = keeping ?? .below
+        let sides: [Side] = [first, first == .below ? .above : .below]
+        let side = sides.first { room($0) >= height + Self.listGap } ?? (room(.above) > room(.below) ? .above : .below)
+        height = min(height, max(1, ((room(side) - Self.listGap - extra) / rowHeight).rounded(.down)) * rowHeight + extra)
+        return (frame(NSSize(width: width, height: height), x: line.minX, side, of: line, gap: Self.listGap), side)
+    }
+
+    /// The argument help's frame: across the line from `list`, or past the
+    /// list when that side is too small. Without a list, on the side
+    /// `keeping` names, above the line at first. Nil when it fits nowhere.
+    func help(size: NSSize, x: CGFloat, avoiding list: NSRect?, keeping: Side?) -> (frame: NSRect, side: Side, beyondList: Bool)? {
+        let listSide: Side? = list.map { $0.minY >= line.maxY ? .above : .below }
+        let first = listSide.map { $0 == .above ? .below : .above } ?? keeping ?? .above
+        for side in [first, first == .above ? .below : .above] {
+            let beyond = side == listSide
+            let spot = frame(size, x: x, side, of: beyond ? list ?? line : line, gap: Self.helpGap)
+            if spot.minY >= visible.minY, spot.maxY <= visible.maxY { return (spot, side, beyond) }
+        }
+        return nil
+    }
+}
+
+/// Keeps a floating panel's layer-backed chrome in step with the effective
+/// appearance.
+///
+/// `CALayer` takes `CGColor`s, which carry no appearance: they are resolved
+/// once, from whatever appearance is current when they are assigned. The
+/// panels are built before they are attached to a window, so a colour set in
+/// `init` is resolved against the *application's* appearance rather than the
+/// window's, and it then never changes when the user (or the system) switches
+/// between light and dark. That left the documentation pane painted with the
+/// dark `windowBackgroundColor` while its text used the light `labelColor`,
+/// which is the unreadable combination the owner reported.
+///
+/// Text colours are unaffected: `NSTextField.textColor` holds the dynamic
+/// `NSColor` and resolves it at draw time, which is why only the chrome was wrong.
+@MainActor
+final class PopupChrome {
+    private weak var view: NSView?
+    private var observation: NSKeyValueObservation?
+
+    init(view: NSView?) {
+        self.view = view
+        observation = view?.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+    }
+
+    /// Resolves the surface and border colours against the view's current
+    /// appearance and applies them.
+    func refresh() {
+        guard let view, let layer = view.layer else { return }
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            // The raised floating surface of the Islands palette, not
+            // the stock window ground (DS.Palette).
+            layer.backgroundColor = DS.NSColors.raised.cgColor
+            layer.borderColor = DS.NSColors.componentBorder.cgColor
+        }
+    }
+}
+
+/// A row of the completion list. The panel never becomes key, but its list has
+/// the keyboard while it is open, so the chosen row is always drawn focused.
+private final class CompletionTableRowView: NSTableRowView {
+    private var hovering = false { didSet { if hovering != oldValue { needsDisplay = true } } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        hovering = false
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func drawSelection(in dirtyRect: NSRect) {
+        DS.NSColors.selectionFocused.setFill()
+        bounds.fill()
+    }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        super.drawBackground(in: dirtyRect)
+        if hovering, !isSelected {
+            DS.NSColors.hover.setFill()
+            bounds.fill()
+        }
+    }
+}
+
 /// Non-activating list under the caret. Never becomes key, so it cannot take
 /// keyboard focus from the editor (or from another app in tests).
 final class CompletionPopup: NSPanel, NSTableViewDataSource, NSTableViewDelegate {
@@ -2512,9 +2652,14 @@ final class CompletionPopup: NSPanel, NSTableViewDataSource, NSTableViewDelegate
     private var chrome: PopupChrome?
     private let docTitle = NSTextField(labelWithString: "")
     private let docBody = NSTextField(wrappingLabelWithString: "")
-    private let docHint = NSTextField(labelWithString: "↑↓ choose · ⏎ insert · esc close")
+    private let docHint = NSTextField(labelWithString: "↑↓ choose · ⇥ or ⏎ insert · esc close")
     private let docSeparator = NSBox()
     private(set) var items: [Completion.Suggestion] = []
+    /// The side of the line the open list is on; it stays there while typing
+    /// narrows it.
+    private var side = PopupPlacement.Side.below
+    /// How wide the rows' name column is (`CompletionRowView.nameWidth`).
+    private var nameWidth = CompletionRowView.defaultNameWidth
     static let rowHeight: CGFloat = DS.Row.completion
     static let width: CGFloat = DS.Layout.completionWidth
     static let docHeight: CGFloat = DS.Layout.completionDocHeight
@@ -2566,14 +2711,14 @@ final class CompletionPopup: NSPanel, NSTableViewDataSource, NSTableViewDelegate
         docTitle.font = DS.NSFonts.header
         docTitle.textColor = .labelColor
         docTitle.lineBreakMode = .byTruncatingTail
-        docTitle.frame = NSRect(x: 10, y: Self.docHeight - 20, width: Self.width - 20, height: 15)
+        docTitle.frame = NSRect(x: 10, y: Self.docHeight - 17, width: Self.width - 20, height: 15)
         docTitle.autoresizingMask = [.width, .minYMargin]
         doc.addSubview(docTitle)
         docBody.font = DS.NSFonts.secondary
         docBody.textColor = .secondaryLabelColor
         docBody.maximumNumberOfLines = 2
         docBody.lineBreakMode = .byTruncatingTail
-        docBody.frame = NSRect(x: 10, y: 15, width: Self.width - 20, height: 24)
+        docBody.frame = NSRect(x: 10, y: 14, width: Self.width - 20, height: 28) // two whole lines
         docBody.autoresizingMask = [.width, .minYMargin]
         doc.addSubview(docBody)
         docHint.font = DS.NSFonts.secondary
@@ -2597,44 +2742,6 @@ final class CompletionPopup: NSPanel, NSTableViewDataSource, NSTableViewDelegate
         chrome?.refresh()
     }
 
-    /// Keeps the panel's layer-backed chrome in step with the effective
-    /// appearance.
-    ///
-    /// `CALayer` takes `CGColor`s, which carry no appearance: they are resolved
-    /// once, from whatever appearance is current when they are assigned. This
-    /// panel is built before it is attached to a window, so a colour set in
-    /// `init` is resolved against the *application's* appearance rather than the
-    /// window's, and it then never changes when the user (or the system) switches
-    /// between light and dark. That left the documentation pane painted with the
-    /// dark `windowBackgroundColor` while its text used the light `labelColor`,
-    /// which is the unreadable combination the owner reported.
-    ///
-    /// Text colours are unaffected: `NSTextField.textColor` holds the dynamic
-    /// `NSColor` and resolves it at draw time, which is why only the chrome was wrong.
-    final class PopupChrome {
-        private weak var view: NSView?
-        private var observation: NSKeyValueObservation?
-
-        init(view: NSView?) {
-            self.view = view
-            observation = view?.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
-                self?.refresh()
-            }
-        }
-
-        /// Resolves `windowBackgroundColor`/`separatorColor` against the view's
-        /// current appearance and applies them.
-        func refresh() {
-            guard let view, let layer = view.layer else { return }
-            view.effectiveAppearance.performAsCurrentDrawingAppearance {
-                // The raised floating surface of the Islands palette, not
-                // the stock window ground (DS.Palette).
-                layer.backgroundColor = DS.NSColors.raised.cgColor
-                layer.borderColor = DS.NSColors.componentBorder.cgColor
-            }
-        }
-    }
-
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
@@ -2655,30 +2762,25 @@ final class CompletionPopup: NSPanel, NSTableViewDataSource, NSTableViewDelegate
         return rows > 0 ? rows : Completion.maxSuggestions
     }
 
-    /// Shows (or refreshes) the list under `caretRect`. While the panel is
+    /// Shows (or refreshes) the list by the line `placement` names. While the panel is
     /// already on screen for the same parent, only what changed is touched:
     /// the rows reload only when the items differ, the frame moves only when
     /// the caret rect did, and the window is not re-ordered — each of those is
     /// a window-server round trip that the typing-through-the-list path would
     /// otherwise pay on every keystroke.
-    func show(items: [Completion.Suggestion], selected: Int, below caretRect: NSRect, parent: NSWindow) {
+    func show(items: [Completion.Suggestion], selected: Int, at placement: PopupPlacement, parent: NSWindow) {
         update(items: items, selected: selected)
-        let rows = CGFloat(min(items.count, Completion.maxSuggestions))
-        let height = rows * Self.rowHeight + 4 + Self.docHeight
-        var origin = NSPoint(x: caretRect.minX, y: caretRect.minY - height - 2)
-        if let screen = parent.screen ?? NSScreen.main {
-            let visible = screen.visibleFrame
-            if origin.y < visible.minY { origin.y = caretRect.maxY + 2 } // flip above the caret
-            origin.x = min(max(origin.x, visible.minX), max(visible.minX, visible.maxX - Self.width))
-        }
-        let target = NSRect(origin: origin, size: NSSize(width: Self.width, height: height))
         let onScreen = isVisible && self.parent === parent
+        let (target, side) = placement.list(rows: min(items.count, Completion.maxSuggestions), rowHeight: Self.rowHeight,
+                                            extra: 4 + Self.docHeight, width: Self.width, keeping: onScreen ? self.side : nil)
+        self.side = side
         if frame != target { setFrame(target, display: false) } // drawn once, by the display cycle that shows it
         if self.parent !== parent {
             self.parent?.removeChildWindow(self)
             parent.addChildWindow(self, ordered: .above)
         }
         if !onScreen { orderFront(nil) }
+        if items.indices.contains(selected) { table.scrollRowToVisible(selected) } // a list cut short to fit the screen
     }
 
     /// Replaces the rows only when they changed; a pure selection move (arrow
@@ -2687,6 +2789,7 @@ final class CompletionPopup: NSPanel, NSTableViewDataSource, NSTableViewDelegate
         updatingSelection = true
         if items != self.items {
             self.items = items
+            nameWidth = CompletionRowView.nameWidth(for: items)
             table.reloadData()
         }
         if items.indices.contains(selected) {
@@ -2741,10 +2844,9 @@ final class CompletionPopup: NSPanel, NSTableViewDataSource, NSTableViewDelegate
     func numberOfRows(in tableView: NSTableView) -> Int { items.count }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        // The muted JetBrains selection band (SidebarTree.swift), not the
-        // stock accent band.
-        let view = (tableView.makeView(withIdentifier: TreeRowView.reuseID, owner: nil) as? TreeRowView) ?? TreeRowView()
-        view.identifier = TreeRowView.reuseID
+        let id = NSUserInterfaceItemIdentifier("completion-row")
+        let view = (tableView.makeView(withIdentifier: id, owner: nil) as? CompletionTableRowView) ?? CompletionTableRowView()
+        view.identifier = id
         return view
     }
 
@@ -2755,27 +2857,33 @@ final class CompletionPopup: NSPanel, NSTableViewDataSource, NSTableViewDelegate
             v.identifier = id
             return v
         }()
-        view.configure(items[row])
+        view.configure(items[row], nameWidth: nameWidth)
         return view
     }
 
     /// "\section, command, supported by this compiler" — what VoiceOver reads for a row.
     static func spokenLabel(_ s: Completion.Suggestion) -> String {
-        CompletionAccessibility.rowLabel(label: s.label, kind: s.kind.accessibilityKind, detail: s.detail)
+        CompletionAccessibility.rowLabel(label: s.label, kind: s.kind.accessibilityKind, detail: spokenDetail(s))
+    }
+
+    /// A citation is chosen by who wrote it, when and its title, then its file.
+    private static func spokenDetail(_ s: Completion.Suggestion) -> String {
+        guard s.kind == .citation, let line = s.documentation else { return s.detail }
+        return line + ", " + s.detail
     }
 
     /// "n of m: …" posted when the selection moves (the panel never takes focus, so this is the only cue).
     private func announceSelection(_ s: Completion.Suggestion, index: Int, total: Int) {
         NSAccessibility.post(element: table, notification: .announcementRequested, userInfo: [
             .announcement: CompletionAccessibility.selectionAnnouncement(index: index, total: total, label: s.label,
-                                                                        kind: s.kind.accessibilityKind, detail: s.detail),
+                                                                        kind: s.kind.accessibilityKind, detail: Self.spokenDetail(s)),
             .priority: NSAccessibilityPriorityLevel.medium.rawValue,
         ])
     }
 
     private func showDocumentation(for s: Completion.Suggestion) {
         var doc = Self.documentationPane(for: s)
-        if let line = Self.displayedDocumentation(for: s) { doc.body = line + " " + doc.body } // CommandDocs (mac-syntax-highlight) or the inventory
+        if let line = Self.displayedDocumentation(for: s) { doc.body = line + (s.kind == .citation ? "\n" : " ") + doc.body } // CommandDocs (mac-syntax-highlight) or the inventory
         docTitle.stringValue = doc.title
         docBody.stringValue = doc.body
     }
@@ -2784,10 +2892,10 @@ final class CompletionPopup: NSPanel, NSTableViewDataSource, NSTableViewDelegate
     /// and a sentence built from the kind and the candidate's origin (`detail`).
     static func documentationPane(for s: Completion.Suggestion) -> (title: String, body: String) {
         switch s.kind {
-        case .command: return (s.label + "{…}", "Command · \(s.detail). Inserted over the typed token; braces are completed by the editor when auto-close is on.")
+        case .command: return (s.label + "{…}", "Command · \(s.detail).")
         case .environment: return (s.label, "Environment · \(s.detail). Completes the \\end for an open \\begin.")
         case .reference: return ("\\ref{\(s.label)}", "Label · \(s.detail). Defined in this project; Go to Matching (⌘⇧D) jumps between \\label and \\ref.")
-        case .citation: return ("\\cite{\(s.label)}", "Citation key · \(s.detail). From the declared bibliography sources.")
+        case .citation: return ("\\cite{\(s.label)}", "Citation key · \(s.detail).")
         case .word: return (s.label, "Word · \(s.detail). A word already used in the document.")
         }
     }
@@ -2855,7 +2963,7 @@ final class CompletionPopup: NSPanel, NSTableViewDataSource, NSTableViewDelegate
     /// description as its `detail`, so the inventory line is shown only when
     /// the detail does not (a caller-supplied suggestion, a declared name).
     static func displayedDocumentation(for s: Completion.Suggestion) -> String? {
-        if let own = s.documentation { return own } // the origin's own line (a .bib record's title)
+        if let own = s.documentation { return own } // the origin's own line (a .bib record's author, year and title)
         if let hand = handWrittenDocumentation(for: s) { return hand }
         guard let (line, description) = inventoryLine(for: s), !s.detail.contains(description) else { return nil }
         return line
@@ -2943,7 +3051,7 @@ final class CompletionRowView: NSView {
         label.font = DS.NSFonts.monoCandidate
         label.textColor = .labelColor
         label.lineBreakMode = .byTruncatingTail
-        label.frame = NSRect(x: 30, y: 4, width: 220, height: 16)
+        label.frame = NSRect(x: 30, y: 4, width: Self.defaultNameWidth, height: 16)
         label.autoresizingMask = [.maxXMargin]
         addSubview(label)
         detail.font = DS.NSFonts.secondary
@@ -2962,7 +3070,22 @@ final class CompletionRowView: NSView {
     override func accessibilityChildren() -> [Any]? { nil }
     override func isAccessibilityElement() -> Bool { true }
 
-    func configure(_ s: Completion.Suggestion) {
+    static let defaultNameWidth: CGFloat = 220
+    private static let characterWidth = ("0" as NSString).size(withAttributes: [.font: DS.NSFonts.monoCandidate]).width
+
+    /// The name column for `items`. Citation keys take only the width the
+    /// longest one needs, which leaves the rest to author, year and title.
+    static func nameWidth(for items: [Completion.Suggestion]) -> CGFloat {
+        guard !items.isEmpty, items.allSatisfy({ $0.kind == .citation }) else { return defaultNameWidth }
+        let longest = items.reduce(0) { max($0, $1.label.count) }
+        return min(defaultNameWidth, (CGFloat(longest) * characterWidth).rounded(.up) + 8)
+    }
+
+    func configure(_ s: Completion.Suggestion, nameWidth: CGFloat) {
+        if label.frame.width != nameWidth {
+            label.frame.size.width = nameWidth
+            detail.frame = NSRect(x: label.frame.maxX + 4, y: 4, width: bounds.width - label.frame.maxX - 14, height: 16)
+        }
         icon.image = NSImage(systemSymbolName: s.kind.symbolName, accessibilityDescription: nil)
         icon.contentTintColor = s.kind.tint
         // A font family draws its name and the sample in its own face
@@ -2977,7 +3100,13 @@ final class CompletionRowView: NSView {
             label.font = DS.NSFonts.monoCandidate
             label.stringValue = s.label
             detail.font = DS.NSFonts.secondary
-            detail.stringValue = "\(s.kind.badge) · \(s.detail)"
+            if s.kind == .citation, let line = s.documentation {
+                detail.alignment = .natural
+                detail.stringValue = line // cut in the middle, so titles that differ at the end still differ
+            } else {
+                detail.alignment = .right
+                detail.stringValue = "\(s.kind.badge) · \(s.detail)"
+            }
         }
         setAccessibilityLabel(CompletionPopup.spokenLabel(s)) // FlashTeXAccessibility
     }
@@ -3044,7 +3173,7 @@ extension Completion.Kind {
 
 /// `NSTextView` with its own completion session: candidates are computed off
 /// the main thread by `CompletionScheduler`, shown in `CompletionPopup`, and
-/// chosen with ↑/↓ or Tab/⇧Tab, inserted with Return/Enter, dismissed with Esc. Any caret
+/// chosen with ↑/↓, inserted with Tab or Return/Enter, dismissed with Esc. Any caret
 /// move or text change that is not the user's own typing through the list
 /// closes the session and cancels in-flight work. Esc and ⌃Space open the
 /// list. Rust metadata (`compileResult`, `accept(projectIndex:)`) is used only
@@ -3468,9 +3597,25 @@ final class CompletingTextView: NSTextView {
         }
         lastSignatureInfo = info
         guard open || isSignatureHelpVisible else { return }
-        if !open, let shown = signaturePanel.info, shown == info { return }
-        let caretRect = firstRect(forCharacterRange: NSRange(location: caret.location, length: 0), actualRange: nil)
-        signaturePanel.show(info, above: caretRect, parent: window)
+        if !open, let shown = signaturePanel.info, shown == info {
+            // With the list open, `showPopup` places both.
+            if session == nil, signaturePanel.mayCover(caret: caret.location) { placeSignatureHelp() }
+            return
+        }
+        signaturePanel.show(info, caret: caret.location, at: placementAtCaret(in: window),
+                            avoiding: popupFrameIfOpen, parent: window)
+    }
+
+    private func placementAtCaret(in window: NSWindow) -> PopupPlacement {
+        let line = firstRect(forCharacterRange: NSRange(location: selectedRange().location, length: 0), actualRange: nil)
+        return PopupPlacement(line: line, parent: window)
+    }
+
+    private var popupFrameIfOpen: NSRect? { session != nil && popup.isVisible ? popup.frame : nil }
+
+    private func placeSignatureHelp() {
+        guard isSignatureHelpVisible, let window else { return }
+        signaturePanel.place(caret: selectedRange().location, at: placementAtCaret(in: window), avoiding: popupFrameIfOpen)
     }
 
     // MARK: ⌘/ line comment
@@ -3854,8 +3999,11 @@ final class CompletingTextView: NSTextView {
 
     private func showPopup() {
         guard let session, let window else { return }
-        let caretRect = firstRect(forCharacterRange: NSRange(location: selectedRange().location, length: 0), actualRange: nil)
-        popup.show(items: session.items, selected: session.selectedIndex, below: caretRect, parent: window)
+        let placement = placementAtCaret(in: window)
+        popup.show(items: session.items, selected: session.selectedIndex, at: placement, parent: window)
+        if isSignatureHelpVisible {
+            signaturePanel.place(caret: selectedRange().location, at: placement, avoiding: popup.frame)
+        }
     }
 
     func close(_ reason: CloseReason) {
@@ -3864,6 +4012,11 @@ final class CompletingTextView: NSTextView {
         guard session != nil else { return }
         session = nil
         popup.hide()
+        if isSignatureHelpVisible, signaturePanel.isBeyondList {
+            // Back beside the line. Later, because this can run inside a text
+            // edit, when the layout must not be asked where the caret is.
+            DispatchQueue.main.async { [weak self] in self?.placeSignatureHelp() }
+        }
     }
 
     func moveSelection(by delta: Int) {
@@ -4237,12 +4390,12 @@ final class CompletingTextView: NSTextView {
         switch event.keyCode {
         case 125: moveSelection(by: 1) // ↓
         case 126: moveSelection(by: -1) // ↑
-        case 48: moveSelection(by: event.modifierFlags.contains(.shift) ? -1 : 1) // Tab next, ⇧Tab previous (wrapping)
+        case 48 where event.modifierFlags.contains(.shift): moveSelection(by: -1) // ⇧Tab, like ↑
         case 121: moveSelection(byPages: 1) // Page Down: a screenful of rows, stopping at the last
         case 116: moveSelection(byPages: -1) // Page Up: a screenful up, stopping at the first
         case 115: selectCompletion(at: 0) // Home: the first row
         case 119: selectCompletion(at: (session?.items.count ?? 1) - 1) // End: the last row
-        case 36, 76: acceptSelectedCompletion() // Return, Enter
+        case 48, 36, 76: acceptSelectedCompletion() // Tab, Return, Enter
         case 53: scheduler.cancel(); close(.escape) // Esc
         case 123, 124: // ←, → leave the token
             close(.caretMoved)
