@@ -2150,11 +2150,15 @@ impl<'a, M: Metrics> Builder<'a, M> {
 
     /// Whether the reader can draw form `id` under an alpha other than 1: a
     /// transparency group is painted whole, another form item by item,
-    /// unless it draws an included PDF page ([`PDF_PAGE_ALPHA`]).
+    /// unless it draws an included PDF page ([`PDF_PAGE_ALPHA`]). One not
+    /// made yet ([`Builder::reserve_form`]) may draw one.
     fn form_takes_alpha(&self, id: u32, depth: usize) -> bool {
         let Some(f) = self.doc.forms.get((id as usize).wrapping_sub(1)) else {
             return true;
         };
+        if self.doc.reserved_forms.values().any(|&(r, _)| r == id) {
+            return false;
+        }
         let pdf_page = |&i: &u32| {
             let img = self.doc.images.get(i);
             img.is_some_and(|i| i.kind == super::images::Kind::Pdf)
