@@ -14182,6 +14182,32 @@ fn attending_before_a_barrier_changes_nothing() {
             let what = format!("{kind}: a key on page {p}");
             compile_and_check(&e, &mut h, &dir, &[("doc.tex", &text(late, p))], &what);
         }
+        // A notice, whole or stopped, then a key there whose compile is
+        // stopped (past the barrier too, the old run gone), then the undo:
+        // the key's letter stayed on its page.
+        let (mut past, mut n) = (0, 1);
+        loop {
+            for key in [28, 0] {
+                std::fs::write(dir.join("doc.tex"), text(late, key)).unwrap();
+                h.cmd("compile");
+            }
+            let what = format!("{kind}: notice, key stopped at {n}, undo");
+            notice(&mut h, &dir, at(9), [0, 3][n % 2], &what);
+            std::fs::write(dir.join("doc.tex"), text(late, 9)).unwrap();
+            let r = h.cmd(&format!("compile-interrupt 1 0 {n}"));
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &text(late, 0))], &what);
+            if !r.contains("\"preempted\":true") {
+                break;
+            }
+            past += usize::from(field(&r, "rerun_from") != "null");
+            n += 1;
+            assert!(n < 80, "{what}: {r}");
+        }
+        assert_eq!(
+            past > 2,
+            late != "",
+            "{kind}: {past} of {n} past the barrier"
+        );
     }
     for index in [true, false] {
         let doc = |edit: bool| {
