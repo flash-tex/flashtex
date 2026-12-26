@@ -5376,6 +5376,7 @@ impl Session {
     /// once for the process (`mapfile::MapCache`), then set the process up
     /// for this session's job again. Returns the seconds it took.
     pub fn warm_up(&mut self, dir: &str) -> Result<f64, String> {
+        system::missfont_run_starts();
         let t = Instant::now();
         let here = std::env::current_dir().map_err(|e| e.to_string())?;
         std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
@@ -7560,6 +7561,9 @@ impl Session {
     /// One pass: from scratch, or from the newest checkpoint before what
     /// changed.
     fn compile_pass(&mut self, t0: Instant, stop_at: Option<usize>) -> Result<Report, String> {
+        // (a pass is a run of its own, whatever restores and redoes it
+        // makes: what the last one noted in missfont.log stays)
+        system::missfont_run_starts();
         crate::pdftex::take_garbage_read();
         let rep = self.compile_pass_once(t0, stop_at)?;
         if rep.paused || !crate::pdftex::take_garbage_read() {

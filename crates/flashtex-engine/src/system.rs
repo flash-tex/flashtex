@@ -1560,6 +1560,8 @@ pub fn configure(mut o: RunOptions) {
     if let Some(r) = RESOLVER.lock().unwrap().as_mut() {
         r.run_starts();
     }
+    // (a run from a checkpoint puts its notes back: `set_missfont`)
+    set_missfont(&[]);
 
     // get_input_file_name: a plain file name as the first argument.
     let mut main_input_file = None;
@@ -2612,7 +2614,10 @@ pub fn getc(f: &mut ByteFile) -> i32 {
 /// script's own lookups list (`FileResolver::lookup_dirs`): a font
 /// installed later changes one of them, and the next compile looks again.
 /// As an effect it was a barrier, and every compile of a document naming
-/// such a font ran from the start, mktextfm included.
+/// such a font ran from the start, mktextfm included. What it leaves is
+/// kpathsea's line in `missfont.log`, which the run keeps (`MISSFONT`,
+/// with each checkpoint) and notes again as it ends where a restore
+/// skipped the lookup (`settle_missfont`).
 fn resolve_ex(name: &str, format: Format, must_exist: bool) -> Option<String> {
     // Confined: a refused name is not even looked up (no mktex script runs
     // for it), and is noted (`\pdfobj file`, `\font`, a map line's font
@@ -2623,8 +2628,11 @@ fn resolve_ex(name: &str, format: Format, must_exist: bool) -> Option<String> {
     }
     let (found, made, deps) = with_resolver(|r| {
         let (found, ran) = r.find_ex(name, format, must_exist);
-        // (a file an mktex script made is a barrier: nothing to depend on)
-        let made = ran && found.is_some();
+        // (a file an mktex script made is a barrier: nothing to depend on;
+        // so is a failure whose note in missfont.log could not be read)
+        let notes = r.missfont_notes();
+        let made = ran && (found.is_some() || notes.is_none());
+        note_missfont(notes.as_deref());
         let deps = (recording_reads() && !made)
             .then(|| r.lookup_dirs(name, format, Some(must_exist), found.as_deref()));
         (found, made, deps)
@@ -2654,7 +2662,12 @@ pub fn find_pk(name: &str, dpi: u32) -> Option<crate::resolver::PkGlyph> {
     if refused_name(name, Format::Pk) {
         return None;
     }
-    let g = with_resolver(|r| r.find_pk(name, dpi, true)).filter(|g| pk_confined_ok(name, g));
+    let (g, notes) = with_resolver(|r| (r.find_pk(name, dpi, true), r.missfont_notes()));
+    let g = g.filter(|g| pk_confined_ok(name, g));
+    note_missfont(notes.as_deref());
+    if notes.is_none() {
+        record_effect("mktex", format!("{name}.{dpi}pk").as_bytes());
+    }
     let path = g.as_ref().map(|g| g.path.to_string_lossy().into_owned());
     read_set_lookup(
         &format!("{name}.{dpi}pk"),
@@ -4562,6 +4575,7 @@ pub fn exit_process(g: &mut Globals, code: i32) -> ! {
         g.pdf_file.flush();
         crate::host::passreport::finish(g);
     }
+    settle_missfont();
     #[cfg(feature = "bench-count-writes")]
     {
         let v = g.arena.write_counts_by_region();
@@ -5750,6 +5764,55 @@ pub fn append_terminal(b: &[u8]) {
             v.extend_from_slice(b);
         }
     })
+}
+
+/// What the run has noted in kpathsea's `missfont.log` so far (a line for
+/// each mktex script that made nothing): run state, kept with each
+/// checkpoint and put back with it, so that a run that goes on from one
+/// still ends the log as a run from scratch does (`settle_missfont`).
+static MISSFONT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+/// Add the notes a lookup made to the run's (`None`: none could be read).
+fn note_missfont(notes: Option<&[u8]>) {
+    if let Some(n) = notes.filter(|n| !n.is_empty()) {
+        MISSFONT.lock().unwrap().extend_from_slice(n);
+    }
+}
+
+/// The run's `missfont.log` notes so far.
+pub fn missfont_bytes() -> Vec<u8> {
+    MISSFONT.lock().unwrap().clone()
+}
+
+/// Put the run's `missfont.log` notes back to `b` (a restore, a new run).
+pub fn set_missfont(b: &[u8]) {
+    let mut m = MISSFONT.lock().unwrap();
+    m.clear();
+    m.extend_from_slice(b);
+}
+
+/// Add notes an old run made after the point a restore went on from (a
+/// convergence jump, `reattach_pending`).
+pub fn append_missfont(b: &[u8]) {
+    MISSFONT.lock().unwrap().extend_from_slice(b);
+}
+
+/// A run starts (each pass; not a stopped run that goes on): the notes the
+/// last run that ended left in `missfont.log` are the file's, not this
+/// run's to put right (`FileResolver::missfont_run`). The hosts' runs.
+pub fn missfont_run_starts() {
+    with_resolver(|r| r.missfont_run());
+}
+
+/// The run ends: `missfont.log` ends in the run's notes, those of the
+/// lookups a restore skipped included, as kpathsea leaves it after a run
+/// from scratch (`FileResolver::settle_missfont`). Both engines' exits.
+pub fn settle_missfont() {
+    let notes = missfont_bytes();
+    let ok = with_resolver(|r| r.settle_missfont(&notes));
+    if !ok {
+        eprintln!("{}: missfont.log could not be written", invocation_name());
+    }
 }
 
 /// Number of external effects (`\write18`, pipes, mktex) so far.
@@ -7190,8 +7253,13 @@ pub fn lookup_again(l: &Lookup) -> Option<String> {
         }
     }
     let found = with_resolver(|r| match l.must_exist {
-        // (a script that made nothing is not run again: `find_again`)
-        Some(m) => r.find_again(&l.name, l.format, m),
+        // (a script that made nothing is not run again: `find_again`;
+        // one that runs notes nothing the run noted)
+        Some(m) => {
+            let p = r.find_again(&l.name, l.format, m);
+            let _ = r.missfont_notes();
+            p
+        }
         None => r.find(&l.name, l.format),
     });
     // (as `resolve_ex` names it: a name that is not UTF-8 keeps its bytes)

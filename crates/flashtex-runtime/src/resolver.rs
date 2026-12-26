@@ -215,6 +215,23 @@ pub trait FileResolver: Send {
     /// this compile's output directory). Nothing where there is no
     /// kpathsea.
     fn run_starts(&mut self) {}
+    /// What kpathsea appended to `missfont.log` since the last call: a
+    /// line for each mktex script that made nothing (tex-make.c's
+    /// `misstex`). `None`: a note was made that could not be read back.
+    fn missfont_notes(&mut self) -> Option<Vec<u8>> {
+        Some(Vec::new())
+    }
+    /// The run ends, having noted `notes` in `missfont.log`, those of the
+    /// lookups before the checkpoint it went on from included: the log
+    /// ends in them in place of what this run appended to it (as a run
+    /// from scratch, which notes every failed script again). False: the
+    /// log could not be put right.
+    fn settle_missfont(&mut self, _notes: &[u8]) -> bool {
+        true
+    }
+    /// A run starts (each pass; not a stopped run that goes on): what the
+    /// last run that ended noted in `missfont.log` is the file's now.
+    fn missfont_run(&mut self) {}
     /// writet3.c's `kpse_find_pk(name, dpi, &font_ret)`: the PK file of
     /// font `name` at `dpi` (or an alias or a fallback resolution), which
     /// mktexpk may make if `make` (and kpathsea's settings allow it). None
@@ -755,6 +772,13 @@ mod kpse {
             must_exist: c_int,
         ) -> *mut c_char;
         fn flashtex_kpse_close_missfont(k: *mut c_void);
+        fn flashtex_kpse_missfont_take(
+            k: *mut c_void,
+            len: *mut usize,
+            lost: *mut c_int,
+        ) -> *mut c_char;
+        fn flashtex_kpse_missfont_settle(k: *mut c_void, bytes: *const c_char, n: usize) -> c_int;
+        fn flashtex_kpse_missfont_run(k: *mut c_void);
         fn flashtex_kpse_format(k: *mut c_void, name: *const c_char) -> c_int;
         fn flashtex_kpse_set_lsr_cache(dir: *const c_char, salt: *const c_char);
         fn flashtex_kpse_find(k: *mut c_void, name: *const c_char, format: c_int) -> *mut c_char;
@@ -1987,6 +2011,32 @@ mod kpse {
         fn run_starts(&mut self) {
             // SAFETY: the live instance or null, which the shim checks.
             unsafe { flashtex_kpse_close_missfont(self.k) }
+        }
+        fn missfont_notes(&mut self) -> Option<Vec<u8>> {
+            let (mut len, mut lost): (usize, c_int) = (0, 0);
+            // SAFETY: the shim hands over a malloc'd buffer of `len` bytes,
+            // or null.
+            let p = unsafe { flashtex_kpse_missfont_take(self.k, &mut len, &mut lost) };
+            let mut v = Vec::new();
+            if !p.is_null() {
+                v.extend_from_slice(unsafe { std::slice::from_raw_parts(p as *const u8, len) });
+                unsafe { flashtex_kpse_free(p as *mut c_void) };
+            }
+            (lost == 0).then_some(v)
+        }
+        fn missfont_run(&mut self) {
+            // SAFETY: the shim keeps its own state; `k` is not read.
+            unsafe { flashtex_kpse_missfont_run(self.k) }
+        }
+        fn settle_missfont(&mut self, notes: &[u8]) -> bool {
+            if self.k.is_null() {
+                return true;
+            }
+            // SAFETY: the live instance and `notes.len()` readable bytes.
+            unsafe {
+                flashtex_kpse_missfont_settle(self.k, notes.as_ptr() as *const c_char, notes.len())
+                    == 0
+            }
         }
         fn refresh_disk_dirs(&mut self) {
             use crate::statsig::StatSig;
