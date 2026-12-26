@@ -2427,7 +2427,15 @@ fn a_reopen_from_a_persisted_s0_keeps_the_preambles_spans() {
     let steps = format!(
         "{{\"file\":\"main.tex\",\"at\":{typed},\"delete\":0,\"insert\":\"x\",\"wire\":true}}\n"
     );
-    let r = edit_fuzz::replay(&PdftexReopenFuzz, &src, "main.tex", &steps);
+    let r = edit_fuzz::replay(
+        &PdftexReopenFuzz {
+            ladder: Some("2"),
+            viewport: 0,
+        },
+        &src,
+        "main.tex",
+        &steps,
+    );
     let _ = std::fs::remove_dir_all(&src);
     if let Err(e) = r {
         panic!("{e}");
