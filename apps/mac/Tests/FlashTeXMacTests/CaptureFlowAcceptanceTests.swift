@@ -371,6 +371,66 @@ final class CaptureFlowAcceptanceTests: XCTestCase {
         XCTAssertEqual(model.bridge?.durable?.text, after)
         model.detachBridge()
     }
+
+    /// The iPad's pinned file gets a new name (Save As) and its old name is
+    /// opened beside it with the same text. A capture the iPad sent before
+    /// that, and one it sends after, both land where the pin was, through the
+    /// real bridge and edit ledger; the old file is untouched.
+    func testAPinFollowsItsFileThroughSaveAs() async throws {
+        for sentFirst in [true, false] {
+            let id = sentFirst ? "flow-before" : "flow-after"
+            let stub = try LoopbackProviderStub(latex: "$x^{2}$")
+            defer { stub.stop() }
+            let store = try BridgeClientTests.tempStore(), dir = try BridgeClientTests.tempStore()
+            defer { for d in [store, dir] { try? FileManager.default.removeItem(at: d) } }
+            let main = dir.appendingPathComponent("main.tex"), copy = dir.appendingPathComponent("copy.tex")
+            try Self.demoText.write(to: main, atomically: true, encoding: .utf8)
+            let model = ShellModel()
+            model.autoCompile = false
+            model.files.policy = .disabled(reason: "test: no helper binary")
+            XCTAssertEqual(model.openTex(at: main), .opened)
+            try await attach(model, store: store, stub: stub)
+            defer { model.detachBridge() }
+            model.caretUTF16 = 5
+            model.pinAnchorAtCaret()
+            try await waitUntil("bridge pin") { model.bridgeDestination?.valid == true }
+
+            let h = ListenerHarness(psks: [Self.entry], sink: model, destinations: model)
+            try h.start()
+            defer { h.stop() }
+            let r = reconnector(port: h.port)
+            let session = try await r.connect()
+            let pinned = try XCTUnwrap(session.destination)
+            XCTAssertEqual(pinned.destinationId, "mac-anchor-1")
+            let capture = try session.makeCapture(captureId: id, image: Self.fixturePNG, mimeType: "image/png",
+                                                  instructions: "the square", destination: pinned)
+            func send() async throws {
+                let ack = try await r.submit(capture, requireCurrentDestination: false)
+                XCTAssertTrue(ack.durable)
+            }
+            if sentFirst { try await send() }
+            XCTAssertTrue(model.saveTexAs(to: copy), model.captureNote ?? "")
+            let opened = await model.project.openDocument("main.tex")
+            XCTAssertEqual(opened, .opened(path: "main.tex"))
+            model.project.switchDocument(to: "main.tex")
+            let now = try await session.connection.destinationQuery()
+            XCTAssertEqual(now?.path, "copy.tex", "the iPad is told the new name")
+            if !sentFirst { try await send() }
+
+            let converted = await model.convertCapture(captureId: id)
+            let proposal = try XCTUnwrap(converted, model.captureNote ?? "")
+            let item = try XCTUnwrap(model.captureInbox.item(id))
+            let outcome = await model.insertCaptureFromInbox(item, latex: proposal.latex)
+            XCTAssertEqual(outcome, .inserted(byteOffset: 5), "\(id): \(model.captureNote ?? "")")
+            XCTAssertEqual(model.activePath, "copy.tex")
+            let after = try await adopt(model, captureId: id, expectedRange: NSRange(location: 5, length: 0))
+            XCTAssertEqual(after, "Hello$x^{2}$ FlashTeX.\n")
+            XCTAssertEqual(model.bridge?.durable?.text, after)
+            XCTAssertEqual(model.documents.first { $0.path == "main.tex" }?.text, Self.demoText)
+            XCTAssertEqual(try String(contentsOf: main, encoding: .utf8), Self.demoText)
+            await r.shutdown()
+        }
+    }
 }
 
 /// A one-connection-at-a-time HTTP/1.1 server on 127.0.0.1 that answers every
