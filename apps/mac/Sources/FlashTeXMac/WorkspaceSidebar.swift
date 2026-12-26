@@ -307,8 +307,9 @@ struct ProjectSection: View {
                 iconColor: DS.Palette.severityWarning,
                 title: "\(name) — missing, create",
                 dimmed: true,
-                tooltip: "\\\(n.reference.kind.rawValue){\(n.reference.argument)} from \(n.from) has no file — click to create \(name)",
-                accessibilityLabel: "\(name), missing, included from \(n.from); activate to create it")))
+                tooltip: "\\\(n.reference.kind.rawValue){\(n.reference.argument)} from \(n.from) has no file — click, or select it and press Return, to create \(name)",
+                accessibilityLabel: "\(name), missing, included from \(n.from); activate to create it",
+                selectionActivates: false)))
         }
         return (files, group, packageItems, missing)
     }
