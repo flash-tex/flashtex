@@ -11120,10 +11120,14 @@ impl Session {
                 new_mid: 0,
             })
             .collect();
-        // The document before this pass is gone (its journal and output with
-        // the edit's pages would be no run's): stopped, this run is kept
-        // (`settle_paused`), not given up for it.
-        self.before_pass = None;
+        // The document before this pass is gone (its journal with the edit's
+        // pages would be no run's): stopped, this run is kept
+        // (`settle_paused`), not given up for it. (A background pass still
+        // is given up for a key, which else waited for every page before
+        // the one typed on: `set_on_provisional`.)
+        if self.pass_user || self.on_provisional.is_none() {
+            self.before_pass = None;
+        }
         self.recon_depth += 1;
         let r = self.incremental(
             t0,
