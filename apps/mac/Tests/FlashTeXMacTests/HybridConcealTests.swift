@@ -439,12 +439,15 @@ final class HybridConcealEditorTests: XCTestCase {
         let paints = co.syntax.paints
         EditorThemeRuntime.setCommentsDimmed(true)
         let comment = try XCTUnwrap(tv.layoutManager?.temporaryAttribute(.foregroundColor, atCharacterIndex: 2, effectiveRange: nil) as? NSColor)
-        var alpha: CGFloat = 1
-        NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance { alpha = comment.usingColorSpace(.sRGB)!.alphaComponent }
-        XCTAssertEqual(alpha, EditorThemeRuntime.commentAlpha, accuracy: 0.01)
+        func contrast() -> Double {
+            var c = EditorColorTheme.Color(0)
+            NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance { c = EditorThemeTests.color(comment.usingColorSpace(.sRGB)!) }
+            return c.contrast(with: EditorColorTheme.Color(0xFFFFFF))
+        }
+        let dimmed = contrast()
         EditorThemeRuntime.setCommentsDimmed(false)
-        NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance { alpha = comment.usingColorSpace(.sRGB)!.alphaComponent }
-        XCTAssertEqual(alpha, 1, accuracy: 0.01)
+        XCTAssertLessThan(dimmed, contrast(), "dimmed comments are fainter")
+        XCTAssertGreaterThanOrEqual(dimmed, 4.5, "but still readable")
         XCTAssertEqual(co.syntax.paints, paints, "dimming is a redraw, not a repaint")
     }
 
