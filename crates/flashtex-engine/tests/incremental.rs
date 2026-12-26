@@ -9384,6 +9384,65 @@ fn a_size_read_at_the_document_start_is_read_again() {
     }
 }
 
+/// #2834: `\document`'s checkpoint before its `.aux` lookup (`Layer::arm_ck`,
+/// where `arm_window` restarts when the `.aux`'s size changed) is the first
+/// compile's `.aux` point when that compile found no `.aux`. A later pass
+/// takes the `.aux` point again, elsewhere, and retention, which pinned the
+/// `.aux` point and not the arm checkpoint, then dropped it once the cursor
+/// was far from page 0: every later pass after an `.aux` that changed size
+/// ran from the format ("its checkpoint is not kept"; on Infinite Descent x2
+/// a `\newpage` cost a second pass of all 1,152 pages). Every compile
+/// equals scratch runs.
+#[test]
+fn the_document_start_checkpoint_outlives_retention() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("arm-kept");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |extra: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        for k in 0..60 {
+            if k % 10 == 0 {
+                s.push_str(&format!("\\section{{Part {k}}}\\label{{sec:{k}}}\n"));
+            }
+            s.push_str(&para(k, "alpha"));
+            if k == 45 {
+                s.push_str(extra);
+            }
+        }
+        s.push_str("See section~\\ref{sec:10} on page~\\pageref{sec:10}.\n\\end{document}\n");
+        s
+    };
+    // (retention keeps the page checkpoints within one page of the cursor)
+    let mut h = Host::start_env(&e, &dir, &[("FLASHTEX_DENSE", "1")]);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(""))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    let modes = |r: &str| -> String {
+        let at = r.find("\"pass_modes\":[").map_or(r.len(), |i| i + 14);
+        r[at..].split(']').next().unwrap_or("").to_string()
+    };
+    for (extra, what) in [
+        // (a letter far from page 0: the cursor moves there)
+        ("A letter: x.\n", "a letter late in the body"),
+        // (a label: the next pass reads a longer `.aux`)
+        ("\\section{Late}\\label{late}\n", "a label late in the body"),
+        ("", "the label taken out"),
+    ] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(extra))], what);
+        assert!(
+            !modes(&r).contains("cold"),
+            "{what}: a pass ran from the format: {r}"
+        );
+    }
+}
+
 /// Lane MEMORY-SAFETY (docs/evidence/mem-soak-2026-10-04/): a long session
 /// of edits that converge keeps the session's bookkeeping the size of its
 /// checkpoints. Every converged compile used to add a position correction,
