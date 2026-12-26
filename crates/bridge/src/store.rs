@@ -132,7 +132,8 @@ fn validate_derived_state(record: &CaptureRecord) -> Result<()> {
     // each file has its own revisions. An older record does not say whether it
     // does; it could leave its file only by following the caret.
     let same_place = |project: &str, path: &str, revision: u64, from: (&str, &str, u64)| {
-        project == from.0 && (record.follows_caret != Some(false) || (path == from.1 && revision >= from.2))
+        project == from.0
+            && (record.follows_caret != Some(false) || (path == from.1 && revision >= from.2))
     };
     if let Some(context) = &record.context {
         if identifier(&context.project_id).is_err() || crate::relative_path(&context.path).is_err()
