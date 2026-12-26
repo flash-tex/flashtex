@@ -7471,6 +7471,17 @@ impl Session {
         if self.paused.is_some() {
             return None;
         }
+        // A command whose inputs the run changed after it: the next pass
+        // runs it again on them, from a checkpoint before it (its compile's
+        // commands are stale now too: `system::stale_command_before`), as
+        // a run from scratch on what this one left does.
+        if let Some(why) = system::command_input_moved() {
+            if self.opts.debug {
+                eprintln!("[incr] another pass: {why}");
+            }
+            system::commands_stale_now();
+            return Some(true);
+        }
         let (clock, first_line) = (self.clock, self.first_line.clone());
         match self.s0.as_mut() {
             Some(s0) => {

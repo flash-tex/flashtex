@@ -1548,6 +1548,91 @@ fn a_write18_of_an_earlier_compile_runs_again() {
     assert!(r.contains("\"mode\":\"incremental\""), "{r}");
 }
 
+/// A `\write18` command reads a file that the run writes only on a later
+/// page (lane incr-audit-2; the fuzz lane's shell-files): what it read is
+/// what the run before left there. An edit between the two changes what the
+/// later page writes; a run from scratch on what that compile left runs the
+/// command again on it (latexmk's next run), but the compile ended after one
+/// pass, and the command's result was the old file's. Two commands: the
+/// engine's makeindex (memoised: the `.idx` it read is compared, though the
+/// run writes it) and bibtex (its reads unknown: the `.aux` the run opened
+/// after it held other bytes at the end than before that open). Each
+/// compile now runs another pass from before the command
+/// (`system::command_input_moved`), and equals a scratch chain.
+#[test]
+fn a_command_reading_a_file_a_later_page_writes_runs_again() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let bib = "@book{a, author={A. Author}, title={Alpha}, publisher={P}, year=2000}\n\
+               @book{b, author={B. Author}, title={Beta}, publisher={P}, year=2001}\n";
+    // the command on page 2, the file it reads written around paragraph 30
+    let doc = |cmd: &str, input: &str, write: &str, key: &str, late: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\newwrite\\w\n\\begin{document}\n");
+        for i in 0..50 {
+            match i {
+                3 => s.push_str(&format!("\\immediate\\write18{{{cmd}}}\\IfFileExists{{{input}}}{{\\makeatletter\\input{{{input}}}\\makeatother}}{{}}\n")),
+                30 => s.push_str(&format!("\\immediate\\openout\\w={write}{key}\\immediate\\closeout\\w\n")),
+                _ => {}
+            }
+            s.push_str(&para(i, if i == 45 { late } else { "lorem" }));
+        }
+        s + "\\end{document}\n"
+    };
+    // (`entry`: the file's lines, as `\write`s; one command a line, as
+    // bibtex reads only the first of each)
+    let w = |t: String| format!("\\immediate\\write\\w{{{t}}}");
+    type Entry<'a> = &'a dyn Fn(&str) -> String;
+    let cases: [(&str, &str, &str, Entry); 2] = [
+        ("makeindex -q other.idx", "other.ind", "other.idx", &|k| {
+            w(format!("\\string\\indexentry{{{k}}}{{\\thepage}}"))
+        }),
+        (
+            "bibtex -terse refs-job",
+            "refs-job.bbl",
+            "refs-job.aux",
+            &|k| {
+                w(format!("\\string\\citation{{{k}}}"))
+                    + &w("\\string\\bibstyle{plain}".into())
+                    + &w("\\string\\bibdata{refs}".into())
+            },
+        ),
+    ];
+    for (cmd, input, write, entry) in cases {
+        let dir = e
+            .dir
+            .join(format!("command-input-{}", &write[write.len() - 3..]));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("refs.bib"), bib).unwrap();
+        let mut h = Host::start(&e, &dir);
+        for _ in 0..3 {
+            compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc(cmd, input, write, &entry("a"), "lorem"))],
+                &format!("{cmd}: settle"),
+            );
+        }
+        let log = std::fs::read_to_string(dir.join("doc.log")).unwrap_or_default();
+        assert!(
+            log.contains("executed"),
+            "{cmd}: the \\write18 did not run: {log}"
+        );
+        for (key, late) in [("b", "lorem"), ("b", "lorme"), ("a", "lorme")] {
+            compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc(cmd, input, write, &entry(key), late))],
+                &format!("{cmd}: {key}, {late}"),
+            );
+        }
+    }
+}
+
 /// `\pdfuniformdeviate`, `\pdfnormaldeviate`, `\pdfrandomseed` and
 /// `\pdfcreationdate` come from the pinned clock and the state the
 /// checkpoints hold: incremental compiles equal from-scratch runs.
