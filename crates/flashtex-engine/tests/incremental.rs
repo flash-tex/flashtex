@@ -9210,11 +9210,14 @@ fn a_comparison_after_the_run_finds_a_size_that_shows_after_all() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // (one whole read of `ch3.tex`: the size's; the chapter is read by the
-    // primitive, without a lookup of LaTeX's)
+    // primitive, without a lookup of LaTeX's. The page ends before the
+    // size's read, as `\include` ends it, and the penalty builds the page
+    // right after it: a read point with no page since the restart point)
     let doc = format!(
         "\\documentclass[openany]{{book}}\n\\begin{{document}}\n\\def\\late{{small}}\n\
          \\input{{ch1}}\n\\input{{ch2}}\n\
-         \\ifnum\\pdffilesize{{ch3.tex}}>{} \\gdef\\late{{large}}\\fi\n\
+         \\clearpage\n\
+         \\ifnum\\pdffilesize{{ch3.tex}}>{} \\gdef\\late{{large}}\\fi\\penalty0\n\
          \\csname @@input\\endcsname ch3.tex\n\
          \\input{{ch4}}\nThe third chapter is \\late.\n\\end{{document}}\n",
         chapter(3).len() + 4

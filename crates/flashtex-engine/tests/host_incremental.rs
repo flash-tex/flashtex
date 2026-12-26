@@ -2116,8 +2116,9 @@ fn a_page_sent_on_trust_is_sent_again_before_done() {
     let doc = format!(
         "\\documentclass[openany]{{book}}\n\\begin{{document}}\n\\def\\late{{small}}\n\
          \\input{{ch1}}\n\\input{{ch2}}\n\
-         \\ifnum\\pdffilesize{{ch3.tex}}>{} \\gdef\\late{{large}}\\fi\n\
-         \\csname @input\\endcsname ch3.tex\n\\input{{ch4}}\n\\end{{document}}\n",
+         \\clearpage\n\
+         \\ifnum\\pdffilesize{{ch3.tex}}>{} \\gdef\\late{{large}}\\fi\\penalty0\n\
+         \\csname @@input\\endcsname ch3.tex\n\\input{{ch4}}\n\\end{{document}}\n",
         ch3.len() + 4
     );
     for (name, text) in [
