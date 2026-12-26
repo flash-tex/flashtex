@@ -29,16 +29,37 @@ final class CompletionSnapshotTests: XCTestCase {
         ]
     }
 
+    /// What `\cite{` lists: long author lists, a long title, a missing year.
+    private var citations: [Completion.Suggestion] {
+        [
+            .init(label: "vaswani2017attention", insertText: "vaswani2017attention}", kind: .citation, detail: "@inproceedings · refs.bib",
+                  documentation: "Vaswani et al. 2017 · Attention Is All You Need"),
+            .init(label: "erdos59", insertText: "erdos59}", kind: .citation, detail: "@article · refs.bib",
+                  documentation: "Erdős and Rényi 1959 · On random graphs, with an appendix on the connectedness of large graphs, Part I"),
+            .init(label: "erdos60", insertText: "erdos60}", kind: .citation, detail: "@article · refs.bib",
+                  documentation: "Erdős and Rényi 1959 · On random graphs, with an appendix on the connectedness of large graphs, Part II"),
+            .init(label: "knuth", insertText: "knuth}", kind: .citation, detail: "@book · refs.bib", documentation: "Knuth · The TeXbook"),
+        ]
+    }
+
     func testCompletionPopup() {
+        capture(suggestions, selected: 0, named: "completion")
+    }
+
+    func testCitationList() {
+        capture(citations, selected: 1, named: "citations")
+    }
+
+    private func capture(_ items: [Completion.Suggestion], selected: Int, named name: String, testName: String = #function) {
         for appearance in Appearance.allCases {
             let parent = HostedWindowSupport.window(
                 contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.borderless])
             parent.appearance = appearance.nsAppearance
             parent.makeKeyAndOrderFront(nil)
             let popup = CompletionPopup()
-            popup.show(items: suggestions, selected: 0,
+            popup.show(items: items, selected: selected,
                        at: PopupPlacement(line: NSRect(x: 40, y: 320, width: 1, height: 16), parent: parent), parent: parent)
-            assertWindowCapture(popup, named: "completion", appearance: appearance)
+            assertWindowCapture(popup, named: name, appearance: appearance, testName: testName)
             popup.hide()
             parent.orderOut(nil)
         }

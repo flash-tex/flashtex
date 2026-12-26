@@ -2531,9 +2531,9 @@ struct PopupPlacement {
     /// displays need not be `own`, the window's. A caret past the edge of
     /// every display goes with `own`; a window on none (the hosted tests')
     /// has no edges to keep inside.
-    init(line: NSRect, own: Display?, displays: [Display]) {
+    init(line: NSRect, own: Display?, displays: @autoclosure () -> [Display]) {
         let caret = NSPoint(x: line.minX, y: line.midY)
-        let display = displays.first { $0.frame.contains(caret) } ?? own
+        let display = own?.frame.contains(caret) == true ? own : displays().first { $0.frame.contains(caret) } ?? own
         self.init(line: line, visible: display?.visible ?? .infinite)
     }
 
@@ -2730,7 +2730,8 @@ final class CompletionPopup: NSPanel, NSTableViewDataSource, NSTableViewDelegate
         docBody.font = DS.NSFonts.secondary
         docBody.textColor = .secondaryLabelColor
         docBody.maximumNumberOfLines = 2
-        docBody.lineBreakMode = .byTruncatingTail
+        docBody.lineBreakMode = .byWordWrapping // `.byTruncatingTail` keeps a label to one line
+        docBody.cell?.truncatesLastVisibleLine = true
         docBody.frame = NSRect(x: 10, y: 14, width: Self.width - 20, height: 28) // two whole lines
         docBody.autoresizingMask = [.width, .minYMargin]
         doc.addSubview(docBody)

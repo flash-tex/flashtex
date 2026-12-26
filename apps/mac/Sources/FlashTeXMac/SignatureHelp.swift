@@ -358,6 +358,8 @@ final class SignatureHelpPanel: NSPanel {
     private let doc = NSTextField(labelWithString: "")
     private var chrome: PopupChrome?
     private(set) var info: SignatureHelp.Info?
+    /// The panel's height for `info`; its frame is set once, with its place.
+    private var height = SignatureHelpPanel.height
     private var anchorX: CGFloat = 0
     private var side = PopupPlacement.Side.above
     private var caret = 0
@@ -438,7 +440,7 @@ final class SignatureHelpPanel: NSPanel {
         pattern.attributedStringValue = Self.attributed(info)
         doc.stringValue = info.detail
         let height = Self.height(for: info.detail)
-        if frame.height != height { setContentSize(NSSize(width: Self.width, height: height)) }
+        self.height = height
         doc.frame = NSRect(x: 10, y: 4, width: Self.width - 20, height: height - 27)
         pattern.frame = NSRect(x: 10, y: height - 22, width: Self.width - 20, height: 17)
         anchorX = placement.line.minX - 6
@@ -456,7 +458,7 @@ final class SignatureHelpPanel: NSPanel {
     /// and closes when the screen has room for it on neither.
     func place(caret: Int, at placement: PopupPlacement, avoiding list: NSRect?) {
         self.caret = caret
-        guard let spot = placement.help(size: frame.size, x: anchorX, avoiding: list, keeping: isVisible ? side : nil) else {
+        guard let spot = placement.help(size: NSSize(width: Self.width, height: height), x: anchorX, avoiding: list, keeping: isVisible ? side : nil) else {
             hide()
             return
         }
