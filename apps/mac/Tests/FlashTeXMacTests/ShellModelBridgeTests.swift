@@ -20,10 +20,15 @@ final class ShellModelBridgeTests: XCTestCase {
         return store
     }
 
-    static func waitUntil(timeout: TimeInterval = 10, _ cond: @escaping () -> Bool) async throws {
+    struct WaitTimedOut: Error, CustomStringConvertible { let description: String }
+
+    /// Waits for `cond`. A timeout fails the test: as a skip it hid real
+    /// failures behind a green run. (A test that needs a helper program checks
+    /// for it first, and skips there.)
+    static func waitUntil(timeout: TimeInterval = 10, file: StaticString = #filePath, line: UInt = #line, _ cond: () -> Bool) async throws {
         let start = Date()
         while !cond() {
-            if Date().timeIntervalSince(start) > timeout { throw XCTSkip("timeout") }
+            if Date().timeIntervalSince(start) > timeout { throw WaitTimedOut(description: "timed out after \(timeout) s at \(file):\(line)") }
             try await Task.sleep(nanoseconds: 30_000_000)
         }
     }
