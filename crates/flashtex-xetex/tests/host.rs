@@ -5439,8 +5439,9 @@ fn a_font_mktextfm_cannot_make_is_noted_as_a_run_of_its_own_notes_it() {
         eprintln!("skipped: no mktextfm");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-missfont-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    // (its own directory: `a_missing_font_mktextfm_cannot_make_is_no_barrier`
+    // has `scratch("missfont")`, which this test's path used to equal)
+    let dir = scratch("missfont-own-run");
     let doc = "\\documentclass{article}\n\\suppressfontnotfounderror=1\n\
                \\font\\nofont=nosuchfontzz\n\\begin{document}\nSome text.\n\\end{document}\n";
     let texts = [
