@@ -51,6 +51,13 @@ public enum DL3 {
     /// The `HELLO` `accept` entry for FILL_PATTERN of a shading pattern
     /// (§4.11): pgfplots' `shader=interp` meshes.
     public static let shadingPatternCapability = "shading-pattern"
+    /// The app preview's `HELLO.accept` (EngineV3Session), without
+    /// `progress-v1`: the families whose items it draws. The Unicode-mode
+    /// preview-parity sweep (tools/displaylist/unicode_preview_parity.py)
+    /// asks for the same, so it measures the display list the app gets.
+    public static let previewAccept = [DL3Diag.capability, spanShiftCapability, shadingCapability, formStateAccept,
+                                       alphaCapability, softMaskCapability, patternCapability, lineStateCapability,
+                                       shadingPatternCapability, imageStateAccept]
     /// The host capability (`HELLO.capabilities`) for `TRIM`: the client
     /// sends TRIM only to a host that lists it.
     public static let trimCapability = "trim-v1"
