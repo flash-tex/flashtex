@@ -2315,8 +2315,28 @@ final class EngineV3Session {
     /// current connection.
     fileprivate func applyQueued(_ out: EngineV3Reader.Output, connection c: DL3Connection?) {
         guard c == nil || c === connection else { return } // a replaced connection's late frames
-        MainThreadProbe.time("v3.event") { handleOne(out) }
+        MainThreadProbe.time("v3.event") { MainThreadProbe.time(Self.probeName(out)) { handleOne(out) } }
         afterEvent?(out)
+    }
+
+    /// `MainThreadProbe`'s name for one kind of event (`FLASHTEX_REALDOC_PROBE`).
+    private static func probeName(_ out: EngineV3Reader.Output) -> StaticString {
+        switch out {
+        case .started: return "v3.event.started"
+        case .page: return "v3.event.page"
+        case .form: return "v3.event.form"
+        case .pages: return "v3.event.pages"
+        case .diagnostic: return "v3.event.diagnostic"
+        case .diag: return "v3.event.diag"
+        case .sources: return "v3.event.sources"
+        case .spanShift: return "v3.event.spanShift"
+        case .done: return "v3.event.done"
+        case .imageFile: return "v3.event.imageFile"
+        case .exportDone, .exportError: return "v3.event.export"
+        case .tool: return "v3.event.tool"
+        case .progress: return "v3.event.progress"
+        case .error: return "v3.event.error"
+        }
     }
 
     /// What waits for the end of a drain: the pages' layout, once for every
@@ -3445,7 +3465,19 @@ final class EngineV3Delivery: @unchecked Sendable {
         scheduled = true
         let last = lastDrainNs
         lock.unlock()
+        // The caret's page, drawn off main and left for main to install with
+        // its caret mark (`EngineV3Raster.committedNs` nil), is the page the
+        // person typing waits for: drained at once, not a frame after the
+        // drain its compile's earlier events started (8 ms of each key's way
+        // to the screen on infdesc-x2's late page).
+        if Self.waitsForMain(out) { EngineV3Session.onMain { self.drain() }; return }
         if schedule { scheduleDrain(after: last) }
+    }
+
+    /// A page drawn off main whose install main does.
+    static func waitsForMain(_ out: EngineV3Reader.Output) -> Bool {
+        if case .page(_, _, _, let image?) = out { return image.committedNs == nil }
+        return false
     }
 
     /// At once after a quiet frame, else a frame after the last drain began.

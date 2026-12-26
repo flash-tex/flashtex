@@ -552,7 +552,7 @@ pub struct Engine {
     /// run's pages, and the `eqtb` pointer entries of each checkpoint
     /// restored.
     last_pages: Vec<Arc<crate::out::doc::Built>>,
-    eqtb_pointers: HashMap<CheckpointId, Arc<Vec<i32>>>,
+    eqtb_pointers: HashMap<CheckpointId, (Arc<Vec<i32>>, Arc<crate::iso::Bodies>)>,
     /// Where the user edits (the retention's cursor, `ckpt::thin`): the
     /// pages before the last restart point of a run in the body.
     cursor: usize,
@@ -733,6 +733,9 @@ impl Engine {
         self.journal = None;
         self.regs = Arc::default();
         self.opens.clear();
+        // (a new engine's checkpoint ids start again: what was kept by
+        // them is another engine's)
+        self.eqtb_pointers.clear();
         self.g = None;
         self.named_dirs = None;
         self.named_catalog = None;
@@ -1663,7 +1666,7 @@ impl Engine {
                             match g.restore_branch(id) {
                                 Err(e) => Err(e),
                                 Ok(branch) => {
-                                    let ptrs = self
+                                    let (ptrs, bodies) = self
                                         .eqtb_pointers
                                         .entry(id)
                                         .or_insert_with(|| {
@@ -1674,7 +1677,7 @@ impl Engine {
                                                     "[conv] UNSOUND: a code table holds a pointer"
                                                 );
                                             }
-                                            Arc::new(crate::iso::eqtb_pointers(g))
+                                            (Arc::new(crate::iso::eqtb_pointers(g)), Arc::default())
                                         })
                                         .clone();
                                     conv = Some(crate::conv::Old {
@@ -1694,6 +1697,7 @@ impl Engine {
                                         journal: self.journal.clone(),
                                         tables,
                                         eqtb_pointers: ptrs,
+                                        eqtb_bodies: bodies,
                                         claim: None,
                                         tests: vec![],
                                         dormant: None,
