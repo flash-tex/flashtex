@@ -737,6 +737,12 @@ fn token_matters(t: i32) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Context {
+    /// The call is fed inside `\\ignorespaces`'s look-ahead (tex.web
+    /// §1045, `bm_in_ign`), not by `big_switch`'s `get_x_token`. There the
+    /// spaces the body gives before its first command are skipped, not
+    /// run, and if the body gives no command the look-ahead reads on past
+    /// it: a recording made in one place is replayed only in the same.
+    ign: bool,
     mode: i32,
     interaction: i32,
     align_state: i32,
@@ -880,6 +886,7 @@ fn key_hash(k1: &[i32], ctx: &Context, k2: &[i32], k4: &[i32]) -> u64 {
         (ctx.aux >> 32) as i32,
         ctx.save_tail_null as i32,
         ctx.color_stacks,
+        ctx.ign as i32,
         k1.len() as i32,
         k2.len() as i32,
         k4.len() as i32,
@@ -968,6 +975,11 @@ struct Entry {
     clear_save_tail: bool,
     /// A last `\\ignorespaces` (its token), run after the replay.
     trailer: Option<i32>,
+    /// The normal path ran a command ([`Rec::commanded`]). Fed inside
+    /// `\\ignorespaces`'s look-ahead ([`Context::ign`]), its first command
+    /// ended that look-ahead, and a replay ends it too (`bm_ign_stop`);
+    /// with none, the look-ahead reads on past the call either way.
+    commanded: bool,
     ops: Vec<Op>,
     /// What a replay makes: `ops` without the groups that leave nothing
     /// behind or are known by their effect ([`compress_groups`]).
@@ -1254,6 +1266,8 @@ struct SpanRec {
 }
 
 struct Rec {
+    /// A command ran during the recording (`flashtex_bm_command`).
+    commanded: bool,
     cs: i32,
     /// The macro called: `cs` itself, or for a span `\begin` (`cs` is then
     /// the environment's control sequence, the store's key).
@@ -1937,6 +1951,11 @@ struct Scratch {
     // `big_switch`'s flags, set before each `get_x_token`
     intr_at_switch: bool,
     bm_at_switch: bool,
+    // `\\ignorespaces`'s look-ahead's flags (changes/boxmemo.ch, §1045):
+    // the run goes on where the normal path ended, inside the look-ahead
+    // or after it; the admission point C was inside it
+    bm_in_ign: bool,
+    bm_ign_stop: bool,
     // `mlist_penalties`: every caller of `mlist_to_hlist` (`clean_box`, its
     // own sub-list case, `after_math`'s three) sets it just before the
     // call, which reads it on entry and nowhere else (pdftex.web; found by
@@ -1993,6 +2012,8 @@ impl Scratch {
             base_ptr: g.base_ptr,
             intr_at_switch: g.intr_at_switch,
             bm_at_switch: g.bm_at_switch,
+            bm_in_ign: g.bm_in_ign,
+            bm_ign_stop: g.bm_ign_stop,
             mlist_penalties: g.mlist_penalties,
             cur_style: g.cur_style,
             cur_size: g.cur_size,
@@ -2050,6 +2071,8 @@ impl Scratch {
         g.base_ptr = self.base_ptr;
         g.intr_at_switch = self.intr_at_switch;
         g.bm_at_switch = self.bm_at_switch;
+        g.bm_in_ign = self.bm_in_ign;
+        g.bm_ign_stop = self.bm_ign_stop;
         g.mlist_penalties = self.mlist_penalties;
         g.cur_style = self.cur_style;
         g.cur_size = self.cur_size;
@@ -3707,6 +3730,10 @@ impl Globals {
 
     fn bm_ctx(&self, scanner: i32) -> Context {
         Context {
+            // (once a replay ended the look-ahead, the rest of its
+            // `get_x_token` is `big_switch`'s: the next token it gives is
+            // run, a space too)
+            ign: self.bm_in_ign && !self.bm_ign_stop,
             mode: self.cur_list.mode_field,
             interaction: self.interaction,
             align_state: self.align_state,
@@ -4700,6 +4727,11 @@ impl Globals {
                 return self.bm_miss("Stack");
             }
             crate::capacity::note_replay();
+            // (in `\\ignorespaces`'s look-ahead: it ends where the normal
+            // path's first command ended it, `Entry::commanded`)
+            if ctx.ign && ST.with(|s| s.borrow().store[&cs][i].commanded) {
+                self.bm_ign_stop = true;
+            }
             if let Some(t) = self.bm_replay(cs, i) {
                 self.cur_tok = t;
                 self.back_input();
@@ -4902,6 +4934,7 @@ impl Globals {
         let pk_base = self.stack_levels();
         let pk_saved = self.peaks_begin();
         let rec = Rec {
+            commanded: false,
             pk_saved,
             pk_base,
             pk_rel: None,
@@ -5073,6 +5106,7 @@ impl Globals {
                     aux: 0,
                     clear_save_tail: false,
                     trailer: None,
+                    commanded: rec.commanded,
                     voids: rec.voids,
                     line: (rec.line_read && rec.span.is_none()).then_some(self.line),
                     job: rec.job_read.then(|| self.bm_job_name()),
@@ -6336,6 +6370,7 @@ impl Globals {
     #[inline(never)]
     pub fn flashtex_bm_command(&mut self) {
         let (c, chr) = (self.cur_cmd, self.cur_chr);
+        self.bm_with_rec(|r| r.commanded = true);
         // `\\ignorespaces` as the body's last command reads the tokens after
         // the call: the recording ends before it runs (`bm_finish`'s
         // trailer), and a replay runs it again
@@ -7444,6 +7479,7 @@ impl Globals {
                 // (`bm_finish` let it through: null, or as it was)
                 clear_save_tail: self.save_tail == 0 && rec.start.save_tail != 0,
                 trailer,
+                commanded: rec.commanded,
                 voids: rec.voids,
                 line: line_read.then_some(line),
                 job: rec.job_read.then(|| self.bm_job_name()),

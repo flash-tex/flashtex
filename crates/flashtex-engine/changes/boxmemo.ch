@@ -512,6 +512,26 @@ if intr_rec_on then flashtex_intr_command;
 if bm_rec_on then flashtex_bm_command;
 @z
 
+@x pdftex.web l.29134 - |\ignorespaces|'s look-ahead offers the calls it expands, as |big_switch|'s |get_x_token| does
+any_mode(ignore_spaces): begin
+  if cur_chr = 0 then begin
+    @<Get the next non-blank non-call...@>;
+    goto reswitch;
+  end
+@y
+any_mode(ignore_spaces): begin
+  if cur_chr = 0 then begin
+    if bm_on then
+      begin bm_ign_stop:=false; bm_in_ign:=true;
+      repeat bm_at_switch:=true; get_x_token; bm_at_switch:=false;
+      until (cur_cmd<>spacer)or bm_ign_stop;
+      bm_in_ign:=false; bm_ign_stop:=false;
+      end
+    else @<Get the next non-blank non-call...@>;
+    goto reswitch;
+  end
+@z
+
 @x pdftex.web l.29733 - every box context a recording makes is checked (\.{\\lastbox}, \.{\\vsplit})
 @!n:halfword; {a box number}
 begin case cur_chr of
@@ -772,6 +792,8 @@ restore keeps them; the guard checks every value they depend on.
 @!bm_on:boolean; {BOX-MEMO is switched on}
 @!bm_rec_on:boolean; {a BOX-MEMO recording is in progress}
 @!bm_at_switch:boolean; {|big_switch|'s |get_x_token| is running}
+@!bm_in_ign:boolean; {|\ignorespaces|'s look-ahead is running}
+@!bm_ign_stop:boolean; {a replay there ended it, as its call's normal path does}
 @!bm_cand:array[0..eqtb_top] of boolean; {a registered macro}
 @!bm_font_version:integer; {names the state of the loaded fonts' parameters}
 @!bm_hyph_version:integer; {names the state of the hyphenation exceptions}
@@ -779,6 +801,7 @@ restore keeps them; the guard checks every value they depend on.
 
 @ @<Set init...@>=
 bm_rec_on:=false; bm_at_switch:=false; bm_font_version:=0; bm_hyph_version:=0;
+bm_in_ign:=false; bm_ign_stop:=false;
 bm_span_cs:=0;
 bm_on:=flashtex_bm_enabled;
 

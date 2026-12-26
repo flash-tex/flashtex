@@ -1215,6 +1215,34 @@ fn call_level_runs_aftergroup_and_fis_before_a_trailing_ignorespaces() {
     assert!(stat(&s, "hits") >= 2, "{s}");
 }
 
+#[test]
+fn calls_after_ignorespaces_replay_there() {
+    // a call fed by `\ignorespaces`'s look-ahead (an array cell's first
+    // token comes after one): the body's spaces before its first command
+    // are skipped, and that command ends the look-ahead; a body with no
+    // command leaves it reading on, past the spaces after the call. The
+    // same call where `big_switch` reads it runs its spaces: kept apart
+    let s = check_files(
+        "ign-calls",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                "\\def\\measure#1{ #1}\n\
+                 \\def\\row{\\n=0 x\\ignorespaces\\measure{\\vrule width 1pt\\global\\advance\\n1 } y\
+                 \\ignorespaces\\measure{} \\measure{}  z\\ignorespaces \\begin{pic}\\vrule width 2pt\\end{pic} w\
+                 \\measure{\\vrule width 1pt\\global\\advance\\n1 }v\\measure{}u\
+                 \\message{[\\the\\n|\\the\\dimen1|\\the\\lastskip]}}\n\
+                 \\row\\row\\row\\row\\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    assert!(stat(&s, "span_hits") >= 3, "{s}");
+    assert!(stat(&s, "hits") >= 9, "{s}");
+}
+
 /// The calls below define `\reserved@a` before they read it, as LaTeX's
 /// `\@ifnextchar` and expl3's `\tl_set:Nn` do; between the calls the
 /// document gives it other meanings (BOX-MEMO.md §17).

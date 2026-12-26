@@ -1357,6 +1357,10 @@ pub struct Globals {
     // §1960
     pub bm_at_switch: bool,
     // §1960
+    pub bm_in_ign: bool,
+    // §1960
+    pub bm_ign_stop: bool,
+    // §1960
     pub bm_cand: crate::arena::Arr<bool>,
     // §1960
     pub bm_font_version: i32,
@@ -1929,6 +1933,8 @@ pub const SCALAR_BYTES: usize = 0
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
+    + crate::arena::slot::<bool>()
+    + crate::arena::slot::<bool>()
     + crate::arena::slot::<bool>()
     + crate::arena::slot::<bool>()
     + crate::arena::slot::<bool>()
@@ -2802,6 +2808,8 @@ impl Globals {
             bm_on: false,
             bm_rec_on: false,
             bm_at_switch: false,
+            bm_in_ign: false,
+            bm_ign_stop: false,
             bm_cand: __arena.arr(__r_bm_cand, 630193),
             bm_font_version: 0,
             bm_hyph_version: 0,
@@ -3369,6 +3377,8 @@ impl Globals {
         v.pod(&mut self.bm_on);
         v.pod(&mut self.bm_rec_on);
         v.pod(&mut self.bm_at_switch);
+        v.pod(&mut self.bm_in_ign);
+        v.pod(&mut self.bm_ign_stop);
         v.pod(&mut self.bm_font_version);
         v.pod(&mut self.bm_hyph_version);
         v.pod(&mut self.bm_span_cs);
