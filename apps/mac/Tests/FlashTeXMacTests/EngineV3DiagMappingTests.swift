@@ -38,14 +38,15 @@ final class EngineV3DiagMappingTests: XCTestCase {
         XCTAssertEqual(String(decoding: Array(text.utf8)[src.startByte ..< src.endByte], as: UTF8.self), "\\mycmd{x}")
         XCTAssertEqual(e.notes, [EngineV3Explain.explanation(code: "tex/undefined-control-sequence", message: "")!,
                                  "in \\mycmd (defined at main.tex:2)"], "the explanation first (EngineV3Explain)")
-        XCTAssertTrue(e.help?.message.hasPrefix("The control sequence") ?? false)
+        XCTAssertNil(e.help, "TeX's own help says no more than the explanation")
         let w = problems[1]
         XCTAssertNil(w.source)
         XCTAssertTrue(w.message.hasPrefix("hyperref.sty:10: "), w.message)
-        // Best effort (the default): the same row, a warning marked as pdfLaTeX's error.
+        // Best effort (the default): the same row, still an error, with a note that the preview went on.
         let soft = EngineV3Session.problems(diags: diags, model: model, projectRoot: root)
-        XCTAssertEqual(soft[0].severity, .warning)
-        XCTAssertEqual(soft[0].message, "Undefined control sequence (pdfLaTeX would report an error here)")
+        XCTAssertEqual(soft[0].severity, .error)
+        XCTAssertEqual(soft[0].message, e.message)
+        XCTAssertEqual(soft[0].notes, e.notes! + [EngineV3ErrorPolicy.recoveredNote()])
         XCTAssertEqual(soft[0].source, e.source)
     }
 }

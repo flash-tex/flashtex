@@ -102,7 +102,7 @@ final class ShellChrome {
         case .ready:
             if s.editsWaiting { text = "edited — ⌘B to compile" }
             else if s.staleCount > 0 { text = "\(s.staleCount) stale page\(s.staleCount == 1 ? "" : "s")" }
-            else if s.errorCount > 0 { text = s.firstError ?? "\(s.errorCount) error\(s.errorCount == 1 ? "" : "s") in the last compile"; highlighted = true }
+            else if let e = s.firstError { text = e; highlighted = true } // what stopped the run; TeX went on past any other
             else if let t = s.toolNote { text = t } // bibtex, biber, makeindex
             else if let t = s.bundleProgressNote { text = t } // a file the bundle fetches on demand
             else { text = nil }

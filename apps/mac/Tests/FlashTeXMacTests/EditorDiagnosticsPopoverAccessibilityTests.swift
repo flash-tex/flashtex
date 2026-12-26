@@ -62,9 +62,9 @@ final class EditorDiagnosticsPopoverAccessibilityTests: XCTestCase {
         XCTAssertEqual(EditorDiagnostics.popoverSeverityWord(for: error), "Error")
         XCTAssertEqual(EditorDiagnostics.popoverSeverityWord(for: gap), "Not implemented")
         XCTAssertEqual(gap.popoverAccessibilityLabel,
-                       "Not implemented: \\bar is not implemented — no provisional rendering")
+                       "Not implemented: \\bar is not implemented")
         XCTAssertEqual(EditorDiagnostics.popoverAccessibility(for: gap, ordinal: 2, total: 2).label,
-                       "Not implemented 2 of 2: \\bar is not implemented — no provisional rendering")
+                       "Not implemented 2 of 2: \\bar is not implemented")
     }
 
     // MARK: hint
@@ -103,7 +103,7 @@ final class EditorDiagnosticsPopoverAccessibilityTests: XCTestCase {
         let second = try? XCTUnwrap(EditorDiagnostics.popover(at: gap.nsRange.location, in: marks))
         XCTAssertEqual(second?.mark, gap)
         XCTAssertEqual(second?.accessibility.label,
-                       "Not implemented 2 of 2: \\bar is not implemented — no provisional rendering")
+                       "Not implemented 2 of 2: \\bar is not implemented")
         XCTAssertEqual(second?.accessibility.hint, EditorDiagnostics.popoverHint)
         XCTAssertNil(EditorDiagnostics.popover(at: 0, in: marks))
         XCTAssertNil(EditorDiagnostics.popover(at: 0, in: []), "no marks: no popover")

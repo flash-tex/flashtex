@@ -54,8 +54,8 @@ final class EngineV3DiagCostTests: XCTestCase {
         XCTAssertLessThan(visits, 50 * n, String(format: "%d visits, %.0f ms", visits, ms))
         s.handle(.done(.object(["id": .int(1), "status": .string("ok"), "pages": .int(1)]), compileID: 1))
         settle(s)
-        XCTAssertEqual(s.errorCount, 0, "recovered errors are warnings in best effort")
-        XCTAssertEqual(s.warningCount, n)
+        XCTAssertEqual(s.errorCount, n / 5)
+        XCTAssertEqual(s.warningCount, n - n / 5)
     }
 
     /// Runs main until the DONE's counts made off main are applied.
@@ -84,8 +84,8 @@ final class EngineV3DiagCostTests: XCTestCase {
         s.handle(.done(.object(["id": .int(1), "status": .string("error"), "pages": .int(1), "mode": .string("continued")]), compileID: 1))
         XCTAssertEqual(s.recountVisits - visits0, 0, "the DONE walked the diagnostics on main")
         settle(s)
-        XCTAssertEqual(s.errorCount, 0, "recovered errors are warnings in best effort")
-        XCTAssertEqual(s.warningCount, n)
+        XCTAssertEqual(s.errorCount, n / 100)
+        XCTAssertEqual(s.warningCount, n - n / 100)
         XCTAssertNil(s.firstError)
         XCTAssertTrue(s.statusNote.hasPrefix("recovered · continued"), s.statusNote)
 
@@ -119,7 +119,7 @@ final class EngineV3DiagCostTests: XCTestCase {
         while s.recountVisits == visits0 || delivery.drains == 0, Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertEqual(delivery.drains, 1)
         XCTAssertEqual(s.recountVisits - visits0, n, "the drain's errors were recounted at each error")
-        XCTAssertEqual(s.errorCount + s.warningCount, n, "every error counted by the drain's end")
+        XCTAssertEqual(s.errorCount, n, "every error counted by the drain's end")
     }
 
     /// A few DIAGs (a document's usual handful): each error is counted at

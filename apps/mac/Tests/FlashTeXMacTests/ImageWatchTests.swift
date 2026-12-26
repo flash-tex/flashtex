@@ -126,7 +126,7 @@ final class ImageWatchTests: XCTestCase {
 
     func testAMissingFigureAppearingIsRecognised() {
         let names = EngineV3Session.missingFileNames(in: [
-            "File `nofig' not found (pdfLaTeX would report an error here)",
+            "File `nofig' not found",
             "LaTeX Error: File `plots/a.pdf' not found.",
             "Undefined control sequence",
         ])

@@ -47,6 +47,8 @@ final class EngineV3ProblemsPipeline: @unchecked Sendable {
         var texts: [String: String]
         /// The listing's paths, which the groups are sorted by.
         var documentOrder: [String]
+        /// The DONE's outcome, shown with its rows (nil: not a DONE's job).
+        var status: RuntimeV1.Status? = nil
         /// Once published: VoiceOver says the counts; the package scan runs (a DONE's).
         var announce = false
         var scanPackages = false
@@ -58,6 +60,7 @@ final class EngineV3ProblemsPipeline: @unchecked Sendable {
             // The later DONE's rows replace this one's; a later clear drops them.
             if later.tex == nil, !later.clearTeX { m.tex = tex }
             m.clearTeX = clearTeX || later.clearTeX
+            m.status = later.status ?? status
             m.announce = announce || later.announce
             m.scanPackages = scanPackages || later.scanPackages
             return m
@@ -101,6 +104,7 @@ final class EngineV3ProblemsPipeline: @unchecked Sendable {
                                            copyTexts: copy)
         }
         let tools = job.tools.isEmpty ? [] : EngineV3Session.problems(job.tools, documents: job.documents, roots: job.roots)
+            .map { EngineV3Explain.placingToolRow($0, texts: job.texts) }
         lock.lock()
         if job.clearTeX { texRows = [] }
         if let tex { texRows = tex }

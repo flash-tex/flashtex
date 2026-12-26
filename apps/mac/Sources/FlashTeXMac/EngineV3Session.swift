@@ -2190,14 +2190,14 @@ final class EngineV3Session {
     /// published on main as one assignment. `announce`: VoiceOver says the
     /// counts once published; `scanPackages`: the package scan follows.
     private func publishProblems(model: ShellModel, tex: EngineV3ProblemsPipeline.TeXInput? = nil,
-                                 announce: Bool = false, scanPackages: Bool = false) {
+                                 status: RuntimeV1.Status? = nil, announce: Bool = false, scanPackages: Bool = false) {
         problemsOwed = false
         let job = EngineV3ProblemsPipeline.Job(
             tex: tex, clearTeX: problemsClearTeX, tools: model.manifest.problemDiagnostics + toolDiagnostics, // flashtex.toml's own (#2820)
             blocked: Self.blockedReadProblems(blockedReads),
             documents: tex?.documents ?? model.documentTexts, roots: tex?.roots ?? Self.copyRoots(project?.root),
             texts: tex?.texts ?? model.compiledDocuments, documentOrder: model.chrome.listing.map(\.path),
-            announce: announce, scanPackages: scanPackages)
+            status: status, announce: announce, scanPackages: scanPackages)
         problemsClearTeX = false
         if problemsInFlight == 0, job.isSmall {
             applyProblems(problemsPipeline.run(job), of: job, generation: problemsGeneration, model: model)
@@ -2238,7 +2238,11 @@ final class EngineV3Session {
     private func applyProblems(_ made: ProblemsModel, of job: EngineV3ProblemsPipeline.Job, generation: Int, model: ShellModel) {
         guard generation == problemsGeneration else { return } // the session stopped since
         if logDone { log("PROBLEMS \(made.diagnostics.count) rows, \(made.groups.count) groups\(made === model.engineV3Problems ? " (unchanged)" : "")") }
-        MainThreadProbe.time("v3.problems.publish") { model.publishEngineV3Problems(made) }
+        MainThreadProbe.time("v3.problems.publish") {
+            model.publishEngineV3Problems(made)
+            // With the rows, not at the DONE: "No problems" before they are made would be a guess.
+            if let status = job.status, model.engineV3ResultStatus != status { model.engineV3ResultStatus = status }
+        }
         // VoiceOver: "2 errors, 1 warning" when the counts changed (the v2 path's announcement).
         if job.announce, model.engineV3Enabled { model.noteCompileCompletedForVoiceOver() }
         // A package or class TeX could not find: resolved from a
@@ -2507,11 +2511,11 @@ final class EngineV3Session {
                     }
                     // Best effort: TeX recovered from every error it reported.
                     let pages = pageCount, mode = j["mode"]?.string ?? "", ms = String(format: "%.0f", j["elapsed_ms"]?.double ?? 0)
-                    func note(errors: Int) -> String {
-                        let shown = status == "error" && errors == 0 ? "recovered" : status
+                    func note(firstError: String?) -> String {
+                        let shown = status == "error" && firstError == nil ? "recovered" : status
                         return "\(shown) · \(mode) · \(pages) page\(pages == 1 ? "" : "s") · \(ms) ms"
                     }
-                    let set = note(errors: errorCount)
+                    let set = note(firstError: firstError)
                     statusNote = set
                     if offMain, status == "error" {
                         doneNote = (set, note)
@@ -2520,14 +2524,13 @@ final class EngineV3Session {
                 // The Problems line (gap B8): a compile that wrote no page, or
                 // stopped on a fatal error, keeps the last ones.
                 let failed = status == "failed" || compileFatal || (status == "error" && (j["pages"]?.int ?? 1) == 0)
-                if let model, model.engineV3ResultStatus != (failed ? .failed : nil) { model.engineV3ResultStatus = failed ? .failed : nil }
                 // A package that needs XeTeX or LuaTeX stopped it (fontspec, unicode-math,
                 // xeCJK, \RequireXeTeX): unless its mode is set, the document moves to
                 // Unicode mode, visibly (UnicodeFonts.swift; the preamble scan missed it).
                 if offMain {
                     recountOffMain(unicode: status != "ok") { s in
                         // the status line set at this DONE, unless something replaced it since
-                        if let d = s.doneNote, s.statusNote == d.set { s.statusNote = d.note(s.errorCount) }
+                        if let d = s.doneNote, s.statusNote == d.set { s.statusNote = d.note(s.firstError) }
                         s.doneNote = nil
                     }
                 } else if status != "ok", let model,
@@ -2564,7 +2567,7 @@ final class EngineV3Session {
                     let tex = EngineV3ProblemsPipeline.TeXInput(
                         diags: diags, diagnostics: diags.isEmpty ? diagnostics : [], texts: texts, documents: model.documentTexts,
                         roots: Self.copyRoots(project?.root), mode: errorMode, engine: engineName)
-                    MainThreadProbe.time("v3.done.problems") { publishProblems(model: model, tex: tex, announce: true, scanPackages: compileID >= lastSentID) }
+                    MainThreadProbe.time("v3.done.problems") { publishProblems(model: model, tex: tex, status: failed ? .failed : .ok, announce: true, scanPackages: compileID >= lastSentID) }
                 }
                 MainThreadProbe.time("v3.done.fallbacks") { loadFallbacks(pdf: j["pdf"]?.string) }
             }
@@ -2777,9 +2780,7 @@ final class EngineV3Session {
         func copyText(_ file: String) -> String? { copyTexts.text(file) }
         return diags.enumerated().map { i, d in
             let error = d["severity"]?.string == "error"
-            let severity: RuntimeV1.Severity = error && kept.contains(i) ? .error : .warning
             var message = d["message"]?.string ?? "(no message)"
-            if error, !kept.contains(i) { message = EngineV3ErrorPolicy.marked(message, engine: engine) }
             var source: RuntimeV1.SourceRange?
             if let reported = d["file"]?.string {
                 let file = Self.relativeToCopy(reported, roots: roots)
@@ -2791,7 +2792,8 @@ final class EngineV3Session {
                     message = "\((file as NSString).lastPathComponent)\(line > 0 ? ":\(line)" : ""): " + message
                 }
             }
-            return RuntimeV1.Diagnostic(severity: severity, message: message, source: source, recovery: nil, code: "engine-v3")
+            let row = RuntimeV1.Diagnostic(severity: error ? .error : .warning, message: message, source: source, recovery: nil, code: "engine-v3")
+            return error && !kept.contains(i) ? EngineV3ErrorPolicy.recovered(row, engine: engine) : row
         }
     }
 
@@ -2849,7 +2851,7 @@ final class EngineV3Session {
     nonisolated static func problems(diags: [DL3Diag], documents: [String: String], roots: [String], texts: [String: String]? = nil,
                                      mode: EngineV3ErrorPolicy.Mode = .bestEffort, engine: String = "pdfLaTeX",
                                      copyTexts: EngineV3CopyTexts? = nil) -> [RuntimeV1.Diagnostic] {
-        // TeX's errors it recovered from (EngineV3ErrorPolicy): warnings under best effort.
+        // TeX's errors it recovered from (EngineV3ErrorPolicy): their rows say the preview goes on.
         let kept = EngineV3ErrorPolicy.keptErrors(diags.map(Self.policyItem), mode: mode)
         let recovered = Set(diags.indices.filter { diags[$0].severity == "error" && !kept.contains($0) })
         // Each file once (a `realpath` per row and trace frame was a fifth of a long book's DONE).
@@ -2884,8 +2886,12 @@ final class EngineV3Session {
         return diags.enumerated().compactMap { i, d in
             guard d.severity != "info" else { return nil } // \show, tight/loose boxes: not problems
             guard folds[i] == nil else { return nil }
-            let headline = EngineV3DiagPresent.headline(code: d.code, message: d.message)
-            var message = recovered.contains(i) ? EngineV3ErrorPolicy.marked(headline, engine: engine) : headline
+            // (read only for TeX's undefined control sequence: its headline, and `packageHint` and `fix` below)
+            let undefined = d.code == EngineV3Fixes.undefinedCode
+            let named = undefined ? EngineV3Fixes.undefinedName(trace: d.trace.map { ($0.kind, $0.before) }) : nil
+            var message = undefined
+                ? EngineV3DiagPresent.undefinedHeadline(named ?? d.trace.first.flatMap { EngineV3DiagPresent.lastControlWord($0.before) })
+                : EngineV3DiagPresent.headline(code: d.code, message: d.message)
             var source: RuntimeV1.SourceRange?
             if let file = d.file.map(rel) {
                 if let line = d.line, let text = text(file), let lineRange = lines.range(file, text, line: line) {
@@ -2952,15 +2958,13 @@ final class EngineV3Session {
                 }
             }
             if !labels.isEmpty, let source { labels.insert(.init(source: source, text: "", primary: true), at: 0) }
-            let help = d.help.isEmpty ? nil : RuntimeV1.Diagnostic.Help(message: d.help.joined(separator: " "))
-            var row = RuntimeV1.Diagnostic(severity: d.severity == "error" && !recovered.contains(i) ? .error : .warning, message: message, source: source,
+            let help = EngineV3Explain.plainHelp(d.help, code: d.code, message: d.message).map { RuntimeV1.Diagnostic.Help(message: $0) }
+            var row = RuntimeV1.Diagnostic(severity: d.severity == "error" ? .error : .warning, message: message, source: source,
                                            recovery: nil, code: d.code.isEmpty ? "engine-v3" : d.code,
                                            labels: labels.isEmpty ? nil : labels, notes: notes.isEmpty ? nil : notes, help: help)
             if stopped.contains(i), let stop = EngineV3Explain.explanation(code: "tex/emergency-stop", message: "") {
                 row.notes = (row.notes ?? []) + [stop]
             }
-            // (read only for TeX's undefined control sequence: `packageHint` and `fix` below)
-            let named = d.code == EngineV3Fixes.undefinedCode ? EngineV3Fixes.undefinedName(trace: d.trace.map { ($0.kind, $0.before) }) : nil
             // A plain-language explanation and, where mechanical, a fix (EngineV3Explain.swift).
             if d.code == "latex/multiply-defined-label", labelSites == nil, let texts { labelSites = EngineV3DiagPresent.labelSites(in: texts) }
             var explained = EngineV3Explain.apply(row, code: d.code, message: d.message, texts: texts, undefinedName: named,
@@ -2971,8 +2975,8 @@ final class EngineV3Session {
             }
             // "did you mean \textbf?": the old engine's mechanical fix, only
             // where the range is the very name TeX reports (EngineV3Fixes.swift).
-            guard d.code == EngineV3Fixes.undefinedCode, let texts, explained.help?.replacement == nil else { return explained }
-            return EngineV3Fixes.fix(explained, named: named, texts: texts)
+            if undefined, let texts, explained.help?.replacement == nil { explained = EngineV3Fixes.fix(explained, named: named, texts: texts) }
+            return recovered.contains(i) ? EngineV3ErrorPolicy.recovered(explained, engine: engine) : explained
         }
     }
 
@@ -2998,7 +3002,7 @@ final class EngineV3Session {
     nonisolated static func policyItem(_ j: DL3JSON) -> EngineV3ErrorPolicy.Item {
         let error = j["severity"]?.string == "error"
         // `fatal`: a row that is an error whatever TeX's policy (a flashtex.toml syntax error, #2820;
-        // a tool's own error, which no TeX recovered from: never "pdfLaTeX would report an error here").
+        // a tool's own error, which no TeX recovered from: never `recoveredNote`).
         let fatal = j["fatal"]?.bool == true || j["source"]?.string != nil
             || EngineV3ErrorPolicy.isFatal(message: j["message"]?.string ?? "")
         return .init(error: error, fatal: error && fatal, line: j["line"]?.int.map(Int.init))
@@ -3050,8 +3054,8 @@ final class EngineV3Session {
     @ObservationIgnored private(set) var recountVisits = 0
 
     /// The pane's counts and first error from the compile's diagnostics so
-    /// far, under `errorMode`: an error TeX recovered from counts as a
-    /// warning under best effort, and is not the pane's first error.
+    /// far, under `errorMode`: every error counts, as in Problems; one TeX
+    /// recovered from is not the pane's first error.
     private func recount() {
         let startNs = MonotonicClock.nowNs()
         defer {
@@ -3068,6 +3072,7 @@ final class EngineV3Session {
     /// What `recount` sets.
     struct Counts: Sendable {
         var errors = 0, warnings = 0
+        /// The first error that stopped the run (EngineV3ErrorPolicy); nil when TeX recovered from all.
         var firstError: String?
         /// The package that needs XeTeX or LuaTeX (UnicodeFonts.swift), when asked for.
         var unicodeNeed: UnicodeFontsNeed?
@@ -3087,20 +3092,20 @@ final class EngineV3Session {
             let kept = EngineV3ErrorPolicy.keptErrors(diags.map(Self.policyItem), mode: mode)
             let folds = EngineV3DiagPresent.folds(diags, kept: kept) // as the Problems rows count them
             for (i, d) in diags.enumerated() where folds[i] == nil {
-                if d.severity == "error", kept.contains(i) {
+                if d.severity == "error" {
                     c.errors += 1
-                    if c.firstError == nil {
+                    if kept.contains(i), c.firstError == nil {
                         let at = [d.file.map { ($0 as NSString).lastPathComponent }, d.line.map(String.init), d.col.map { String($0 + 1) }].compactMap { $0 }.joined(separator: ":")
                         c.firstError = (at.isEmpty ? "" : at + ": ") + EngineV3DiagPresent.headline(code: d.code, message: d.message)
                     }
-                } else if d.severity == "error" || d.severity == "warning" { c.warnings += 1 }
+                } else if d.severity == "warning" { c.warnings += 1 }
             }
         } else {
             let kept = EngineV3ErrorPolicy.keptErrors(diagnostics.map(Self.policyItem), mode: mode)
             for (i, j) in diagnostics.enumerated() {
-                if j["severity"]?.string == "error", kept.contains(i) {
+                if j["severity"]?.string == "error" {
                     c.errors += 1
-                    if c.firstError == nil {
+                    if kept.contains(i), c.firstError == nil {
                         let file = j["file"]?.string.map { ($0 as NSString).lastPathComponent }
                         let at = [file, j["line"]?.int.map { String($0) }].compactMap { $0 }.joined(separator: ":")
                         c.firstError = (at.isEmpty ? "" : at + ": ") + (j["message"]?.string ?? "error")
@@ -3158,7 +3163,7 @@ final class EngineV3Session {
     @ObservationIgnored private var pendingWarnings = 0
     /// The status line a DONE set before its counts were made off main, and
     /// how to make it again from them ("recovered" when no error is left).
-    @ObservationIgnored private var doneNote: (set: String, note: (Int) -> String)?
+    @ObservationIgnored private var doneNote: (set: String, note: (String?) -> String)?
 
     /// Bytes of 1-based `line` in `text`, without its newline (one lookup;
     /// many: `EngineV3LineStarts`).

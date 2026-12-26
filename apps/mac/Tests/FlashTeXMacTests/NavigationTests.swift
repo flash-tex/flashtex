@@ -139,7 +139,7 @@ final class NavigationTests: XCTestCase {
         model.caretUTF16 = 0
         model.goToDiagnostic(forward: true)
         XCTAssertEqual(ns.substring(with: model.selection!.nsRange), "naïve")
-        XCTAssertEqual(model.navigationNote, "Warning 1 of 2, line 4: Suspicious word. — no provisional rendering")
+        XCTAssertEqual(model.navigationNote, "Warning 1 of 2, line 4: Suspicious word.")
         XCTAssertEqual(model.caretUTF16, model.selection!.nsRange.location)
         XCTAssertEqual(model.caretLengthUTF16, "naïve".utf16.count)
         model.goToDiagnostic(forward: true)
@@ -164,7 +164,7 @@ final class NavigationTests: XCTestCase {
         model.currentDiagnosticID = nil
         model.goToDiagnostic(forward: true)
         XCTAssertEqual((model.activeText as NSString).substring(with: model.selection!.nsRange), "naïve")
-        XCTAssertEqual(model.navigationNote, "Warning 1 of 2, line 5: Suspicious word. — no provisional rendering")
+        XCTAssertEqual(model.navigationNote, "Warning 1 of 2, line 5: Suspicious word.")
 
         // An edit inside the error's span: its mark is withheld, so stepping skips it
         // (wrapping onto the only remaining mark) and the note counts it.
@@ -173,7 +173,7 @@ final class NavigationTests: XCTestCase {
         model.currentDiagnosticID = nil
         model.goToDiagnostic(forward: true)
         XCTAssertEqual((model.activeText as NSString).substring(with: model.selection!.nsRange), "naïve")
-        XCTAssertEqual(model.navigationNote, "Warning 1 of 1, line 4: Suspicious word. — no provisional rendering (wrapped to start); 1 error under edited text not underlined until the next compile")
+        XCTAssertEqual(model.navigationNote, "Warning 1 of 1, line 4: Suspicious word. (wrapped to start); 1 error under edited text not underlined until the next compile")
         model.goToDiagnostic(forward: false)
         XCTAssertEqual((model.activeText as NSString).substring(with: model.selection!.nsRange), "naïve")
         // Both marks withheld: nothing can be selected and the note says why.

@@ -164,6 +164,9 @@ extension EditorDiagnostics {
             .joined(separator: "\n")
     }
 
+    /// `s` with its first letter in upper case, for a line of its own ("did you mean \\alpha?").
+    static func sentence(_ s: String) -> String { s.prefix(1).uppercased() + s.dropFirst() }
+
     /// Secondary label captions for the row hover (`.help`); nil when there
     /// are none. Primary labels are the diagnostic span itself.
     static func secondaryLabelHelp(_ d: RuntimeV1.Diagnostic) -> String? {
@@ -287,7 +290,7 @@ extension ShellModel {
     /// The list may be up to `problemsListInterval` older than that result,
     /// and its indices and offsets are its own compile's. nil when the
     /// problem is gone; the status bar then says so.
-    private func latest(_ k: Int, of group: EditorDiagnostics.Group, in shown: ProblemsModel) -> (group: EditorDiagnostics.Group, k: Int)? {
+    func latest(_ k: Int, of group: EditorDiagnostics.Group, in shown: ProblemsModel) -> (group: EditorDiagnostics.Group, k: Int)? {
         let found = engineV3Problems.occurrence(k, of: group, from: shown)
         showLatestProblems()
         guard let found, let now = engineV3Problems.group(id: group.id) else {
@@ -345,6 +348,39 @@ extension ShellModel {
         let label = EditorDiagnostics.occurrenceLabel(k, of: group, in: result.diagnostics, lines: result.lines(over: compiledDocuments))
         navigationNote = (group.count > 1 ? "\(label) — " : "") + group.message
             + (navigationNote.map { " (" + $0 + ")" } ?? "")
+    }
+
+    /// The next (previous) problem in the list's order, over the whole
+    /// project: selects its row, goes to it, and says "3 of 12". Problems
+    /// without a place in the source are passed over.
+    func stepProblem(forward: Bool, panel: DiagnosticsPanelState) {
+        showLatestProblems()
+        let model = problems
+        var places: [(group: EditorDiagnostics.Group, k: Int)] = []
+        var current: Int?
+        for g in model.groups(problemsSeverityFilter) {
+            let standing = g.id == panel.selection ? panel.currentOccurrence(of: g) : nil
+            for k in g.occurrences.indices where model.diagnostics[g.occurrences[k]].source != nil {
+                if k == standing { current = places.count }
+                places.append((g, k))
+            }
+        }
+        guard !places.isEmpty else {
+            navigationNote = model.diagnostics.isEmpty ? "No problems." : "None of the listed problems has a place in the source."
+            return
+        }
+        let at = current.map { ($0 + (forward ? 1 : places.count - 1)) % places.count } ?? (forward ? 0 : places.count - 1)
+        goToOccurrence(places[at].k, of: places[at].group, panel: panel, in: model)
+        let (g, k) = places[at]
+        navigationNote = "Problem \(at + 1) of \(places.count): "
+            + EditorDiagnostics.occurrenceLocation(k, of: g, in: model.diagnostics, lines: problemsLines) + " — " + g.message
+    }
+
+    /// Goes to the error `compileSummary` names (the blank preview's button).
+    func goToMainError() {
+        guard let i = problems.mainError, let g = problems.groups.first(where: { $0.occurrences.contains(i) }),
+              let k = g.occurrences.firstIndex(of: i) else { return }
+        goToOccurrence(k, of: g, panel: problemsPanel)
     }
 
     /// "Fix…" on a row: the fix of the occurrence it shows, previewed.
@@ -624,6 +660,13 @@ struct DiagnosticRow: View {
         return DiagnosticHelpFixSlot(diagnostic: occurrences[k], group: group, occurrence: k, problems: problems)
     }
 
+    /// A click: opens the row and goes to the occurrence it stands on.
+    func open(in model: ShellModel) {
+        panel.select(group.id)
+        let k = panel.currentOccurrence(of: group)
+        if occurrences[k].source != nil { model.goToOccurrence(k, of: group, panel: panel, in: problems) }
+    }
+
     /// "3 of 12: main.tex line 41" for a group, "main.tex line 3" for one
     /// diagnostic when the compiled text is known (an author never thinks in
     /// bytes; "bytes a..<b" stays the fallback), "no source mapping" otherwise.
@@ -658,8 +701,8 @@ struct DiagnosticRow: View {
         VStack(alignment: .leading, spacing: DS.Space.xxs) {
             // The IntelliJ row (F1): severity glyph, the human-readable
             // message, then the dimmed location at the trailing edge. Detail
-            // lines collapse under the selected row (§9) — selecting is the
-            // disclosure; Return / double-click jumps to the source.
+            // lines collapse under the selected row (§9): a click opens the
+            // row and goes to its source, as Return does.
             HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
                 Image(systemName: gap ? "puzzlepiece.extension" : d.severity == .error ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
                     .foregroundStyle(gap ? DS.Colors.textSecondary : d.severity == .error ? DS.Colors.severityError : DS.Colors.severityWarning)
@@ -670,7 +713,11 @@ struct DiagnosticRow: View {
                 Spacer(minLength: DS.Space.m)
                 // Row actions are JetBrains inline links, not bezelled push
                 // buttons (owner on #653: no glass/bezel controls).
-                if fixable {
+                if d.code == EngineV3Explain.missingImageCode {
+                    InlineActionButton(title: "Choose Image…") { model.chooseImage(k, of: g, panel: panel, in: problems) }
+                        .help("Pick the image to use here; one outside the project is copied into it")
+                        .accessibilityIdentifier("problems.choose-image")
+                } else if fixable {
                     fixSlot
                 } else {
                     MissingIncludeFixButton(diagnostic: d)
@@ -737,14 +784,14 @@ struct DiagnosticRow: View {
                 VStack(alignment: .leading, spacing: DS.Space.xxs) {
                     if let notes = d.notes {
                         ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
-                            Text("= note: \(note)").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                            Text(note).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                         }
                     }
                     if let help = d.help?.message, !help.isEmpty {
-                        Text("= help: \(help)").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                        Text(EditorDiagnostics.sentence(help)).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                     }
-                    if let line = EditorDiagnostics.recoveryLine(recovery: d.recovery, status: status) {
-                        Text("↳ \(line)").font(DS.Fonts.secondary).foregroundStyle(d.recovery == nil ? DS.Colors.textTertiary : DS.Colors.textSecondary)
+                    if let recovery = d.recovery {
+                        Text(EditorDiagnostics.sentence(recovery)).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                     }
                     WithheldUnderlineNote(diagnostic: d, index: i) // reads the editor's marks, which follow every key
                 }
@@ -753,18 +800,46 @@ struct DiagnosticRow: View {
         }
         .frame(minHeight: DS.Row.problem - 2 * DS.Space.xxs)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { model.goToOccurrence(k, of: g, panel: panel, in: problems) }
-        .simultaneousGesture(TapGesture().onEnded { panel.select(g.id) }) // a click selects, as in a List
+        .onTapGesture { open(in: model) }
         .contextMenu {
-            if d.source != nil { Button("Go to source") { model.goToOccurrence(k, of: g, panel: panel, in: problems) } }
+            if d.source != nil { Button("Go to Source") { model.goToOccurrence(k, of: g, panel: panel, in: problems) } }
+            actions(d, of: g, occurrence: k, fixable: fixable)
+            Button("Copy") { panel.selection = g.id; model.copyDiagnosticsAsText(panel: panel) }
         }
         .controlSize(.small) // 30 TeX diagnostics must fit a 260 pt panel: small trailing controls, tight rows
         .modifier(SecondaryLabelHelp(text: secondaryHelp))
-        .accessibleDiagnostic(EditorDiagnostics.rowAccessibility(lg, occurrence: k, in: diags, index: g.first, total: problems.diagnostics.count, status: status,
+        .accessibleDiagnostic(EditorDiagnostics.rowAccessibility(lg, occurrence: k, in: diags, index: g.first, total: problems.diagnostics.count,
+                                                                 status: .ok, // (its row says how the compile went on in its notes)
                                                                  explanation: nil,
                                                                  lines: model.problemsLines)) {
             model.goToOccurrence(k, of: g, panel: panel, in: problems)
         } // FlashTeXAccessibility: one spoken element, "Go to source" as the default action
+        .accessibilityActions { actions(d, of: g, occurrence: k, fixable: fixable) } // the row's links, which the one element hides
+    }
+
+    /// The row's links as named actions: VoiceOver's, and the context menu's.
+    @ViewBuilder
+    private func actions(_ d: RuntimeV1.Diagnostic, of g: EditorDiagnostics.Group, occurrence k: Int, fixable: Bool) -> some View {
+        if d.code == EngineV3Explain.missingImageCode {
+            Button("Choose Image…") { model.chooseImage(k, of: g, panel: panel, in: problems) }
+        } else if fixable {
+            Button("Fix…") { fixSlot.preview(in: model) }
+        }
+        if let fix = MissingIncludeFix.quickFix(for: d, projectRoot: model.project.projectRoot) {
+            Button("Create \(fix.path)") { Task { _ = await model.project.createMissingInclude(fix.argument, from: fix.from); model.navigationNote = model.project.status } }
+        }
+        if d.code == EngineV3Session.untrustedReadCode {
+            Button("Trust This Project") { model.engineV3.trustProject() }
+        }
+        ForEach(ProjectPackagesState.missingFiles(for: d, projectRoot: model.project.projectRoot), id: \.self) { file in
+            let name = (file as NSString).deletingPathExtension
+            Button("Create \(file)") { Task { await model.createPackageFile(named: name, class: file.hasSuffix(".cls")) } }
+            Button("Fetch \(name)…") { model.projectPackages.presentFetch([name]) }
+        }
+        if g.count > 1 {
+            Button("Next Place") { model.goToOccurrence((k + 1) % g.count, of: g, panel: panel, in: problems) }
+            Button("Previous Place") { model.goToOccurrence((k + g.count - 1) % g.count, of: g, panel: panel, in: problems) }
+        }
     }
 }
 
@@ -821,7 +896,7 @@ struct WithheldUnderlineNote: View {
            let source = model.markSource,
            let id = EditorDiagnostics.identity(resultID: source.id, index: index, in: source.result),
            model.editorMarkReport.staleIdentities.contains(id) {
-            Text("underline withheld: span edited since the compile").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityWarning)
+            Text("This text has changed since the last compile.").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityWarning)
         }
     }
 }

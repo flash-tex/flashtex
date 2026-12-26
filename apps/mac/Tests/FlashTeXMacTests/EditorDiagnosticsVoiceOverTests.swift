@@ -59,7 +59,7 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
         let content = EditorCaretDiagnostics.customContent([error, gap])
         XCTAssertEqual(content.map(\.label), ["Error", "Recovery", "Not implemented", "Recovery"])
         XCTAssertEqual(content.map(\.value), ["Undefined control sequence \\foo", "recovery: ignored",
-                                              "\\mathbb is not supported in math mode", "no provisional rendering"])
+                                              "\\mathbb is not supported in math mode"])
         XCTAssertEqual(content.map(\.importance), [.high, .default, .high, .default],
                        "the message is spoken with the element; the recovery line is there on request")
         var explained = error
