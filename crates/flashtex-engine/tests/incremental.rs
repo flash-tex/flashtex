@@ -12595,18 +12595,23 @@ fn shifted_counters_converge() {
         common::no_texlive();
         return;
     };
-    for later in [
-        RegLater::Nothing,
-        RegLater::Typeset,
-        RegLater::Copy,
-        RegLater::Ifx,
-        RegLater::Local,
-        RegLater::Digits,
+    // (`check`: the comparison walks the state a second time, as it does by
+    // itself when the first walk, without the macro bodies, does not hold.
+    // The shift is found in each walk, and must not count twice.)
+    for (later, walk) in [
+        (RegLater::Nothing, "on"),
+        (RegLater::Nothing, "check"),
+        (RegLater::Typeset, "on"),
+        (RegLater::Copy, "on"),
+        (RegLater::Ifx, "on"),
+        (RegLater::Local, "on"),
+        (RegLater::Digits, "on"),
     ] {
-        let dir = e.dir.join(format!("regshift-{later:?}"));
+        let dir = e.dir.join(format!("regshift-{later:?}-{walk}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut h = Host::start_env(&e, &dir, UNTIMED);
+        let env = [UNTIMED, &[("FLASHTEX_TOKS_WALK", walk)]].concat();
+        let mut h = Host::start_env(&e, &dir, &env);
         for _ in 0..2 {
             compile_and_check(
                 &e,
@@ -12622,7 +12627,7 @@ fn shifted_counters_converge() {
             (false, true, "back"),
             (false, false, "page 10 back"),
         ] {
-            let what = format!("{what} ({later:?})");
+            let what = format!("{what} ({later:?}, {walk})");
             let r = compile_and_check(
                 &e,
                 &mut h,

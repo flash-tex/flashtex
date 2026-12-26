@@ -737,7 +737,7 @@ pub(crate) fn toks_first(mut walk: impl FnMut() -> Result<usize, String>) -> Res
     if !TOKS_SCOPE.with(|c| c.get()) || mode == ToksWalk::Full {
         return walk();
     }
-    let renamed = RENAMED.with(|c| c.borrow().clone());
+    let before = collected();
     TOKS_LEFT_OUT.with(|c| c.set(true));
     TOKS_RETRY.with(|c| c.set(false));
     let r = walk();
@@ -753,14 +753,14 @@ pub(crate) fn toks_first(mut walk: impl FnMut() -> Result<usize, String>) -> Res
             if debug {
                 eprintln!("[incr] the walk without the macro bodies: {e}; the full walk");
             }
-            RENAMED.with(|c| *c.borrow_mut() = renamed);
+            put_collected(before);
             walk()
         }
         // (`check`: after every walk, the walk without the bodies or not)
         Ok(n) if mode == ToksWalk::Check => {
-            let kept = RENAMED.with(|c| c.borrow().clone());
+            let kept = collected();
             let dead = DEAD_CELLS.with(|c| c.get());
-            RENAMED.with(|c| *c.borrow_mut() = renamed);
+            put_collected(before);
             match walk() {
                 Err(e) if e != STOPPED => {
                     eprintln!(
@@ -770,13 +770,13 @@ pub(crate) fn toks_first(mut walk: impl FnMut() -> Result<usize, String>) -> Res
                 }
                 _ => {}
             }
-            RENAMED.with(|c| *c.borrow_mut() = kept);
+            put_collected(kept);
             DEAD_CELLS.with(|c| c.set(dead));
             Ok(n)
         }
         // (`check`: a difference the full walk must meet too)
         Err(e) if e != STOPPED && mode == ToksWalk::Check => {
-            RENAMED.with(|c| *c.borrow_mut() = renamed);
+            put_collected(before);
             if walk().is_ok() {
                 eprintln!(
                     "FLASHTEX_TOKS_WALK=check: the walk without the macro bodies met a difference the full one does not: {e}"
@@ -787,6 +787,26 @@ pub(crate) fn toks_first(mut walk: impl FnMut() -> Result<usize, String>) -> Res
         }
         r => r,
     }
+}
+
+/// What a walk collects for the rules that decide after it: a second walk
+/// ([`toks_first`]) starts from what there was before the first, or a
+/// register whose value differs would be found twice, which
+/// `regshift::analyze` refuses.
+fn collected() -> (Renamed, Option<crate::regshift::Found>) {
+    (
+        RENAMED.with(|c| c.borrow().clone()),
+        REGSHIFT.with(|c| c.borrow().as_ref().map(|r| r.found.clone())),
+    )
+}
+
+fn put_collected((renamed, found): (Renamed, Option<crate::regshift::Found>)) {
+    RENAMED.with(|c| *c.borrow_mut() = renamed);
+    REGSHIFT.with(|c| {
+        if let (Some(r), Some(f)) = (c.borrow_mut().as_mut(), found) {
+            r.found = f;
+        }
+    });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
