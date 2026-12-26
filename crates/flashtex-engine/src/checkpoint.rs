@@ -38,6 +38,9 @@ pub struct ExtRecord {
     pub cstate: CState,
     pub terminal_len: usize,
     pub effects_len: usize,
+    /// What the run had noted in kpathsea's `missfont.log` (system's
+    /// `MISSFONT`): a run that goes on from here notes it again as it ends.
+    pub missfont: Vec<u8>,
     pub tex_input_type: bool,
     /// How much of the run's read journal (`system::ReadLog`: files,
     /// lookups, outputs opened) precedes this checkpoint.
@@ -77,6 +80,7 @@ crate::codec_struct!(ExtRecord {
     cstate,
     terminal_len,
     effects_len,
+    missfont,
     tex_input_type,
     reads,
     last_byte_reads,
@@ -1138,6 +1142,7 @@ impl Globals {
             cstate,
             terminal_len: system::terminal_len(),
             effects_len: system::external_effects_len(),
+            missfont: system::missfont_bytes(),
             tex_input_type: system::tex_input_type(),
             reads: system::reads_len(),
             last_byte_reads: crate::pdftex::last_byte_reads(),
@@ -1175,6 +1180,7 @@ impl Globals {
         crate::diag::set_errors(rec.errors);
         crate::diag::set_warnings(rec.warnings);
         system::truncate_external_effects(rec.effects_len);
+        system::set_missfont(&rec.missfont);
         system::set_tex_input_type_flag(rec.tex_input_type);
         system::truncate_opens(rec.opens);
         system::forget_open_instances(&open_outputs(rec));
@@ -2121,6 +2127,11 @@ impl Globals {
             r.notes = (r.notes as i64 + notes_delta) as usize;
             r.errors = (r.errors as i64 + errors_delta) as u64;
             r.warnings = (r.warnings as i64 + warnings_delta) as u64;
+            // the missfont.log notes: the new run's up to here, then the
+            // old run's after `id`
+            let mut m = now.missfont.clone();
+            m.extend_from_slice(r.missfont.get(at_id.missfont.len()..).unwrap_or(&[]));
+            r.missfont = m;
             r
         };
         // The read-set: the new run's up to here, then the old run's after
@@ -2339,6 +2350,9 @@ impl Globals {
         let r = self.restore_ext(&live);
         // `rs_seen` is the old run's; the read-set is the spliced one
         crate::readset::rebuild_seen(self);
+        // (the old run's end, where the jump lands: missfont.log as a run
+        // from scratch leaves it; a run that goes on settles it again)
+        system::settle_missfont();
         r
     }
 
@@ -3399,6 +3413,8 @@ impl Globals {
         }
         self.dvi_file.flush();
         self.pdf_file.flush();
+        // (as `system::exit_process`: the run's notes in missfont.log)
+        system::settle_missfont();
     }
 }
 
