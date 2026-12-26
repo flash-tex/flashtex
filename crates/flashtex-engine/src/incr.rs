@@ -9685,7 +9685,15 @@ impl Session {
             branch_ck: self.ck_pages.clone(),
             old_frames: self.pages.iter().map(|p| p.frame).collect(),
             edited: None,
-            patched: self.defpatch.keys().copied().collect(),
+            // (a patch of no entries -- an `.aux` that changed and gave every
+            // entry the meaning it had -- leaves the old run's state as it
+            // was: #2834, every test after a `\newpage` compile refused)
+            patched: self
+                .defpatch
+                .iter()
+                .filter(|(_, v)| v.iter().any(|p| !p.is_empty()))
+                .map(|(&k, _)| k)
+                .collect(),
             preempt: None,
             cancel: None,
             painted: None,
@@ -10160,7 +10168,7 @@ impl Session {
                 );
             }
         }
-        if let Some(p) = &patch {
+        if let Some(p) = patch.as_ref().filter(|p| !p.is_empty()) {
             // the checkpoints from the `.aux` read's end to here hold the
             // meanings it gave before
             let g = self.g.as_mut().unwrap();
