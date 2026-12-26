@@ -260,6 +260,16 @@ impl Session {
         let p0 = self.restart_point(&edits, &changed, None)?;
         let (mut p2, mut windows) = (None, vec![]);
         while let Some(pr) = self.revalidation(p2.unwrap_or(p0), &edits, &changed, None, &windows) {
+            // Past the caret's file: a window over all of a short file. A
+            // key's run never gets there, for its text differs in between.
+            let open = self.g.as_mut()?.record_of(pr.p2).is_ok_and(|r| {
+                r.files.iter().any(
+                    |f| matches!(&f.stream, system::Stream::In { path, .. } if *path == changed[0]),
+                )
+            });
+            if !open {
+                break;
+            }
             p2 = Some(pr.p2);
             windows = pr.windows;
         }

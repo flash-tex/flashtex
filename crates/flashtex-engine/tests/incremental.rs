@@ -13662,3 +13662,43 @@ fn attending_a_chapters_first_page_prepares_it() {
         assert_eq!(field(&r, "restart_mid_page"), "true", "extra {extra}: {r}");
     }
 }
+
+/// A caret in a file shorter than a page, read whole between two restart
+/// points: with nothing changed the comparison holds past it too, and
+/// `attend` went on to the document's last checkpoint and gave up ("no page
+/// checkpoint after"; the exercise files of *Infinite Descent*).
+#[test]
+fn attending_a_file_shorter_than_a_page_prepares_it() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let (mut h, dir, ch3) = attend_host(&e, "attend-short", 1, &[("FLASHTEX_SEGMENT_S", "0")]);
+    let short = "An exercise with the word theta.\n\nAnother one, as short.\n";
+    std::fs::write(dir.join("short.tex"), short).unwrap();
+    let text = ch3.replacen(
+        "Chapter 3 paragraph 40 with",
+        "\\input{short}\n\nChapter 3 paragraph 40 with",
+        1,
+    );
+    assert_ne!(text, ch3);
+    std::fs::write(dir.join("ch3.tex"), &text).unwrap();
+    // (far from the place, and settled)
+    for _ in 0..5 {
+        if h.cmd("compile").contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    let ch1 = std::fs::read_to_string(dir.join("ch1.tex")).unwrap();
+    std::fs::write(
+        dir.join("ch1.tex"),
+        ch1.replacen("paragraph 3 with", "paragraph 3 withx", 1),
+    )
+    .unwrap();
+    h.cmd("compile");
+    let at = short.find("theta").unwrap() + "theta".len();
+    let r = h.cmd(&format!("attend short.tex {at}"));
+    assert!(!r.contains("No("), "{r}");
+    std::fs::write(dir.join("short.tex"), short.replacen("theta", "thetax", 1)).unwrap();
+    attend_edit(&e, &mut h, &dir, &text, "the first key in the short file");
+}
