@@ -88,10 +88,29 @@ final class VersionHistorySheetTests: XCTestCase {
         XCTAssertEqual(state.summary, "+1 −3 lines")
         XCTAssertTrue(state.canRestore)
         await state.restore()
-        let edit = try XCTUnwrap(m.pendingEdit)
-        XCTAssertEqual((edited as NSString).replacingCharacters(in: edit.nsRange, with: edit.text), main)
+        XCTAssertEqual(m.activeText, main)
         XCTAssertFalse(state.shown)
         XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent("paper/main.tex"), encoding: .utf8), edited)
+    }
+
+    /// The sheet is up while another program renames the file and gives its
+    /// old name to another open one: the version goes into the document it is
+    /// of, not into the one with the name.
+    func testARestoreGoesIntoTheSameDocumentAfterARename() async throws {
+        let m = try paper(["main.tex": main, "a.tex": "A.\n", "b.tex": "B.\n"])
+        for p in ["a.tex", "b.tex"] { _ = await m.project.openDocument(p, role: .opened) }
+        m.project.switchDocument(to: "a.tex")
+        m.updateActiveText("A, edited.\n")
+        guard case .saved = m.project.saveDocumentNow("a.tex") else { return XCTFail(m.project.status) }
+        let state = m.versionHistory
+        m.showVersionHistory()
+        await state.loaded()
+        XCTAssertTrue(state.canRestore)
+        m.project.followRename("a.tex", to: "old.tex")
+        m.project.followRename("b.tex", to: "a.tex")
+        await state.restore()
+        XCTAssertEqual(m.documents.first { $0.path == "old.tex" }?.text, "A.\n")
+        XCTAssertEqual(m.documents.first { $0.path == "a.tex" }?.text, "B.\n")
     }
 
     /// Unsaved text is what is compared, and is kept before it is replaced.
@@ -136,6 +155,27 @@ final class VersionHistorySheetTests: XCTestCase {
         let versions = await kept(m, "part.tex")
         XCTAssertEqual(versions.first, "A part.\n")
         XCTAssertTrue(versions.contains("A longer part.\n"))
+    }
+
+    /// Another open file, chosen in the menu, then renamed: the version goes
+    /// into that document, and the one shown stays as it is.
+    func testAnotherOpenFileIsRestoredAfterARename() async throws {
+        let m = try paper(["main.tex": main, "a.tex": "A, now.\n"])
+        VersionHistoryRecorder.shared.note(dir.appendingPathComponent("paper/a.tex"), "A.\n")
+        _ = await m.project.openDocument("a.tex", role: .opened)
+        m.project.switchDocument(to: "main.tex")
+        let state = m.versionHistory
+        m.showVersionHistory()
+        await state.loaded()
+        state.choose("a.tex")
+        await state.loaded()
+        state.selected = state.versions.last?.id
+        await state.loaded()
+        m.project.followRename("a.tex", to: "old.tex")
+        await state.restore()
+        XCTAssertEqual(m.documents.first { $0.path == "old.tex" }?.text, "A.\n")
+        XCTAssertEqual(m.activeText, main)
+        XCTAssertEqual(m.captureNote?.hasSuffix("⌘Z in that file takes it back."), true)
     }
 
     func testForgettingDeletesTheVersionsOnly() async throws {
@@ -195,7 +235,7 @@ final class VersionHistorySheetTests: XCTestCase {
     func testARewriteOfAClosedFileKeepsItsTextFromBefore() async throws {
         let m = try paper(["main.tex": main, "part.tex": "A part.\n"])
         let plan = try XCTUnwrap(ProjectSearch.FileEdits.make(path: "part.tex", text: "A part.\n", edits: [.init(location: 0, length: 1, text: "The")]))
-        let outcome = await m.applyProjectEdits([plan])
+        let outcome = await m.applyProjectEdits([plan], actionName: "Replace All")
         XCTAssertEqual(outcome.onDisk, ["part.tex"])
         let versions = await kept(m, "part.tex")
         XCTAssertEqual(versions, ["The part.\n", "A part.\n"])
