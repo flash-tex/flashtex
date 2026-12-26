@@ -93,7 +93,7 @@ enum EngineV3DiagPresent {
     /// * a missing image's warning into its error: graphicx reports the
     ///   file twice at the same line, once from LaTeX and once from the driver;
     /// * a warning identical to an earlier one (same code, message and
-    ///   place). An error never does: pdfLaTeX counts each it reports.
+    ///   place). An error never does: pdfLaTeX reports each one.
     /// `kept`: the errors that stay errors (EngineV3ErrorPolicy).
     static func folds(_ diags: [DL3Diag], kept: Set<Int>) -> [Int: Int] {
         let summaries: [String: [String]] = [

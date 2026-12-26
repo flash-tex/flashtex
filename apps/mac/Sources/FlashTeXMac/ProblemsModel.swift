@@ -35,8 +35,8 @@ final class ProblemsModel: @unchecked Sendable {
     let hasFixes: Bool
     /// Whether any row is an error (the editor marks' result status).
     let hasErrors: Bool
-    /// The error to name when one is named: the one that stopped the run
-    /// (EngineV3ErrorPolicy), else the first. An index into `diagnostics`.
+    /// The error to name when one is named, an index into `diagnostics`:
+    /// the first. Under best effort only what stopped the run is an error.
     let mainError: Int?
     /// The packages and classes the rows say were not found (`ProjectPackagesState.unresolvedNames`).
     let unresolvedPackages: [String]
@@ -62,9 +62,8 @@ final class ProblemsModel: @unchecked Sendable {
         self.counts = counts
         spokenSummary = EditorDiagnostics.spokenSummary(counts)
         hasFixes = diagnostics.contains { $0.help?.replacement != nil || $0.suggestion != nil }
-        let firstError = diagnostics.firstIndex { $0.severity == .error }
-        hasErrors = firstError != nil
-        mainError = firstError == nil ? nil : diagnostics.firstIndex { $0.severity == .error && !EngineV3ErrorPolicy.isRecovered($0) } ?? firstError
+        mainError = diagnostics.firstIndex { $0.severity == .error }
+        hasErrors = mainError != nil
         unresolvedPackages = ProjectPackagesState.unresolvedNames(in: diagnostics)
         positions = Dictionary(groups.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
     }
@@ -196,7 +195,7 @@ struct CompileSummary: Equatable {
     var mainFile: String
     /// Pages are on screen: a failed compile's are the ones before it.
     var hasPages: Bool
-    /// The error that stopped the compile, else the first; `ShellModel.goToMainError` goes to it.
+    /// The error that stopped the compile; `ShellModel.goToMainError` goes to it.
     var mainError: Place?
 
     /// The compile's state in a few words; nil when it worked.

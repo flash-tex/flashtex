@@ -218,9 +218,9 @@ final class EngineV3ToolsTests: XCTestCase {
         let start = Date()
         while !row(), Date().timeIntervalSince(start) < 5 { try await Task.sleep(nanoseconds: 50_000_000) }
         XCTAssertTrue(row(), "Problems: \(model.engineV3Problems.diagnostics.map(\.message))")
-        // BibTeX's own error: no TeX went on past it.
+        // BibTeX's own error: an error, never "pdfLaTeX would report an error here".
         let bib = model.engineV3Problems.diagnostics.first { $0.message.contains("expecting") }
         XCTAssertEqual(bib?.severity, .error, bib?.message ?? "")
-        XCTAssertFalse(bib.map(EngineV3ErrorPolicy.isRecovered) ?? true, "\(bib?.notes ?? [])")
+        XCTAssertFalse(bib?.message.contains("would report") ?? true, bib?.message ?? "")
     }
 }

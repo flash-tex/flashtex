@@ -1,6 +1,5 @@
 import Foundation
 import FlashTeXDisplayListV3
-import FlashTeXProtocol
 
 /// How the engine-v3 preview presents TeX's errors (lane ERROR-RECOVERY; the
 /// owner, 2026-10-04: "for recoverable errors it should still at least warn if
@@ -11,11 +10,10 @@ import FlashTeXProtocol
 ///
 /// * **Best effort (the default).** An error TeX recovers from (it goes on,
 ///   as nonstopmode does: an undefined command, a missing `$`, a stray `}`)
-///   is an error in Problems (the file fails the same way on arXiv or
-///   Overleaf), with a note that the preview carries on, and the preview
-///   shows the pages that run made. A **fatal** error (TeX stops: an
-///   emergency stop, a file that ended inside an argument, capacity
-///   exceeded) has no such note, nor has its cause, the error TeX reported
+///   is shown as a **warning**, marked "pdfLaTeX would report an error here",
+///   and the preview shows the pages that run made. A **fatal** error (TeX
+///   stops: an emergency stop, a file that ended inside an argument, capacity
+///   exceeded) stays an error, and so does its cause, the error TeX reported
 ///   just before it (``File `x.sty' not found``, "File ended while scanning
 ///   use of \textbf"): the pane keeps the pages the run made before it
 ///   stopped and the last good pages after them, stale.
@@ -31,19 +29,10 @@ enum EngineV3ErrorPolicy {
     static let strictKey = "FlashTeX.EngineV3.strictErrors"
     static var storedMode: Mode { EngineV3.defaults.bool(forKey: strictKey) ? .strict : .bestEffort }
 
-    /// The last note of an error TeX recovered from.
-    static func recoveredNote(engine: String = "pdfLaTeX") -> String { recoveredPrefix + "\(engine) reports it as an error." }
-    private static let recoveredPrefix = "The preview carries on past this, but "
-
-    /// `row` with `recoveredNote`.
-    static func recovered(_ row: RuntimeV1.Diagnostic, engine: String) -> RuntimeV1.Diagnostic {
-        var row = row
-        row.notes = (row.notes ?? []) + [recoveredNote(engine: engine)]
-        return row
-    }
-
-    /// Whether `row` is an error TeX went on after (`recovered`).
-    static func isRecovered(_ row: RuntimeV1.Diagnostic) -> Bool { row.notes?.last?.hasPrefix(recoveredPrefix) == true }
+    /// The mark on a recovered error's row (Classic mode's; Unicode mode
+    /// names XeLaTeX: `recoveredNote(engine:)`).
+    static let recoveredNote = recoveredNote(engine: "pdfLaTeX")
+    static func recoveredNote(engine: String) -> String { "\(engine) would report an error here" }
 
     /// The messages TeX stops with (the host's `fatal` rule,
     /// crates/flashtex-engine/src/host/diag.rs), for hosts that send DIAGNOSTICs.
@@ -70,13 +59,13 @@ enum EngineV3ErrorPolicy {
         var line: Int? = nil
     }
 
-    /// The indices of `items` that stop the run: under `.strict` every error;
+    /// The indices of `items` that stay errors: under `.strict` every error;
     /// under `.bestEffort` the fatal ones and the cause of the first: the
     /// nearest error before it, not fatal itself, reported at the same line
     /// (``File `x.tex' not found`` and its "Emergency stop" share the
     /// `\input`'s line; "File ended while scanning use of \textbf" and its
     /// stop have none). An earlier error elsewhere is not the cause. Every
-    /// other error is one TeX recovered from (`recoveredNote`).
+    /// other error is shown as a warning marked `recoveredNote`.
     static func keptErrors(_ items: [Item], mode: Mode) -> Set<Int> {
         let errors = items.indices.filter { items[$0].error }
         guard mode == .bestEffort else { return Set(errors) }
@@ -87,4 +76,7 @@ enum EngineV3ErrorPolicy {
         }
         return kept
     }
+
+    /// `message` with the recovered mark.
+    static func marked(_ message: String, engine: String = "pdfLaTeX") -> String { "\(message) (\(recoveredNote(engine: engine)))" }
 }

@@ -55,7 +55,7 @@ extension ShellModel {
         let source = result.diagnostics[group.occurrences[k]].source
         guard let source, source.path == activePath, let compiled = result.text(of: source.path) ?? compiledDocuments[source.path],
               case .mapped(let start, let end, _) = Navigation.rebaseExactly(start: source.startByte, end: source.endByte, from: compiled, to: activeText, path: source.path),
-              let range = activeText.rangeOfUTF8(start: start, end: end), group.message == "Image \(activeText[range]) not found" else {
+              let range = activeText.rangeOfUTF8(start: start, end: end), group.message.hasPrefix("Image \(activeText[range]) not found") else {
             navigationNote = "The \\includegraphics changed while you chose \(path). Nothing was replaced."
             return false
         }

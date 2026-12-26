@@ -4,13 +4,14 @@ import FlashTeXDisplayListV3
 import FlashTeXProtocol
 @testable import FlashTeXMac
 
-/// What Problems says about a compile, and what a row offers: the counts are
-/// pdfLaTeX's, the words are for a person, and each row leads to its place.
+/// What Problems says about a compile, and what a row offers: every error
+/// pdfLaTeX reports is listed, the words are for a person, and each row leads
+/// to its place.
 @MainActor
 final class ProblemHelpTests: XCTestCase {
     let root = URL(fileURLWithPath: "/tmp/copy/src")
 
-    // MARK: the counts are pdfLaTeX's
+    // MARK: every error pdfLaTeX reports
 
     /// Every kind of error TeX goes on after, in one document.
     static let mistakes = """
@@ -49,24 +50,28 @@ final class ProblemHelpTests: XCTestCase {
         return EngineV3Session.problems(diags: diags, model: model, projectRoot: root, texts: ["main.tex": text], mode: .bestEffort)
     }
 
-    /// The same mistake three times in one place is three errors, in the
-    /// list and in the counts; it was one.
+    /// The mark on an error TeX goes on after (EngineV3ErrorPolicy): a warning in best effort.
+    static let mark = " (pdfLaTeX would report an error here)"
+
+    /// The same mistake three times in one place is listed and counted three
+    /// times; it was one. In strict mode the three are errors.
     func testRepeatedErrorsAtOnePlaceAreAllCounted() throws {
         let undefined = try diag("error", "tex/undefined-control-sequence", "Undefined control sequence.", line: 4, 0, 5, macro: "\\nosuch")
         let diags = [undefined, undefined, undefined]
         let listed = rows(diags, Self.thrice)
-        XCTAssertEqual(listed.map(\.severity), [.error, .error, .error])
-        XCTAssertEqual(Set(listed.map(\.message)), ["Undefined command \\nosuch"])
-        XCTAssertEqual(EngineV3Session.counts(diags: diags, diagnostics: [], mode: .bestEffort).errors, Self.thriceErrors)
+        XCTAssertEqual(listed.map(\.severity), [.warning, .warning, .warning])
+        XCTAssertEqual(Set(listed.map(\.message)), ["Undefined command \\nosuch" + Self.mark])
+        XCTAssertEqual(EngineV3Session.counts(diags: diags, diagnostics: [], mode: .bestEffort).warnings, Self.thriceErrors)
+        XCTAssertEqual(EngineV3Session.counts(diags: diags, diagnostics: [], mode: .strict).errors, Self.thriceErrors)
         let model = ProblemsModel(diagnostics: listed, texts: ["main.tex": Self.thrice], documentOrder: ["main.tex"])
         XCTAssertEqual(model.groups.map(\.count), [3], "one row, three places")
-        XCTAssertEqual(model.counts.errors, 3)
+        XCTAssertEqual(model.counts.warnings, 3)
     }
 
-    /// With the engine: Problems, the status bar and the shared summary count
-    /// the errors pdfLaTeX reports for the same document, and an undefined
-    /// reference or citation is a warning.
-    func testErrorCountsMatchPdfLaTeX() async throws {
+    /// With the engine: as many rows carry the mark as pdfLaTeX reports
+    /// errors for the same document, an undefined reference or citation has
+    /// none, and the status bar, the pane and the shared summary agree.
+    func testEveryErrorPdfLaTeXReportsIsListed() async throws {
         try EngineV3TestHost.require()
         for (text, errors) in [(Self.mistakes, Self.mistakesErrors), (Self.thrice, Self.thriceErrors)] {
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("problem-counts-\(UUID().uuidString)")
@@ -85,13 +90,16 @@ final class ProblemHelpTests: XCTestCase {
             model.showLatestProblems()
             model.flushChrome()
             let summary = model.compileSummary
-            XCTAssertEqual(summary.errors, errors, model.problems.diagnostics.map(\.message).description)
-            XCTAssertEqual(model.chrome.problems.errors, errors)
-            XCTAssertEqual(s.errorCount, errors)
+            let rows = model.problems.diagnostics
+            XCTAssertEqual(rows.filter { $0.message.hasSuffix(Self.mark) }.count, errors, rows.map(\.message).description)
+            XCTAssertEqual([summary.errors, model.chrome.problems.errors, s.errorCount], [0, 0, 0], "TeX stopped at none")
+            XCTAssertEqual([summary.warnings, model.chrome.problems.warnings, s.warningCount], Array(repeating: rows.count, count: 3))
             XCTAssertEqual(summary.state, .succeeded, "TeX went on past every one of them")
             XCTAssertTrue(summary.hasPages)
             for code in ["latex/undefined-reference", "latex/undefined-citation"] where text == Self.mistakes {
-                XCTAssertEqual(model.problems.diagnostics.first { $0.code == code }?.severity, .warning, code)
+                let row = rows.first { $0.code == code }
+                XCTAssertEqual(row?.severity, .warning, code)
+                XCTAssertEqual(row?.message.hasSuffix(Self.mark), false, code)
             }
         }
     }
@@ -109,7 +117,7 @@ final class ProblemHelpTests: XCTestCase {
     func testAnUndefinedCommandIsNamedAndTeXsTerminalAdviceIsGone() throws {
         let a = try diag("error", "tex/undefined-control-sequence", "Undefined control sequence.", line: 5, 4, 17, macro: "\\foo")
         let b = try diag("error", "tex/undefined-control-sequence", "Undefined control sequence.", line: 5, 31, 44, macro: "\\bar")
-        XCTAssertEqual(rows([a, b], Self.mistakes).map(\.message), ["Undefined command \\foo", "Undefined command \\bar"], "two commands, two rows")
+        XCTAssertEqual(rows([a, b], Self.mistakes).map(\.message), ["Undefined command \\foo" + Self.mark, "Undefined command \\bar" + Self.mark], "two commands, two rows")
 
         let help = ["The control sequence at the end of the top line", "of your error message was never \\def'ed. If you have",
                     "misspelled it (e.g., `\\hobx'), type `I' and the correct", "spelling (e.g., `I\\hbox'). Otherwise just continue,",
@@ -129,15 +137,15 @@ final class ProblemHelpTests: XCTestCase {
         XCTAssertEqual(m.compileSummary.state, .notCompiled, "no result yet: never \"No problems\"")
         m.setEngineV3CompiledDocuments(["main.tex": "\\foo\n"])
         m.engineV3Diagnostics = [
-            EngineV3ErrorPolicy.recovered(.init(severity: .error, message: "Undefined command \\foo", source: .init(path: "main.tex", startByte: 0, endByte: 4), recovery: nil), engine: "pdfLaTeX"),
+            .init(severity: .warning, message: "Undefined command \\foo" + Self.mark, source: .init(path: "main.tex", startByte: 0, endByte: 4), recovery: nil),
             .init(severity: .error, message: "File `x.sty' not found", source: .init(path: "main.tex", startByte: 0, endByte: 4), recovery: nil),
         ]
         m.engineV3ResultStatus = .failed
         let failed = m.compileSummary
         XCTAssertEqual(failed.state, .failed)
-        XCTAssertEqual(failed.errors, 2)
+        XCTAssertEqual([failed.errors, failed.warnings], [1, 1])
         XCTAssertEqual(failed.line, "Couldn’t typeset main.tex.", "no pages are on screen, so none are mentioned")
-        XCTAssertEqual(failed.mainError, .init(message: "File `x.sty' not found", path: "main.tex", line: 1), "the one that stopped it, not the first")
+        XCTAssertEqual(failed.mainError, .init(message: "File `x.sty' not found", path: "main.tex", line: 1), "the one that stopped it")
         var kept = failed
         kept.hasPages = true
         XCTAssertEqual(kept.line, "Couldn’t typeset main.tex. The preview shows the last good pages.")
@@ -170,8 +178,7 @@ final class ProblemHelpTests: XCTestCase {
 
     func testAMissingImageIsOneRowOnItsName() throws {
         let r = try missingImage()
-        XCTAssertEqual(r.map(\.message), ["Image figures/not-there.png not found"])
-        XCTAssertEqual(r[0].severity, .error)
+        XCTAssertEqual(r.map(\.message), ["Image figures/not-there.png not found" + Self.mark], "graphicx says it twice")
         let s = try XCTUnwrap(r[0].source)
         XCTAssertEqual(Self.mistakes.utf8Slice(s.startByte, s.endByte), "figures/not-there.png")
     }

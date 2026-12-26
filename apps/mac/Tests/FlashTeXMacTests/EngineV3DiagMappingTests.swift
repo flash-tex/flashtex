@@ -42,11 +42,10 @@ final class EngineV3DiagMappingTests: XCTestCase {
         let w = problems[1]
         XCTAssertNil(w.source)
         XCTAssertTrue(w.message.hasPrefix("hyperref.sty:10: "), w.message)
-        // Best effort (the default): the same row, still an error, with a note that the preview went on.
+        // Best effort (the default): the same row, a warning marked as pdfLaTeX's error.
         let soft = EngineV3Session.problems(diags: diags, model: model, projectRoot: root)
-        XCTAssertEqual(soft[0].severity, .error)
-        XCTAssertEqual(soft[0].message, e.message)
-        XCTAssertEqual(soft[0].notes, e.notes! + [EngineV3ErrorPolicy.recoveredNote()])
+        XCTAssertEqual(soft[0].severity, .warning)
+        XCTAssertEqual(soft[0].message, e.message + " (pdfLaTeX would report an error here)")
         XCTAssertEqual(soft[0].source, e.source)
     }
 }

@@ -182,9 +182,9 @@ final class EngineV3BestEffortTests: XCTestCase {
     }
 
     /// An undefined command: TeX recovers, so the pages are the run's, all
-    /// current; the row is an error, as in pdfLaTeX, on the command, and says
-    /// that the preview went on. Strict mode stops there.
-    func testARecoveredErrorIsAnErrorAndEveryPageIsCurrent() async throws {
+    /// current; the row is a warning marked as pdfLaTeX's error, on the
+    /// command; the pane counts no error. Strict mode shows it as an error.
+    func testARecoveredErrorIsAMarkedWarningAndEveryPageIsCurrent() async throws {
         let (model, _, window, good) = try await pane()
         defer { model.engineV3.stop(); window.contentView = nil }
         let s = model.engineV3
@@ -193,16 +193,15 @@ final class EngineV3BestEffortTests: XCTestCase {
         XCTAssertFalse(s.compileFatal)
         XCTAssertEqual(s.pageCount, 4)
         XCTAssertEqual(s.staleCount, 0)
-        XCTAssertEqual(s.errorCount, 1)
-        XCTAssertEqual(s.warningCount, 0)
+        XCTAssertEqual(s.errorCount, 0)
+        XCTAssertEqual(s.warningCount, 1)
         XCTAssertNil(s.firstError)
         XCTAssertNotEqual(model.engineV3ResultStatus, .failed)
         XCTAssertTrue(s.statusNote.hasPrefix("recovered"), s.statusNote)
         XCTAssertEqual(hashes(s)[0], good[0])
         let row = try XCTUnwrap(model.displayedDiagnostics.first { $0.code == "tex/undefined-control-sequence" })
-        XCTAssertEqual(row.severity, .error)
-        XCTAssertEqual(row.message, "Undefined command \\foo")
-        XCTAssertTrue(EngineV3ErrorPolicy.isRecovered(row), "\(row.notes ?? [])")
+        XCTAssertEqual(row.severity, .warning)
+        XCTAssertEqual(row.message, "Undefined command \\foo (pdfLaTeX would report an error here)")
         let src = try XCTUnwrap(row.source)
         XCTAssertEqual(String(decoding: Array(bad.utf8)[src.startByte ..< src.endByte], as: UTF8.self), "\\foo")
 
