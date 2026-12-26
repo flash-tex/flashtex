@@ -6969,6 +6969,25 @@ pub fn reads_len() -> (usize, usize, usize) {
     })
 }
 
+/// What the log lists after its first `n.0` files and `n.1` lookups
+/// ([`reads_len`]): each file read's path and content hash (as the file is
+/// now, for one the run wrote), and each lookup. What one part of a run
+/// read (XeTeX's page builder, as it builds a page), to tell whether that
+/// part of another run read the same.
+pub fn reads_since(n: (usize, usize, usize)) -> (Vec<(String, [u64; 2])>, Vec<Lookup>) {
+    READS.with(|r| {
+        r.borrow().as_ref().map_or_else(Default::default, |l| {
+            (
+                l.files[n.0.min(l.files.len())..]
+                    .iter()
+                    .map(|f| (f.path.clone(), f.seen.unwrap_or(f.hash)))
+                    .collect(),
+                l.lookups[n.1.min(l.lookups.len())..].to_vec(),
+            )
+        })
+    })
+}
+
 /// Start recording the read-set (or stop, returning it).
 pub fn record_reads(on: bool) -> Option<ReadLog> {
     READS.with(|r| {
