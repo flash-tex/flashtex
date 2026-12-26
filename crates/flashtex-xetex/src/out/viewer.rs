@@ -29,7 +29,8 @@ pub enum MarkKind {
     /// A rule (or a rule under a transformation): `at` is the offset of
     /// the operator that paints it (`f` or `S`).
     Rule,
-    /// An image, form or shading: `at` is the offset of its `Do` or `sh`.
+    /// An image, form, shading or soft mask: `at` is the offset of its
+    /// `Do`, `sh` or `gs`.
     Place,
     /// A path or clip (not a rule): `at` is the offset of the operator
     /// that paints it (with `W`, a path and its clip share one).
@@ -64,7 +65,8 @@ impl Mark {
         }
     }
 
-    /// An image, form or shading drawn by the operator at `at`.
+    /// An image, form or shading drawn, or a soft mask set, by the
+    /// operator at `at`.
     pub fn place(at: usize, item: usize) -> Mark {
         Mark {
             kind: MarkKind::Place,
@@ -115,8 +117,8 @@ pub struct RuleSeen {
     pub ctm_f: F6,
 }
 
-/// An image, form or shading, a path or a clip, as the viewer draws it:
-/// under the CTM of its `Do`, `sh` or painting operator (exact, then the nearest
+/// An image, form, shading or soft mask, a path or a clip, as the viewer
+/// draws it: under the CTM of its `Do`, `sh`, `gs` or painting operator (exact, then the nearest
 /// doubles, as Classic's MATRIX entries are).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacedSeen {
@@ -129,7 +131,7 @@ pub struct PlacedSeen {
 pub struct Seen {
     pub glyphs: Vec<GlyphSeen>,
     pub rules: Vec<RuleSeen>,
-    /// Images, forms and shadings.
+    /// Images, forms, shadings and soft masks.
     pub placed: Vec<PlacedSeen>,
     /// Paths and clips.
     pub painted: Vec<PlacedSeen>,
@@ -470,7 +472,7 @@ impl<W: FnMut(&Mark) -> GlyphFont> Reader<'_, W> {
                 }
             }
             b"c" | b"v" | b"y" | b"h" => self.path.push(Seg::Other),
-            b"Do" | b"sh" => {
+            b"Do" | b"sh" | b"gs" => {
                 while let Some(m) = self.next_mark(at, at + 2, MarkKind::Place) {
                     let ctm = self.gs.ctm.to_f64();
                     self.seen.placed.push(PlacedSeen { item: m.item, ctm });

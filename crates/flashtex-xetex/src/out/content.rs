@@ -890,30 +890,38 @@ mod tests {
         assert_eq!(built.dl.unsupported, vec!["a shading (sh)".to_string()]);
     }
 
-    /// The display list draws a shading under the CTM the PDF has at its
-    /// `sh`, whose translations xdvipdfmx writes with three decimals.
+    /// The display list draws a shading and sets a soft mask under the CTM
+    /// the PDF has at its `sh` or `gs`, whose translations xdvipdfmx writes
+    /// with three decimals.
     #[test]
-    fn a_shading_is_drawn_where_the_pdf_draws_it() {
+    fn a_shading_and_a_mask_are_where_the_pdf_has_them() {
         for mag in [1000, 1200] {
             let mut doc = Doc::new();
             // (right 100000 sp: 1.52016... bp)
             let mut body = vec![146, 0, 1, 0x86, 0xA0];
             for s in [
                 PGF_SHADING,
-                "pdf:put @resources << /Shading << /pgfsh1 @pgfsh1 >> >>",
+                "pdf:bxobj @f width 10pt height 10pt",
+                "pdf:exobj <</Group <</S/Transparency /CS/DeviceGray>> >>",
+                "pdf:put @resources << /Shading << /pgfsh1 @pgfsh1 >> \
+                 /ExtGState << /m << /SMask << /S /Luminosity /G @f >> >> >> >>",
                 "pdf:bcontent",
-                "pdf:code q /pgfsh1 sh Q",
+                "pdf:code q /m gs /pgfsh1 sh Q",
                 "pdf:econtent",
             ] {
                 body.extend(special(s));
             }
             let built = Builder::page(&mut doc, &NoTfm, mag, 1, &page_bytes(&body)).unwrap();
             let x = |p: &flashtex_display_list::page::Page| {
-                let sh = p.items.iter().find_map(|i| match i {
-                    Item::Shading { matrix, .. } => Some(p.matrix(*matrix)[4]),
+                let xs = p.items.iter().filter_map(|i| match i {
+                    Item::Shading { matrix, .. } | Item::SoftMask { matrix, .. } => {
+                        Some(p.matrix(*matrix)[4])
+                    }
                     _ => None,
                 });
-                sh.unwrap()
+                let xs: Vec<f64> = xs.collect();
+                assert_eq!((xs.len(), xs[0]), (2, xs[1]));
+                xs[0]
             };
             let mut page = built.dl.clone();
             place(&mut page, &geometry(&doc, &built));
