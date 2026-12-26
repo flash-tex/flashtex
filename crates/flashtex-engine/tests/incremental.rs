@@ -4919,6 +4919,84 @@ fn the_kept_end_goes_on_after_the_objects_written_at_the_end() {
     }
 }
 
+/// Lane fuzz-4 (tagged-paper's xref, 3 in ~50k fuzz compiles): pdfTeX takes
+/// an object stream's number from `sys_obj_ptr` and leaves `obj_ptr` behind
+/// it until the next object is made. When every member of the stream had
+/// its number before the stream began (LaTeX's tagging writes the structure
+/// elements it numbered while typesetting), the stream is written with its
+/// row past `obj_ptr`. The kept end (`end_kept`) went on from a checkpoint
+/// taken there, and the position corrections, which walked the rows up to
+/// `obj_ptr`, left that stream's offset where the old run wrote it: the
+/// xref entry stood the edit's delta too early. The end here writes 100
+/// objects numbered in the preamble into a stream of their own (first
+/// filling the stream in progress with fresh objects, found by the number a
+/// stream start skips), then a stream object, whose timed checkpoint is
+/// taken with the row past `obj_ptr`. Every compile equals scratch runs.
+#[test]
+fn an_object_stream_numbered_past_obj_ptr_moves_with_the_kept_end() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("end-objstm-past-ptr");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str| -> String {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\pdfcompresslevel=0 \\pdfobjcompresslevel=2\n\
+             \\newcount\\n \\newcount\\prev \\newcount\\gap\n\
+             \\def\\res{\\advance\\n 1 \\pdfobj reserveobjnum\
+             \\expandafter\\xdef\\csname R\\the\\n\\endcsname{\\the\\pdflastobj}\
+             \\ifnum\\n<101 \\expandafter\\res\\fi}\n\\res\n\
+             \\def\\fresh{\\pdfobj reserveobjnum\\gap=\\pdflastobj\
+             \\advance\\gap-\\prev \\prev=\\pdflastobj\
+             \\immediate\\pdfobj useobjnum\\prev{<</F \\the\\prev>>}}\n\
+             \\def\\sync{\\fresh\\ifnum\\gap=2 \\n=1 \\expandafter\\fillup\\else\\expandafter\\sync\\fi}\n\
+             \\def\\fillup{\\advance\\n 1 \\fresh\\ifnum\\n<99 \\expandafter\\fillup\\fi}\n\
+             \\def\\mine{\\advance\\n 1 \\immediate\\pdfobj useobjnum\\csname R\\the\\n\\endcsname\
+             {<</R \\the\\n>>}\\ifnum\\n<100 \\expandafter\\mine\\fi}\n\
+             \\AddToHook{enddocument/end}{\\pdfobj reserveobjnum\\prev=\\pdflastobj\
+             \\immediate\\pdfobj useobjnum\\prev{<<>>}\\sync\\n=0 \\mine\
+             \\immediate\\pdfobj useobjnum\\csname R101\\endcsname stream{x}\\relax\\relax}\n\
+             \\begin{document}\n",
+        );
+        for k in 0..40 {
+            s.push_str(&para(k, if k == 5 { word } else { "alpha" }));
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    // (every command a timed checkpoint, the raw objects of the end too)
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[
+            ("FLASHTEX_TIMED_S", "0.0000001"),
+            ("FLASHTEX_DENSE", "1"),
+            ("FLASHTEX_SEGMENT_S", "off"),
+        ],
+    );
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("alpha"))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    for (word, kept, what) in [
+        // (the end re-runs after the cold run, and takes its checkpoints)
+        ("alphxa", None, "a letter"),
+        ("alpha", Some(true), "the letter deleted"),
+        ("alphxa", Some(true), "the letter again"),
+    ] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], what);
+        assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
+        if let Some(k) = kept {
+            assert_ne!(field(&r, "converged_at"), "null", "{what}: {r}");
+            assert_eq!(field(&r, "end_kept"), k.to_string(), "{what}: {r}");
+        }
+    }
+}
+
 /// Review of #2859: after a run stopped at the requested page and kept by
 /// the next compile (`settle_paused`), the run that converges with it goes
 /// on to the rest of the document, not to `\end{document}` alone. It took a
