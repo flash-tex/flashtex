@@ -4547,13 +4547,13 @@ impl Globals {
         if spanning {
             ST.with(|s| s.borrow_mut().span_lines = None);
         }
-        let (found, partial, fits, no_room) = ST.with(|s| {
+        let (found, partial, fits, no_room, no_mem) = ST.with(|s| {
             let s = s.borrow();
             let (Some(v), Some(ix)) = (
                 s.store.get(&cs),
                 s.index.get(&cs).and_then(|ix| ix.get(&hash)),
             ) else {
-                return (None, None, vec![], false);
+                return (None, None, vec![], false, false);
             };
             let mut best: Option<(u64, usize)> = None;
             let mut partial = None;
@@ -4561,6 +4561,7 @@ impl Globals {
             // read after: §19)
             let mut fits: Vec<(u64, usize)> = vec![];
             let mut no_room = false;
+            let mut no_mem = false;
             let mut k2_seen: Vec<(*const i32, bool)> = vec![];
             for (i, e) in ix.iter().map(|&i| (i, &v[i])) {
                 if !spanning && best.is_some_and(|(u, _)| u >= e.last_used) {
@@ -4627,9 +4628,15 @@ impl Globals {
                         let q = self.font_glue[*f as usize];
                         q > LO_MEM_STAT_MAX && self.bm_glue_fields(q) == *w
                     })
-                    && self.cap_room_ok(&e.cap)
+                    && self.cap_arrays_ok(&e.cap)
                     && self.sys_obj_ptr + e.new_objs as i32 <= k::sup_obj_tab_size
                     && self.bm_new_cs_placeable(&e.new_cs);
+                // (where its normal path would take new words of main
+                // memory: `crate::capacity`, "Main memory")
+                if rest_ok && !self.cap_mem_ok(e.cap.one, e.cap.var) {
+                    no_mem = true;
+                    continue;
+                }
                 if rest_ok && spanning {
                     fits.push((e.last_used, i));
                 } else if rest_ok {
@@ -4638,7 +4645,7 @@ impl Globals {
                     partial = Some((e.last_used, i));
                 }
             }
-            (best.map(|b| b.1), partial.map(|p| p.1), fits, no_room)
+            (best.map(|b| b.1), partial.map(|p| p.1), fits, no_room, no_mem)
         });
         let (found, partial) = if spanning {
             match self.bm_span_pick(cs, fits) {
@@ -4651,7 +4658,13 @@ impl Globals {
         // (an entry kept back only by its room on the stacks is its own
         // reason, `Room`: the call runs for real, and is recorded again
         // with the room it takes from here)
-        let mut why = if no_room { "Room" } else { "NotRecorded" };
+        let mut why = if no_room {
+            "Room"
+        } else if no_mem {
+            "Memory"
+        } else {
+            "NotRecorded"
+        };
         let doomed = found
             .is_some_and(|i| ST.with(|s| s.borrow().store.get(&cs).is_some_and(|v| v[i].doomed)));
         if doomed {
@@ -4746,6 +4759,11 @@ impl Globals {
             }
         }
         self.bm_miss(why);
+        // (kept back by main memory alone: a recording here would keep the
+        // same key and take the same memory)
+        if why == "Memory" {
+            return;
+        }
         if debug() && matches!(why, "NotRecorded" | "Room") {
             let now = self.bm_key_by_loc();
             let diff: Vec<String> = LAST_KEY.with(|l| {
@@ -7766,6 +7784,9 @@ impl Globals {
         // the comparison, and put back.
         let bpb = self.best_page_break;
         self.best_page_break = 0;
+        // (main memory as the normal path left it: an offer replays only
+        // where the replay leaves it so, `crate::capacity`)
+        let mem_n = self.cap_mem_state();
         let result = (|| -> Result<usize, String> {
             let n = self.checkpoint()?;
             self.restore(fv.ck)?;
@@ -7777,7 +7798,10 @@ impl Globals {
             scratch.put(self);
             self.bm_null_hold_head();
             self.best_page_break = 0;
-            let r = crate::incr::same_state(self, n);
+            let mut r = crate::incr::same_state(self, n);
+            if let (Ok(_), Some(d)) = (&r, crate::capacity::mem_state_diff(&mem_n, &self.cap_mem_state())) {
+                r = Err(d);
+            }
             if r.is_err() && debug() {
                 self.bm_locate_debug(r.as_ref().err().unwrap());
             }

@@ -46,17 +46,31 @@
 //!   that asks for more than is then written (`str_room(1)` before
 //!   `make_string`).
 //!
-//! **Main memory** (#2309). The call's nodes and tokens come out of `mem`,
-//! and a replay takes none of them, so a call could be replayed where its
-//! normal path stops with `main memory size`. No entry keeps a bound on
-//! the call's main memory: counting it would put work on every
-//! allocation (`get_avail`, `get_node`), in every compile, replaying or
-//! not. A whole run is checked instead, once, at its end ("Near the
-//! limit" below): where the normal path would have stopped at a replayed
-//! call, the room `hi_mem_min - lo_mem_max` there was less than the call
-//! takes, and the room only shrinks, so the run ends with less than that.
-//! A call that takes less than an eighth of main memory is therefore
-//! caught there, as part of the residual below.
+//! **Main memory** (#2309, #2503, #2532). The call's nodes and tokens come
+//! out of `mem`, and a replay takes only what the call leaves, so where the
+//! free lists do not hold the call's scratch its normal path takes new
+//! words (`get_avail` lowers `hi_mem_min`, `get_node` raises `lo_mem_max`)
+//! and the replay did not: the end-of-job statistics' `words of memory`
+//! were lower than pdfTeX's, and a call could be replayed where its normal
+//! path stops with `main memory size`. `changes/memroom.ch` measures, while
+//! a recording is in progress, how far into the one-word free list its
+//! normal path goes ([`Need::one`], the peak of the nodes it took less
+//! those it gave back, never counting back what a reference count or an
+//! old value frees) and how many words of one free block its variable-size
+//! nodes cover at once ([`Need::var`]: section 125 takes each node from the
+//! top of a block, so the block loses the nodes taken up to the last one
+//! still held). An offer replays only where the free list holds `one`
+//! nodes and the free ring a stretch of `var + 2` free words
+//! ([`Globals::cap_mem_ok`]): there the normal path takes no new word
+//! (`get_avail` grows memory only when the free list is empty; section 127's
+//! `get_node` takes from any block of `s + 2` words or more), so neither
+//! path moves `hi_mem_min`, `mem_end` or `lo_mem_max`. Elsewhere the call
+//! runs for real, which is pdfTeX's, overflow included. Both paths leave
+//! the same number of nodes in use (the verifiers compare it), so the free
+//! list's length after the call, which decides when `get_avail` next grows
+//! memory, is pdfTeX's too. What a replay can still leave otherwise is the
+//! layout of the variable-size ring (its free blocks lie where the replay's
+//! nodes did not take them): the end check below stays for that.
 //!
 //! **A `main memory size` after replays** depends on whether calls were
 //! replayed: the normal path grows `lo_mem_max` for good and a replay does
@@ -97,7 +111,11 @@
 //! near the limit is compiled once per edit, without replays.
 //! A compile that converges ends in the old run's allocator, so the check
 //! subtracts the debt its history carries ([`mem_debt`], BOX-MEMO.md §21):
-//! a converged pass is checked as one that ran to its end.
+//! a converged pass is checked as one that ran to its end. Such a pass is
+//! compiled again from the format when it comes within an eighth with a
+//! debt, replays or not (#2566): the old run's later pages, which it kept,
+//! ran with more room than the edited document leaves them, and pdfTeX may
+//! stop in them.
 //!
 //! Not covered (the residual the ruling accepts, BOX-MEMO.md K8 and §21): a
 //! document pdfTeX stops on only because the normal path's drift took more
@@ -108,7 +126,7 @@
 //! array's last place, or came within the slack of the pool's or the string
 //! table's top, may have been cut short there, so it is abandoned.
 
-use crate::generated::consts::{buf_size, max_strings, mem_max, pool_size};
+use crate::generated::consts::{buf_size, empty_flag, max_strings, mem_max, pool_size};
 use crate::generated::Globals;
 
 /// Never a character code (`buffer`, `str_pool`) or a pool position
@@ -129,6 +147,14 @@ const STR_SLACK: i32 = 3;
 /// would be named so too; only the message differs.)
 const FULL_ROOM: i32 = 2;
 
+/// A recording's main memory when it is not known ([`Globals::cap_read_back`]):
+/// more than main memory holds, so no offer replays it.
+const UNKNOWN: i32 = 1 << 28;
+
+/// The steps [`Globals::cap_free_block`] takes, from `rover`, beyond one
+/// per two words it looks for.
+const RING_LOOK: usize = 1024;
+
 /// Where a recording started: `first`, `pool_ptr`, `str_ptr`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Probe {
@@ -145,6 +171,12 @@ pub struct Need {
     pub buf: i32,
     pub pool: i32,
     pub strings: i32,
+    /// The most one-word nodes the call holds at once beyond those it
+    /// started with (`changes/memroom.ch`'s `mr_dyn_peak`).
+    pub one: i32,
+    /// The most words of one free block the call's variable-size nodes
+    /// cover at once (`mr_var`).
+    pub var: i32,
 }
 
 /// The marked places of an array whose first free place is `lo` and whose
@@ -167,6 +199,12 @@ thread_local! {
     /// The last rerun [`take_rerun`] asked for was the third piece's
     /// ([`rerun_why`]).
     static RERUN_NEAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// [`MEM_FULL`] was set where the run's history had less room than its
+    /// allocator shows ([`mem_debt`] above 0: a converged compile), #2566.
+    static MEM_OWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The last rerun [`take_rerun`] asked for was for [`MEM_OWED`] alone,
+    /// with no replay behind the run.
+    static RERUN_OWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Calls replayed (BOX-MEMO and D9, not their verify modes) by the
     /// engines of this thread since [`new_run`]. Never restored with a
     /// checkpoint: it counts the replays of abandoned runs too, and a state
@@ -179,6 +217,30 @@ thread_local! {
     /// history had where the engine now is ([`mem_debt`]): set when a
     /// checkpoint is restored, from what a convergence left in it.
     static DEBT: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    /// The reference counts of the token lists the recording in progress
+    /// made (`changes/memroom.ch`'s `mr_list`).
+    static MADE: std::cell::RefCell<std::collections::HashSet<i32>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+    /// The variable-size nodes the recording in progress took
+    /// (`changes/memroom.ch`'s `mr_var`).
+    static VAR: std::cell::RefCell<VarNodes> = std::cell::RefCell::new(VarNodes::default());
+    /// [`Globals::cap_free_block`]'s scratch: the end of the free stretch
+    /// each block it walked lies in.
+    static RUN_ENDS: std::cell::RefCell<std::collections::HashMap<i32, i32>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// The variable-size nodes a recording took, in the order taken, up to the
+/// last one it still holds (`changes/memroom.ch`'s `mr_var`): what one free
+/// block loses to them.
+#[derive(Default)]
+struct VarNodes {
+    /// (where, words, still held)
+    nodes: Vec<(i32, i32, bool)>,
+    /// The place in `nodes` of each node still held.
+    at: std::collections::HashMap<i32, usize>,
+    /// The words of `nodes`.
+    words: i32,
 }
 
 /// The words of main memory a state's allocator shows free less than the
@@ -211,6 +273,7 @@ pub fn new_run() {
     DEBT.with(|d| d.set(0));
     MEM_FULL.with(|f| f.set(false));
     MEM_NEAR.with(|f| f.set(false));
+    MEM_OWED.with(|f| f.set(false));
 }
 
 /// Why a run is made again without replays, in its message: the second
@@ -221,6 +284,10 @@ pub const RAN_OUT: &str = "main memory ran out after replayed calls";
 /// See [`RAN_OUT`].
 pub const NEARLY_RAN_OUT: &str =
     "main memory nearly ran out (less than an eighth left) after replayed calls";
+/// See [`RAN_OUT`]: a converged compile with no replay behind it came
+/// within an eighth, counting its history's debt (#2566).
+pub const NEARLY_RAN_OUT_CONVERGED: &str =
+    "main memory nearly ran out (less than an eighth left) in a converged compile";
 
 /// A host's report mode for the rerun: `cold-after-memory` (second
 /// piece) or `cold-after-memory-near` (third).
@@ -235,7 +302,9 @@ pub fn rerun_mode() -> &'static str {
 /// Which of [`RAN_OUT`] and [`NEARLY_RAN_OUT`] the last rerun
 /// [`take_rerun`] asked for was for.
 pub fn rerun_why() -> &'static str {
-    if RERUN_NEAR.with(|n| n.get()) {
+    if RERUN_OWED.with(|n| n.get()) {
+        NEARLY_RAN_OUT_CONVERGED
+    } else if RERUN_NEAR.with(|n| n.get()) {
         NEARLY_RAN_OUT
     } else {
         RAN_OUT
@@ -266,14 +335,36 @@ fn rerun_enabled() -> bool {
     *ON.get_or_init(|| std::env::var("FLASHTEX_MEM_RERUN").map_or(true, |v| v != "0"))
 }
 
+/// The difference [`Globals::cap_mem_state`] shows between the normal path
+/// (`n`) and the replay (`r`), as a verifier reports it; none while offers
+/// do not check main memory (`FLASHTEX_MEM_GUARD=0`), whose replays may
+/// leave it otherwise.
+pub(crate) fn mem_state_diff(n: &[i32; 5], r: &[i32; 5]) -> Option<String> {
+    (mem_guard_on() && n != r).then(|| {
+        format!(
+            "main memory (hi_mem_min, mem_end, lo_mem_max, dyn_used, var_used): normal path {n:?} replay {r:?}"
+        )
+    })
+}
+
+/// Whether an offer checks main memory ([`Globals::cap_mem_ok`];
+/// `FLASHTEX_MEM_GUARD=0` turns it off, for the tests of the end check,
+/// which need a replay that leaves main memory as the normal path does
+/// not).
+fn mem_guard_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("FLASHTEX_MEM_GUARD").map_or(true, |v| v != "0"))
+}
+
 /// What a host does after a run of its engine ended (not one it stopped):
 /// `true` when the run stopped with `main memory size`, or ended within an
-/// eighth of it, after replays, and replays are now off: the host runs the
-/// document again from the format. A run that ended below that switches
-/// replays back on.
+/// eighth of it, after replays or in a converged compile with a debt
+/// (#2566), and replays are now off: the host runs the document again from
+/// the format. A run that ended below that switches replays back on.
 pub fn take_rerun() -> bool {
     let full = MEM_FULL.with(|f| f.replace(false));
     let near = MEM_NEAR.with(|f| f.replace(false));
+    let owed = MEM_OWED.with(|f| f.replace(false));
     if !rerun_enabled() {
         return false;
     }
@@ -281,12 +372,15 @@ pub fn take_rerun() -> bool {
         set_replays_off(false);
         return false;
     }
-    if replays_off() || REPLAYS.with(|r| r.get()) == 0 {
-        // (the normal path's own overflow: pdfTeX's)
+    let replayed = !replays_off() && REPLAYS.with(|r| r.get()) > 0;
+    if !replayed && !owed {
+        // (the normal path's own overflow, from the format or from a state
+        // whose history had the room it shows: pdfTeX's)
         return false;
     }
     set_replays_off(true);
     RERUN_NEAR.with(|n| n.set(near));
+    RERUN_OWED.with(|n| n.set(!replayed));
     true
 }
 
@@ -391,6 +485,7 @@ impl Globals {
         if crate::system::is_resident() {
             if !MEM_FULL.with(|f| f.replace(true)) {
                 MEM_NEAR.with(|f| f.set(near));
+                MEM_OWED.with(|f| f.set(mem_debt() > 0));
             }
         } else if rerun_enabled() && !replays_off() && REPLAYS.with(|r| r.get()) > 0 {
             rerun_process(if near { NEARLY_RAN_OUT } else { RAN_OUT });
@@ -415,8 +510,15 @@ impl Globals {
         }
     }
 
-    /// Start measuring (a recording's start): put the markers.
+    /// Start measuring (a recording's start): put the markers, and start
+    /// `changes/memroom.ch`'s counts of main memory.
     pub(crate) fn cap_probe(&mut self) -> Probe {
+        self.mr_dyn = 0;
+        self.mr_dyn_peak = 0;
+        self.mr_var = 0;
+        self.mr_level = self.cur_level;
+        MADE.with(|m| m.borrow_mut().clear());
+        VAR.with(|v| *v.borrow_mut() = VarNodes::default());
         let p = Probe::at(self.first, self.pool_ptr, self.str_ptr);
         for (a, (lo, top)) in p.spans().into_iter().enumerate() {
             for o in marks(lo, top) {
@@ -459,6 +561,8 @@ impl Globals {
             buf: n[0],
             pool: n[1],
             strings: n[2],
+            one: self.mr_dyn_peak,
+            var: self.mr_var,
         };
         if p.pool + need.pool + POOL_SLACK > pool_size
             || p.str_ptr + need.strings + STR_SLACK > max_strings
@@ -469,10 +573,184 @@ impl Globals {
     }
 
     /// Whether a call that uses `n` would pass every one of these overflow
-    /// tests if it ran now.
+    /// tests if it ran now, and take no new word of main memory.
     pub(crate) fn cap_room_ok(&self, n: &Need) -> bool {
+        self.cap_arrays_ok(n) && self.cap_mem_ok(n.one, n.var)
+    }
+
+    /// [`Globals::cap_room_ok`] for the buffer, the pool and the string
+    /// table only.
+    pub(crate) fn cap_arrays_ok(&self, n: &Need) -> bool {
         (n.buf == 0 || self.first + n.buf < buf_size)
             && self.pool_ptr + n.pool + POOL_SLACK <= pool_size
             && self.str_ptr + n.strings + STR_SLACK <= max_strings
+    }
+
+    /// Whether a call whose normal path holds at most `one` one-word nodes
+    /// at once beyond those it started with, and whose variable-size nodes
+    /// cover at most `var` words of one free block at once, takes no new
+    /// word of main memory if it runs now (module documentation, "Main
+    /// memory"): the free list holds `one` nodes, and the free ring a
+    /// stretch of `var + 2` free words.
+    pub(crate) fn cap_mem_ok(&self, one: i32, var: i32) -> bool {
+        !mem_guard_on()
+            || one < UNKNOWN
+                && var < UNKNOWN
+                && self.cap_free_nodes_at_least(one)
+                && (var <= 0 || self.cap_free_block(var + 2))
+    }
+
+    /// `changes/memroom.ch`: the recording in progress made the token list
+    /// whose reference count is `p`.
+    pub fn flashtex_mr_list(&mut self, p: i32) {
+        MADE.with(|m| m.borrow_mut().insert(p));
+    }
+
+    /// `changes/memroom.ch`: the recording in progress took the
+    /// variable-size node `p` of `s` words.
+    pub fn flashtex_mr_get(&mut self, p: i32, s: i32) {
+        if self.mr_var >= UNKNOWN {
+            return;
+        }
+        let words = VAR.with(|v| {
+            let mut v = v.borrow_mut();
+            let i = v.nodes.len();
+            v.nodes.push((p, s, true));
+            v.at.insert(p, i);
+            v.words += s;
+            v.words
+        });
+        self.mr_var = self.mr_var.max(words);
+    }
+
+    /// `changes/memroom.ch`: the recording in progress frees the
+    /// variable-size node `p`; one it took gives its words back with the
+    /// free nodes taken before it, once those taken after it are free too.
+    pub fn flashtex_mr_free(&mut self, p: i32, _s: i32) {
+        VAR.with(|v| {
+            let mut v = v.borrow_mut();
+            let Some(i) = v.at.remove(&p) else { return };
+            v.nodes[i].2 = false;
+            while let Some(&(_, w, false)) = v.nodes.last() {
+                v.nodes.pop();
+                v.words -= w;
+            }
+        });
+    }
+
+    /// `changes/memroom.ch`: whether the nodes of the token list whose
+    /// reference count is `p`, which `delete_token_ref` frees, are not
+    /// counted back: a recording is in progress and did not make it (its
+    /// last reference may go here and not where the call is replayed).
+    pub fn flashtex_mr_held(&mut self, p: i32) -> bool {
+        (self.intr_rec_on || self.bm_rec_on) && !MADE.with(|m| m.borrow().contains(&p))
+    }
+
+    /// The word space was read back (a restore, a format image) while a
+    /// recording is in progress: [`MADE`] is not the restored recording's,
+    /// so its main memory is no longer known, and it is never replayed.
+    pub(crate) fn cap_read_back(&mut self) {
+        if self.intr_rec_on || self.bm_rec_on {
+            self.mr_dyn_peak = UNKNOWN;
+            self.mr_var = UNKNOWN;
+        }
+    }
+
+    /// What the verifiers compare of main memory after a call and after its
+    /// replay (module documentation, "Main memory"): `hi_mem_min`,
+    /// `mem_end`, `lo_mem_max`, and the one-word and variable-size words in
+    /// use (pdfTeX's `dyn_used`, `var_used`). Equal extents and equal counts
+    /// in use leave the free list as long as the normal path leaves it.
+    pub(crate) fn cap_mem_state(&self) -> [i32; 5] {
+        [
+            self.hi_mem_min,
+            self.mem_end,
+            self.lo_mem_max,
+            self.lf_dyn_used(),
+            self.var_used,
+        ]
+    }
+
+    /// Whether the one-word free list (`avail`'s chain, then the pending
+    /// segments from the top down, `changes/lazyflush.ch`) holds `k` nodes:
+    /// walks at most `k` of them.
+    fn cap_free_nodes_at_least(&self, k: i32) -> bool {
+        let mut left = k;
+        let chain = |mut p: i32, left: &mut i32| {
+            while *left > 0 && p != 0 {
+                *left -= 1;
+                p = self.mem[p as usize].hh().rh();
+            }
+        };
+        chain(self.avail, &mut left);
+        let mut s = self.seg_ptr;
+        while left > 0 && s > 0 {
+            s -= 1;
+            chain(self.seg_stack[s as usize], &mut left);
+        }
+        left <= 0
+    }
+
+    /// Whether the variable-size free ring holds a block of `w` words or
+    /// more, counted as `get_node` counts it before it tries the block
+    /// (tex.web §127): with the free blocks that follow it in memory, which
+    /// it merges first (`node_size` is a free block's `info`, its first
+    /// word's `link` is `empty_flag`, `rlink` is the `link` of its second
+    /// word). Starts at `rover`, where `get_node` starts, changes nothing,
+    /// and stops with no after [`RING_LOOK`] steps plus one per two words
+    /// asked for (the call then runs for real).
+    ///
+    /// Why such a block is enough: the free run it starts lies wholly
+    /// free, and every node `get_node` takes from a block inside that run
+    /// is cut from the run's top (it merges up to the run's end first), so
+    /// the run stays one stretch of free words, less what the call took;
+    /// what it frees and merges only adds. So while the call has taken at
+    /// most `w - 2` words, each of its `get_node`s finds a block of `s + 2`
+    /// words or more, and `lo_mem_max` does not move.
+    fn cap_free_block(&self, w: i32) -> bool {
+        // Each free block's run, from `rover` round the ring. A run ends
+        // where the stretch of free words ends, so every block of a
+        // stretch has the same end: `ends` keeps it for each block walked,
+        // and a block already walked is not walked again (a ring freed in
+        // descending order, a discarded box's nodes, would otherwise cost
+        // the square of its length).
+        RUN_ENDS.with(|ends| {
+            let mut ends = ends.borrow_mut();
+            ends.clear();
+            let mut budget = RING_LOOK as i64 + i64::from(w) / 2;
+            let mut walked: Vec<i32> = vec![];
+            let mut p = self.rover;
+            loop {
+                if !ends.contains_key(&p) {
+                    walked.clear();
+                    let mut q = p;
+                    let end = loop {
+                        if let Some(&e) = ends.get(&q) {
+                            break e;
+                        }
+                        if q != p && self.mem[q as usize].hh().rh() != empty_flag {
+                            break q;
+                        }
+                        walked.push(q);
+                        q += self.mem[q as usize].hh().lh();
+                        budget -= 1;
+                        if budget <= 0 {
+                            return false;
+                        }
+                    };
+                    if end - p >= w {
+                        return true;
+                    }
+                    for &b in &walked {
+                        ends.insert(b, end);
+                    }
+                }
+                p = self.mem[(p + 1) as usize].hh().rh();
+                budget -= 1;
+                if p == self.rover || budget <= 0 {
+                    return false;
+                }
+            }
+        })
     }
 }

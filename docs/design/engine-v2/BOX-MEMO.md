@@ -166,7 +166,7 @@ offer, with no hashes, so it cannot collide (D8's lesson).
 | K5 | the fonts and the hyphenation exceptions | two **version words** in the word space, `bm_font_version` and `bm_hyph_version`. Each gets a fresh, never-reused number at every `\fontdimen` assignment, every `\fontdimen` read that adds parameters to the last font loaded (tex.web §580: `\dimen0=\fontdimen30\f` grows `\f` as an assignment would; lane AUDIT-WRITES), `\hyphenchar`, `\skewchar`, pdfTeX font-code (`\efcode`, `\lpcode`, `\rpcode`, ...), `\pdfcopyfont`/`\letterspacefont` and `\hyphenation`. A restore takes them back with the arrays they describe, and since a number is never reused, a version names exactly one state. A font made (`read_font_info`, pdfTeX's expanded, letter-spaced and copied fonts) at a number where this thread made another font before (another timeline: an edit's restore took that one away) is a change too, named by the number and by what the font is; the first font at each number is not (and stays the first), so a cold run's font loads cost no hits (lane AUDIT-SPANS, #2219; test `a_call_measuring_a_font_loaded_at_another_fonts_number`). **What a font is** is an exact key, compared in full and interned as the versions are, never a hash (`bm_font_key`, lane F-FONTKEY): its name and area by their characters; every entry the font arrays hold for it as its maker left it (sizes, check sum, the `\hyphenchar` and `\skewchar` a load takes from the defaults, boundary characters, the bases as places in `font_info`, pdfTeX's type and expansion entries, a virtual font's local fonts); and every word of `font_info` made for it, which for a font read or copied is all of it, the ligature and kerning program, the kerns and the extensible recipes included (neither a name nor a check sum pins those: test `a_call_kerning_in_a_copy_of_a_font_that_differs_only_in_its_kerns`), and for an expanded font its widths, italic corrections and kerns (the rest is its parent's, named by its place). **Linking an expanded font into a font's list** (`get_expand_font`, when the list has no font of that ratio) is a change too, named by the two fonts and the ratio: `load_expand_font` may find the font another font of the same name and size made (a font and its `\pdfcopyfont` copy) and hand it over, back link and code tables, with no font made. A recording that links one is abandoned (`FontLinks`): the links are no operation a replay makes (lane F-FONTKEY; test `a_call_that_takes_over_another_fonts_expanded_fonts`) |
 | K7 | names `\ifcsname` looked up and did not find; box registers read while void | each is still absent or undefined, and still void |
 | K6 | the context | `\globaldefs = 0`, no pending `\afterassignment`, `error_count = 0` for a call that ends a paragraph and for any recording (§17), the mode, `interaction`, and pdfTeX's number of color stacks (`colorstackused`: `\pdfcolorstack <n>` checks `n` against it, and a restore can take a stack away), and `font_ptr`. Tracing parameters are in K2, and a recording that printed anything is abandoned (§4.1). `font_ptr`: pdfTeX makes an expanded font when a line first needs its ratio (`auto_expand_font`), with no control sequence for K3 to see, so a call recorded after another paragraph made those fonts would otherwise replay after a restore took them away, skipping the fonts the normal path makes there (lane AUDIT-VF; test `a_call_that_makes_expanded_fonts_after_their_maker_is_gone`; an offer also needs at least the recording's `font_ptr`, `Entry::font_ptr`) |
-| K8 | room in main memory (#2309) | **not keyed, checked at the run's end**: the free lists are in no key, and no entry bounds a call's main memory ("Room in main memory" below). A `main memory size` is kept by running again without replays when a run that replayed stops with it or ends within an eighth of main memory's end. **Known divergence** (the Commander's ruling, §21): a drift over `mem_max/8` while the replaying run stays below 7/8 is not caught ([#2532](https://github.com/flash-tex/flashtex/issues/2532)) |
+| K8 | room in main memory (#2309, #2503) | **not keyed, checked at each offer** (§22): the entry keeps how far into the one-word free list the call's normal path goes and how many words of one free block its variable-size nodes cover at once; an offer replays only where the free lists hold that much, so neither path takes a new word. A `main memory size` is still kept by running again without replays when a run that replayed stops with it or ends within an eighth of main memory's end (§21), for what a replay can still leave otherwise: where in the free ring its nodes lie |
 
 **Box registers** are not in the key. A box register the recording reads must be one of two kinds:
 - one it wrote first;
@@ -241,7 +241,8 @@ log from the normal path.
 
 A document pdfTeX stops on with `main memory size` can fit here because replays left it the room:
 then nothing overflows. The ruling's third piece, the near-limit fallback, and the divergence it
-leaves are in §21 (K8).
+leaves are in §21 (K8). §22 (#2503) then made the offer itself check main memory, so a replay
+takes no word the normal path would not; the run-end checks stay for the free ring's layout.
 
 ## 4. Recording
 
@@ -2768,3 +2769,70 @@ on (REVIEW-6's item 2).
   has also printed on the terminal, and what it ran through `\write18` stays done.
 - `FLASHTEX_MEM_RERUN=0` turns pieces 2 and 3 off; verify mode is not covered (it reports the
   drift).
+
+## 22. Revision 12: a replay takes the main memory its normal path takes (#2503, #2532, #2566, lane D9-MEM, 2026-12-26)
+
+§3 and §21 catch a replay's main memory at the run's end. Between, a replay still took fewer words
+than the call: where the free lists did not hold the call's scratch (its argument tokens, its
+temporary lists and nodes), the normal path lowered `hi_mem_min` or raised `lo_mem_max` and the
+replay did not. The end-of-job statistics' `words of memory` then differed from pdfTeX's (#2503: an
+INITEX file with two replayed D9 calls said 6,170 where pdfTeX 1.40.29 says 7,195), and a document
+could fit here that pdfTeX stops on (#2532). #2502's first piece, a bound kept at every allocation,
+was dropped for its cost; this one costs only inside recordings.
+
+**What a recording measures** (`changes/memroom.ch`, applied last; `src/capacity.rs`, "Main
+memory"). Inside a recording only (`intr_rec_on` or `bm_rec_on`; neither records inside the other):
+- One-word nodes: `mr_dyn` counts those taken (`get_avail`, `fast_get_avail`) less those given
+  back (`free_avail`, `flush_list`), and `mr_dyn_peak` keeps its highest value. `get_avail` takes a
+  new word only when the free list is empty, so where the free list holds `mr_dyn_peak` nodes the
+  normal path takes none. Nodes that may be older than the recording are not counted back, since
+  whether they are freed depends on reference counts and old values no key holds: an old value
+  `eq_destroy` or `sa_destroy` forgets at the level the recording began at or below, and a token
+  list `delete_token_ref` frees that the recording did not make (the recording notes the reference
+  counts `scan_toks`, `read_toks` and `scan_general_text` make). So the peak is an upper bound,
+  wherever the key holds.
+- Variable-size nodes: `get_node` takes a node from the top of a free block and leaves `rover` at
+  that block, and section 127 merges a block with the free blocks right above it. So a call's nodes
+  taken from one block lie below its top in the order taken, and the block gets a freed node's words
+  back only once every node taken after it is free too. `mr_var` is the highest sum of the nodes
+  taken up to the last one still held (a node the recording did not take gives nothing back). Where
+  the free ring holds a stretch of `mr_var + 2` free words, every `get_node` of the call finds room
+  (a block of `s + 2` words or more), so `lo_mem_max` does not move.
+
+**The offer** (`Globals::cap_mem_ok`, after the buffer, pool and string checks): the free list
+(`avail`, then lazyflush's pending segments) must hold `mr_dyn_peak` nodes, walking at most that
+many, and the free ring a stretch of `mr_var + 2` words, walking it from `rover` with a memo of the
+stretches seen and a budget of 1,024 blocks beyond what the size needs. Otherwise the call runs for
+real (BOX-MEMO's miss `Memory`; D9's `Room`), which is pdfTeX's, overflow included. A restore while
+a recording is in progress makes its memory unknown, and it never replays. Both verifiers now also
+compare `hi_mem_min`, `mem_end`, `lo_mem_max`, `dyn_used` and `var_used` after the normal path and
+after the replay. `FLASHTEX_MEM_GUARD=0` turns the check off, for the tests of §21's pieces, which
+need a replay that drifts.
+
+**#2566** (a converged compile with no replay). §21's debt was computed for every converged pass,
+but the rerun asked only for runs that replayed. A converged pass that ends within an eighth of
+main memory's end with a debt above 0 (its history had less room than its allocator shows) is now
+compiled again from the format too, replays or not (`capacity::take_rerun`; the reason says
+"main memory nearly ran out (less than an eighth left) in a converged compile").
+
+**Measured** (this Mac, TeX Live 2026):
+- #2503's file: 7,195 words with D9 on, as pdfTeX 1.40.29 and D9 off say (6,170 before); with two
+  more calls, so that two replay where the free list holds their scratch, still 7,195.
+- A BOX-MEMO `\measure` file whose first calls' scratch the free list does not hold: 240,090 words
+  with BOX-MEMO on, as pdfTeX; 121,090 without the check.
+- infdesc-x2 (1,142 pages) with BOX-MEMO on: 67,721 hits (67,724 before), 2 `Memory` misses, and
+  1,699,001 words, as with BOX-MEMO off. The earlier verify run (67,741 calls compared) found the
+  normal path growing memory in one call only.
+- In a run of a few lines the free list holds next to nothing, so the tests that need replays there
+  first fill it (`\edef\warm{\romannumeral 4000000 }\let\warm\relax`).
+
+**What is left.** A replay leaves the nodes in use and the extents as the normal path does, but not
+always the free ring's layout: its free blocks lie where the replay's nodes did not take them.
+Later `get_node`s can then grow `lo_mem_max` at another point than pdfTeX's. §21's pieces 2 and 3
+stay for that; #2532's drift is now bounded by it, not by whole calls' scratch.
+
+**Tests.** `tests/intrinsics.rs` and `tests/boxmemo.rs`
+`a_replay_takes_the_main_memory_its_normal_path_takes` (each fails with `FLASHTEX_MEM_GUARD=0`:
+6,170 against 7,195; 121,090 against 240,090); `tests/incremental.rs`
+`a_converged_pass_that_ends_near_main_memorys_end_is_compiled_again` (#2566: §21's converged case
+with BOX-MEMO and D9 off; without the change no rerun follows).

@@ -858,10 +858,20 @@ impl Globals {
         {
             { let __ix1080 = self.cur_head; let __v1081 = self.avail; __av_mem[crate::ix::U((__ix1080) as usize)].set_hh_rh(__v1081); }
             self.avail = self.cur_head;
+            if (self.intr_rec_on || self.bm_rec_on) {
+                if (self.mr_hold == 0i32) {
+                    self.mr_dyn = (self.mr_dyn).wrapping_sub(1i32);
+                }
+            }
         }
         {
             { let __ix1082 = self.cur_pre_head; let __v1083 = self.avail; __av_mem[crate::ix::U((__ix1082) as usize)].set_hh_rh(__v1083); }
             self.avail = self.cur_pre_head;
+            if (self.intr_rec_on || self.bm_rec_on) {
+                if (self.mr_hold == 0i32) {
+                    self.mr_dyn = (self.mr_dyn).wrapping_sub(1i32);
+                }
+            }
         }
         p = self.align_ptr;
         self.cur_tail = __av_mem[crate::ix::U(((p).wrapping_add(4i32)) as usize)].hh_rh();
@@ -2715,6 +2725,14 @@ impl Globals {
                                                                 self.avail = __av_mem[crate::ix::U((cp) as usize)].hh_rh();
                                                                 __av_mem[crate::ix::U((cp) as usize)].set_hh_rh(null);
                                                                 self.dl_new_node(cp);
+                                                                if (self.intr_rec_on || self.bm_rec_on) {
+                                                                    {
+                                                                        self.mr_dyn = (self.mr_dyn).wrapping_add(1i32);
+                                                                        if (self.mr_dyn > self.mr_dyn_peak) {
+                                                                            self.mr_dyn_peak = self.mr_dyn;
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -2751,6 +2769,11 @@ impl Globals {
                                                     {
                                                         { let __v1278 = self.avail; __av_mem[crate::ix::U((cp) as usize)].set_hh_rh(__v1278); }
                                                         self.avail = cp;
+                                                        if (self.intr_rec_on || self.bm_rec_on) {
+                                                            if (self.mr_hold == 0i32) {
+                                                                self.mr_dyn = (self.mr_dyn).wrapping_sub(1i32);
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -3275,6 +3298,11 @@ impl Globals {
                                                             {
                                                                 { let __ix1326 = self.temp_ptr; let __v1327 = self.avail; __av_mem[crate::ix::U((__ix1326) as usize)].set_hh_rh(__v1327); }
                                                                 self.avail = self.temp_ptr;
+                                                                if (self.intr_rec_on || self.bm_rec_on) {
+                                                                    if (self.mr_hold == 0i32) {
+                                                                        self.mr_dyn = (self.mr_dyn).wrapping_sub(1i32);
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -3387,6 +3415,11 @@ impl Globals {
                                                                     {
                                                                         { let __ix1334 = self.temp_ptr; let __v1335 = self.avail; __av_mem[crate::ix::U((__ix1334) as usize)].set_hh_rh(__v1335); }
                                                                         self.avail = self.temp_ptr;
+                                                                        if (self.intr_rec_on || self.bm_rec_on) {
+                                                                            if (self.mr_hold == 0i32) {
+                                                                                self.mr_dyn = (self.mr_dyn).wrapping_sub(1i32);
+                                                                            }
+                                                                        }
                                                                     }
                                                                 }
                                                             }
@@ -3663,6 +3696,11 @@ impl Globals {
                                                                 {
                                                                     { let __ix1356 = self.temp_ptr; let __v1357 = self.avail; __av_mem[crate::ix::U((__ix1356) as usize)].set_hh_rh(__v1357); }
                                                                     self.avail = self.temp_ptr;
+                                                                    if (self.intr_rec_on || self.bm_rec_on) {
+                                                                        if (self.mr_hold == 0i32) {
+                                                                            self.mr_dyn = (self.mr_dyn).wrapping_sub(1i32);
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -4358,6 +4396,11 @@ impl Globals {
                                 {
                                     { let __v1394 = self.avail; __av_mem[crate::ix::U((hyf_node) as usize)].set_hh_rh(__v1394); }
                                     self.avail = hyf_node;
+                                    if (self.intr_rec_on || self.bm_rec_on) {
+                                        if (self.mr_hold == 0i32) {
+                                            self.mr_dyn = (self.mr_dyn).wrapping_sub(1i32);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -9606,6 +9649,11 @@ impl Globals {
                             {
                                 { let __ix1717 = __av_mem[crate::ix::U(((r).wrapping_add(2i32)) as usize)].hh_lh(); let __v1718 = self.avail; __av_mem[crate::ix::U((__ix1717) as usize)].set_hh_rh(__v1718); }
                                 self.avail = __av_mem[crate::ix::U(((r).wrapping_add(2i32)) as usize)].hh_lh();
+                                if (self.intr_rec_on || self.bm_rec_on) {
+                                    if (self.mr_hold == 0i32) {
+                                        self.mr_dyn = (self.mr_dyn).wrapping_sub(1i32);
+                                    }
+                                }
                             }
                             self.free_node(r, margin_kern_node_size);
                         }

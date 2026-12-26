@@ -86,6 +86,12 @@ const EXCLUDED_SCALARS: &[&str] = &[
     "pk_buf_stack",
     "pk_save_stack",
     "pk_nest_stack",
+    // the main memory a recording's normal path takes (changes/memroom.ch)
+    "mr_dyn",
+    "mr_dyn_peak",
+    "mr_var",
+    "mr_hold",
+    "mr_level",
     "tally",
     "first_count",
     "trick_count",
@@ -653,6 +659,9 @@ pub(crate) fn normal_path_done(g: &mut Globals, slot: usize) {
         .collect();
     pop_used_up(g);
     let n = g.capture(&p, true, &targets);
+    // (main memory as the normal path left it: an offer replays only where
+    // the replay leaves it so, `crate::capacity`)
+    let mem_n = g.cap_mem_state();
     let mut diffs = vec![];
     if let Err(e) = g.restore_discard(p.ck) {
         diffs.push(format!("cannot restore the checkpoint: {e}"));
@@ -660,6 +669,7 @@ pub(crate) fn normal_path_done(g: &mut Globals, slot: usize) {
         g.replay(slot);
         pop_used_up(g);
         diffs = g.compare(&p, &n);
+        diffs.extend(crate::capacity::mem_state_diff(&mem_n, &g.cap_mem_state()));
     }
     if std::env::var_os("FLASHTEX_INTRINSICS_DEBUG").is_some() {
         eprintln!(

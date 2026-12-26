@@ -60,8 +60,12 @@
 # walking its list; every node keeps pdfTeX's address and order.
 --change crates/flashtex-engine/changes/lazyflush.ch
 # The stack high-water marks a recording reaches, and a replay raises to
-# (changes/stackpeak.ch; the statistics only). Applied last.
+# (changes/stackpeak.ch; the statistics only).
 --change crates/flashtex-engine/changes/stackpeak.ch
+# How much main memory a recorded call's normal path takes, so that a replay
+# is made only where that path would take no new word (changes/memroom.ch;
+# changes nothing the program computes). Applied last.
+--change crates/flashtex-engine/changes/memroom.ch
 # changes/throughput.ch [3]: get_next's fast path inlined into its callers,
 # the rest out of line.
 --inline get_next=always

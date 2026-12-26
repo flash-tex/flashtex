@@ -3165,6 +3165,11 @@ fn dead_word(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
         Some(
             "pk_buf_stack" | "pk_in_stack" | "pk_nest_stack" | "pk_param_stack" | "pk_save_stack",
         ) => return true,
+        // The main memory a recording's normal path takes
+        // (changes/memroom.ch, `crate::capacity`): read only by a
+        // recording, which sets them first (`mr_hold` is back to 0 after
+        // each routine that raises it).
+        Some("mr_dyn" | "mr_dyn_peak" | "mr_var" | "mr_hold" | "mr_level") => return true,
         // §970-§977, §1010: `vert_break` always sets it (its loop takes
         // at least the list's end as a champion) and the two callers read
         // it right after the call, in the same command (`\vsplit` and an

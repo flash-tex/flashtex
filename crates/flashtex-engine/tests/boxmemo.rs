@@ -42,6 +42,33 @@ struct Run {
     code: Option<i32>,
 }
 
+/// A call replays only where it takes the main memory its normal path takes
+/// (`src/capacity.rs`, "Main memory"): where the one-word free list holds
+/// the call's scratch. A run of a few lines has next to nothing there, and
+/// its calls run for real; the tests that need replays in so short a run
+/// first fill it as a document's preamble does, with 4,000 nodes made and
+/// let go of (`\edef\warm{\romannumeral 4000000 }\let\warm\relax`:
+/// 4,000 letters m).
+///
+/// The end check's tests (#2309) need a replay that leaves main memory as
+/// the normal path does not, which an offer's check of main memory now
+/// refuses (`src/capacity.rs`, "Main memory"): it is off for the test
+/// that holds this (`FLASHTEX_MEM_GUARD=0`).
+struct NoMemGuard;
+
+impl NoMemGuard {
+    fn on() -> NoMemGuard {
+        ENV.with(|e| e.borrow_mut().push(("FLASHTEX_MEM_GUARD", "0")));
+        NoMemGuard
+    }
+}
+
+impl Drop for NoMemGuard {
+    fn drop(&mut self) {
+        ENV.with(|e| e.borrow_mut().retain(|(k, _)| *k != "FLASHTEX_MEM_GUARD"));
+    }
+}
+
 /// Run `\input t` in INITEX with BOX-MEMO in `mode`, offering the macros
 /// `names` and the environments `spans` (§19).
 fn run_spans(dir: &Path, mode: &str, names: &str, spans: &str) -> Run {
@@ -630,6 +657,7 @@ fn an_italic_correction_of_the_tail_before_the_call_never_replays() {
     let s = check_with(
         "italcorr",
         "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\edef\\warm{\\romannumeral 4000000 }\\let\\warm\\relax\n\
          \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0\n\
          \\font\\f=cmr10 \\f\n\
          \\def\\one#1{\\setbox1\\hbox{#1\\relax\\measure{1pt}}\\showbox1 }\n\
@@ -667,6 +695,7 @@ fn a_space_adjusted_by_the_tail_before_the_call_never_replays() {
     let s = check_with(
         "interword-glue",
         "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\edef\\warm{\\romannumeral 4000000 }\\let\\warm\\relax\n\
          \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0\n\
          \\font\\f=cmr10 \\f \\pdfadjustinterwordglue=1 \\knbscode\\f`x=500\n\
          \\setbox1\\hbox{y y}\n\
@@ -926,6 +955,7 @@ fn calls_in_inserts_and_vadjusts_compare_their_save_stack() {
     let s = check_with(
         "insert-group",
         "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\edef\\warm{\\romannumeral 4000000 }\\let\\warm\\relax\n\
          \\font\\f=cmr10 \\setbox0=\\hbox{\\f B}\n\
          \\def\\measure{\\dimen0=1pt\\relax}\n\
          \\setbox1\\vbox{\\insert100{\\measure x}\\insert100{\\measure x}\\insert100{\\measure x}}\n\
@@ -1572,10 +1602,17 @@ fn protrusion_around_a_replayed_call_is_the_normal_paths() {
         common::no_texlive();
         return;
     };
+    // (the paragraphs' variable-size nodes take more than the free ring of
+    // so short a run holds in one stretch: a box of 300 kerns let go of
+    // leaves it one, as a document's earlier pages do)
+    let warm_ring = format!("\\setbox0\\hbox{{{}}}\\setbox0\\box2\n", "\\kern1pt".repeat(300));
     let s = check_with(
         "protrusion",
-        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
-         \\showboxdepth=100 \\showboxbreadth=1000 \\tracingonline=0 \\pdfoutput=1\n\
+        &[
+            "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+             \\edef\\warm{\\romannumeral 4000000 }\\let\\warm\\relax\n",
+            &warm_ring,
+            "\\showboxdepth=100 \\showboxbreadth=1000 \\tracingonline=0 \\pdfoutput=1\n\
          \\font\\f=cmr10 \\f \\rpcode\\f`.=700 \\lpcode\\f`A=600 \\rpcode\\f`d=200\n\
          \\efcode\\f`A=1000 \\efcode\\f`d=1000 \\pdffontexpand\\f 30 30 10 autoexpand\n\
          \\pdfprotrudechars=2 \\pdfadjustspacing=2 \\parindent=0pt \\tolerance=10000 \\hsize=80pt\n\
@@ -1585,6 +1622,8 @@ fn protrusion_around_a_replayed_call_is_the_normal_paths() {
          \\def\\measure#1{\\begingroup\\setbox0\\vbox{\\body{#1}}\\global\\dimen1=\\ht0 \\endgroup}\n\
          \\def\\one#1{\\setbox1\\vbox{A b dd. A c dd.\\par\\measure{#1}A d and A word dd. A b.\\par}\\showbox1 \\message{[\\the\\dimen1]}}\n\
          \\one{x}\\one{x}\\one{x}\\one{yy}\\one{x}\\end\n",
+        ]
+        .concat(),
         &[("cmr10.tfm", tfm)],
     );
     assert!(stat(&s, "hits") >= 2, "{s}");
@@ -2122,6 +2161,7 @@ fn an_italic_correction_after_the_calls_character_never_replays() {
     let s = check_with(
         "italic-correction",
         "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\edef\\warm{\\romannumeral 4000000 }\\let\\warm\\relax\n\
          \\showboxdepth=100 \\showboxbreadth=1000 \\tracingonline=0 \\font\\f=cmr10 \\f\n\
          \\def\\one#1{\\setbox1\\hbox{#1\\relax\\measure}\\showbox1 }\n\
          \\def\\measure{\\/}\\one{f}\\one{f}\\one{x}\\one{}\n\
@@ -2154,7 +2194,36 @@ fn a_call_that_ends_its_paragraph_and_starts_one_never_replays() {
 }
 
 #[test]
+fn a_replay_takes_the_main_memory_its_normal_path_takes() {
+    // (#2532) `\measure` makes a box of 20,000 kerns (120,000 words) and
+    // drops it. Its second call needs a little more than the first left
+    // free in one stretch, so its normal path grows the variable-size
+    // memory by 1,000 words; the fourth comes after `\box1` took those
+    // words up, and its normal path grows it by 120,000. A replay grew
+    // nothing, so `words of memory` came out lower than pdfTeX's. An offer
+    // now replays only where the free ring holds a block for everything
+    // the normal path takes (`src/capacity.rs`, "Main memory"): the third
+    // call is replayed, the second and fourth run for real
+    let src = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\\tracingstats=1\n\
+               \\def\\kloop{\\ifnum\\count3<20000 \\advance\\count3 1 \\kern0.1pt \\expandafter\\kloop\\fi}\n\
+               \\def\\measure{\\begingroup\\setbox0\\hbox{\\count3=0 \\kloop}\\global\\dimen1=\\wd0 \\endgroup}\n\
+               \\measure\\measure\\measure\n\\count3=0 \\setbox1\\hbox{\\kloop}\n\\measure\n\\end\n";
+    let d = scratch("memory-taken");
+    std::fs::write(d.join("t.tex"), src).unwrap();
+    let off = run_spans(&d, "off", "measure", "");
+    assert!(off.log.contains("words of memory"), "{}", off.log);
+    let on = run_spans(&d, "on", "measure", "");
+    assert_eq!(off.log, on.log, "log with BOX-MEMO on differs");
+    assert_eq!(stat(&on.stats, "hits"), 1, "{}", on.stats);
+    assert_eq!(stat(&on.stats, "Memory"), 2, "{}", on.stats);
+    assert!(!on.err.contains(common::MEMORY_AGAIN), "{}", on.err);
+    let verify = run_spans(&d, "verify", "measure", "");
+    assert_eq!(off.log, verify.log, "log in verification mode differs");
+}
+
+#[test]
 fn a_replay_keeps_main_memorys_overflow() {
+    let _guard = NoMemGuard::on();
     // (#2309) a replay builds none of the call's nodes: a call that makes a
     // box of 20,000 kerns (40,000 words), recorded with room to spare, was
     // replayed where about 18,000 words are left and its normal path stops
@@ -2189,6 +2258,7 @@ fn a_replay_keeps_main_memorys_overflow() {
 
 #[test]
 fn a_run_that_replayed_and_runs_out_of_main_memory_is_made_again() {
+    let _guard = NoMemGuard::on();
     // (#2309, the ruling's second half) the fourth call has room, so it is
     // replayed, and a replay does not grow `lo_mem_max` by the 40,000 words
     // of the call's kerns, which stay variable-size memory for good. The
@@ -2223,6 +2293,7 @@ fn a_run_that_replayed_and_runs_out_of_main_memory_is_made_again() {
 
 #[test]
 fn a_run_that_replayed_and_ends_near_main_memorys_end_is_made_again() {
+    let _guard = NoMemGuard::on();
     // (#2309, the ruling's third piece) the case above with its steps
     // stopped at 480, #2309's `memdrift` probe: the normal path runs out of
     // memory at step 475 and so does pdfTeX, but with the fourth call
@@ -2595,6 +2666,7 @@ fn interword_glue_adjusted_by_the_char_before_the_call_never_replays() {
                 &tag,
                 &format!(
                     "\\catcode`\\{{=1 \\catcode`\\}}=2 \\catcode`\\#=6 \\scrollmode\n\
+                     \\edef\\warm{{\\romannumeral 4000000 }}\\let\\warm\\relax\n\
                      \\showboxdepth=100 \\showboxbreadth=1000 \\tracingonline=0\n\
                      \\font\\f=cmr10 \\f \\pdfadjustinterwordglue={iwg} \\knbscode\\f`x=500\n\
                      \\def\\measure#1{{{space}\\kern#1\\relax}}\\setbox9\\hbox{{a b}}\n\
@@ -3241,6 +3313,7 @@ fn spans_whose_settled_lines_miss_are_recorded_less_and_less() {
     let mut files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), SPAN_PIC)).collect();
     let main = [
         SPAN_PRELUDE,
+        "\\edef\\warm{\\romannumeral 4000000 }\\let\\warm\\relax\n",
         "\\def\\in#1{\\n=0 x \\input #1 y \\message{[\\the\\n|\\the\\dimen1]}}\n\
          \\in{p1}\\in{p2}\\in{p3}\\in{p4}\\in{p5}\\in{p6}\n\
          \\in{p7}\\in{p8}\\in{p9}\\in{p10}\\in{p11}\\in{p12}\\par\\showlists\\stop\n",

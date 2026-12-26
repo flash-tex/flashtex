@@ -1378,6 +1378,16 @@ pub struct Globals {
     pub pk_buf_stack: i32,
     // §1969
     pub pk_save_stack: i32,
+    // §1970
+    pub mr_dyn: i32,
+    // §1970
+    pub mr_dyn_peak: i32,
+    // §1970
+    pub mr_var: i32,
+    // §1970
+    pub mr_hold: i32,
+    // §1970
+    pub mr_level: i32,
     /// The word space every `Arr` above lives in (crates/flashtex-engine/src/arena.rs).
     pub arena: crate::arena::Arena,
     /// The engine's state outside the word space (`--host-state`).
@@ -1937,6 +1947,11 @@ pub const SCALAR_BYTES: usize = 0
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<halfword>()
+    + crate::arena::slot::<i32>()
+    + crate::arena::slot::<i32>()
+    + crate::arena::slot::<i32>()
+    + crate::arena::slot::<i32>()
+    + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
@@ -2813,6 +2828,11 @@ impl Globals {
             pk_param_stack: 0,
             pk_buf_stack: 0,
             pk_save_stack: 0,
+            mr_dyn: 0,
+            mr_dyn_peak: 0,
+            mr_var: 0,
+            mr_hold: 0,
+            mr_level: 0,
             arena: __arena,
             host: Default::default(),
         })
@@ -3378,6 +3398,11 @@ impl Globals {
         v.pod(&mut self.pk_param_stack);
         v.pod(&mut self.pk_buf_stack);
         v.pod(&mut self.pk_save_stack);
+        v.pod(&mut self.mr_dyn);
+        v.pod(&mut self.mr_dyn_peak);
+        v.pod(&mut self.mr_var);
+        v.pod(&mut self.mr_hold);
+        v.pod(&mut self.mr_level);
     }
 
     /// Every file global, in declaration order (the checkpoint's host-state record).

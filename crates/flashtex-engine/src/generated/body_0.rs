@@ -682,6 +682,12 @@ impl Globals {
         self.bm_on = self.flashtex_bm_enabled();
         // §1967
         self.seg_ptr = 0i32;
+        // §1971
+        self.mr_dyn = 0i32;
+        self.mr_dyn_peak = 0i32;
+        self.mr_var = 0i32;
+        self.mr_hold = 0i32;
+        self.mr_level = 0i32;
         // §8
         if self.ini_version() {
             {
@@ -4038,6 +4044,14 @@ impl Globals {
         }
         __av_mem[crate::ix::U((p) as usize)].set_hh_rh(null);
         self.dl_new_node(p);
+        if (self.intr_rec_on || self.bm_rec_on) {
+            {
+                self.mr_dyn = (self.mr_dyn).wrapping_add(1i32);
+                if (self.mr_dyn > self.mr_dyn_peak) {
+                    self.mr_dyn_peak = self.mr_dyn;
+                }
+            }
+        }
         get_avail = p;
         get_avail
     }
@@ -4051,6 +4065,19 @@ impl Globals {
         let mut r: halfword = 0; // §141
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
+        if (self.intr_rec_on || self.bm_rec_on) {
+            if (self.mr_hold == 0i32) {
+                {
+                    r = p;
+                    while (r != null) {
+                        {
+                            self.mr_dyn = (self.mr_dyn).wrapping_sub(1i32);
+                            r = __av_mem[crate::ix::U((r) as usize)].hh_rh();
+                        }
+                    }
+                }
+            }
+        }
         if (p != null) {
             if (__av_mem[crate::ix::U((p) as usize)].hh_rh() == null) {
                 {
@@ -4186,6 +4213,9 @@ impl Globals {
             if __goto_1 <= 1 { // found
                 __av_mem[crate::ix::U((r) as usize)].set_hh_rh(null);
                 self.dl_new_node(r);
+                if (self.intr_rec_on || self.bm_rec_on) {
+                    self.flashtex_mr_get(r, s);
+                }
                 self.var_used = (self.var_used).wrapping_add(s);
                 // §1913
                 if (s >= medium_node_size) {
@@ -4216,6 +4246,9 @@ impl Globals {
             if self.bm_rec_on {
                 self.flashtex_bm_free_box(p);
             }
+        }
+        if (self.intr_rec_on || self.bm_rec_on) {
+            self.flashtex_mr_free(p, s);
         }
         __av_mem[crate::ix::U((p) as usize)].set_hh_lh(s);
         __av_mem[crate::ix::U((p) as usize)].set_hh_rh(empty_flag);

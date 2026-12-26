@@ -272,6 +272,10 @@ const F_ROOM_PARAM: usize = 24;
 /// The stack peaks the recorded run reached, relative to where it was fed
 /// (five fields, 25..29, `crate::stackpeak`).
 const F_PEAK: usize = 25;
+/// The main memory the call's normal path takes (`crate::capacity::Need`'s
+/// `one` and `var`, `changes/memroom.ch`).
+const F_NEED_ONE: usize = 30;
+const F_NEED_VAR: usize = 31;
 
 const SEEN_DEP: i32 = 1;
 const SEEN_WRITTEN: i32 = 2;
@@ -1713,6 +1717,8 @@ impl Globals {
         self.set_sf(slot, F_NEED_BUF, need.buf);
         self.set_sf(slot, F_NEED_POOL, need.pool);
         self.set_sf(slot, F_NEED_STR, need.strings);
+        self.set_sf(slot, F_NEED_ONE, need.one);
+        self.set_sf(slot, F_NEED_VAR, need.var);
         self.set_sf(slot, F_ROOM_LEVEL, self.st(S_REC_PEAK_LEVEL));
         let ops = self.sf(slot, F_NOPS);
         self.set_sf(
@@ -1750,6 +1756,8 @@ impl Globals {
                 buf: self.sf(slot, F_NEED_BUF),
                 pool: self.sf(slot, F_NEED_POOL),
                 strings: self.sf(slot, F_NEED_STR),
+                one: self.sf(slot, F_NEED_ONE),
+                var: self.sf(slot, F_NEED_VAR),
             })
     }
 

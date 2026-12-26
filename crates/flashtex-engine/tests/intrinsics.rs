@@ -36,6 +36,33 @@ struct Run {
     err: String,
 }
 
+/// A call replays only where it takes the main memory its normal path takes
+/// (`src/capacity.rs`, "Main memory"): where the one-word free list holds
+/// the call's scratch. A run of a few lines has next to nothing there, and
+/// its calls run for real; the tests that need replays in so short a run
+/// first fill it as a document's preamble does, with 4,000 nodes made and
+/// let go of (`\edef\warm{\romannumeral 4000000 }\let\warm\relax`:
+/// 4,000 letters m).
+///
+/// The end check's tests (#2309) need a replay that leaves main memory as
+/// the normal path does not, which an offer's check of main memory now
+/// refuses (`src/capacity.rs`, "Main memory"): it is off for the test
+/// that holds this (`FLASHTEX_MEM_GUARD=0`).
+struct NoMemGuard;
+
+impl NoMemGuard {
+    fn on() -> NoMemGuard {
+        ENV.with(|e| e.borrow_mut().push(("FLASHTEX_MEM_GUARD", "0")));
+        NoMemGuard
+    }
+}
+
+impl Drop for NoMemGuard {
+    fn drop(&mut self) {
+        ENV.with(|e| e.borrow_mut().retain(|(k, _)| *k != "FLASHTEX_MEM_GUARD"));
+    }
+}
+
 /// Run `\input t` in INITEX with the intrinsics in `mode`.
 fn run(dir: &Path, mode: &str, names: &str) -> Run {
     run_in(dir, mode, names, false)
@@ -313,6 +340,7 @@ fn a_printed_control_symbol_reads_its_characters_category() {
     let s = check_etex(
         "detok",
         "\\catcode`\\{=1 \\catcode`\\}=2 \\scrollmode\\catcode`\\@=11\n\
+         \\edef\\warm{\\romannumeral 4000000 }\\let\\warm\\relax\n\
          \\def\\hook{\\edef\\w{\\detokenize{\\@}}}\n\
          \\hook\\hook\\message{[\\meaning\\w]}\\catcode`\\@=12\n\
          \\hook\\message{[\\meaning\\w]}\\hook\\message{[\\meaning\\w]}\\end\n",
@@ -349,6 +377,7 @@ fn register_arithmetic_is_a_dependency() {
     // call the hook is never replayed; with it reset to the same value it
     // is, and each replay gives what the normal path gives.
     let body = "\\catcode`\\{=1 \\catcode`\\}=2 \\scrollmode\\countdef\\m=3 \\countdef\\k=4\n\
+        \\edef\\warm{\\romannumeral 4000000 }\\let\\warm\\relax\n\
         \\def\\hook{\\global\\advance\\m by 1 \\multiply\\k by 2 \\edef\\w{\\the\\m.\\the\\k}}\n";
     let s = check(
         "adv",
@@ -413,6 +442,7 @@ fn a_sparse_register_let_go_of_is_not_taken_back() {
     let s = check_etex(
         "sparse",
         "\\catcode`\\{=1 \\catcode`\\}=2 \\scrollmode\\countdef\\b=301 \\countdef\\a=300\n\
+         \\edef\\warm{\\romannumeral 4000000 }\\let\\warm\\relax\n\
          \\def\\hook{\\edef\\w{\\meaning\\a}}\n\
          \\hook\\hook\\message{[\\meaning\\w]}\\let\\a\\relax \\countdef\\a=302\n\
          \\hook\\message{[\\meaning\\w]}\\hook\\message{[\\meaning\\w]}\\end\n",
@@ -486,6 +516,7 @@ fn verify_compares_a_list_at_the_same_node_by_its_tokens() {
         d.join("t.tex"),
         "\\catcode`\\{=1 \\catcode`\\}=2 \\scrollmode\\def\\a{A}\\def\\b{B}\
          \\def\\hook{\\def\\y{\\a\\b}}\n\
+         \\edef\\warm{\\romannumeral 4000000 }\\let\\warm\\relax\n\
          \\hook\\hook\\message{[\\meaning\\y]}\\hook\\message{[\\meaning\\y]}\\end\n",
     )
     .unwrap();
@@ -663,7 +694,39 @@ fn a_replay_raises_the_stack_statistics_as_its_normal_path() {
 }
 
 #[test]
+fn a_replay_takes_the_main_memory_its_normal_path_takes() {
+    // (#2503) `\hook`'s normal path copies a 1,024-token argument into new
+    // one-word nodes and frees them again. Its second call comes where the
+    // free list is empty: the normal path lowers `hi_mem_min` by 1,025
+    // words, and a replay did not, so the log said `6170 words of memory`
+    // where pdfTeX (and the intrinsics off) say `7195`. An offer now
+    // replays only where the free list holds what the normal path takes
+    // (`src/capacity.rs`, "Main memory"); the third and fourth calls find
+    // the second's nodes free and are replayed
+    let src = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\\tracingstats=1\n\
+               \\def\\Pa#1{}\\def\\A{aaaa}\n"
+        .to_string()
+        + &"\\edef\\A{\\unexpanded\\expandafter{\\A}\\unexpanded\\expandafter{\\A}}\n".repeat(8)
+        + "\\edef\\hook{\\noexpand\\Pa{\\unexpanded\\expandafter{\\A}}\\noexpand\\relax}\n\
+           \\hook\\relax\n\
+           \\edef\\D{\\unexpanded\\expandafter{\\A}\\unexpanded\\expandafter{\\A}\\unexpanded\\expandafter{\\A}}\n\
+           \\hook\\relax\\hook\\relax\\hook\\relax\n\\end\n";
+    let d = scratch("memory-taken");
+    std::fs::write(d.join("t.tex"), &src).unwrap();
+    let off = run_in(&d, "off", "hook", true);
+    assert!(off.log.contains(" 7195 words of memory"), "{}", off.log);
+    let on = run_in(&d, "on", "hook", true);
+    assert_eq!(off.log, on.log, "log with intrinsics on differs");
+    assert_eq!(stat(&on.stats, "replays"), 2, "{}", on.stats);
+    assert!(!on.err.contains(common::MEMORY_AGAIN), "{}", on.err);
+    let verify = run_in(&d, "verify", "hook", true);
+    assert_eq!(off.log, verify.log, "log in verification mode differs");
+    assert_eq!(stat(&verify.stats, "verify_differences"), 0, "{}", verify.stats);
+}
+
+#[test]
 fn a_replay_keeps_main_memorys_overflow() {
+    let _guard = NoMemGuard::on();
     // (#2309) a replay scans none of the call's tokens: a call whose
     // `\pdfstrcmp` argument is 30,000 tokens long (`\romannumeral`'s `m`s,
     // in a list and in the list `\pdfstrcmp` scans them into), recorded
@@ -696,6 +759,7 @@ fn a_replay_keeps_main_memorys_overflow() {
 
 #[test]
 fn a_run_that_replayed_and_runs_out_of_main_memory_is_made_again() {
+    let _guard = NoMemGuard::on();
     // (#2309, the ruling's second half) `\keep`'s 60,000 tokens take up
     // the one-word nodes the first calls freed (a `\def`, whose body is
     // stored as it is read, with no list beside it), so the fourth call's
@@ -733,6 +797,7 @@ fn a_run_that_replayed_and_runs_out_of_main_memory_is_made_again() {
 
 #[test]
 fn a_run_that_replayed_and_ends_near_main_memorys_end_is_made_again() {
+    let _guard = NoMemGuard::on();
     // (#2309, the ruling's third piece, with D9 on; REVIEW-6's item 2) the
     // case above with its steps stopped one before the step a replaying run
     // runs out at: the normal path runs out of memory earlier (pdfTeX
@@ -773,7 +838,7 @@ fn a_run_that_replayed_and_ends_near_main_memorys_end_is_made_again() {
     std::fs::write(d.join("t.tex"), &src).unwrap();
     let on = run(&d, "on", "hook");
     assert!(on.log.contains("[survived]"), "{}", on.log);
-    ENV.with(|e| e.borrow_mut().clear());
+    ENV.with(|e| e.borrow_mut().retain(|(k, _)| *k != "FLASHTEX_MEM_RERUN"));
     let off = run(&d, "off", "hook");
     assert!(off.log.contains(common::MEMORY_FULL), "{}", off.log);
     assert!(!off.log.contains("[survived]"), "{}", off.log);
