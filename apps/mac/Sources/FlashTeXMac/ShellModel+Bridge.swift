@@ -58,7 +58,7 @@ extension ShellModel {
     struct LedgerLaunch { var executable: URL; var arguments: [String] = [] }
 
     /// Launches `executable arguments... --store <storeDirectory>` plus the
-    /// edit-ledger helper for the active document, adopts/aligns the durable
+    /// edit-ledger helper for the active document, aligns the durable
     /// document, runs the contract's restart reconciliation, then opens the
     /// active document on the bridge.
     func attachBridge(executable: URL, arguments: [String] = [], storeDirectory: URL, provider: ConversionProvider = .none,
@@ -102,9 +102,9 @@ extension ShellModel {
             guard let self, let session, self.bridge === session, self.documentURL == url else { return }
             self.savedText = text
         }
-        session.onAdoptDocument = { [weak self, weak session] text in
-            guard let self, let session, self.bridge === session else { return }
-            self.adoptDurableDocument(text, session: session)
+        session.onKeptInsertions = { [weak self, weak session] in
+            guard let self, let session else { return }
+            self.insertKeptCaptures(session)
         }
         // Relaunch after an abnormal helper exit (mac-bridge-recovery): the
         // reconciled ledger may raise the revision floor; the user is told.
@@ -145,7 +145,9 @@ extension ShellModel {
             captureNote = "Bridge could not open \(activePath): \((error as? BridgeClient.Failure)?.text ?? "\(error)")"
             return false
         }
-        return bridge === session
+        guard bridge === session else { return false }
+        insertKeptCaptures(session)
+        return true
     }
 
     /// The text of the project's `path` as it is now and the editor's
@@ -173,10 +175,6 @@ extension ShellModel {
             switch outcome {
             case .fresh(let r), .aligned(let r), .bufferReplacedStore(let r):
                 advanceEditorRevision(atLeast: r)
-            case .adoptDurable(let text, let r):
-                advanceEditorRevision(atLeast: r)
-                captureNote = "Edit ledger: the durable document (with unconfirmed insertions) replaced the buffer; ⌘Z undoes the adoption."
-                adoptDurableDocument(text, session: session)
             case .unavailable(let why):
                 captureNote = "Edit ledger unavailable: \(why). Capture insertion is disabled."
             }
@@ -200,6 +198,10 @@ extension ShellModel {
             }
             guard await openBridgeLedger(session, ledger: ledger, path: path),
                   await reconcileBridge(session, path: path) else { return false }
+            if insertKeptCaptures(session) {
+                captureNote = (captureNote ?? "") + " Then insert this one again."
+                return false
+            }
         }
         guard activePath == path else { return false } // another tab came to the front meanwhile
         session.followLedger(path: path, text: activeText, revision: editorRevision)
@@ -234,16 +236,45 @@ extension ShellModel {
         return true
     }
 
-    /// Replaces the whole buffer with the durable document as one undoable
-    /// editor operation. The change is flagged so it is not persisted again.
-    /// The ledger's file comes to the front first: another tab may be there.
-    func adoptDurableDocument(_ text: String, session: BridgeSession) {
-        guard bridge === session else { return }
-        if let path = session.ledgerPath, path != activePath, documents.contains(where: { $0.path == path }) { activePath = path }
-        guard session.ledgerPath ?? activePath == activePath, text != activeText else { return }
-        session.expectAdoption(of: text)
-        let whole = NSRange(location: 0, length: (activeText as NSString).length)
-        pendingEdit = .init(path: activePath, nsRange: whole, text: text, token: nextEditToken())
+    /// Makes the insertions the ledger kept (`BridgeSession.keptInsertions`) in
+    /// their file as it is now, as one undoable edit; the file comes to the
+    /// front. One whose place was changed is not made, and `captureNote` says
+    /// so. One this window made already is not made again (it may have been
+    /// undone since). True when the editor has, or will get, an edit to apply.
+    @discardableResult
+    func insertKeptCaptures(_ session: BridgeSession) -> Bool {
+        guard bridge === session, let kept = session.keptInsertions else { return false }
+        guard pendingEdit == nil else {
+            project.afterPendingEdit { [weak self, weak session] in
+                guard let self, let session else { return }
+                self.insertKeptCaptures(session)
+            }
+            return true
+        }
+        session.keptInsertions = nil
+        let owed = kept.owed.filter { !appliedCaptureIDs.contains($0.edit.captureId) }
+        guard let path = session.ledgerPath, let text = documents.first(where: { $0.path == path })?.text, !owed.isEmpty else { return false }
+        let outcome = KeptInsertions.place(owed, ledger: kept.ledgerText, in: text)
+        func names(_ edits: [TransferV1.CaptureEdit]) -> String {
+            (edits.count == 1 ? "Capture " : "Captures ") + edits.map(\.captureId).joined(separator: ", ")
+        }
+        var notes = session.reconciliationIncomplete ? [captureNote].compactMap { $0 } : []
+        if !outcome.lost.isEmpty {
+            notes.append("\(names(outcome.lost)) could not be inserted in \(path): the text around the insertion point has changed. "
+                + "Send \(outcome.lost.count == 1 ? "it" : "them") again, or paste: " + outcome.lost.map(\.replacement).joined(separator: " "))
+        }
+        defer { if !notes.isEmpty { captureNote = notes.joined(separator: " ") } }
+        let made = owed.map(\.edit).filter { !outcome.lost.contains($0) }
+        appliedCaptureIDs.formUnion(made.map(\.captureId))
+        guard outcome.text != text else { return false }
+        let change = SourceMapping.changedRegion(from: text, to: outcome.text)
+        guard let range = text.nsRange(utf8Bytes: .init(path: path, startByte: change.startByte, endByte: change.oldEndByte)) else { return false }
+        if activePath != path { activePath = path }
+        let token = nextEditToken()
+        session.postedInsertions = (token, owed, kept.ledgerText)
+        pendingEdit = .init(path: path, nsRange: range, text: change.replacement, token: token, revision: editorRevision)
+        notes.append("\(names(made)), waiting from before, \(made.count == 1 ? "goes" : "go") into \(path) now (undo with ⌘Z).")
+        return true
     }
 
     /// Re-runs restart reconciliation for entries a transport failure left
@@ -294,7 +325,7 @@ extension ShellModel {
                 return
             }
             bridge.abandonExpectedApplication("buffer changed differently than the durable document")
-            captureNote = "Durable edit \(expected.edit.editId) was not adopted as committed; reattach the bridge to adopt the durable document."
+            captureNote = "Durable edit \(expected.edit.editId) was not adopted as committed; attach the bridge again to insert it."
         }
         bridge.edited(path: path, oldText: old, newText: new, base: base, revision: revision)
     }
@@ -306,8 +337,20 @@ extension ShellModel {
     /// shown and the edit posted once more, but never over another edit that
     /// is waiting: the two would keep replacing each other. Otherwise it
     /// stays owed: no capture can be inserted until the bridge is attached
-    /// again, and that adopts the ledger's text of the file on screen, whole.
+    /// again with its file on screen (`insertKeptCaptures`).
     func bridgeInsertionRefused(_ edit: PendingEdit, reason: String) -> Bool {
+        if let bridge, let posted = bridge.postedInsertions, posted.token == edit.token {
+            bridge.postedInsertions = nil
+            appliedCaptureIDs.subtract(posted.owed.map(\.edit.captureId))
+            bridge.keptInsertions = (posted.owed, posted.ledgerText)
+            if edit.revision != editorRevision { // typed in meanwhile: worked out again on that text
+                insertKeptCaptures(bridge)
+            } else {
+                captureNote = "\(posted.owed.map(\.edit.captureId).joined(separator: ", ")) could not be inserted in \(edit.path): \(reason). To paste it yourself: "
+                    + posted.owed.map(\.edit.replacement).joined(separator: " ")
+            }
+            return true
+        }
         guard let bridge, let expected = bridge.expectedApplication, expected.edit.path == edit.path,
               edit.text == expected.edit.replacement || edit.text == expected.afterText else { return false }
         if pendingEdit == nil, let document = edit.document, document != editorDocumentIdentity,
@@ -319,7 +362,7 @@ extension ShellModel {
             pendingEdit = again
         } else {
             bridge.abandonExpectedApplication(reason)
-            captureNote = "Capture \(expected.edit.captureId) was not inserted in \(edit.path): \(reason). To insert it, show \(edit.path) and choose Edit > Attach Capture Bridge. Do that before typing there: it brings back the text the capture was approved for, with the capture in it. Other captures wait until the bridge is attached again."
+            captureNote = "Capture \(expected.edit.captureId) was not inserted in \(edit.path): \(reason). To insert it, show \(edit.path) and choose Edit > Attach Capture Bridge. Other captures wait until the bridge is attached again."
         }
         return true
     }

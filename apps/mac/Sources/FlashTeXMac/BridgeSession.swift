@@ -117,9 +117,8 @@ final class BridgeSession {
     /// `afterText` is its application and must not be sent as `document_edit`.
     private(set) var expectedApplication: (edit: TransferV1.CaptureEdit, afterText: String)?
     var onChange: () -> Void = {}
-    /// The durable document differs from the editor buffer (helper retry,
-    /// crash recovery): the shell adopts `text` as one undoable operation.
-    var onAdoptDocument: (String) -> Void = { _ in }
+    /// The ledger was relaunched and reconciled with `keptInsertions` to make.
+    var onKeptInsertions: () -> Void = {}
     /// Called after the post-edit `.tex` export was written atomically.
     var onSourceWritten: (URL, String) -> Void = { _, _ in }
 
@@ -142,7 +141,7 @@ final class BridgeSession {
     /// The ledger's file has an insertion whose receipt is owed or in flight,
     /// so the ledger stays on it.
     var hasUnsettledInsertion: Bool {
-        pendingTransaction != nil || expectedApplication != nil || expectedAdoption != nil || transactions.values.contains { !$0.confirmed }
+        pendingTransaction != nil || expectedApplication != nil || transactions.values.contains { !$0.confirmed }
     }
     private var ledgerLaunch: (executable: URL, arguments: [String], store: URL)?
 
@@ -320,14 +319,14 @@ final class BridgeSession {
             case .fresh(let r), .aligned(let r), .bufferReplacedStore(let r):
                 onRevisionFloor(r)
                 summary.append("edit ledger relaunched; \(ledgerStatus)")
-            case .adoptDurable(let text, let r):
-                onRevisionFloor(r)
-                summary.append("edit ledger relaunched; the durable document (with unconfirmed insertions) replaces the buffer")
-                onAdoptDocument(text)
             case .unavailable(let why):
                 summary.append("edit ledger relaunched but unusable: \(why)")
             }
             ledgerStatus = "relaunched: " + ledgerStatus
+            if let tx = pendingTransaction, tx.edit.editId == abandonedEditId {
+                pendingTransaction = nil // the editor never made it: a kept insertion now, and its receipt is settled below
+                deferredEdits.removeAll() // (the reopen carries the newest text)
+            }
         }
         onChange()
         // Pending receipts (a receipt in flight at the crash, or older ones) go through the
@@ -361,6 +360,7 @@ final class BridgeSession {
         note("\(child.rawValue) relaunch: \(line)")
         onChange()
         onRelaunched(child, line)
+        if child == .ledger, keptInsertions != nil { onKeptInsertions() }
     }
 
     /// Fallback document context when the shell never called `reconcile`: the
@@ -477,10 +477,8 @@ final class BridgeSession {
         case fresh(revision: Int)
         /// Store and buffer agree (after revision alignment).
         case aligned(revision: Int)
-        /// The durable document is authoritative (pending receipts) and differs
-        /// from the buffer: the shell must adopt `text` (one undoable operation).
-        case adoptDurable(text: String, revision: Int)
-        /// No pending receipts and the buffer differs: the buffer replaced the store.
+        /// The buffer differs: it replaced the store. Insertions the store had
+        /// and the buffer may not are in `keptInsertions`.
         case bufferReplacedStore(revision: Int)
         case unavailable(String)
     }
@@ -489,8 +487,7 @@ final class BridgeSession {
     /// the revision the editor must be at (only ever advancing it).
     ///
     /// `currentText` and `currentRevision` are the source as the open began,
-    /// which decides whose text stands (the buffer's, or a durable document
-    /// with receipts owed). `currentSource` reads the source as it is now:
+    /// which says whether the two agreed then. `currentSource` reads the source as it is now:
     /// the helper takes a while to start and answer, `durable` is nil until
     /// it has, and `edited` persists nothing without it, so what the user
     /// types meanwhile is written to the store here (`followSource`). Without
@@ -505,6 +502,7 @@ final class BridgeSession {
         ledgerError = nil
         transactions = [:]
         durable = nil
+        keptInsertions = nil
         if ledgerLaunch?.store != store { needsReconciliation = [:] } // another file's
         ledgerLaunch = (executable, arguments, store)
         ledgerFile = path
@@ -551,15 +549,11 @@ final class BridgeSession {
                 onChange()
                 return .aligned(revision: target)
             }
-            if !st.pendingReceipts.isEmpty {
-                // Durable document is authoritative: it carries applied edits whose receipts are still owed.
-                let target = max(existing.revision, currentRevision)
-                try await alignStore(to: target)
-                ledgerStatus = "edit ledger: durable document adopted (\(st.pendingReceipts.count) pending receipt\(st.pendingReceipts.count == 1 ? "" : "s"))"
-                onChange()
-                return .adoptDurable(text: existing.text, revision: target)
-            }
-            // No receipts owed: the buffer (the user's current source) replaces the durable text.
+            // The buffer (the user's current source) replaces the durable text. An insertion still
+            // owed may be missing from it, except the one the editor is about to make.
+            let owed = st.pendingReceipts.filter { $0.edit.editId != expectedApplication?.edit.editId }
+                .sorted { $0.receipt.newRevision < $1.receipt.newRevision }
+            if !owed.isEmpty { keptInsertions = (owed, existing.text) }
             let target: Int
             if let currentSource {
                 durable = nil
@@ -702,7 +696,7 @@ final class BridgeSession {
     /// pipe before any later one, so nothing waits for its answer here.)
     func followLedger(path: String, text: String, revision: Int) {
         guard ledgerUsable, let l = ledger, let doc = durable, doc.path == path, doc.revision < revision,
-              pendingTransaction == nil, expectedApplication == nil, expectedAdoption == nil,
+              pendingTransaction == nil, expectedApplication == nil,
               doc.text == text || !hasUnsettledInsertion else { return }
         persist(l, from: doc, text: text, revision: revision)
     }
@@ -726,10 +720,7 @@ final class BridgeSession {
         shadow[path] = (revision, newText)
         followDestination(path: path, region: region, revision: revision)
         if let l = ledger, ledgerError == nil, let doc = durable, doc.path == path {
-            if consumeAdoption(newText) {
-                // The store already holds this text; only its revision number must catch up.
-                Task { [weak self] in try? await self?.alignStore(to: revision) }
-            } else if doc.revision <= base, doc.text == oldText {
+            if doc.revision <= base, doc.text == oldText {
                 // Behind `base` when files other than this one were edited since: the text is what counts.
                 persist(l, from: doc, text: newText, revision: revision)
             } else {
@@ -988,8 +979,14 @@ final class BridgeSession {
     /// Bridge edits held back until the pending receipt is acknowledged.
     private var deferredEdits: [TransferV1.DocumentEdit] = []
     var deferredEditCount: Int { deferredEdits.count }
-    /// Whole-document adoption the shell is about to perform (not an ordinary edit).
-    private var expectedAdoption: String?
+    /// The edit `abandonExpectedApplication` gave up on last.
+    private var abandonedEditId: String?
+    /// Insertions the ledger committed that the editor's text may not have, and
+    /// the ledger's text they are in, from the last `openLedger`
+    /// (`ShellModel.insertKeptCaptures`).
+    var keptInsertions: (owed: [EditLedgerV1.AppliedTransaction], ledgerText: String)?
+    /// The ones the editor was asked to make, by the edit's token.
+    var postedInsertions: (token: Int, owed: [EditLedgerV1.AppliedTransaction], ledgerText: String)?
 
     /// The longest the helper may take to commit one approved edit. A helper
     /// that is alive but does not answer is then handled as one whose reply
@@ -1053,26 +1050,16 @@ final class BridgeSession {
         }
     }
 
-    /// The shell will replace the whole buffer with `text` (durable adoption);
-    /// the resulting text change is not an ordinary edit.
-    func expectAdoption(of text: String) { expectedAdoption = text }
-
-    /// The editor's text change matched an armed adoption; consume it.
-    func consumeAdoption(_ text: String) -> Bool {
-        guard expectedAdoption == text else { return false }
-        expectedAdoption = nil
-        return true
-    }
-
     /// The editor changed differently than the durable document it was asked to
     /// adopt. The durable store stays authoritative (the edit is committed and its
     /// receipt is still owed); the session is marked diverged so nothing else is
-    /// persisted on top, and the next attach adopts the durable text and replays
-    /// the receipt through reconciliation.
+    /// persisted on top, and the next attach makes the insertion in the text as
+    /// it is then (`keptInsertions`) and replays the receipt through reconciliation.
     func abandonExpectedApplication(_ why: String) {
         guard let expected = expectedApplication else { return }
         expectedApplication = nil
-        ledgerError = "editor diverged from the durable document after \(expected.edit.editId) (\(why)); reattach to adopt it and replay the receipt"
+        abandonedEditId = expected.edit.editId
+        ledgerError = "editor diverged from the durable document after \(expected.edit.editId) (\(why)); reattach to insert it and replay the receipt"
         ledgerStatus = ledgerError!
         note(ledgerStatus)
         setCapture(expected.edit.captureId, .applied, "durable but not adopted in the editor: \(why); reattach to reconcile")
@@ -1085,6 +1072,10 @@ final class BridgeSession {
         guard let expected = expectedApplication, var tx = pendingTransaction else { return }
         expectedApplication = nil
         shadow[expected.edit.path] = (newRevision, afterText)
+        // (a helper relaunched since the commit followed the text without it)
+        if let l = ledger, let doc = durable, doc.path == expected.edit.path, doc.text != afterText, doc.revision < newRevision {
+            persist(l, from: doc, text: afterText, revision: newRevision)
+        }
         destination = nil // the insertion intersected (or sat exactly at) the pinned target; the bridge invalidated it
         if newRevision != tx.receipt.newRevision {
             note("editor revision \(newRevision) differs from the durable receipt revision \(tx.receipt.newRevision); the receipt is authoritative")
