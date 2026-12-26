@@ -48,6 +48,10 @@ final class InsertionTests: XCTestCase {
 final class ShellModelCaptureTests: XCTestCase {
     /// The pinned file is renamed and a new file takes its old name: the capture goes to the pinned file.
     func testAPinFollowsItsFileThroughARename() async throws {
+        for inTheApp in [false, true] { try await pinRenameAndReuseTheName(inTheApp: inTheApp) }
+    }
+
+    private func pinRenameAndReuseTheName(inTheApp: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("pin-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -61,8 +65,14 @@ final class ShellModelCaptureTests: XCTestCase {
         model.caretUTF16 = 5
         model.pinAnchorAtCaret()
         model.project.switchDocument(to: "main.tex")
-        try FileManager.default.moveItem(at: root.appendingPathComponent("a.tex"), to: root.appendingPathComponent("b.tex"))
-        model.project.followRename("a.tex", to: "b.tex")
+        if inTheApp {
+            let renamed = await model.project.renameDocument("a.tex", to: "b.tex")
+            guard case .renamed = renamed else { return XCTFail("\(renamed)") }
+            if let edit = model.pendingEdit { model.editApplied(edit, newText: "\\input{b}\n") } // main.tex's reference, as the editor applies it
+        } else {
+            try FileManager.default.moveItem(at: root.appendingPathComponent("a.tex"), to: root.appendingPathComponent("b.tex"))
+            model.project.followRename("a.tex", to: "b.tex")
+        }
         try text.write(to: root.appendingPathComponent("a.tex"), atomically: true, encoding: .utf8)
         _ = await model.project.openDocument("a.tex", role: .included(from: "main.tex"))
         XCTAssertTrue(model.project.isOpen("a.tex"))

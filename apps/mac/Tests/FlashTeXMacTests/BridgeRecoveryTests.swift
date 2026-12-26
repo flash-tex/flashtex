@@ -231,6 +231,15 @@ final class BridgeRecoveryTests: XCTestCase {
         XCTAssertEqual(model.activePath, "copy.tex")
         XCTAssertEqual(model.pendingEdit?.document, pending.document)
         XCTAssertEqual(model.pendingEdit?.nsRange, pending.nsRange)
+        // Refused while another edit waits: that one is left alone.
+        let again = try XCTUnwrap(model.pendingEdit)
+        model.activePath = "main.tex"
+        let other = ShellModel.PendingEdit(path: "main.tex", nsRange: NSRange(location: 0, length: 0), text: "x", token: model.nextEditToken(),
+                                           document: model.editorDocumentIdentity)
+        model.pendingEdit = other
+        model.editRefused(again, reason: "test")
+        XCTAssertEqual(model.pendingEdit, other)
+        XCTAssertEqual(model.activePath, "main.tex")
         XCTAssertEqual(model.documents.first { $0.path == "main.tex" }?.text, "Main.\n\\input{chapter}\n")
     }
 

@@ -302,9 +302,10 @@ extension ShellModel {
     /// The editor refused a bridge insertion because another document came to
     /// the front first. The edit ledger holds it already, so it cannot be
     /// reviewed again: while its document's text is still the one it was made
-    /// for, that document is shown and the edit posted once more.
+    /// for, that document is shown and the edit posted once more. Never over
+    /// another edit that is waiting: the two would keep replacing each other.
     func repostBridgeInsertion(_ edit: PendingEdit) -> Bool {
-        guard let expected = bridge?.expectedApplication?.edit, expected.path == edit.path, let document = edit.document,
+        guard pendingEdit == nil, let expected = bridge?.expectedApplication?.edit, expected.path == edit.path, let document = edit.document,
               document != editorDocumentIdentity, let path = editorDocumentIDs.path(of: document), path == edit.path,
               SourceDigest.sha256Hex(editorText(of: document)) == expected.documentBeforeSha256 else { return false }
         activePath = path
