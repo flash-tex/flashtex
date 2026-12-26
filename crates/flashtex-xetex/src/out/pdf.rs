@@ -2968,7 +2968,7 @@ impl<'a> Writer<'a> {
         // names (pdfnames.c's `flat_table` with the `gotos` filter), in
         // the order of the new names (`cmp_key`)
         let mut sorted: BTreeMap<Vec<u8>, Obj> = BTreeMap::new();
-        for (k, v) in &doc.dests {
+        for (k, v) in doc.dests.iter() {
             let k = if doc.check_gotos {
                 match doc.gotos.get(k) {
                     Some(n) => n.clone(),
@@ -6406,7 +6406,7 @@ mod tests {
             "d10", "d02", "d03", "d04", "d05", "d06", "d07", "d08", "d09", "d1", "d1",
         ] {
             let dest = O::Array(vec![O::Name(b"Fit".to_vec())]);
-            doc.dests.push((n.as_bytes().to_vec(), dest));
+            std::sync::Arc::make_mut(&mut doc.dests).push((n.as_bytes().to_vec(), dest));
         }
         doc.catalog.set(
             b"Names",
@@ -6461,7 +6461,7 @@ mod tests {
         // 8 names or fewer: the root holds them, without `/Limits`
         let mut doc = Doc::new();
         doc.check_gotos = false;
-        doc.dests
+        std::sync::Arc::make_mut(&mut doc.dests)
             .push((b"a".to_vec(), O::Array(vec![O::Name(b"Fit".to_vec())])));
         let bytes = write(&doc, &opts).unwrap().0;
         let pdf = PdfFile::parse(&bytes).unwrap();
