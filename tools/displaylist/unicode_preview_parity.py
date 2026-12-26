@@ -19,7 +19,7 @@ what `UnicodePreviewParityTests` (apps/mac) compares:
     python3 tools/displaylist/unicode_preview_parity.py \\
         [--host crates/flashtex-xetex/target/release/flashtex-host-unicode] \\
         [--client target/release/dl3-client] [--work target/dl3-unicode] \\
-        [--only 'u0*'] [--jobs 3] [--xelatex PATH|none]
+        [--only 'u0*'] [--jobs 3] [--xelatex PATH|none] [--cases-dir DIR] [--resume]
 
 Then `cd apps/mac && FLASHTEX_DL3_UNICODE=<work> swift test --filter
 UnicodePreviewParityTests`. Oracle tooling only: xelatex (MacTeX) is never
@@ -141,11 +141,15 @@ def engine(host, client, case, work, accept=APP_ACCEPT):
             if time.time() - t > 900:
                 return "the host did not listen", None
             time.sleep(0.05)
-        r = subprocess.run([client, "--socket", sock, "--root", src, "--main", main,
-                            "--format", "xelatex", "--font-formats", FONT_FORMATS, "--accept", accept,
-                            "--output-dir", out, "--save", os.path.join(work, "display.dl3"),
-                            "--diag", os.path.join(work, "diag.jsonl"), "--quiet"],
-                           env=env(), capture_output=True, text=True, timeout=900)
+        try:
+            r = subprocess.run([client, "--socket", sock, "--root", src, "--main", main,
+                                "--format", "xelatex", "--font-formats", FONT_FORMATS, "--accept", accept,
+                                "--output-dir", out, "--save", os.path.join(work, "display.dl3"),
+                                "--diag", os.path.join(work, "diag.jsonl"), "--quiet"],
+                               env=env(), capture_output=True, text=True, timeout=900)
+        except subprocess.TimeoutExpired:
+            h.kill()
+            return "the compile did not finish in 900 s", None
         line = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "{}"
         try:
             rep = json.loads(line)
@@ -181,6 +185,7 @@ def main():
     ap.add_argument("--cases-dir", default=CASES,
                     help="the cases (default unicode-cases/): NAME.tex files and NAME/ directories holding NAME.tex")
     ap.add_argument("--jobs", type=int, default=3)
+    ap.add_argument("--resume", action="store_true", help="keep the cases that already have a run.json in --work")
     ap.add_argument("--xelatex", default=None, help="the oracle (default: xelatex on PATH); 'none' skips it")
     a = ap.parse_args()
     for exe in (a.host, a.client):
@@ -200,6 +205,10 @@ def main():
     def one(name):
         name_ = name[:-4] if name.endswith(".tex") else name
         work = os.path.join(a.work, name_)
+        done = os.path.join(work, "run.json")
+        if a.resume and os.path.exists(done):
+            with open(done) as f:
+                return json.load(f)
         os.makedirs(work, exist_ok=True)
         for f in ("display.dl3", "flashtex.pdf", "oracle.pdf"):
             if os.path.exists(os.path.join(work, f)):

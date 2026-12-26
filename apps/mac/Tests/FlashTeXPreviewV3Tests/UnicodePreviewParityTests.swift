@@ -15,11 +15,13 @@ import FlashTeXDisplayListV3
 /// when TeX Live's xelatex is installed, xelatex's PDF (`oracle.pdf`). For
 /// each page drawn through `DL3Renderer`:
 ///
+/// * the sweep's `HELLO.accept` is the app's (`DL3.previewAccept`), so the
+///   frames are the ones the app gets;
 /// * every font and image resolves (no `problems`), and the page and every
 ///   form it draws are complete (not drawn from the PDF instead), unless
-///   the case says `% preview: pdf-fallback` (transparency and shadings,
-///   which the app's client does not draw: the app shows FlashTeX's PDF,
-///   so that PDF is what is compared with xelatex's);
+///   the case says `% preview: pdf-fallback` (what the host does not send
+///   the app as items: the app shows FlashTeX's PDF, so that PDF is what
+///   is compared with xelatex's);
 /// * against FlashTeX's PDF: Core Graphics' rendering of it, pixel for
 ///   pixel (`maxOwnPixels`, 0 by default: the same glyphs of the same
 ///   programs at the same positions);
