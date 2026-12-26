@@ -996,7 +996,7 @@ struct ProjectPackagesSheet: View {
         VStack(alignment: .leading, spacing: DS.Space.l) {
             Text("Fetch Missing Packages").font(.title2.bold())
             Text("The document uses \(offerCount) package\(offerCount == 1 ? "" : "s") that \(offerCount == 1 ? "is" : "are") not on this Mac. FlashTeX can download the LaTeX files from \(sources.isEmpty ? "the source" : sources) and keep them for your other projects too. Nothing is downloaded until you click Fetch.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: DS.Space.s) {
                 ForEach(offers, id: \.name) { offer in
                     HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
