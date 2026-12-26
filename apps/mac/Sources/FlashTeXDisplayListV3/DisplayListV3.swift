@@ -54,6 +54,8 @@ public enum DL3 {
     /// The host capability (`HELLO.capabilities`) for `TRIM`: the client
     /// sends TRIM only to a host that lists it.
     public static let trimCapability = "trim-v1"
+    /// Host capability for `ATTEND` (§6.10).
+    public static let attendCapability = "attend-v1"
     /// Host capability for performance modes (§6.9): `HELLO.profile` and `PROFILE`.
     public static let profileCapability = "profile-v1"
 
@@ -61,6 +63,8 @@ public enum DL3 {
         public static let cHello: UInt8 = 0x01, compile: UInt8 = 0x02, cancel: UInt8 = 0x03, bye: UInt8 = 0x04
         /// `trim-v1`: the system is short of memory, `{"level": "warning"|"critical"}`; no reply.
         public static let trim: UInt8 = 0x08
+        /// `attend-v1` (capability-gated, §6.10): where the caret and the visible page are; no reply.
+        public static let attend: UInt8 = 0x09
         public static let hello: UInt8 = 0x41, started: UInt8 = 0x42, font: UInt8 = 0x43, image: UInt8 = 0x44
         public static let page: UInt8 = 0x45, form: UInt8 = 0x46, sources: UInt8 = 0x47, diagnostic: UInt8 = 0x48
         public static let done: UInt8 = 0x49, error: UInt8 = 0x4A, pages: UInt8 = 0x4B
@@ -82,6 +86,7 @@ public enum DL3 {
             case cancel: "cancel"
             case bye: "bye"
             case trim: "trim"
+            case attend: "attend"
             case hello: "hello"
             case started: "started"
             case font: "font"

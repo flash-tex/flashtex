@@ -192,6 +192,14 @@ public final class DL3Connection: @unchecked Sendable {
     /// `TRIM` (`trim-v1`; send only to a host that lists it): the system is
     /// short of memory, `level` `warning` or `critical`. No reply.
     public func trim(level: String) throws { try send(DL3.Kind.trim, .object(["level": .string(level)])) }
+    /// `ATTEND` (§6.10; only to a host that lists `DL3.attendCapability`):
+    /// the first page on screen and the caret, for the host to prepare the
+    /// next key's restart there. No reply.
+    public func attend(viewport: Int, caret: (path: String, offset: Int)?) throws {
+        var o: [String: DL3JSON] = ["viewport": .int(Int64(viewport))]
+        if let caret { o["path"] = .string(caret.path); o["offset"] = .int(Int64(caret.offset)) }
+        try send(DL3.Kind.attend, .object(o))
+    }
     /// Switch the host's performance mode live (`PROFILE`, §6.9; only to a
     /// host whose HELLO lists `DL3.profileCapability`). The host answers
     /// with a `PROFILE` (decoded as `.other`) once it applies, between compiles.

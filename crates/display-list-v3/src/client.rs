@@ -422,6 +422,23 @@ impl Client {
         self.w.flush()
     }
 
+    /// Say where the user is (`ATTEND`, spec §6.10): the page on screen and,
+    /// when the host has its file, the caret (path under `root`, byte
+    /// offset). Only to a host that lists `ATTEND_CAPABILITY`. No reply.
+    pub fn attend(&mut self, viewport: u32, caret: Option<(&str, u64)>) -> io::Result<()> {
+        let mut o = vec![("viewport".to_string(), Json::Int(viewport as i64))];
+        if let Some((path, offset)) = caret {
+            o.push(("path".into(), Json::Str(path.into())));
+            o.push(("offset".into(), Json::Int(offset as i64)));
+        }
+        write_frame(
+            &mut self.w,
+            kind::ATTEND,
+            Json::Obj(o).to_string().as_bytes(),
+        )?;
+        self.w.flush()
+    }
+
     /// Switch the host's performance mode (`PROFILE`, spec §6.9): it
     /// applies between compiles and answers with a `PROFILE` event.
     pub fn set_profile(&mut self, profile: &str) -> io::Result<()> {
