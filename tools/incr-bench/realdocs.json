@@ -12,6 +12,7 @@
    "source": {"book": "infdesc-x2"},
    "pages": 1152,
    "sites": {
+    "typed-variables": {"edit": "book/probability-theory/discrete-random-variables.tex", "line": 537, "page": 449, "kinds": ["stop"], "known_strays": 1},
     "x1-early": {"edit": "book/logical-structure/propositional-logic.tex", "page": 60},
     "x1-middle": {"edit": "book/number-theory/modular-arithmetic.tex", "page": 275},
     "x1-late": {"edit": "book/additional-topics/order-relations.tex", "page": 458},
