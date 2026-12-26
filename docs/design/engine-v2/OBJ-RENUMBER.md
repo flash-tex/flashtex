@@ -613,7 +613,7 @@ after the jump):
 |---|---:|---:|---:|
 | `\vspace{1cm}` on a new line, series-sums.tex l.98 | 782 | 750 | 248 |
 | its undo | 782 | 764 | 262 |
-| `\vspace{1cm}` at the start of l.99 (no new line) | 782 | | 238 |
+| `\vspace{1cm}` at the start of l.99 (no new line) | 782 | not measured | 238 |
 
 The PDFs equal main's. What is left:
 - **Old page 924**: the second copy of the book places `theorem.I.3.7` for the first time (the
