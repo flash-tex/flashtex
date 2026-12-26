@@ -166,7 +166,7 @@ struct ProjectSection: View {
                         dragPath: { id in dragPath(forRowID: id) },
                         dropFolder: { path, id in dropFolder(path: path, rowID: id) },
                         onMove: { path, folder in
-                            Task { _ = await model.project.moveDocument(path, intoFolder: folder); model.navigationNote = model.project.status } // ProjectMove.swift
+                            Task { await model.scaffold.dropMove(path, intoFolder: folder) } // ProjectMove.swift
                         },
                         expansionScope: scope,
                         expandedIDs: { ProjectTreeExpansion.load(scope: $0) },
