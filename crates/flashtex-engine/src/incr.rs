@@ -11880,10 +11880,7 @@ impl Session {
             });
             // (after an unfinished old run -- a preempted one kept by
             // `settle_paused` -- this is the rest of the document)
-            // (not `attend`'s: the old run is this one now, there is none to
-            // go back to and no compile behind it, so it goes to the end)
-            let stops = self.attend_to.is_none();
-            o2.preempt = self.preempt.clone().filter(|_| stops);
+            o2.preempt = self.preempt.clone();
             o2.cancel = self.cancel.clone();
             let g = self.g.as_mut().unwrap();
             g.layer().timed_at_objects = o2.in_end;

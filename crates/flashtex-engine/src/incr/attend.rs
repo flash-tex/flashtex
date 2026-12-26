@@ -95,9 +95,10 @@ impl Session {
         system::missfont_run_starts();
         crate::pdftex::take_garbage_read();
         let mut rep = self.incremental(t0, r, vec![], vec![], None, 0.0, None, vec![], false, None);
-        // The complete run cannot come back (another program wrote a file
-        // of this one's meanwhile): settled, as before a compile, this one
-        // would stand for the document with its later pages missing.
+        // The complete run cannot come back (stopped while `\end{document}`
+        // ran again, this one has joined it; or another program wrote a file
+        // of theirs meanwhile): settled, as before a compile, this one would
+        // stand for the document with its end missing.
         if rep.as_ref().is_ok_and(|r| r.paused) && !self.can_abandon() {
             self.preempt = None;
             rep = self.finish();

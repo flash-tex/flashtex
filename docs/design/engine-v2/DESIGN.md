@@ -524,7 +524,7 @@ benchmarks, an adversarial review and preview-renderer measurements, all dated
   sent to the client; newer work stops the run and the complete run comes back as it was. It is
   refused where the run would repeat a shell command, or a file has changed. It joins the old
   run only for its whole future: with a barrier (§5.3) later in the document it is dropped, for
-  no compile stands behind it to finish the document, and a run that has joined is not stopped.
+  no compile stands behind it to finish the document, and a run that has joined goes to the end.
 
 ### 5.3 L3: restart and converge (D8)
 
