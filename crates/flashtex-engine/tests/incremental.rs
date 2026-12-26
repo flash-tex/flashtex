@@ -14024,8 +14024,18 @@ fn attending_before_a_barrier_changes_nothing() {
             }
             let what = format!("{kind}, stop {k}");
             let r = notice(&mut h, &dir, at(9), k, &what);
+            let out = || (dir_state(&dir), std::fs::read(dir.join("doc.pdf")).unwrap());
+            let before = out();
             let after = h.cmd("compile");
-            assert_eq!(field(&after, "mode"), "\"unchanged\"", "{what}: {after}");
+            // (every compile runs the command again, from its page on)
+            if kind != "command" {
+                assert_eq!(field(&after, "mode"), "\"unchanged\"", "{what}: {after}");
+            }
+            assert_eq!(field(&after, "pages"), "30", "{what}: {after}");
+            assert!(
+                out() == before,
+                "{what}: the next compile changed the output"
+            );
             if r.contains("Prepared") {
                 break;
             }
