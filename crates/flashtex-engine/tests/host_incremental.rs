@@ -6840,11 +6840,14 @@ fn an_s1_save_skips_a_checkpoint_with_an_image_read_and_not_written() {
 /// reopen from its ladder. The fill stops for it; abandoned, the run it was
 /// replacing is the stored rungs', whose only checkpoint before the edit
 /// may be S₀, and the edit restarted there, the fill's pages lost. Now the
-/// fill is kept (`paused_how` `settled`) when it typeset pages before the
-/// change, and the edit restarts at its newest checkpoint. Rounds with the
-/// edit sent later and later after the reopen's first page: the pages the
-/// client holds, the PDF and the log equal a scratch compile's in each; no
-/// fill was abandoned, and in one round at least one was kept.
+/// fill is kept (`paused_how` `settled`) when it typeset pages before a
+/// change that comes before the first rung, and the edit restarts at its
+/// newest checkpoint. Rounds with the edit sent later and later after the
+/// reopen's first page (which fill it stops, if any, depends on the time:
+/// one from a rung before the edit is kept; one whose rung is after it
+/// abandoned, the edit restarting at that rung): the pages the client
+/// holds, the PDF and the log equal a scratch compile's in each, and in one
+/// round at least the fill was kept.
 #[test]
 fn a_keystroke_during_a_short_documents_fill_keeps_the_fills_pages() {
     if find_texlive_bin().is_none() {
@@ -6870,8 +6873,12 @@ fn a_keystroke_during_a_short_documents_fill_keeps_the_fills_pages() {
     for d in ["proj", "out", "s0"] {
         copy_dir(&base.join(d), &bak.join(d));
     }
-    // (late in the document: the fill from S₀ has typeset pages before it)
-    let at = main.rfind("\\section{Last}").unwrap();
+    // (a paragraph about two thirds of the way in, page 15 or so: the
+    // first fill runs from the rung at S₁'s page, two before the viewport,
+    // and the next rung is near the end, so the run it replaced has only
+    // that rung before the edit)
+    let third = main.len() * 65 / 100;
+    let at = main[third..].find("\n\n").unwrap() + third + 2;
     let env = [
         ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
         ("FLASHTEX_S1_LADDER", "auto"),
@@ -6941,12 +6948,6 @@ fn a_keystroke_during_a_short_documents_fill_keeps_the_fills_pages() {
             .and_then(|s| s.str_field("paused_how"))
             .map(str::to_string);
         eprintln!("round {round}, keystroke {delay} ms after the first page: {how:?}");
-        assert_ne!(
-            how.as_deref(),
-            Some("abandoned"),
-            "round {round}: the fill was abandoned: {}",
-            dones[1]
-        );
         if how.as_deref() == Some("settled") {
             kept += 1;
         }

@@ -6732,11 +6732,11 @@ impl Session {
         let answer = match r {
             Ok((edits, changed, bad)) => {
                 if changed.is_empty() && bad.is_none() {
-                    self.paused_ahead = newest.zip(started).is_some_and(|(n, k)| pos(n) > pos(k));
                     Some(false)
                 } else {
                     let rp = self.restart_point(&edits, &changed, bad);
-                    self.paused_ahead = rp.zip(started).is_some_and(|(rp, k)| pos(rp) > pos(k));
+                    self.paused_ahead = rp.zip(started).is_some_and(|(rp, k)| pos(rp) > pos(k))
+                        && self.change_before_next_rung(&edits, &changed, bad);
                     match (rp, newest, started) {
                         // a checkpoint the paused run took before the change
                         (Some(rp), Some(n), Some(k)) if rp != n && pos(rp) > pos(k) => Some(true),
@@ -6748,6 +6748,40 @@ impl Session {
         };
         self.journal = saved;
         answer
+    }
+
+    /// Lane REOPEN-3: for a stopped fill, whether the change comes before
+    /// the stored rung after the checkpoint the fill started from (none: it
+    /// fills up to S₁), so that the run it was replacing has no checkpoint
+    /// between the fill's start and the change. With the old run's journal
+    /// (`Before::journal`); `false` when it cannot tell.
+    fn change_before_next_rung(
+        &mut self,
+        edits: &[Edit],
+        changed: &[String],
+        bad: Option<usize>,
+    ) -> bool {
+        let Some((start, _)) = self.s1_fill_seg else {
+            return false;
+        };
+        let next = if self.s0.as_ref().is_some_and(|s| s.id == start) {
+            self.s1_rungs.first().copied()
+        } else {
+            match self.s1_rungs.iter().position(|&r| r == start) {
+                Some(i) => self.s1_rungs.get(i + 1).copied(),
+                None => return false,
+            }
+        };
+        let Some(next) = next else {
+            return true;
+        };
+        let Some(j) = self.before_pass.as_ref().and_then(|b| b.journal.as_ref()) else {
+            return false;
+        };
+        let Some(rec) = self.g.as_mut().and_then(|g| g.record_of(next).ok()) else {
+            return false;
+        };
+        !consumed_nothing_changed(j, &first_reads(j, changed), &rec, edits, changed, bad)
     }
 
     /// Abandon a paused run: the complete run it was replacing comes back
@@ -6972,15 +7006,17 @@ impl Session {
                 );
             }
             // Lane REOPEN-3: a short document's fill, stopped by an edit
-            // after it typeset pages before the change, is kept: abandoned,
-            // the run it was replacing is the stored rungs', whose only
-            // checkpoint before the edit may be S₀ (an edit 1 s after a
-            // 10-page paper's reopen restarted there: 1,695 ms to its page
+            // it read after it typeset pages before the change, with no
+            // stored rung between its start and the change, is kept:
+            // abandoned, the run it was replacing has no checkpoint nearer
+            // the change than the fill's start, maybe S₀ (an edit 1 s after
+            // a 10-page paper's reopen restarted there: 1,695 ms to its page
             // against 488-1,022 ms after an open from S₀, which a stop
             // keeps). Settled, it drops the rungs after it, which a short
-            // document's edit runs past at little cost; a long one's
-            // fills do not run after kept pages, and keep the rule below.
+            // document's edit runs past at little cost; a long one's fills
+            // do not run after kept pages, and keep the rules below.
             let short_fill = user
+                && vs != Some(false)
                 && self.paused_ahead
                 && self.s1_fill_seg.is_some()
                 && self
