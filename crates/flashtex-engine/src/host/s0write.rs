@@ -41,7 +41,9 @@ pub type Done = Box<dyn FnOnce(Result<(u64, u64), String>, f64) + Send>;
 
 struct Job {
     path: String,
-    image: S0Image,
+    /// `None`: no file, only `done` once the saves before it are written
+    /// ([`then`]).
+    image: Option<S0Image>,
     gen: u64,
     done: Done,
 }
@@ -96,7 +98,10 @@ fn run(w: &'static Writer) {
             let q = w.q.lock().unwrap_or_else(|e| e.into_inner());
             q.newest.get(&path) != Some(&gen)
         };
-        let r = job.image.write(&job.path, &superseded);
+        let r = match job.image {
+            Some(image) => image.write(&job.path, &superseded),
+            None => Ok((0, 0)),
+        };
         // (a superseded write reports nothing: the newer one will)
         if !(r.is_err() && superseded()) {
             (job.done)(r, t.elapsed().as_secs_f64());
@@ -121,7 +126,27 @@ pub fn submit(path: &str, image: S0Image, done: Done) {
     q.newest.insert(path.to_string(), gen);
     q.jobs.push_back(Job {
         path: path.to_string(),
-        image,
+        image: Some(image),
+        gen,
+        done,
+    });
+    w.cv.notify_all();
+}
+
+/// Run `done` on the writer thread once every save asked for before is
+/// written (lane REOPEN-2: an idle save that writes no file says so after
+/// the rungs it did write).
+pub fn then(done: Done) {
+    let w = writer();
+    let mut q = w.q.lock().unwrap_or_else(|e| e.into_inner());
+    q.gen += 1;
+    let gen = q.gen;
+    // (a name no file has, its own)
+    let path = format!("\0then{gen}");
+    q.newest.insert(path.clone(), gen);
+    q.jobs.push_back(Job {
+        path,
+        image: None,
         gen,
         done,
     });
@@ -178,6 +203,7 @@ mod tests {
             chunks,
             data: crate::host::Scratch::from_slice(&data),
             all: false,
+            dense: false,
         }
     }
 

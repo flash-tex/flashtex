@@ -48,21 +48,10 @@ pub fn is_metapost(data: &[u8]) -> bool {
     })
 }
 
-/// The last `D` line of the first `dvipdfmx.cfg` found (TEXMFCONFIG,
-/// TEXMFSYSCONFIG, TEXMFDIST, as kpathsea searches them), its quotes
-/// taken off.
+/// The last `D` line of the `dvipdfmx.cfg` xdvipdfmx reads
+/// ([`super::cfg`]), its quotes taken off.
 pub fn distiller_template() -> Option<String> {
-    for var in ["TEXMFCONFIG", "TEXMFSYSCONFIG", "TEXMFDIST"] {
-        let Some(dir) = flashtex_engine::system::texmf_var(var) else {
-            continue;
-        };
-        let dir = dir.trim_start_matches('!');
-        let Ok(text) = std::fs::read_to_string(format!("{dir}/dvipdfmx/dvipdfmx.cfg")) else {
-            continue;
-        };
-        return template_of(&text);
-    }
-    None
+    template_of(&super::cfg::text()?)
 }
 
 fn template_of(cfg: &str) -> Option<String> {

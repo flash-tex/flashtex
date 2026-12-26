@@ -1401,16 +1401,18 @@ impl Globals {
     /// an output file the run opened after `id` that another program changed
     /// or removed since (`changed_outside`'s `also`). For a restart that
     /// may keep the run or not (`incr`'s hold of the old run).
-    pub fn later_outputs_changed(&mut self, id: CheckpointId) -> bool {
-        let Ok(rec) = self.record_of(id) else {
-            return true;
+    /// (`Some(why)`: it would)
+    pub fn later_outputs_changed(&mut self, id: CheckpointId) -> Option<String> {
+        let rec = match self.record_of(id) {
+            Ok(rec) => rec,
+            Err(e) => return Some(e),
         };
         let mut later = system::opens_since(rec.opens);
         later.extend(system::outputs_since(rec.reads.2));
         later
             .iter()
             .filter(|p| !p.is_empty() && !system::removed_by_command(p))
-            .any(|p| system::outside_change(p).is_some())
+            .find_map(|p| system::outside_change(p))
     }
 
     /// Restore checkpoint `id` and drop every later one: the plain restart.

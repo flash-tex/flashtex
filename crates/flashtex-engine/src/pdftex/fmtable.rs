@@ -578,6 +578,13 @@ impl FmTable {
         Ok(FmTable::from_base(Arc::new(base)))
     }
 
+    /// A table from its compact form ([`encode_compact`](Self::encode_compact)),
+    /// checked all through (lane REOPEN-2: an S₁'s map file, `host::s1`).
+    pub fn from_compact(v: Vec<u8>) -> Result<FmTable, String> {
+        let base = Base::owned(v).ok_or("a stored font map out of range")?;
+        Ok(FmTable::from_base(Arc::new(base)))
+    }
+
     /// The compact form of the whole table (its entries and trees).
     pub fn encode_compact(&self, w: &mut Vec<u8>) {
         let fms = self.entries();

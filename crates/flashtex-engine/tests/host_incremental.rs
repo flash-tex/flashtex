@@ -2352,6 +2352,45 @@ fn a_reopen_from_a_persisted_s0_sends_the_preambles_forms() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A form a persisted S₀'s preamble wrote draws as it does in a
+/// from-scratch compile in a process that opens S₀. tikz's `\\tikzfading`
+/// writes its form at once, and a page that uses the fading draws it inside
+/// a soft mask's group, which asks what the forms it draws read. The
+/// process that opens S₀ never builds the preamble's form, and drew the
+/// mask as unsupported (`gs /SMask`) where a from-scratch compile draws it
+/// (edit fuzz, lane fuzz-3: a beamer theme's shadows after a reopen).
+#[test]
+fn a_reopen_from_a_persisted_s0_draws_the_preambles_fadings() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let src = common::fresh_dir("flashtex-s0-fading");
+    let body = "Some words of the page, enough for a line or two. ".repeat(8);
+    let mut t = String::from(
+        "\\documentclass{article}\n\\usepackage{tikz}\n\\usetikzlibrary{fadings}\n\
+         \\tikzfading[name=fade right, left color=transparent!0, right color=transparent!100]\n\
+         \\begin{document}\n",
+    );
+    for i in 0..3 {
+        t += &format!(
+            "Page {i}: \\tikz\\fill[red,path fading=fade right] (0,0) rectangle (2,1);\n\n{body}\n\\newpage\n"
+        );
+    }
+    t += "\\end{document}\n";
+    std::fs::write(src.join("main.tex"), &t).unwrap();
+    // (the reopen is compared before the first step: a letter typed)
+    let typed = t.rfind("Some words").unwrap() + 5;
+    let steps = format!(
+        "{{\"file\":\"main.tex\",\"at\":{typed},\"delete\":0,\"insert\":\"x\",\"wire\":true}}\n"
+    );
+    let r = edit_fuzz::replay(&PdftexReopenFuzz, &src, "main.tex", &steps);
+    let _ = std::fs::remove_dir_all(&src);
+    if let Err(e) = r {
+        panic!("{e}");
+    }
+}
+
 /// Racy signatures (git's racy-clean rule; review of #1549): a source
 /// changed to the same length within the modification-time tick in which
 /// the run took its signature keeps the same signature. Simulated here on
@@ -5904,10 +5943,10 @@ fn a_reopen_from_a_stored_s1_equals_a_scratch_compile() {
                 std::fs::write(&p, &d[..2000]).unwrap();
             }
             S1Change::Build => {
-                // the key's build, after the header length, the magic and
-                // the S₀ tag (`host::s1::Head`)
+                // the key's build, after the header length, the magic, the
+                // font map's hash and the S₀ tag (`host::s1::Head`)
                 let mut d = std::fs::read(&s1_file).unwrap();
-                let at = 8 + 8 + b"flashtex S1 v3".len() + 16;
+                let at = 8 + 8 + b"flashtex S1 v3".len() + 16 + 16;
                 d[at] ^= 1;
                 std::fs::write(&s1_file, d).unwrap();
             }
@@ -6173,7 +6212,7 @@ fn a_stored_s1_holds_the_chunks_another_save_of_its_s0_has_that_this_run_never_w
     );
     let _ = c.bye();
     drop(a);
-    let (held, _) = stored_chunks(&std::fs::read(of("s1").unwrap()).unwrap());
+    let held = stored_chunks_dense(&std::fs::read(of("s1").unwrap()).unwrap());
     let left_out: Vec<u32> = filled
         .iter()
         .filter(|c| held.binary_search(c).is_err())
@@ -6251,10 +6290,27 @@ fn stored_layout(f: &[u8]) -> (Vec<u32>, Vec<u32>, usize, usize) {
     )
 }
 
-/// [`stored_layout`]'s chunks and pages.
-fn stored_chunks(f: &[u8]) -> (Vec<u32>, Vec<u32>) {
-    let (c, p, _, _) = stored_layout(f);
-    (c, p)
+/// The 1 KB chunks a stored S₁ holds (`host::S0Image`'s dense layout: the
+/// header's length, the header, whose last fields are the chunks, an empty
+/// list of pages and the hash of the chunks' content, then the chunks back
+/// to back from the next 16 KB).
+fn stored_chunks_dense(f: &[u8]) -> Vec<u32> {
+    const PAGE: usize = 16384;
+    const CHUNK: usize = 1024;
+    let u64_at = |b: &[u8], i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+    let hlen = u64_at(f, 0) as usize;
+    let head = &f[8..8 + hlen];
+    let n = (f.len() - (8 + hlen).next_multiple_of(PAGE)) / CHUNK;
+    let pages_at = hlen - 16 - 8;
+    assert_eq!(u64_at(head, pages_at), 0, "not a dense S1 layout");
+    let chunks_at = pages_at - 8 - 4 * n;
+    assert_eq!(u64_at(head, chunks_at), n as u64, "not a dense S1 layout");
+    (0..n)
+        .map(|k| {
+            let i = chunks_at + 8 + 4 * k;
+            u32::from_le_bytes(head[i..i + 4].try_into().unwrap())
+        })
+        .collect()
 }
 
 /// A stored S₀ file with every chunk of its pages that it leaves out (all
@@ -7000,7 +7056,8 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
         ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
         ("FLASHTEX_S1_LADDER", "3"),
     ];
-    let wait_saved = |notes: &std::sync::mpsc::Receiver<String>| -> String {
+    // (the ladder's line, then S₁'s)
+    let wait_saved_both = |notes: &std::sync::mpsc::Receiver<String>| -> (String, String) {
         let deadline = Instant::now() + Duration::from_secs(600);
         let mut ladder = None;
         while Instant::now() < deadline {
@@ -7008,7 +7065,7 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
                 Ok(l) if l.contains("\"saved_ladder\"") => ladder = Some(l),
                 Ok(l) if l.contains("\"saved_s1\"") || l.contains("\"no_s1\"") => {
                     if let Some(x) = ladder.take() {
-                        return x;
+                        return (x, l);
                     }
                 }
                 _ => {}
@@ -7016,6 +7073,7 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
         }
         panic!("no ladder saved");
     };
+    let wait_saved = |notes: &std::sync::mpsc::Receiver<String>| wait_saved_both(notes).0;
     let (tx, notes) = std::sync::mpsc::channel();
     let host = start_host_lines("s1lk", &env, Some(tx));
     let mut c = Client::connect(&host.1).unwrap();
@@ -7051,7 +7109,8 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
     );
     // a reopen from the mixed ladder, then an edit: as scratch
     let main2 = std::fs::read_to_string(proj.join("main.tex")).unwrap();
-    let host = start_host_env("s1lk2", &env);
+    let (tx, notes) = std::sync::mpsc::channel();
+    let host = start_host_lines("s1lk2", &env, Some(tx));
     let scratch = start_host("s1lks");
     let mut c = Client::connect(&host.1).unwrap();
     let mut view = View::default();
@@ -7071,11 +7130,64 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
         "main.tex",
         "the reopen",
     );
+    // Lane REOPEN-2: the idle save after the reopen keeps the rungs it
+    // loaded (no edit reached them; its fills typeset them again as they
+    // were) and S₁, and writes none
+    let (third, third_s1) = wait_saved_both(&notes);
+    assert!(third.contains("\"written\":0"), "{third}");
+    assert!(third_s1.contains("\"kept\":true"), "{third_s1}");
+    assert_eq!(rungs(), after, "{third}");
     let o = compile(&mut c, &mut view, &edit_in(2, &main2, "Part 3", "Tiny "));
     assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
     let (p2, o2) = snapshot(&base, &proj, &out, "k1");
     compare_with_scratch(
         &scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", "the edit",
+    );
+    let rp = o.done.int_field("restart_page").unwrap_or(-1) as usize;
+    let fourth = wait_saved(&notes);
+    let _ = c.bye();
+    drop(host);
+    let last = rungs();
+    assert!(
+        last.iter()
+            .filter(|(n, t)| after.iter().any(|(m, u)| m == n && u == t))
+            .all(|(n, _)| page_of(n) <= rp.max(1)),
+        "a rung after the restart page {rp} kept: {fourth}"
+    );
+    // and a reopen from what it kept and wrote, then an edit: as scratch
+    let main3 = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    let host = start_host_env("s1lk3", &env);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &r);
+    assert!(o.done.get("s1_error").is_none(), "{}", o.done);
+    // (from its last rung: every rung held, those another process stored
+    // and those this one stored over them)
+    let top = last.iter().map(|(n, _)| page_of(n)).max().unwrap();
+    assert_eq!(o.done.int_field("s1_pages"), Some(top as i64), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "k2");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the third open",
+    );
+    let o = compile(&mut c, &mut view, &edit_in(2, &main3, "Part 5", "Small "));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "k3");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the edit after the third open",
     );
     let _ = c.bye();
     drop(host);
