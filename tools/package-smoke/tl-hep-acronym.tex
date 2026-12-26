@@ -1,0 +1,47 @@
+%%
+%% This is file `hep-acronym-test.tex',
+%% generated with the docstrip utility.
+%%
+%% The original source files were:
+%%
+%% hep-acronym-implementation.dtx  (with options: `test')
+%% This is a generated file.
+%% Copyright (C) 2019-2025 by Jan Hajer
+%% This file may be distributed and/or modified under the
+%% conditions of the LaTeX Project Public License, either
+%% version 1.3c of this license or (at your option) any later
+%% version. The latest version of this license is in:
+%% http://www.latex-project.org/lppl.txt
+%% and version 1.3c or later is part of all distributions of
+%% LaTeX version 2005/12/01 or later.
+
+\documentclass{article}
+
+\usepackage{hyperref}
+\usepackage{hep-acronym}
+\usepackage{titlesec}
+
+\acronym{PDF}{portable document format}
+\acronym{URL}{uniform resource locator}
+\acronym{CM}{computer modern}
+\acronym{LM}{latin modern}
+
+\begin{document}
+
+\PDF \emph{(Capitalised at beginning of paragraph)}
+\PDF \emph{(Second appearance is shortened)}.
+\URLs \emph{(Capitalised plural form at beginning of sentence)}
+$\URL$ \emph{(Second appearance is forced to be always short)}
+\LM \emph{(Not capitalised in middle of sentence)}
+\LM \emph{(Second appearance is shorted)}.
+$\CM$ \emph{(Enforce short form)}
+\CM \emph{(then extend second appearance)}
+\URLlong \emph{(enforce long form)}
+
+\section{\PDFlong table of contents is not broken}
+
+\end{document}
+
+\endinput
+%%
+%% End of file `hep-acronym-test.tex'.

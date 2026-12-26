@@ -31,6 +31,7 @@
 pub mod agl;
 pub mod cffcid;
 pub mod cffsimple;
+pub mod cfg;
 pub mod cmap;
 pub mod content;
 pub mod doc;
@@ -45,6 +46,7 @@ pub mod pdf;
 pub mod pdfdev;
 pub mod pdfobj;
 pub mod pkfont;
+pub mod pst;
 pub mod special;
 pub mod t1char;
 pub mod tounicode;
@@ -175,7 +177,7 @@ impl Output {
 
     fn with_sink(dl: Option<DlSink>) -> Output {
         let mut doc = Doc::new();
-        doc.default_paper = default_paper();
+        doc.default_paper = Some(cfg::default_paper());
         Output {
             doc,
             pdf: None,
@@ -223,37 +225,6 @@ impl Output {
             None => eprintln!("{line}"),
         }
     }
-}
-
-/// The paper of a page without `pdf:pagesize`: TeX Live's `dvipdfmx.cfg`
-/// (`p letter` or `p a4`, as `tlmgr paper` set it), A4 without one.
-fn default_paper() -> Option<(
-    flashtex_engine::displaylist::fixed::Fx,
-    flashtex_engine::displaylist::fixed::Fx,
-)> {
-    use flashtex_engine::displaylist::fixed::{Fx, ONE};
-    let a4 = (page::fx(595.27559), page::fx(841.88976));
-    let letter = (Fx(612 * ONE), Fx(792 * ONE));
-    // TEXMFCONFIG (the user's), TEXMFSYSCONFIG (tlmgr's), TEXMFDIST.
-    for var in ["TEXMFCONFIG", "TEXMFSYSCONFIG", "TEXMFDIST"] {
-        let Some(dir) = flashtex_engine::system::texmf_var(var) else {
-            continue;
-        };
-        let dir = dir.trim_start_matches('!');
-        let Ok(text) = std::fs::read_to_string(format!("{dir}/dvipdfmx/dvipdfmx.cfg")) else {
-            continue;
-        };
-        for line in text.lines() {
-            let mut w = line.split_whitespace();
-            if w.next() == Some("p") {
-                return Some(match w.next() {
-                    Some("letter") => letter,
-                    _ => a4,
-                });
-            }
-        }
-    }
-    Some(a4)
 }
 
 /// TFM character dimensions from the engine's font tables.
@@ -731,7 +702,11 @@ fn send_resources(
         let withheld = dl
             .formats
             .as_ref()
-            .is_some_and(|ok| !matches!(format, "type1" | "none") && !ok.contains(format));
+            .is_some_and(|ok| !matches!(format, "type1" | "none") && !ok.contains(format))
+            || dl
+                .held
+                .as_ref()
+                .is_some_and(|h| h.lock().unwrap().programs.contains(&r.key));
         let font = Font {
             id,
             key: r.key,
@@ -778,6 +753,11 @@ pub struct FrameDigests {
     /// The pages the run passed to the display list (sent or held): the
     /// document's, at the end of a run.
     pub seen: u32,
+    /// The keys of the fonts whose program the client holds (`host::compile`
+    /// sets them before a run): a font resource of one of these goes to the
+    /// host without its program, which the host would take off anyway (a
+    /// CJK font's is megabytes, at every compile).
+    pub programs: HashSet<[u8; 32]>,
 }
 
 /// A frame a client holds: its [`digest`] and its bytes.
@@ -909,4 +889,92 @@ fn link_borders(doc: &Doc, b: &Built) -> Vec<flashtex_display_list::page::LinkBo
 /// A built page's or form's `PAGE`/`FORM` body ([`frame`]), copied.
 pub fn encode(doc: &Doc, b: &Built) -> Vec<u8> {
     frame(doc, b).to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    struct Shared(Arc<Mutex<Vec<u8>>>);
+    impl Write for Shared {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A font whose program the client holds goes to the host without it
+    /// (the host would take it off: a CJK font's is megabytes, at every
+    /// compile); another goes with it.
+    #[test]
+    fn a_program_the_client_holds_is_not_sent_to_the_host() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../apps/mac/Fonts/texgyrecursor-regular.otf"
+        );
+        for holds in [false, true] {
+            let held = HeldFrames::default();
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let mut out = Output::to_writer(
+                Some(Box::new(Shared(sent.clone()))),
+                None,
+                None,
+                Some(held.clone()),
+            );
+            out.doc.fonts.define(
+                0,
+                fonts::FontDef::Native(fonts::NativeDef {
+                    path: path.as_bytes().to_vec(),
+                    index: 0,
+                    size: 10 << 16,
+                    flags: 0,
+                    rgba: None,
+                    extend: None,
+                    slant: None,
+                    embolden: None,
+                }),
+            );
+            let res = out.doc.fonts.get(0).unwrap().res;
+            let key = out.doc.fonts.resource(res).unwrap().key;
+            if holds {
+                held.lock().unwrap().programs.insert(key);
+            }
+            let b = Built {
+                dl: flashtex_display_list::page::Page::new(
+                    flashtex_display_list::page::StreamKind::Page,
+                    0,
+                ),
+                sup: doc::Supplement::default(),
+                fonts: vec![res],
+                images: vec![],
+                forms: vec![],
+                frame: std::sync::OnceLock::new(),
+                geometry: std::sync::OnceLock::new(),
+                digest: std::sync::OnceLock::new(),
+                forms_at: 0,
+                replay: None,
+            };
+            send_page(&mut out, &b, |_, _, _| None);
+            let bytes = sent.lock().unwrap().clone();
+            let mut r = &bytes[..];
+            let mut program = None;
+            while let Some((k, body)) = flashtex_display_list::frame::read_frame(&mut r).unwrap() {
+                if k == kind::FONT {
+                    let f = Font::decode(&body).unwrap();
+                    assert_eq!(f.key, key);
+                    program = Some(f.program.len());
+                }
+            }
+            let program = program.expect("a FONT frame");
+            assert_eq!(
+                program == 0,
+                holds,
+                "program of {program} bytes (held: {holds})"
+            );
+        }
+    }
 }

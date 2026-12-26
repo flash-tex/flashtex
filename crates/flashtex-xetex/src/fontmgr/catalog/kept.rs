@@ -30,8 +30,9 @@ use std::path::{Path, PathBuf};
 /// The file's first line; another version is ignored (2: a Linux catalog
 /// is kept in `FcFontList`'s order, #2545;
 /// 3: named instances, variable patterns (`<index>v`) and `.woff` files;
-/// 4: Core Text's names and named instances of variable fonts.)
-const VERSION: &str = "flashtex-xetex font catalog 4";
+/// 4: Core Text's names and named instances of variable fonts;
+/// 5: on macOS one Core Text name per list, `core_text_names`.)
+const VERSION: &str = "flashtex-xetex font catalog 5";
 
 /// How close to the scan's start a recorded time may be.
 const RACY_NS: i128 = 2_000_000_000;

@@ -81,7 +81,7 @@ TEXLIVE_TIERS = ("templates", "packages", "beamer", "hunt-texlive")
 UNPACK_V = 2
 USER_AGENT = "flashtex-parity-scoreboard/1 (oracle corpus fetch; https://github.com/flash-tex/flashtex)"
 # tiers whose entries are arXiv e-prints, fetched and pinned by SHA-256
-ARXIV_TIERS = ("arxiv", "nightly-5k", "hunt-arxiv")
+ARXIV_TIERS = ("arxiv", "nightly-5k", "hunt-arxiv", "arxiv-wide")
 # tiers whose entries are a project's source archive at a pinned commit (url + SHA-256),
 # with `root` the archive's top directory (a textbook's repository snapshot, say)
 ARCHIVE_TIERS = ("books",)

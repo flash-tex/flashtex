@@ -240,6 +240,9 @@ struct State {
     /// this process's first page or form (`Globals::dl_send_kept_forms`):
     /// its run starts after the preamble that wrote them.
     kept_pending: Vec<KeptForm>,
+    /// What those forms read (`KeptForm::reads`), by `/Fm` number, for a
+    /// form `memo` does not have (`WidthEnv::written_form_reads`).
+    kept_reads: HashMap<u32, (u32, Deferred)>,
     /// The raw objects pdfTeX has written (`\pdfobj`, `dl_obj`), by
     /// number: the last bytes each was written with, in this run or an
     /// earlier one. Names: they outlive restores (each use says which).
@@ -318,6 +321,7 @@ impl State {
             span_texts: HashMap::new(),
             memo: HashMap::new(),
             kept_pending: Vec::new(),
+            kept_reads: HashMap::new(),
             objs: HashMap::new(),
             streams: HashMap::new(),
             waiting: Vec::new(),
@@ -1045,6 +1049,149 @@ impl Peer {
     }
 }
 
+/// Lane REOPEN-2: the writer's names (its files and their spans) as a
+/// reopen takes them back ([`names`], [`restore_names`]): the pages a host
+/// kept across a reopen name spans by these ids, which the new process's
+/// pages then name the same way.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Names {
+    /// The directory relative file names were taken from.
+    pub cwd: String,
+    pub files: Vec<Vec<u8>>,
+    pub file_paths: Vec<String>,
+    /// Span id - 1 -> (file, line).
+    pub spans: Vec<(u32, u32)>,
+    /// A bit per span id (`State::retired`).
+    pub retired: Vec<u64>,
+}
+
+/// The writer's [`Names`] now (`None`: no writer).
+pub fn names() -> Option<Names> {
+    with(|st| Names {
+        cwd: st
+            .cwd
+            .as_ref()
+            .map(|c| c.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        files: st.files.clone(),
+        file_paths: st.file_paths.clone(),
+        spans: st.spans.clone(),
+        retired: st.retired.clone(),
+    })
+}
+
+/// Take `n` as the writer's names, which must have none yet (a process
+/// that has typeset nothing) and the same directory: `Err` says why not,
+/// and changes nothing. Each line's span is its lowest live one, as
+/// `span_id` and `move_lines` keep it.
+pub fn restore_names(n: Names) -> Result<(), String> {
+    with(|st| {
+        if !st.files.is_empty() || !st.spans.is_empty() {
+            return Err("the writer has names already".to_string());
+        }
+        let cwd = st
+            .cwd
+            .as_ref()
+            .map(|c| c.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if cwd != n.cwd {
+            return Err("another directory".to_string());
+        }
+        if n.files.len() != n.file_paths.len() || n.files.len() >= 0x7ffe {
+            return Err("a names table that does not add up".to_string());
+        }
+        let nf = n.files.len() as u32;
+        if n.spans.iter().any(|&(f, _)| f == 0 || f > nf) {
+            return Err("a span of no file".to_string());
+        }
+        st.file_ids = n
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.clone(), i as u32 + 1))
+            .collect();
+        st.files = n.files;
+        st.file_paths = n.file_paths;
+        st.retired = n.retired;
+        st.span_ids = SpanIndex::default();
+        for (i, &(f, l)) in n.spans.iter().enumerate() {
+            let id = i as u32 + 1;
+            if !st.is_retired(id) {
+                st.span_ids.insert_new(f, l, id);
+            }
+        }
+        st.spans = n.spans;
+        st.span_shifts.clear();
+        st.span_shift_base = 0;
+        Ok(())
+    })
+    .unwrap_or_else(|| Err("no writer".to_string()))
+}
+
+/// Lane REOPEN-2: a font resource as a reopen takes it back
+/// ([`font_res`], [`restore_font_res`]).
+#[derive(Clone, Debug)]
+pub struct FontData {
+    /// Its `info`, as JSON text.
+    pub info: String,
+    pub program: Arc<Vec<u8>>,
+    pub format: String,
+    pub problem: Option<String>,
+}
+
+/// The font resource of `key`, if the writer has it.
+pub fn font_res(key: &[u8; 32]) -> Option<FontData> {
+    with(|st| {
+        st.fonts.get(key).map(|f| FontData {
+            info: f.info.to_string(),
+            program: f.program.clone(),
+            format: f.format.to_string(),
+            problem: f.problem.clone(),
+        })
+    })
+    .flatten()
+}
+
+/// Take `d` as the font resource of `key` unless the writer has one
+/// (a key is a description that depends on no engine state). `false`: it
+/// cannot be taken (a format or info the writer does not know).
+pub fn restore_font_res(key: &[u8; 32], d: &FontData) -> bool {
+    let Some(format) = ["none", "type1", "truetype", "opentype", "type3"]
+        .into_iter()
+        .find(|f| *f == d.format)
+    else {
+        return false;
+    };
+    let Ok(info) = Json::parse(&d.info) else {
+        return false;
+    };
+    with(|st| {
+        st.fonts.entry(*key).or_insert_with(|| FontRes {
+            info,
+            program: d.program.clone(),
+            format,
+            problem: d.problem.clone(),
+        });
+    })
+    .is_some()
+}
+
+/// The image resource of `key` (its `IMAGE` description, as JSON text).
+pub fn image_res(key: &[u8; 32]) -> Option<String> {
+    with(|st| st.images.get(key).map(|j| j.to_string())).flatten()
+}
+
+/// Take `info` as the image resource of `key` unless the writer has one.
+pub fn restore_image_res(key: &[u8; 32], info: &str) -> bool {
+    let Ok(j) = Json::parse(info) else {
+        return false;
+    };
+    with(|st| {
+        st.images.entry(*key).or_insert(j);
+    })
+    .is_some()
+}
+
 /// The `FONT` body of font `id` standing for `key` (without the program
 /// when the reader holds it).
 pub fn font_body(id: u32, key: &[u8; 32], held: bool) -> Option<Vec<u8>> {
@@ -1135,6 +1282,13 @@ pub struct KeptForm {
     /// The spans the body names: the id it has there, the file's name as
     /// TeX names it, the line.
     pub places: Vec<(u32, Vec<u8>, u32)>,
+    /// What it reads of the state where it is drawn, and the forms it drew
+    /// before they were known (`Memo::reads`, `Memo::deferred`): a page
+    /// that draws it as a soft mask's group, or in a state it reads, asks
+    /// (`interp::Env::form_reads`), and a process that opens S₀ never
+    /// builds it.
+    pub reads: u32,
+    pub deferred: Vec<(u32, u32)>,
 }
 
 crate::codec_struct!(KeptForm {
@@ -1144,7 +1298,9 @@ crate::codec_struct!(KeptForm {
     fonts,
     images,
     forms,
-    places
+    places,
+    reads,
+    deferred
 });
 
 thread_local! {
@@ -1186,8 +1342,70 @@ pub fn kept_forms_at(id: u64) -> Vec<KeptForm> {
 /// emitted before the first page or form this process ships
 /// (`Globals::dl_send_kept_forms`), unless the engine writes them itself.
 pub fn keep_forms(id: u64, forms: Vec<KeptForm>) {
-    with(|st| st.kept_pending = forms.clone());
+    with(|st| {
+        st.kept_reads = forms
+            .iter()
+            .map(|f| (f.index, (f.reads, Arc::new(f.deferred.clone()))))
+            .collect();
+        st.kept_pending = forms.clone();
+    });
     keep_at(id, Arc::new(forms));
+}
+
+/// The display list's side table as a persisted S₀ carries it (v16), as
+/// S₁ carries its own: each entry that names a span by its place (the
+/// file's name as TeX names it, the line, the column), since a process
+/// numbers its spans afresh; an entry that names none is blank. Without
+/// it, the nodes the preamble made and a page ships (a box it saved, what
+/// an error typeset before `\begin{document}`) had no source span in a
+/// process that opened S₀, where a run from scratch gives them theirs
+/// (lane fuzz-3).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SidePlaces {
+    /// (name, line, column)
+    pub places: Vec<(Vec<u8>, u32, u32)>,
+    /// (`mem` location, index of its place)
+    pub at: Vec<(u32, u32)>,
+}
+
+crate::codec_struct!(SidePlaces { places, at });
+
+/// [`SidePlaces`] of the side table's nonzero entries `words` (location,
+/// packed entry), by this process's spans.
+pub fn side_places(words: impl Iterator<Item = (u32, u64)>) -> SidePlaces {
+    let mut sp = SidePlaces::default();
+    let mut index: HashMap<(Vec<u8>, u32, u32), u32> = HashMap::new();
+    for (p, v) in words {
+        let Some((name, line, col)) = entry_place(v) else {
+            continue;
+        };
+        let n = sp.places.len() as u32;
+        let k = *index
+            .entry((name, line, col as u32))
+            .or_insert_with_key(|k| {
+                sp.places.push(k.clone());
+                n
+            });
+        sp.at.push((p, k));
+    }
+    sp
+}
+
+impl Globals {
+    /// Put back the side table a persisted S₀ carries ([`SidePlaces`]),
+    /// with this process's spans for its places.
+    pub(crate) fn dl_side_restore(&mut self, sp: &SidePlaces) {
+        let entries: Vec<u64> = sp
+            .places
+            .iter()
+            .map(|(name, line, col)| entry_at(name, *line, *col as u16).unwrap_or(0))
+            .collect();
+        for &(p, k) in &sp.at {
+            if let Some(&v) = entries.get(k as usize) {
+                self.side_set(p as i32, v);
+            }
+        }
+    }
 }
 
 impl Globals {
@@ -1217,7 +1435,8 @@ impl Globals {
             written
                 .iter()
                 .filter_map(|&n| {
-                    let e = &st.memo.get(&(true, n))?.emitted;
+                    let m = st.memo.get(&(true, n))?;
+                    let e = &m.emitted;
                     let places = e
                         .spans
                         .iter()
@@ -1235,6 +1454,8 @@ impl Globals {
                         images: e.images.clone(),
                         forms: e.forms.clone(),
                         places,
+                        reads: m.reads,
+                        deferred: m.deferred.as_ref().clone(),
                     })
                 })
                 .collect::<Vec<KeptForm>>()
@@ -3251,10 +3472,14 @@ impl WidthEnv<'_> {
     /// (the stream that asks waits for the form and is built again when it
     /// is written: `dl_wait`, `dl_forms_written`).
     fn written_form_reads(&mut self, form: u32) -> Option<(u32, Deferred)> {
+        // (a form the preamble of a persisted S₀ wrote: as S₀ kept it, in a
+        // process that opened S₀ and never builds it; fuzz lane fuzz-3, a
+        // beamer theme's shadow drawn as no soft mask after a reopen)
         with(|st| {
             st.memo
                 .get(&(true, form))
                 .map(|m| (m.reads, m.deferred.clone()))
+                .or_else(|| st.kept_reads.get(&form).cloned())
         })
         .flatten()
     }

@@ -328,7 +328,8 @@ if [[ -n "$ENGINE_HOST_UNICODE" ]]; then
   for f in "$XETEX_CRATE/LICENSE" "$REPO_ROOT/third_party/harfbuzz/harfbuzz-src/COPYING" \
            "$REPO_ROOT/third_party/freetype/freetype-src/LICENSE.TXT" "$REPO_ROOT/third_party/freetype/freetype-src/docs/FTL.TXT" \
            "$REPO_ROOT/third_party/teckit/TECkit-src/license/License_LGPLv21.txt" \
-           "$REPO_ROOT/third_party/icu/LICENSE" "$REPO_ROOT/third_party/pplib/NOTICES"; do
+           "$REPO_ROOT/third_party/icu/LICENSE" "$REPO_ROOT/third_party/pplib/NOTICES" \
+           "$REPO_ROOT/third_party/graphite2/graphite2-src/COPYING"; do
     [[ -f "$f" ]] || die "flashtex-host-unicode: its licence or a notice is missing: $f"
   done
   echo "==> Unicode engine host: $ENGINE_HOST_UNICODE"
@@ -617,6 +618,9 @@ if [[ -n "$ENGINE_HOST_UNICODE" && -f "$ENGINE_HOST_UNICODE" ]]; then
     echo
     echo "== pplib (used under the GNU GPL 2 or later, LICENSE-unicode; third_party/pplib) =="
     cat "$REPO_ROOT/third_party/pplib/NOTICES"
+    echo
+    echo "== Graphite2 (used under the GNU GPL 2 or later, LICENSE-unicode; third_party/graphite2/graphite2-src/COPYING) =="
+    cat "$REPO_ROOT/third_party/graphite2/graphite2-src/COPYING"
   } > "$RESOURCES_DIR/engine/THIRD-PARTY-NOTICES-unicode.txt"
   ENGINE_HOST_UNICODE_BUNDLED="$HELPERS_DIR/flashtex-host-unicode"
   echo "    bundled flashtex-host-unicode from $ENGINE_HOST_UNICODE (+ Resources/engine/LICENSE-unicode, THIRD-PARTY-NOTICES-unicode.txt)"

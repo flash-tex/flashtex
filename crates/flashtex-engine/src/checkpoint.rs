@@ -136,8 +136,14 @@ fn unrestorable(rec: &ExtRecord) -> Result<system::PutBack, String> {
     let put = rewritten_since(rec).map_err(|p| {
         format!("{p} was opened for output again since the checkpoint (and before it), its instance there not kept")
     })?;
-    match system::changed_by_command_since(rec.effects_len, rec.opens) {
-        Some(why) => Err(why),
+    if let Some(why) = system::changed_by_command_since(rec.effects_len, rec.opens) {
+        return Err(why);
+    }
+    // (a file written and closed by `rec`, not opened again after it, that
+    // another program changed or removed since: a run from `rec` leaves it
+    // so, where a run from scratch writes it)
+    match system::closed_output_changed(rec.opens, &open_outputs(rec)) {
+        Some(why) => Err(format!("{why} since the run closed it")),
         None => Ok(put),
     }
 }
@@ -1141,7 +1147,11 @@ impl Globals {
             rs: self.layer().rs.len(),
             notes: crate::diag::len(),
             opens: system::opens_len(),
-            lines: crate::lineshift::record(self),
+            lines: {
+                let mut l = crate::lineshift::record(self);
+                l.regs = self.host.rs.record();
+                l
+            },
             dorm: self.dorm_record(),
             errors: crate::diag::errors(),
             warnings: crate::diag::warnings(),
@@ -1179,6 +1189,7 @@ impl Globals {
         // (`crate::midline`: set again from a mid-line point's record)
         self.layer().main_read.set(None);
         crate::lineshift::restore(self, &rec.lines);
+        self.host.rs.restore(&rec.lines.regs);
         // (another run from here on: `crate::dormant`)
         self.dorm_new_epoch();
         match err {
@@ -1396,16 +1407,18 @@ impl Globals {
     /// an output file the run opened after `id` that another program changed
     /// or removed since (`changed_outside`'s `also`). For a restart that
     /// may keep the run or not (`incr`'s hold of the old run).
-    pub fn later_outputs_changed(&mut self, id: CheckpointId) -> bool {
-        let Ok(rec) = self.record_of(id) else {
-            return true;
+    /// (`Some(why)`: it would)
+    pub fn later_outputs_changed(&mut self, id: CheckpointId) -> Option<String> {
+        let rec = match self.record_of(id) {
+            Ok(rec) => rec,
+            Err(e) => return Some(e),
         };
         let mut later = system::opens_since(rec.opens);
         later.extend(system::outputs_since(rec.reads.2));
         later
             .iter()
             .filter(|p| !p.is_empty() && !system::removed_by_command(p))
-            .any(|p| system::outside_change(p).is_some())
+            .find_map(|p| system::outside_change(p))
     }
 
     /// Restore checkpoint `id` and drop every later one: the plain restart.
@@ -2194,8 +2207,7 @@ impl Globals {
             let mut carried = crate::lineshift::Rec::default();
             for (i, r) in layer.records.iter_mut() {
                 if !keep.contains(i) || *i == id {
-                    carried.here.append(&mut r.lines.here);
-                    carried.objs.append(&mut r.lines.objs);
+                    r.lines.give_journals(&mut carried);
                 }
             }
             at_id.lines.take_journals_before(&mut carried);
@@ -2378,8 +2390,7 @@ impl Globals {
             if ids.contains(&id) {
                 lines.take_journals_before(&mut carry);
             } else {
-                carry.here.append(&mut lines.here);
-                carry.objs.append(&mut lines.objs);
+                lines.give_journals(&mut carry);
             }
         }
         records.retain(|(i, _)| ids.contains(i));
@@ -2407,6 +2418,7 @@ impl Globals {
         let records = &mut self.layer().records;
         if let Some(k) = records.iter().rposition(|(i, _)| *i == id) {
             let (_, r) = records.remove(k);
+            self.host.rs.unrecord(&r.lines.regs);
             crate::lineshift::unrecord(r.lines.here, r.lines.objs);
         }
     }
@@ -2440,8 +2452,7 @@ impl Globals {
             if ids.contains(&id) {
                 lines.take_journals_before(&mut carry);
             } else {
-                carry.here.append(&mut lines.here);
-                carry.objs.append(&mut lines.objs);
+                lines.give_journals(&mut carry);
             }
         }
         p.records.retain(|(i, _)| ids.contains(i));

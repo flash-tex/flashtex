@@ -985,6 +985,10 @@ struct Entry {
     /// The `obj_tab` rows and `avl` keys the call noted (OBJ-RENUMBER's
     /// journal, `crate::lineshift::note_obj_row`): a replay notes them again.
     obj_notes: Vec<u64>,
+    /// The call made REG-SHIFT journal events (`crate::regshift`: it read,
+    /// assigned or copied a sparse `\count`): a replay, which runs no
+    /// hook, sees every register.
+    rs_touch: bool,
     /// Fonts whose interword glue the call shares (an assignment's
     /// `GlueFrom(0, f)`, a fragment's `Spec::Font`), with its fields: each
     /// must be there with the same fields (part of the key).
@@ -1083,6 +1087,8 @@ struct Frame {
     tail_noad: Vec<u64>,
     /// Its object notes (`crate::lineshift::objs_len`).
     obj_notes: usize,
+    /// REG-SHIFT's event count (`Globals::rs_events`).
+    rs_events: u64,
 }
 
 /// An existing object a recording referred to: its type, its number, and
@@ -1503,6 +1509,10 @@ pub struct Fast {
     /// How many control sequences the recording assigned before it read
     /// them (`Stats::k3_written_first`).
     written_first: u32,
+    /// The glue specifications the state held where the recording began
+    /// (`eqtb`'s glue entries, e-TeX's sparse glue registers, the fonts'
+    /// interword glue), sorted: [`Globals::bm_spec_from_state`].
+    start_specs: Vec<i32>,
 }
 
 /// `p`'s meaning is in K3 in full (or it is the macro itself).
@@ -3782,6 +3792,7 @@ impl Globals {
             eaux: self.cur_list.eTeX_aux_field,
             tail_noad: self.bm_tail_noad(),
             obj_notes: crate::lineshift::objs_len(),
+            rs_events: self.rs_events(),
         }
     }
 
@@ -4948,8 +4959,10 @@ impl Globals {
         // the macro's own meaning is part of K1; mark it seen
         let base = self.input_ptr;
         let size = (k::eqtb_top + 1) as usize;
+        let start_specs = self.bm_state_specs();
         {
             let f = &mut self.host.bm;
+            f.start_specs = start_specs;
             f.base = base;
             f.span_f = span_f;
             f.stamp = f.stamp.wrapping_add(4);
@@ -5073,6 +5086,7 @@ impl Globals {
                     obj_refs: rec.obj_refs,
                     new_objs: 0,
                     obj_notes: vec![],
+                    rs_touch: false,
                     font_glues: vec![],
                     rs_locs: vec![],
                     ops: vec![],
@@ -6027,6 +6041,35 @@ impl Globals {
             }
         }
         false
+    }
+
+    /// The glue specifications the state holds now that a recording's
+    /// nodes can share without making them: `eqtb`'s glue entries (a
+    /// parameter, a register), e-TeX's sparse glue registers and the fonts'
+    /// interword glue. Sorted, each once.
+    fn bm_state_specs(&self) -> Vec<i32> {
+        let mut v: Vec<i32> = (k::glue_base..LOCAL_BASE)
+            .map(|p| self.bm_eq(p).hh().rh())
+            .collect();
+        for t in [k::glue_val, k::mu_val] {
+            self.bm_sa_walk(t, &mut |_, e| v.push(self.bm_link(e + 1)));
+        }
+        v.extend((0..=self.font_ptr).map(|f| self.font_glue[f as usize]));
+        v.retain(|&q| q > LO_MEM_STAT_MAX);
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// Glue specification `q`, which a fragment would keep as its own
+    /// (`boxfrag`'s `Spec::Own`: rebuilt fresh at the replay), was held by
+    /// the state where the recording began. The call did not make it: its
+    /// nodes share it with whatever held it then, and on another path the
+    /// same value may be held by other locations too (`\skip3=\tabskip`),
+    /// whose sharing the key does not hold. A fresh copy is then told apart
+    /// by e-TeX's "reassigning" (`\skip3=\lastskip`, `\tracingassigns`).
+    pub(crate) fn bm_spec_from_state(&self, q: i32) -> bool {
+        self.host.bm.start_specs.binary_search(&q).is_ok()
     }
 
     /// What a box's surroundings can see of it without reading its
@@ -7423,6 +7466,7 @@ impl Globals {
                 obj_refs: rec.obj_refs,
                 new_objs: rec.new_objs.len(),
                 obj_notes: crate::lineshift::objs_since(rec.start.obj_notes).unwrap_or_default(),
+                rs_touch: self.rs_events() != rec.start.rs_events,
                 font_glues,
                 rs_locs,
                 ops: if keep_ops {
@@ -8705,12 +8749,15 @@ impl Globals {
             ))
         });
         // (OBJ-RENUMBER: the rows and keys the call noted, as if it ran)
-        ST.with(|s| {
+        let rs_touch = ST.with(|s| {
             let s = s.borrow();
-            if let Some(e) = s.store.get(&cs).and_then(|v| v.get(i)) {
-                crate::lineshift::renote(&e.obj_notes);
-            }
+            let e = s.store.get(&cs).and_then(|v| v.get(i))?;
+            crate::lineshift::renote(&e.obj_notes);
+            Some(e.rs_touch)
         });
+        if rs_touch == Some(true) {
+            self.rs_replayed();
+        }
         // a span (§19): its paragraph, its nodes' positions, where it left
         // its file level
         let span = ST.with(|s| {

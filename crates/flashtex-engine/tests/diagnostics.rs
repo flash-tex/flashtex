@@ -662,3 +662,41 @@ fn macro_definition_sites_are_recorded() {
     check(&mut h, &later, "an edit after it");
     check(&mut h, &doc, "back");
 }
+
+/// A pdfTeX warning whose message the caller goes on printing after
+/// `pdf_warning` (a duplicate destination, a destination referenced but
+/// never defined) is reported whole, as pdflatex's log has it (TeX Live
+/// 2026, unwrapped). Its report stopped where `pdf_warning`'s own text
+/// did: "destination with the same identifier (" and an empty "(dest):",
+/// so every missing destination read the same in the Problems list.
+#[test]
+fn continued_pdf_warnings_are_whole() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("pdfwarn");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("main.tex"),
+        "\\documentclass{article}\n\\begin{document}\nA\\pdfdest name{dup} xyz B\\pdfdest name{dup} xyz\n\
+         \\pdfstartlink goto name{nowhere} Link\\pdfendlink\n\\end{document}\n",
+    )
+    .unwrap();
+    let mut h = Host::start(&e, &dir, "main.tex");
+    h.cmd("compile");
+    let got: Vec<String> = h
+        .diagnostics()
+        .iter()
+        .filter(|d| kind_of(d) == "pdfwarning")
+        .map(|d| d.str_field("message").unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        got,
+        [
+            "pdfTeX warning (ext4): destination with the same identifier (name{dup}) has been already used, duplicate ignored",
+            "pdfTeX warning (dest): name{nowhere} has been referenced but does not exist, replaced by a fixed one",
+        ]
+    );
+}

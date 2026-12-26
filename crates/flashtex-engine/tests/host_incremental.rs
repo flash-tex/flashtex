@@ -2352,6 +2352,80 @@ fn a_reopen_from_a_persisted_s0_sends_the_preambles_forms() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A form a persisted S₀'s preamble wrote draws as it does in a
+/// from-scratch compile in a process that opens S₀. tikz's `\\tikzfading`
+/// writes its form at once, and a page that uses the fading draws it inside
+/// a soft mask's group, which asks what the forms it draws read. The
+/// process that opens S₀ never builds the preamble's form, and drew the
+/// mask as unsupported (`gs /SMask`) where a from-scratch compile draws it
+/// (edit fuzz, lane fuzz-3: a beamer theme's shadows after a reopen).
+#[test]
+fn a_reopen_from_a_persisted_s0_draws_the_preambles_fadings() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let src = common::fresh_dir("flashtex-s0-fading");
+    let body = "Some words of the page, enough for a line or two. ".repeat(8);
+    let mut t = String::from(
+        "\\documentclass{article}\n\\usepackage{tikz}\n\\usetikzlibrary{fadings}\n\
+         \\tikzfading[name=fade right, left color=transparent!0, right color=transparent!100]\n\
+         \\begin{document}\n",
+    );
+    for i in 0..3 {
+        t += &format!(
+            "Page {i}: \\tikz\\fill[red,path fading=fade right] (0,0) rectangle (2,1);\n\n{body}\n\\newpage\n"
+        );
+    }
+    t += "\\end{document}\n";
+    std::fs::write(src.join("main.tex"), &t).unwrap();
+    // (the reopen is compared before the first step: a letter typed)
+    let typed = t.rfind("Some words").unwrap() + 5;
+    let steps = format!(
+        "{{\"file\":\"main.tex\",\"at\":{typed},\"delete\":0,\"insert\":\"x\",\"wire\":true}}\n"
+    );
+    let r = edit_fuzz::replay(&PdftexReopenFuzz, &src, "main.tex", &steps);
+    let _ = std::fs::remove_dir_all(&src);
+    if let Err(e) = r {
+        panic!("{e}");
+    }
+}
+
+/// The nodes a persisted S₀'s preamble made keep their source spans in a
+/// process that opens S₀, as in a from-scratch compile: a box the preamble
+/// saved, which every page ships. The display list's side table, which
+/// holds the spans, was left out of S₀'s file, so its glyphs came without
+/// a span (edit fuzz, lane fuzz-3: what an error in an `\input` preamble
+/// file typeset before `\begin{document}`, after a reopen).
+#[test]
+fn a_reopen_from_a_persisted_s0_keeps_the_preambles_spans() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let src = common::fresh_dir("flashtex-s0-side");
+    let body = "Some words of the page, enough for a line or two. ".repeat(8);
+    let mut t = String::from(
+        "\\documentclass{article}\n\\newsavebox\\keptbox\n\\sbox\\keptbox{Saved in the preamble}\n\
+         \\begin{document}\n",
+    );
+    for i in 0..3 {
+        t += &format!("Page {i}: \\usebox\\keptbox\n\n{body}\n\\newpage\n");
+    }
+    t += "\\end{document}\n";
+    std::fs::write(src.join("main.tex"), &t).unwrap();
+    // (the reopen is compared before the first step: a letter typed)
+    let typed = t.rfind("Some words").unwrap() + 5;
+    let steps = format!(
+        "{{\"file\":\"main.tex\",\"at\":{typed},\"delete\":0,\"insert\":\"x\",\"wire\":true}}\n"
+    );
+    let r = edit_fuzz::replay(&PdftexReopenFuzz, &src, "main.tex", &steps);
+    let _ = std::fs::remove_dir_all(&src);
+    if let Err(e) = r {
+        panic!("{e}");
+    }
+}
+
 /// Racy signatures (git's racy-clean rule; review of #1549): a source
 /// changed to the same length within the modification-time tick in which
 /// the run took its signature keeps the same signature. Simulated here on
@@ -5904,10 +5978,10 @@ fn a_reopen_from_a_stored_s1_equals_a_scratch_compile() {
                 std::fs::write(&p, &d[..2000]).unwrap();
             }
             S1Change::Build => {
-                // the key's build, after the header length, the magic and
-                // the S₀ tag (`host::s1::Head`)
+                // the key's build, after the header length, the magic, the
+                // font map's hash and the S₀ tag (`host::s1::Head`)
                 let mut d = std::fs::read(&s1_file).unwrap();
-                let at = 8 + 8 + b"flashtex S1 v3".len() + 16;
+                let at = 8 + 8 + b"flashtex S1 v3".len() + 16 + 16;
                 d[at] ^= 1;
                 std::fs::write(&s1_file, d).unwrap();
             }
@@ -6173,7 +6247,7 @@ fn a_stored_s1_holds_the_chunks_another_save_of_its_s0_has_that_this_run_never_w
     );
     let _ = c.bye();
     drop(a);
-    let (held, _) = stored_chunks(&std::fs::read(of("s1").unwrap()).unwrap());
+    let held = stored_chunks_dense(&std::fs::read(of("s1").unwrap()).unwrap());
     let left_out: Vec<u32> = filled
         .iter()
         .filter(|c| held.binary_search(c).is_err())
@@ -6251,10 +6325,27 @@ fn stored_layout(f: &[u8]) -> (Vec<u32>, Vec<u32>, usize, usize) {
     )
 }
 
-/// [`stored_layout`]'s chunks and pages.
-fn stored_chunks(f: &[u8]) -> (Vec<u32>, Vec<u32>) {
-    let (c, p, _, _) = stored_layout(f);
-    (c, p)
+/// The 1 KB chunks a stored S₁ holds (`host::S0Image`'s dense layout: the
+/// header's length, the header, whose last fields are the chunks, an empty
+/// list of pages and the hash of the chunks' content, then the chunks back
+/// to back from the next 16 KB).
+fn stored_chunks_dense(f: &[u8]) -> Vec<u32> {
+    const PAGE: usize = 16384;
+    const CHUNK: usize = 1024;
+    let u64_at = |b: &[u8], i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+    let hlen = u64_at(f, 0) as usize;
+    let head = &f[8..8 + hlen];
+    let n = (f.len() - (8 + hlen).next_multiple_of(PAGE)) / CHUNK;
+    let pages_at = hlen - 16 - 8;
+    assert_eq!(u64_at(head, pages_at), 0, "not a dense S1 layout");
+    let chunks_at = pages_at - 8 - 4 * n;
+    assert_eq!(u64_at(head, chunks_at), n as u64, "not a dense S1 layout");
+    (0..n)
+        .map(|k| {
+            let i = chunks_at + 8 + 4 * k;
+            u32::from_le_bytes(head[i..i + 4].try_into().unwrap())
+        })
+        .collect()
 }
 
 /// A stored S₀ file with every chunk of its pages that it leaves out (all
@@ -6801,6 +6892,264 @@ fn an_edit_after_a_reopen_from_an_s1_ladder_converges_at_the_next_rung() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane REOPEN-2: an idle save keeps the host's pages before the ladder's
+/// last rung (`host::pages`). A reopen whose rungs hold sends them at once
+/// and runs no fills; every page the client holds then equals a scratch
+/// compile's, and so does the client's view after an edit, and after a
+/// second reopen from what the save after that edit kept.
+#[test]
+fn a_reopen_sends_the_kept_pages_and_runs_no_fills() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1kp");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store_env(&proj, &out, &cache, "s1kpa", &[("FLASHTEX_S1_LADDER", "3")]);
+    let kept = |ext: &str| {
+        std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().ends_with(ext))
+    };
+    assert!(kept(".s1p") && kept(".s1q"), "no pages kept");
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+    ];
+    let scratch = start_host("s1kps");
+    let edit_at = |main: &str, id: i64, mark: &str, text: &str| {
+        let at = main.find(mark).unwrap() + mark.len() + 2;
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        r.edits = vec![Edit {
+            path: "main.tex".into(),
+            offset: at as u64,
+            delete: 0,
+            insert: text.into(),
+        }];
+        r
+    };
+    let reopen = |name: &str, tag: &str| {
+        let (tx, notes) = std::sync::mpsc::channel();
+        let host = start_host_lines(name, &env, Some(tx));
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        let o = compile(&mut c, &mut view, &r);
+        assert!(o.done.get("s1_error").is_none(), "{}", o.done);
+        let n = o.done.int_field("s1_pages").expect("a ladder loaded");
+        assert_eq!(o.done.int_field("s1_kept_pages"), Some(n), "{}", o.done);
+        // (the open's run alone: no fill)
+        assert_eq!(o.done.int_field("passes"), Some(1), "{}", o.done);
+        let (p2, o2) = snapshot(&base, &proj, &out, tag);
+        compare_with_scratch(
+            &scratch.1,
+            &view,
+            &proj,
+            &out,
+            &p2,
+            &o2,
+            "main.tex",
+            "the reopen from kept pages",
+        );
+        (host, c, view, notes)
+    };
+    let (host, mut c, mut view, notes) = reopen("s1kpb", "k0");
+    let main1 = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    let o = compile(
+        &mut c,
+        &mut view,
+        &edit_at(&main1, 2, "\\section{Part 3}", "Tiny "),
+    );
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "k1");
+    compare_with_scratch(
+        &scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", "the edit",
+    );
+    // the save after the edit: the pages that changed and the manifest
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let mut saved = None;
+    while saved.is_none() && Instant::now() < deadline {
+        if let Ok(l) = notes.recv_timeout(Duration::from_millis(200)) {
+            if l.contains("\"saved_pages\"") {
+                saved = Some(l);
+            }
+        }
+    }
+    let saved = saved.expect("no pages kept after the edit");
+    eprintln!("kept after the edit: {saved}");
+    let _ = c.bye();
+    drop(host);
+    // a second reopen, from what that save kept
+    let (host, mut c, mut view, _notes) = reopen("s1kpc", "k2");
+    let main2 = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    let o = compile(
+        &mut c,
+        &mut view,
+        &edit_at(&main2, 2, "\\section{Part 5}", "Small "),
+    );
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "k3");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the edit after the second reopen",
+    );
+    let (pdf, log) = (
+        std::fs::read(out.join("main.pdf")).unwrap(),
+        std::fs::read(out.join("main.log")).unwrap(),
+    );
+    let _ = c.bye();
+    drop(host);
+    let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+    assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
+    assert!(log == log0, "the log differs from a scratch compile's");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Lane REOPEN-2 (review of #3064): kept pages a reopen did not confirm
+/// (a save that wrote its rungs and then not its pages: here the earlier
+/// pages put back) stay stale until the fills ship the pages again. An
+/// idle save before the fills have run (the tools' deferral; here
+/// FLASHTEX_S1_FILL=off) kept them under the loaded rungs' frames, and the
+/// next reopen confirmed them: it showed the pages from before the edit
+/// as current.
+#[test]
+fn stale_kept_pages_are_not_kept_again_before_the_fills() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1kpstale");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store_env(
+        &proj,
+        &out,
+        &cache,
+        "s1kpta",
+        &[("FLASHTEX_S1_LADDER", "3")],
+    );
+    // the kept pages of the first run, set aside
+    let kept_files = || -> Vec<PathBuf> {
+        std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "s1p" || x == "s1q"))
+            .collect()
+    };
+    let first: Vec<(PathBuf, Vec<u8>)> = kept_files()
+        .into_iter()
+        .map(|p| {
+            let b = std::fs::read(&p).unwrap();
+            (p, b)
+        })
+        .collect();
+    assert_eq!(first.len(), 2, "no pages kept");
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+    ];
+    // (whether the idle save kept pages: its S₁ line, then a few seconds
+    // for the pages' writer, whose line may come after it)
+    let wait = |notes: &std::sync::mpsc::Receiver<String>, what: &str| -> bool {
+        let mut deadline = Instant::now() + Duration::from_secs(600);
+        let mut tail = false;
+        while Instant::now() < deadline {
+            match notes.recv_timeout(Duration::from_millis(200)) {
+                Ok(l) if l.contains(what) => return true,
+                Ok(l) if !tail && (l.contains("\"saved_s1\"") || l.contains("\"no_s1\"")) => {
+                    tail = true;
+                    deadline = Instant::now() + Duration::from_secs(5);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return false,
+                _ => {}
+            }
+        }
+        false
+    };
+    let open = |name: &str, env: &[(&str, &str)]| {
+        let (tx, notes) = std::sync::mpsc::channel();
+        let host = start_host_lines(name, env, Some(tx));
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        let o = compile(&mut c, &mut view, &r);
+        assert!(o.done.get("s1_error").is_none(), "{}", o.done);
+        (host, c, view, notes, o)
+    };
+    // an edit on page 2 after a reopen; its save keeps the new pages
+    let (host, mut c, mut view, notes, _) = open("s1kptb", &env);
+    let at = main.find("\\section{Part 2}").unwrap() + "\\section{Part 2}".len() + 2;
+    let mut r = req(2, &proj, &out, "main.tex");
+    r.viewport = Some(S1_VIEW);
+    r.edits = vec![Edit {
+        path: "main.tex".into(),
+        offset: at as u64,
+        delete: 0,
+        insert: "Tiny words, enough of them to move a line or two along. ".repeat(6),
+    }];
+    let o = compile(&mut c, &mut view, &r);
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    assert!(
+        wait(&notes, "\"saved_pages\""),
+        "no pages kept after the edit"
+    );
+    let _ = c.bye();
+    drop(host);
+    // the pages before the edit put back, as a save that stopped after its
+    // rungs leaves them
+    for (p, b) in &first {
+        std::fs::write(p, b).unwrap();
+    }
+    // a reopen that does not confirm them, idle before its fills
+    let mut no_fill = env.to_vec();
+    no_fill.push(("FLASHTEX_S1_FILL", "off"));
+    let (host, mut c, _view, notes, o) = open("s1kptc", &no_fill);
+    assert!(o.done.get("s1_kept_pages").is_none(), "{}", o.done);
+    let saved_again = wait(&notes, "\"saved_pages\"");
+    let _ = c.bye();
+    drop(host);
+    assert!(!saved_again, "the stale pages were kept again");
+    // and the next reopen shows what a scratch compile does
+    let scratch = start_host("s1kpts");
+    let (host, mut c, view, _notes, o) = open("s1kptd", &env);
+    let (p2, o2) = snapshot(&base, &proj, &out, "kd");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        &format!("the reopen after it ({})", o.done),
+    );
+    let _ = c.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Lane REOPEN: a reopen loads a ladder's rungs as the old run's
 /// checkpoints, with nothing run between them, so each rung must bring the
 /// old run's line journals of its interval (`host::s1::Input::lines`). An
@@ -7000,7 +7349,8 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
         ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
         ("FLASHTEX_S1_LADDER", "3"),
     ];
-    let wait_saved = |notes: &std::sync::mpsc::Receiver<String>| -> String {
+    // (the ladder's line, then S₁'s)
+    let wait_saved_both = |notes: &std::sync::mpsc::Receiver<String>| -> (String, String) {
         let deadline = Instant::now() + Duration::from_secs(600);
         let mut ladder = None;
         while Instant::now() < deadline {
@@ -7008,7 +7358,7 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
                 Ok(l) if l.contains("\"saved_ladder\"") => ladder = Some(l),
                 Ok(l) if l.contains("\"saved_s1\"") || l.contains("\"no_s1\"") => {
                     if let Some(x) = ladder.take() {
-                        return x;
+                        return (x, l);
                     }
                 }
                 _ => {}
@@ -7016,6 +7366,7 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
         }
         panic!("no ladder saved");
     };
+    let wait_saved = |notes: &std::sync::mpsc::Receiver<String>| wait_saved_both(notes).0;
     let (tx, notes) = std::sync::mpsc::channel();
     let host = start_host_lines("s1lk", &env, Some(tx));
     let mut c = Client::connect(&host.1).unwrap();
@@ -7029,7 +7380,11 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
     id += 1;
     let o = compile(&mut c, &mut view, &edit_in(id, &main, "Part 6", "Late "));
     assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
-    let rp = o.done.int_field("restart_page").unwrap_or(-1) as usize;
+    // (a run with no restart page would pass the check below trivially)
+    let rp = o
+        .done
+        .int_field("restart_page")
+        .unwrap_or_else(|| panic!("no restart page: {}", o.done)) as usize;
     let second = wait_saved(&notes);
     let after = rungs();
     let _ = c.bye();
@@ -7051,7 +7406,8 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
     );
     // a reopen from the mixed ladder, then an edit: as scratch
     let main2 = std::fs::read_to_string(proj.join("main.tex")).unwrap();
-    let host = start_host_env("s1lk2", &env);
+    let (tx, notes) = std::sync::mpsc::channel();
+    let host = start_host_lines("s1lk2", &env, Some(tx));
     let scratch = start_host("s1lks");
     let mut c = Client::connect(&host.1).unwrap();
     let mut view = View::default();
@@ -7071,11 +7427,68 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
         "main.tex",
         "the reopen",
     );
+    // Lane REOPEN-2: the idle save after the reopen keeps the rungs it
+    // loaded (no edit reached them; its fills typeset them again as they
+    // were) and S₁, and writes none
+    let (third, third_s1) = wait_saved_both(&notes);
+    assert!(third.contains("\"written\":0"), "{third}");
+    assert!(third_s1.contains("\"kept\":true"), "{third_s1}");
+    assert_eq!(rungs(), after, "{third}");
     let o = compile(&mut c, &mut view, &edit_in(2, &main2, "Part 3", "Tiny "));
     assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
     let (p2, o2) = snapshot(&base, &proj, &out, "k1");
     compare_with_scratch(
         &scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", "the edit",
+    );
+    // (a run with no restart page would pass the check below trivially)
+    let rp = o
+        .done
+        .int_field("restart_page")
+        .unwrap_or_else(|| panic!("no restart page: {}", o.done)) as usize;
+    let fourth = wait_saved(&notes);
+    let _ = c.bye();
+    drop(host);
+    let last = rungs();
+    assert!(
+        last.iter()
+            .filter(|(n, t)| after.iter().any(|(m, u)| m == n && u == t))
+            .all(|(n, _)| page_of(n) <= rp.max(1)),
+        "a rung after the restart page {rp} kept: {fourth}"
+    );
+    // and a reopen from what it kept and wrote, then an edit: as scratch
+    let main3 = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    let host = start_host_env("s1lk3", &env);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &r);
+    assert!(o.done.get("s1_error").is_none(), "{}", o.done);
+    // (from its last rung: every rung held, those another process stored
+    // and those this one stored over them)
+    let top = last.iter().map(|(n, _)| page_of(n)).max().unwrap();
+    assert_eq!(o.done.int_field("s1_pages"), Some(top as i64), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "k2");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the third open",
+    );
+    let o = compile(&mut c, &mut view, &edit_in(2, &main3, "Part 5", "Small "));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "k3");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the edit after the third open",
     );
     let _ = c.bye();
     drop(host);
@@ -8031,6 +8444,92 @@ fn a_fatal_pdftex_error_after_a_restore_leaves_no_old_end_in_the_log() {
     if let Err(e) = edit_fuzz::replay(&PdftexFuzz, &src, "main.tex", steps) {
         panic!("{e}");
     }
+}
+
+/// A compile after one that stopped on a fatal error reads the files that
+/// run cut short (#2815): here the `.toc`, which `\tableofcontents` opened
+/// and the stopped run never wrote. A user's edit then took the
+/// provisional pass (#2897), which reads the last run's own outputs as that
+/// run had read them: it restarted at the edit on page 4, kept the contents
+/// page with its three entries, and stopped on the same fatal error, so no
+/// pass after it read the empty `.toc`. A scratch compile's contents page
+/// has none (edit fuzz, lane fuzz-3: cref-include, seed 3003).
+#[test]
+fn an_edit_after_a_fatal_compile_reads_the_toc_it_cut_short() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let src = common::fresh_dir("flashtex-toc-fatal");
+    let body =
+        "Some words of the section, enough of them to fill a few lines of text on the page. "
+            .repeat(6);
+    let mut t =
+        String::from("\\documentclass{article}\n\\begin{document}\n\\tableofcontents\n\\newpage\n");
+    for n in ["One", "Two", "Three"] {
+        t += &format!("\\section{{{n}}}\n{body}\n\\newpage\n");
+    }
+    t += "\\end{document}\n";
+    std::fs::write(src.join("main.tex"), &t).unwrap();
+    // the `\end{document}` deleted (no legal `\end` found: fatal), then a
+    // letter typed on page 4
+    let end = t.find("\\end{document}").unwrap();
+    let typed = t.rfind("Some words").unwrap() + 5;
+    let steps = format!(
+        "{{\"file\":\"main.tex\",\"at\":{end},\"delete\":14,\"insert\":\"\",\"wire\":true}}\n\
+         {{\"file\":\"main.tex\",\"at\":{typed},\"delete\":0,\"insert\":\"x\",\"wire\":true}}\n"
+    );
+    let r = edit_fuzz::replay(&PdftexFuzz, &src, "main.tex", &steps);
+    let _ = std::fs::remove_dir_all(&src);
+    if let Err(e) = r {
+        panic!("{e}");
+    }
+}
+
+/// A compile with nothing changed reports the status the kept run ended
+/// with: a document with an error is still in error, as a run from scratch
+/// says (`status`, `exit_code`). It said `ok` (edit fuzz, lane fuzz-3: the
+/// third compile of a document whose `\\write18` files settle).
+#[test]
+fn an_unchanged_compile_of_a_document_with_an_error_says_error() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-unchanged-status");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(
+        proj.join("main.tex"),
+        "\\documentclass{article}\n\\begin{document}\nSome text \\undefinedmacro here.\n\\end{document}\n",
+    )
+    .unwrap();
+    let host = start_host("us");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut modes = vec![];
+    for id in 1..=3 {
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        modes.push(o.done.str_field("mode").unwrap_or("?").to_string());
+        assert_eq!(
+            o.done.str_field("status"),
+            Some("error"),
+            "compile {id}: {}",
+            o.done
+        );
+        assert_eq!(
+            o.done.int_field("exit_code"),
+            Some(1),
+            "compile {id}: {}",
+            o.done
+        );
+    }
+    assert_eq!(
+        modes.last().map(String::as_str),
+        Some("unchanged"),
+        "{modes:?}"
+    );
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// A compile stopped by the next one (typing), which is then continued

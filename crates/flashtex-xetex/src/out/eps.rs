@@ -48,21 +48,10 @@ pub fn is_metapost(data: &[u8]) -> bool {
     })
 }
 
-/// The last `D` line of the first `dvipdfmx.cfg` found (TEXMFCONFIG,
-/// TEXMFSYSCONFIG, TEXMFDIST, as kpathsea searches them), its quotes
-/// taken off.
+/// The last `D` line of the `dvipdfmx.cfg` xdvipdfmx reads
+/// ([`super::cfg`]), its quotes taken off.
 pub fn distiller_template() -> Option<String> {
-    for var in ["TEXMFCONFIG", "TEXMFSYSCONFIG", "TEXMFDIST"] {
-        let Some(dir) = flashtex_engine::system::texmf_var(var) else {
-            continue;
-        };
-        let dir = dir.trim_start_matches('!');
-        let Ok(text) = std::fs::read_to_string(format!("{dir}/dvipdfmx/dvipdfmx.cfg")) else {
-            continue;
-        };
-        return template_of(&text);
-    }
-    None
+    template_of(&super::cfg::text()?)
 }
 
 fn template_of(cfg: &str) -> Option<String> {
@@ -137,12 +126,50 @@ pub fn command_args(tmpl: &str, input: &str, output: &str, version: (u32, u32)) 
 
 /// Ghostscript: `gs` on the search path, else where MacTeX's and Homebrew's
 /// installers put it (an app's search path often has neither).
-fn ghostscript() -> Option<PathBuf> {
+pub(super) fn ghostscript() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
         .map(|d| d.join("gs"))
         .chain(["/usr/local/bin/gs", "/opt/homebrew/bin/gs"].map(PathBuf::from))
         .find(|p| p.is_file())
+}
+
+/// `dpx_file_apply_filter`: the `D` command `tmpl` run on `input`, writing
+/// `output` (`rungs` and `gs` are Ghostscript, [`ghostscript`]).
+pub(super) fn run_filter(
+    tmpl: &str,
+    input: &str,
+    output: &str,
+    version: (u32, u32),
+) -> Result<(), String> {
+    let args = command_args(tmpl, input, output, version);
+    let Some((prog, rest)) = args.split_first() else {
+        return Err(format!("empty image converter command for \"{input}\""));
+    };
+    let prog = if Path::new(prog)
+        .file_name()
+        .is_some_and(|n| n == "rungs" || n == "gs")
+    {
+        ghostscript().ok_or_else(|| {
+            format!("Ghostscript (gs) not found: cannot convert \"{input}\" to PDF")
+        })?
+    } else {
+        PathBuf::from(prog)
+    };
+    let status = Command::new(&prog)
+        .args(rest)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("{}: {e}", prog.display()))?;
+    if !status.success() || !Path::new(output).is_file() {
+        return Err(format!(
+            "Filtering file via command -->{}<-- failed.",
+            args.join(" ")
+        ));
+    }
+    Ok(())
 }
 
 /// `input` (an EPS file) converted to PDF: the converted file's path. The
@@ -176,33 +203,9 @@ pub fn convert(input: &str, version: (u32, u32)) -> Result<String, String> {
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let part = dir.join(format!("{key}.{}.part", std::process::id()));
-    let args = command_args(&tmpl, input, &part.to_string_lossy(), version);
-    let Some((prog, rest)) = args.split_first() else {
-        return Err(format!("empty image converter command for \"{input}\""));
-    };
-    let prog = if Path::new(prog)
-        .file_name()
-        .is_some_and(|n| n == "rungs" || n == "gs")
-    {
-        ghostscript().ok_or_else(|| {
-            format!("Ghostscript (gs) not found: cannot convert \"{input}\" to PDF")
-        })?
-    } else {
-        PathBuf::from(prog)
-    };
-    let status = Command::new(&prog)
-        .args(rest)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|e| format!("{}: {e}", prog.display()))?;
-    if !status.success() || !part.is_file() {
+    if let Err(e) = run_filter(&tmpl, input, &part.to_string_lossy(), version) {
         let _ = std::fs::remove_file(&part);
-        return Err(format!(
-            "Filtering file via command -->{}<-- failed.",
-            args.join(" ")
-        ));
+        return Err(e);
     }
     std::fs::rename(&part, &out).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(out.to_string_lossy().into_owned())

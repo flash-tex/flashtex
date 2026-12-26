@@ -570,8 +570,313 @@ struct Doc {
     /// Lane REOPEN: the S₁ ladder this process stored last, each rung's
     /// page, checkpoint and header as encoded (`s1::RungBase`): a later
     /// save keeps the rungs whose checkpoints are still in the run's
-    /// history and writes only those after.
-    ladder: Vec<(usize, crate::arena::CheckpointId, Vec<u8>)>,
+    /// history and writes only those after. With the S₀ file's content
+    /// hash it was stored over and each rung's font map hash.
+    ladder: Vec<Rung>,
+    /// Lane REOPEN-2: the S₁ this process stored last, which a later idle
+    /// save keeps when it is still the one to store (`save_s1`).
+    s1_last: Option<S1Last>,
+    /// The S₀ file's content hash the ladder (`ladder`) was stored over.
+    s1_last_s0: Option<[u64; 2]>,
+}
+
+/// Lane REOPEN-2: after a reopen loaded stored files (`stored`: each
+/// one's pages, font map hash, header as encoded and its run's page count;
+/// `ladder`: rungs, else a single S₁), take them as what this process
+/// stored last, so that an idle save keeps those no run has reached since
+/// instead of writing them all again (`save_s1`).
+fn adopt_s1(
+    doc: &mut Doc,
+    s0: Option<&std::path::Path>,
+    stored: Vec<(usize, [u64; 2], Vec<u8>, usize)>,
+    ladder: Option<&std::path::Path>,
+) {
+    let loaded = doc.session.loaded_s1();
+    if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
+        eprintln!(
+            "flashtex-host: the open loaded {:?} of the stored {:?}",
+            loaded.iter().map(|l| l.0).collect::<Vec<_>>(),
+            stored.iter().map(|s| s.0).collect::<Vec<_>>()
+        );
+    }
+    let Some(s0_data) = s0.and_then(|p| super::s1::s0_data_hash(&p.to_string_lossy()).ok()) else {
+        return;
+    };
+    if loaded.is_empty() {
+        return;
+    }
+    if let Some(p1) = ladder {
+        // (S₁ beside the ladder, which the open did not load: the same
+        // save stored it with the rungs, or kept it with them; a stale one
+        // is only checked and passed over by the open that falls back to
+        // it, `s1::File::check`)
+        if let Some((page, total, s1_s0, map)) = super::s1::stored_s1(p1) {
+            if s1_s0 == s0_data {
+                doc.s1_last = Some(S1Last {
+                    page,
+                    total,
+                    s0_data,
+                    map,
+                });
+            }
+        }
+        let mut stored = stored;
+        doc.ladder = loaded
+            .iter()
+            .map_while(|&(k, id)| {
+                let i = stored.iter().position(|s| s.0 == k)?;
+                let (_, map, hb, _) = stored.swap_remove(i);
+                Some((k, id, hb, map, false))
+            })
+            .collect();
+        doc.s1_last_s0 = Some(s0_data);
+    } else if let ([(k, _)], [(page, map, _, total)]) = (&loaded[..], &stored[..]) {
+        if k == page {
+            doc.s1_last = Some(S1Last {
+                page: *page,
+                total: *total,
+                s0_data,
+                map: *map,
+            });
+        }
+    }
+}
+
+/// Lane REOPEN-2: put the pages kept with the ladder (`k`) in the host's
+/// cache, with the forms, fonts and images they use, and send them to the
+/// compile's client, the viewport's (`v`) first, stale until the open
+/// confirms them (`confirm_kept_pages`); a run that ships a page again
+/// replaces it as usual. `false`: a font or image the writer cannot take
+/// (nothing is sent).
+fn show_kept_pages(live: &Rc<RefCell<Live>>, k: super::pages::Kept, v: Option<usize>) -> bool {
+    for (key, f) in &k.fonts {
+        if !displaylist::restore_font_res(key, f) {
+            eprintln!("flashtex-host: no kept pages: a font the writer cannot take");
+            return false;
+        }
+    }
+    for (key, i) in &k.images {
+        if !displaylist::restore_image_res(key, i) {
+            eprintln!("flashtex-host: no kept pages: an image the writer cannot take");
+            return false;
+        }
+    }
+    let n = k.pages.len();
+    let mut l = live.borrow_mut();
+    for f in k.forms {
+        let ver = l.next_version;
+        l.next_version += 1;
+        l.forms.insert(f.index, Cached::new(f, ver));
+    }
+    if l.pages.len() < n {
+        l.pages.resize_with(n, || None);
+    }
+    for e in k.pages {
+        let ver = l.next_version;
+        l.next_version += 1;
+        let i = e.index as usize;
+        if let Some(p) = &l.packer {
+            p.pack(&e.body);
+        }
+        l.pages[i] = Some(Cached::new(e, ver));
+    }
+    if let Some(mut t) = l.target.take() {
+        let order = v.filter(|&v| v < n).into_iter().chain(0..n);
+        for j in order {
+            let Some(Some(c)) = l.pages.get(j) else {
+                continue;
+            };
+            if t.ps.held.get(&(j as u32)) != Some(&c.version) {
+                if !t.send(&c.e) {
+                    break;
+                }
+                t.ps.held.insert(j as u32, c.version);
+            }
+            l.send_forms(&mut t, &c.e.forms);
+        }
+        // (none current yet: `t.next` is 0)
+        t.pages_status(t.old_count.max(n), false);
+        l.target = Some(t);
+    }
+    true
+}
+
+/// Lane REOPEN-2 (`incr::Session::set_kept_pages`): the open loaded the
+/// ladder up to page `at.0` (pages shipped before its last rung), whose
+/// frames hash to `at.1`: when those are the kept pages' (`kept`: their
+/// count and frames hash), the pages `show_kept_pages` sent are current.
+/// `false`: not those; they stay stale, and the fills ship the pages.
+fn confirm_kept_pages(
+    live: &Rc<RefCell<Live>>,
+    kept: (usize, [u64; 2]),
+    at: (usize, [u64; 2]),
+) -> bool {
+    if kept != at {
+        if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
+            eprintln!(
+                "flashtex-host: kept pages stale: kept before page {}, the ladder loaded {}{}",
+                kept.0,
+                at.0,
+                if kept.0 == at.0 {
+                    " of another run"
+                } else {
+                    ""
+                }
+            );
+        }
+        return false;
+    }
+    let mut l = live.borrow_mut();
+    if let Some(mut t) = l.target.take() {
+        l.catch_up(&mut t, at.0 as u32);
+        t.pages_status(t.old_count.max(at.0), false);
+        l.target = Some(t);
+    }
+    true
+}
+
+/// Lane REOPEN-2: keep the host's pages before the ladder's last rung (page
+/// `l`), with the forms, fonts and images they use and the writer's names
+/// (`super::pages`), beside S₁'s `p1`; or say why not and remove those
+/// kept before.
+fn save_pages(
+    live: &RefCell<Live>,
+    session: &incr::Session,
+    p1: &std::path::Path,
+    l: usize,
+    s0_data: Option<[u64; 2]>,
+    lean: bool,
+) {
+    let refuse = |why: &str| {
+        eprintln!("flashtex-host: no kept pages: {why}");
+        super::pages::remove(p1);
+    };
+    let Some(s0_data) = s0_data else {
+        return refuse("no S0 file");
+    };
+    if session.is_paused() || session.pages.len() < l {
+        return refuse("the run is not complete");
+    }
+    // (kept pages a reopen showed and did not confirm are still the host's
+    // until the fills ship the pages again: never kept under this run's
+    // frames, which a later reopen would confirm them by -- an idle save
+    // while the fills wait, the tools' deferral, after a save that wrote
+    // its rungs and not its pages)
+    if session.s1_fills_pending() {
+        return refuse("the fills from the stored rungs have not run");
+    }
+    let live = live.borrow();
+    let Some(page_list) = live.pages.get(..l).and_then(|v| {
+        v.iter()
+            .map(|c| c.as_ref().map(|c| c.e.clone()))
+            .collect::<Option<Vec<_>>>()
+    }) else {
+        return refuse("a page the host does not have");
+    };
+    // (the forms they draw, and those those draw)
+    let mut forms: Vec<Emitted> = vec![];
+    let mut seen = std::collections::HashSet::new();
+    let mut todo: Vec<u32> = page_list
+        .iter()
+        .flat_map(|e| e.forms.iter().copied())
+        .collect();
+    while let Some(f) = todo.pop() {
+        if !seen.insert(f) {
+            continue;
+        }
+        match live.forms.get(&f) {
+            Some(c) => {
+                todo.extend(&c.e.forms);
+                forms.push(c.e.clone());
+            }
+            None => return refuse("a form the host does not have"),
+        }
+    }
+    forms.sort_by_key(|e| e.index);
+    let (mut fonts, mut images) = (vec![], vec![]);
+    let (mut seen_f, mut seen_i) = (
+        std::collections::HashSet::new(),
+        std::collections::HashSet::new(),
+    );
+    for e in page_list.iter().chain(&forms) {
+        for (_, k) in &e.fonts {
+            if seen_f.insert(*k) {
+                match displaylist::font_res(k) {
+                    Some(d) => fonts.push((*k, d)),
+                    None => return refuse("a font the writer does not have"),
+                }
+            }
+        }
+        for (_, k) in &e.images {
+            if seen_i.insert(*k) {
+                match displaylist::image_res(k) {
+                    Some(d) => images.push((*k, d)),
+                    None => return refuse("an image the writer does not have"),
+                }
+            }
+        }
+    }
+    let Some(names) = displaylist::names() else {
+        return refuse("no writer");
+    };
+    drop(live);
+    let frames = super::pages::frames_hash(
+        &session.pages[..l]
+            .iter()
+            .map(|p| (p.frame, p.frame_len))
+            .collect::<Vec<_>>(),
+    );
+    let save = super::pages::Save {
+        s0_data,
+        pages: l,
+        frames,
+        names,
+        page_list,
+        forms,
+        fonts,
+        images,
+    };
+    let at = p1.to_path_buf();
+    let work: super::s0write::Work =
+        Box::new(move |cancel| save.write(&at, cancel).map(|w| (w.pack, w.manifest)));
+    let done: super::s0write::Done = Box::new(move |r, write_s| match r {
+        Ok((pack, manifest)) => server::say(&format!(
+            "flashtex-host: {}",
+            obj([
+                ("saved_pages", Json::Int(l as i64)),
+                ("bytes", Json::Int((pack + manifest) as i64)),
+                ("pack", Json::Int(pack as i64)),
+                ("manifest", Json::Int(manifest as i64)),
+                ("write_ms", Json::Num((write_s * 1e4).round() / 10.0)),
+            ])
+        )),
+        Err(e) => eprintln!("flashtex-host: keeping the pages: {e}"),
+    });
+    let key = super::pages::manifest_path(p1)
+        .to_string_lossy()
+        .into_owned();
+    if lean {
+        let t = Instant::now();
+        let r = work(&|| false);
+        done(r, t.elapsed().as_secs_f64());
+    } else {
+        super::s0write::submit_work(&key, work, done);
+    }
+}
+
+/// [`Doc::ladder`]'s rung: page, checkpoint, header as encoded, font map
+/// hash, and whether this process stored it (a rung stored over it holds
+/// its side table's differences: `s1::RungBase::side_over`).
+type Rung = (usize, crate::arena::CheckpointId, Vec<u8>, [u64; 2], bool);
+
+/// [`Doc::s1_last`]: its page, the run's page count then, the S₀ file's
+/// content hash it was stored over and its font map hash.
+#[derive(Clone, Copy, PartialEq)]
+struct S1Last {
+    page: usize,
+    total: usize,
+    s0_data: [u64; 2],
+    map: [u64; 2],
 }
 
 /// [`Doc::s1_saved`].
@@ -922,6 +1227,8 @@ impl Engine {
             sigs_when_idle: false,
             sigs_tries: 0,
             ladder: Vec::new(),
+            s1_last: None,
+            s1_last_s0: None,
         });
         Ok(())
     }
@@ -1285,6 +1592,61 @@ impl Engine {
         let t_run = Instant::now();
         let busy_run = crate::busy::enter(crate::busy::Part::Typeset);
         let mut open_error = None;
+        // Lane REOPEN-2: what a later idle save keeps of the stored files
+        // the open loads (`adopt_s1`): each one's pages, font map hash,
+        // header as encoded and its run's page count.
+        let stored: Vec<(usize, [u64; 2], Vec<u8>, usize)> = match s1_file.as_mut() {
+            Some(Ok(fs)) => fs
+                .iter_mut()
+                .map(|f| {
+                    let hb = std::mem::take(&mut f.head_bytes);
+                    (f.head.pages as usize, f.map_hash, hb, f.head.total as usize)
+                })
+                .collect(),
+            _ => vec![],
+        };
+        // Lane REOPEN-2: the pages kept with the ladder (`super::pages`),
+        // shown at once, stale: the writer's names go back first, before the
+        // open loads anything; the pages are current once it has loaded the
+        // rungs, if those are the run's they were kept with
+        // (`confirm_kept_pages`), and no fill ships them again.
+        if reopen && s1_fallback.is_some() {
+            let p1 = s1_path.as_ref().unwrap();
+            let s0_data = s0_path
+                .as_ref()
+                .and_then(|p| super::s1::s0_data_hash(&p.to_string_lossy()).ok());
+            let t_kept = Instant::now();
+            let kept = super::pages::read_head(p1).and_then(|h| {
+                if Some(h.s0_data) != s0_data {
+                    return Err("kept pages: over another S0 file".into());
+                }
+                let k = h.pages()?;
+                displaylist::restore_names(h.names)?;
+                Ok((h.pages, h.frames, k))
+            });
+            let trace = std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some();
+            match kept {
+                Ok((n, frames, k)) => {
+                    if show_kept_pages(&self.live, k, stop_at.map(|s| s - 1)) {
+                        if trace {
+                            eprintln!(
+                                "flashtex-host: kept pages: {n} shown in {:.1} ms",
+                                t_kept.elapsed().as_secs_f64() * 1e3
+                            );
+                        }
+                        let live = self.live.clone();
+                        doc.session.set_kept_pages(Some(Box::new(move |at, now| {
+                            confirm_kept_pages(&live, (n, frames), (at, now))
+                        })));
+                    }
+                }
+                Err(e) => {
+                    if trace {
+                        eprintln!("flashtex-host: no kept pages: {e}");
+                    }
+                }
+            }
+        }
         let first = if reopen {
             match doc.session.open_s1_or(
                 &s0_path.as_ref().unwrap().to_string_lossy(),
@@ -1292,8 +1654,13 @@ impl Engine {
                 s1_fallback.as_deref(),
                 stop_at,
             ) {
-                Ok(r) => Ok(r),
+                Ok(r) => {
+                    doc.session.set_kept_pages(None);
+                    adopt_s1(doc, s0_path.as_deref(), stored, s1_fallback.as_deref());
+                    Ok(r)
+                }
                 Err(e) => {
+                    doc.session.set_kept_pages(None);
                     open_error = Some(e);
                     doc.session.compile(stop_at)
                 }
@@ -1467,6 +1834,11 @@ impl Engine {
                 }
                 if let Some(n) = rep.s1_fill_converged {
                     extra.push(("s1_fill_converged".to_string(), Json::Int(n as i64)));
+                }
+                // lane REOPEN-2: the pages before the ladder's last rung,
+                // sent as they were kept (`keep_pages`), no fill run
+                if let Some(n) = rep.s1_kept_pages {
+                    extra.push(("s1_kept_pages".to_string(), Json::Int(n as i64)));
                 }
                 // how the document's last save of S₁ went, before this
                 // compile: the page it was taken at, or why there is none
@@ -2008,19 +2380,57 @@ impl Engine {
             // (the last save's rungs on disk before they are kept or removed)
             super::s0write::flush(None, std::time::Duration::from_secs(30));
         }
+        // Lane REOPEN-2: what this save keeps of the last (the S₀ file it
+        // was stored over is this one, the font map file it names is
+        // there, and no run since reached its checkpoint).
+        let s0_data = super::s1::s0_data_hash(&p0.to_string_lossy()).ok();
+        let map_there =
+            |h: [u64; 2]| h == [0, 0] || super::s1::map_stored(&super::s1::map_path(&p1, h), h);
+        let mut maps_used: Vec<[u64; 2]> = vec![];
+        // (a font map table this save names, stored unless it is there)
+        let store_map = |m: &super::s1::MapTable, used: &mut Vec<[u64; 2]>| {
+            if !used.contains(&m.hash) {
+                used.push(m.hash);
+                if !map_there(m.hash) {
+                    if let Err(e) = super::s1::write_map(&super::s1::map_path(&p1, m.hash), m) {
+                        eprintln!("flashtex-host: saving the font map: {e}");
+                    }
+                }
+            }
+        };
         let mut kept = std::mem::take(&mut doc.ladder);
         let touched = doc.session.take_touched_from();
-        let stay = kept
-            .iter()
-            .take_while(|(k, id, _)| {
-                spacing.is_some()
-                    && *k <= total
-                    && *k <= touched
-                    && doc.session.is_live_checkpoint(*id)
-                    && super::s1::rung_path(&p1, *k).is_file()
-            })
-            .count();
+        let same_s0 = s0_data.is_some() && doc.s1_last_s0 == s0_data;
+        // (a rung's state is the run's page checkpoint at its page now,
+        // whatever its id: a reopen's fills take those afresh, `incr::
+        // Session::s1_fill_one`)
+        let mut stay = 0;
+        for (k, id, _, m, _) in kept.iter_mut() {
+            let now = doc.session.page_checkpoint(*k);
+            let holds = spacing.is_some()
+                && same_s0
+                && *k <= total
+                && *k <= touched
+                && now.is_some()
+                && map_there(*m)
+                && super::s1::rung_path(&p1, *k).is_file();
+            if !holds {
+                if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
+                    eprintln!(
+                        "flashtex-host: rung at page {k} not kept: same S0 {same_s0}, touched {touched}, checkpoint {:?}, map {}",
+                        now.is_some(),
+                        map_there(*m)
+                    );
+                }
+                break;
+            }
+            *id = now.unwrap();
+            stay += 1;
+        }
         kept.truncate(stay);
+        for r in &kept {
+            maps_used.push(r.3);
+        }
         super::s1::remove_ladder_after(&p1, kept.last().map_or(0, |r| r.0));
         if let Some(n) = spacing {
             let from = kept.last().map_or(0, |r| r.0);
@@ -2029,11 +2439,20 @@ impl Engine {
                 .take_while(|&t| t < total)
                 .filter(|&t| t > from)
                 .collect();
+            // (lane REOPEN-2: and one at S₁'s page, a page or two before
+            // the viewport: a reopen that sends the kept pages runs no fills,
+            // and an edit where the user was restarts there, not up to a
+            // spacing before)
+            if let Ok((k, _)) = doc.session.s1_target(v) {
+                if k > from && k < total && !targets.contains(&k) {
+                    targets.push(k);
+                    targets.sort_unstable();
+                }
+            }
             if total > from {
                 targets.push(total);
             }
-            let mut base: Option<(crate::arena::CheckpointId, usize, Vec<u8>)> =
-                kept.pop().map(|(k, id, h)| (id, k, h));
+            let mut base: Option<Rung> = kept.pop();
             let (mut written, mut bytes) = (0usize, 0usize);
             for t in targets {
                 // (the last one tried nearer the end, back from it by 2, 4,
@@ -2042,7 +2461,7 @@ impl Engine {
                 // from the last rung)
                 let mut tries = vec![t];
                 if t == total {
-                    let floor = base.as_ref().map_or(0, |b| b.1);
+                    let floor = base.as_ref().map_or(0, |b| b.0);
                     let mut d = 2;
                     while t > floor + d {
                         tries.push(t - d);
@@ -2051,9 +2470,12 @@ impl Engine {
                 }
                 let mut why = None;
                 for p in tries {
-                    let over = base.as_ref().map(|(id, k, h)| (*id, *k, h.as_slice()));
+                    let over = base
+                        .as_ref()
+                        .map(|(k, id, h, _, mine)| (*id, *k, h.as_slice(), *mine));
                     match doc.session.prepare_rung(p, &p0.to_string_lossy(), over) {
-                        Ok((k, id, image, head)) => {
+                        Ok((k, id, image, head, map)) => {
+                            store_map(&map, &mut maps_used);
                             let at = super::s1::rung_path(&p1, k);
                             written += 1;
                             bytes += image.bytes();
@@ -2079,9 +2501,9 @@ impl Engine {
                                 super::s0write::submit(&at.to_string_lossy(), image, done);
                             }
                             if let Some(b) = base.take() {
-                                kept.push((b.1, b.0, b.2));
+                                kept.push(b);
                             }
-                            base = Some((id, k, head));
+                            base = Some((k, id, head, map.hash, true));
                             why = None;
                             break;
                         }
@@ -2095,23 +2517,77 @@ impl Engine {
                 }
             }
             if let Some(b) = base {
-                kept.push((b.1, b.0, b.2));
+                kept.push(b);
             }
             server::say(&format!(
                 "flashtex-host: {{\"saved_ladder\":{},\"kept\":{stay},\"written\":{written},\"bytes\":{bytes}}}",
                 kept.len()
             ));
             doc.ladder = kept;
+            // Lane REOPEN-2: the pages before the last rung, as the host
+            // has them, for a reopen to send at once
+            match doc.ladder.last().map(|r| r.0) {
+                Some(l) => save_pages(&self.live, &doc.session, &p1, l, s0_data, lean),
+                None => super::pages::remove(&p1),
+            }
+        } else {
+            super::pages::remove(&p1);
+        }
+        doc.s1_last_s0 = s0_data;
+        // Lane REOPEN-2: the S₁ stored last is kept when it is still the
+        // one: the same page checkpoint, which no run since reached (an
+        // edit after it, the usual case: S₁ is a few pages before the
+        // viewport), over the same S₀ file, its font map file there.
+        let target = doc.session.s1_target(v);
+        let last = doc.s1_last.take();
+        if let (Some(l), Ok((k, _))) = (last, &target) {
+            if l.page == *k
+                && l.page <= touched
+                && l.total == total
+                && Some(l.s0_data) == s0_data
+                && map_there(l.map)
+                && p1.is_file()
+            {
+                doc.s1_last = last;
+                maps_used.push(l.map);
+                *doc.s1_saved.lock().unwrap() = Some(Ok(l.page));
+                super::s1::remove_maps_except(&p1, &maps_used);
+                let said = format!(
+                    "flashtex-host: {}",
+                    obj([
+                        ("saved_s1", js(p1.display().to_string())),
+                        ("page", Json::Int(l.page as i64)),
+                        ("bytes", Json::Int(0)),
+                        ("kept", Json::Bool(true)),
+                    ])
+                );
+                // (said once the rungs this save wrote are, as S₁'s own
+                // write says it)
+                if lean {
+                    server::say(&said);
+                } else {
+                    super::s0write::then(Box::new(move |_, _| server::say(&said)));
+                }
+                return;
+            }
         }
         let t = Instant::now();
-        let r = doc.session.prepare_s1(v, &p0.to_string_lossy());
+        let r = match target {
+            Ok(_) => doc.session.prepare_s1(v, &p0.to_string_lossy()),
+            Err(e) => Err(e),
+        };
         let engine_ms = (t.elapsed().as_secs_f64() * 1e4).round() / 10.0;
         let saved = doc.s1_saved.clone();
         *saved.lock().unwrap() = Some(r.as_ref().map(|x| x.0).map_err(|e| e.clone()));
-        let (page, image) = match r {
+        let (page, _, image, map) = match r {
             Ok(x) => x,
             Err(e) => {
-                // (a stored S₁ for another state is refused when opened)
+                // (a stored S₁ for another state is refused when opened;
+                // its font map file stays with it)
+                if let Some(h) = super::s1::file_map_hash(&p1) {
+                    maps_used.push(h);
+                }
+                super::s1::remove_maps_except(&p1, &maps_used);
                 eprintln!("flashtex-host: no S1: {e}");
                 server::say(&format!(
                     "flashtex-host: {}",
@@ -2120,6 +2596,19 @@ impl Engine {
                 return;
             }
         };
+        store_map(&map, &mut maps_used);
+        // (and the one the S₁ there names, until the write below replaces
+        // it: a crash before then leaves that S₁ whole)
+        if let Some(h) = super::s1::file_map_hash(&p1) {
+            maps_used.push(h);
+        }
+        super::s1::remove_maps_except(&p1, &maps_used);
+        doc.s1_last = s0_data.map(|s0_data| S1Last {
+            page,
+            total,
+            s0_data,
+            map: map.hash,
+        });
         let shown = p1.display().to_string();
         let done: super::s0write::Done = Box::new(move |r, write_s| match r {
             Ok((bytes, _)) => server::say(&format!(

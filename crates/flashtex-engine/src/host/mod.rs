@@ -35,6 +35,7 @@ pub mod diag;
 pub mod export_stage;
 pub mod external;
 pub mod macho;
+pub mod pages;
 mod passes;
 pub mod passreport;
 mod resident;
@@ -1244,6 +1245,11 @@ pub struct S0Image {
     /// Keep the chunks that are all zero too (S₁'s, which are written over
     /// S₀'s: `s1`); S₀'s space starts zero, and leaves them out.
     all: bool,
+    /// Lane REOPEN-2: the chunks back to back after the header (S₁'s and a
+    /// ladder's rungs, whose chunks a reopen copies, never maps: `s1`),
+    /// not in whole `S0_PAGE` pages (an S₁ of 2,375 scattered chunks took
+    /// 5.1 MB of pages for 2.4 MB of chunks). The list of pages is empty.
+    dense: bool,
 }
 
 /// A buffer of its own pages (`os::alloc_zeroed`), given back to the system
@@ -1326,10 +1332,11 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
         .ok_or("the terminal is shorter than at S0")?
         .to_vec();
     let view = g.arena.view_at(id)?;
-    // The display list's side table (changes/displaylist.ch) is left out,
-    // as it always was: its entries name source spans of this process
-    // (`crate::displaylist`), which a new process numbers afresh. Nodes
-    // made before S₀ are restored without a source span.
+    // The display list's side table (changes/displaylist.ch) is left out
+    // of the space: its entries name source spans of this process
+    // (`crate::displaylist`), which a new process numbers afresh. It goes
+    // by place instead (v16, `displaylist::SidePlaces`), so that the nodes
+    // made before S₀ keep their source spans.
     let side = g
         .arena
         .regions
@@ -1356,6 +1363,9 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
         .map(|c| c as u32)
         .collect();
     let mut data = Scratch::zeroed(chunks.len() * CHUNK_BYTES);
+    // (the side table's nonzero entries, which the space leaves out: by
+    // place, `displaylist::SidePlaces`)
+    let mut side_words: Vec<(u32, u64)> = vec![];
     for (to, &c) in data
         .as_chunks_mut::<CHUNK_BYTES>()
         .0
@@ -1365,6 +1375,15 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
         let c = c as usize;
         to.copy_from_slice(view.chunk(c));
         let (lo, hi) = (c * CHUNK_BYTES, (c + 1) * CHUNK_BYTES);
+        if hi > side.start && lo < side.end {
+            let (a, b) = (side.start.max(lo), side.end.min(hi));
+            for (k, w) in to[a - lo..b - lo].as_chunks::<8>().0.iter().enumerate() {
+                let v = u64::from_ne_bytes(*w);
+                if v != 0 {
+                    side_words.push((((a - side.start) / 8 + k) as u32, v));
+                }
+            }
+        }
         for z in [&side, &seen, &rs_on] {
             if hi > z.start && lo < z.end {
                 to[z.start.max(lo) - lo..z.end.min(hi) - lo].fill(0);
@@ -1401,12 +1420,14 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
     // shadings), which a process that opens S₀ never writes and its pages
     // draw (`displaylist::KeptForm`).
     let forms = crate::displaylist::kept_forms_at(id);
+    let side_places = crate::displaylist::side_places(side_words.into_iter());
     let tail: Encode = Box::new(move |head: &mut Vec<u8>| {
         sites.enc(head);
         opens.enc(head);
         sizes.0.enc(head);
         sizes.1.enc(head);
         forms.enc(head);
+        side_places.enc(head);
     });
     Ok(S0Image {
         head,
@@ -1414,6 +1435,7 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
         chunks,
         data,
         all: false,
+        dense: false,
     })
 }
 
@@ -1438,6 +1460,7 @@ impl S0Image {
             chunks,
             data,
             all,
+            dense,
         } = self;
         tail(&mut head);
         let nonzero = |d: &[u8]| {
@@ -1458,7 +1481,10 @@ impl S0Image {
         // offset, so that a process opening S₀ maps them into its space
         // instead of copying them (`Arena::map_pages`; lane MEM-BASELINE).
         let per = (S0_PAGE / CHUNK_BYTES) as u32;
-        let mut pages: Vec<u32> = present.iter().map(|&c| c / per).collect();
+        let mut pages: Vec<u32> = match dense {
+            true => vec![],
+            false => present.iter().map(|&c| c / per).collect(),
+        };
         pages.dedup();
         pages.enc(&mut head);
         // What the file holds, by hash (`data_hash`): an S1 written over
@@ -1505,6 +1531,17 @@ impl S0Image {
             .and_then(|_| f.write_all(&head))
             .and_then(|_| f.write_all(&pad))
             .map_err(|e| gone(format!("{tmp}: {e}")))?;
+        // (dense: the present chunks, in index order, back to back)
+        if dense {
+            for (k, &i) in at.iter().enumerate() {
+                if k % 1024 == 0 && cancelled() {
+                    drop(f);
+                    return Err(gone("superseded".into()));
+                }
+                f.write_all(&data[i * CHUNK_BYTES..(i + 1) * CHUNK_BYTES])
+                    .map_err(|e| gone(format!("{tmp}: {e}")))?;
+            }
+        }
         // The pages, in index order: present chunks, zeros for the rest.
         let zero = [0u8; CHUNK_BYTES];
         let mut next = present.iter().zip(&at).peekable();
@@ -1651,6 +1688,7 @@ pub fn read_s0(
         let arena_len = u64::dec(&mut r)? as usize;
         let scalar_bytes = u64::dec(&mut r)? as usize;
         let forms = Vec::<crate::displaylist::KeptForm>::dec(&mut r)?;
+        let side_places = crate::displaylist::SidePlaces::dec(&mut r)?;
         let present = Vec::<u32>::dec(&mut r)?;
         let pages = Vec::<u32>::dec(&mut r)?;
         <[u64; 2]>::dec(&mut r)?;
@@ -1729,6 +1767,8 @@ pub fn read_s0(
         // (`restore_ext` left placeholders for the opens)
         system::truncate_opens(0);
         system::append_opens(&opens);
+        // (the side table, by place: this process's spans)
+        g.dl_side_restore(&side_places);
         let id = g.checkpoint()?;
         // (the sites just put back are S₀'s, for a later save of it)
         crate::diag::keep_sites_at(id);
@@ -1759,8 +1799,10 @@ pub fn read_s0(
 // their table, file names once, `diag::SitesSnapshot`; v12: the records
 // hold the error count, `ExtRecord::errors`; v13: the calendar day the run
 // took, `Key::day`; v14: the records hold the warning count,
-// `ExtRecord::warnings`)
-const MAGIC: &[u8] = b"flashtex S0 v14";
+// `ExtRecord::warnings`; v15: the kept forms hold what they read,
+// `KeptForm::reads`; v16: the side table by place,
+// `displaylist::SidePlaces`)
+const MAGIC: &[u8] = b"flashtex S0 v16";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).

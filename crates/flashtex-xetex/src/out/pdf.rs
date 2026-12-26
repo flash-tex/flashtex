@@ -172,6 +172,39 @@ pub(super) fn dpx_color(c: &mut Vec<u8>, v: &[f64], stroke: bool) {
     c.extend_from_slice(op);
 }
 
+/// A colour write (`pdf_dev_reset_color`) as pdfcolor.c writes it:
+/// stroke, then fill, a spot colour as its separation.
+fn dpx_write(c: &mut Vec<u8>, w: &super::doc::ColorWrite) {
+    match &w.spot {
+        Some((name, tint)) => {
+            dpx_spot(c, name, *tint, true);
+            dpx_spot(c, name, *tint, false);
+        }
+        None => {
+            dpx_color(c, &w.stroke, true);
+            dpx_color(c, &w.fill, false);
+        }
+    }
+}
+
+/// pdfcolor.c's `pdf_color_to_string` of a spot colour: ` /NAME CS
+/// tint SC` (stroke) or ` /NAME cs tint sc`.
+pub(super) fn dpx_spot(c: &mut Vec<u8>, name: &[u8], tint: f64, stroke: bool) {
+    let (cs, sc): (&[u8], &[u8]) = if stroke {
+        (b"CS", b"SC")
+    } else {
+        (b"cs", b"sc")
+    };
+    c.extend_from_slice(b" /");
+    c.extend_from_slice(name);
+    c.push(b' ');
+    c.extend_from_slice(cs);
+    c.push(b' ');
+    c.extend_from_slice(fmt_g((tint / 0.001 + 0.5).floor() * 0.001).as_bytes());
+    c.push(b' ');
+    c.extend_from_slice(sc);
+}
+
 /// `doc_fill_page_background`: `pdf_dev_gsave`, the colour
 /// (`pdf_dev_set_nonstrokingcolor`), `pdf_dev_rectfill` of the page's
 /// MediaBox, `pdf_dev_grestore`; then the newline `pdf_doc_finish_page`
@@ -926,14 +959,12 @@ impl<'a> Writer<'a> {
             let mut writes = b.sup.color_writes.iter().enumerate().peekable();
             for o in &b.sup.dpx {
                 while let Some((_, w)) = writes.next_if(|&(k, _)| k < o.cw) {
-                    dpx_color(&mut content, &w.stroke, true);
-                    dpx_color(&mut content, &w.fill, false);
+                    dpx_write(&mut content, w);
                 }
                 content.extend_from_slice(&o.bytes);
             }
             for (_, w) in writes {
-                dpx_color(&mut content, &w.stroke, true);
-                dpx_color(&mut content, &w.fill, false);
+                dpx_write(&mut content, w);
             }
             let open = b
                 .sup
@@ -944,6 +975,26 @@ impl<'a> Writer<'a> {
                 content.extend_from_slice(b" Q");
             }
             let (ox, oy) = f.origin;
+            let _ = write!(
+                Bytes(&mut d),
+                "/Type /XObject /Subtype /Form /FormType 1 /BBox [{} {} {} {}] /Matrix [1 0 0 1 {} {}] /Resources ",
+                n(ox + x0, 3),
+                n(oy + y0, 3),
+                n(ox + x1, 3),
+                n(oy + y1, 3),
+                n(-ox, 3),
+                n(-oy, 3)
+            );
+        } else if let Some((ox, oy)) = b.sup.form_ref {
+            // dvipdfmx's, as above: the content about the reference point
+            // (the display list's is about the form's origin, so it is
+            // moved there first), the box offset by it, and `/Matrix`
+            // moving it back (`pdf_doc_make_xform`)
+            if (ox, oy) != (0.0, 0.0) {
+                let mut moved = format!("1 0 0 1 {} {} cm\n", n(ox, 3), n(oy, 3)).into_bytes();
+                moved.extend_from_slice(&content);
+                content = moved;
+            }
             let _ = write!(
                 Bytes(&mut d),
                 "/Type /XObject /Subtype /Form /FormType 1 /BBox [{} {} {} {}] /Matrix [1 0 0 1 {} {}] /Resources ",
@@ -1216,7 +1267,10 @@ impl<'a> Writer<'a> {
                         // a reset that is not forced is written too
                         {
                             leave(&mut c, &mut dev, &mut in_text, &mut group, false);
-                            dpx_color(&mut c, v, stroke);
+                            match &w.spot {
+                                Some((name, tint)) => dpx_spot(&mut c, name, *tint, stroke),
+                                None => dpx_color(&mut c, v, stroke),
+                            }
                             let have = if stroke {
                                 &mut st.dpx_stroke
                             } else {
@@ -1862,7 +1916,20 @@ impl<'a> Writer<'a> {
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
                     nl!();
                     c.extend_from_slice(b"q ");
-                    write_matrix(&mut c, &off(p.matrix(*mk)));
+                    let mut m = p.matrix(*mk);
+                    // a rotated page's form has xdvipdfmx's /Matrix, which
+                    // moves the box's corner; the display list's has not
+                    // (special.rs `place_image`)
+                    if let Some(i) = doc
+                        .images
+                        .get(*id)
+                        .filter(|i| i.kind == Kind::Pdf && i.rotate != 0)
+                    {
+                        let (x, y) = (i.bbox[0], i.bbox[1]);
+                        m[4] -= x * m[0] + y * m[2];
+                        m[5] -= x * m[1] + y * m[3];
+                    }
+                    write_matrix(&mut c, &off(m));
                     let _ = write!(Bytes(&mut c), " cm /{name} ");
                     if let Some(m) = marks.as_deref_mut() {
                         m.push(Mark::place(c.len(), idx));
@@ -2069,14 +2136,15 @@ impl<'a> Writer<'a> {
         let x = match img.kind {
             Kind::Png => flashtex_pdf::images::from_png(&data),
             Kind::Jpeg => flashtex_pdf::images::from_jpeg(&data),
-            // xdvipdfmx's box (`set_bounding_box`); the placement
-            // (special.rs `place_image`) makes up for /Matrix's convention
-            // names' raw high bytes dropped, as dvipdfmx's parser drops them
+            // xdvipdfmx's box (`set_bounding_box`) and /Matrix
+            // (`set_transform_matrix`); names' raw high bytes dropped, as
+            // dvipdfmx's parser drops them
             Kind::Pdf => flashtex_pdf::images::from_pdf_page_box(
                 &data,
                 img.page.max(1) as u32,
                 Some(img.bbox),
                 flashtex_pdf::reader::HighNameBytes::Drop,
+                true,
             ),
             Kind::Bmp => unreachable!("BMP images are written above"),
         };
@@ -2439,8 +2507,11 @@ impl<'a> Writer<'a> {
         // xdvipdfmx embeds a Type 1 font converted to a bare CFF
         // (`/FontFile3 /Subtype /Type1C`): t1_load.c, type1.c, t1_char.c
         let mut warn = Vec::new();
-        let l =
-            super::type1c::load(&r.program, &mut warn).map_err(|e| format!("{ps_name}: {e}"))?;
+        let l = match &self.doc.fonts.cache {
+            Some(c) => (*c.type1(&r.program)).clone(),
+            None => super::type1c::load(&r.program, &mut warn),
+        }
+        .map_err(|e| format!("{ps_name}: {e}"))?;
         let (cap_height, ascent, descent) = l
             .vertical_metrics(&mut warn)
             .map_err(|e| format!("{ps_name}: {e}"))?;
@@ -7517,11 +7588,12 @@ mod tests {
             text.contains(" q 1 0 0 1 72 720 cm 0 G 0 g q /Fm0 Do Q Q\n"),
             "{text}"
         );
-        // page 2 too: the form's own box is 20 pt by 10 pt
+        // page 2 too: the form's own box is 20 pt by 10 pt, about its
+        // reference point (here the origin) as `pdf_doc_make_xform` writes it
         assert_eq!(text.matches(" q /Fm0 Do Q").count(), 2, "{text}");
         let bbox = text.find("/BBox").expect("the form");
         assert!(
-            text[bbox..].starts_with("/BBox [0 0 19.92528 9.96264]"),
+            text[bbox..].starts_with("/BBox [0 0 19.925 9.963] /Matrix [1 0 0 1 0 0]"),
             "{}",
             &text[bbox..bbox + 40]
         );

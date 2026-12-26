@@ -136,6 +136,102 @@ const FAKEBOLD_EXPECTED: &str = concat!(
     " BT /F1 9.9626 Tf 5.23 -10.122 Td[<0022>]TJ ET Q\n",
 );
 
+/// A page with `/Rotate 90` and its box at the origin, put under
+/// `pdf:btrans` (graphicx's `angle` with a rotated poster, as
+/// texproposal's): its form's `/Matrix` is xdvipdfmx's, so it is put as
+/// dvipdfmx puts it, ` q`, the fitted matrix about the point, ` /Fm0 Do Q`.
+/// The writer used to put any rotated page as the display list reads it
+/// (the transformation folded into one `cm`). TeX Live 2026's xetex +
+/// xdvipdfmx (`-z 0`, MacTeX 2026, 2026-12-25) for this input and
+/// [`rotated_pdf`], at A4's origin.
+const ROTATED_PDF_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{A\special{pdf:btrans rotate 90}\special{pdf:image width 20bp (r.pdf)}\special{pdf:etrans}A}
+\end
+"#;
+
+const ROTATED_PDF_EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g BT /F1 9.9626 Tf 0 -10.122 Td[<001b>]TJ ET",
+    " q 0 1 -1 0 -4.892 -15.352 cm q 2 0 0 2 5.23 -10.122 cm /Fm0 Do Q Q 0 G 0 g",
+    " BT /F1 9.9626 Tf 5.23 -10.122 Td[<001b>]TJ ET Q\n",
+);
+
+/// A one-page PDF, 20 by 10 bp at the origin, `/Rotate 90`.
+fn rotated_pdf() -> Vec<u8> {
+    rotated_pdf_at("0 0 20 10", 90, "0 0 m 20 10 l S")
+}
+
+/// A rotated page 20 by 10 bp, its box away from the origin.
+const ROTATED_AWAY_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{A\special{pdf:btrans rotate 90}\special{pdf:image width 20bp (r90.pdf)}\special{pdf:etrans}A\special{pdf:image width 20bp (r180.pdf)}A\special{pdf:image width 20bp (r270.pdf)}}
+\end
+"#;
+
+const ROTATED_AWAY_EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g BT /F1 9.9626 Tf 0 -10.122 Td[<001b>]TJ ET",
+    " q 0 1 -1 0 -4.892 -15.352 cm q 1.17647 0 0 1.17647 5.23 -10.122 cm /Fm0 Do Q Q 0 G 0 g",
+    " BT /F1 9.9626 Tf 5.23 -10.122 Td[<001b>]TJ ET q 1 0 0 1 10.461 -10.122 cm /Fm1 Do Q",
+    " BT /F1 9.9626 Tf 10.461 -10.122 Td[<001b>]TJ ET q 1.17647 0 0 1.17647 15.691 -10.122 cm /Fm2 Do Q Q\n",
+);
+
+/// A one-page PDF with the box `media`, `/Rotate rotate` and `content`.
+fn rotated_pdf_at(media: &str, rotate: u32, content: &str) -> Vec<u8> {
+    let page = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [{media}] /Rotate {rotate} /Resources << >> /Contents 4 0 R >>"
+    );
+    let stream = format!(
+        "<< /Length {} >>\nstream\n{content}\nendstream",
+        content.len()
+    );
+    let objs: [&[u8]; 4] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        page.as_bytes(),
+        stream.as_bytes(),
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+/// A spot colour on the colour stack (`color push spot NAME TINT`, as
+/// xespotcolor pushes one): written as pdfcolor.c writes it, ` /NAME CS
+/// tint SC /NAME cs tint sc`, at every reset, so a rule under it is in the
+/// spot colour. The writer did not read the colour, so it pushed nothing
+/// and the rule was black. TeX Live 2026's xetex + xdvipdfmx (`-z 0`,
+/// MacTeX 2026, 2026-12-25) for this input, at A4's origin.
+const SPOT_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{\special{color push spot Blue 0.5}\vrule width 10bp height 5bp\special{color push gray 0}A\special{color pop}%
+\special{color pop}A}
+\end
+"#;
+
+const SPOT_EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g /Blue CS 0.5 SC /Blue cs 0.5 sc q 0 -13.27 10 8.148 re f Q",
+    " 0 G 0 g BT /F1 9.9626 Tf 10 -10.122 Td[<001b>]TJ ET /Blue CS 0.5 SC /Blue cs 0.5 sc",
+    " 0 G 0 g BT /F1 9.9626 Tf 15.23 -10.122 Td[<001b>]TJ ET Q\n",
+);
+
 /// A render mode set by a literal (`1 Tr`, as styleitems' outlined item
 /// labels under pgf's `pdf:bcontent`): the literal's bytes set it and
 /// dvipdfmx writes its glyphs as any others, in its own user space. The
@@ -356,6 +452,30 @@ fn a_reserved_name_never_made_is_null() {
     assert_eq!(pdf.resolve(fm), &flashtex_pdf::reader::Obj::Null);
 }
 
+/// An image is one XObject for each name as the special wrote it and page
+/// as given (`pdf_ximage_findresource`), not one for each file: `a.png`
+/// and `./a.png` are two, and `page 0` is not the page a `pdf:image`
+/// without `page` takes (1). TeX Live 2026's xetex + xdvipdfmx draw this
+/// page with `/Im0`, `/Im1`, `/Im0`, `/Im2`. The writer keyed images by
+/// the file found and took page 0 for page 1: it drew the fourth with
+/// `/Im0`, and with the kpathsea resolver (which finds both names as
+/// `./a.png`) the second too.
+const IMAGE_IDENT_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\shipout\hbox{\special{pdf:image width 10bp (a.png)}\special{pdf:image width 10bp (./a.png)}%
+\special{pdf:image width 10bp (a.png)}\special{pdf:image width 10bp page 0 (a.png)}}
+\end
+"#;
+
+#[test]
+fn an_image_is_one_for_each_name_as_written() {
+    let content = page_content("imgident", IMAGE_IDENT_INPUT);
+    let drawn: Vec<&str> = content
+        .split_whitespace()
+        .filter(|w| w.starts_with("/Im"))
+        .collect();
+    assert_eq!(drawn, ["/Im0", "/Im1", "/Im0", "/Im2"], "{content}");
+}
+
 /// Forms made only of specials' operators (as pgf's shadings are) are
 /// written as xdvipdfmx writes them: the colour in effect when the form
 /// began, then the operators as on a page, in the page's user space; the
@@ -458,6 +578,32 @@ fn a_form_begun_inside_bcontent_is_about_its_origin() {
     );
 }
 
+/// A form holding text and a rule (one the display list writes, not made
+/// only of specials' operators) is about its reference point too: its
+/// `/BBox` offset by that point and `/Matrix` moving it to the origin, as
+/// TeX Live 2026's xetex + xdvipdfmx write them for this input. Its
+/// content is the display list's, moved to that point first (`cm`). It
+/// used to have the box at the origin and no `/Matrix`, which
+/// tools/xetex-pdfparity counts as a form missing and one extra.
+const TEXT_FORM_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{\kern3pt\special{pdf:bxobj @t width 20bp height 10bp depth 2bp}A\vrule width 4bp height 3bp\special{pdf:exobj}%
+A\special{pdf:uxobj @t}}
+\end
+"#;
+
+#[test]
+fn a_form_holding_text_is_about_its_reference_point() {
+    let forms = form_boxes("textform", TEXT_FORM_INPUT);
+    let (bbox, matrix, content) = &forms["Fm0"];
+    assert_eq!(bbox, &[2.989, -12.122, 22.989, -0.122]);
+    assert_eq!(matrix, &[1.0, 0.0, 0.0, 1.0, -2.989, 10.122]);
+    assert!(
+        content.starts_with("1 0 0 1 2.989 -10.122 cm\n"),
+        "{content}"
+    );
+}
+
 /// A form of specials with colour specials in it (pgf's pictures boxed by
 /// pdfbase, as biblatex-ext's): each colour push and pop, and
 /// `pdf:econtent`, writes the colour stack's top into the form
@@ -484,6 +630,54 @@ const COLOUR_FORM_EXPECTED: [FormOut; 1] = [(
     ),
 )];
 
+/// An empty form (powerdot's widget appearance, `pdf:bxobj` then
+/// `pdf:exobj`): its box about the special's point, which `/Matrix` moves
+/// to the origin, at any `\mag`. The writer wrote it as `[0 0 w h]` with
+/// no `/Matrix`. TeX Live 2026's xetex + xdvipdfmx (`-z 0`, MacTeX 2026,
+/// 2026-12-25) for this input, at `\mag` 2000 and 1000 alike.
+const EMPTY_FORM_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2 \mag=2000
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\shipout\hbox{\kern-30bp\raise40bp\hbox{\special{pdf:bxobj @f width 1.0pt height 1.0pt depth 0.0pt}\special{pdf:exobj}}\special{pdf:uxobj @f}}
+\end
+"#;
+
+const EMPTY_FORM_EXPECTED: [FormOut; 1] = [(
+    "Fm0",
+    [-30.0, 0.0, -29.004, 0.996],
+    [1.0, 0.0, 0.0, 1.0, 30.0, 0.0],
+    " 0 G 0 g",
+)];
+
+#[test]
+fn an_empty_form_is_about_its_point_as_xdvipdfmx_writes_it() {
+    check_forms("emptyform2000", EMPTY_FORM_INPUT, &EMPTY_FORM_EXPECTED);
+    check_forms(
+        "emptyform1000",
+        &EMPTY_FORM_INPUT.replace("\\mag=2000", ""),
+        &EMPTY_FORM_EXPECTED,
+    );
+}
+
+/// A spot colour pushed inside a form made only of specials: written in
+/// the form as pdfcolor.c writes it, as on a page. TeX Live 2026's xetex +
+/// xdvipdfmx (`-z 0`, MacTeX 2026, 2026-12-25) for this input.
+const SPOT_FORM_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\shipout\hbox{\special{pdf:bxobj @f width 10bp height 10bp}\special{color push spot Blue 0.5}\special{pdf:code 0 0 m 5 5 l S}\special{color pop}\special{pdf:exobj}\special{pdf:uxobj @f}}
+\end
+"#;
+
+const SPOT_FORM_EXPECTED: [FormOut; 1] = [(
+    "Fm0",
+    [0.0, 0.0, 10.0, 10.0],
+    [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    " 0 G 0 g /Blue CS 0.5 SC /Blue cs 0.5 sc 0 0 m 5 5 l S 0 G 0 g",
+)];
+
+#[test]
+fn a_spot_colour_in_a_form_is_written_as_xdvipdfmx_writes_it() {
+    check_forms("spotform", SPOT_FORM_INPUT, &SPOT_FORM_EXPECTED);
+}
+
 #[test]
 fn a_form_with_colour_specials_is_written_as_xdvipdfmx_writes_it() {
     check_forms("colourform", COLOUR_FORM_INPUT, &COLOUR_FORM_EXPECTED);
@@ -492,6 +686,21 @@ fn a_form_with_colour_specials_is_written_as_xdvipdfmx_writes_it() {
 /// Each form of `expected` among the first page's XObjects of `input`:
 /// its `/BBox`, `/Matrix` and content stream.
 fn check_forms(tag: &str, input: &str, expected: &[FormOut]) {
+    let forms = form_boxes(tag, input);
+    for &(name, bbox, matrix, content) in expected {
+        let (b, m, c) = forms.get(name).unwrap_or_else(|| panic!("no {name}"));
+        assert_eq!(b, &bbox, "{name}'s /BBox");
+        assert_eq!(m, &matrix, "{name}'s /Matrix");
+        assert_eq!(c, content, "{name}'s content");
+    }
+}
+
+/// The first page's XObjects of `input` by name: each one's `/BBox`,
+/// `/Matrix` and content stream.
+fn form_boxes(
+    tag: &str,
+    input: &str,
+) -> std::collections::HashMap<String, (Vec<f64>, Vec<f64>, String)> {
     let bytes = pdf_bytes(tag, input);
     let pdf = PdfFile::parse(&bytes).unwrap();
     let pages = pdf.pages().unwrap();
@@ -510,23 +719,72 @@ fn check_forms(tag: &str, input: &str, expected: &[FormOut]) {
             .map(|v| v.as_number().unwrap().parse().unwrap())
             .collect()
     };
-    for &(name, bbox, matrix, content) in expected {
-        let f = xo.get(name).unwrap_or_else(|| panic!("no {name}"));
-        let d = pdf.resolve(f).as_dict().unwrap();
-        assert_eq!(nums(pdf.get(d, "BBox")), bbox, "{name}'s /BBox");
-        assert_eq!(nums(pdf.get(d, "Matrix")), matrix, "{name}'s /Matrix");
-        let data = pdf.decode_stream(f).unwrap();
-        assert_eq!(
-            String::from_utf8(data).unwrap(),
-            content,
-            "{name}'s content"
-        );
-    }
+    xo.iter()
+        .map(|(name, f)| {
+            let d = pdf.resolve(f).as_dict().unwrap();
+            let data = pdf.decode_stream(f).unwrap();
+            (
+                name.to_string(),
+                (
+                    nums(pdf.get(d, "BBox")),
+                    nums(pdf.get(d, "Matrix")),
+                    String::from_utf8_lossy(&data).into_owned(),
+                ),
+            )
+        })
+        .collect()
 }
 
 #[test]
 fn a_literals_restore_restores_the_text_render_mode() {
     assert_eq!(page_content("fakebold", FAKEBOLD_INPUT), FAKEBOLD_EXPECTED);
+}
+
+/// Rotated pages whose box is away from the origin (`[5 7 25 17]`, at
+/// 90, 180 and 270 degrees): their forms' `/Matrix` is pdfdoc.c's
+/// `set_transform_matrix` (`[0 -1 1 0 -2 32]`, `[-1 0 0 -1 30 24]`,
+/// `[0 1 -1 0 22 2]`) and each is put as dvipdfmx puts it. TeX Live 2026
+/// xetex + xdvipdfmx (`-z 0`, MacTeX 2026, 2026-12-25) for this input, at
+/// A4's origin. The writer wrote flashtex_pdf's `/Matrix` (less the box's
+/// corner) and put such a page as the display list reads it.
+#[test]
+fn a_rotated_page_away_from_the_origin_is_put_as_xdvipdfmx_puts_it() {
+    let bytes = pdf_bytes("rotated-away", ROTATED_AWAY_INPUT);
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    let pages = pdf.pages().unwrap();
+    let content = String::from_utf8(pdf.page_content(pages[0]).unwrap()).unwrap();
+    assert_eq!(content, ROTATED_AWAY_EXPECTED);
+    let xo = pdf
+        .page_attr(pages[0], "Resources")
+        .and_then(|r| r.as_dict())
+        .and_then(|r| pdf.get(r, "XObject"))
+        .and_then(|x| x.as_dict())
+        .unwrap();
+    let matrix = |name: &str| -> Vec<String> {
+        let d = pdf.resolve(&xo[name]).as_dict().unwrap();
+        pdf.get(d, "Matrix")
+            .and_then(|m| m.as_array())
+            .unwrap()
+            .iter()
+            .map(|v| v.as_number().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(matrix("Fm0"), ["0", "-1", "1", "0", "-2", "32"]);
+    assert_eq!(matrix("Fm1"), ["-1", "0", "0", "-1", "30", "24"]);
+    assert_eq!(matrix("Fm2"), ["0", "1", "-1", "0", "22", "2"]);
+}
+
+#[test]
+fn a_rotated_page_at_the_origin_is_put_as_xdvipdfmx_puts_it() {
+    assert_eq!(
+        page_content("rotated-pdf", ROTATED_PDF_INPUT),
+        ROTATED_PDF_EXPECTED
+    );
+}
+
+#[test]
+fn a_spot_colour_is_written_as_xdvipdfmx_writes_it() {
+    assert_eq!(page_content("spot", SPOT_INPUT), SPOT_EXPECTED);
 }
 
 #[test]
@@ -587,6 +845,14 @@ fn pdf_bytes(tag: &str, input: &str) -> Vec<u8> {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/mac/Fonts/lmmono10-regular.otf");
     std::fs::copy(&font, dir.join("lmmono10-regular.otf")).unwrap();
     std::fs::write(dir.join("a.png"), PNG).unwrap();
+    std::fs::write(dir.join("r.pdf"), rotated_pdf()).unwrap();
+    for r in [90, 180, 270] {
+        std::fs::write(
+            dir.join(format!("r{r}.pdf")),
+            rotated_pdf_at("5 7 25 17", r, "5 7 m 25 17 l S"),
+        )
+        .unwrap();
+    }
     std::fs::write(dir.join("e.tex"), input).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
         .current_dir(&dir)

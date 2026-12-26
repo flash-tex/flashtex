@@ -236,6 +236,19 @@ final class ProjectWindows {
         entries.first(where: { $0.id == id })?.model.closeActiveTab() ?? false
     }
 
+    /// File › Close from the menu (#3047): what ⌘W does (`closeActiveTab`
+    /// first, from the key monitor), else `window` closes as AppKit's own
+    /// Close would (`performClose:`, which asks `shouldClose` about unsaved
+    /// text). The menu item used to send `performClose:` straight away, so
+    /// choosing it closed the whole window, and with one window quit the
+    /// app, while the key closed only the tab. The key monitor stays: it
+    /// sees ⌘W before any menu, also while the app is in the background.
+    func closeCommand(in window: NSWindow?) {
+        guard let window else { return }
+        if let e = entries.first(where: { $0.window === window }), closeActiveTab(e.id) { return }
+        window.performClose(nil)
+    }
+
     /// Window `id` closed: its model (and so its engine session and host) is
     /// let go. While the app quits the list is kept as it was, for the next launch.
     func closed(_ id: ProjectWindowID) {

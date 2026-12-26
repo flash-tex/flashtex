@@ -385,7 +385,10 @@ final class ShellModel {
         // and here when the set of documents changes (texts set after the rows,
         // a document opened): not at each reply while typing.
         didSet {
-            if Set(problemsLines.texts.keys) != Set(compiledDocuments.keys) { problemsLines = problems.lines(over: compiledDocuments) }
+            // (The labels also hold the unopened files' texts, ProblemsModel.unopenedTexts.)
+            if Set(problemsLines.texts.keys) != Set(compiledDocuments.keys).union(problems.unopenedTexts.keys) {
+                problemsLines = problems.lines(over: compiledDocuments)
+            }
         }
     }
 

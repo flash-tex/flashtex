@@ -1,8 +1,9 @@
-//! Builds TeX Live 2026's FreeType 2.14.1 (third_party/freetype) and HarfBuzz
-//! 12.3.2 (third_party/harfbuzz), both unmodified, with the configuration TeX
-//! Live's build uses (libs/freetype2/Makefile.am, libs/harfbuzz/Makefile.am
-//! and configure.ac at texlive-2026.1). Every define and flag is listed, with
-//! its source, in the two READMEs; the summary is:
+//! Builds TeX Live 2026's FreeType 2.14.1 (third_party/freetype), HarfBuzz
+//! 12.3.2 (third_party/harfbuzz) and Graphite2 1.3.14 (third_party/graphite2),
+//! all unmodified, with the configuration TeX Live's build uses
+//! (libs/freetype2/Makefile.am, libs/harfbuzz/Makefile.am,
+//! libs/graphite2/Makefile.am and their configure.ac at texlive-2026.1). Every
+//! define and flag is listed, with its source, in the READMEs; the summary is:
 //!
 //! * FreeType: TeX Live runs FreeType's own `builds/unix` configure with
 //!   `--disable-shared --without-bzip2 --without-brotli --without-harfbuzz
@@ -15,15 +16,21 @@
 //!   `-std=c99 -O2 -fvisibility=hidden`.
 //! * HarfBuzz: TeX Live compiles `src/harfbuzz.cc` (the amalgamation) and the
 //!   subsetter sources with `-DHAVE_CONFIG_H -DHB_NO_MT -DHAVE_FALLBACK=1`
-//!   (here without `HB_NO_MT`: see `harfbuzz::build`),
+//!   and Graphite2's `-I<include> -DGRAPHITE2_STATIC` (`HAVE_GRAPHITE2` is
+//!   in its `config.h`; here without `HB_NO_MT`: see `harfbuzz::build`),
 //!   `-O2 -fno-rtti -fno-exceptions -fvisibility=hidden
 //!   -fvisibility-inlines-hidden`, against configure's `config.h`
 //!   (config/harfbuzz/config.h here) and `hb-version.h` (generated below from
 //!   `src/hb-version.h.in`, as `config.status` does). The subsetter is
 //!   vendored but not compiled: XeTeX never calls it.
 //!
-//! Both are compiled at `-O2` whatever the cargo profile, as TeX Live does.
-//! Graphite2 (which TeX Live links into HarfBuzz) comes with phase S2.
+//! * Graphite2: TeX Live compiles the 28 files of [`graphite2::SOURCES`] with
+//!   `-DGRAPHITE2_STATIC -DGRAPHITE2_NSEGCACHE -DGRAPHITE2_NTRACING`, the
+//!   direct-threaded virtual machine (`direct_machine.cpp`, configure's
+//!   `DIRECT_TYPE` for GCC and clang) and `FileFace.cpp` (`WITH_FILEFACE`),
+//!   at `-O2`; HarfBuzz's `hb-graphite2.cc` calls it.
+//!
+//! All are compiled at `-O2` whatever the cargo profile, as TeX Live does.
 
 use std::path::{Path, PathBuf};
 
@@ -54,6 +61,7 @@ fn main() {
 
     let ft_src = third_party.join("freetype/freetype-src");
     let hb_src = third_party.join("harfbuzz/harfbuzz-src");
+    let gr_src = third_party.join("graphite2/graphite2-src");
     let ft_conf = out.join("freetype-config");
     let hb_conf = out.join("harfbuzz-config");
     freetype::configure(&ft_src, &ft_conf);
@@ -62,11 +70,17 @@ fn main() {
     // HarfBuzz's one large translation unit dominates; FreeType's 43 files
     // compile meanwhile.
     let hb = {
-        let (hb_src, hb_conf) = (hb_src.clone(), hb_conf.clone());
-        std::thread::spawn(move || harfbuzz::build(&hb_src, &hb_conf))
+        let (hb_src, hb_conf, gr_src) = (hb_src.clone(), hb_conf.clone(), gr_src.clone());
+        std::thread::spawn(move || harfbuzz::build(&hb_src, &hb_conf, &gr_src))
     };
+    let gr = std::thread::spawn(move || graphite2::build(&gr_src));
     freetype::build(&ft_src, &ft_conf);
     let hb = hb.join().expect("HarfBuzz build thread panicked");
+    // After HarfBuzz, which calls it: a static library comes after its
+    // users on the link line (GNU ld reads each once, in order).
+    gr.join().expect("Graphite2 build thread panicked");
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=flashtex_graphite2");
     if let Some(dir) = rpath_cxx_runtime(&hb) {
         // For this crate's own targets, and (through `links` metadata,
         // DEP_FLASHTEX_XETEX_FONTLIBS_CXX_RPATH) for flashtex-xetex's, since
@@ -324,7 +338,7 @@ mod harfbuzz {
 
     /// Builds `libflashtex_harfbuzz.a` and returns its `cc::Build`, from
     /// which [`rpath_cxx_runtime`] asks the C++ compiler for its runtime.
-    pub fn build(src: &Path, conf: &Path) -> cc::Build {
+    pub fn build(src: &Path, conf: &Path, graphite2: &Path) -> cc::Build {
         println!("cargo:rerun-if-changed={}", src.display());
         let mut b = cc::Build::new();
         // DEFS, DEFAULT_INCLUDES and AM_CPPFLAGS of libs/harfbuzz/Makefile:
@@ -337,6 +351,9 @@ mod harfbuzz {
         b.cpp(true)
             .include(conf)
             .include(src.join("src"))
+            // GRAPHITE2_INCLUDES (m4/kpse-graphite2-flags.m4).
+            .include(graphite2.join("include"))
+            .define("GRAPHITE2_STATIC", None)
             .define("HAVE_CONFIG_H", None)
             .define("HAVE_FALLBACK", "1")
             .flag_if_supported("-fno-rtti")
@@ -352,6 +369,81 @@ mod harfbuzz {
         }
         b.compile("flashtex_harfbuzz");
         b
+    }
+}
+
+mod graphite2 {
+    use super::*;
+
+    /// `libgraphite2_a_SOURCES` of libs/graphite2/Makefile.am, in its order,
+    /// with `direct_machine.cpp` (`DIRECT_TYPE`: configure's `GCC` is `yes`
+    /// for GCC and clang) and `FileFace.cpp` (`WITH_FILEFACE`, always on);
+    /// `json.cpp` is left out with tracing (`WITH_TRACING` is off). MSVC,
+    /// where configure's `GCC` would be `no`, gets `call_machine.cpp`.
+    const SOURCES: &[&str] = &[
+        "src/CmapCache.cpp",
+        "src/Code.cpp",
+        "src/Collider.cpp",
+        "src/Decompressor.cpp",
+        "src/Face.cpp",
+        "src/FeatureMap.cpp",
+        "src/Font.cpp",
+        "src/GlyphCache.cpp",
+        "src/GlyphFace.cpp",
+        "src/Intervals.cpp",
+        "src/Justifier.cpp",
+        "src/NameTable.cpp",
+        "src/Pass.cpp",
+        "src/Position.cpp",
+        "src/Segment.cpp",
+        "src/Silf.cpp",
+        "src/Slot.cpp",
+        "src/Sparse.cpp",
+        "src/TtfUtil.cpp",
+        "src/UtfCodec.cpp",
+        "src/gr_char_info.cpp",
+        "src/gr_face.cpp",
+        "src/gr_features.cpp",
+        "src/gr_font.cpp",
+        "src/gr_logging.cpp",
+        "src/gr_segment.cpp",
+        "src/gr_slot.cpp",
+        "src/FileFace.cpp",
+    ];
+
+    /// Builds `libflashtex_graphite2.a`. TeX Live's AM_CPPFLAGS are
+    /// `-I<src> -I<include> -DGRAPHITE2_STATIC
+    /// -DGRAPHITE2_CUSTOM_HEADER='<config.h>' -DGRAPHITE2_NSEGCACHE
+    /// -DGRAPHITE2_NTRACING`; no source of 1.3.14 reads
+    /// `GRAPHITE2_CUSTOM_HEADER`, so its `config.h` (header checks only) is
+    /// not made. The compiler's default C++ dialect, as there (configure's
+    /// `AX_CXX_COMPILE_STDCXX([11])` adds no flag when the default has
+    /// C++11).
+    pub fn build(src: &Path) {
+        println!("cargo:rerun-if-changed={}", src.display());
+        let mut b = cc::Build::new();
+        b.cpp(true)
+            .include(src.join("src"))
+            .include(src.join("include"))
+            .define("GRAPHITE2_STATIC", None)
+            .define("GRAPHITE2_NSEGCACHE", None)
+            .define("GRAPHITE2_NTRACING", None)
+            .opt_level(2)
+            .debug(false)
+            .warnings(false)
+            .flag_if_supported("-w")
+            // The link line is printed by `main`, after HarfBuzz's.
+            .cargo_metadata(false);
+        for s in SOURCES {
+            b.file(src.join(s));
+        }
+        let machine = if b.get_compiler().is_like_msvc() {
+            "src/call_machine.cpp"
+        } else {
+            "src/direct_machine.cpp"
+        };
+        b.file(src.join(machine));
+        b.compile("flashtex_graphite2");
     }
 }
 

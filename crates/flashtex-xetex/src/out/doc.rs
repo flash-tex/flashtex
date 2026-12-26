@@ -153,6 +153,11 @@ pub struct Supplement {
     /// first, and its reference point (`pdf_doc_begin_grabbing`'s `ref_x`,
     /// `ref_y`, bp), which its `/Matrix` moves to its origin.
     pub dpx_form: Option<DpxForm>,
+    /// Any other `pdf:bxobj` form on a page at `\mag` 1000: dvipdfmx's
+    /// reference point when it began (bp). dvipdfmx draws a form's content
+    /// about that point, so its `/BBox` is offset by it and its `/Matrix`
+    /// moves it to the origin (`pdf_doc_make_xform`).
+    pub form_ref: Option<(f64, f64)>,
     /// By `RULE` item, in order: the rule as `pdf_dev_set_rule` takes it.
     pub rules: Vec<DevRule>,
     /// By the index of a `SAVE` or `RESTORE` item: the start or end of a
@@ -231,7 +236,15 @@ pub struct ColorWrite {
     pub at: usize,
     pub fill: Vec<f64>,
     pub stroke: Vec<f64>,
+    /// A spot colour on top (`spot NAME TINT`), written as dvipdfmx
+    /// writes it in place of `fill` and `stroke` (its stand-in, see
+    /// [`Doc::color_spots`]).
+    pub spot: Option<Spot>,
 }
+
+/// A spot colour of the colour stack (`color push spot NAME TINT`):
+/// its colour space's resource name and its tint.
+pub type Spot = (Vec<u8>, f64);
 
 impl Supplement {
     /// The index of `look` in [`Supplement::looks`], put there if the last
@@ -450,6 +463,9 @@ pub enum Phantom {
     Box { height: i32, depth: i32 },
 }
 
+/// A `pdf:majorversion` and a `pdf:minorversion`, each if given.
+pub type AskedVersion = (Option<u32>, Option<u32>);
+
 /// The document. A resident engine's page checkpoint keeps a copy
 /// (`crate::ckpt`): the pages and forms are shared, so a copy costs a
 /// pointer a page.
@@ -498,6 +514,9 @@ pub struct Doc {
     /// `pdf:majorversion`, `pdf:minorversion` (dvipdfmx's default 1.7 is
     /// TeX Live's `dvipdfmx.cfg`'s `V 7`).
     pub version: (u32, u32),
+    /// The first page's `pdf:majorversion` and `pdf:minorversion` as
+    /// dvipdfmx reads them (dvi.c's `dvi_scan_specials` of page 0).
+    pub version_asked: AskedVersion,
     /// dvipdfmx's colour stack: (fill, stroke). It lasts across pages.
     pub colors: Vec<(Col, Col)>,
     /// The page background (pdfdoc.c's static `bgcolor`): set by
@@ -509,6 +528,12 @@ pub struct Doc {
     /// by `color SPEC` and by `pdf:scolor` with nothing pushed; `None` is
     /// black.
     pub color_base: Option<(Col, Col)>,
+    /// By entry of [`Doc::colors`]: the spot colour it is, if one
+    /// (pdfcolor.c's `spot_color_name`). Its `Col` is a stand-in grey of
+    /// its tint for the display list, which has no spot colours.
+    pub color_spots: Vec<Option<Spot>>,
+    /// [`Doc::color_base`]'s spot colour, if one.
+    pub color_base_spot: Option<Spot>,
     pub tracking: Option<Tracking>,
     /// `dvipdfmx:catch_phantom`'s mode.
     pub phantom: Phantom,
@@ -568,6 +593,11 @@ pub struct Doc {
     pub selected: std::collections::HashSet<i32>,
     /// pdfdev.c's device fonts: one per font name and size located.
     pub dev_fonts: std::collections::HashSet<DevFont>,
+    /// spc_dvips.c's PSTricks state.
+    pub pst: super::pst::State,
+    /// specials.c's `pt_fixee`: the points `x:` transformations fix, a
+    /// stack `x:gsave` and `x:grestore` push and pop (empty: (0, 0)).
+    pub fixed_points: Vec<(f64, f64)>,
 }
 
 /// A pdfdev.c device font: `pdf_dev_locate_font`'s name (a native font's
@@ -595,6 +625,40 @@ impl Doc {
         }
     }
 
+    /// The first page's `pdf:majorversion` and `pdf:minorversion`, read
+    /// before the page (dvipdfmx.c's `dvi_scan_specials(0, ...)`): the
+    /// version for the whole document, writer and filters alike, as no
+    /// other page's and no later reading changes it (spc_pdfm.c's handlers
+    /// do nothing). PDF 1.4 to 1.7 is written (dvipdfmx's own range is 1.3
+    /// to 2.0); another minor version is reported and clamped, and a major
+    /// version other than 1 is reported.
+    pub fn ask_version(&mut self, asked: AskedVersion) {
+        self.version_asked = asked;
+        if let Some(v) = asked.0 {
+            if v != 1 {
+                self.diag(format!("pdf:majorversion {v}: PDF 1.x is written"));
+            }
+        }
+        if let Some(v) = asked.1 {
+            let m = v.clamp(4, 7);
+            if m != v {
+                self.diag(format!("pdf:minorversion {v}: PDF 1.{m} is written"));
+            }
+            self.version.1 = m;
+        }
+    }
+
+    /// The version dvipdfmx has (`pdf_get_version`), which its `D`
+    /// command's `%v` gives Ghostscript: PDF 2.0 where the first page asks
+    /// for it (the writer writes [`Doc::version`], a 1.x), else the
+    /// writer's.
+    pub fn filter_version(&self) -> (u32, u32) {
+        match self.version_asked {
+            (Some(2), Some(0)) => (2, 0),
+            _ => self.version,
+        }
+    }
+
     /// pdfcolor.c's pdf_color_push: at most `DEV_COLOR_STACK_MAX` (128)
     /// entries with the bottom one; a push beyond is ignored (`false`).
     pub fn color_push(&mut self, c: (Col, Col)) -> bool {
@@ -603,7 +667,27 @@ impl Doc {
             return false;
         }
         self.colors.push(c);
+        self.color_spots.push(None);
         true
+    }
+
+    /// [`Doc::color_push`] of a spot colour (its stand-in `c`).
+    pub fn color_push_spot(&mut self, c: (Col, Col), spot: Option<Spot>) -> bool {
+        if !self.color_push(c) {
+            return false;
+        }
+        if let Some(top) = self.color_spots.last_mut() {
+            *top = spot;
+        }
+        true
+    }
+
+    /// The colour stack's top's spot colour, if it is one.
+    pub fn color_spot(&self) -> Option<Spot> {
+        match self.colors.len() {
+            0 => self.color_base_spot.clone(),
+            n => self.color_spots.get(n - 1).cloned().flatten(),
+        }
     }
 
     /// pdfcolor.c's pdf_color_pop: the bottom entry is not popped (and
@@ -613,6 +697,7 @@ impl Doc {
             self.diag("Color stack underflow. Just ignore.".into());
             return false;
         }
+        self.color_spots.truncate(self.colors.len());
         true
     }
 
