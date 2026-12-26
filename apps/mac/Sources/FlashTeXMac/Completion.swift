@@ -4289,6 +4289,22 @@ final class CompletingTextView: NSTextView {
     /// window) already focused keeps the focus.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        takeFreeKeyboard()
+    }
+
+    /// A hidden editor has no keyboard: keys would change text nobody sees
+    /// (EditorVisibility.swift). Shown again, it takes it if nothing else has it.
+    override func becomeFirstResponder() -> Bool { !isHiddenOrHasHiddenAncestor && super.becomeFirstResponder() }
+    override func viewDidHide() {
+        super.viewDidHide()
+        if let window, window.firstResponder === self { window.makeFirstResponder(nil) }
+    }
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        takeFreeKeyboard()
+    }
+
+    private func takeFreeKeyboard() {
         guard let window, window.firstResponder === window || window.firstResponder == nil else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, let window = self.window, window.firstResponder === window || window.firstResponder == nil,
