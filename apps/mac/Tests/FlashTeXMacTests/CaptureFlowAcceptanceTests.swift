@@ -45,13 +45,13 @@ final class CaptureFlowAcceptanceTests: XCTestCase {
     }
 
     private func waitUntil(_ what: String, timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line,
-                           _ cond: @escaping @MainActor () -> Bool) async throws {
+                           state: @MainActor () -> String = { "" }, _ cond: @escaping @MainActor () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if cond() { return }
             try await Task.sleep(nanoseconds: 25_000_000)
         }
-        XCTFail("timed out after \(timeout)s waiting for \(what)", file: file, line: line)
+        XCTFail("timed out after \(timeout)s waiting for \(what) \(state())", file: file, line: line)
     }
 
     /// Attaches the real bridge with the openai-compatible provider pointed at `stub`
@@ -86,7 +86,10 @@ final class CaptureFlowAcceptanceTests: XCTestCase {
         let text = model.activeText as NSString
         let after = text.replacingCharacters(in: pending.nsRange, with: pending.text)
         model.editApplied(pending, newText: after)
-        try await waitUntil("insertion confirmed", file: file, line: line) {
+        try await waitUntil("\(captureId): insertion confirmed", file: file, line: line, state: {
+            let b = model.bridge, c = model.bridgeCaptures.first { $0.captureId == captureId }
+            return "capture: \(c.map { "\($0)" } ?? "none"); bridge: \(b?.status ?? "none"); steps: \(b?.transactionTrace ?? []); log: \(b?.log.suffix(12).joined(separator: " | ") ?? "")"
+        }) {
             model.bridgeCaptures.first { $0.captureId == captureId }?.state == .confirmed
         }
         return after
