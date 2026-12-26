@@ -47,7 +47,10 @@ fn a_missing_image_stops_the_driver_as_xdvipdfmx_stops() {
         "{err}"
     );
     assert!(!err.contains("nosuch2"), "{err}");
-    assert!(stdout.contains("Error 256 (driver return code)"), "{stdout}");
+    assert!(
+        stdout.contains("Error 256 (driver return code)"),
+        "{stdout}"
+    );
     let pdf = std::fs::read(dir.join("e.pdf")).unwrap_or_default();
     assert!(!pdf.windows(4).any(|w| w == b"%%EO"), "a PDF was written");
     let _ = std::fs::remove_dir_all(&dir);
