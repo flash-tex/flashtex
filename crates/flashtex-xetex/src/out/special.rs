@@ -2340,9 +2340,7 @@ impl<M: Metrics> Builder<'_, M> {
             self.pst_render(code);
         }
         if exec & PARSE != 0 {
-            let e = "PSTricks clipping path (pdf_copy_clip) not supported".to_string();
-            self.doc.diag(e.clone());
-            self.cur().unsupported(e, None);
+            self.pst_parse_path(code);
         }
         if exec & BEGIN_PUT != 0 {
             self.pst_begin_put(code, exec & ADD_TEMP != 0, exec & REQ_REF != 0);
@@ -2371,6 +2369,73 @@ impl<M: Metrics> Builder<'_, M> {
         if exec & PAGE_DEF != 0 || exec == 0 {
             self.pst_page_def(code);
         }
+    }
+
+    /// `spc_handler_ps_tricks_parse_path`: the path the code makes (its
+    /// ` clip` made a ` stroke `), drawn by Ghostscript and copied into the
+    /// page as a clip (`pdf_copy_clip`). Code with no ` clip` is put in
+    /// `tx@TextPathDict` with `stroke` doing nothing and waits for the next
+    /// drawing; after a drawing waiting so, the code is not used at all:
+    /// the drawing is converted with `flattenpath stroke` after it.
+    fn pst_parse_path(&mut self, code: &[u8]) {
+        let m = self.dev_matrix();
+        let mut gs_in = match self.doc.pst.gs_in.take() {
+            None => {
+                let ((x, y), _) = self.dpx_point();
+                let mut g = self.doc.pst.drawing_start(&m, x, y);
+                // (the C's strstr stops at a NUL)
+                let text = &code[..code.iter().position(|&c| c == 0).unwrap_or(code.len())];
+                let Some(k) = find(text, b" clip") else {
+                    g.extend_from_slice(b"tx@TextPathDict begin /stroke {} def\n");
+                    g.extend_from_slice(code);
+                    g.extend_from_slice(b"\nend\n");
+                    self.doc.pst.gs_in = Some(g);
+                    return;
+                };
+                g.extend_from_slice(&code[..k]);
+                g.extend_from_slice(b" stroke ");
+                // skip_white, parse_ident: the word `clip` (and what an
+                // identifier takes after it)
+                let mut i = skip_white_dpx(code, k);
+                while i < code.len()
+                    && (code[i] == 0
+                        || b"!\"#$&'*+,-.0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ\\^_`abcdefghijklmnopqrstuvwxyz|~"
+                            .contains(&code[i]))
+                {
+                    i += 1;
+                }
+                g.extend_from_slice(&code[i..]);
+                g
+            }
+            Some(mut g) => {
+                g.extend_from_slice(b"flattenpath stroke\n");
+                g
+            }
+        };
+        gs_in.extend_from_slice(b" showpage\n");
+        let content = super::pst::distill(&gs_in, self.doc.filter_version()).and_then(|path| {
+            let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
+            let pdf =
+                flashtex_pdf::reader::PdfFile::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
+            let pages = pdf.pages().map_err(|e| format!("{path}: {e}"))?;
+            let page = pages.first().ok_or_else(|| format!("{path}: no page"))?;
+            pdf.page_content(page).map_err(|e| format!("{path}: {e}"))
+        });
+        let content = match content {
+            Ok(c) => c,
+            Err(e) => {
+                self.doc.diag(e.clone());
+                self.cur().unsupported(e, None);
+                return;
+            }
+        };
+        let (bytes, failed) = super::pst::copy_clip(&content, &invert(&m));
+        if failed {
+            self.doc
+                .diag("PSTricks: Failed to parse the clipping path.".into());
+        }
+        self.dpx(&bytes);
+        self.literal(&bytes);
     }
 
     /// `spc_handler_ps_tricks_pdef`: the code added to the page's
