@@ -3086,6 +3086,83 @@ pub fn disk_hash(p: &str) -> Option<[u64; 2]> {
         .map(|d| crate::persist::hash128(&d))
 }
 
+/// `EFFECT_SEQ` when the current compile began (`commands_stale_now`): an
+/// effect numbered below it is an earlier compile's.
+static FRESH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A compile begins: every command recorded so far is an earlier
+/// compile's, run on the files as they were then
+/// ([`stale_command_before`]).
+pub fn commands_stale_now() {
+    use std::sync::atomic::Ordering::Relaxed;
+    FRESH_SEQ.store(EFFECT_SEQ.load(Relaxed), Relaxed);
+}
+
+/// The first command among the first `effects` external effects that an
+/// earlier compile ran and that is not shown to give what it gave then
+/// (`None`: there is none). A command reads what no journal lists (bibtex
+/// a `.bib`, a pipe whatever its program reads): a restore to a checkpoint
+/// taken after it keeps what it did then, where a run from scratch runs it
+/// on the files as they are now (DESIGN.md §4.5: an executed command is an
+/// L3 barrier; the preamble's make S₀ fail its key, `host::Key`). Shown to
+/// give the same: the in-process makeindex whose style lookups and reads of
+/// files the runs do not write are the same now (`ToolMemo`; the runs'
+/// own files are the restore's), and minted's `latexminted config`,
+/// `cleanconfig` and `cleantemp` (`shellmemo::kept`: what they read is
+/// the environment, and the scratch files they make and remove within the
+/// run, `ReadLog::scratch`). The clock reads and mktex's font files are
+/// left alone: a run from scratch reads another clock, and a made font is
+/// read through the journal.
+pub fn stale_command_before(effects: usize) -> Option<String> {
+    let fresh = FRESH_SEQ.load(std::sync::atomic::Ordering::Relaxed);
+    let fx = EXTERNAL_EFFECTS.lock().unwrap();
+    fx.iter()
+        .take(effects)
+        .filter(|e| e.seq < fresh && matches!(e.kind, "write18" | "pipe-in" | "pipe-out"))
+        .find_map(|e| {
+            let cmd = || String::from_utf8_lossy(&e.command).into_owned();
+            if crate::shellmemo::kept(&e.command) {
+                return None;
+            }
+            match &e.memo {
+                Some(m) => tool_inputs_changed(m).map(|why| format!("{}: {why}", cmd())),
+                None => Some(format!(
+                    "{} `{}` of an earlier compile read what no journal lists",
+                    e.kind,
+                    cmd()
+                )),
+            }
+        })
+}
+
+/// Why a memoised tool run would not read what it read (`None`: it
+/// would), but for the files the runs write.
+fn tool_inputs_changed(m: &ToolMemo) -> Option<String> {
+    for (name, found) in &m.lookups {
+        #[cfg(feature = "makeindex")]
+        let now = crate::makeindex::find_ist_now(name);
+        #[cfg(not(feature = "makeindex"))]
+        let now: Option<Vec<u8>> = None;
+        if now != *found {
+            return Some(format!(
+                "its style file {} is found elsewhere now",
+                String::from_utf8_lossy(name)
+            ));
+        }
+    }
+    for (p, h) in &m.reads {
+        if !is_own_output(p) && tool_read_hash(p) != Ok(*h) {
+            return Some(format!("{p} changed"));
+        }
+    }
+    for (p, ok) in &m.access {
+        if !is_own_output(p) && readable(p) != *ok {
+            return Some(format!("whether {p} is readable changed"));
+        }
+    }
+    None
+}
+
 /// Keep `memo` with the last external effect recorded (the command just run).
 fn memo_last_effect(memo: ToolMemo) {
     if let Some(e) = EXTERNAL_EFFECTS.lock().unwrap().last_mut() {

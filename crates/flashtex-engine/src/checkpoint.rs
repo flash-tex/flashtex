@@ -136,8 +136,11 @@ fn unrestorable(rec: &ExtRecord) -> Result<system::PutBack, String> {
     let put = rewritten_since(rec).map_err(|p| {
         format!("{p} was opened for output again since the checkpoint (and before it), its instance there not kept")
     })?;
-    match system::changed_by_command_since(rec.effects_len, rec.opens) {
-        Some(why) => Err(why),
+    if let Some(why) = system::changed_by_command_since(rec.effects_len, rec.opens) {
+        return Err(why);
+    }
+    match system::stale_command_before(rec.effects_len) {
+        Some(why) => Err(format!("{why} before it")),
         None => Ok(put),
     }
 }
