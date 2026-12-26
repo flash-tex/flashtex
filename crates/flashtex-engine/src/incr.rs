@@ -1620,10 +1620,10 @@ impl Obs {
                 keys.extend(crate::objrows::dup_touches(g, objs.as_ref(), &avl_diffs));
                 // (names put in hold string numbers of this test's old
                 // pool; past a jump that kept states of another pool they
-                // name other texts: that boundary is a touch)
-                if objs.as_ref().is_some_and(|a| a.puts_names(g)) {
-                    keys.push(crate::objrows::POOL_BREAK);
-                }
+                // name other texts: from that boundary on they go in as
+                // that pool numbers them, `objrows::translate_at`, or the
+                // boundary is a touch)
+                let names = objs.as_ref().filter(|a| a.puts_names(g));
                 keys.sort_unstable();
                 keys.dedup();
                 let recs = g.pending_lines();
@@ -1633,7 +1633,30 @@ impl Obs {
                     }
                     None => Err("renumbered objects: no record of the old checkpoint".to_string()),
                     Some(at) => {
-                        let touch = crate::objrows::first_touch(&recs, at, &rows, &keys);
+                        let mut touch = crate::objrows::first_touch(&recs, at, &rows, &keys);
+                        let mut segs = vec![];
+                        if let Some(a) = names {
+                            let end = touch.unwrap_or(recs.len());
+                            for (kb, (id, r)) in recs.iter().enumerate().take(end).skip(at + 1) {
+                                if r.objs.binary_search(&crate::objrows::POOL_BREAK).is_err() {
+                                    continue;
+                                }
+                                match crate::objrows::translate_at(g, a, *id) {
+                                    Ok(w) => segs.push((*id, w)),
+                                    Err(e) => {
+                                        if self.debug {
+                                            eprintln!(
+                                                "[incr] page {}: renumbered names past the pool \
+                                                 boundary at checkpoint {id}: {e}",
+                                                self.pages_so_far()
+                                            );
+                                        }
+                                        touch = Some(kb);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         let ok = match touch {
                             None => Ok(()),
                             Some(k) => {
@@ -1711,9 +1734,17 @@ impl Obs {
                                     );
                                 }
                             }
+                            if self.debug && !segs.is_empty() {
+                                eprintln!(
+                                    "[incr] page {}: renumbered names in {} more pool stretches",
+                                    self.pages_so_far(),
+                                    segs.len()
+                                );
+                            }
                             self.obj_jump = Some(crate::objrows::Jump {
                                 words,
                                 avl: std::mem::take(&mut avl_diffs),
+                                segs,
                             });
                             n
                         })
@@ -10931,6 +10962,14 @@ impl Session {
                     .iter()
                     .position(|&i| i == new_id)
                     .or_else(|| chain.iter().position(|&i| i == old));
+                if obs.debug {
+                    eprintln!(
+                        "[incr] pool boundary: new {new_id} at {:?}, old {old} at {:?}, marks {:?}",
+                        chain.iter().position(|&i| i == new_id),
+                        chain.iter().position(|&i| i == old),
+                        at.and_then(|a| chain.get(a + 1))
+                    );
+                }
                 if let Some(&next) = at.and_then(|a| chain.get(a + 1)) {
                     g.patch_record(next, &mut |r| {
                         if r.lines.objs.last() != Some(&crate::objrows::POOL_BREAK) {
@@ -10957,6 +10996,13 @@ impl Session {
             }
             if let Some(oj) = &obs.obj_jump {
                 g.arena.set_from(old, &oj.words)?;
+                // (each later stretch of another pool in its own numbering,
+                // from its first checkpoint on: OBJ-RENUMBER.md §10.5)
+                for (id, w) in &oj.segs {
+                    if g.arena.checkpoint_ids().contains(id) {
+                        g.arena.set_from(*id, w)?;
+                    }
+                }
                 let avl = oj.avl.clone();
                 g.patch_records_after(old, &mut |r| r.cstate.avl.put(&avl));
                 crate::pdftex::with_state(|s| s.avl.put(&avl));

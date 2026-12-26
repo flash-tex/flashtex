@@ -11987,9 +11987,10 @@ fn renumbered_objects_converge() {
             let at: usize = conv
                 .parse()
                 .unwrap_or_else(|_| panic!("{what}: no convergence: {r}"));
-            // (moving back stops at the pools' boundary, past page 6's test)
-            let by = if later == Later::NamedRow { 10 } else { 8 };
-            assert!(at <= by, "{what}: converged late: {r}");
+            // (moving back in `NamedRow` converges before the pools'
+            // boundary the first jump left, and puts the names in past it
+            // in the other pool's numbering: OBJ-RENUMBER.md §10.5)
+            assert!(at <= 8, "{what}: converged late: {r}");
             let kept = field(&r, "rerun_from");
             if matches!(
                 later,
