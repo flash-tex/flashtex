@@ -475,6 +475,7 @@ impl Globals {
         let mut t: small_number = 0; // §1824
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
+        self.rs_touch(p);
         self.begin_diagnostic();
         self.print_char(123i32);
         self.print(s);
@@ -785,6 +786,7 @@ impl Globals {
         let mut __av_mem = self.mem.view::<5000000>();
         loop {
             p = __av_mem[crate::ix::U(((self.sa_chain).wrapping_add(1i32)) as usize)].hh_lh();
+            self.rs_touch(p);
             if (__av_mem[crate::ix::U((p) as usize)].hh_b1() == level_one) {
                 {
                     if (__av_mem[crate::ix::U((p) as usize)].hh_b0() >= dimen_val_limit) {
@@ -5925,7 +5927,10 @@ impl Globals {
                                     }
                                     self.cur_val_level = (__av_mem[crate::ix::U((m) as usize)].hh_b0() / 16i32);
                                     if (self.cur_val_level < glue_val) {
-                                        self.cur_val = __av_mem[crate::ix::U(((m).wrapping_add(2i32)) as usize)].int();
+                                        {
+                                            self.rs_read(m);
+                                            self.cur_val = __av_mem[crate::ix::U(((m).wrapping_add(2i32)) as usize)].int();
+                                        }
                                     } else {
                                         self.cur_val = __av_mem[crate::ix::U(((m).wrapping_add(1i32)) as usize)].hh_rh();
                                     }
@@ -5948,7 +5953,10 @@ impl Globals {
                                                 }
                                             } else {
                                                 if (self.cur_val_level < glue_val) {
-                                                    self.cur_val = __av_mem[crate::ix::U(((self.cur_ptr).wrapping_add(2i32)) as usize)].int();
+                                                    {
+                                                        self.rs_read(self.cur_ptr);
+                                                        self.cur_val = __av_mem[crate::ix::U(((self.cur_ptr).wrapping_add(2i32)) as usize)].int();
+                                                    }
                                                 } else {
                                                     self.cur_val = __av_mem[crate::ix::U(((self.cur_ptr).wrapping_add(1i32)) as usize)].hh_rh();
                                                 }
