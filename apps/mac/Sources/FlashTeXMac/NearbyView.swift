@@ -599,7 +599,7 @@ struct NearbyFlowView: View {
                         // An unused code is replaced in place up to `maxCodeRolls`
                         // times; say so, so a late paste is not a surprise.
                         let rolled = a.rolls > 0 ? " (code \(a.rolls + 1) of \(Pairing.maxCodeRolls + 1))" : ""
-                        Text("expires in \(left) s\(rolled)").font(.callout).foregroundStyle(left <= 15 ? .red : .secondary)
+                        Text("expires in \(left) s\(rolled)").font(.callout).foregroundStyle(left <= 15 ? DS.Colors.severityError : DS.Colors.textSecondary)
                             .accessibilityLabel("Code expiry")
                             .accessibilityValue("\(left) seconds left\(rolled)")
                             .accessibilityAddTraits(.updatesFrequently)
@@ -816,7 +816,7 @@ struct PairingStepIndicator: View {
                     Text(PairingFlow.Step.shortNames[k - 1])
                         .font(.caption.weight(status == .active || status == .interrupted ? .semibold : .regular))
                         .lineLimit(1).fixedSize()
-                        .foregroundStyle(status == .pending ? .secondary : .primary)
+                        .foregroundStyle(status == .pending ? DS.Colors.textSecondary : DS.Colors.textPrimary)
                 }
                 .padding(.horizontal, DS.Space.s).padding(.vertical, DS.Space.xxs)
                 .background(status == .pending ? Color.clear : color(status).opacity(DS.State.badgeFillOpacity), in: Capsule())
@@ -841,7 +841,7 @@ struct PairingStepIndicator: View {
 
     private func color(_ s: PairingFlow.Step.Status) -> Color {
         switch s {
-        case .pending: return .secondary
+        case .pending: return DS.Colors.textSecondary
         case .active: return .accentColor
         case .done: return .green
         case .interrupted: return .orange
@@ -899,7 +899,7 @@ struct CaptureRowView: View {
         let inMemory = row.durable == false
         HStack(spacing: DS.Space.m) {
             Image(systemName: inMemory ? "tray" : "checkmark.seal")
-                .foregroundStyle(inMemory ? Color.secondary : DS.Colors.severitySuccess)
+                .foregroundStyle(inMemory ? DS.Colors.textSecondary : DS.Colors.severitySuccess)
             Text(row.captureId).font(.system(.callout, design: .monospaced))
             Text("\(row.state) · \(row.durabilityText)").font(.caption).foregroundStyle(DS.Colors.textSecondary)
             if !row.note.isEmpty {

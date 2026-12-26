@@ -513,7 +513,7 @@ struct CaptureInboxRow: View {
         case .inserted: return .green
         case .failed, .rejected: return .orange
         case .proposalReady: return .accentColor
-        default: return .secondary
+        default: return DS.Colors.textSecondary
         }
     }
 
