@@ -13,6 +13,7 @@ final class ShellSnapshotTests: XCTestCase {
     /// Pixel comparison only means something on the machine the references
     /// were recorded on; elsewhere this skips loudly (SnapshotEnvironment.swift).
     override func setUp() async throws {
+        CrashTrace.install
         try SnapshotEnvironment.requireComparableToReferences()
     }
 
