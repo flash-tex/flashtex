@@ -7601,6 +7601,9 @@ mod tests {
         )));
         body.extend(special("pdf:code Q"));
         let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        // the reader draws the page whole: not under an alpha
+        let pdf_page = [super::super::page::PDF_PAGE_ALPHA.to_string()];
+        assert_eq!(built.dl.unsupported, pdf_page);
         doc.pages.push(std::sync::Arc::new(built));
         let opts = Options {
             producer: "test".into(),

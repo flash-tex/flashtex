@@ -52,6 +52,11 @@ pub trait Metrics {
     }
 }
 
+/// An included PDF page is a form without a group (xdvipdfmx gives it
+/// none): PDF paints each of its objects with the alpha in effect, which a
+/// reader that draws the page whole cannot do (spec §4.9).
+pub const PDF_PAGE_ALPHA: &str = "an included PDF page under an alpha";
+
 /// The graphics state of the stream being built.
 #[derive(Clone, Debug)]
 pub struct GState {
@@ -117,6 +122,11 @@ impl GState {
             told_tr: 0,
             told_line: None,
         }
+    }
+
+    /// Whether something is painted here under an alpha other than 1.
+    pub fn has_alpha(&self) -> bool {
+        self.fill_alpha != 1.0 || self.stroke_alpha != 1.0
     }
 
     pub fn stroke_params(&self) -> Stroke {
@@ -2050,6 +2060,14 @@ impl<'a, M: Metrics> Builder<'a, M> {
         if let Some(d) = dict {
             f.sup.form_dict.merge(&d);
         }
+        // A transparency group (pgf's `transparency group`): the reader
+        // composites it whole, then paints it with the alpha (spec §4.9).
+        let group = f.sup.form_dict.get(b"Group").map(|g| self.doc.deref(g));
+        if let Some(s) = group.and_then(Obj::as_dict).and_then(|g| g.get(b"S")) {
+            if self.doc.deref(s).as_name() == Some(b"Transparency") {
+                f.dl.flags |= flags::GROUP;
+            }
+        }
         // Made only of specials' operators: written as dvipdfmx writes it
         // (else as the display list reads it, without those bytes).
         // (after the colours forced at its start, `begin_form`, which
@@ -2130,6 +2148,23 @@ impl<'a, M: Metrics> Builder<'a, M> {
         id
     }
 
+    /// Whether the reader can draw form `id` under an alpha other than 1: a
+    /// transparency group is painted whole, another form item by item,
+    /// unless it draws an included PDF page ([`PDF_PAGE_ALPHA`]).
+    fn form_takes_alpha(&self, id: u32, depth: usize) -> bool {
+        let Some(f) = self.doc.forms.get((id as usize).wrapping_sub(1)) else {
+            return true;
+        };
+        let pdf_page = |&i: &u32| {
+            let img = self.doc.images.get(i);
+            img.is_some_and(|i| i.kind == super::images::Kind::Pdf)
+        };
+        f.dl.flags & flags::GROUP != 0
+            || depth < 16
+                && !f.images.iter().any(pdf_page)
+                && f.forms.iter().all(|&g| self.form_takes_alpha(g, depth + 1))
+    }
+
     /// Draw form `id` (its origin) at the current point.
     pub fn draw_form(&mut self, id: u32, extra: Mat) {
         let (x, y) = self.user_point();
@@ -2137,20 +2172,22 @@ impl<'a, M: Metrics> Builder<'a, M> {
         let m = extra
             .then(&Mat::translate(x, y))
             .then(&self.cur_ref().gs.ctm);
+        let takes_alpha = !self.cur_ref().gs.has_alpha() || self.form_takes_alpha(id, 0);
         let s = self.cur();
         // What the PDF has in effect here is what the items told (the PDF is
-        // written from them). A FORM inherits the colours and the text
-        // render mode (FORM_STATE: INCOMPLETE for a client without
-        // `form-state`), not the alphas or the glyphs' line state.
+        // written from them). A FORM inherits the alphas (spec §4.9), and
+        // the colours and the text render mode (FORM_STATE: INCOMPLETE for
+        // a client without `form-state`), not the glyphs' line state.
         let g = &s.gs;
         let black = Col::black();
-        let odd = g.told_fill_alpha != 1.0 || g.told_stroke_alpha != 1.0 || g.told_line.is_some();
         let other = g.told_fill != black || g.told_stroke != black || g.told_tr != 0;
-        if odd {
+        if g.told_line.is_some() {
             s.unsupported(
-                "a form drawn with an alpha or a line state other than a new page's".into(),
+                "a form drawn with a line state other than a new page's".into(),
                 None,
             );
+        } else if g.has_alpha() && !takes_alpha {
+            s.unsupported(PDF_PAGE_ALPHA.into(), None);
         } else if other {
             s.dl.flags |= flags::FORM_STATE;
         }

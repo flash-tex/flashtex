@@ -10,7 +10,7 @@
 use super::doc::{Col, Raw};
 use super::page::{Builder, Metrics};
 use super::pdfobj::{is_delim, is_white, Obj, Parser};
-use flashtex_display_list::page::{paint, Item, Path, Seg};
+use flashtex_display_list::page::{paint, Item, Path, Seg, StreamKind};
 use flashtex_engine::displaylist::fixed::{Fx, Mat};
 
 /// A token of a content stream.
@@ -410,18 +410,29 @@ impl<M: Metrics> Builder<'_, M> {
             );
             return;
         };
+        // A form starts with the alphas where it is drawn (spec §4.9): one it
+        // sets is told, even 1 (NaN: the reader's is not known).
+        let in_form = self.cur_ref().dl.kind == StreamKind::Form;
         let mut other = false;
         for (k, v) in &d.0 {
             let v = self.doc.deref(v).clone();
             match k.as_slice() {
                 b"ca" => {
                     if let Some(a) = v.as_num() {
-                        self.cur().gs.fill_alpha = a;
+                        let s = self.cur();
+                        s.gs.fill_alpha = a;
+                        if in_form {
+                            s.gs.told_fill_alpha = f64::NAN;
+                        }
                     }
                 }
                 b"CA" => {
                     if let Some(a) = v.as_num() {
-                        self.cur().gs.stroke_alpha = a;
+                        let s = self.cur();
+                        s.gs.stroke_alpha = a;
+                        if in_form {
+                            s.gs.told_stroke_alpha = f64::NAN;
+                        }
                     }
                 }
                 b"LW" => {
@@ -519,7 +530,7 @@ mod tests {
     use super::super::doc::Doc;
     use super::super::page::tests::{page_bytes, special, NoTfm};
     use super::super::page::Builder;
-    use flashtex_display_list::page::{paint, Item};
+    use flashtex_display_list::page::{flags, paint, Item};
 
     #[test]
     fn tikz_like_paths_colours_and_alpha() {
@@ -557,5 +568,46 @@ mod tests {
             .any(|i| matches!(i, Item::StrokeColor(c) if c.0 == vec![1.0, 0.0, 0.0])));
         assert_eq!(built.dl.unsupported, vec!["a shading (sh)".to_string()]);
         assert_eq!(built.sup.raw[0].as_ref().unwrap().ops, b"/Sh sh");
+    }
+
+    /// A form is drawn under the alphas in effect (spec §4.9): one it sets
+    /// is told, even 1; pgf's `transparency group` is a GROUP.
+    #[test]
+    fn a_form_takes_the_alphas_where_it_is_drawn() {
+        let mut doc = Doc::new();
+        let mut body = Vec::new();
+        for s in [
+            "pdf:obj @gs << /half << /ca 0.5 >> /one << /ca 1 >> >>",
+            "pdf:put @resources << /ExtGState @gs >>",
+            "pdf:bxobj @f width 10pt height 10pt",
+            "pdf:put @resources << /ExtGState @gs >>",
+            "pdf:code 0 0 1 1 re f /one gs 0 0 5 5 re f",
+            "pdf:exobj",
+            "pdf:bxobj @g width 10pt height 10pt",
+            "pdf:code 0 0 5 5 re f",
+            "pdf:exobj <</Group << /S /Transparency /I false /K false>> >>",
+            "pdf:code q /half gs 0 0 5 5 re f",
+            "pdf:uxobj @f",
+            "pdf:uxobj @g",
+            "pdf:code Q",
+        ] {
+            body.extend(special(s));
+        }
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        assert_eq!(built.dl.unsupported, Vec::<String>::new());
+        assert_eq!(doc.forms.len(), 2);
+        let alphas = |f: &super::super::doc::Built| -> Vec<Item> {
+            let items = f.dl.items.iter();
+            items
+                .filter(|i| matches!(i, Item::FillAlpha(_) | Item::Path(_)))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            alphas(&doc.forms[0]),
+            [Item::Path(0), Item::FillAlpha(1.0), Item::Path(1)]
+        );
+        let group = |k: usize| doc.forms[k].dl.flags & flags::GROUP != 0;
+        assert!(!group(0) && group(1));
     }
 }
