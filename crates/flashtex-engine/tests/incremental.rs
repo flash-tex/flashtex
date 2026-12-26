@@ -1466,6 +1466,88 @@ fn a_makeindex_run_whose_inputs_repeat_is_no_barrier() {
     assert!(ind().contains("Letter "), "{}", ind());
 }
 
+/// A `\write18` in the body reads what no journal lists (lane incr-audit):
+/// page 2 runs bibtex (the engine's own, restricted mode) on an `.aux` of
+/// the project's, page 4 inputs the `.bbl` it writes, and the `.bib` it
+/// reads is edited, and nothing the engine reads. A run from scratch runs
+/// bibtex again; a restore to a checkpoint after the command kept the old
+/// `.bbl`, and with no other change the compile was "unchanged". It goes on
+/// from a checkpoint before the command (`system::stale_command_before`),
+/// and an edit before the command is still incremental.
+#[test]
+fn a_write18_of_an_earlier_compile_runs_again() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("write18-again");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str, late: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        for i in 0..60 {
+            if i == 10 {
+                s.push_str("\\immediate\\write18{bibtex -terse refs-job}\n");
+            }
+            if i == 20 {
+                s.push_str("\\makeatletter\\input{refs-job.bbl}\\makeatother\n");
+            }
+            s.push_str(&para(
+                i,
+                match i {
+                    2 => word,
+                    50 => late,
+                    _ => "lorem",
+                },
+            ));
+        }
+        s + "\\end{document}\n"
+    };
+    let bib = |title: &str| {
+        format!("@book{{k, author={{A. Author}}, title={{{title}}}, publisher={{P}}, year=2000}}\n")
+    };
+    std::fs::write(
+        dir.join("refs-job.aux"),
+        "\\citation{k}\n\\bibstyle{plain}\n\\bibdata{refs}\n",
+    )
+    .unwrap();
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..3 {
+        let r = compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[
+                ("doc.tex", &doc("lorem", "lorem")),
+                ("refs.bib", &bib("First")),
+            ],
+            "settle",
+        );
+        assert_eq!(field(&r, "status"), "0", "{r}");
+    }
+    let bbl = || std::fs::read_to_string(dir.join("refs-job.bbl")).unwrap_or_default();
+    assert!(bbl().contains("First"), "bibtex did not run: {}", bbl());
+    // the .bib alone, then with an edit after the command
+    for (title, late) in [("Second", "lorem"), ("Third", "lorme")] {
+        compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc("lorem", late)), ("refs.bib", &bib(title))],
+            &format!("the .bib edited ({title})"),
+        );
+        assert!(bbl().contains(title), "{title}: {}", bbl());
+    }
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("lorme", "lorme"))],
+        "an edit before the command",
+    );
+    assert!(r.contains("\"mode\":\"incremental\""), "{r}");
+}
+
 /// `\pdfuniformdeviate`, `\pdfnormaldeviate`, `\pdfrandomseed` and
 /// `\pdfcreationdate` come from the pinned clock and the state the
 /// checkpoints hold: incremental compiles equal from-scratch runs.
@@ -3014,6 +3096,70 @@ fn a_first_compiles_later_passes_start_at_the_aux_point() {
         "the second pass is from the format: {r}"
     );
     check_against(&e, &dir, &reference, &r, "a first compile");
+}
+
+/// The passes after the one that rewrote the `.aux` start from S₀ too, with
+/// the output directory outside the document's, as the app has it. S₀ is
+/// taken after `\document` read the `.aux`'s first line (`\relax`), and
+/// the journal keeps no text of a file outside the working directory, so
+/// every change of the `.aux` counted as a change at its first byte, which
+/// S₀ had consumed: the third pass of every first open ran from the
+/// format, preamble and all. The output is a scratch run's.
+#[test]
+fn a_first_compiles_third_pass_starts_at_s0_with_the_output_elsewhere() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let base = refs_doc("", 8);
+    let root = e.dir.join("first-third-pass");
+    let _ = std::fs::remove_dir_all(&root);
+    let (dir, out) = (root.join("src"), root.join("out"));
+    for d in [&dir, &out] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(dir.join("doc.tex"), &base).unwrap();
+    let flag = format!("-output-directory={}", out.display());
+    let mut h = Host::start_engine(&e, &dir, &[], &[&flag], &[], Stdio::null());
+    let r = h.cmd("compile");
+    drop(h);
+    assert!(
+        field(&r, "passes").parse::<usize>().unwrap_or(0) >= 3,
+        "fewer than three passes: {r}"
+    );
+    assert!(
+        r.contains("\"pass_modes\":[\"cold\", \"incremental\", \"incremental\""),
+        "a later pass is from the format: {r}"
+    );
+    let read = |ext: &str| std::fs::read(out.join(format!("doc.{ext}"))).unwrap();
+    let kept: Vec<_> = ["pdf", "aux", "log"].map(|x| (x, read(x))).into();
+    // the scratch chain in the same directories (the log names them, the
+    // PDF's `/ID` hashes the output file's name), in preview mode as the
+    // host's runs are
+    std::fs::remove_dir_all(&out).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let mut seen = vec![];
+    for _ in 0..5 {
+        seen.push(dir_state(&out));
+        let mut c = Command::new(e.fmt.join("pdftex"));
+        c.arg(&flag).args(ARGS).current_dir(&dir);
+        engine_env(&mut c, &e);
+        c.env("FLASHTEX_PREVIEW", "1");
+        c.stdin(Stdio::null()).stdout(Stdio::null());
+        c.status().unwrap();
+        if seen.contains(&dir_state(&out)) {
+            break;
+        }
+    }
+    for (ext, x) in kept {
+        let y = read(ext);
+        let (x, y) = if ext == "log" {
+            (strict_log(&x), strict_log(&y))
+        } else {
+            (x, y)
+        };
+        assert!(x == y, "doc.{ext} differs from a scratch run\n{r}");
+    }
 }
 
 /// A package that expands `\document` in the preamble and takes its body

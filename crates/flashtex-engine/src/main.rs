@@ -21,6 +21,8 @@ fn main() {
     }
     let o = flashtex_engine::cli::parse(&argv);
     system::configure(o);
+    // One run: the lookup memo would serve no later compile.
+    system::lookup_memo_off();
     #[cfg(not(feature = "tex82"))]
     flashtex_engine::host::pin_clock_from_env();
     // FLASHTEX_PREVIEW=1: the preview mode of `flashtex_engine::incr` (PDF

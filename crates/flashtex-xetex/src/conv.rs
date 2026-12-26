@@ -478,11 +478,30 @@ impl Globals {
         // is the old run's there (`out::same_doc`), building the old pages
         // again would make the old run's later documents. Then those are
         // taken over (`out::adopt_doc`), with the pages' frames, and the
-        // carried checkpoints keep the old run's documents.
+        // carried checkpoints keep the old run's documents. Where only the
+        // pages differ (an edit on them that left the rest of the document
+        // as it was: `Doc::alike`), the same holds but for those pages, and
+        // the carried checkpoints' documents get this run's pages up to `k`
+        // (`patch`).
+        let mut patch = false;
         let take_docs: Option<Vec<Arc<crate::ckpt::OutSnap>>> = op
             .out
             .as_ref()
-            .filter(|at_k| crate::out::same_doc(&out.doc, &at_k.doc))
+            .filter(|at_k| {
+                crate::out::same_doc(&out.doc, &at_k.doc)
+                    || match out.doc.alike(&at_k.doc) {
+                        Ok(()) => {
+                            patch = true;
+                            true
+                        }
+                        Err(what) => {
+                            if on() {
+                                eprintln!("[conv]   documents differ: {what}");
+                            }
+                            false
+                        }
+                    }
+            })
             .and_then(|_| {
                 c.pages[i + 1..=j]
                     .iter()
@@ -538,8 +557,14 @@ impl Globals {
             new_reads.2 as i64 - op.reads.2 as i64,
         );
         let opens_delta = new_opens as i64 - op.opens as i64;
+        // (the missfont.log notes: this run's so far, then the old run's
+        // from the convergence point on)
+        let new_missfont = flashtex_engine::system::missfont_bytes();
         let remap = |rec: &Record| -> Result<Record, String> {
             let mut r = rec.clone();
+            let mut m = new_missfont.clone();
+            m.extend_from_slice(rec.missfont.get(op.rec.missfont.len()..).unwrap_or(&[]));
+            r.missfont = m;
             for f in r.files.iter_mut() {
                 match &mut f.stream {
                     Stream::Out { path, len, prefix } => {
@@ -763,8 +788,19 @@ impl Globals {
             if let Err(e) = crate::out::adopt_doc(self, &at_l.doc, k) {
                 fail("the old document", e);
             }
+            let mine = match (patch, self.host.out.as_ref()) {
+                (true, Some(o)) => Some(o.doc.pages[..k].to_vec()),
+                _ => None,
+            };
             for (ck, s) in carried.iter_mut().zip(snaps) {
-                ck.out = Some(s);
+                ck.out = Some(match &mine {
+                    Some(pages) => {
+                        let mut s = (*s).clone();
+                        s.doc.pages[..k].clone_from_slice(pages);
+                        Arc::new(s)
+                    }
+                    None => s,
+                });
             }
             t_replay = t.elapsed().as_secs_f64() * 1e3;
         }
@@ -795,7 +831,11 @@ impl Globals {
                 "[conv]   jump: state {:.2} ms, {} pages {} {t_replay:.2} ms, their documents kept {t_snap:.2} ms",
                 t_state.as_secs_f64() * 1e3,
                 old_built.len(),
-                if adopted { "taken over" } else { "built again" }
+                match (adopted, patch) {
+                    (true, false) => "taken over",
+                    (true, true) => "taken over (pages before alike)",
+                    _ => "built again",
+                }
             );
         }
         if let Some(r) = self.host.resident.as_mut() {
