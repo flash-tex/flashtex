@@ -860,8 +860,10 @@ pub type Preempt = std::rc::Rc<dyn Fn(usize, usize) -> bool>;
 pub type Painted = std::rc::Rc<dyn Fn() -> usize>;
 
 /// `Session::set_kept_pages`'s check: the pages before the last stored
-/// checkpoint loaded, and the hash of their frames.
-pub type KeptPages = Box<dyn FnMut(usize, [u64; 2]) -> bool>;
+/// checkpoint loaded, the hash of their frames, and the engine holding
+/// that checkpoint's state (whose writer makes the kept pages' font keys
+/// again, `Globals::dl_fonts_hold`).
+pub type KeptPages = Box<dyn FnMut(usize, [u64; 2], &mut Globals) -> bool>;
 
 /// A heartbeat: (pass, pages the run shipped, the engine's state to read
 /// the file it is in from), at every page and segment checkpoint (the
@@ -1667,10 +1669,10 @@ impl Obs {
                 keys.extend(crate::objrows::dup_touches(g, objs.as_ref(), &avl_diffs));
                 // (names put in hold string numbers of this test's old
                 // pool; past a jump that kept states of another pool they
-                // name other texts: that boundary is a touch)
-                if objs.as_ref().is_some_and(|a| a.puts_names(g)) {
-                    keys.push(crate::objrows::POOL_BREAK);
-                }
+                // name other texts: from that boundary on they go in as
+                // that pool numbers them, `objrows::translate_at`, or the
+                // boundary is a touch)
+                let names = objs.as_ref().filter(|a| a.puts_names(g));
                 keys.sort_unstable();
                 keys.dedup();
                 let recs = g.pending_lines();
@@ -1680,7 +1682,30 @@ impl Obs {
                     }
                     None => Err("renumbered objects: no record of the old checkpoint".to_string()),
                     Some(at) => {
-                        let touch = crate::objrows::first_touch(&recs, at, &rows, &keys);
+                        let mut touch = crate::objrows::first_touch(&recs, at, &rows, &keys);
+                        let mut segs = vec![];
+                        if let Some(a) = names {
+                            let end = touch.unwrap_or(recs.len());
+                            for (kb, (id, r)) in recs.iter().enumerate().take(end).skip(at + 1) {
+                                if r.objs.binary_search(&crate::objrows::POOL_BREAK).is_err() {
+                                    continue;
+                                }
+                                match crate::objrows::translate_at(g, a, *id) {
+                                    Ok(w) => segs.push((*id, w)),
+                                    Err(e) => {
+                                        if self.debug {
+                                            eprintln!(
+                                                "[incr] page {}: renumbered names past the pool \
+                                                 boundary at checkpoint {id}: {e}",
+                                                self.pages_so_far()
+                                            );
+                                        }
+                                        touch = Some(kb);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         let ok = match touch {
                             None => Ok(()),
                             Some(k) => {
@@ -1758,9 +1783,17 @@ impl Obs {
                                     );
                                 }
                             }
+                            if self.debug && !segs.is_empty() {
+                                eprintln!(
+                                    "[incr] page {}: renumbered names in {} more pool stretches",
+                                    self.pages_so_far(),
+                                    segs.len()
+                                );
+                            }
                             self.obj_jump = Some(crate::objrows::Jump {
                                 words,
                                 avl: std::mem::take(&mut avl_diffs),
+                                segs,
                             });
                             n
                         })
@@ -5472,6 +5505,10 @@ pub struct Session {
     /// the host persists it again when one took it after the last save
     /// (`s0_taken`).
     s0_taken: u64,
+    /// Lane REOPEN-3: `paused_vs_changes` found the stopped run's restart
+    /// point for the change after the checkpoint it started from: it has
+    /// typeset something before the change, which a settle keeps.
+    paused_ahead: bool,
     /// Lane REOPEN-2 (`set_kept_pages`): the host's check of the pages it
     /// kept with the stored checkpoints, asked once the open loaded them;
     /// and whether it took them, so that the ladder's fills do not run.
@@ -5649,6 +5686,7 @@ impl Session {
             s1_fill_due: false,
             s1_fallback_used: false,
             s0_taken: 0,
+            paused_ahead: false,
             kept_pages: None,
             s1_fills_skipped: false,
             s1_kept_shown: false,
@@ -6238,8 +6276,8 @@ impl Session {
         // page checkpoint at every page, which the first keystroke restarts
         // at, `host::s1::LADDER_FILLS_BELOW`; a page they ship as it was
         // kept is not sent again)
-        if let Some(mut k) = self.kept_pages.take() {
-            self.s1_kept_shown = ladder && k(n, frames);
+        if let (Some(mut k), Some(g)) = (self.kept_pages.take(), self.g.as_deref_mut()) {
+            self.s1_kept_shown = ladder && k(n, frames, g);
             if self.s1_kept_shown && f.head.total as usize >= host::s1::ladder_fills_below() {
                 self.s1_segments.clear();
                 self.s1_fill_due = false;
@@ -7054,32 +7092,33 @@ impl Session {
         let r = self.changes();
         self.fixed_inputs = saved_fixed;
         self.fixed_created = saved_created;
+        // the paused run's own restart point, and two more reasons to keep a
+        // key's run (a later pass, which goes from near the start to the end,
+        // is given up for one that starts at the edit, `set_on_provisional`)
+        let keyed = self.pass_user;
+        let (mut long, mut ahead) = (false, false);
+        let started = self.g.as_mut().and_then(|g| {
+            let o = g.layer().observer.take()?;
+            let o = o.into_any().downcast::<Obs>().ok()?;
+            let k = o.keep_r;
+            long = keyed && o.long_way();
+            ahead = keyed && o.new_pages.len() >= PROTECT_PAGES;
+            g.layer().observer = Some(o);
+            k
+        });
+        let ids = self.g.as_ref().map(|g| g.checkpoints()).unwrap_or_default();
+        let pos = |id: CheckpointId| ids.iter().position(|&i| i == id);
+        let newest = ids.last().copied();
+        self.paused_ahead = false;
         let answer = match r {
             Ok((edits, changed, bad)) => {
                 if changed.is_empty() && bad.is_none() {
                     Some(false)
                 } else {
-                    // (the last two reasons to keep a run are for a key's: a
-                    // later pass, which goes from near the start to the end,
-                    // is given up for one that starts at the edit,
-                    // `set_on_provisional`)
-                    let keyed = self.pass_user;
-                    // the paused run's own restart point
-                    let mut long = false;
-                    let mut ahead = false;
-                    let started = self.g.as_mut().and_then(|g| {
-                        let o = g.layer().observer.take()?;
-                        let o = o.into_any().downcast::<Obs>().ok()?;
-                        let k = o.keep_r;
-                        long = keyed && o.long_way();
-                        ahead = keyed && o.new_pages.len() >= PROTECT_PAGES;
-                        g.layer().observer = Some(o);
-                        k
-                    });
-                    let ids = self.g.as_ref().map(|g| g.checkpoints()).unwrap_or_default();
-                    let pos = |id: CheckpointId| ids.iter().position(|&i| i == id);
-                    let newest = ids.last().copied();
-                    match (self.restart_point(&edits, &changed, bad), newest, started) {
+                    let rp = self.restart_point(&edits, &changed, bad);
+                    self.paused_ahead = rp.zip(started).is_some_and(|(rp, k)| pos(rp) > pos(k))
+                        && self.change_before_next_rung(&edits, &changed, bad);
+                    match (rp, newest, started) {
                         // a checkpoint the paused run took before the change
                         (Some(rp), Some(n), Some(k)) if rp != n && pos(rp) > pos(k) => Some(true),
                         // It has not reached the change, pages on from its
@@ -7103,6 +7142,56 @@ impl Session {
         };
         self.journal = saved;
         answer
+    }
+
+    /// Lane REOPEN-3: for a stopped fill, whether the change comes before
+    /// the stored rung after the checkpoint the fill started from (none: it
+    /// fills up to S₁), so that the run it was replacing has no checkpoint
+    /// between the fill's start and the change. With the old run's journal
+    /// (`Before::journal`); `false` when it cannot tell.
+    fn change_before_next_rung(
+        &mut self,
+        edits: &[Edit],
+        changed: &[String],
+        bad: Option<usize>,
+    ) -> bool {
+        let Some((start, _)) = self.s1_fill_seg else {
+            return false;
+        };
+        let next = if self.s0.as_ref().is_some_and(|s| s.id == start) {
+            self.s1_rungs.first().copied()
+        } else {
+            match self.s1_rungs.iter().position(|&r| r == start) {
+                Some(i) => self.s1_rungs.get(i + 1).copied(),
+                None => return false,
+            }
+        };
+        let dbg = self.opts.debug;
+        let Some(next) = next else {
+            return true;
+        };
+        let Some(j) = self.before_pass.as_ref().and_then(|b| b.journal.as_ref()) else {
+            if dbg {
+                eprintln!("[incr] change before the next rung {next}: no journal");
+            }
+            return false;
+        };
+        // (the rung is the old run's, detached by the fill's restore)
+        let rec = self
+            .g
+            .as_mut()
+            .and_then(|g| g.record_of(next).ok().or_else(|| g.pending_record(next)));
+        let Some(rec) = rec else {
+            if dbg {
+                eprintln!("[incr] change before the next rung {next}: no record");
+            }
+            return false;
+        };
+        let r = !consumed_nothing_changed(j, &first_reads(j, changed), &rec, edits, changed, bad);
+        if dbg {
+            eprintln!("[incr] change before the next rung {next}: {r} (changed {changed:?}, {} edits, journal {} files, rung reads {:?})", edits.len(), j.files.len(), rec.reads);
+        }
+        r
     }
 
     /// Abandon a paused run: the complete run it was replacing comes back
@@ -7279,7 +7368,7 @@ impl Session {
         // directories outside the document as the watches vouch for them)
         // (and the display list's font keys kept from before, as they vouch
         // for what those were made from, for this compile only)
-        let _fonts = {
+        let fonts = {
             let _check = crate::fswatch::check();
             system::refresh_disk_dirs();
             crate::displaylist::compile_scope()
@@ -7304,6 +7393,16 @@ impl Session {
             self.day = crate::pdftex::utils::calendar_day(now.0);
             crate::pdftex::utils::pin_clock(Some(now));
             self.force_cold = Some("a new day: the clock moved on".into());
+        }
+        // A font program the shipped pages were drawn with changed (lane
+        // INCR-AUDIT-3): their font keys are stale, also before where this
+        // compile would restart, so it runs from the format.
+        if let Some(why) = fonts.font_changed() {
+            if self.paused.is_some() {
+                self.abandon_paused(false)?;
+                day_stop = true;
+            }
+            self.force_cold = Some(why.to_string());
         }
         let i0 = crate::os::thread_counts();
         let f0 = crate::os::events();
@@ -7334,7 +7433,30 @@ impl Session {
                     t0.elapsed().as_secs_f64() * 1e3
                 );
             }
+            // Lane REOPEN-3: a short document's fill, stopped by an edit
+            // it read after it typeset pages before the change, with no
+            // stored rung between its start and the change, is kept:
+            // abandoned, the run it was replacing has no checkpoint nearer
+            // the change than the fill's start, maybe S₀ (an edit 1 s after
+            // a 10-page paper's reopen restarted there: 1,695 ms to its page
+            // against 488-1,022 ms after an open from S₀, which a stop
+            // keeps). Settled, it drops the rungs after it, which a short
+            // document's edit runs past at little cost; a long one's fills
+            // do not run after kept pages, and keep the rules below.
+            let short_fill = user
+                && vs != Some(false)
+                && self.paused_ahead
+                && self.s1_fill_seg.is_some()
+                && self
+                    .s1_info
+                    .is_some_and(|(_, total)| total < host::s1::ladder_fills_below());
+            if short_fill {
+                self.settle_paused()?;
+                self.s1_after_settle();
+                paused_how = "settled";
+            }
             match vs {
+                _ if short_fill => {}
                 // nothing new: it goes on (its pages so far are this
                 // compile's: handed over first, `set_on_continue`)
                 // A background pass (a later pass, the tools' follow-up)
@@ -7936,6 +8058,31 @@ impl Session {
         }
     }
 
+    /// Lane REOPEN-3: a fill was settled (`settle_paused`): it is done,
+    /// and the fills whose checkpoints the settle dropped (the old run's
+    /// after it) are gone with them; with none left the history is this
+    /// process's.
+    fn s1_after_settle(&mut self) {
+        self.s1_fill_seg = None;
+        let ids: std::collections::HashSet<CheckpointId> = self
+            .g
+            .as_ref()
+            .map(|g| {
+                let mut v = g.checkpoints();
+                v.extend(g.pending_ids());
+                v.into_iter().collect()
+            })
+            .unwrap_or_default();
+        self.s1_segments
+            .retain(|(c, t)| ids.contains(c) && t.is_none_or(|t| ids.contains(&t)));
+        self.s1_rungs.retain(|r| ids.contains(r));
+        if self.s1_segments.is_empty() {
+            self.s1_open = None;
+            self.s1_fill_due = false;
+            self.s1_rungs.clear();
+        }
+    }
+
     /// Whether the files or lookups the last run read changed since it
     /// read them (`None`: nothing did), and if so whether through its key
     /// or a lookup (a file that appeared) rather than a file's content.
@@ -8111,6 +8258,12 @@ impl Session {
         // debug builds.)
         debug_assert!(self.paused.is_none(), "a pass began with a run paused");
         if let Some(why) = self.force_cold.take() {
+            return self.cold(t0, stop_at, Some(why));
+        }
+        // The disk refused an output of the last run (a full disk): what
+        // it left follows from no input, so no state of it is restored, and
+        // a compile with nothing changed runs again (#1612)
+        if let Some(why) = system::take_output_refused() {
             return self.cold(t0, stop_at, Some(why));
         }
         // #2291 (Commander ruling): with `-recorder` every pass runs from the
@@ -11408,6 +11561,14 @@ impl Session {
                     .iter()
                     .position(|&i| i == new_id)
                     .or_else(|| chain.iter().position(|&i| i == old));
+                if obs.debug {
+                    eprintln!(
+                        "[incr] pool boundary: new {new_id} at {:?}, old {old} at {:?}, marks {:?}",
+                        chain.iter().position(|&i| i == new_id),
+                        chain.iter().position(|&i| i == old),
+                        at.and_then(|a| chain.get(a + 1))
+                    );
+                }
                 if let Some(&next) = at.and_then(|a| chain.get(a + 1)) {
                     g.patch_record(next, &mut |r| {
                         if r.lines.objs.last() != Some(&crate::objrows::POOL_BREAK) {
@@ -11434,6 +11595,13 @@ impl Session {
             }
             if let Some(oj) = &obs.obj_jump {
                 g.arena.set_from(old, &oj.words)?;
+                // (each later stretch of another pool in its own numbering,
+                // from its first checkpoint on: OBJ-RENUMBER.md §10.5)
+                for (id, w) in &oj.segs {
+                    if g.arena.checkpoint_ids().contains(id) {
+                        g.arena.set_from(*id, w)?;
+                    }
+                }
                 let avl = oj.avl.clone();
                 g.patch_records_after(old, &mut |r| r.cstate.avl.put(&avl));
                 crate::pdftex::with_state(|s| s.avl.put(&avl));

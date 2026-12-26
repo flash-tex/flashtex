@@ -715,6 +715,204 @@ pub(crate) fn to_u(t: &Table, options: u32, src: &[u8], p: &mut Pivot) {
     }
 }
 
+/// The fields of a `UConverter` that `ucnv_MBCSToUnicodeWithOffsets` keeps
+/// between calls, for a converter that calls it on a borrowed table
+/// (x11-compound-text, `crate::ucnv_ct`): `toUBytes`/`toULength`,
+/// `toUnicodeStatus` (the partial offset), `mode` (the state), and the
+/// bytes it backs out of an earlier buffer (`preToU`, to be replayed).
+#[derive(Default)]
+pub(crate) struct Resume {
+    pub(crate) bytes: Vec<u8>,
+    offset: u32,
+    mode: u8,
+    pub(crate) replay: Vec<u8>,
+}
+
+/// One call of `ucnv_MBCSToUnicodeWithOffsets` (or its single-byte
+/// variants) on `t` over `src[*s..limit]`, with the converter fields `r`:
+/// `Err` for `U_ILLEGAL_CHAR_FOUND` or `U_INVALID_CHAR_FOUND`, with the
+/// sequence in `r.bytes`; a partial sequence at `limit` stays in `r`.
+pub(crate) fn to_u_call(
+    t: &Table,
+    r: &mut Resume,
+    src: &[u8],
+    s: &mut usize,
+    limit: usize,
+    p: &mut Pivot,
+) -> Result<(), ()> {
+    let src = &src[..limit];
+    let start = *s;
+    let states = &t.states;
+    if t.is_single_byte() {
+        let row = &states[0];
+        while *s < limit {
+            let b = src[*s];
+            *s += 1;
+            let entry = row[b as usize];
+            if entry < 0x8010_0000u32 as i32 {
+                p.units.push(entry as u16);
+                continue;
+            }
+            let action = final_action(entry);
+            if t.supplementary
+                && (action == STATE_VALID_DIRECT_20 || action == STATE_FALLBACK_DIRECT_20)
+            {
+                p.push(0x10000 + (entry as u32 & 0xfffff));
+            } else if action == STATE_FALLBACK_DIRECT_16 {
+                p.units.push(entry as u16);
+            } else if action == STATE_UNASSIGNED {
+                // `_extToU` over the byte
+                r.bytes = vec![b];
+                if !ext_to_u(t, 0, 0, &[b], src, s, p) {
+                    return Err(());
+                }
+                r.bytes.clear();
+            } else if action == STATE_ILLEGAL {
+                // toULength stays as it is
+                return Err(());
+            }
+            // else reserved: the byte is skipped
+        }
+        return Ok(());
+    }
+    let dbcs_only = t.dbcs_only_state != 0;
+    let mut state = if r.mode == 0 {
+        t.dbcs_only_state as usize
+    } else {
+        r.mode as usize
+    };
+    let mut offset = r.offset;
+    let mut failed = false;
+    while *s < limit {
+        let b = src[*s];
+        *s += 1;
+        r.bytes.push(b);
+        let entry = states[state][b as usize];
+        if is_transition(entry) {
+            state = transition_state(entry);
+            offset += entry as u32 & 0xffffff;
+            continue;
+        }
+        // `cnv->mode`: the state the sequence's last byte was read in
+        let mode = state as u8;
+        state = final_state(entry) as usize;
+        let mut done = false;
+        let mut illegal = false;
+        match final_action(entry) {
+            STATE_VALID_16 => {
+                offset += entry as u32 & 0xffff;
+                let c = t.code_unit(offset);
+                if c < 0xfffe {
+                    p.units.push(c);
+                    done = true;
+                } else if c == 0xfffe {
+                    let f = t.fallback(offset);
+                    if f != 0xfffe {
+                        p.units.push(f as u16);
+                        done = true;
+                    }
+                } else {
+                    illegal = true;
+                }
+            }
+            STATE_VALID_DIRECT_16 | STATE_FALLBACK_DIRECT_16 => {
+                p.units.push(entry as u16);
+                done = true;
+            }
+            STATE_VALID_16_PAIR => {
+                offset += entry as u32 & 0xffff;
+                let c = t.code_unit(offset);
+                offset += 1;
+                if c < 0xd800 {
+                    p.units.push(c);
+                    done = true;
+                } else if c <= 0xdfff {
+                    p.units.push(c & 0xdbff);
+                    p.units.push(t.code_unit(offset));
+                    done = true;
+                } else if c & 0xfffe == 0xe000 {
+                    p.units.push(t.code_unit(offset));
+                    done = true;
+                } else if c == 0xffff {
+                    illegal = true;
+                }
+            }
+            STATE_VALID_DIRECT_20 | STATE_FALLBACK_DIRECT_20 => {
+                p.push(0x10000 + (entry as u32 & 0xfffff));
+                done = true;
+            }
+            STATE_CHANGE_ONLY => {
+                if !dbcs_only {
+                    done = true;
+                } else {
+                    state = mode as usize;
+                    illegal = true;
+                }
+            }
+            STATE_UNASSIGNED => {}
+            STATE_ILLEGAL => illegal = true,
+            _ => done = true,
+        }
+        offset = 0;
+        if done {
+            r.bytes.clear();
+            continue;
+        }
+        if illegal {
+            let len = r.bytes.len();
+            if len > 1 {
+                // Ticket 5691: stop the illegal sequence before the first
+                // non-initial byte that could start a character
+                let mut i = 1;
+                while i < len && !is_single_or_lead(states, state, dbcs_only, r.bytes[i]) {
+                    i += 1;
+                }
+                if i < len {
+                    let back = len - i;
+                    let this_buffer = *s - start;
+                    if back <= this_buffer {
+                        *s -= back;
+                    } else {
+                        // bytes of an earlier buffer: replayed
+                        r.replay = r.bytes[i..i + (back - this_buffer)].to_vec();
+                        *s = start;
+                    }
+                    r.bytes.truncate(i);
+                }
+            }
+            failed = true;
+            break;
+        }
+        // unassigned: `_extToU`
+        let bytes = std::mem::take(&mut r.bytes);
+        if !ext_to_u(t, 0, mode, &bytes, src, s, p) {
+            r.bytes = bytes;
+            failed = true;
+            break;
+        }
+    }
+    r.offset = offset;
+    r.mode = state as u8;
+    if failed {
+        Err(())
+    } else {
+        Ok(())
+    }
+}
+
+impl Table {
+    /// `_MBCS_SINGLE_SIMPLE_GET_NEXT_BMP`: the low 16 bits of the byte's
+    /// state-0 entry, whatever its action (for LMBCS, `crate::ucnv_lmb`).
+    pub(crate) fn single_simple_bmp(&self, b: u8) -> u16 {
+        self.states[0][b as usize] as u16
+    }
+
+    /// `ucnv_MBCSIsLeadByte`.
+    pub(crate) fn is_lead_byte(&self, b: u8) -> bool {
+        is_transition(self.states[0][b as usize])
+    }
+}
+
 /// `ucnv_MBCSSimpleGetNextUChar` (with fallbacks, as `TO_U_USE_FALLBACK`
 /// always is): the code point of exactly the bytes `src`, 0xfffe for
 /// unassigned or 0xffff for illegal; for HZ's GBK (`crate::ucnv_hz`).
