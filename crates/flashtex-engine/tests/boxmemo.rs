@@ -483,6 +483,90 @@ fn holes_changed_or_read_past_their_key_never_replay() {
 }
 
 #[test]
+fn a_dimension_of_a_box_around_the_hole_may_be_assigned() {
+    // pgf's `\\pgfsys@hboxsynced`: the box the call makes around the hole
+    // gets no size. The hole is unread and unchanged: `\\b`'s contents go
+    // into the frame recorded with `\\a`'s. The width read back is the one
+    // assigned, and the box may be inside another
+    let prelude = "\\def\\a{\\setbox9\\hbox{\\vrule width 2pt height 1pt}}\n\
+         \\def\\b{\\setbox9\\hbox{\\kern2pt\\vrule width 0pt height 1pt}}\n\
+         \\def\\c{\\setbox9\\hbox{\\vrule width 3pt height 1pt}}\n";
+    let cats = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n";
+    for (i, body) in [
+        "\\begingroup\\setbox2\\hbox{\\hskip1pt\\raise3pt\\hbox{\\box9}\\hskip0pt minus 1fil}\\wd2=0pt \\ht2=0pt \\dp2=0pt \\box2\\endgroup",
+        "\\begingroup\\setbox2\\hbox{\\box9}\\wd2=7pt \\dimen0=\\wd2 \\setbox3\\hbox{\\kern\\dimen0\\box2}\\ht3=4pt \\box3\\endgroup",
+        "\\begingroup\\setbox300\\hbox{\\box9}\\wd300=0pt \\box300\\endgroup",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let s = check(
+            &format!("hole-around-dimen-{i}"),
+            &[
+                cats,
+                HOLE_PRELUDE,
+                prelude,
+                "\\def\\measure{",
+                body,
+                "}\\one\\a\\one\\a\\one\\a\\one\\b\\one\\c\\one\\c\\one\\a\\end\n",
+            ]
+            .concat(),
+        );
+        assert!(stat(&s, "hits") >= 3, "{i}: {s}");
+    }
+    // read after the call, from a register the call set at its own level
+    // and gave a size: a call that moves a hole never leaves one (refused),
+    // with or without the hole in it; without a hole the call replays, and
+    // the box has the size it had at the end
+    for (i, (body, hits)) in [
+        ("\\setbox2\\hbox{\\box9}\\wd2=5pt \\ht2=0pt ", false),
+        ("\\setbox2\\hbox{\\box9}\\wd2=5pt \\setbox3\\hbox{\\box2}\\dp3=1pt \\box3 \\setbox2\\hbox{\\vrule width 4pt}\\wd2=6pt ", false),
+        ("\\setbox2\\hbox{\\vrule width 4pt}\\wd2=6pt \\ht2=0pt \\kern1pt ", true),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let s = check(
+            &format!("hole-around-dimen-after-{i}"),
+            &[
+                cats,
+                "\\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0\n\
+                 \\def\\one#1{#1\\setbox1\\hbox{\\relax\\measure\\global\\dimen7=\\wd2 \\global\\dimen8=\\ht2 \\global\\setbox4\\copy2 }\\showbox1 \\showbox4 \\showthe\\dimen7 \\showthe\\dimen8 }\n",
+                prelude,
+                "\\def\\measure{",
+                body,
+                "}\\one\\a\\one\\a\\one\\a\\one\\b\\one\\c\\end\n",
+            ]
+            .concat(),
+        );
+        assert_eq!(stat(&s, "hits") >= 1, *hits, "{i}: {s}");
+    }
+    // the hole's own dimension assigned changes the hole; a copy of the box
+    // around it reads its contents
+    for (i, body) in [
+        "\\begingroup\\setbox2\\box9 \\wd2=0pt \\box2\\endgroup",
+        "\\begingroup\\setbox2\\hbox{\\box9}\\wd2=0pt \\copy2\\box2\\endgroup",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let s = check(
+            &format!("hole-own-dimen-{i}"),
+            &[
+                cats,
+                HOLE_PRELUDE,
+                prelude,
+                "\\def\\measure{",
+                body,
+                "}\\one\\a\\one\\a\\one\\b\\one\\b\\end\n",
+            ]
+            .concat(),
+        );
+        assert_eq!(stat(&s, "hits"), 0, "{i}: {s}");
+    }
+}
+
+#[test]
 fn holes_in_a_formula_never_replay() {
     // (lane AUDIT-MATH) a box moved into a formula is a noad's `sub_box`:
     // `make_scripts` widens and shifts it (tex.web §756), and `clean_box`
