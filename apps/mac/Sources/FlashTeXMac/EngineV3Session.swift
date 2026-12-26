@@ -1781,7 +1781,11 @@ final class EngineV3Session {
             if req.externalTools == "auto" { lastToolsAutoID = req.id }
             if !compiling { compiling = true }
             if statusNote == Self.userStoppedNote { statusNote = "" } // compiling again, not stopped (#2755)
-            if keystrokeNs != nil { view?.keystroke() } else { attend.moved(self) } // (it may have sent the caret's file)
+            if keystrokeNs != nil { view?.keystroke() } else {
+                // It may have sent the caret's file; and one with a new text made the host forget the place.
+                if !(req.edits.isEmpty && req.buffers.isEmpty) { attend.reset() }
+                attend.moved(self)
+            }
             if let keystrokeNs { latency.sent(compile: req.id, keystrokeNs: keystrokeNs, editNs: editNs, path: path, at: MonotonicClock.nowNs()) }
         }
     }

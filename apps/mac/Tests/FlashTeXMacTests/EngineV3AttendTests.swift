@@ -51,6 +51,50 @@ final class EngineV3AttendTests: XCTestCase {
         XCTAssertEqual(opened.last, "2 ch.tex 4")
     }
 
+    /// A click or a jump is told on the next run-loop turn; an arrow key and a drag wait for the caret to
+    /// stay, as a typed letter would (it moves the caret before its text is seen), and so does a second
+    /// move close to the first.
+    func testAClickIsToldAtOnceAndAKeyWaits() {
+        for event in [NSEvent.EventType.leftMouseDown, .leftMouseUp, .systemDefined, nil] {
+            XCTAssertEqual(EngineV3Attend.delay(by: event, still: 1), 0)
+            XCTAssertEqual(EngineV3Attend.delay(by: event, still: 0.01), EngineV3Attend.settle)
+        }
+        for event in [NSEvent.EventType.keyDown, .leftMouseDragged] {
+            XCTAssertEqual(EngineV3Attend.delay(by: event, still: 1), EngineV3Attend.settle)
+        }
+    }
+
+    /// A project-search hit, in the open file and in another one.
+    func testASearchHitIsTold() async throws {
+        let model = ShellModel()
+        let path = model.activePath
+        let host = try ready(model, [DL3.attendCapability], text: model.activeText)
+        defer { model.engineV3.stop() }
+        model.documents.append(.init(path: "ch.tex", text: "déjà vu"))
+        func hit(_ path: String, _ at: Int) -> ProjectSearch.Hit {
+            .init(path: path, location: at, length: 2, line: 1, column: at + 1, preview: "", previewMatchLocation: 0, previewMatchLength: 0, groups: [])
+        }
+        model.openSearchHit(hit("ch.tex", 5))
+        let other = try await places(host, 1)
+        XCTAssertEqual(other.last, "0 ch.tex 7") // the match, not where the file's caret was
+        model.openSearchHit(hit(path, 3))
+        let back = try await places(host, 2)
+        XCTAssertEqual(back.last, "0 \(path) 3")
+    }
+
+    /// The find bar moves the editor's selection (as `NSTextFinder` does): the same way in.
+    func testAFindBarHitIsTold() async throws {
+        let model = ShellModel()
+        let (window, tv) = try await MainThreadStall.hostEditor(model)
+        defer { window.close() }
+        let host = try ready(model, [DL3.attendCapability], text: model.activeText)
+        defer { model.engineV3.stop() }
+        let at = (model.activeText as NSString).length - 5
+        tv.selectedRanges = [NSValue(range: NSRange(location: at, length: 4))]
+        _ = try await places(host, 1)
+        XCTAssertEqual(model.engineV3.attend.known, .init(path: model.activePath, utf16: at))
+    }
+
     /// Typing says its own place in each COMPILE: however long it goes on, no ATTEND.
     func testAKeySendsNone() async throws {
         let model = ShellModel()
