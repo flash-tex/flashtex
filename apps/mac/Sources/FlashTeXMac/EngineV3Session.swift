@@ -4128,7 +4128,10 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
                     }
                 case S_IFLNK:
                     // `sync`'s link to a project file still there (not a folder: the walk enters those).
-                    if (try? fm.destinationOfSymbolicLink(atPath: url.path)) == srcPath,
+                    // (The walk's link names the file as the enumerator gave it:
+                    // `/private/var/…` for a project under `/var/…`.)
+                    if let dest = try? fm.destinationOfSymbolicLink(atPath: url.path),
+                       dest == srcPath || URL(fileURLWithPath: dest).standardizedFileURL.path == srcPath,
                        lstat(srcPath, &sst) == 0, sst.st_mode & S_IFMT != S_IFDIR { keep = true }
                 default: break
                 }

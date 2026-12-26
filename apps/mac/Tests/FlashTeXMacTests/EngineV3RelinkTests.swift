@@ -86,9 +86,10 @@ final class EngineV3RelinkTests: XCTestCase {
         fresh.clear()
         _ = fresh.sync(except: open)
         XCTAssertEqual(tree(m.root), tree(fresh.root), "the same copy as a fresh one")
+        let linked = realpath(source.path, nil).map { p in defer { free(p) }; return String(cString: p) } ?? source.path // as the walk names it (/private/var)
         XCTAssertEqual(tree(m.root), [
-            "chapters/", "chapters/ch1.tex -> \(source.standardizedFileURL.path)/chapters/ch1.tex",
-            "figs/", "figs/a.png -> \(source.standardizedFileURL.path)/figs/a.png",
+            "chapters/", "chapters/ch1.tex -> \(linked)/chapters/ch1.tex",
+            "figs/", "figs/a.png -> \(linked)/figs/a.png",
         ])
         XCTAssertEqual(try String(contentsOf: kept, encoding: .utf8), "a, edited")
         XCTAssertEqual(inode(kept), keptInode, "the unchanged link was kept, not made again")
@@ -182,6 +183,53 @@ final class EngineV3RelinkTests: XCTestCase {
         print("relink-bench \(dir): entries \(tree(m.root).count); reopen copy work median ms: before \(med(before)) after \(med(after)); vanished-copy walk (was on main) \(med(recovery))")
         print("relink-bench raw before \(before.map { Int($0) }) after \(after.map { Int($0) }) recovery \(recovery.map { Int($0) })")
     }
+
+    /// Measurement, not a gate: through the app's own path, open the
+    /// project `FLASHTEX_RELINK_APP_DIR` (entry `FLASHTEX_RELINK_APP_MAIN`),
+    /// then reopen it three times as a relaunch does (the last copy taken
+    /// over). Prints, per reopen, the copy work on the walk queue ("project
+    /// copy readied"), the walk, and open to the first compile's DONE.
+    /// `FLASHTEX_RELINK_APP_EMPTY=1` empties the copy's `src/` before each
+    /// reopen (timed apart): what the old `clear` did, for a before figure.
+    func testBenchReopenInTheApp() async throws {
+        guard let dir = ProcessInfo.processInfo.environment["FLASHTEX_RELINK_APP_DIR"] else { throw XCTSkip("set FLASHTEX_RELINK_APP_DIR") }
+        try EngineV3TestHost.require()
+        let main = ProcessInfo.processInfo.environment["FLASHTEX_RELINK_APP_MAIN"] ?? "main.tex"
+        let empty = ProcessInfo.processInfo.environment["FLASHTEX_RELINK_APP_EMPTY"] == "1"
+        let file = URL(fileURLWithPath: dir).appendingPathComponent(main)
+        var copyBase: URL?
+        for round in 0 ..< 4 {
+            var emptyMs = 0.0
+            if round > 0, empty, let base = copyBase {
+                let src = base.appendingPathComponent("src"), t = MonotonicClock.nowNs()
+                for name in (try? fm.contentsOfDirectory(atPath: src.path)) ?? [] { try? fm.removeItem(at: src.appendingPathComponent(name)) }
+                emptyMs = Double(MonotonicClock.nowNs() &- t) / 1e6
+            }
+            let model = ShellModel()
+            XCTAssertEqual(model.openTex(at: file, dirty: .discard), .opened)
+            model.engineV3Enabled = true
+            let s = model.engineV3
+            let lines = Lines()
+            s.log = { lines.all.append($0) }
+            let t0 = MonotonicClock.nowNs()
+            model.engineV3.start(model: model)
+            try await EngineV3TestHost.awaitReady(s)
+            try await waitUntil("the first compile", timeout: 600) { s.doneCount > 0 && !s.compiling }
+            let openMs = Double(MonotonicClock.nowNs() &- t0) / 1e6
+            let readied = lines.all.first { $0.hasPrefix("project copy readied") } ?? "-"
+            let walk = lines.all.first { $0.hasPrefix("walk (") } ?? "-"
+            print(String(format: "relink-app round %d (empty %@ %.1f ms): %@ | %@ | open to DONE %.0f ms", round, empty ? "yes" : "no", emptyMs, readied, walk, openMs))
+            let base = try XCTUnwrap(s.projectCopy).deletingLastPathComponent()
+            try await waitUntil("the stamp", timeout: 120) { self.fm.fileExists(atPath: base.appendingPathComponent(EngineV3Mirror.stampName).path) }
+            s.stop()
+            try Data("999999 1 2".utf8).write(to: base.appendingPathComponent("owner")) // an exited instance's: the next takes it over
+            copyBase = base
+        }
+        if let copyBase { try? fm.removeItem(at: copyBase) }
+    }
+
+    /// Log lines a session gave (its `log` runs on main).
+    final class Lines { var all: [String] = [] }
 
     func waitUntil(_ what: String, timeout: TimeInterval = 90, _ cond: @escaping () -> Bool) async throws {
         let start = Date()
