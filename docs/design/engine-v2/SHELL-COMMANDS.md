@@ -14,6 +14,7 @@ they land.
 | Outputs a command removed; scratch files in the output directory | #2848 | open | `0d4e56d547` |
 | A restore refuses a checkpoint whose files a later command changed | #2875 | open | `74c50f4355` |
 | The same check for subfolders and pipes | #2877 | open, stacked on #2875 | `9106926c14` |
+| A restore refuses a checkpoint after an earlier compile's command (§7) | lane incr-audit | 2026-12-25 | this PR |
 
 ## 1. Terms
 
@@ -424,6 +425,7 @@ them.
 | latexminted replay (§3) | no: the command stays a barrier | no | `FLASHTEX_SHELL_REPLAY=off` |
 | Removed outputs (§4) | no | yes: a file a command removed may be absent at a restore | none |
 | Restore file checks (§5) | no | yes: a checkpoint may be refused | none |
+| Earlier compiles' commands (§7) | no | yes: a checkpoint after one may be refused | none |
 
 On a minted document the last three meet: #2848 makes the edits incremental at all, #2857 makes
 the two commands before the first block cheap, and #2875/#2877 make restores across them
@@ -434,3 +436,51 @@ main + #2848 + #2857, plus #2875 for #2877). After each edit the held pages and 
 must equal a fresh host's, and the exported PDF must match `latexmk -pdf` from TeX Live
 2026 at DESIGN.md §1.1's P-T2 tier (the same font subsets and content streams after qpdf
 normalisation and object renumbering).
+
+## 7. A restore refuses a checkpoint after an earlier compile's command (lane incr-audit)
+
+### What was wrong
+
+A command reads files no journal lists: bibtex reads the `.bib`, a pipe reads whatever its
+program reads. The convergence test treated a command as a barrier (§1), and the
+preamble's commands made S₀ fail its key (`host::Key::check_fresh`). A restart point after a
+command in the body was still accepted: the new run kept what the command did in the old
+run. With no edit at all, the compile answered `unchanged`. A run from scratch runs the
+command again on the files as they are now. Repro (`tests/incremental.rs`,
+`a_write18_of_an_earlier_compile_runs_again`): page 2 runs `\immediate\write18{bibtex
+refs-job}` on an `.aux` of the project's, page 4 inputs `refs-job.bbl`, and only `refs.bib`
+is edited. The host kept the old `.bbl` and the old PDF.
+
+### The rule
+
+`system::stale_command_before(n)` returns the first of a checkpoint's first `n` external
+effects that matches all of these:
+- an earlier compile ran it: its `seq` is below the count `system::commands_stale_now` took
+  when the current `Session::compile` began;
+- it is a `write18`, `pipe-in` or `pipe-out`;
+- it is not shown to give what it gave then.
+
+`checkpoint::unrestorable` refuses a checkpoint after such a command, so
+`Globals::restorable`, every restart-point search and every restore refuse it, and the
+restart walks back to before the command, or the compile runs from scratch. The
+`unchanged` early return asks the same question of the whole run.
+
+Shown to give the same:
+- the in-process makeindex (§2), when its style lookups, its reads of files the runs do not
+  write, and its readability checks are the same now. The runs' own files, such as the
+  `.idx`, are the restore's: a checkpoint after the command has the same prefix of them;
+- minted's kept `latexminted` subcommands (§3, `shellmemo::kept`). They read the
+  environment and the scratch files they make and remove within the run.
+
+The clock reads and mktex's font files are left alone. A run from scratch reads another
+clock, and the journal lists the read of a made font.
+
+### What it costs
+
+A document whose body runs a command that is not exempt never answers `unchanged`. Each
+compile restarts before the command's page and runs the command again, as a run from
+scratch does. A `latexminted highlight` runs only on a cache miss. Once its block is in the
+cache, the next compile that restarts before it runs no command, and later compiles are free
+again. The XeTeX resident host already refused every page checkpoint after a command
+(`restart_page`).
+

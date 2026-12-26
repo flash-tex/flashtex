@@ -29,7 +29,7 @@ impl Col {
 }
 
 /// A named object (`pdf:obj @name ...`, `pdf:stream`, `pdf:bxobj`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Named {
     Obj(Obj),
     /// A stream: its dictionary and data.
@@ -41,7 +41,7 @@ pub enum Named {
 }
 
 /// One outline entry (`pdf:outline [-] level <<dict>>`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Outline {
     pub level: i32,
     /// `[-]`: closed; `[]` or nothing: open (dvipdfmx's default, `-O 0`,
@@ -408,7 +408,7 @@ impl DocKeys {
     /// encodes alike in both.
     pub fn agree(&self, doc: &Doc) -> bool {
         let (f, i) = (&doc.fonts.res, &doc.images.res);
-        self.fonts.iter().zip(f).all(|(k, r)| *k == r.key)
+        self.fonts.iter().zip(f.iter()).all(|(k, r)| *k == r.key)
             && self.images.iter().zip(i).all(|(k, r)| *k == r.key)
     }
 }
@@ -425,7 +425,7 @@ pub struct Replay {
 }
 
 /// A link annotation being tracked between `pdf:bann` and `pdf:eann`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tracking {
     pub dict: Dict,
     /// The DVI stack depth at `pdf:bann`.
@@ -505,7 +505,7 @@ pub struct Doc {
     pub names: Dict,
     /// Named destinations, in order: the name and the destination array
     /// (with `@page<n>` for its page).
-    pub dests: Vec<(Vec<u8>, Obj)>,
+    pub dests: std::sync::Arc<Vec<(Vec<u8>, Obj)>>,
     /// `pdf:names` entries of the other name trees, by category (the
     /// first entry of a key is kept).
     pub name_trees: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, Obj>>,
@@ -610,6 +610,140 @@ pub enum DevFont {
 }
 
 impl Doc {
+    /// Whether this document and `old` are the same for every page built
+    /// after them, whatever their pages hold (the convergence jump,
+    /// `crate::conv`): the page builder reads and changes everything here
+    /// but the pages, of which it only adds one (it never reads an earlier
+    /// page). So two documents with the same number of pages, the same
+    /// forms (the same objects) and everything else equal become the same
+    /// document but for those pages when the same later pages are built
+    /// into both. `Err`: the first field found to differ. Every field is
+    /// named: one added later must be judged here.
+    pub fn alike(&self, old: &Doc) -> Result<(), &'static str> {
+        let Doc {
+            fonts,
+            images,
+            image_names,
+            form_names,
+            ximages,
+            named,
+            reserved_forms,
+            form_images,
+            closed,
+            outlines,
+            docinfo,
+            catalog,
+            names,
+            dests,
+            name_trees,
+            forms,
+            version,
+            colors,
+            bgcolor,
+            color_base,
+            color_spots,
+            color_base_spot,
+            tracking,
+            phantom,
+            html_anchor,
+            html_base,
+            nolink,
+            check_gotos,
+            annot_grow,
+            gotos,
+            unknown,
+            ignored,
+            diagnostics,
+            default_paper,
+            paper,
+            pages,
+            dvi_comment,
+            pictures,
+            errors,
+            bop,
+            eop,
+            tounicode,
+            fatal,
+            selected,
+            dev_fonts,
+            version_asked,
+            pst,
+            fixed_points,
+        } = self;
+        // (a page that could not be built may have changed the document)
+        if !errors.is_empty() || !old.errors.is_empty() {
+            return Err("errors");
+        }
+        if pages.len() != old.pages.len() {
+            return Err("pages");
+        }
+        if forms.len() != old.forms.len()
+            || !forms
+                .iter()
+                .zip(&old.forms)
+                .all(|(a, b)| std::sync::Arc::ptr_eq(a, b))
+        {
+            return Err("forms");
+        }
+        fonts.alike(&old.fonts)?;
+        if !images.alike(&old.images) {
+            return Err("images");
+        }
+        tounicode.alike(&old.tounicode)?;
+        macro_rules! same {
+            ($($f:ident),*) => {
+                $(if *$f != old.$f {
+                    return Err(stringify!($f));
+                })*
+            };
+        }
+        same!(
+            image_names,
+            form_names,
+            ximages,
+            named,
+            reserved_forms,
+            form_images,
+            closed,
+            outlines,
+            docinfo,
+            catalog,
+            names,
+            dests,
+            name_trees,
+            version,
+            colors,
+            bgcolor,
+            color_base,
+            color_spots,
+            color_base_spot,
+            tracking,
+            phantom,
+            html_anchor,
+            html_base,
+            nolink,
+            check_gotos,
+            annot_grow,
+            gotos,
+            unknown,
+            ignored,
+            diagnostics,
+            default_paper,
+            paper,
+            dvi_comment,
+            pictures,
+            bop,
+            eop,
+            fatal,
+            selected,
+            dev_fonts,
+            version_asked,
+            pst,
+            fixed_points
+        );
+        Ok(())
+    }
+
     /// xdvipdfmx stops with `msg`, unless it has stopped already.
     pub fn fatal(&mut self, msg: String) {
         if self.fatal.is_none() {
