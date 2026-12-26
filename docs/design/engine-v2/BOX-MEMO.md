@@ -730,7 +730,8 @@ K2 (2,250 values), hashed it, and copied K3's macros to compare them. Now:
 BOX-MEMO is on in the hosts that serve edits (`flashtex-host --socket`, `serve`, `iserve`;
 `set_default_on`) unless `FLASHTEX_BOXMEMO=off`. The command-line engine and the host's other tools
 (`selftest`, which compares resumed runs word for word, `bench`, `open`, `layout`) keep it off. In
-the host it records only in an edit's window (§6) and replays anywhere; the store is at most 32 MB,
+the host it records only in an edit's window (§6) and replays anywhere; the store is at most 64 MB
+(32 MB until §19.24),
 the macro bodies of the keys interned once (a 58-page Madrid deck: +57 MB peak RSS over a mixed
 T7 session, 245 MB against 188 MB).
 
@@ -1593,7 +1594,7 @@ after the merge with main), none with the hold. Test: `spans_hold_timed_checkpoi
 
 pgfplots pictures log tens of thousands of operations. A span's entry keeps only the replay's
 compressed operations (§12.5, with global assignments to sparse registers compressed too); the full
-log is kept only in verification mode. A span's entry is at most `MAX_BYTES/4` (8 MB, else `Large`),
+log is kept only in verification mode. A span's entry is at most `MAX_SPAN_BYTES` (8 MB, else `Large`),
 so one plot cannot evict the store. Control sequences a span enters are hoisted to the front of its
 replay (`new_cs_first`).
 
@@ -2667,6 +2668,30 @@ recorded again. This decides only whether to record; the normal path runs either
 
 Tests: `calls_after_ignorespaces_replay_there` (a registered macro whose body starts with a space,
 with and without a command after it, and a picture, after `\ignorespaces` and at `big_switch`).
+
+### 19.24 The store's budget: 64 MB (2026-12-26)
+
+§19.10's arguments and §19.23's cells together make the tikz paper's tables of trees (pictures drawn
+by a macro of the document, `\begin{tikzpicture}..#5..\end{tikzpicture}`, one per cell) recordable.
+On its middle page (19-20) a keystroke then recorded 93 to 127 pictures, 34-49 MB of entries, every
+time, and replayed none: the store's 32 MB budget evicted the oldest entries (least recently used)
+before the next keystroke reached them. The page cost 1,243 M instructions to the edited page
+against main's 128 M (72.7 against 9.3 ms). Neither change alone shows it, since each alone leaves
+those pictures unrecorded.
+
+`MAX_BYTES` is now 64 MB. `MAX_SPAN_BYTES` (8 MB), `MAX_LOG_BYTES` (64 MB) and `MAX_VERIFY_BYTES`
+(512 MB) keep their values: they were derived from the old budget, and the measurements behind them
+(§19.5, §19.18) still hold. On the Mac (release, 8 keys, instructions to the edited page and p50):
+
+| tikz-paper | main | 32 MB store | 64 MB store | 128 MB store |
+|---|---:|---:|---:|---:|
+| middle | 128 M, 9.3 ms | 1,243 M, 72.7 ms | 129 M, 12.6 ms | 132 M, 10.6 ms |
+| end | 2,044 M, 100 ms | 248 M, 24.9 ms | 250 M, 20.0 ms | 249 M, 20.0 ms |
+| all of a key (with its later passes) at the middle | 41.0 G | 55.3 G | 7.3 G | 7.3 G |
+
+Peak RSS was 933 MB on main and 940 MB with 64 MB (pgfplots-paper 407 MB and 412 MB with 128 MB):
+these documents' stores stay under 64 MB. A document whose store fills can now hold up to 32 MB more
+than before. 128 MB gained nothing more here.
 
 ## 20. Review 2026-11-01: four state reads no key held (lane REVIEW-BOXMEMO)
 

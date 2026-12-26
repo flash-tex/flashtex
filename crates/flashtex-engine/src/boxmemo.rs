@@ -74,23 +74,26 @@ const MAX_LIST: usize = 1 << 16;
 /// (A page of *Infinite Descent* measures a dozen frames, each with its
 /// own key, and a typed letter alternates two states of each: 8 thrashed.)
 const MAX_VARIANTS: usize = 1024;
-/// Bytes of recordings kept in all, roughly.
-const MAX_BYTES: usize = 32 << 20;
-/// The most one span's entry may take of it (§19.5).
-const MAX_SPAN_BYTES: usize = MAX_BYTES / 4;
+/// Bytes of recordings kept in all, roughly. A store smaller than one
+/// page's entries thrashes: each key records them all again and replays
+/// none (a table of tikz trees in tikz-paper takes 34-49 MB per key, and
+/// at 32 MB its middle page cost ten times main's, §19.24).
+const MAX_BYTES: usize = 64 << 20;
+/// The most one span's entry may take of it (§19.5): 8 MB, a quarter of
+/// the store's first budget, so that one plot cannot evict the store.
+const MAX_SPAN_BYTES: usize = 8 << 20;
 /// In verification mode, the most the store may take with the span logs
 /// that only verification keeps (§19.18): within it, the store keeps the
 /// entries it would keep without verification.
-const MAX_VERIFY_BYTES: usize = 16 * MAX_BYTES;
+const MAX_VERIFY_BYTES: usize = 512 << 20;
 /// The most a recording's log may hold while it is made: the room of its
 /// operations and the lists they made; past it the recording is given up
 /// (`Log`, §19.18). On the DSP lecture the largest log that compresses to
 /// an entry holds 40 MB (5·10^5 assignments, 2 MB once compressed); two
 /// pictures whose global box ends up refused (`GlobalBoxHole`) had grown
 /// to 0.8·10^6 and 1.8·10^6 operations, some 170 MB, before the refusal at
-/// their end. Half of it, as the store's budget, costs 87 of 239 replays
-/// there.
-const MAX_LOG_BYTES: usize = 2 * MAX_BYTES;
+/// their end. Half of it (32 MB) costs 87 of 239 replays there.
+const MAX_LOG_BYTES: usize = 64 << 20;
 
 /// What `o` holds outside the log (its lists), roughly.
 fn op_heap_bytes(o: &Op) -> usize {
