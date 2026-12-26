@@ -473,7 +473,7 @@ public struct AccessibilityHelpView: View {
         "Problems: each row says whether it is an error or a warning, the message, and the file and line. Activate a row to go there. A row with no place in your files says “\(DiagnosticRowAccessibility.noSourceHint)”",
         "Command palette (⌘⇧P): type part of a command's name. ↑ and ↓ choose, Return runs it, Esc closes.",
         "Capture bar: where the next capture from your iPad or iPhone goes, and how many are waiting for you to look at.",
-        "Settings (⌘,): each control says its name and its value.",
+        "Settings (⌘,): a form named “Editor preferences”; each control reads its label and value (“Editor font size, 13 points”, “Tab width, 4 columns”); hints explain the wrap, appearance, brace and completion switches.",
         "Nearby Companion (⌘⇧N): Return shows a pairing code and Esc cancels it. The code is read digit by digit, and each step of pairing is announced.",
     ]
 
@@ -487,7 +487,10 @@ public struct AccessibilityHelpView: View {
 
     @State private var search = ""
 
-    public init() {}
+    /// The grey of the keys and captions: this module does not see the app's colours.
+    private let captionColor: Color
+
+    public init(captionColor: Color = .secondary) { self.captionColor = captionColor }
 
     /// Menus in the order the menu bar shows them.
     static var menus: [(menu: String, entries: [AccessibilityCommand.Entry])] {
@@ -534,14 +537,14 @@ public struct AccessibilityHelpView: View {
                             HStack(alignment: .firstTextBaseline) {
                                 Text(s.title)
                                 Spacer(minLength: 16)
-                                Text(s.keys.joined(separator: " or ")).foregroundStyle(.secondary)
+                                Text(s.keys.joined(separator: " or ")).foregroundStyle(captionColor)
                             }
                             .accessibilityElement(children: .combine)
                         }
                     }
                 }
                 if groups.isEmpty {
-                    Text("No shortcut matches “\(search)”.").foregroundStyle(.secondary)
+                    Text("No shortcut matches “\(search)”.").foregroundStyle(captionColor)
                 }
                 if search.isEmpty {
                     Section("Using VoiceOver") {
