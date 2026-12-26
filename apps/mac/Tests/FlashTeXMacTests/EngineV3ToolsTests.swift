@@ -51,6 +51,18 @@ final class EngineV3ToolsTests: XCTestCase {
         XCTAssertEqual(DL3.Kind.name(0x4C), "tool")
     }
 
+    /// A tool's DIAG is told from TeX's, and is the row its DIAGNOSTIC would be.
+    func testAToolsDiagIsARowOfTheTools() throws {
+        let said = #"{"id":3,"seq":0,"severity":"error","code":"bibtex/repeated-entry","origin":"bibtex","message":"Repeated entry","file":"/r/refs.bib","line":3,"exact":false}"#
+        let d = try DL3Diag.decode(Array(said.utf8))
+        XCTAssertTrue(d.isFromTool)
+        XCTAssertEqual(d.toolRow, try DL3JSON.parse(Array(#"{"severity":"error","message":"bibtex: Repeated entry","file":"/r/refs.bib","line":3,"source":"bibtex"}"#.utf8)))
+        for origin in ["tex", "latex", "package", "class", "pdftex", "engine"] {
+            XCTAssertFalse(try DL3Diag.decode(Array(#"{"message":"x","origin":"\#(origin)"}"#.utf8)).isFromTool, origin)
+        }
+        XCTAssertFalse(try DL3Diag.decode(Array(#"{"message":"x"}"#.utf8)).isFromTool)
+    }
+
     // MARK: with a host
 
     static let source = """
@@ -126,6 +138,22 @@ final class EngineV3ToolsTests: XCTestCase {
         let text = try await exportedText(model)
         XCTAssertTrue(text.contains("[1]"), "the citation is resolved: \(text)")
         XCTAssertTrue(text.contains("Knuth"), "the bibliography is typeset: \(text)")
+    }
+
+    /// What bibtex found is listed, once, though the document is typeset again
+    /// after it (and it runs a second time: an entry cites another).
+    func testWhatBibtexFoundIsListedOnce() async throws {
+        let main = try project(quarantined: false)
+        try Self.source.replacingOccurrences(of: "{knuth84}", with: "{knuth84,nokey}").write(to: main, atomically: true, encoding: .utf8)
+        let bib = "@book{knuth84, author={A. A}, title={After \\cite{b}}, publisher={P}, year=1984}\n@article{b, author={B. B}, title={T}, year=2020}\n"
+        try bib.write(to: main.deletingLastPathComponent().appendingPathComponent("refs.bib"), atomically: true, encoding: .utf8)
+        let model = try await started(main)
+        defer { model.engineV3.stop() }
+        try await waitUntil("the tools to settle") { model.engineV3.toolsSettled && !model.engineV3.compiling }
+        let rows = { (what: String) in model.engineV3Problems.diagnostics.filter { $0.message.contains(what) }.count }
+        try await waitUntil("bibtex's rows") { rows("empty journal in b") > 0 }
+        XCTAssertEqual(rows("empty journal in b"), 1)
+        XCTAssertEqual(rows("database entry for \"nokey\""), 1, "\(model.engineV3Problems.diagnostics.map(\.message))")
     }
 
     func testUntrustedProjectRunsNoToolAndSaysWhy() async throws {

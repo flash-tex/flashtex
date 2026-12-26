@@ -1557,18 +1557,30 @@ fn report(shared: &Shared, main: &Path, out: &Out, uris: &Uris, proofread: bool,
             ["tex/emergency-stop", "tex/fatal-error-no-output"].contains(&m.code.as_str())
         };
         let why = messages.iter().any(|m| m.error && !end(m));
+        // (the databases are checked here as they are typed, each thing where
+        // it is: what bibtex says of them comes later and mostly has no place)
+        let notes = match proofread {
+            true => notes::notes(shared, main),
+            false => Vec::new(),
+        };
+        let bib = |m: &Message| ["bibtex/", "biber/"].iter().any(|t| m.code.starts_with(t));
+        let line = |j: &Json| j.get("range")?.get("start")?.int_field("line");
         for m in messages.iter().filter(|m| !(why && end(m))) {
+            if proofread && bib(m) && !m.error {
+                continue;
+            }
             let (file, j) = diagnostic(shared, main, m);
+            if bib(m) && (notes.iter()).any(|(f, n)| *f == file && line(n) == line(&j)) {
+                continue;
+            }
             let list = by_file.entry(file).or_default();
             // (a character a font lacks is said each time it is wanted)
             if !list.contains(&j) {
                 list.push(j);
             }
         }
-        if proofread {
-            for (file, j) in notes::notes(shared, main) {
-                by_file.entry(file).or_default().push(j);
-            }
+        for (file, j) in notes {
+            by_file.entry(file).or_default().push(j);
         }
         if refresh {
             let now = shared.state().numbers.clone();

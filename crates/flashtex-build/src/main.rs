@@ -881,7 +881,7 @@ fn compile(
     // (a settled export runs the tools before its `DONE`)
     let (mut done, mut settled) = (false, !tools || req.settle);
     // What each tool said of each file, the last time it ran.
-    let mut said: Vec<ToolRun> = Vec::new();
+    let mut said = ToolRuns::default();
     while !(done && settled) {
         let Some(ev) = c.next_event().map_err(|e| format!("{HOST_LOST}{e}"))? else {
             return Err(format!("{HOST_LOST}the host closed the connection"));
@@ -902,12 +902,7 @@ fn compile(
                     done = false;
                 }
             }
-            Event::Diag(d) if d.id == req.id => {
-                match said.last_mut().filter(|r| r.runs && r.tool == d.origin) {
-                    Some(run) => run.diags.push(d),
-                    None => out.diags.push(d),
-                }
-            }
+            Event::Diag(d) if d.id == req.id => out.diags.extend(said.diag(d)),
             Event::Diagnostic(j) if j.int_field("id") == Some(req.id) => out.plain.push(j),
             Event::Other(flashtex_display_list::kind::PROGRESS, body) if p.on() => {
                 let j = std::str::from_utf8(&body)
@@ -959,28 +954,15 @@ fn compile(
             }
             Event::Tool(j) if j.int_field("id") == Some(req.id) => match j.str_field("event") {
                 Some("run") => {
-                    let run = ToolRun::of(&j);
+                    let run = said.run(&j);
                     p.tool(&run.tool, &run.file);
-                    said.retain(|r| (&r.tool, &r.file) != (&run.tool, &run.file));
-                    said.push(run);
                 }
                 Some("skip") => out.tool_notes.push(format!(
                     "{} not run: {}",
                     j.str_field("tool").unwrap_or("tool"),
                     j.str_field("reason").unwrap_or("skipped")
                 )),
-                Some("done") => {
-                    let st = j.str_field("status").unwrap_or("?");
-                    let Some(run) = said.last_mut() else { continue };
-                    run.runs = false;
-                    if st != "ok" && st != "warnings" {
-                        let what = j
-                            .str_field("message")
-                            .map(|m| format!(" ({m})"))
-                            .unwrap_or_default();
-                        run.failure = Some(format!("{}: {st}{what}", run.tool));
-                    }
-                }
+                Some("done") => said.done(&j),
                 Some("settled") => settled = true,
                 _ => {}
             },
@@ -993,7 +975,7 @@ fn compile(
             _ => {}
         }
     }
-    for run in said {
+    for run in said.0 {
         out.diags.extend(run.diags);
         out.tool_failures.extend(run.failure);
     }
@@ -1045,15 +1027,46 @@ struct ToolRun {
     failure: Option<String>,
 }
 
-impl ToolRun {
-    fn of(j: &Json) -> ToolRun {
+/// What each of those programs said of each file, the last time it ran: kept
+/// apart from TeX's, which the compile that follows them replaces.
+#[derive(Default)]
+struct ToolRuns(Vec<ToolRun>);
+
+impl ToolRuns {
+    /// `TOOL` with the event `run`.
+    fn run(&mut self, j: &Json) -> &ToolRun {
         let get = |k: &str, none: &str| j.str_field(k).unwrap_or(none).to_string();
-        ToolRun {
+        let run = ToolRun {
             tool: get("tool", "tool"),
             file: get("file", ""),
             runs: true,
             diags: Vec::new(),
             failure: None,
+        };
+        self.0
+            .retain(|r| (&r.tool, &r.file) != (&run.tool, &run.file));
+        self.0.push(run);
+        &self.0[self.0.len() - 1]
+    }
+
+    /// Keeps `d` if the program that runs said it, else gives it back.
+    fn diag(&mut self, d: Diag) -> Option<Diag> {
+        match self.0.last_mut().filter(|r| r.runs && r.tool == d.origin) {
+            Some(run) => run.diags.push(d),
+            None => return Some(d),
+        }
+        None
+    }
+
+    /// `TOOL` with the event `done`.
+    fn done(&mut self, j: &Json) {
+        let Some(run) = self.0.last_mut() else { return };
+        run.runs = false;
+        let status = j.str_field("status").unwrap_or("?");
+        if status != "ok" && status != "warnings" {
+            let what = j.str_field("message").map(|m| format!(" ({m})"));
+            let what = what.unwrap_or_default();
+            run.failure = Some(format!("{}: {status}{what}", run.tool));
         }
     }
 }
@@ -1109,6 +1122,8 @@ struct Session {
     work: WorkDir,
     client: Client,
     next_id: i64,
+    /// A preview's: a program whose input is as it was does not run again.
+    said: ToolRuns,
 }
 
 impl Session {
@@ -1159,6 +1174,7 @@ impl Session {
             client,
             next_id: 1,
             _host: host,
+            said: ToolRuns::default(),
         })
     }
 

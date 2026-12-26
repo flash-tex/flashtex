@@ -5595,6 +5595,15 @@ fn a_settled_export_is_the_whole_build() {
     assert_eq!(diags[0].id, 4);
     assert!(diags[0].message.contains("Undefined"), "{diags:?}");
 
+    // What bibtex says of an entry that is not there is a `DIAG` too.
+    let missing = doc.replace("cite{k}", "cite{k,nokey}");
+    std::fs::write(proj.join("main.tex"), missing).unwrap();
+    let (_, diags, ..) = settled_export(&mut c, request(6, &proj, &out));
+    let said: Vec<_> = diags.iter().filter(|d| d.origin == "bibtex").collect();
+    assert_eq!(said.len(), 1, "{diags:?}");
+    assert!(said[0].message.contains("nokey"), "{said:?}");
+    assert!((said[0].id, said[0].exact) == (6, false), "{said:?}");
+
     // A run that does not end by itself, cancelled.
     let endless = "\\documentclass{article}\\begin{document}\
                    \\loop x\\newpage\\iftrue\\repeat\\end{document}";

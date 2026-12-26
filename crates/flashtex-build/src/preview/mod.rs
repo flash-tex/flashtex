@@ -40,7 +40,7 @@ pub(crate) use doc::Message;
 use crate::lsp::{mirror::Mirror, numbers::Numbers};
 use crate::{
     compile, is_error, missing, never_started, progress, relative, usage, Keep, Opts, Progress,
-    Project, Session, HOST_LOST,
+    Project, Session, ToolRuns, HOST_LOST,
 };
 use doc::{Doc, Update};
 use flashtex_display_list::client::Event;
@@ -563,11 +563,13 @@ fn typeset(
                 shared.busy(Some(String::new()));
             }
             Event::Diag(d) if d.id == req.id => {
-                let mut said = Message::of(d);
-                if let (Some(m), Some(tip)) = (&mut said, missing::tip(&s.client.hello, d)) {
-                    m.text = format!("{}. {tip}", m.text.trim_end_matches('.'));
+                if let Some(d) = s.said.diag(d.clone()) {
+                    let mut said = Message::of(&d);
+                    if let (Some(m), Some(tip)) = (&mut said, missing::tip(&s.client.hello, &d)) {
+                        m.text = format!("{}. {tip}", m.text.trim_end_matches('.'));
+                    }
+                    messages.extend(said);
                 }
-                messages.extend(said);
             }
             Event::Other(kind::PROGRESS, body) => {
                 let j = std::str::from_utf8(body)
@@ -581,20 +583,17 @@ fn typeset(
                 let name = j.str_field("tool").unwrap_or("a tool");
                 match j.str_field("event") {
                     Some("settled") => settled = true,
-                    Some("run") => shared.busy(Some(name.to_string())),
+                    Some("run") => {
+                        s.said.run(j);
+                        shared.busy(Some(name.to_string()));
+                    }
                     Some("skip") => {
                         let why = j.str_field("reason").unwrap_or("skipped");
                         let mut m = Message::plain(format!("{name} was not run: {why}"));
                         m.error = false;
                         messages.push(m);
                     }
-                    Some("done") => {
-                        let how = j.str_field("status").unwrap_or("?");
-                        if how != "ok" && how != "warnings" {
-                            let what = j.str_field("message").unwrap_or("see its log");
-                            messages.push(Message::plain(format!("{name}: {how} ({what})")));
-                        }
-                    }
+                    Some("done") => s.said.done(j),
                     _ => {}
                 }
             }
@@ -634,7 +633,7 @@ fn typeset(
         st.took = began.elapsed();
         // (what the next pass may put right is said when there is none)
         let said = (messages.iter()).filter(|m| settled || !m.passes());
-        st.messages = said.cloned().collect();
+        st.messages = said.cloned().chain(of_tools(&s.said)).collect();
         st.edited = (places.iter()).find_map(|(f, line, col)| st.doc.shown(f, *line, *col));
         st.asked = false;
         st.after = after;
@@ -643,6 +642,7 @@ fn typeset(
         shared.news.notify_all();
     }
     // (what the tools said comes after the pages it was said of)
+    messages.extend(of_tools(&s.said));
     let mut st = shared.state();
     if st.messages != messages {
         st.messages = messages;
@@ -651,6 +651,14 @@ fn typeset(
         shared.news.notify_all();
     }
     Ok(())
+}
+
+/// What bibtex and its like said the last time each ran.
+fn of_tools(said: &ToolRuns) -> impl Iterator<Item = Message> + '_ {
+    said.0.iter().flat_map(|r| {
+        let failure = r.failure.iter().map(|f| Message::plain(f.clone()));
+        r.diags.iter().filter_map(Message::of).chain(failure)
+    })
 }
 
 /// The PDF as `flashtex build` makes it.

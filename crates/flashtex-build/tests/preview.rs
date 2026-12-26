@@ -316,6 +316,38 @@ fn an_error_is_told_and_the_last_pages_stay() {
     assert_eq!(looks(&back, 1), looks(&was, 1));
 }
 
+/// What bibtex found stays while the paper is edited, though it does not run
+/// again, and goes when it finds nothing more.
+#[test]
+fn what_bibtex_found_is_told() {
+    let Some(host) = ready() else { return };
+    let paper = "\\documentclass{article}\n\\begin{document}\nOne \\cite{a}.\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n";
+    let p = Preview::start("bib", &host, PAPER);
+    let bib = |journal: &str| {
+        let entry = format!("@article{{a, author={{A. A}}, title={{T}}, year=2020{journal}}}\n");
+        std::fs::write(p.dir.join("refs.bib"), entry).unwrap();
+    };
+    let mut news = p.news();
+    news.until("the pages", |j| arr(j, "pages").len() == 3);
+    bib("");
+    p.save(paper);
+    let said = |j: &Json| {
+        let told = arr(j, "messages").iter();
+        told.filter(|m| m.str_field("text").unwrap().contains("empty journal"))
+            .count()
+    };
+    let was = news.until("bibtex's warning", |j| said(j) > 0);
+    assert_eq!(said(&was), 1);
+    p.save(&paper.replace("One", "Two"));
+    let version = was.int_field("version");
+    let now = news.until("the edit", |j| {
+        arr(j, "pages").len() == 1 && j.int_field("version") > version && !looks(j, 0).is_empty()
+    });
+    assert_eq!(said(&now), 1);
+    bib(", journal={J}");
+    news.until("no warning", |j| said(j) == 0);
+}
+
 #[test]
 fn only_who_has_the_address_is_answered() {
     let Some(host) = ready() else { return };

@@ -56,6 +56,21 @@ public struct DL3Diag: Equatable, Sendable {
             && a.trace == b.trace && a.help == b.help && a.fatal == b.fatal && a.output == b.output && a.exact == b.exact
     }
 
+    /// An external tool's (bibtex, biber, makeindex): TeX's own origins are
+    /// these six.
+    public var isFromTool: Bool {
+        !origin.isEmpty && !["tex", "latex", "package", "class", "pdftex", "engine"].contains(origin)
+    }
+
+    /// A tool's message as the `DIAGNOSTIC` a client without diag-v1 gets.
+    public var toolRow: DL3JSON {
+        var row: [String: DL3JSON] = ["message": .string("\(origin): \(message)"), "source": .string(origin)]
+        if let severity { row["severity"] = .string(severity) }
+        if let file { row["file"] = .string(file) }
+        if let line { row["line"] = .int(Int64(line)) }
+        return .object(row)
+    }
+
     public static func decode(_ body: [UInt8]) throws -> DL3Diag { try from(DL3JSON.parse(body)) }
 
     public static func from(_ j: DL3JSON) throws -> DL3Diag {
