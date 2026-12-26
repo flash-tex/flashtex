@@ -235,6 +235,10 @@ impl page::Metrics for EngineMetrics<'_> {
         if f < 0 || f > self.0.font_ptr {
             return None;
         }
+        #[cfg(target_os = "macos")]
+        if let Some(a) = self.0.aat_font(f) {
+            return Some(a.file_path());
+        }
         self.0.font_engine(f).map(|e| e.font.filename.clone())
     }
 
