@@ -184,6 +184,8 @@ struct EditorPane: View {
                 text: model.editorTextBinding(of: document),
                 selection: model.selection,
                 pendingEdit: model.pendingEdit,
+                isOpenDocument: { model.editorDocumentIDs.path(of: $0) != nil },
+                activeDocument: { model.editorDocumentIdentity },
                 documentID: document, // a reload's reset is undoable, a switch's or an open's is not (#2744)
                 marks: model.editorMarks,
                 editorRevision: model.editorRevision,
@@ -534,7 +536,7 @@ struct StatusBar: View {
             // click through to their section.
             StatusBreadcrumb()
             Divider().frame(height: DS.Size.inlineDividerHeight)
-            Text(chrome.note ?? "Click text in the preview to select its source range.")
+            Text(chrome.note ?? "Click text in the preview to go to it in the source.")
                 .foregroundStyle(.secondary).lineLimit(1)
             Spacer()
             LiveShareStatusItem() // who is co-editing (LiveShareViews.swift); absent outside a session

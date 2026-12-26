@@ -398,4 +398,123 @@ final class ProjectReplaceUndoTests: XCTestCase {
             XCTAssertEqual(text(seven, model), sevenText)
         }
     }
+
+    // MARK: posted edits and the file they are for
+
+    private func openWithReference() async throws -> (ShellModel, NSTextView, String) {
+        try write("chapters/old.tex", "Old.\n")
+        let referring = "\\chapter{Introduction}\n\\input{chapters/old}\nMore filler here.\n"
+        try write(one, referring)
+        let (model, tv) = try await open()
+        for path in [one, "chapters/old.tex", seven] { try await show(path, model, tv) }
+        return (model, tv, referring)
+    }
+
+    /// Renaming a file rewrites its `\input` in chapter one, which is hidden.
+    /// A click on another tab right after used to put the rewrite into that
+    /// tab's text, and that whole text into chapter one.
+    func testASwitchDuringARenamesReferenceRewriteMixesNoFiles() async throws {
+        let (model, tv, referring) = try await openWithReference()
+        let outcome = await model.project.renameDocument("chapters/old.tex", to: "chapters/new.tex")
+        XCTAssertEqual(outcome, .renamed(from: "chapters/old.tex", to: "chapters/new.tex", references: 1))
+        try await Task.sleep(nanoseconds: 10_000_000)
+        model.switchOrNote(seven)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        try await waitUntil("the edit settled") { model.pendingEdit == nil && tv.string == model.activeText }
+        XCTAssertEqual(text(one, model), referring.replacingOccurrences(of: "chapters/old", with: "chapters/new"))
+        XCTAssertEqual(text(seven, model), sevenText)
+    }
+
+    /// The same with a jump that sets the active file directly (a click in
+    /// the preview, a diagnostic): the edit goes into its own file or none.
+    func testAnEditWhoseFileIsNoLongerShownIsRefused() async throws {
+        let (model, tv) = try await open()
+        for path in [seven, one] { try await show(path, model, tv) }
+        model.pendingEdit = .init(path: one, nsRange: NSRange(location: 0, length: 0), text: "% for one\n",
+                                  token: model.nextEditToken(), revision: model.editorRevision)
+        model.activePath = seven
+        // An update made before the jump can still arrive: an edit about to be refused is not applied as well.
+        let co = try XCTUnwrap(tv.delegate as? SourceEditorView.Coordinator)
+        XCTAssertFalse(co.shows(try XCTUnwrap(model.pendingEdit)))
+        try await waitUntil("the edit settled") { model.pendingEdit == nil }
+        try await waitUntil("seven shown") { tv.string == model.activeText }
+        try await turn()
+        XCTAssertEqual(text(seven, model), sevenText)
+        XCTAssertEqual(text(one, model), oneText)
+        try await show(one, model, tv)
+        XCTAssertEqual(tv.string, oneText)
+    }
+
+    private func applyDirectly(_ model: ShellModel, _ tv: NSTextView) throws {
+        let co = try XCTUnwrap(tv.delegate as? SourceEditorView.Coordinator)
+        model.pendingEdit = .init(path: model.activePath, nsRange: NSRange(location: 0, length: 0), text: "% posted\n",
+                                  token: model.nextEditToken(), revision: model.editorRevision)
+        let edit = try XCTUnwrap(model.pendingEdit)
+        co.appliedEditToken = edit.token
+        co.applyPendingEdit(edit, to: tv) // the model hears of it on the next turn
+    }
+
+    /// A key typed after a posted edit was applied and before the model heard of the edit.
+    func testAKeyBeforeAPostedEditIsDeliveredIsKept() async throws {
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        try applyDirectly(model, tv)
+        tv.insertText("K", replacementRange: NSRange(location: 0, length: 0))
+        try await waitUntil("delivered") { model.pendingEdit == nil }
+        try await turn()
+        XCTAssertEqual(text(one, model), "K% posted\n" + oneText)
+        XCTAssertEqual(tv.string, "K% posted\n" + oneText)
+    }
+
+    /// The file was reloaded, or another project opened, in that same gap: the newer text stands.
+    func testAPostedEditDeliveredLateDoesNotReplaceNewerText() async throws {
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        try applyDirectly(model, tv)
+        model.updateActiveText("Theirs.\n")
+        try await waitUntil("delivered") { model.pendingEdit == nil }
+        try await waitUntil("the reload shown") { tv.string == model.activeText }
+        try await turn()
+        XCTAssertEqual(text(one, model), "Theirs.\n")
+
+        try await show("main.tex", model, tv)
+        try applyDirectly(model, tv)
+        model.replaceProject(entryText: "Another project.\n", named: "main.tex")
+        try await waitUntil("the new project shown") { tv.string == model.activeText }
+        try await turn()
+        XCTAssertEqual(model.activeText, "Another project.\n")
+        XCTAssertFalse(tv.undoManager?.canUndo ?? true)
+    }
+
+    /// A wrap command right after a switch leaves the caret where the command
+    /// puts it, not the wrapper selected for the next key to replace.
+    func testAWrapRightAfterASwitchLeavesItsCaret() async throws {
+        let (model, tv) = try await open()
+        try await show(seven, model, tv)
+        tv.setSelectedRange((sevenText as NSString).range(of: "Filler"))
+        try await turn()
+        try await show(one, model, tv)
+        model.switchOrNote(seven)
+        model.wrapSelection(inCommand: "emph")
+        let want = try XCTUnwrap(model.selection?.nsRange)
+        let wrapped = sevenText.replacingOccurrences(of: "Filler", with: "\\emph{Filler}")
+        try await waitUntil("wrapped") { self.text(self.seven, model) == wrapped }
+        try await turn()
+        XCTAssertEqual(tv.string, wrapped)
+        XCTAssertEqual(tv.selectedRange(), want)
+        XCTAssertEqual(tv.selectedRange().length, 0)
+    }
+
+    func testAClosedFilesHistoryIsFreed() async throws {
+        let (model, tv) = try await open()
+        try await show(seven, model, tv)
+        try await type("SEVEN", tv)
+        weak var history = tv.undoManager
+        XCTAssertNotNil(history)
+        try await save(model)
+        let closed = await model.project.detachDocument(seven)
+        XCTAssertEqual(closed, .detached(path: seven))
+        try await show(one, model, tv)
+        try await waitUntil("freed") { history == nil }
+    }
 }

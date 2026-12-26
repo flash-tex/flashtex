@@ -1247,6 +1247,9 @@ impl Engine {
     fn changes(&self, now: &HashMap<String, Arc<Vec<u8>>>) -> Option<Changes> {
         let j = self.journal.as_ref()?;
         let s0 = self.s0.as_ref()?;
+        // (the files and directories outside the document as the watches
+        // vouch for them, as in the pdfTeX engine's `changes`: `fswatch`)
+        let _check = flashtex_engine::fswatch::check();
         let mut files: HashMap<String, Option<u64>> = HashMap::new();
         let mut seen = HashSet::new();
         // every file read since S₀, and those open at S₀ (the main file)
@@ -1288,7 +1291,7 @@ impl Engine {
                 // content's hash)
                 None => {
                     let f = j.files.iter().find(|f| f.path == p)?;
-                    let same = StatSig::of(p).is_some_and(|s| s == f.stat)
+                    let same = flashtex_engine::fswatch::sig(p).is_some_and(|s| s == f.stat)
                         || flashtex_engine::hashcache::hash_file(p).ok() == Some(f.hash);
                     (!same || moved()).then_some(None)
                 }
@@ -1306,8 +1309,13 @@ impl Engine {
         // for `FONT.fontspec` at every font selection: a polyglossia
         // document's keystroke made the same failed search hundreds of
         // times, a fifth of its compile.)
+        // (LOOKUP-SKIP, as in the pdfTeX engine's `changes`: each lookup
+        // checked against what it depends on, and made again only where
+        // that does not show its answer; making them all again was a fifth
+        // of a CJK thesis's keystroke check, lane XE-WATCH)
         let upto = self.pages.iter().map(|c| c.reads.1).max().unwrap_or(0);
         let mut again: HashMap<(&str, Format, Option<bool>), Option<String>> = HashMap::new();
+        let mut verify = flashtex_engine::lookupproof::Verifier::new();
         let lookup = j.lookups[s0.reads.1.min(j.lookups.len())
             ..upto
                 .min(j.lookups.len())
@@ -1316,7 +1324,7 @@ impl Engine {
             .position(|l| {
                 let now = again
                     .entry((l.name.as_str(), l.format, l.must_exist))
-                    .or_insert_with(|| flashtex_engine::system::lookup_again(l));
+                    .or_insert_with(|| verify.lookup_again_deps(l).0);
                 *now != l.found
             })
             .map(|i| s0.reads.1 + i);
@@ -1449,8 +1457,13 @@ impl Engine {
         let _cwd = flashtex_engine::os::cwd_scope();
         let c = crate::driver::command(&spec.argv);
         flashtex_engine::system::configure(c.options);
-        // a directory made since the last run is searched (#1493)
-        flashtex_engine::system::refresh_disk_dirs();
+        // a directory made since the last run is searched (#1493; the
+        // directories outside the document as the watches vouch for them,
+        // as in the pdfTeX engine's compiles: `fswatch`)
+        {
+            let _check = flashtex_engine::fswatch::check();
+            flashtex_engine::system::refresh_disk_dirs();
+        }
         let first_line = (!c.args.is_empty()).then(|| system::command_line(&c.args));
         let line = first_line.clone().unwrap_or_default();
         let key = PointKey {
