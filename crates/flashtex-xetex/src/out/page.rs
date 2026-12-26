@@ -568,6 +568,10 @@ pub struct Builder<'a, M: Metrics> {
     pub dpx_buf: Option<Vec<u8>>,
     /// The special resets dvipdfmx's fonts after its bytes.
     pub dpx_reset_fonts: bool,
+    /// The colour writes before the special's bytes, where the special
+    /// wrote some itself before them (a MetaPost picture's load,
+    /// `pdf_doc_end_grabbing`); else those before the special.
+    pub dpx_cw: Option<usize>,
     /// The DVI command after the special being carried out is a `pst:`
     /// special (spc_dvips.c's `check_next_obj`).
     pub next_pst: bool,
@@ -642,6 +646,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             angle_reset: false,
             dpx_buf: None,
             dpx_reset_fonts: false,
+            dpx_cw: None,
             next_pst: false,
         };
         // dvipdfmx's MediaBox is the size to 0.01 bp; its content starts
