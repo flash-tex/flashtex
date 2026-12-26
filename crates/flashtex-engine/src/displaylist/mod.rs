@@ -1352,6 +1352,49 @@ pub fn keep_forms(id: u64, forms: Vec<KeptForm>) {
     keep_at(id, Arc::new(forms));
 }
 
+/// Every form the display list has emitted, each as it last emitted it,
+/// by `/Fm` number ([`KeptForm`]): for S₁ (`host::s1::Head::forms`), whose
+/// writer may hold another state than S₁'s when it stores it, so that the
+/// reopen picks those written by S₁ ([`Globals::dl_keep_s1_forms`]). A
+/// form's last emission is the live run's: pdfTeX writes a form once in a
+/// run, and a run that restarts before that writes it again.
+pub fn emitted_forms() -> Vec<KeptForm> {
+    with(|st| {
+        let mut n: Vec<u32> = st.memo.keys().filter(|k| k.0).map(|k| k.1).collect();
+        n.sort_unstable();
+        n.into_iter().filter_map(|n| st.kept_form(n)).collect()
+    })
+    .unwrap_or_default()
+}
+
+impl State {
+    /// Form `/Fm<n>` as the display list last emitted it.
+    fn kept_form(&self, n: u32) -> Option<KeptForm> {
+        let m = self.memo.get(&(true, n))?;
+        let e = &m.emitted;
+        let places = e
+            .spans
+            .iter()
+            .filter_map(|&s| {
+                let &(f, line) = self.spans.get((s as usize).checked_sub(1)?)?;
+                let name = self.files.get((f as usize).checked_sub(1)?)?;
+                Some((s, name.clone(), line))
+            })
+            .collect();
+        Some(KeptForm {
+            index: n,
+            body: e.body.bytes().as_ref().clone(),
+            hash: e.hash,
+            fonts: e.fonts.clone(),
+            images: e.images.clone(),
+            forms: e.forms.clone(),
+            places,
+            reads: m.reads,
+            deferred: m.deferred.as_ref().clone(),
+        })
+    }
+}
+
 impl Globals {
     /// At S₀ and the `.aux` point (checkpoint `id`): keep the forms the
     /// engine has written by now (pdfTeX's `is_obj_written`), each as the
@@ -1386,46 +1429,14 @@ impl Globals {
 
     /// The forms pdfTeX has written by now, each as the display list last
     /// emitted it ([`KeptForm`]; one it has not emitted is left out).
-    pub fn dl_written_forms(&self) -> Vec<KeptForm> {
-        if !enabled() {
-            return vec![];
-        }
+    fn dl_written_forms(&self) -> Vec<KeptForm> {
         let written = self.dl_written_form_ids();
-        with(|st| {
-            written
-                .iter()
-                .filter_map(|&n| {
-                    let m = st.memo.get(&(true, n))?;
-                    let e = &m.emitted;
-                    let places = e
-                        .spans
-                        .iter()
-                        .filter_map(|&s| {
-                            let &(f, line) = st.spans.get((s as usize).checked_sub(1)?)?;
-                            let name = st.files.get((f as usize).checked_sub(1)?)?;
-                            Some((s, name.clone(), line))
-                        })
-                        .collect();
-                    Some(KeptForm {
-                        index: n,
-                        body: e.body.bytes().as_ref().clone(),
-                        hash: e.hash,
-                        fonts: e.fonts.clone(),
-                        images: e.images.clone(),
-                        forms: e.forms.clone(),
-                        places,
-                        reads: m.reads,
-                        deferred: m.deferred.as_ref().clone(),
-                    })
-                })
-                .collect::<Vec<KeptForm>>()
-        })
-        .unwrap_or_default()
+        with(|st| written.iter().filter_map(|&n| st.kept_form(n)).collect()).unwrap_or_default()
     }
 
-    /// S₁ was loaded (`host::s1`) with `forms`, those its writer had written
-    /// when it stored it ([`Globals::dl_written_forms`]): of them, the ones
-    /// written by S₁ go with S₀'s ([`keep_forms`]). This process never
+    /// S₁ was loaded (`host::s1`) with `forms`, those its writer's display
+    /// list had emitted when it stored it ([`emitted_forms`]): of them, the
+    /// ones pdfTeX had written by S₁ go with S₀'s ([`keep_forms`]). This process never
     /// builds a form the old run wrote on a page before S₁, and a page after
     /// it that draws the form again asks what it reads (lane fuzz-4: taken
     /// for everything, a line width that differs from a new page's made the

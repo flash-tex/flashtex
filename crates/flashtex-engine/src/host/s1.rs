@@ -47,7 +47,7 @@ use std::collections::HashMap;
 /// (`ExtRecord::warnings`); v6 (lane REOPEN-2): the chunks back to back
 /// (`S0Image::dense`), and the font map's parsed table out of the header,
 /// in a file of its own named by its hash ([`map_path`]), which the magic
-/// is followed by; v7 (lane fuzz-4): the forms written by then
+/// is followed by; v7 (lane fuzz-4): the forms its writer had emitted
 /// (`Head::forms`).
 pub const MAGIC: &[u8] = b"flashtex S1 v7";
 
@@ -371,8 +371,8 @@ pub struct Head {
     /// overrides), applied after it is loaded.
     pub reloc: RelocParts,
     pub sizes: (u64, u64),
-    /// Lane fuzz-4: the forms its writer had written when it stored it, as
-    /// its display list last emitted them (`Globals::dl_written_forms`); a
+    /// Lane fuzz-4: the forms its writer's display list had emitted when it
+    /// stored it, as it last emitted them (`displaylist::emitted_forms`); a
     /// reopen keeps those written by S₁ (`Globals::dl_keep_s1_forms`), as
     /// S₀'s file keeps its preamble's.
     pub forms: Vec<crate::displaylist::KeptForm>,
@@ -1036,7 +1036,7 @@ pub fn prepare_with_head(
         side_over,
         reloc: i.reloc,
         sizes: (g.arena.len_bytes() as u64, g.arena.scalar_bytes() as u64),
-        forms: g.dl_written_forms(),
+        forms: crate::displaylist::emitted_forms(),
     };
     let mut hb = vec![];
     head.enc(&mut hb);
