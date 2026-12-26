@@ -381,11 +381,21 @@ pub struct Reads {
     fonts: HashMap<(u16, Option<u32>), GlyphFont>,
     /// By PDF font and glyph: the code the stream writes.
     cids: HashMap<(u16, u16), u16>,
-    /// By image: a PNG with alpha (the page needs a transparency group),
-    /// and its XObject name.
-    images: HashMap<u32, (bool, String)>,
+    /// By image: what [`Writer::image_facts`] answered.
+    images: HashMap<u32, ImageFacts>,
     /// By form: its XObject name.
     forms: HashMap<u32, String>,
+}
+
+/// What a page's content takes from an image ([`Writer::image_facts`]).
+#[derive(Clone, PartialEq)]
+struct ImageFacts {
+    /// A PNG with alpha: the page needs a transparency group.
+    alpha: bool,
+    /// Its XObject name.
+    name: String,
+    /// A rotated PDF page's box corner, which its form's /Matrix moves.
+    origin: Option<(f64, f64)>,
 }
 
 /// What a glyph's content takes from its font ([`Writer::glyph_font`]).
@@ -436,9 +446,8 @@ impl Reads {
             .or_insert_with(|| w.cid(pdf, gid))
     }
 
-    fn image(&mut self, w: &Writer, id: u32) -> (bool, &str) {
-        let (alpha, name) = self.images.entry(id).or_insert_with(|| w.image_facts(id));
-        (*alpha, name)
+    fn image(&mut self, w: &Writer, id: u32) -> &ImageFacts {
+        self.images.entry(id).or_insert_with(|| w.image_facts(id))
     }
 
     fn form(&mut self, w: &Writer, id: u32) -> &str {
@@ -1320,12 +1329,20 @@ impl<'a> Writer<'a> {
             .unwrap_or(gid)
     }
 
-    /// Image `id`: a PNG with alpha, and its XObject name.
-    fn image_facts(&self, id: u32) -> (bool, String) {
+    /// Image `id`: a PNG with alpha, its XObject name, and a rotated PDF
+    /// page's box corner.
+    fn image_facts(&self, id: u32) -> ImageFacts {
         let doc = self.doc;
-        let alpha =
-            doc.images.get(id).is_some_and(|i| i.kind == Kind::Png) && png_has_alpha(doc, id);
-        (alpha, self.image_name(id))
+        let img = doc.images.get(id);
+        let alpha = img.is_some_and(|i| i.kind == Kind::Png) && png_has_alpha(doc, id);
+        let origin = img
+            .filter(|i| i.kind == Kind::Pdf && i.rotate != 0)
+            .map(|i| (i.bbox[0], i.bbox[1]));
+        ImageFacts {
+            alpha,
+            name: self.image_name(id),
+            origin,
+        }
     }
 
     /// A page's or form's content stream, from its display list.
@@ -1571,7 +1588,7 @@ impl<'a> Writer<'a> {
                     // (an image or form the special put: its resource)
                     Item::Image { id, .. } => {
                         res.images.insert(*id);
-                        res.group |= reads.image(self, *id).0;
+                        res.group |= reads.image(self, *id).alpha;
                     }
                     Item::Form { id, .. } => {
                         res.forms.insert(*id);
@@ -2092,8 +2109,9 @@ impl<'a> Writer<'a> {
                 Item::Image { id, matrix: mk } => {
                     res.images.insert(*id);
                     // (a PNG with alpha needs the page's transparency group)
-                    let (alpha, name) = reads.image(self, *id);
-                    res.group |= alpha;
+                    let facts = reads.image(self, *id).clone();
+                    res.group |= facts.alpha;
+                    let name = facts.name;
                     // (an image mask paints with the fill colour)
                     if !dpx_page {
                         sync!(true, false);
@@ -2105,12 +2123,7 @@ impl<'a> Writer<'a> {
                     // a rotated page's form has xdvipdfmx's /Matrix, which
                     // moves the box's corner; the display list's has not
                     // (special.rs `place_image`)
-                    if let Some(i) = doc
-                        .images
-                        .get(*id)
-                        .filter(|i| i.kind == Kind::Pdf && i.rotate != 0)
-                    {
-                        let (x, y) = (i.bbox[0], i.bbox[1]);
+                    if let Some((x, y)) = facts.origin {
                         m[4] -= x * m[0] + y * m[2];
                         m[5] -= x * m[1] + y * m[3];
                     }
