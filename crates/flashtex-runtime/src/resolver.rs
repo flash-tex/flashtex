@@ -246,6 +246,12 @@ pub trait FileResolver: Send {
     /// `false` each key noted is looked up again and remembered as a miss
     /// then would be (`Memo`, "Deferred"). By default nothing is memoized.
     fn defer_memo(&mut self, _on: bool) {}
+    /// The lookup memo off for the rest of the process: a process that
+    /// runs the engine once (the command line's engine, each pass of an
+    /// export) has no later compile for an entry to serve, and making one
+    /// lists every directory the lookup searched. Every answer is then
+    /// kpathsea's own, which is all an entry ever stands for.
+    fn memo_off(&mut self) {}
 }
 
 /// The directories a lookup's answer depends on (`FileResolver::lookup_dirs`).
@@ -1420,6 +1426,12 @@ mod kpse {
             self.memo.off = Some(!on);
         }
 
+        /// The memo's entries, for the tests.
+        #[cfg(test)]
+        pub fn memo_len(&self) -> usize {
+            self.memo.entries.len()
+        }
+
         /// Lookups the memo answered and lookups it passed to kpathsea, in
         /// this process.
         pub fn memo_counts() -> (u64, u64) {
@@ -1944,6 +1956,12 @@ mod kpse {
             }
             self.disk.1 = next;
         }
+        fn memo_off(&mut self) {
+            self.memo = Memo {
+                off: Some(true),
+                ..Memo::default()
+            };
+        }
         fn defer_memo(&mut self, on: bool) {
             if on {
                 self.memo.deferred.get_or_insert_with(Default::default);
@@ -2294,6 +2312,34 @@ mod tests {
         r.set_make_tex_discard_errors(false);
         assert!(!r.make_tex_discard_errors(), "the instance, set again");
         assert!(!super::kpathsea_make_tex_discard_errors(), "the next one");
+    }
+
+    /// With the memo off (a process that runs the engine once) a lookup
+    /// makes no entry, and finds what it finds with the memo on.
+    #[cfg(feature = "kpathsea")]
+    #[test]
+    fn a_lookup_with_the_memo_off_makes_no_entry() {
+        use super::{FileResolver, Format, KpathseaResolver};
+        let Some(bin) = super::find_texlive_bin() else {
+            return;
+        };
+        let mut on = KpathseaResolver::for_texlive(&bin, "pdftex", "pdftex");
+        on.set_memo(true);
+        let mut off = KpathseaResolver::for_texlive(&bin, "pdftex", "pdftex");
+        off.memo_off();
+        for name in ["article.cls", "cmr10.tfm", "no-such-file-here.sty"] {
+            let format = if name.ends_with(".tfm") {
+                Format::Tfm
+            } else {
+                Format::Tex
+            };
+            assert_eq!(
+                on.find_ex(name, format, false),
+                off.find_ex(name, format, false)
+            );
+        }
+        assert!(on.memo_len() > 0, "the memo on remembers");
+        assert_eq!(off.memo_len(), 0);
     }
 
     /// A name kpathsea declines to give an mktex script (tex-make.c: a
