@@ -96,7 +96,8 @@ The expected strings in rows 6–12 were recorded with the retired v1 overlay
 and its compile-result fixture (removed in retirement stage S6). On the
 engine-v3 pane a line is one element (value = the line's text, help `Page N,
 line k`) and the diagnostics are TeX's own messages, so record the actual
-strings at the next run.
+strings at the next run. Rows 8 and 11 were reworded, not re-recorded, when
+jumps stopped selecting their target.
 
 | # | Step | Expected announcement / result |
 |---|---|---|
@@ -107,10 +108,10 @@ strings at the next run.
 | 5 | ⌘⌥P, then VO-Left back to the group | Value now `Insertion point pinned: a1 at main.tex byte <n>, revision <r>; 0 proposals to review` |
 | 6 | VO-Right into the preview; VO-Shift-Down to interact with the scroll area, then the page | `Page 1, 2 lines, group` (page count is not passed to the overlay yet, so `of 2` is absent) |
 | 7 | VO-Right through the page | `Introduction`, value `17 point` (hint `Page 1, line 1`), then `A`, `naïve`, `approach`, `fails.` (each `12 point`) — in that order; no staleness note, since the overlay has no document text |
-| 8 | On `naïve`, VO-Command-Space (actions menu) | Menu shows `Go to source`; choosing it selects `naïve` in the editor and the footer reads `Selected main.tex bytes 66..<72 …` |
+| 8 | On `naïve`, VO-Command-Space (actions menu) | Menu shows `Go to source`; choosing it puts the caret at `naïve` in the editor and the footer reads `Went to main.tex line 4` |
 | 9 | VO-Right to page 2 | `Page 2, 3 lines, group`; items `Method`, `Résumé`, `of the steps.`, `oops` |
 | 10 | VO-Right into the diagnostics list | Header `Diagnostics (2) — the preview above is still shown; errors are not hidden`, then `Diagnostic 1 of 2: Error: Missing } inserted for \textbf.` with value `recovery: Closed the group at end of paragraph and rendered its contents in bold.` |
-| 11 | On that row, VO-Command-Space → `Go to source` | Editor selects `\textbf{oops` (bytes 157..<169); footer names the range |
+| 11 | On that row, VO-Command-Space → `Go to source` | The caret goes to `\textbf{oops` in the editor; the footer names the line |
 | 12 | VO-Right | `Diagnostic 2 of 2: Warning: Overfull \hbox on page 2.`, value `no provisional rendering`, hint `No source mapping; listed only.`; the actions menu has no `Go to source` |
 | 13 | Edit line 4 (change `naïve` to `naive`), then step 8 again | With auto-compile off (Settings › Compile): the preview item still reads `naïve`; `Go to source` is refused with the footer's `recompile to navigate` note (the overlay never maps onto edited text) |
 

@@ -181,6 +181,18 @@ begin if bm_rec_on then flashtex_bm_abort(1);
 if (mag_set>0)and(mag<>mag_set) then
 @z
 
+@x pdftex.web l.8276 (after locnull-optimize.ch, unbalanced-braces.ch) - a span's token-list level F popped here is gone
+begin while (loc=null)and(token_type<>v_template)
+            and(token_type<>output_text) do
+  end_token_list; {conserve stack space}
+@y
+begin while (loc=null)and(token_type<>v_template)
+            and(token_type<>output_text) do
+  begin if bm_rec_on then flashtex_bm_list_ended;
+  end_token_list; {conserve stack space}
+  end;
+@z
+
 @x pdftex.web l.8518 (after changes/throughput.ch) - every token a recording reads is reported
 exit: if intr_rec_on then flashtex_intr_next;
 end;
@@ -282,6 +294,18 @@ if bm_on then if bm_at_switch then if expand_depth_count=0 then
   if bm_cand[warning_index] then
     flashtex_bm_call(n,save_scanner_status,save_warning_index);
 exit:scanner_status:=save_scanner_status; warning_index:=save_warning_index;
+@z
+
+@x pdftex.web l.9358 (after locnull-optimize.ch, unbalanced-braces.ch) - ... and here, before a macro at its place
+while (loc=null)and(token_type<>v_template)
+      and(token_type<>output_text) do
+  end_token_list; {conserve stack space}
+@y
+while (loc=null)and(token_type<>v_template)
+      and(token_type<>output_text) do
+  begin if bm_rec_on then flashtex_bm_list_ended;
+  end_token_list; {conserve stack space}
+  end;
 @z
 
 @x changes/throughput.ch [5] - a recording reads in place only the tokens |flashtex_bm_next| would let pass
@@ -510,6 +534,28 @@ get_x_token; intr_at_switch:=false; bm_at_switch:=false;@/
 reswitch: @<Give diagnostic information, if requested@>;
 if intr_rec_on then flashtex_intr_command;
 if bm_rec_on then flashtex_bm_command;
+@z
+
+@x pdftex.web l.29134 - |\ignorespaces|'s look-ahead offers the calls it expands, as |big_switch|'s |get_x_token| does
+any_mode(ignore_spaces): begin
+  if cur_chr = 0 then begin
+    @<Get the next non-blank non-call...@>;
+    goto reswitch;
+  end
+@y
+any_mode(ignore_spaces): begin
+  if cur_chr = 0 then begin
+    {(not inside a recording: a body that runs \.{\ignorespaces} and whose
+    level this look-ahead pops is abandoned, |flashtex_bm_popped|)}
+    if bm_on and not bm_rec_on then
+      begin bm_ign_stop:=false; bm_in_ign:=true;
+      repeat bm_at_switch:=true; get_x_token; bm_at_switch:=false;
+      until (cur_cmd<>spacer)or bm_ign_stop;
+      bm_in_ign:=false; bm_ign_stop:=false;
+      end
+    else @<Get the next non-blank non-call...@>;
+    goto reswitch;
+  end
 @z
 
 @x pdftex.web l.29733 - every box context a recording makes is checked (\.{\\lastbox}, \.{\\vsplit})
@@ -772,6 +818,8 @@ restore keeps them; the guard checks every value they depend on.
 @!bm_on:boolean; {BOX-MEMO is switched on}
 @!bm_rec_on:boolean; {a BOX-MEMO recording is in progress}
 @!bm_at_switch:boolean; {|big_switch|'s |get_x_token| is running}
+@!bm_in_ign:boolean; {|\ignorespaces|'s look-ahead is running}
+@!bm_ign_stop:boolean; {a replay there ended it, as its call's normal path does}
 @!bm_cand:array[0..eqtb_top] of boolean; {a registered macro}
 @!bm_font_version:integer; {names the state of the loaded fonts' parameters}
 @!bm_hyph_version:integer; {names the state of the hyphenation exceptions}
@@ -779,6 +827,7 @@ restore keeps them; the guard checks every value they depend on.
 
 @ @<Set init...@>=
 bm_rec_on:=false; bm_at_switch:=false; bm_font_version:=0; bm_hyph_version:=0;
+bm_in_ign:=false; bm_ign_stop:=false;
 bm_span_cs:=0;
 bm_on:=flashtex_bm_enabled;
 
@@ -874,6 +923,7 @@ procedure flashtex_bm_sa_def(@!p:pointer;@!e:integer;@!k:integer); external;
 procedure flashtex_bm_next; external;
 function flashtex_bm_quiet(@!t:halfword):boolean; external;
 procedure flashtex_bm_popped; external;
+procedure flashtex_bm_list_ended; external;
 procedure flashtex_bm_expand; external;
 procedure flashtex_bm_read(@!p:pointer); external;
 procedure flashtex_bm_id(@!j:integer;@!l:integer;@!p:pointer); external;

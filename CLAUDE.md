@@ -17,8 +17,8 @@
 > (XeTeX, Live Share, Typst, editor features, new platforms, P6 extras) while any lane that could
 > possibly be needed for P3–P5 is unstaffed.
 > **The old engine is frozen: fixes only (D13)** — no new hand-ported packages or features.
-> **Subagent models:** Opus 5.5 **high** for technically involved tasks, Opus 5.5 **medium**
-> for easier ones; no Fable, Sonnet or Haiku. Commander master prompt: DESIGN.md Appendix A.
+> **Subagent models (owner, 2026-12-26):** Opus 5.6 **high** for technically involved tasks, Opus 5.6
+> **medium** for easier ones, Sonnet 5.6 for docs/QA/search; never a 5.5 model; Fable only as Fable 5.2. Commander master prompt: DESIGN.md Appendix A.
 
 @AGENTS.md
 
