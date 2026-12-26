@@ -1304,6 +1304,50 @@ final class CompletionTests: XCTestCase {
         XCTAssertEqual(low.list(rows: 2, rowHeight: 24, extra: 62, width: 480, keeping: .above).side, .above)
     }
 
+    private static let laptop = PopupPlacement.Display(frame: NSRect(x: 0, y: 0, width: 1440, height: 900),
+                                                       visible: NSRect(x: 0, y: 70, width: 1440, height: 805))
+    private static let external = PopupPlacement.Display(frame: NSRect(x: 1440, y: -200, width: 1920, height: 1080),
+                                                         visible: NSRect(x: 1440, y: -200, width: 1920, height: 1055))
+
+    private func panels(_ place: PopupPlacement) throws -> (list: NSRect, help: NSRect) {
+        let list = place.list(rows: 12, rowHeight: 24, extra: 62, width: 480, keeping: nil).frame
+        let help = try XCTUnwrap(place.help(size: NSSize(width: 560, height: 71), x: place.line.minX - 6, avoiding: list, keeping: nil)).frame
+        XCTAssertFalse(list.intersects(help), "\(list) \(help)")
+        for f in [list, help] { XCTAssertTrue(f.minY >= place.line.maxY || f.maxY <= place.line.minY, "\(f) covers \(place.line)") }
+        return (list, help)
+    }
+
+    /// On a second display the panels stay on it, also when most of the window
+    /// is on the first.
+    func testThePanelsGoOnTheSecondDisplayWhenTheCaretIsThere() throws {
+        let displays = [Self.laptop, Self.external]
+        for own in displays {
+            for line in [NSRect(x: 1450, y: 400, width: 0, height: 18), NSRect(x: 3350, y: -190, width: 0, height: 18),
+                         NSRect(x: 2000, y: 830, width: 0, height: 18)] {
+                let (list, help) = try panels(PopupPlacement(line: line, own: own, displays: displays))
+                XCTAssertTrue(Self.external.visible.contains(list) && Self.external.visible.contains(help), "\(list) \(help) for \(line)")
+            }
+        }
+        // …and on the first when the caret is there.
+        let (list, help) = try panels(PopupPlacement(line: NSRect(x: 1430, y: 400, width: 0, height: 18), own: Self.external, displays: displays))
+        XCTAssertTrue(Self.laptop.visible.contains(list) && Self.laptop.visible.contains(help), "\(list) \(help)")
+    }
+
+    /// A window hanging over an edge of its display: the panels stay on the
+    /// display, even when the caret is past the edge or behind the Dock.
+    func testThePanelsStayOnScreenWhenTheWindowHangsOverTheEdge() throws {
+        for (x, y) in [(1500, 400), (1440, 400), (-80, 400), (300, -60), (300, 40), (300, 880), (1500, -60)] as [(CGFloat, CGFloat)] {
+            let line = NSRect(x: x, y: y, width: 0, height: 18)
+            let (list, help) = try panels(PopupPlacement(line: line, own: Self.laptop, displays: [Self.laptop]))
+            XCTAssertTrue(Self.laptop.visible.contains(list) && Self.laptop.visible.contains(help), "\(list) \(help) for \(line)")
+        }
+        // A window on no display keeps the usual places beside its line.
+        let line = NSRect(x: -30_000, y: -29_800, width: 0, height: 18)
+        let (list, help) = try panels(PopupPlacement(line: line, own: nil, displays: [Self.laptop]))
+        XCTAssertEqual(list.maxY, line.minY - 2)
+        XCTAssertEqual(help.minY, line.maxY + 4)
+    }
+
     /// `\cite{` in the real editor: the help and the list are up together and
     /// apart; Tab inserts the chosen row, and with the list closed Tab is the
     /// editor's again. In Vim's insert mode the list takes Tab the same way.

@@ -2521,29 +2521,38 @@ struct PopupPlacement {
         self.visible = visible
     }
 
+    /// One display: all of it, and the part clear of the menu bar and Dock.
+    struct Display: Equatable {
+        var frame: NSRect
+        var visible: NSRect
+    }
+
     /// The display is the one the caret is on, which for a window across two
-    /// displays need not be the window's own. A window on no display (the
-    /// hosted tests') has no edges to keep inside.
+    /// displays need not be `own`, the window's. A caret past the edge of
+    /// every display goes with `own`; a window on none (the hosted tests')
+    /// has no edges to keep inside.
+    init(line: NSRect, own: Display?, displays: [Display]) {
+        let caret = NSPoint(x: line.minX, y: line.midY)
+        let display = displays.first { $0.frame.contains(caret) } ?? own
+        self.init(line: line, visible: display?.visible ?? .infinite)
+    }
+
     @MainActor
     init(line: NSRect, parent: NSWindow) {
-        let caret = NSPoint(x: line.minX, y: line.midY)
-        var screen = parent.screen
-        if screen?.frame.contains(caret) != true {
-            screen = NSScreen.screens.first { $0.frame.contains(caret) } ?? screen
-        }
-        self.init(line: line, visible: screen?.visibleFrame ?? .infinite)
+        func display(_ s: NSScreen) -> Display { Display(frame: s.frame, visible: s.visibleFrame) }
+        self.init(line: line, own: parent.screen.map(display), displays: NSScreen.screens.map(display))
     }
 
     private static let listGap: CGFloat = 2
     private static let helpGap: CGFloat = 4
 
     private func room(_ side: Side) -> CGFloat {
-        side == .above ? visible.maxY - line.maxY : line.minY - visible.minY
+        side == .above ? visible.maxY - max(line.maxY, visible.minY) : min(line.minY, visible.maxY) - visible.minY
     }
 
     private func frame(_ size: NSSize, x: CGFloat, _ side: Side, of edge: NSRect, gap: CGFloat) -> NSRect {
         NSRect(x: min(max(x, visible.minX), max(visible.minX, visible.maxX - size.width)),
-               y: side == .above ? edge.maxY + gap : edge.minY - gap - size.height,
+               y: side == .above ? max(edge.maxY + gap, visible.minY) : min(edge.minY - gap, visible.maxY) - size.height,
                width: size.width, height: size.height)
     }
 
@@ -3085,7 +3094,7 @@ final class CompletionRowView: NSView {
         return min(defaultNameWidth, (CGFloat(longest) * characterWidth).rounded(.up) + 8)
     }
 
-    func configure(_ s: Completion.Suggestion, nameWidth: CGFloat) {
+    func configure(_ s: Completion.Suggestion, nameWidth: CGFloat = defaultNameWidth) {
         if label.frame.width != nameWidth {
             label.frame.size.width = nameWidth
             detail.frame = NSRect(x: label.frame.maxX + 4, y: 4, width: bounds.width - label.frame.maxX - 14, height: 16)
