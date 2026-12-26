@@ -157,6 +157,25 @@ final class VersionHistorySheetTests: XCTestCase {
         XCTAssertTrue(versions.contains("A longer part.\n"))
     }
 
+    /// A file that is not open changes on disk while the sheet is up:
+    /// nothing is restored over the new text.
+    func testAClosedFileChangedOnDiskIsNotRestoredOver() async throws {
+        let m = try paper(["main.tex": main, "part.tex": "A longer part.\n"])
+        let part = dir.appendingPathComponent("paper/part.tex")
+        VersionHistoryRecorder.shared.note(part, "A part.\n")
+        let state = m.versionHistory
+        m.showVersionHistory()
+        await state.loaded()
+        state.choose("part.tex")
+        await state.loaded()
+        XCTAssertTrue(state.canRestore)
+        try "Changed elsewhere.\n".write(to: part, atomically: true, encoding: .utf8)
+        await state.restore()
+        XCTAssertEqual(try String(contentsOf: part, encoding: .utf8), "Changed elsewhere.\n")
+        XCTAssertTrue(state.shown)
+        XCTAssertEqual(state.note?.hasPrefix("Not restored: part.tex"), true)
+    }
+
     /// Another open file, chosen in the menu, then renamed: the version goes
     /// into that document, and the one shown stays as it is.
     func testAnotherOpenFileIsRestoredAfterARename() async throws {
