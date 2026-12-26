@@ -1903,8 +1903,21 @@ pub fn compile_scope() -> CompileScope {
         }
         same
     });
+    // (an encoding many fonts name is looked at once, and its lookup, like
+    // a font program's below, made again only where the directories it
+    // depends on changed: every keystroke comes through here)
+    let mut encs: HashMap<String, KeyFile> = HashMap::new();
+    let mut enc_same = |verify: &mut crate::lookupproof::Verifier, name: &str, was: &KeyFile| {
+        if let Some(k) = encs.get(name) {
+            return k == was;
+        }
+        let k = KeyFile::of(verify.lookup_again_deps(&lookup_of(name, Format::Enc)).0);
+        let same = k == *was;
+        encs.insert(name.to_string(), k);
+        same
+    };
     type3_encs.retain(|name, k| {
-        let same = KeyFile::of(find_quietly(name, Format::Enc)) == *k;
+        let same = enc_same(&mut verify, name, k);
         if !same {
             changed.get_or_insert_with(|| format!("{name}: the encoding file changed"));
         }
@@ -1912,7 +1925,7 @@ pub fn compile_scope() -> CompileScope {
     });
     memo.retain(|_, m| {
         if let Some((name, k)) = &m.enc {
-            if KeyFile::of(find_quietly(name, Format::Enc)) != *k {
+            if !enc_same(&mut verify, name, k) {
                 changed.get_or_insert_with(|| format!("{name}: the encoding file changed"));
                 return false;
             }
@@ -1920,13 +1933,7 @@ pub fn compile_scope() -> CompileScope {
         let Some((name, format, found, sig)) = &m.file else {
             return true;
         };
-        let l = crate::system::Lookup {
-            name: name.clone(),
-            format: *format,
-            must_exist: None,
-            found: None,
-        };
-        if verify.lookup_again_deps(&l).0 != *found {
+        if verify.lookup_again_deps(&lookup_of(name, *format)).0 != *found {
             changed.get_or_insert_with(|| format!("{name}: another font file is found"));
             return false;
         }
@@ -4667,12 +4674,17 @@ fn find_type3(name: &[u8], dpi: u32) -> Option<String> {
 }
 
 fn find_quietly(name: &str, format: Format) -> Option<String> {
-    crate::system::lookup_again(&crate::system::Lookup {
+    crate::system::lookup_again(&lookup_of(name, format))
+}
+
+/// The lookup of `name` as the writer makes it, its answer not known.
+fn lookup_of(name: &str, format: Format) -> crate::system::Lookup {
+    crate::system::Lookup {
         name: name.to_string(),
         format,
         must_exist: None,
         found: None,
-    })
+    }
 }
 
 /// A font program, its SHA-256 and the file's signature taken before it

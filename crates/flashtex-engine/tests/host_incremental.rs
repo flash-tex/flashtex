@@ -3025,6 +3025,12 @@ fn an_encoding_file_that_changes_gives_every_page_its_new_key() {
     font_side_file_change("encx", &main, &[("fontx.enc", &e8r)], &|proj| {
         std::fs::copy(&ansi, proj.join("fontx.enc")).unwrap();
     });
+    // TeX Live's own file, unchanged, and one of its name that appears in
+    // the project, which is searched first
+    let main = main.replace("fontx.enc", "8r.enc");
+    font_side_file_change("encnew", &main, &[], &|proj| {
+        std::fs::copy(&ansi, proj.join("8r.enc")).unwrap();
+    });
 }
 
 /// [`font_side_file_change`]: the PK file a Type 3 font is drawn from (the
