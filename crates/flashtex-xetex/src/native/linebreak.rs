@@ -32,7 +32,9 @@
 //! (`linebreak_sa.rs`, tools/xetex-linebreak/gen_sa_runs.py).
 //!
 //! Graphite's breaking (`\XeTeXlinebreaklocale "G"` with a Graphite font)
-//! is not reached: this port has no Graphite engine.
+//! is not reached in TeX Live 2026 either: `initGraphiteBreaking` needs
+//! `hb_graphite2_font_get_gr_font`, which HarfBuzz 12.3.2 always answers
+//! with NULL, so `G` is an ICU locale like any other.
 
 #[path = "linebreak_sa.rs"]
 mod sa;

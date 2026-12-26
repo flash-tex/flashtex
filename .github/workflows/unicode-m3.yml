@@ -127,7 +127,9 @@ jobs:
             fi
             if [ -z "$files" ] || [ "$files" = TOO-MANY ]; then why="file list unknown"
             else
-              hit=$(printf '%s\n' "$files" | grep -E "$MAC_PATHS" | head -1)
+              # grep finds nothing for a change outside MAC_PATHS: under
+              # `bash -e` with pipefail its status 1 would end the step.
+              hit=$(printf '%s\n' "$files" | grep -E "$MAC_PATHS" | head -1) || hit=""
               [ -n "$hit" ] && why="touches $hit"
             fi
           fi

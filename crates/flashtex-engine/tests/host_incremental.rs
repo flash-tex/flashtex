@@ -8185,6 +8185,52 @@ fn an_edit_after_a_fatal_compile_reads_the_toc_it_cut_short() {
     }
 }
 
+/// A compile with nothing changed reports the status the kept run ended
+/// with: a document with an error is still in error, as a run from scratch
+/// says (`status`, `exit_code`). It said `ok` (edit fuzz, lane fuzz-3: the
+/// third compile of a document whose `\\write18` files settle).
+#[test]
+fn an_unchanged_compile_of_a_document_with_an_error_says_error() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-unchanged-status");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(
+        proj.join("main.tex"),
+        "\\documentclass{article}\n\\begin{document}\nSome text \\undefinedmacro here.\n\\end{document}\n",
+    )
+    .unwrap();
+    let host = start_host("us");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut modes = vec![];
+    for id in 1..=3 {
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        modes.push(o.done.str_field("mode").unwrap_or("?").to_string());
+        assert_eq!(
+            o.done.str_field("status"),
+            Some("error"),
+            "compile {id}: {}",
+            o.done
+        );
+        assert_eq!(
+            o.done.int_field("exit_code"),
+            Some(1),
+            "compile {id}: {}",
+            o.done
+        );
+    }
+    assert_eq!(
+        modes.last().map(String::as_str),
+        Some("unchanged"),
+        "{modes:?}"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A compile stopped by the next one (typing), which is then continued
 /// because the next one's change (a file saved on disk) comes after
 /// everything the stopped run had read, must still equal a scratch

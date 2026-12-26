@@ -747,6 +747,84 @@ ncase("n023-linebreak-locale", "ICU line breaking under \\XeTeXlinebreaklocale, 
 \lsshipbox0
 \end""")
 
+# --- Graphite2 (phase S2): /GR fonts, TeX Live's Graphite2 1.3.14 ---------
+# TeX Live's Charis SIL has no Graphite tables; Awami Nastaliq and Doulos SIL
+# have. \XeTeXfeaturename and \XeTeXselectorname print nothing in TeX Live
+# 2026 (xetex.web passes 35/36 where XeTeX_ext.c expects 8/9), and locale
+# "G" breaks with ICU (HarfBuzz 12.3.2 has no gr_font for
+# initGraphiteBreaking).
+
+def gcase(name, desc, body, no_halt=False):
+    ncase(name, desc, body, no_halt)
+    cases[name] = cases[name].replace(
+        b"phase S1: native fonts)", b"phase S2: Graphite2)", 1)
+
+
+gcase("n024-graphite-queries", "the Graphite feature queries of /GR fonts (TeX Live's Graphite2 1.3.14)",
+      r"""\font\a="[AwamiNastaliq-Regular.ttf]/GR:script=arab" at 12pt
+\font\b="[Doulos_SIL_Regular.ttf]/GR" at 10pt
+\font\c="[Doulos_SIL_Regular.ttf]/GR:language=vi" at 10pt
+% \XeTeXcountfeatures and the rest answer only once the font has been shaped
+% with Graphite (usingGraphite reads the shaper of the last shaping).
+\message{[before: \the\XeTeXcountfeatures\b]}
+\setbox0=\hbox{\a سلام \b office \c office}
+\message{[\the\XeTeXfonttype\a][\the\XeTeXfonttype\b]}
+\def\feats#1#2{\message{[\the\XeTeXcountfeatures#1 features]}%
+  \count1=0
+  \def\next{\ifnum\count1<\XeTeXcountfeatures#1
+    \count2=\XeTeXfeaturecode#1\count1
+    \message{[\the\count1: \the\count2\space(\XeTeXfeaturename#1\count2)
+      \the\XeTeXcountselectors#1\count2\space
+      \the\XeTeXisexclusivefeature#1\count2\space
+      \the\XeTeXselectorcode#1\count2 0 \the\XeTeXselectorcode#1\count2 1
+      \the\XeTeXselectorcode#1\count2 7 #2
+      (\XeTeXselectorname#1\count2 \XeTeXselectorcode#1\count2 0)]}%
+    \advance\count1 1 \expandafter\next\fi}%
+  \next}
+\feats\a{}
+\feats\b{}
+% \XeTeXisdefaultselector reads the engine's language: only with language=
+% (without one TeX Live's xetex faults in hb_language_to_string's strlen).
+\feats\c{\the\XeTeXisdefaultselector\c\count2 \XeTeXselectorcode\c\count2 0
+  \the\XeTeXisdefaultselector\c\count2 \XeTeXselectorcode\c\count2 1}
+\message{[\the\XeTeXfeaturecode\b 99][\the\XeTeXcountselectors\b 12345]
+  [\the\XeTeXselectorcode\b 12345 0][\the\XeTeXfeaturecode\b -1]}
+\def\byname#1#2{\message{[#2: \the\XeTeXfindfeaturebyname#1 "#2" ]}}
+\byname\b{Small} \byname\b{Literacy} \byname\b{L} \byname\b{Capital Q}
+\byname\b{Vietnamese} \byname\b{} \byname\a{S} \byname\a{Short} \byname\a{N}
+\byname\a{Nope}
+\def\selbyname#1#2#3{\message{[#2/#3: \the\XeTeXfindselectorbyname#1#2 "#3" ]}}
+\selbyname\b{1936548720}{True} \selbyname\b{1936548720}{False}
+\selbyname\b{1936548720}{T} \selbyname\b{1936548720}{Nope}
+\selbyname\b{12345}{True} \selbyname\a{1936224884}{T}
+\selbyname\a{1936224884}{F}
+\lsshipbox0
+\end""")
+
+gcase("n025-graphite-shaping", "text shaped by HarfBuzz's graphite2 shaper, features by number and by label",
+      r"""\hsize=160pt \parindent=0pt \parfillskip=0pt plus 1fil
+\baselineskip=24pt \tolerance=10000 \pretolerance=-1
+\font\a="[AwamiNastaliq-Regular.ttf]/GR:script=arab" at 12pt
+\font\as="[AwamiNastaliq-Regular.ttf]/GR:script=arab;Short=1" at 12pt
+\font\ao="[AwamiNastaliq-Regular.ttf]:script=arab" at 12pt
+\font\b="[Doulos_SIL_Regular.ttf]/GR" at 10pt
+\font\bs="[Doulos_SIL_Regular.ttf]/GR:Small caps=True" at 10pt
+\font\bn="[Doulos_SIL_Regular.ttf]/GR:1936548720=1;1818850418 = 1" at 10pt
+\font\bv="[Doulos_SIL_Regular.ttf]/GR:language=vi;Vietnamese=1" at 10pt
+\font\bx="[Doulos_SIL_Regular.ttf]/GR:Bogus=1;+smcp;-liga;Literacy;Lit=True" at 10pt
+\font\bo="[Doulos_SIL_Regular.ttf]/OT:+smcp" at 10pt
+\setbox0=\vbox{\a سلام دنیا، یہ ایک جملہ ہے۔\par
+\as سلام دنیا، یہ ایک جملہ ہے۔\par
+\ao سلام دنیا\par
+\b office ǝ ŋ ɓ a\char"0301 \bs Small Caps office\par
+\bn Small office ag \bv Việt Nam ằ ẫ \bx office ag\par
+\bo office\par
+\XeTeXlinebreaklocale "G" \b This paragraph is broken into lines with the
+locale G, which TeX Live's xetex hands to ICU.\par}
+\lsshipbox0
+\message{[\the\XeTeXcountfeatures\a][\the\XeTeXcountfeatures\b]}
+\end""")
+
 # --- TECkit font mappings (phase S1): `mapping=` on native and TFM fonts ---
 
 def mcase(name, desc, body, no_halt=False):

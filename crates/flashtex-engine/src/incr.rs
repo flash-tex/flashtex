@@ -1502,19 +1502,21 @@ impl Obs {
         self.reg_jump = None;
         let words = || {
             crate::lineshift::with_active(active, || {
-                same_words(
-                    g,
-                    old,
-                    last_byte_dead,
-                    dest_dims_dead,
-                    self.relabel,
-                    self.debug,
-                    stop,
-                    &mut char_or,
-                    aside.as_mut(),
-                    Some(&mut objs),
-                    Some(&mut hist),
-                )
+                crate::iso::toks_scope(|| {
+                    same_words(
+                        g,
+                        old,
+                        last_byte_dead,
+                        dest_dims_dead,
+                        self.relabel,
+                        self.debug,
+                        stop,
+                        &mut char_or,
+                        aside.as_mut(),
+                        Some(&mut objs),
+                        Some(&mut hist),
+                    )
+                })
             })
         };
         // REG-SHIFT (`crate::regshift`): a sparse `\count`'s value and its
@@ -2763,7 +2765,7 @@ fn same_words_inner(
             let mut never = || false;
             g.pending_old_chunks(old, cs, &mut never)
         };
-        let mut check = || {
+        let mut walk = || {
             crate::iso::Iso::check(
                 g,
                 &d,
@@ -2781,6 +2783,9 @@ fn same_words_inner(
                 &mut *stop,
             )
         };
+        // (a convergence test's: without the unchanged macro bodies first,
+        // `iso::toks_first`)
+        let mut check = || crate::iso::toks_first(&mut walk);
         let check = || {
             if dormant >= 0 {
                 crate::iso::with_dormant(dormant, check)
@@ -7841,8 +7846,13 @@ impl Session {
         {
             self.fixed_created.clear();
             self.stopped_base = false;
+            // (the status the run kept ended with: an unchanged compile of
+            // a document with errors has them still, as a run from
+            // scratch reports; lane fuzz-3)
+            let status = self.g.as_ref().map_or(0, |g| i32::from(g.history > 1));
             return Ok(Report {
                 mode: "unchanged".into(),
+                status,
                 pages: self.pages.len(),
                 total_s: t0.elapsed().as_secs_f64(),
                 ..Report::default()
