@@ -13628,3 +13628,36 @@ fn attending_a_place_prepares_its_first_key_and_changes_nothing() {
     }
     assert!(stopped > 2, "newer work stopped {stopped} of them");
 }
+
+/// A place on a chapter's first page: the checkpoint after the page before it
+/// is the chapter's read point, which is kept everywhere and is no sign that
+/// the page has its own (`attend` said "Already" there and left the first key
+/// as slow as before, 1,306 M instructions in *Infinite Descent*'s section on
+/// inequalities).
+#[test]
+fn attending_a_chapters_first_page_prepares_it() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    for extra in 0..2 {
+        let (mut h, dir, ch3) = attend_host(
+            &e,
+            &format!("attend-first-{extra}"),
+            extra,
+            &[("FLASHTEX_SEGMENT_S", "0")],
+        );
+        let at = ch3.find("paragraph 4 with").unwrap() + "paragraph 4 with".len();
+        let r = h.cmd(&format!("attend ch3.tex {at}"));
+        assert!(r.contains("Prepared"), "extra {extra}: {r}");
+        let text = ch3.replacen("paragraph 4 with", "paragraph 4 withx", 1);
+        let r = attend_edit(
+            &e,
+            &mut h,
+            &dir,
+            &text,
+            &format!("extra {extra}: first key"),
+        );
+        assert_eq!(field(&r, "restart_mid_page"), "true", "extra {extra}: {r}");
+    }
+}

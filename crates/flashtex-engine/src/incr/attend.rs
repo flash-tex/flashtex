@@ -207,8 +207,21 @@ impl Session {
         let g = self.g.as_mut().ok_or("no engine")?;
         let ids = g.checkpoints();
         let at = ids.iter().position(|&i| i == r).ok_or("dropped")?;
-        // (the checkpoint after it is between pages: dense already)
-        if ids.get(at + 1).is_some_and(|n| !counts.contains_key(n)) {
+        // Dense already where there is a checkpoint between pages before the
+        // next page's: not a read point, kept everywhere, which at the start
+        // of a chapter comes first after the page before it.
+        let between: std::collections::HashSet<CheckpointId> = g
+            .layer()
+            .taken
+            .iter()
+            .filter(|(_, why)| matches!(why, Point::Segment | Point::Timed))
+            .map(|(id, _)| *id)
+            .collect();
+        if ids[at + 1..]
+            .iter()
+            .take_while(|id| !counts.contains_key(id))
+            .any(|id| between.contains(id))
+        {
             return Ok(None);
         }
         let least = match place {
@@ -219,7 +232,13 @@ impl Session {
             .iter()
             .filter_map(|id| counts.get(id).map(|&n| (n, *id)))
             .find(|&(n, _)| n >= least)
-            .ok_or("no page checkpoint after it")?;
+            .ok_or_else(|| {
+                format!(
+                    "no page checkpoint after {r} (page {from}): {} checkpoints after it, {} of pages",
+                    ids.len() - at - 1,
+                    ids[at + 1..].iter().filter(|id| counts.contains_key(id)).count()
+                )
+            })?;
         // A shell command must not run again for this, neither on these pages
         // nor in `\end{document}`, which every run makes again.
         let effects = |g: &mut Globals, id| g.record_of(id).map(|r| r.effects_len);
