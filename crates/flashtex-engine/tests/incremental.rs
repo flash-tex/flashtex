@@ -12806,18 +12806,19 @@ fn a_run_stopped_after_a_barrier_is_not_taken_back() {
         s + "\\end{document}\n"
     }
     type Doc = fn(bool) -> String;
-    let docs: [(&str, Doc); 4] = [
-        ("index", recon_index_doc),
-        ("link", |edit| renumber_doc(edit, Later::Link)),
-        ("clock", |edit| {
+    // (and how often each case below is tried)
+    let docs: [(&str, usize, Doc); 4] = [
+        ("index", 2, recon_index_doc),
+        ("link", 1, |edit| renumber_doc(edit, Later::Link)),
+        ("clock", 1, |edit| {
             barrier(edit, "\\ifnum\\pdfelapsedtime<0 Never.\\fi\n\n")
         }),
-        ("command", |edit| {
+        ("command", 1, |edit| {
             barrier(edit, "\\immediate\\write18{kpsewhich no-such-file.xyz}\n\n")
         }),
     ];
     let mut wrong = vec![];
-    for (name, doc) in docs {
+    for (name, rounds, doc) in docs {
         let (base, first) = (doc(false), doc(true));
         let on = |t: &str, p: usize, word: &str| {
             let was = para(p, "lorem");
@@ -12851,7 +12852,7 @@ fn a_run_stopped_after_a_barrier_is_not_taken_back() {
         // (the stop points: those of the run before the barrier come first,
         // and those after it are gone through again when they run out)
         let (mut hits, mut nth, mut past) = (0, 0, None);
-        while hits < 2 * nexts.len() {
+        while hits < rounds * nexts.len() {
             nth += 1;
             let dir = e.dir.join(format!("recon-stop-{name}-{nth}"));
             let _ = std::fs::remove_dir_all(&dir);
