@@ -913,8 +913,14 @@ pub fn prepare_with_head(
             // the state over that file. Another save of S₀ under the same
             // key, written after this process opened or saved its own, can
             // hold bytes here that this run's state does not
-            // (daniel-parent's review of #2031).
-            if !s0.same(c, view.chunk(c)) {
+            // (daniel-parent's review of #2031). It reads as zero (the
+            // space is mapped zeroed and a chunk loaded or written is
+            // touched, as `Arena::hash_nonzero` holds), so it is compared
+            // as zero without reading it: on macOS reading a page of the
+            // space never written maps a fresh zeroed page into the
+            // process's footprint (lane mem-1: +450 MB at the first idle
+            // save of a 51-page paper, the whole 508 MB space read).
+            if !s0.same(c, &[0u8; CHUNK_BYTES]) {
                 chunks.push(c as u32);
             }
             continue;

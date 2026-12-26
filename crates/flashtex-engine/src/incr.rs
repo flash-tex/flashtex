@@ -5487,6 +5487,7 @@ impl Session {
     /// once for the process (`mapfile::MapCache`), then set the process up
     /// for this session's job again. Returns the seconds it took.
     pub fn warm_up(&mut self, dir: &str) -> Result<f64, String> {
+        system::missfont_run_starts();
         let t = Instant::now();
         let here = std::env::current_dir().map_err(|e| e.to_string())?;
         std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
@@ -6955,6 +6956,9 @@ impl Session {
         // (the hosts change the working directory only between compiles)
         let _cwd = crate::os::cwd_scope();
         let t0 = Instant::now();
+        // (the commands run so far ran on the files as they were then:
+        // `system::stale_command_before`)
+        system::commands_stale_now();
         // the disk as it is now for this compile's lookups and checks (its
         // directories outside the document as the watches vouch for them)
         // (and the display list's font keys kept from before, as they vouch
@@ -7718,6 +7722,9 @@ impl Session {
     /// One pass: from scratch, or from the newest checkpoint before what
     /// changed.
     fn compile_pass(&mut self, t0: Instant, stop_at: Option<usize>) -> Result<Report, String> {
+        // (a pass is a run of its own, whatever restores and redoes it
+        // makes: what the last one noted in missfont.log stays)
+        system::missfont_run_starts();
         crate::pdftex::take_garbage_read();
         let rep = self.compile_pass_once(t0, stop_at)?;
         if rep.paused || !crate::pdftex::take_garbage_read() {
@@ -7904,6 +7911,11 @@ impl Session {
                     pos(*e).is_some() && pos(*e) >= pos(s0_id)
                 })
         });
+        // A command an earlier compile ran reads what no journal lists: a
+        // run from scratch runs it again, on the files as they are now
+        // (`system::stale_command_before`). The run goes on from a
+        // checkpoint before it (`Globals::restorable`), or from scratch.
+        let stale_command = system::stale_command_before(usize::MAX);
         // An output the last run wrote that another program changed or
         // removed since (its PDF, its log, a file a page writes and never
         // reads) is no unchanged compile: a run from scratch writes it
@@ -7911,7 +7923,7 @@ impl Session {
         // (`Globals::restorable`), or from scratch.
         let outputs_changed = system::closed_output_changed(usize::MAX, &[]);
         if self.opts.debug {
-            if let Some(why) = &outputs_changed {
+            if let Some(why) = stale_command.as_ref().or(outputs_changed.as_ref()) {
                 eprintln!("[incr] not unchanged: {why}");
             }
         }
@@ -7919,6 +7931,7 @@ impl Session {
             && bad_lookup.is_none()
             && reemit.is_none()
             && self.reemit_pages == 0
+            && stale_command.is_none()
             && outputs_changed.is_none()
         {
             self.fixed_created.clear();

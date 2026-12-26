@@ -803,6 +803,15 @@ impl FileResolver for BundleResolver {
     fn run_starts(&mut self) {
         self.kpse.run_starts();
     }
+    fn missfont_notes(&mut self) -> Option<Vec<u8>> {
+        self.kpse.missfont_notes()
+    }
+    fn settle_missfont(&mut self, notes: &[u8]) -> bool {
+        self.kpse.settle_missfont(notes)
+    }
+    fn missfont_run(&mut self) {
+        self.kpse.missfont_run()
+    }
     fn find_all(&mut self, name: &str, format: Format) -> Vec<PathBuf> {
         self.bundle.prepare_lookup(name);
         let all = self.kpse.find_all(name, format);

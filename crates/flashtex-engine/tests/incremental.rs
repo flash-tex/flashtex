@@ -1466,6 +1466,88 @@ fn a_makeindex_run_whose_inputs_repeat_is_no_barrier() {
     assert!(ind().contains("Letter "), "{}", ind());
 }
 
+/// A `\write18` in the body reads what no journal lists (lane incr-audit):
+/// page 2 runs bibtex (the engine's own, restricted mode) on an `.aux` of
+/// the project's, page 4 inputs the `.bbl` it writes, and the `.bib` it
+/// reads is edited, and nothing the engine reads. A run from scratch runs
+/// bibtex again; a restore to a checkpoint after the command kept the old
+/// `.bbl`, and with no other change the compile was "unchanged". It goes on
+/// from a checkpoint before the command (`system::stale_command_before`),
+/// and an edit before the command is still incremental.
+#[test]
+fn a_write18_of_an_earlier_compile_runs_again() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("write18-again");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str, late: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        for i in 0..60 {
+            if i == 10 {
+                s.push_str("\\immediate\\write18{bibtex -terse refs-job}\n");
+            }
+            if i == 20 {
+                s.push_str("\\makeatletter\\input{refs-job.bbl}\\makeatother\n");
+            }
+            s.push_str(&para(
+                i,
+                match i {
+                    2 => word,
+                    50 => late,
+                    _ => "lorem",
+                },
+            ));
+        }
+        s + "\\end{document}\n"
+    };
+    let bib = |title: &str| {
+        format!("@book{{k, author={{A. Author}}, title={{{title}}}, publisher={{P}}, year=2000}}\n")
+    };
+    std::fs::write(
+        dir.join("refs-job.aux"),
+        "\\citation{k}\n\\bibstyle{plain}\n\\bibdata{refs}\n",
+    )
+    .unwrap();
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..3 {
+        let r = compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[
+                ("doc.tex", &doc("lorem", "lorem")),
+                ("refs.bib", &bib("First")),
+            ],
+            "settle",
+        );
+        assert_eq!(field(&r, "status"), "0", "{r}");
+    }
+    let bbl = || std::fs::read_to_string(dir.join("refs-job.bbl")).unwrap_or_default();
+    assert!(bbl().contains("First"), "bibtex did not run: {}", bbl());
+    // the .bib alone, then with an edit after the command
+    for (title, late) in [("Second", "lorem"), ("Third", "lorme")] {
+        compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc("lorem", late)), ("refs.bib", &bib(title))],
+            &format!("the .bib edited ({title})"),
+        );
+        assert!(bbl().contains(title), "{title}: {}", bbl());
+    }
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("lorme", "lorme"))],
+        "an edit before the command",
+    );
+    assert!(r.contains("\"mode\":\"incremental\""), "{r}");
+}
+
 /// `\pdfuniformdeviate`, `\pdfnormaldeviate`, `\pdfrandomseed` and
 /// `\pdfcreationdate` come from the pinned clock and the state the
 /// checkpoints hold: incremental compiles equal from-scratch runs.

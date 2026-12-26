@@ -35,7 +35,7 @@ fn rd32(d: &[u8], o: usize) -> Option<u32> {
 }
 
 /// What a face's tables say of its vertical metrics.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct VMetrics {
     pub upm: u16,
     /// CFF outlines (`add_CIDVMetrics`), else TrueType
