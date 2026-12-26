@@ -165,6 +165,59 @@ pub struct Aside {
     ty_new: HashMap<i32, i32>,
     /// The old run's first word (`obj_info`, `obj_link`) of each row put in.
     old_first: HashMap<i32, u64>,
+    /// Whether each row put in has a non-null `obj_dest_ptr`, in the new
+    /// run and in the old.
+    dest_set: HashMap<i32, (bool, bool)>,
+}
+
+/// The notes a duplicate destination's check makes
+/// (`Globals::objrows_dup`) that touch what differs between the two
+/// states: those of a key in one state alone, or whose rows answer
+/// differently whether `obj_dest_ptr` is null (`avl`), and those of a row
+/// put in (`a`) that answers so differently and is no such key's row in
+/// the old run. The check observes nothing else, so the others are no
+/// touch.
+///
+/// The old run's check read the row its key maps to there. For a key of
+/// `avl`, that row is the key's `other`, and the key's note decides. For
+/// any other key, the row is the same in both states, and the row's note
+/// decides. (A row is one key's in a state, so a row that is a key of
+/// `avl`'s `other` was read through that key.)
+pub fn dup_touches(
+    g: &Globals,
+    a: Option<&Aside>,
+    avl: &[crate::pdftex::avlstuff::KeyDiff],
+) -> Vec<u64> {
+    let live = |k: i32| {
+        g.obj_tab
+            .raw()
+            .get(k.max(0) as usize)
+            .is_some_and(|e| e.int4 != 0)
+    };
+    // (a row outside those put in is the same in both states)
+    let set = |k: i32, old: bool| match a.and_then(|a| a.dest_set.get(&k)) {
+        Some(&(new, o)) => {
+            if old {
+                o
+            } else {
+                new
+            }
+        }
+        None => live(k),
+    };
+    let mut out = vec![];
+    let keyed: std::collections::HashSet<i32> = avl.iter().map(|d| d.other).collect();
+    for &k in a.map(|a| a.rows.as_slice()).unwrap_or_default() {
+        if !keyed.contains(&k) && set(k, false) != set(k, true) {
+            out.push(crate::lineshift::row_dup_note(k as u64));
+        }
+    }
+    for d in avl {
+        if d.this == 0 || d.other == 0 || set(d.this, false) != set(d.other, true) {
+            out.push(d.dup_note());
+        }
+    }
+    out
 }
 
 /// The convergence's part of the jump: the words to put into every kept
@@ -300,6 +353,10 @@ pub fn check(
                 let e = row(k, true);
                 (k, e.int0 as u32 as u64 | (e.int1 as u32 as u64) << 32)
             })
+            .collect(),
+        dest_set: rows
+            .iter()
+            .map(|&k| (k, (row(k, false).int4 != 0, row(k, true).int4 != 0)))
             .collect(),
         rows,
     })

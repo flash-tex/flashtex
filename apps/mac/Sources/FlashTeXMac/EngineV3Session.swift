@@ -2319,6 +2319,10 @@ final class EngineV3Session {
     /// page that arrived in it (a page past the laid-out ones used to lay out
     /// all of them: O(pages²) over a cold compile).
     func flushEvents() {
+        if recountAtFlush {
+            recountAtFlush = false
+            if recountOwed { recount() }
+        }
         if pendingWarnings > 0 { warningCount += pendingWarnings; pendingWarnings = 0 }
         // The tools' rows changed in this drain: the Problems list (thousands
         // of rows in a long book) follows once, not once per TOOL frame.
@@ -3008,11 +3012,17 @@ final class EngineV3Session {
     /// takes about a ninth of main's time (`recountSpacing` times its last
     /// duration apart), the rest coalesced into one later recount. DONE
     /// always recounts, so its counts are exact.
+    ///
+    /// "At once" is at the end of the drain (`flushEvents`): nothing is
+    /// drawn between a drain's events, so a recount per error in it was
+    /// pure cost, O(errors²) on main per run. A document typed with 121
+    /// errors per run spent 80-90 ms of main's time per key on it.
     private func recountSoon() {
         let n = diags.isEmpty ? diagnostics.count : diags.count
         let now = MonotonicClock.nowNs()
         if n <= Self.recountAtOnce || now &- lastRecountEndNs >= lastRecountNs &* Self.recountSpacing {
-            recount()
+            recountOwed = true
+            recountAtFlush = true
             return
         }
         recountOwed = true
@@ -3031,6 +3041,8 @@ final class EngineV3Session {
     static let recountAtOnce = 256
     static let recountSpacing: UInt64 = 8
     @ObservationIgnored private var recountOwed = false
+    /// `recountSoon` left the recount to the end of the drain.
+    @ObservationIgnored private var recountAtFlush = false
     @ObservationIgnored private var recountScheduled = false
     @ObservationIgnored private var lastRecountNs: UInt64 = 0
     @ObservationIgnored private var lastRecountEndNs: UInt64 = 0

@@ -469,30 +469,37 @@ impl<'a> Parser<'a> {
         None
     }
 
-    /// `<hex>`.
+    /// `<hex>` as pdfparse.c's `parse_pdf_hex_string` reads it: two
+    /// characters a byte, white space skipped, a character that is not a
+    /// hex digit taken as -1 (`xtoi`; so `\3` is 0xF3), a missing last
+    /// digit as 0. `None`: no `>` (or more than 65535 bytes).
     pub fn hex_string(&mut self) -> Option<Vec<u8>> {
         self.skip_white();
         if self.s.get(self.i) != Some(&b'<') {
             return None;
         }
         self.i += 1;
-        let mut digits = Vec::new();
-        while self.i < self.s.len() {
-            let c = self.s[self.i];
+        let xtoi = |c: u8| hexval(c).map_or(-1, i32::from);
+        let mut out = Vec::new();
+        while self.i < self.s.len() && self.s[self.i] != b'>' && out.len() < 65535 {
+            self.skip_white();
+            if self.i >= self.s.len() || self.s[self.i] == b'>' {
+                break;
+            }
+            let mut ch = xtoi(self.s[self.i]) << 4;
             self.i += 1;
-            if c == b'>' {
-                if digits.len() % 2 == 1 {
-                    digits.push(0);
-                }
-                return Some(digits.chunks(2).map(|p| p[0] * 16 + p[1]).collect());
+            self.skip_white();
+            if self.i < self.s.len() && self.s[self.i] != b'>' {
+                ch += xtoi(self.s[self.i]);
+                self.i += 1;
             }
-            if let Some(v) = hexval(c) {
-                digits.push(v);
-            } else if !is_white(c) {
-                return None;
-            }
+            out.push((ch & 0xff) as u8);
         }
-        None
+        if self.s.get(self.i) != Some(&b'>') {
+            return None;
+        }
+        self.i += 1;
+        Some(out)
     }
 }
 
@@ -700,6 +707,23 @@ mod tests {
         assert_eq!(a.get(b"D").unwrap().as_str(), Some(&b"section.1"[..]));
         let arr = p("[@thispage /XYZ @xpos @ypos null]");
         assert_eq!(arr.as_array().unwrap().len(), 5);
+    }
+
+    /// pdfparse.c's hex strings on what TeX Live 2026's xdvipdfmx writes
+    /// for `pdf:obj @a << /V <\376\377\000F 4 1> /X <g7> /Y <ABC> >>`
+    /// (MacTeX, 2026-12-26): `/V <f376f377f000f410> /X <f7> /Y <abc0>`, a
+    /// character that is not a hex digit read as -1. forms16be's widget
+    /// has such a `/V`; the parser refused it, and the annotation with it.
+    #[test]
+    fn hex_strings_take_other_characters_as_minus_one() {
+        assert_eq!(
+            p("<\\376\\377\\000F 4 1>"),
+            Obj::Str(vec![0xf3, 0x76, 0xf3, 0x77, 0xf0, 0x00, 0xf4, 0x10])
+        );
+        assert_eq!(p("<g7>"), Obj::Str(vec![0xf7]));
+        assert_eq!(p("<ABC>"), Obj::Str(vec![0xab, 0xc0]));
+        assert_eq!(p("< 4\n1 >"), Obj::Str(b"A".to_vec()));
+        assert!(Parser::new(b"<41").object().is_none());
     }
 
     /// pdfparse.c's object reader on what TeX Live 2026's xdvipdfmx

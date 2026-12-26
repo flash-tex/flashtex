@@ -1025,6 +1025,9 @@ fn a_latexminted_run_whose_inputs_repeat_is_replayed() {
         (3, "Page one.", "Even ", Some(0)),
         (4, "data one", "new ", Some(2)),
         (5, "Page one.", "More ", Some(0)),
+        // (after the commands: a checkpoint after them is restored, what
+        // they read the same, `shellmemo::inputs_key`)
+        (6, "Page three.", "Late ", Some(0)),
     ] {
         let mut r = req(id, &d, "auto");
         r.shell_escape = "on".into();
@@ -1037,7 +1040,12 @@ fn a_latexminted_run_whose_inputs_repeat_is_replayed() {
         apply(&mut text, &e);
         r.edits = vec![e];
         let before = count();
-        cycle(&mut c, &r);
+        let cy = cycle(&mut c, &r);
+        if id == 6 {
+            let done = cy.dones.last().unwrap();
+            assert!(done.int_field("restart_page").unwrap() >= 1, "{done}");
+            assert_eq!(done.int_field("passes"), Some(1), "{done}");
+        }
         if let Some(live) = live {
             assert_eq!(count() - before, live, "edit {insert:?}: live runs");
         }
@@ -1050,6 +1058,24 @@ fn a_latexminted_run_whose_inputs_repeat_is_replayed() {
         assert!(!d.join("out/_abc.data.minted").exists());
         assert!(!d.join("out/_abc.config.minted").exists());
     }
+    // A configuration file `latexminted` loads appears in the project: an
+    // edit after the commands may not keep what they did without it (they
+    // run again, from before them).
+    std::fs::write(d.join(".latexminted_config"), "{}\n").unwrap();
+    let mut r = req(7, &d, "auto");
+    r.shell_escape = "on".into();
+    let e = Edit {
+        path: "main.tex".into(),
+        offset: text.find("Page three.").unwrap() as u64,
+        delete: 0,
+        insert: "Later ".into(),
+    };
+    apply(&mut text, &e);
+    r.edits = vec![e];
+    let before = count();
+    cycle(&mut c, &r);
+    assert_eq!(count() - before, 2, "a new configuration: live runs");
+    assert_eq!(said().trim(), "new data one");
     let _ = std::fs::remove_dir_all(&d);
     let _ = std::fs::remove_dir_all(&bin);
     let _ = std::fs::remove_dir_all(&logs);
