@@ -161,7 +161,9 @@ extension ShellModel {
     /// (`bridgeLedgerStores`: the one this attach used for it before), which
     /// holds that file alone. False when `session` is no longer the bridge.
     private func openBridgeLedger(_ session: BridgeSession, ledger: LedgerLaunch, path: String) async -> Bool {
-        let stores = bridgeLedgerStores[path].map { [$0] }
+        let unsaved = documentURL == nil && path == project.entryPath ? editorDocumentIDs.id(for: path) : nil
+        let before = bridgeUnsavedStore.flatMap { $0.document == unsaved && $0.store.path.hasPrefix(session.storeDirectory.path + "/") ? $0.store : nil }
+        let stores = (bridgeLedgerStores[path] ?? before).map { [$0] }
             ?? EditLedgerClient.storeDirectories(under: session.storeDirectory, documentURL: documentURL, path: path, isEntry: path == project.entryPath)
         for store in stores {
             let source = bridgeSource(path, session: session)
@@ -172,6 +174,7 @@ extension ShellModel {
             guard bridge === session else { return false }
             if session.ledgerHoldsAnotherFile, store != stores.last { continue }
             bridgeLedgerStores[path] = store
+            if let unsaved { bridgeUnsavedStore = (unsaved, store) }
             switch outcome {
             case .fresh(let r), .aligned(let r), .bufferReplacedStore(let r):
                 advanceEditorRevision(atLeast: r)

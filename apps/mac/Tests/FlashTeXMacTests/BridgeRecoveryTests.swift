@@ -296,11 +296,12 @@ final class BridgeRecoveryTests: XCTestCase {
         XCTAssertEqual(text("main.tex"), main)
         XCTAssertNotEqual(chapterAfter, chapter)
 
-        // Attached with main.tex on screen: the first one lands there.
+        // Attached with main.tex on screen: the first one lands there, beside what was typed since (#3204).
         model.project.switchDocument(to: "main.tex")
+        model.updateActiveText(main + "Typed since.\n")
         attached = await attach(model, store: store)
         XCTAssertTrue(attached, model.captureNote ?? model.bridgeStatus)
-        let mainAfter = "Main.\\fakecapture{fixture-capture-1}\n\\input{chapter}\n"
+        let mainAfter = "Main.\\fakecapture{fixture-capture-1}\n\\input{chapter}\nTyped since.\n"
         try await applyPosted(mainAfter)
         XCTAssertEqual(text("main.tex"), mainAfter)
         XCTAssertEqual(text("chapter.tex"), chapterAfter)

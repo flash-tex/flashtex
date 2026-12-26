@@ -267,6 +267,10 @@ final class ShellModel {
     /// of the project's files (`openBridgeLedger`).
     @ObservationIgnored var bridgeLedgerLaunch: LedgerLaunch?
     @ObservationIgnored var bridgeLedgerStores: [String: URL] = [:]
+    /// The ledger store of an unsaved document, by its ID: nothing on disk
+    /// names one, and a capture kept in it is found there when the bridge is
+    /// attached again.
+    @ObservationIgnored var bridgeUnsavedStore: (document: String, store: URL)?
     /// Deadline for each `capture_status` during restart reconciliation.
     var bridgeStatusTimeout: TimeInterval = 15
 
