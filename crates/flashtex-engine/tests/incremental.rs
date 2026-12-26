@@ -13932,3 +13932,109 @@ fn attending_a_file_shorter_than_a_page_prepares_it() {
     std::fs::write(dir.join("short.tex"), short.replacen("theta", "thetax", 1)).unwrap();
     attend_edit(&e, &mut h, &dir, &text, "the first key in the short file");
 }
+
+/// `attend` where RECONVERGE (#2834) meets it. `\pdfelapsedtime` on page 20
+/// is a barrier of every run before it, also of one that repeats page 9 with
+/// nothing changed: going on past it as a compile does would set page 20
+/// again with another time, in a document nobody edited. `attend` stops there
+/// and leaves the complete run as it was. Then a key at the place, one past
+/// the barrier, and edits that converge again after a barrier, each behind a
+/// notice of its place (also one stopped on the way): all equal scratch runs.
+#[test]
+fn attending_before_a_barrier_changes_nothing() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let vars = [
+        ("FLASHTEX_DENSE", "1"),
+        ("FLASHTEX_FAR", "2"),
+        ("FLASHTEX_SEGMENT_S", "0"),
+        ("FLASHTEX_TIMED_S", "0"),
+    ];
+    let host = |name: &str, doc: &str| -> (Host, std::path::PathBuf) {
+        let dir = e.dir.join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("doc.tex"), doc).unwrap();
+        let err = std::fs::File::create(dir.with_extension("err")).unwrap();
+        let mut h = Host::start_full(&e, &dir, &[], &vars, err.into());
+        for _ in 0..5 {
+            if h.cmd("compile").contains("\"mode\":\"unchanged\"") {
+                break;
+            }
+        }
+        (h, dir)
+    };
+    // (a notice, whole or stopped at its `k`th question: the output stays)
+    let notice = |h: &mut Host, dir: &Path, at: usize, k: usize, what: &str| -> String {
+        // (`dir_state` leaves the PDF out)
+        let all = || (dir_state(dir), std::fs::read(dir.join("doc.pdf")).unwrap());
+        let (state, pages) = (all(), h.cmd("pages"));
+        let r = if k == 0 {
+            h.cmd(&format!("attend doc.tex {at}"))
+        } else {
+            h.cmd(&format!("attend-stop doc.tex {at} {k}"))
+        };
+        assert!(
+            all() == state,
+            "{what}: the output changed for a notice: {r}"
+        );
+        assert_eq!(h.cmd("pages"), pages, "{what}: {r}");
+        assert!(!r.contains("No("), "{what}: {r}");
+        r
+    };
+    let page = |p: usize| -> String { format!("Page {p} of the document") };
+    let timed = |shown: bool, key: usize| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        for p in 1..=30 {
+            let x = if p == key { "x" } else { "" };
+            s += &format!("{}{x}, with a word or two more.\n\n", page(p));
+            if p == 20 && shown {
+                s += "Time \\the\\pdfelapsedtime.\n\n";
+            } else if p == 20 {
+                s += "\\ifnum\\pdfelapsedtime<0 Never.\\fi\n\n";
+            }
+            s += "\\newpage\n";
+        }
+        s + "\\end{document}\n"
+    };
+    for shown in [true, false] {
+        let doc = timed(shown, 0);
+        let (mut h, dir) = host(&format!("attend-barrier-{shown}"), &doc);
+        let at = |p: usize| doc.find(&page(p)).unwrap() + page(p).len();
+        for k in [0, 2] {
+            let r = notice(&mut h, &dir, at(9), k, "the time later");
+            assert!(r.contains("Stopped"), "stop {k}: {r}");
+        }
+        if !shown {
+            for p in [9, 25, 9] {
+                notice(&mut h, &dir, at(p), 0, "the time, not shown");
+                let what = format!("a key on page {p}");
+                compile_and_check(&e, &mut h, &dir, &[("doc.tex", &timed(false, p))], &what);
+            }
+        }
+    }
+    for index in [true, false] {
+        let doc = |edit: bool| {
+            if index {
+                recon_index_doc(edit)
+            } else {
+                renumber_doc(edit, Later::Link)
+            }
+        };
+        let (mut h, dir) = host(&format!("attend-reconverge-{index}"), &doc(false));
+        for (k, edit) in [(0, true), (0, false), (3, true), (0, false)] {
+            let old = doc(!edit);
+            // (page 3 starts after the second `\newpage`)
+            let at = old.match_indices("\\newpage\n").nth(1).unwrap().0 + 20;
+            let what = format!("index {index}, stop {k}, edit {edit}");
+            notice(&mut h, &dir, at, k, &what);
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(edit))], &what);
+            assert!(
+                r.contains("\"reconverged\":[["),
+                "{what}: no second convergence: {r}"
+            );
+        }
+    }
+}
