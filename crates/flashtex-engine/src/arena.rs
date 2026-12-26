@@ -2299,30 +2299,42 @@ impl Core {
         for log in logs {
             self.free_log(log);
         }
-        // Only chunks the old run wrote after `old` differ between old@old
-        // and the old latest state.
-        let mut mark = std::mem::take(&mut self.mark);
-        mark.fill(0);
-        for log in &keep_logs {
-            for c in log.chunk_ids() {
-                set_bit(&mut mark, c as usize);
+        // The redo is the old run's latest state of every chunk it wrote
+        // after the restore target. All of it goes in: where the old run
+        // wrote nothing after `old`, that is its state at `old`, which the
+        // live state equals (the precondition), so the copy changes
+        // nothing. Telling those chunks apart went through every kept log's
+        // chunks: 11 M instructions at each jump on Infinite Descent x2's
+        // late pages (739,000 chunk ids in 187 logs), to leave out 1-7 of
+        // 8,500. `FLASHTEX_VERIFY_JUMP` still tells them apart and checks
+        // that each equals the live chunk.
+        if verify_jump() {
+            let mut mark = std::mem::take(&mut self.mark);
+            mark.fill(0);
+            for log in &keep_logs {
+                for c in log.chunk_ids() {
+                    set_bit(&mut mark, c as usize);
+                }
             }
-        }
-        let mut jobs = Vec::new();
-        let mut unused = Vec::new();
-        for (c, p) in redo {
-            if bit(&mark, c as usize) {
-                jobs.push((c, p));
-            } else {
-                unused.push(p);
+            for &(c, p) in &redo {
+                // SAFETY: a live chunk and a slab chunk of CHUNK_WORDS words.
+                let (live, kept) = unsafe {
+                    (
+                        std::slice::from_raw_parts(self.chunk_ptr(c as usize), CHUNK_WORDS),
+                        std::slice::from_raw_parts(p as *const u64, CHUNK_WORDS),
+                    )
+                };
+                if !bit(&mark, c as usize) && live != kept {
+                    eprintln!(
+                        "FLASHTEX_VERIFY_JUMP: chunk {c}, which the old run did not write after checkpoint {old}, differs from the live state's"
+                    );
+                    std::process::abort();
+                }
             }
+            self.mark = mark;
         }
-        self.mark = mark;
-        self.copy_in(&jobs);
-        for (_, p) in jobs {
-            self.slab.give(p);
-        }
-        for p in unused {
+        self.copy_in(&redo);
+        for (_, p) in redo {
             self.slab.give(p);
         }
         self.ids.extend(keep_ids);
@@ -2841,6 +2853,13 @@ type OldAt = (CheckpointId, u64, ChunkMap<usize>, Vec<Vec<u64>>);
 /// at most 16 MB kept, on a textbook) and moved it while the test that
 /// grew it held its own buffers (BOX-MEMO.md §19.20).
 const OLD_CACHE_BLOCK: usize = 64;
+
+/// `FLASHTEX_VERIFY_JUMP` (read once): the jump checks the redo it copies
+/// in (`Core::converge`).
+fn verify_jump() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var_os("FLASHTEX_VERIFY_JUMP").is_some())
+}
 
 /// Checkpoints `OldCache` keeps, and the chunks it keeps in all (1 KB each).
 const OLD_CACHE_CHECKPOINTS: usize = 4;
@@ -5265,6 +5284,48 @@ mod tests {
         a.restore_discard(ids[5]).unwrap();
         assert!(arr[..] == copies[5][..]);
         assert_eq!(a.checkpoint_ids(), &ids[..=5]);
+    }
+
+    /// A jump to a checkpoint after the restore target: the old run's
+    /// redo holds chunks it wrote before that checkpoint and not after,
+    /// which go in with the rest (their state there, which the live state
+    /// equals) -- the old run's latest state, and its later checkpoints,
+    /// come back whole.
+    #[test]
+    fn a_jump_past_the_restore_target_takes_the_old_runs_state() {
+        let (mut a, mut arr) = space(200_000);
+        scribble(&mut arr, 1, 5000);
+        let mut ids = vec![];
+        let mut copies = vec![];
+        let n = arr.len();
+        for k in 0..10 {
+            ids.push(a.checkpoint());
+            copies.push(arr.to_vec());
+            // (each stretch its own chunk, far from arr[7]'s)
+            for j in 0..30 {
+                arr[n / 2 + k * 30 + j] = shaped(k as u64 * 1000 + j as u64 + 1);
+            }
+            if k == 2 {
+                // (its chunk: written only between checkpoints 2 and 3)
+                arr[7] = 0x1234_5678_9abc;
+            }
+        }
+        let end = arr.to_vec();
+        let br = a.restore_branch(ids[1]).unwrap();
+        assert!(arr[..] == copies[1][..]);
+        // the new run reaches checkpoint 3's state
+        for (i, &v) in copies[3].iter().enumerate() {
+            if arr[i] != v {
+                arr[i] = v;
+            }
+        }
+        a.checkpoint();
+        a.converge(br, ids[3]).unwrap();
+        assert!(arr[..] == end[..], "the old run's latest state");
+        for i in [8usize, 5, 3] {
+            a.restore_discard(ids[i]).unwrap();
+            assert!(arr[..] == copies[i][..], "its checkpoint {i}");
+        }
     }
 
     /// P4-TYPING-200WPM (a): a preparation stopped part way (at every kind

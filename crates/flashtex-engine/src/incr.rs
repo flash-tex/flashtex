@@ -9713,6 +9713,9 @@ impl Session {
         stop_at: Option<usize>,
         reason: Option<String>,
     ) -> Result<Report, String> {
+        if self.opts.debug {
+            eprintln!("[incr] pass {} runs cold: {reason:?}", self.pass);
+        }
         self.touched_from = 0;
         // (a run from the format: its memory is a scratch run's)
         crate::pdftex::set_garbage(false);
@@ -11769,6 +11772,10 @@ fn thin(
     stop: &mut dyn FnMut() -> bool,
 ) -> bool {
     let (aux_done, aux_point) = (g.layer().aux_done, g.layer().aux_point);
+    // (`\document`'s checkpoint before its `.aux` lookup, where
+    // `Session::arm_window` restarts: the `.aux` point of a first compile
+    // that found no `.aux`, which a later pass's `.aux` point replaces)
+    let arm_ck = g.layer().arm_ck;
     // the last page's checkpoint: where `\end{document}` re-runs from
     let last_page = pages.iter().max_by_key(|(_, &j)| j).map(|(&c, _)| c);
     // ... and the newest checkpoint after it, inside `\end{document}`,
@@ -11807,6 +11814,7 @@ fn thin(
             || keep_also.contains(&id)
             || Some(id) == aux_done
             || Some(id) == aux_point
+            || Some(id) == arm_ck
             || Some(id) == last_page
             || Some(id) == end_ck
             || preamble.contains(&id)
@@ -11859,6 +11867,7 @@ fn thin(
                 || keep_also.contains(&id)
                 || Some(id) == aux_done
                 || Some(id) == aux_point
+                || Some(id) == arm_ck
                 || Some(id) == last_page
                 || Some(id) == end_ck
                 || preamble.contains(&id)
@@ -11980,6 +11989,18 @@ fn pdf_len(r: &ExtRecord) -> u64 {
         .unwrap_or(0)
 }
 
+/// The last `obj_tab` row that may hold an object: `sys_obj_ptr`, not
+/// `obj_ptr`. pdfTeX takes an object stream's number from `sys_obj_ptr` and
+/// moves `obj_ptr` back behind it (`pdf_os_prepare_obj`) until the next
+/// object is made; a stream whose members were all numbered before it began
+/// is written with its row past `obj_ptr`, and a checkpoint may be taken
+/// there (LaTeX's tagging at the end of a paper). The position corrections
+/// walked the rows up to `obj_ptr` and left that stream's offset as the old
+/// run wrote it: its xref entry was off by the edit's delta (lane fuzz-4).
+fn obj_rows(g: &Globals) -> usize {
+    (g.sys_obj_ptr.max(g.obj_ptr).max(0) as usize).min(g.obj_tab.len().saturating_sub(1))
+}
+
 /// The `obj_offset` words (byte offset in the space, value) of every object
 /// the live run wrote at or after `from` in the PDF file: where the run
 /// that converges put them (`Reloc::overrides`).
@@ -11989,7 +12010,7 @@ fn new_positions(g: &Globals, from: u64) -> Vec<(usize, u64)> {
     };
     let size = std::mem::size_of::<crate::generated::types::obj_entry>();
     let at = std::mem::offset_of!(crate::generated::types::obj_entry, int2);
-    let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
+    let n = obj_rows(g);
     (1..=n)
         .filter(|&k| g.obj_tab.raw()[k].int3 == -1 && g.obj_tab.raw()[k].int2 >= from as i64)
         .map(|k| (r.off + k * size + at, g.obj_tab.raw()[k].int2 as u64))
@@ -12027,7 +12048,7 @@ impl Step {
             if g.pdf_stream_length_offset > 0 {
                 g.pdf_stream_length_offset = mv(g.pdf_stream_length_offset);
             }
-            let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
+            let n = obj_rows(g);
             for k in 1..=n {
                 let e = g.obj_tab.raw()[k];
                 if e.int3 == -1 && e.int2 >= t {
@@ -12285,7 +12306,7 @@ impl Reloc {
             if g.pdf_stream_length_offset > 0 {
                 g.pdf_stream_length_offset = self.moved(g.pdf_stream_length_offset);
             }
-            let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
+            let n = obj_rows(g);
             for k in 1..=n {
                 let e = g.obj_tab.raw()[k];
                 if e.int3 == -1 {
@@ -12307,7 +12328,7 @@ impl Reloc {
             .map(|r| r.off);
         let size = std::mem::size_of::<crate::generated::types::obj_entry>();
         let at = std::mem::offset_of!(crate::generated::types::obj_entry, int2);
-        let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
+        let n = obj_rows(g);
         for &(off, raw, shifted) in &self.overrides {
             // its entry, if it is an entry's obj_offset word the steps
             // shift
@@ -12360,7 +12381,7 @@ struct RelocWords {
 }
 
 fn reloc_words(g: &Globals) -> RelocWords {
-    let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
+    let n = obj_rows(g);
     RelocWords {
         scalars: [g.pdf_gone, g.pdf_save_offset, g.pdf_stream_length_offset],
         objs: (0..=n)
@@ -12553,6 +12574,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// An object stream written with its row past `obj_ptr` (its number
+    /// from `sys_obj_ptr`, every member numbered before it: `obj_rows`) is
+    /// moved by the corrections and its offset is one the convergence keeps
+    /// (lane fuzz-4).
+    #[test]
+    fn an_object_stream_row_past_obj_ptr_is_corrected() {
+        use super::{new_positions, Reloc, Step};
+        let mut g = crate::Globals::new();
+        g.obj_tab.alloc_len(20);
+        let (stream, at) = (11usize, 5_000i64);
+        for k in 1..stream {
+            g.obj_tab.raw_mut()[k].int2 = 7;
+            g.obj_tab.raw_mut()[k].int3 = k as i32;
+        }
+        g.obj_tab.raw_mut()[stream].int2 = at;
+        g.obj_tab.raw_mut()[stream].int3 = -1;
+        g.obj_ptr = stream as i32 - 1;
+        g.sys_obj_ptr = stream as i32;
+        assert_eq!(new_positions(&g, 4_000).len(), 1);
+        let mut r = Reloc::default();
+        r.push(&Step {
+            threshold: 4_000,
+            delta: 3,
+            overrides: vec![],
+            lines: vec![],
+        });
+        r.apply(&mut g);
+        assert_eq!(g.obj_tab.raw()[stream].int2, at + 3);
     }
 
     /// Edits that come back to the same places keep a checkpoint's composed
