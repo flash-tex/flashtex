@@ -474,19 +474,22 @@ impl Importer<'_> {
 
 /// Page `page` (1-based) of a PDF as a Form XObject.
 pub fn from_pdf_page(bytes: &[u8], page: u32) -> Result<ImageXObject, String> {
-    from_pdf_page_box(bytes, page, None, HighNameBytes::Keep)
+    from_pdf_page_box(bytes, page, None, HighNameBytes::Keep, false)
 }
 
 /// [`from_pdf_page`] with the form's `/BBox` given (`[llx, lly, urx,
 /// ury]` as the caller chose it, e.g. xdvipdfmx's `set_bounding_box`) in
 /// place of the CropBox cut to the MediaBox. `/Matrix` follows `/Rotate`
-/// over that box as [`from_pdf_page`] writes it. Names' raw high bytes are
-/// read as `high` says (xdvipdfmx drops them).
+/// over that box as [`from_pdf_page`] writes it, or with `dvipdfmx` as
+/// pdfdoc.c's `set_transform_matrix` writes it, which also moves the box's
+/// corner (llx, lly) (the two agree for a box at the origin). Names' raw
+/// high bytes are read as `high` says (xdvipdfmx drops them).
 pub fn from_pdf_page_box(
     bytes: &[u8],
     page: u32,
     bbox_override: Option<[f64; 4]>,
     high: HighNameBytes,
+    dvipdfmx: bool,
 ) -> Result<ImageXObject, String> {
     let file = PdfFile::parse_with(bytes, high).map_err(|e| format!("PDF: {e}"))?;
     if file.trailer.contains_key("Encrypt") {
@@ -570,7 +573,24 @@ pub fn from_pdf_page_box(
     };
     let mut dict = vec![text("/Type /XObject /Subtype /Form /FormType 1")];
     let [llx, lly, urx, ury] = [&bbox[0].1, &bbox[1].1, &bbox[2].1, &bbox[3].1];
+    let v = [bbox[0].0, bbox[1].0, bbox[2].0, bbox[3].0];
     let matrix = match rotate {
+        // set_transform_matrix: e and f computed over the box
+        90 if dvipdfmx => Some(format!(
+            "0 -1 1 0 {} {}",
+            real_token(v[0] - v[1]),
+            real_token(v[1] + v[2])
+        )),
+        180 if dvipdfmx => Some(format!(
+            "-1 0 0 -1 {} {}",
+            real_token(v[0] + v[2]),
+            real_token(v[1] + v[3])
+        )),
+        270 if dvipdfmx => Some(format!(
+            "0 1 -1 0 {} {}",
+            real_token(v[0] + v[3]),
+            real_token(v[1] - v[0])
+        )),
         90 => Some(format!("0 -1 1 0 {} {urx}", neg(lly))),
         180 => Some(format!("-1 0 0 -1 {urx} {ury}")),
         270 => Some(format!("0 1 -1 0 {ury} {}", neg(llx))),

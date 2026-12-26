@@ -67,10 +67,47 @@ dg_error;
         print_ln;
   if history=spotless then history:=warning_issued;
 @y
-    print(": "); print(p); dg_pdf_warning;
-    if append_nl then
-        print_ln;
+    print(": "); print(p);
+    if append_nl then begin
+        dg_pdf_warning; print_ln;
+        end; {else the caller goes on with the message and notes it where it ends}
   dg_warning; if history=spotless then history:=warning_issued;
+@z
+
+@x pdftex.web l.20016 - pdf_fix_dest: the warning pdf_warning began ends
+    print(" has been referenced but does not exist, replaced by a fixed one");
+    print_ln; print_ln;
+    pdf_begin_obj(k, 1);
+@y
+    print(" has been referenced but does not exist, replaced by a fixed one");
+    dg_pdf_warning; print_ln; print_ln;
+    pdf_begin_obj(k, 1);
+@z
+
+@x pdftex.web l.20049 - pdf_fix_struct_dest: the warning ends
+    print(" has been referenced but does not exist");
+    print_ln; print_ln;
+@y
+    print(" has been referenced but does not exist");
+    dg_pdf_warning; print_ln; print_ln;
+@z
+
+@x pdftex.web l.20070 - a page referenced but missing: the warning ends
+    print(" has been referenced but does not exist!");
+    print_ln; print_ln;
+@y
+    print(" has been referenced but does not exist!");
+    dg_pdf_warning; print_ln; print_ln;
+@z
+
+@x pdftex.web l.20115 - \pdffontattr conflict: the warning ends
+           print(" have conflicting attributes; I will ignore the attributes assigned to ");
+           print_font_identifier(i);
+           print_ln; print_ln;
+@y
+           print(" have conflicting attributes; I will ignore the attributes assigned to ");
+           print_font_identifier(i);
+           dg_pdf_warning; print_ln; print_ln;
 @z
 
 @x pdftex.web l.21199 - hpack: a box report's position
@@ -111,6 +148,28 @@ dg_box_end(r); begin_diagnostic; show_box(r); end_diagnostic(true)
   define(p,call+(a mod 4),def_ref);
 @y
   define(p,call+(a mod 4),def_ref); dg_def(def_ref);
+@z
+
+@x pdftex.web l.35046 - warn_dest_dup: the warning ends
+    print(") ");
+    print(s2);
+    print_ln;
+    show_context;
+@y
+    print(") ");
+    print(s2);
+    dg_pdf_warning; print_ln;
+    show_context;
+@z
+
+@x pdftex.web l.35477 - pdf_fix_thread: the warning ends
+    print(" has been referenced but does not exist, replaced by a fixed one");
+    print_ln; print_ln;
+    pdf_new_dict(obj_type_others, 0, 0);
+@y
+    print(" has been referenced but does not exist, replaced by a fixed one");
+    dg_pdf_warning; print_ln; print_ln;
+    pdf_new_dict(obj_type_others, 0, 0);
 @z
 
 @x pdftex.web l.36107 - write_out: a \write to the terminal

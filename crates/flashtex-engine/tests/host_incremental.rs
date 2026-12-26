@@ -2391,6 +2391,41 @@ fn a_reopen_from_a_persisted_s0_draws_the_preambles_fadings() {
     }
 }
 
+/// The nodes a persisted S₀'s preamble made keep their source spans in a
+/// process that opens S₀, as in a from-scratch compile: a box the preamble
+/// saved, which every page ships. The display list's side table, which
+/// holds the spans, was left out of S₀'s file, so its glyphs came without
+/// a span (edit fuzz, lane fuzz-3: what an error in an `\input` preamble
+/// file typeset before `\begin{document}`, after a reopen).
+#[test]
+fn a_reopen_from_a_persisted_s0_keeps_the_preambles_spans() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let src = common::fresh_dir("flashtex-s0-side");
+    let body = "Some words of the page, enough for a line or two. ".repeat(8);
+    let mut t = String::from(
+        "\\documentclass{article}\n\\newsavebox\\keptbox\n\\sbox\\keptbox{Saved in the preamble}\n\
+         \\begin{document}\n",
+    );
+    for i in 0..3 {
+        t += &format!("Page {i}: \\usebox\\keptbox\n\n{body}\n\\newpage\n");
+    }
+    t += "\\end{document}\n";
+    std::fs::write(src.join("main.tex"), &t).unwrap();
+    // (the reopen is compared before the first step: a letter typed)
+    let typed = t.rfind("Some words").unwrap() + 5;
+    let steps = format!(
+        "{{\"file\":\"main.tex\",\"at\":{typed},\"delete\":0,\"insert\":\"x\",\"wire\":true}}\n"
+    );
+    let r = edit_fuzz::replay(&PdftexReopenFuzz, &src, "main.tex", &steps);
+    let _ = std::fs::remove_dir_all(&src);
+    if let Err(e) = r {
+        panic!("{e}");
+    }
+}
+
 /// Racy signatures (git's racy-clean rule; review of #1549): a source
 /// changed to the same length within the modification-time tick in which
 /// the run took its signature keeps the same signature. Simulated here on
@@ -6355,6 +6390,64 @@ fn with_absent_chunks_filled(f: &[u8], fill: impl Fn(u32) -> bool) -> (Vec<u8>, 
     (o, more)
 }
 
+/// Lane mem-1: an S₁ save reads none of the word space this process never
+/// wrote. It compared every such chunk with the S₀ file by reading it, and
+/// on macOS a read of a page never written maps a fresh zeroed page into
+/// the process: the first idle save of a 51-page paper took the host from
+/// 233 to 684 MB. `obj_tab`, about 177 MB reserved and a few pages used
+/// here, is the measure: after the save, a compile's `mem` (FLASHTEX_MEMSTAT)
+/// lists only the regions with 1 MB or more resident.
+#[test]
+fn an_s1_save_reads_none_of_the_space_never_written() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1-noread");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    let cache_env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_MEMSTAT", "1"),
+    ];
+    let (tx, notes) = std::sync::mpsc::channel();
+    let host = start_host_lines("nr", &cache_env, Some(tx));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+    let deadline = Instant::now() + Duration::from_secs(900);
+    let mut said = None;
+    while said.is_none() && Instant::now() < deadline {
+        match notes.recv_timeout(Duration::from_millis(200)) {
+            Ok(l) if l.contains("\"saved_s1\"") || l.contains("\"no_s1\"") => said = Some(l),
+            Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    assert!(
+        said.as_deref().is_some_and(|l| l.contains("\"saved_s1\"")),
+        "no S1 was stored: {said:?}"
+    );
+    id += 1;
+    let mut r = req(id, &proj, &out, "main.tex");
+    r.viewport = Some(S1_VIEW);
+    let o = compile(&mut c, &mut view, &r);
+    let _ = c.bye();
+    let mem = o.done.get("mem").expect("DONE has no mem");
+    let obj_tab = mem.int_field("res_obj_tab").unwrap_or(0);
+    assert!(
+        obj_tab < 16 << 20,
+        "after the S1 save {} MB of obj_tab are resident: {mem}",
+        obj_tab >> 20
+    );
+}
+
 /// Lane COLD-OPEN: BOX-MEMO records only in an edit's window, in a session
 /// reopened from S₁ too. Its open from S₀ left the window unset, which
 /// records every registered call, and its fill ran as an edit's first pass,
@@ -6857,6 +6950,264 @@ fn an_edit_after_a_reopen_from_an_s1_ladder_converges_at_the_next_rung() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane REOPEN-2: an idle save keeps the host's pages before the ladder's
+/// last rung (`host::pages`). A reopen whose rungs hold sends them at once
+/// and runs no fills; every page the client holds then equals a scratch
+/// compile's, and so does the client's view after an edit, and after a
+/// second reopen from what the save after that edit kept.
+#[test]
+fn a_reopen_sends_the_kept_pages_and_runs_no_fills() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1kp");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store_env(&proj, &out, &cache, "s1kpa", &[("FLASHTEX_S1_LADDER", "3")]);
+    let kept = |ext: &str| {
+        std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().ends_with(ext))
+    };
+    assert!(kept(".s1p") && kept(".s1q"), "no pages kept");
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+    ];
+    let scratch = start_host("s1kps");
+    let edit_at = |main: &str, id: i64, mark: &str, text: &str| {
+        let at = main.find(mark).unwrap() + mark.len() + 2;
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        r.edits = vec![Edit {
+            path: "main.tex".into(),
+            offset: at as u64,
+            delete: 0,
+            insert: text.into(),
+        }];
+        r
+    };
+    let reopen = |name: &str, tag: &str| {
+        let (tx, notes) = std::sync::mpsc::channel();
+        let host = start_host_lines(name, &env, Some(tx));
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        let o = compile(&mut c, &mut view, &r);
+        assert!(o.done.get("s1_error").is_none(), "{}", o.done);
+        let n = o.done.int_field("s1_pages").expect("a ladder loaded");
+        assert_eq!(o.done.int_field("s1_kept_pages"), Some(n), "{}", o.done);
+        // (the open's run alone: no fill)
+        assert_eq!(o.done.int_field("passes"), Some(1), "{}", o.done);
+        let (p2, o2) = snapshot(&base, &proj, &out, tag);
+        compare_with_scratch(
+            &scratch.1,
+            &view,
+            &proj,
+            &out,
+            &p2,
+            &o2,
+            "main.tex",
+            "the reopen from kept pages",
+        );
+        (host, c, view, notes)
+    };
+    let (host, mut c, mut view, notes) = reopen("s1kpb", "k0");
+    let main1 = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    let o = compile(
+        &mut c,
+        &mut view,
+        &edit_at(&main1, 2, "\\section{Part 3}", "Tiny "),
+    );
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "k1");
+    compare_with_scratch(
+        &scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", "the edit",
+    );
+    // the save after the edit: the pages that changed and the manifest
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let mut saved = None;
+    while saved.is_none() && Instant::now() < deadline {
+        if let Ok(l) = notes.recv_timeout(Duration::from_millis(200)) {
+            if l.contains("\"saved_pages\"") {
+                saved = Some(l);
+            }
+        }
+    }
+    let saved = saved.expect("no pages kept after the edit");
+    eprintln!("kept after the edit: {saved}");
+    let _ = c.bye();
+    drop(host);
+    // a second reopen, from what that save kept
+    let (host, mut c, mut view, _notes) = reopen("s1kpc", "k2");
+    let main2 = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    let o = compile(
+        &mut c,
+        &mut view,
+        &edit_at(&main2, 2, "\\section{Part 5}", "Small "),
+    );
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "k3");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the edit after the second reopen",
+    );
+    let (pdf, log) = (
+        std::fs::read(out.join("main.pdf")).unwrap(),
+        std::fs::read(out.join("main.log")).unwrap(),
+    );
+    let _ = c.bye();
+    drop(host);
+    let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+    assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
+    assert!(log == log0, "the log differs from a scratch compile's");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Lane REOPEN-2 (review of #3064): kept pages a reopen did not confirm
+/// (a save that wrote its rungs and then not its pages: here the earlier
+/// pages put back) stay stale until the fills ship the pages again. An
+/// idle save before the fills have run (the tools' deferral; here
+/// FLASHTEX_S1_FILL=off) kept them under the loaded rungs' frames, and the
+/// next reopen confirmed them: it showed the pages from before the edit
+/// as current.
+#[test]
+fn stale_kept_pages_are_not_kept_again_before_the_fills() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1kpstale");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store_env(
+        &proj,
+        &out,
+        &cache,
+        "s1kpta",
+        &[("FLASHTEX_S1_LADDER", "3")],
+    );
+    // the kept pages of the first run, set aside
+    let kept_files = || -> Vec<PathBuf> {
+        std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "s1p" || x == "s1q"))
+            .collect()
+    };
+    let first: Vec<(PathBuf, Vec<u8>)> = kept_files()
+        .into_iter()
+        .map(|p| {
+            let b = std::fs::read(&p).unwrap();
+            (p, b)
+        })
+        .collect();
+    assert_eq!(first.len(), 2, "no pages kept");
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+    ];
+    // (whether the idle save kept pages: its S₁ line, then a few seconds
+    // for the pages' writer, whose line may come after it)
+    let wait = |notes: &std::sync::mpsc::Receiver<String>, what: &str| -> bool {
+        let mut deadline = Instant::now() + Duration::from_secs(600);
+        let mut tail = false;
+        while Instant::now() < deadline {
+            match notes.recv_timeout(Duration::from_millis(200)) {
+                Ok(l) if l.contains(what) => return true,
+                Ok(l) if !tail && (l.contains("\"saved_s1\"") || l.contains("\"no_s1\"")) => {
+                    tail = true;
+                    deadline = Instant::now() + Duration::from_secs(5);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return false,
+                _ => {}
+            }
+        }
+        false
+    };
+    let open = |name: &str, env: &[(&str, &str)]| {
+        let (tx, notes) = std::sync::mpsc::channel();
+        let host = start_host_lines(name, env, Some(tx));
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        let o = compile(&mut c, &mut view, &r);
+        assert!(o.done.get("s1_error").is_none(), "{}", o.done);
+        (host, c, view, notes, o)
+    };
+    // an edit on page 2 after a reopen; its save keeps the new pages
+    let (host, mut c, mut view, notes, _) = open("s1kptb", &env);
+    let at = main.find("\\section{Part 2}").unwrap() + "\\section{Part 2}".len() + 2;
+    let mut r = req(2, &proj, &out, "main.tex");
+    r.viewport = Some(S1_VIEW);
+    r.edits = vec![Edit {
+        path: "main.tex".into(),
+        offset: at as u64,
+        delete: 0,
+        insert: "Tiny words, enough of them to move a line or two along. ".repeat(6),
+    }];
+    let o = compile(&mut c, &mut view, &r);
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    assert!(
+        wait(&notes, "\"saved_pages\""),
+        "no pages kept after the edit"
+    );
+    let _ = c.bye();
+    drop(host);
+    // the pages before the edit put back, as a save that stopped after its
+    // rungs leaves them
+    for (p, b) in &first {
+        std::fs::write(p, b).unwrap();
+    }
+    // a reopen that does not confirm them, idle before its fills
+    let mut no_fill = env.to_vec();
+    no_fill.push(("FLASHTEX_S1_FILL", "off"));
+    let (host, mut c, _view, notes, o) = open("s1kptc", &no_fill);
+    assert!(o.done.get("s1_kept_pages").is_none(), "{}", o.done);
+    let saved_again = wait(&notes, "\"saved_pages\"");
+    let _ = c.bye();
+    drop(host);
+    assert!(!saved_again, "the stale pages were kept again");
+    // and the next reopen shows what a scratch compile does
+    let scratch = start_host("s1kpts");
+    let (host, mut c, view, _notes, o) = open("s1kptd", &env);
+    let (p2, o2) = snapshot(&base, &proj, &out, "kd");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        &format!("the reopen after it ({})", o.done),
+    );
+    let _ = c.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Lane REOPEN: a reopen loads a ladder's rungs as the old run's
 /// checkpoints, with nothing run between them, so each rung must bring the
 /// old run's line journals of its interval (`host::s1::Input::lines`). An
@@ -7087,7 +7438,11 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
     id += 1;
     let o = compile(&mut c, &mut view, &edit_in(id, &main, "Part 6", "Late "));
     assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
-    let rp = o.done.int_field("restart_page").unwrap_or(-1) as usize;
+    // (a run with no restart page would pass the check below trivially)
+    let rp = o
+        .done
+        .int_field("restart_page")
+        .unwrap_or_else(|| panic!("no restart page: {}", o.done)) as usize;
     let second = wait_saved(&notes);
     let after = rungs();
     let _ = c.bye();
@@ -7143,7 +7498,11 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
     compare_with_scratch(
         &scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", "the edit",
     );
-    let rp = o.done.int_field("restart_page").unwrap_or(-1) as usize;
+    // (a run with no restart page would pass the check below trivially)
+    let rp = o
+        .done
+        .int_field("restart_page")
+        .unwrap_or_else(|| panic!("no restart page: {}", o.done)) as usize;
     let fourth = wait_saved(&notes);
     let _ = c.bye();
     drop(host);
@@ -8185,6 +8544,52 @@ fn an_edit_after_a_fatal_compile_reads_the_toc_it_cut_short() {
     }
 }
 
+/// A compile with nothing changed reports the status the kept run ended
+/// with: a document with an error is still in error, as a run from scratch
+/// says (`status`, `exit_code`). It said `ok` (edit fuzz, lane fuzz-3: the
+/// third compile of a document whose `\\write18` files settle).
+#[test]
+fn an_unchanged_compile_of_a_document_with_an_error_says_error() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-unchanged-status");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(
+        proj.join("main.tex"),
+        "\\documentclass{article}\n\\begin{document}\nSome text \\undefinedmacro here.\n\\end{document}\n",
+    )
+    .unwrap();
+    let host = start_host("us");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut modes = vec![];
+    for id in 1..=3 {
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        modes.push(o.done.str_field("mode").unwrap_or("?").to_string());
+        assert_eq!(
+            o.done.str_field("status"),
+            Some("error"),
+            "compile {id}: {}",
+            o.done
+        );
+        assert_eq!(
+            o.done.int_field("exit_code"),
+            Some(1),
+            "compile {id}: {}",
+            o.done
+        );
+    }
+    assert_eq!(
+        modes.last().map(String::as_str),
+        Some("unchanged"),
+        "{modes:?}"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A compile stopped by the next one (typing), which is then continued
 /// because the next one's change (a file saved on disk) comes after
 /// everything the stopped run had read, must still equal a scratch
@@ -8398,7 +8803,9 @@ impl edit_fuzz::FuzzHost for PdftexFuzz {
         (Box::new(h), sock)
     }
     fn request(&self, id: i64, proj: &Path, out: &Path, main: &str) -> CompileRequest {
-        req(id, proj, out, main)
+        let mut r = req(id, proj, out, main);
+        fuzz_shell(&mut r);
+        r
     }
     fn scratch(&self, proj: &Path, out: &Path, main: &str, tools: bool) -> CompileRequest {
         let mut r = CompileRequest::new(1, proj.to_str().unwrap(), main);
@@ -8407,7 +8814,16 @@ impl edit_fuzz::FuzzHost for PdftexFuzz {
             r.incremental = true;
             r.external_tools = Some("auto".into());
         }
+        fuzz_shell(&mut r);
         r
+    }
+}
+
+/// FLASHTEX_FUZZ_SHELL: the fuzz's compiles, both sides, with this
+/// `shell_escape` (`on`: `\write18` runs any command).
+fn fuzz_shell(r: &mut CompileRequest) {
+    if let Ok(v) = std::env::var("FLASHTEX_FUZZ_SHELL") {
+        r.shell_escape = v;
     }
 }
 
@@ -8422,7 +8838,7 @@ impl edit_fuzz::FuzzHost for PdftexReopenFuzz {
         PdftexFuzz.start(tag, scratch)
     }
     fn request(&self, id: i64, proj: &Path, out: &Path, main: &str) -> CompileRequest {
-        let mut r = req(id, proj, out, main);
+        let mut r = PdftexFuzz.request(id, proj, out, main);
         // (S₁ and the ladder are stored for a document with a viewport)
         r.viewport = Some(0);
         r
@@ -8431,9 +8847,11 @@ impl edit_fuzz::FuzzHost for PdftexReopenFuzz {
         PdftexFuzz.scratch(proj, out, main, tools)
     }
     fn start_cached(&self, tag: &str, cache: &Path) -> Option<(Box<dyn std::any::Any>, PathBuf)> {
+        // (FLASHTEX_FUZZ_LADDER: another spacing, `auto` or `off`)
+        let ladder = std::env::var("FLASHTEX_FUZZ_LADDER").unwrap_or_else(|_| "2".into());
         let env = [
             ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
-            ("FLASHTEX_S1_LADDER", "2"),
+            ("FLASHTEX_S1_LADDER", ladder.as_str()),
         ];
         let h = start_host_env(tag, &env);
         let sock = h.1.clone();
@@ -9096,6 +9514,113 @@ fn a_font_grown_by_a_parameter_read_has_another_version() {
     );
     // `\pgf@parsefunc{1}`, recorded before the read, still replays
     assert!(hits(&o) > before, "no replay after the edit: {}", o.done);
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A font that is really missing: kpathsea runs mktextfm for it in every
+/// compile, as TeX Live does, and it makes nothing while the trees it
+/// searches are as they were. The failed lookup is an input, not an
+/// external effect: an edit on page 4 restarts from a checkpoint (it ran
+/// from the format each time, mktextfm included, while the lookup was a
+/// barrier). The font put in the project afterwards is found by the next
+/// compile. Each compile equals a scratch compile.
+#[test]
+fn a_missing_font_mktextfm_cannot_make_is_no_barrier() {
+    let Some(bin) = find_texlive_bin() else {
+        common::no_texlive();
+        return;
+    };
+    let base = common::fresh_dir("flashtex-host-missing-font");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let mut doc = String::from(
+        "\\documentclass{article}\n\\font\\missing=Prob3xFoo\n\\begin{document}\n{\\missing A}\n",
+    );
+    for i in 1..=6 {
+        doc.push_str(&format!("Page {i} text.\n\n\\newpage\n"));
+    }
+    doc.push_str("\\end{document}\n");
+    let main = "main.tex";
+    std::fs::write(proj.join(main), &doc).unwrap();
+    let host = start_host("missfont");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert_eq!(o.done.str_field("mode"), Some("cold"), "{:?}", o.done);
+    let log = std::fs::read_to_string(out.join("main.log")).unwrap();
+    assert!(
+        log.contains("not loadable: Metric (TFM) file not found"),
+        "{log}"
+    );
+    let mut text = doc.clone();
+    // the number of page 4's text, `old`, replaced by `new`
+    let edit =
+        |id: i64, c: &mut Client, view: &mut View, text: &mut String, old: &str, new: &str| {
+            let at = text.find(&format!("Page {old} text")).unwrap() + 5;
+            text.replace_range(at..at + old.len(), new);
+            let mut r = req(id, &proj, &out, main);
+            r.edits = vec![Edit {
+                path: main.into(),
+                offset: at as u64,
+                delete: old.len() as u64,
+                insert: new.into(),
+            }];
+            compile(c, view, &r)
+        };
+    let o = edit(2, &mut c, &mut view, &mut text, "4", "IV");
+    // (one pass from page 3, as without the font; with the lookup a
+    // barrier: the first pass from the preamble, then four from the
+    // format, 30 pages, 20 s in a debug build)
+    let modes = o.done.get("pass_modes").and_then(Json::as_array);
+    assert_eq!(
+        modes.map(|m| m.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()),
+        Some(vec!["incremental"]),
+        "{}",
+        o.done
+    );
+    assert_eq!(
+        o.done.get("restart_preamble").and_then(Json::as_bool),
+        Some(false),
+        "{}",
+        o.done
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "2");
+    compare_with_scratch(
+        &host.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        main,
+        "after the edit",
+    );
+    // The font appears: the next compile finds it.
+    let tfm = Command::new(bin.join("kpsewhich"))
+        .arg("cmr10.tfm")
+        .output()
+        .unwrap();
+    let tfm = String::from_utf8_lossy(&tfm.stdout).trim().to_string();
+    std::fs::copy(&tfm, proj.join("Prob3xFoo.tfm")).unwrap();
+    edit(3, &mut c, &mut view, &mut text, "IV", "four");
+    // (found: a TFM with no glyphs, for which mktexpk then fails, as
+    // pdfTeX's "Font Prob3xFoo at 600 not found")
+    let log = std::fs::read_to_string(out.join("main.log")).unwrap();
+    assert!(!log.contains("not loadable"), "{log}");
+    assert!(log.contains("Font Prob3xFoo at 600 not found"), "{log}");
+    let (p3, o3) = snapshot(&base, &proj, &out, "3");
+    compare_with_scratch(
+        &host.1,
+        &view,
+        &proj,
+        &out,
+        &p3,
+        &o3,
+        main,
+        "after the install",
+    );
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }

@@ -866,7 +866,11 @@ fn run_in_process(
         // (an export is a run of its own: no persisted S₀)
         s0_file: (!job.export).then(|| job.s0_file.clone()).flatten(),
         held: (held.tracking() && !job.export).then(|| {
-            held.frames.lock().unwrap().seen = 0;
+            let mut f = held.frames.lock().unwrap();
+            f.seen = 0;
+            // (the programs `forward` takes off the fonts it is sent)
+            f.programs = held.programs.union(&job.have_fonts).copied().collect();
+            drop(f);
             held.frames.clone()
         }),
     };

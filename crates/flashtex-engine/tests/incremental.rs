@@ -335,6 +335,67 @@ fn check_against_mode(
     }
 }
 
+/// TOUNICODE-CACHE: the `/ToUnicode` CMaps a resident host keeps across
+/// runs (`pdftex::tounicode`'s cache) are the ones a scratch run writes:
+/// after an edit of the body (the same glyph-to-Unicode table, so the kept
+/// CMaps) and after one of a `\pdfglyphtounicode` in the preamble (another
+/// table, so the CMaps are made again), then back.
+#[test]
+fn the_kept_tounicode_cmaps_follow_the_glyph_table() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("tounicode");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str, uni: &str| -> String {
+        format!(
+            "\\pdfgentounicode=1\n\\input glyphtounicode\n\\pdfglyphtounicode{{a}}{{{uni}}}\n\
+             \\documentclass{{article}}\n\\begin{{document}}\n{}\\textbf{{bold}} \\textit{{it}}\n\\end{{document}}\n",
+            paras(0, 8, word)
+        )
+    };
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..2 {
+        compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc("alpha", "0061"))],
+            "settle",
+        );
+    }
+    let pdf = |dir: &Path| std::fs::read(dir.join("doc.pdf")).unwrap();
+    let before = pdf(&dir);
+    compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("alpxha", "0061"))],
+        "body",
+    );
+    compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("alpxha", "0062"))],
+        "table",
+    );
+    let other = pdf(&dir);
+    compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("alpha", "0061"))],
+        "back",
+    );
+    assert_eq!(pdf(&dir), before, "back: the PDF is not the first one");
+    // (the table's change reached the CMap: `a` maps to U+0062 there)
+    let has = |p: &[u8], s: &[u8]| p.windows(s.len()).any(|w| w == s);
+    assert!(has(&other, b"<61> <0062>") && !has(&before, b"<61> <0062>"));
+}
+
 #[test]
 fn a_failed_run_then_a_revert() {
     let Some(e) = env() else {
@@ -1403,6 +1464,88 @@ fn a_makeindex_run_whose_inputs_repeat_is_no_barrier() {
         "the style file changed",
     );
     assert!(ind().contains("Letter "), "{}", ind());
+}
+
+/// A `\write18` in the body reads what no journal lists (lane incr-audit):
+/// page 2 runs bibtex (the engine's own, restricted mode) on an `.aux` of
+/// the project's, page 4 inputs the `.bbl` it writes, and the `.bib` it
+/// reads is edited, and nothing the engine reads. A run from scratch runs
+/// bibtex again; a restore to a checkpoint after the command kept the old
+/// `.bbl`, and with no other change the compile was "unchanged". It goes on
+/// from a checkpoint before the command (`system::stale_command_before`),
+/// and an edit before the command is still incremental.
+#[test]
+fn a_write18_of_an_earlier_compile_runs_again() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("write18-again");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str, late: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        for i in 0..60 {
+            if i == 10 {
+                s.push_str("\\immediate\\write18{bibtex -terse refs-job}\n");
+            }
+            if i == 20 {
+                s.push_str("\\makeatletter\\input{refs-job.bbl}\\makeatother\n");
+            }
+            s.push_str(&para(
+                i,
+                match i {
+                    2 => word,
+                    50 => late,
+                    _ => "lorem",
+                },
+            ));
+        }
+        s + "\\end{document}\n"
+    };
+    let bib = |title: &str| {
+        format!("@book{{k, author={{A. Author}}, title={{{title}}}, publisher={{P}}, year=2000}}\n")
+    };
+    std::fs::write(
+        dir.join("refs-job.aux"),
+        "\\citation{k}\n\\bibstyle{plain}\n\\bibdata{refs}\n",
+    )
+    .unwrap();
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..3 {
+        let r = compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[
+                ("doc.tex", &doc("lorem", "lorem")),
+                ("refs.bib", &bib("First")),
+            ],
+            "settle",
+        );
+        assert_eq!(field(&r, "status"), "0", "{r}");
+    }
+    let bbl = || std::fs::read_to_string(dir.join("refs-job.bbl")).unwrap_or_default();
+    assert!(bbl().contains("First"), "bibtex did not run: {}", bbl());
+    // the .bib alone, then with an edit after the command
+    for (title, late) in [("Second", "lorem"), ("Third", "lorme")] {
+        compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc("lorem", late)), ("refs.bib", &bib(title))],
+            &format!("the .bib edited ({title})"),
+        );
+        assert!(bbl().contains(title), "{title}: {}", bbl());
+    }
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("lorme", "lorme"))],
+        "an edit before the command",
+    );
+    assert!(r.contains("\"mode\":\"incremental\""), "{r}");
 }
 
 /// `\pdfuniformdeviate`, `\pdfnormaldeviate`, `\pdfrandomseed` and
@@ -2485,6 +2628,65 @@ fn a_toc_written_by_hand_between_compiles_is_read_as_it_is() {
     }
 }
 
+/// Output files another program removed or changed between two compiles
+/// (lane incr-audit): `notes.txt`, which page 2 writes and closes and no
+/// run reads, and the PDF and the log. A run from scratch writes each
+/// again. An edit on a later page restored a checkpoint after the
+/// `\closeout`, so no part of the run wrote `notes.txt` again; with no
+/// edit the compile was "unchanged" and left all three as the other
+/// program had.
+#[test]
+fn an_output_removed_or_changed_between_compiles_is_written_again() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |word: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\newwrite\\nw\n\\begin{document}\n");
+        for i in 0..40 {
+            if i == 8 {
+                s.push_str(
+                    "\\immediate\\openout\\nw=notes.txt \\immediate\\write\\nw{notes of page \
+                     \\thepage}\\immediate\\closeout\\nw\n",
+                );
+            }
+            s.push_str(&para(i, if i == 30 { word } else { "lorem" }));
+        }
+        s + "\\end{document}\n"
+    };
+    let dir = e.dir.join("output-removed");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..3 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("alpha"))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    let steps: [(&str, Option<&str>, &str); 5] = [
+        ("notes.txt", None, "beta"),
+        ("notes.txt", Some("changed by hand\n"), "alpha"),
+        ("notes.txt", None, "alpha"),
+        ("doc.pdf", None, "alpha"),
+        ("doc.log", None, "alpha"),
+    ];
+    for (file, now, word) in steps {
+        let what = format!("{file} {now:?}, then {word}");
+        match now {
+            Some(t) => std::fs::write(dir.join(file), t).unwrap(),
+            None => std::fs::remove_file(dir.join(file)).unwrap(),
+        }
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], &what);
+        let reference = dir.with_extension("ref");
+        assert!(
+            std::fs::read(dir.join("notes.txt")).ok()
+                == std::fs::read(reference.join("notes.txt")).ok(),
+            "{what}: notes.txt differs from a scratch run's\n{r}"
+        );
+    }
+}
+
 /// genvol.py's vol-closed, shorter: three blocks, each writes a file with
 /// `\immediate\write`, closes it, ships a page or two and `\input`s it.
 fn vol_closed_doc() -> String {
@@ -3342,6 +3544,100 @@ fn an_edit_carried_in_a_box_register_skips_the_test_sure_to_fail() {
     assert!(r.contains("\"mode\":\"incremental\""), "second edit: {r}");
     assert_eq!(field(&r, "converged_at"), "5", "second edit: {r}");
     assert_eq!(field(&r, "tests"), "1", "second edit: {r}");
+}
+
+/// A convergence test's structural comparison leaves out the macro bodies
+/// of the `eqtb` entries neither run wrote (`iso::toks_first`), and makes
+/// the full walk where that walk does not hold. A letter typed: the run
+/// converges, the walk without the bodies holding. Then an edit that swaps
+/// which of two equal lists `\SetR` and `\SetS` share (`\SrcX`'s and
+/// `\SrcY`'s, defined in the preamble, entries no run writes again): no
+/// word of either list differs, only the pairing of each with itself
+/// through `\SrcX` and `\SrcY`, so neither walk may hold (a walk that held
+/// would keep the old run's sharing, which the full walk calls a
+/// difference). `FLASHTEX_TOKS_WALK=check` aborts the host if the walk
+/// without the bodies holds where the full one does not; every compile
+/// equals runs from scratch.
+#[test]
+fn a_convergence_test_leaves_out_the_unchanged_macro_bodies() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("toks-walk");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str, swap: bool| -> String {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\def\\SrcX{abc}\\def\\SrcY{abc}\n\\begin{document}\n",
+        );
+        for k in 0..6 {
+            s.push_str(&para(k, if k == 1 { word } else { "lead" }));
+            if k == 2 {
+                s.push_str(if swap {
+                    "\\global\\let\\SetR\\SrcY\\global\\let\\SetS\\SrcX\n\n"
+                } else {
+                    "\\global\\let\\SetR\\SrcX\\global\\let\\SetS\\SrcY\n\n"
+                });
+            }
+            s.push_str("\\newpage\n");
+        }
+        s.push_str("\\SetR\\SetS\n\\end{document}\n");
+        s
+    };
+    let err = dir.with_extension("err");
+    let mut h = Host::start_full(
+        &e,
+        &dir,
+        &[],
+        &[
+            ("FLASHTEX_SEGMENT_S", "off"),
+            ("FLASHTEX_TIMED_S", "0"),
+            ("FLASHTEX_TOKS_WALK", "check"),
+            ("FLASHTEX_INCR_DEBUG", "1"),
+        ],
+        Stdio::from(std::fs::File::create(&err).unwrap()),
+    );
+    let log_from = |at: usize| std::fs::read_to_string(&err).unwrap()[at..].to_string();
+    for k in 0..4 {
+        let r = compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc("alpha", false))],
+            "settle",
+        );
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    for word in ["alpxha", "alpha"] {
+        let at = log_from(0).len();
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word, false))], word);
+        assert!(r.contains("\"mode\":\"incremental\""), "{word}: {r}");
+        assert_ne!(field(&r, "converged_at"), "null", "{word}: {r}");
+        let log = log_from(at);
+        assert!(
+            log.contains("[incr] the walk without the macro bodies holds"),
+            "{word}: {log}"
+        );
+    }
+    let at = log_from(0).len();
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("alpha", true))],
+        "swap",
+    );
+    assert!(r.contains("\"mode\":\"incremental\""), "swap: {r}");
+    assert_eq!(field(&r, "converged_at"), "null", "swap: {r}");
+    let log = log_from(at);
+    assert!(
+        log.contains("[incr] the walk without the macro bodies: ")
+            && !log.contains("[incr] the walk without the macro bodies holds"),
+        "swap: {log}"
+    );
 }
 
 /// BEAMER-V3: a form (`\pdfxform`) is shipped after the page that first
@@ -4701,6 +4997,84 @@ fn the_kept_end_goes_on_after_the_objects_written_at_the_end() {
             assert_eq!(field(&r, "end_kept"), objects.to_string(), "{what}: {r}");
             let n = skipped();
             assert_eq!(n >= OBJECTS, objects, "{what}: {n} skipped: {r}");
+        }
+    }
+}
+
+/// Lane fuzz-4 (tagged-paper's xref, 3 in ~50k fuzz compiles): pdfTeX takes
+/// an object stream's number from `sys_obj_ptr` and leaves `obj_ptr` behind
+/// it until the next object is made. When every member of the stream had
+/// its number before the stream began (LaTeX's tagging writes the structure
+/// elements it numbered while typesetting), the stream is written with its
+/// row past `obj_ptr`. The kept end (`end_kept`) went on from a checkpoint
+/// taken there, and the position corrections, which walked the rows up to
+/// `obj_ptr`, left that stream's offset where the old run wrote it: the
+/// xref entry stood the edit's delta too early. The end here writes 100
+/// objects numbered in the preamble into a stream of their own (first
+/// filling the stream in progress with fresh objects, found by the number a
+/// stream start skips), then a stream object, whose timed checkpoint is
+/// taken with the row past `obj_ptr`. Every compile equals scratch runs.
+#[test]
+fn an_object_stream_numbered_past_obj_ptr_moves_with_the_kept_end() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("end-objstm-past-ptr");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str| -> String {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\pdfcompresslevel=0 \\pdfobjcompresslevel=2\n\
+             \\newcount\\n \\newcount\\prev \\newcount\\gap\n\
+             \\def\\res{\\advance\\n 1 \\pdfobj reserveobjnum\
+             \\expandafter\\xdef\\csname R\\the\\n\\endcsname{\\the\\pdflastobj}\
+             \\ifnum\\n<101 \\expandafter\\res\\fi}\n\\res\n\
+             \\def\\fresh{\\pdfobj reserveobjnum\\gap=\\pdflastobj\
+             \\advance\\gap-\\prev \\prev=\\pdflastobj\
+             \\immediate\\pdfobj useobjnum\\prev{<</F \\the\\prev>>}}\n\
+             \\def\\sync{\\fresh\\ifnum\\gap=2 \\n=1 \\expandafter\\fillup\\else\\expandafter\\sync\\fi}\n\
+             \\def\\fillup{\\advance\\n 1 \\fresh\\ifnum\\n<99 \\expandafter\\fillup\\fi}\n\
+             \\def\\mine{\\advance\\n 1 \\immediate\\pdfobj useobjnum\\csname R\\the\\n\\endcsname\
+             {<</R \\the\\n>>}\\ifnum\\n<100 \\expandafter\\mine\\fi}\n\
+             \\AddToHook{enddocument/end}{\\pdfobj reserveobjnum\\prev=\\pdflastobj\
+             \\immediate\\pdfobj useobjnum\\prev{<<>>}\\sync\\n=0 \\mine\
+             \\immediate\\pdfobj useobjnum\\csname R101\\endcsname stream{x}\\relax\\relax}\n\
+             \\begin{document}\n",
+        );
+        for k in 0..40 {
+            s.push_str(&para(k, if k == 5 { word } else { "alpha" }));
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    // (every command a timed checkpoint, the raw objects of the end too)
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[
+            ("FLASHTEX_TIMED_S", "0.0000001"),
+            ("FLASHTEX_DENSE", "1"),
+            ("FLASHTEX_SEGMENT_S", "off"),
+        ],
+    );
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("alpha"))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    for (word, kept, what) in [
+        // (the end re-runs after the cold run, and takes its checkpoints)
+        ("alphxa", None, "a letter"),
+        ("alpha", Some(true), "the letter deleted"),
+        ("alphxa", Some(true), "the letter again"),
+    ] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], what);
+        assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
+        if let Some(k) = kept {
+            assert_ne!(field(&r, "converged_at"), "null", "{what}: {r}");
+            assert_eq!(field(&r, "end_kept"), k.to_string(), "{what}: {r}");
         }
     }
 }
@@ -9092,6 +9466,65 @@ fn a_size_read_at_the_document_start_is_read_again() {
     }
 }
 
+/// #2834: `\document`'s checkpoint before its `.aux` lookup (`Layer::arm_ck`,
+/// where `arm_window` restarts when the `.aux`'s size changed) is the first
+/// compile's `.aux` point when that compile found no `.aux`. A later pass
+/// takes the `.aux` point again, elsewhere, and retention, which pinned the
+/// `.aux` point and not the arm checkpoint, then dropped it once the cursor
+/// was far from page 0: every later pass after an `.aux` that changed size
+/// ran from the format ("its checkpoint is not kept"; on Infinite Descent x2
+/// a `\newpage` cost a second pass of all 1,152 pages). Every compile
+/// equals scratch runs.
+#[test]
+fn the_document_start_checkpoint_outlives_retention() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("arm-kept");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |extra: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        for k in 0..60 {
+            if k % 10 == 0 {
+                s.push_str(&format!("\\section{{Part {k}}}\\label{{sec:{k}}}\n"));
+            }
+            s.push_str(&para(k, "alpha"));
+            if k == 45 {
+                s.push_str(extra);
+            }
+        }
+        s.push_str("See section~\\ref{sec:10} on page~\\pageref{sec:10}.\n\\end{document}\n");
+        s
+    };
+    // (retention keeps the page checkpoints within one page of the cursor)
+    let mut h = Host::start_env(&e, &dir, &[("FLASHTEX_DENSE", "1")]);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(""))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    let modes = |r: &str| -> String {
+        let at = r.find("\"pass_modes\":[").map_or(r.len(), |i| i + 14);
+        r[at..].split(']').next().unwrap_or("").to_string()
+    };
+    for (extra, what) in [
+        // (a letter far from page 0: the cursor moves there)
+        ("A letter: x.\n", "a letter late in the body"),
+        // (a label: the next pass reads a longer `.aux`)
+        ("\\section{Late}\\label{late}\n", "a label late in the body"),
+        ("", "the label taken out"),
+    ] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(extra))], what);
+        assert!(
+            !modes(&r).contains("cold"),
+            "{what}: a pass ran from the format: {r}"
+        );
+    }
+}
+
 /// Lane MEMORY-SAFETY (docs/evidence/mem-soak-2026-10-04/): a long session
 /// of edits that converge keeps the session's bookkeeping the size of its
 /// checkpoints. Every converged compile used to add a position correction,
@@ -11843,6 +12276,138 @@ fn renumbered_objects_converge() {
                 let what = format!("{what}, compiled again");
                 let r = compile_and_check(&e, &mut h, &dir, &[], &what);
                 assert_eq!(field(&r, "fatal"), "true", "{what}: {r}");
+            }
+        }
+    }
+}
+
+/// #2834, REG-SHIFT (docs/design/engine-v2/REG-SHIFT.md): an edit that
+/// makes a document draw two more pictures shifts pgf's picture counter (a
+/// sparse `\count`) by 2 for the rest of the run, and the digits of every
+/// name made from it. Here each page draws two "pictures" the way pgf
+/// numbers them: `\global\advance` of the counter, its value read into a
+/// name by `\the` in an `\edef`, the name copied by `\xdef` and compared
+/// with `\ifx`. The edit (and its revert) converges on the next test and
+/// the jump puts the shift in. What comes later decides how much of the old
+/// run is kept:
+///
+/// * `Nothing`: all of it.
+/// * `Typeset` (the counter's value typeset on page 20), `Copy` (names
+///   copied on page 2, before the shift, and 6 typeset there), `Ifx` (an `\ifx` against a literal name whose
+///   answer the shift flips), `Local` (a local assignment): up to before
+///   page 20.
+/// * `Digits` (the counter starts at 70: its values cross 99 to 100 on
+///   page 15 in one run, 14 in the other): up to before page 15.
+///
+/// Between the two, an edit on page 10 restarts from a state the jump
+/// rewrote. Every compile equals scratch runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RegLater {
+    Nothing,
+    Typeset,
+    Copy,
+    Ifx,
+    Local,
+    Digits,
+}
+
+fn regshift_doc(edit: bool, later: RegLater, ten: bool) -> String {
+    let start = if later == RegLater::Digits { 70 } else { 10 };
+    let mut s = format!(
+        "\\documentclass{{article}}\n\\countdef\\serial=300 \\serial={start}\n\
+         \\def\\pic{{\\global\\advance\\serial by 1 \\edef\\picid{{pid\\the\\serial}}%\n\
+         \\xdef\\lastpic{{\\picid}}\\ifx\\lastpic\\picid\\else\\errmessage{{bad}}\\fi}}\n\
+         \\begin{{document}}\n"
+    );
+    for p in 1..=24 {
+        s.push_str(&para(p, if p == 10 && ten { "ipsum" } else { "lorem" }));
+        s.push_str("\\pic\\pic\n");
+        if p == 3 && edit {
+            s.push_str("\\pic\\pic\n");
+        }
+        if p == 2 {
+            // (a copy made before the shift: the same in both runs)
+            s.push_str("\\xdef\\early{\\picid}\n");
+        }
+        if p == 6 {
+            // (a copy that lives on: its digits in the states the jump keeps
+            // are the new run's)
+            s.push_str("\\xdef\\keep{\\picid}\n");
+        }
+        if p == 20 {
+            s.push_str(match later {
+                RegLater::Nothing | RegLater::Digits => "",
+                RegLater::Typeset => "Serial \\the\\serial.\n\n",
+                RegLater::Copy => "Pictures \\early, \\keep.\n\n",
+                // (50 unedited, 52 edited)
+                RegLater::Ifx => "\\def\\lit{pid52}\\ifx\\lit\\picid A\\else B\\fi.\n\n",
+                RegLater::Local => "{\\serial=5 }Local.\n\n",
+            });
+        }
+        s.push_str("\\newpage\n");
+    }
+    s.push_str("\\end{document}\n");
+    s
+}
+
+#[test]
+fn shifted_counters_converge() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    for later in [
+        RegLater::Nothing,
+        RegLater::Typeset,
+        RegLater::Copy,
+        RegLater::Ifx,
+        RegLater::Local,
+        RegLater::Digits,
+    ] {
+        let dir = e.dir.join(format!("regshift-{later:?}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Host::start_env(&e, &dir, UNTIMED);
+        for _ in 0..2 {
+            compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &regshift_doc(false, later, false))],
+                "settle",
+            );
+        }
+        for (edit, ten, what) in [
+            (true, false, "two more pictures"),
+            (true, true, "then page 10"),
+            (false, true, "back"),
+            (false, false, "page 10 back"),
+        ] {
+            let what = format!("{what} ({later:?})");
+            let r = compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &regshift_doc(edit, later, ten))],
+                &what,
+            );
+            if what.starts_with("then") || what.starts_with("page 10") {
+                continue;
+            }
+            let at: usize = field(&r, "converged_at")
+                .parse()
+                .unwrap_or_else(|_| panic!("{what}: no convergence: {r}"));
+            assert!(at <= 5, "{what}: converged late: {r}");
+            let kept = field(&r, "rerun_from");
+            match later {
+                RegLater::Nothing => assert_eq!(kept, "null", "{what}: {r}"),
+                _ => {
+                    let by = if later == RegLater::Digits { 14 } else { 20 };
+                    let k: usize = kept
+                        .parse()
+                        .unwrap_or_else(|_| panic!("{what}: kept past page {by}: {r}"));
+                    assert!(k < by, "{what}: kept past page {by}: {r}");
+                }
             }
         }
     }

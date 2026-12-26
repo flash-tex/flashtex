@@ -2334,6 +2334,9 @@ impl Globals {
                     self.flashtex_bm_reg_loc(l, e);
                 }
             }
+            if e {
+                self.rs_reg_cmd(l, q, a);
+            }
             if (q == register) {
                 self.scan_optional_equals();
             } else {
@@ -2457,17 +2460,22 @@ impl Globals {
                 }
             }
             if (p < glue_val) {
-                if e {
-                    if (a >= 4i32) {
-                        self.gsa_w_def(l, self.cur_val);
-                    } else {
-                        self.sa_w_def(l, self.cur_val);
+                {
+                    if e {
+                        self.rs_reg_set(l, q, a, self.cur_val);
                     }
-                } else {
-                    if (a >= 4i32) {
-                        self.geq_word_define(l, self.cur_val);
+                    if e {
+                        if (a >= 4i32) {
+                            self.gsa_w_def(l, self.cur_val);
+                        } else {
+                            self.sa_w_def(l, self.cur_val);
+                        }
                     } else {
-                        self.eq_word_define(l, self.cur_val);
+                        if (a >= 4i32) {
+                            self.geq_word_define(l, self.cur_val);
+                        } else {
+                            self.eq_word_define(l, self.cur_val);
+                        }
                     }
                 }
             } else {
@@ -6220,6 +6228,7 @@ impl Globals {
             }
         }
         self.print(1209i32);
+        self.dg_pdf_warning();
         self.print_ln();
         self.print_ln();
         self.pdf_new_dict(obj_type_others, 0i32, 0i32);
@@ -10693,6 +10702,7 @@ impl Globals {
                                                         self.pdf_warning(1206i32, 1213i32, true, false);
                                                         self.print_int(((self.obj_tab[crate::ix::U((k) as usize)].int0) as i64));
                                                         self.print(1214i32);
+                                                        self.dg_pdf_warning();
                                                         self.print_ln();
                                                         self.print_ln();
                                                         k = self.obj_tab[crate::ix::U((k) as usize)].int1;
@@ -10770,6 +10780,7 @@ impl Globals {
                                                                                 self.print_font_identifier(k);
                                                                                 self.print(1218i32);
                                                                                 self.print_font_identifier(i);
+                                                                                self.dg_pdf_warning();
                                                                                 self.print_ln();
                                                                                 self.print_ln();
                                                                             }

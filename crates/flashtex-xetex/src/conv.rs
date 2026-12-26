@@ -557,8 +557,14 @@ impl Globals {
             new_reads.2 as i64 - op.reads.2 as i64,
         );
         let opens_delta = new_opens as i64 - op.opens as i64;
+        // (the missfont.log notes: this run's so far, then the old run's
+        // from the convergence point on)
+        let new_missfont = flashtex_engine::system::missfont_bytes();
         let remap = |rec: &Record| -> Result<Record, String> {
             let mut r = rec.clone();
+            let mut m = new_missfont.clone();
+            m.extend_from_slice(rec.missfont.get(op.rec.missfont.len()..).unwrap_or(&[]));
+            r.missfont = m;
             for f in r.files.iter_mut() {
                 match &mut f.stream {
                     Stream::Out { path, len, prefix } => {

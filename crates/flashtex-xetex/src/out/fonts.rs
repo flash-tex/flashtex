@@ -68,7 +68,13 @@ pub struct FontCache {
     /// ([`Fonts::code_width`]).
     width_tables: Mutex<HashMap<[u8; 32], WidthTable>>,
     code_widths: Mutex<CodeWidths>,
+    /// What `type1c::load` made of each Type 1 program, by the program's
+    /// address (its `Arc` kept with it, so no other program has it).
+    type1: Mutex<HashMap<usize, KeptType1>>,
 }
+
+/// [`FontCache::type1`]: the program and what loading it made.
+type KeptType1 = (Arc<Vec<u8>>, Arc<Result<super::type1c::Loaded, String>>);
 
 /// A simple PDF font's width of each code 0–255, as the PDF writes it
 /// (`super::pdf::geometry`); `None` where the program cannot be read.
@@ -190,6 +196,24 @@ impl FontCache {
             }
         }
         Some((data, sha))
+    }
+
+    /// Type 1 `program` loaded (`type1c::load`, its warnings dropped),
+    /// once while a run's fonts use it: a keystroke's PDF converts its
+    /// Type 1 fonts again, and decrypting and reading them was most of
+    /// that. (One nothing else holds any more is dropped at the next miss.)
+    pub fn type1(&self, program: &Arc<Vec<u8>>) -> Arc<Result<super::type1c::Loaded, String>> {
+        let mut kept = self.type1.lock().unwrap_or_else(|e| e.into_inner());
+        let at = Arc::as_ptr(program) as usize;
+        if let Some((p, l)) = kept.get(&at) {
+            if Arc::ptr_eq(p, program) {
+                return l.clone();
+            }
+        }
+        kept.retain(|_, (p, _)| Arc::strong_count(p) > 1);
+        let l = Arc::new(super::type1c::load(program, &mut Vec::new()));
+        kept.insert(at, (program.clone(), l.clone()));
+        l
     }
 
     /// Face `index` of `program` (whose SHA-256 is `sha`), parsed once.
@@ -478,8 +502,10 @@ pub struct Fonts {
     /// file).
     vf_files: HashMap<Vec<u8>, Option<Arc<Vf>>>,
     tfm_files: HashMap<Vec<u8>, Result<Arc<Tfm>, String>>,
-    /// Resources, by id - 1.
-    pub res: Vec<FontRes>,
+    /// Resources, by id - 1. (Shared by the copies a resident run keeps
+    /// at its page checkpoints until one adds a font: a resource's `info`
+    /// is a tree, and copying them all was most of copying a document.)
+    pub res: Arc<Vec<FontRes>>,
     by_key: HashMap<[u8; 32], u16>,
     map: Option<FontMap>,
     /// Map lines from `x:fontmapline`/`pdf:mapline`, applied once the map
@@ -643,11 +669,13 @@ impl Fonts {
                 })*
             };
         }
+        if !(Arc::ptr_eq(res, &old.res) || **res == *old.res) {
+            return Err("fonts: res");
+        }
         same!(
             defined,
             located,
             vfs,
-            res,
             by_key,
             pending_lines,
             widths,
@@ -687,7 +715,8 @@ impl Fonts {
         }
         let locate = match &def {
             FontDef::Native(n) => self.native_locate(n),
-            FontDef::Tfm(_) => Locate::Ok,
+            // `load_tfm`'s own: a font with nothing to draw it stops
+            FontDef::Tfm(_) => loaded.locate.clone(),
         };
         let loaded = Loaded {
             def,
@@ -1038,7 +1067,7 @@ impl Fonts {
             return id;
         }
         let id = u16::try_from(self.res.len() + 1).unwrap_or(u16::MAX);
-        self.res.push(FontRes {
+        Arc::make_mut(&mut self.res).push(FontRes {
             id,
             key,
             info,
@@ -1734,6 +1763,21 @@ impl Fonts {
         }
     }
 
+    /// A TFM font with no virtual font, no font program and no PK file:
+    /// `pdf_font_findresource` gives -1 and dvi.c's `dvi_locate_font`
+    /// stops ("Cannot proceed without .vf or \"physical\" font for PDF
+    /// output...") when a page first selects it. Under FlashTeX's confined
+    /// reads (its own mode) the font is only noted and the PDF is made.
+    fn no_physical(&mut self, tfm: &str, problem: String) -> Loaded {
+        let mut l = self.missing(tfm, problem);
+        if !flashtex_engine::system::reads_are_confined() {
+            l.locate = Locate::Fatal(
+                "Cannot proceed without .vf or \"physical\" font for PDF output...".into(),
+            );
+        }
+        l
+    }
+
     /// pdffont.c's last resort for a simple font, `pdf_font_open_pkfont`:
     /// the PK file of `ident` (the map's font file, or the TFM name) at
     /// pkfont.c's `truedpi`, found as `kpse_find_glyph` finds it (mktexpk
@@ -1771,11 +1815,11 @@ impl Fonts {
         };
         flashtex_engine::system::pk_init(super::pkfont::BASE_DPI, None);
         let Some(g) = flashtex_engine::system::find_pk(name, dpi) else {
-            return self.missing(tfm, problem);
+            return self.no_physical(tfm, problem);
         };
         let path = g.path.to_string_lossy().into_owned();
         let Some((pk, sha)) = self.read_program(&path) else {
-            return self.missing(tfm, problem);
+            return self.no_physical(tfm, problem);
         };
         // the display list's Type 3 bitmap program (§5.1.1), as the pdfTeX
         // engine's resource has it

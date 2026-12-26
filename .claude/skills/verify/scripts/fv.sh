@@ -3,7 +3,8 @@
 # fv.sh: launch, check, capture and stop an isolated FlashTeX Mac app instance for verification.
 #
 #   fv.sh build [--unicode]             build flashtex-host, the bridge, project-files and edit-ledger
-#                                       helpers and the app (release); --unicode adds flashtex-host-unicode
+#                                       helpers, the flashtex command line and the app (release);
+#                                       --unicode adds flashtex-host-unicode
 #   fv.sh launch [--doc PATH|demo|recovery] [--entry FILE] [--frame x,y,w,h] [--capture PAGES]
 #                [--keep-cache DIR] [--keep-project DIR]
 #                                       --entry: the file of a folder --doc to open, relative to it;
@@ -57,10 +58,13 @@ cmd_build() {
   [[ "${1:-}" == "--unicode" ]] && unicode=1
   # The helpers the shipped app bundles (make-app.sh), found by the app at <repo>/target/release:
   # without flashtex-project-files there is no flashtex.toml and no conflict check, without
-  # flashtex-edit-ledger no edit history.
+  # flashtex-edit-ledger no edit history. The `flashtex` command line runs File › Compare With…,
+  # Export Accessible PDF…, Export as Web Page or E-Book…, Package for Submission… and Check Before
+  # Submitting… (EngineV3.locateCLI finds it at <repo>/target/release/flashtex).
   (cd "$ROOT" && export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}" \
     && nice -n 10 cargo build --release -p flashtex-engine --bin flashtex-host \
-    && nice -n 10 cargo build --release -p flashtex-bridge -p flashtex-project-files -p flashtex-edit-ledger)
+    && nice -n 10 cargo build --release -p flashtex-bridge -p flashtex-project-files -p flashtex-edit-ledger \
+    && nice -n 10 cargo build --release -p flashtex-build --bin flashtex)
   # XeTeX documents (fontspec, xeCJK, flashtex.toml mode = "unicode") need the Unicode host, a
   # separate workspace with its own target directory; it takes a long first build, so it is opt-in.
   if (( unicode )); then

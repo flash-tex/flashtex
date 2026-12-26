@@ -63,12 +63,24 @@ thread_local! {
     static SKIP_ROWS: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
     static RENUMBER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RENAMED: std::cell::RefCell<Renamed> = std::cell::RefCell::new(Renamed::default());
+    /// REG-SHIFT (`with_regshift`): the marked lists of each state by
+    /// head, and what the walk found.
+    static REGSHIFT: std::cell::RefCell<Option<RegShift>> = const { std::cell::RefCell::new(None) };
+    static REGSHIFT_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The differing mem words the last `Iso::check` found only in dead
     /// cells (`garbage`).
     static DEAD_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// `restricted`: the walk leaves out the `eqtb` entries in chunks
     /// neither state wrote (BOX-MEMO's full-state verifier).
     static RESTRICTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `toks_scope`: the convergence test's walks may leave out macro
+    /// bodies (`toks_first`).
+    static TOKS_SCOPE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `toks_first`'s first walk: leave the macro bodies out
+    /// (`Iso::toks_only`); `TOKS_RETRY`: the last `check` did, and did not
+    /// hold for want of them (`toks_failed`).
+    static TOKS_LEFT_OUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TOKS_RETRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The differing mem words the last successful `Iso::check` accepted only
@@ -542,6 +554,49 @@ pub(crate) fn with_renumber<R>(rows: &[i32], f: impl FnOnce() -> R) -> (R, Renam
     (r, RENAMED.with(|c| std::mem::take(&mut *c.borrow_mut())))
 }
 
+/// REG-SHIFT's part of the walk (`with_regshift`).
+struct RegShift {
+    o: std::collections::HashMap<i32, std::sync::Arc<crate::regshift::Taint>>,
+    n: std::collections::HashMap<i32, std::sync::Arc<crate::regshift::Taint>>,
+    found: crate::regshift::Found,
+}
+
+/// Run `f` under REG-SHIFT (`crate::regshift`): a sparse `\count`'s value
+/// that differs is collected, not a difference, and so are the digits of a
+/// mark (of the marked lists `o` of the old state and `n` of the new) where
+/// the paired lists have the same marks. `crate::regshift::analyze` decides
+/// whether what was found is a shift.
+pub(crate) fn with_regshift<R>(
+    o: &[std::sync::Arc<crate::regshift::Taint>],
+    n: &[std::sync::Arc<crate::regshift::Taint>],
+    f: impl FnOnce() -> R,
+) -> (R, crate::regshift::Found) {
+    REGSHIFT.with(|c| {
+        *c.borrow_mut() = Some(RegShift {
+            o: o.iter().map(|t| (t.head, t.clone())).collect(),
+            n: n.iter().map(|t| (t.head, t.clone())).collect(),
+            found: Default::default(),
+        })
+    });
+    REGSHIFT_ON.with(|c| c.set(true));
+    let r = f();
+    REGSHIFT_ON.with(|c| c.set(false));
+    let found = REGSHIFT
+        .with(|c| c.borrow_mut().take())
+        .map(|x| x.found)
+        .unwrap_or_default();
+    (r, found)
+}
+
+fn regshift_on() -> bool {
+    REGSHIFT_ON.with(|c| c.get())
+}
+
+/// Whether token `t` is a decimal digit (`other_char`).
+fn digit_tok(t: i32) -> bool {
+    (0x0c30..=0x0c39).contains(&t)
+}
+
 fn skipped_row(k: i32) -> bool {
     SKIP_ROWS.with(|c| c.borrow().binary_search(&k).is_ok())
 }
@@ -610,6 +665,137 @@ pub(crate) fn align_by_words<R>(f: impl FnOnce() -> R) -> R {
     let r = f();
     ALIGN_BY_WORDS.with(|c| c.set(false));
     r
+}
+
+/// Run `f`, a convergence test (`incr::Obs::test`), with its structural
+/// comparisons made by `toks_first`.
+pub(crate) fn toks_scope<R>(f: impl FnOnce() -> R) -> R {
+    TOKS_SCOPE.with(|c| c.set(true));
+    let r = f();
+    TOKS_SCOPE.with(|c| c.set(false));
+    r
+}
+
+/// A convergence test's structural comparison, `walk` (an [`Iso::check`]):
+/// first with the macro bodies of the `eqtb` entries in chunks neither
+/// state wrote left out (`Iso::toks_only`), then, if that walk does not
+/// hold, in full. On *Infinite Descent* x2's late page the full walk read
+/// 64,000 token lists, 1.5 M tokens, for 131 M of a test's 280 M
+/// instructions; the same bodies at the same addresses in both states.
+///
+/// The walk without them can only conclude "the same" when the full walk
+/// would. Both states come from the restore target R (the new run restored
+/// it, the old run went on from it), so a chunk neither run wrote since
+/// holds the same words in both: the comparison of the chunks itself rests
+/// on that (`Arena::diff_branch`). An entry left out is then the same word
+/// in both states, and its body is a token list, whose cells lie in the
+/// one-word region above `hi_mem_min` (tex.web §118, `get_avail`):
+///
+/// * a body whose words are the same in both is what the full walk pairs
+///   with itself, cell by cell, comparing nothing it does not find equal
+///   (`chain_from`'s equal tokens); the walk without it pairs each body's
+///   first cell with itself only (`left_out`): another root that pairs it
+///   with another address is a conflict (`pair`), as the full walk's own
+///   pairing of it would make it;
+/// * a body with a differing word: the full walk covers the word, this one
+///   does not. Only a body's first cell can differ: TeX writes no other
+///   cell of a token list while anything refers to it (it makes a new list
+///   for every new text: `scan_toks`, `the_toks`, `str_toks`; shares a
+///   list by its first cell, whose reference count it changes; and frees a
+///   list only when its count runs out, which an entry left out, the same
+///   word in both states, rules out). A differing first cell the walk did
+///   not cover fails this walk, so the full walk decides;
+/// * the dead-cell rule (`garbage`) for every other differing word: the
+///   cells the walk covers are the full walk's but for the bodies' (a
+///   token list points at no node, nor into another list), and the cells
+///   it leaves unreached can make more cells live, never fewer, so a word
+///   dead here is dead in the full walk too. (On the late page a leaked
+///   token cell is dead at every keystroke.)
+///
+/// Every other root is walked as in full: glue specifications and shapes
+/// in `eqtb` (below `hi_mem_min`, shared with nodes), box registers, the
+/// sparse registers. Under the strings rule (`strs`: a token names a
+/// control sequence whose name differs, which every body's walk checks)
+/// the walk is the full one.
+///
+/// A walk without the bodies that does not hold for any other reason than
+/// those (`Iso::toks_failed`) met a difference the full walk meets too, and
+/// is the test's answer. `FLASHTEX_TOKS_WALK=full` turns this off;
+/// `FLASHTEX_TOKS_WALK=check` makes the full walk after every walk without
+/// the bodies and aborts where the two disagree (the sweeps' check that
+/// leaving the bodies out is no weaker, nor stricter but for want of them).
+pub(crate) fn toks_first(mut walk: impl FnMut() -> Result<usize, String>) -> Result<usize, String> {
+    let mode = toks_walk_mode();
+    if !TOKS_SCOPE.with(|c| c.get()) || mode == ToksWalk::Full {
+        return walk();
+    }
+    let renamed = RENAMED.with(|c| c.borrow().clone());
+    TOKS_LEFT_OUT.with(|c| c.set(true));
+    TOKS_RETRY.with(|c| c.set(false));
+    let r = walk();
+    TOKS_LEFT_OUT.with(|c| c.set(false));
+    let retry = TOKS_RETRY.with(|c| c.replace(false));
+    let debug = std::env::var_os("FLASHTEX_INCR_DEBUG").is_some();
+    if debug && r.is_ok() {
+        eprintln!("[incr] the walk without the macro bodies holds");
+    }
+    match r {
+        // (a difference the full walk meets too: no second walk)
+        Err(e) if e != STOPPED && retry => {
+            if debug {
+                eprintln!("[incr] the walk without the macro bodies: {e}; the full walk");
+            }
+            RENAMED.with(|c| *c.borrow_mut() = renamed);
+            walk()
+        }
+        // (`check`: after every walk, the walk without the bodies or not)
+        Ok(n) if mode == ToksWalk::Check => {
+            let kept = RENAMED.with(|c| c.borrow().clone());
+            let dead = DEAD_CELLS.with(|c| c.get());
+            RENAMED.with(|c| *c.borrow_mut() = renamed);
+            match walk() {
+                Err(e) if e != STOPPED => {
+                    eprintln!(
+                        "FLASHTEX_TOKS_WALK=check: the walk without the macro bodies held, the full one: {e}"
+                    );
+                    std::process::abort();
+                }
+                _ => {}
+            }
+            RENAMED.with(|c| *c.borrow_mut() = kept);
+            DEAD_CELLS.with(|c| c.set(dead));
+            Ok(n)
+        }
+        // (`check`: a difference the full walk must meet too)
+        Err(e) if e != STOPPED && mode == ToksWalk::Check => {
+            RENAMED.with(|c| *c.borrow_mut() = renamed);
+            if walk().is_ok() {
+                eprintln!(
+                    "FLASHTEX_TOKS_WALK=check: the walk without the macro bodies met a difference the full one does not: {e}"
+                );
+                std::process::abort();
+            }
+            Err(e)
+        }
+        r => r,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToksWalk {
+    On,
+    Full,
+    Check,
+}
+
+/// `FLASHTEX_TOKS_WALK`: `full` or `check` (`toks_first`), else on.
+fn toks_walk_mode() -> ToksWalk {
+    static M: std::sync::OnceLock<ToksWalk> = std::sync::OnceLock::new();
+    *M.get_or_init(|| match std::env::var("FLASHTEX_TOKS_WALK").as_deref() {
+        Ok("full") => ToksWalk::Full,
+        Ok("check") => ToksWalk::Check,
+        _ => ToksWalk::On,
+    })
 }
 
 /// A page insertion record's type for an overflowed class (tex.web §981).
@@ -1267,6 +1453,9 @@ pub struct Iso<'a, O: Space, N: Space> {
     /// The restricted walk: the box registers in chunks neither state
     /// wrote, which it walks all the same (`left_out_heads`).
     boxes_in: Vec<i32>,
+    /// `toks_first`'s walk: of the entries `written` lacks only the macro
+    /// bodies are left out (`left_out_toks`); every other root is walked.
+    toks_only: bool,
     /// The strings rule (`strings`): `None` while both states hold the
     /// same strings and names.
     strs: Option<Strs>,
@@ -1426,6 +1615,7 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             written: None,
             left_out: None,
             boxes_in: Vec::new(),
+            toks_only: false,
             strs: None,
         }
     }
@@ -1707,6 +1897,17 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
         (MEM_BOT..=MEM_TOP).contains(&p)
     }
 
+    /// `toks_first`'s walk does not hold for want of the macro bodies it
+    /// left out, where the full walk may: a conflict with a body's first
+    /// cell, a pointer at nothing the walk reached, a differing word it
+    /// did not cover. (Any other difference the full walk meets too: what
+    /// this walk pairs and compares, it pairs and compares.)
+    fn toks_failed(&self) {
+        if self.toks_only {
+            TOKS_RETRY.with(|c| c.set(true));
+        }
+    }
+
     /// Pair node `a` of O with `b` of N: `Some(true)` the first time,
     /// `Some(false)` if they were paired already, `None` on a conflict.
     fn pair(&mut self, a: i32, b: i32) -> Option<bool> {
@@ -1731,15 +1932,20 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
         // node of the admission point, which the full walk pairs with
         // itself where a left-out entry reaches it; so is a node a left-out
         // entry points at, wherever it lies)
+        //
+        // (`toks_first`'s walk leaves out macro bodies alone, which are
+        // shared through their first cells only: those are the conflicts)
         if a != b
             && self.written.is_some()
-            && (!(self.written_at(self.o.l.mem + a as usize * 8)
-                && self.written_at(self.n.l.mem + b as usize * 8))
+            && ((!self.toks_only
+                && !(self.written_at(self.o.l.mem + a as usize * 8)
+                    && self.written_at(self.n.l.mem + b as usize * 8)))
                 || self
                     .left_out
                     .as_ref()
                     .is_some_and(|h| bit(h, a) || bit(h, b)))
         {
+            self.toks_failed();
             return None;
         }
         set(&mut self.head_o, a);
@@ -2326,7 +2532,91 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
         self.cover(a, b, 1);
         let (x, y) = (self.o.mem(a), self.n.mem(b));
         self.eq("token list reference count", lh(x), lh(y));
+        if regshift_on() {
+            if let Some(spans) = self.marked(a, b) {
+                return self.chain_marked(rh(x), rh(y), &spans);
+            }
+        }
         self.chain_from(rh(x), rh(y));
+    }
+
+    /// REG-SHIFT: lists `a` and `b` (paired) where either is marked: the
+    /// token spans whose digits may differ (the marks both have in the
+    /// same places), the values collected. `None`: neither is marked, or
+    /// their marks are not in the same places (then the walk compares
+    /// every token, and a shift is refused, `regshift::analyze`).
+    fn marked(&mut self, a: i32, b: i32) -> Option<Vec<(i32, i32)>> {
+        REGSHIFT.with(|c| {
+            let mut c = c.borrow_mut();
+            let c = c.as_mut()?;
+            let (to, tn) = (c.o.get(&a).cloned(), c.n.get(&b).cloned());
+            if to.is_none() && tn.is_none() {
+                return None;
+            }
+            c.found.visited.push((a, b));
+            let (mo, mn) = match (&to, &tn) {
+                (Some(x), Some(y)) => (&x.marks, &y.marks),
+                _ => {
+                    c.found.mismatch.get_or_insert_with(|| {
+                        format!("token list {a}/{b} is marked in one state only")
+                    });
+                    return None;
+                }
+            };
+            let same = mo.len() == mn.len()
+                && mo
+                    .iter()
+                    .zip(mn.iter())
+                    .all(|(x, y)| (x.off, x.reg, x.nodes.len()) == (y.off, y.reg, y.nodes.len()));
+            if !same {
+                c.found
+                    .mismatch
+                    .get_or_insert_with(|| format!("token list {a}/{b}: marks in other places"));
+                return None;
+            }
+            for (x, y) in mo.iter().zip(mn.iter()) {
+                c.found.marks.push((x.reg, x.val, y.val));
+            }
+            Some(
+                mo.iter()
+                    .map(|m| (m.off, m.off + m.nodes.len() as i32))
+                    .collect(),
+            )
+        })
+    }
+
+    /// `chain_from` for a marked list: token `i` (0: the first) in one of
+    /// `spans` may be another digit in each state.
+    fn chain_marked(&mut self, mut a: i32, mut b: i32, spans: &[(i32, i32)]) {
+        let mut i = 0;
+        loop {
+            if a == NULL && b == NULL {
+                return;
+            }
+            if a == NULL || b == NULL {
+                fail!(self, "a token list is longer in one state");
+            }
+            match self.pair(a, b) {
+                None => fail!(self, "token {a}/{b} paired inconsistently"),
+                Some(false) => return,
+                Some(true) => {}
+            }
+            self.cover(a, b, 1);
+            let (x, y) = (self.o.mem(a), self.n.mem(b));
+            if lh(x) != lh(y)
+                && !(digit_tok(lh(x))
+                    && digit_tok(lh(y))
+                    && spans.iter().any(|&(lo, hi)| (lo..hi).contains(&i)))
+            {
+                self.eq("token", lh(x), lh(y));
+            }
+            if self.dead_tok(lh(x)) {
+                fail!(self, "a token names a control sequence whose name differs");
+            }
+            a = rh(x);
+            b = rh(y);
+            i += 1;
+        }
     }
 
     fn chain(&mut self, a: i32, b: i32) {
@@ -2544,7 +2834,15 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             self.cover(a, b, WORD_NODE_SIZE);
             self.eq("sa register number", rh(x), rh(y));
             let (x, y) = w(self, 2);
-            if int(x) != int(y) {
+            if int(x) != int(y) && i < 0x10 && regshift_on() {
+                // REG-SHIFT: collected (`with_regshift`)
+                let r = rh(w(self, 1).0);
+                REGSHIFT.with(|c| {
+                    if let Some(c) = c.borrow_mut().as_mut() {
+                        c.found.sa.push((r, a, int(x), int(y)));
+                    }
+                });
+            } else if int(x) != int(y) {
                 // (the register by its number: which one a document's
                 // package allocated it as is for `\meaning` to say)
                 let kind = if i < 0x10 { "count" } else { "dimen" };
@@ -3366,6 +3664,22 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
         // wrote, `restricted`)
         let ps: Vec<i32> = match &self.written {
             None => (1..INT_BASE).chain(high).collect(),
+            // (`toks_first`: every entry but a macro's in a chunk neither
+            // state wrote, the same word in both)
+            Some(w) if self.toks_only => {
+                let base = self.o.l.eqtb;
+                (1..INT_BASE)
+                    .chain(high)
+                    .filter(|&p| {
+                        let c = (base + (p as usize - 1) * 8) >> CHUNK_SHIFT;
+                        let written = w.get(c >> 6).is_some_and(|x| x >> (c & 63) & 1 == 1);
+                        written || {
+                            let (x, y) = (self.o.eqtb(p), self.n.eqtb(p));
+                            x != y || !matches!(b0(x), CALL..=LONG_OUTER_CALL)
+                        }
+                    })
+                    .collect()
+            }
             Some(w) => {
                 let base = self.o.l.eqtb;
                 // (entries are whole words inside a chunk: the region and
@@ -3455,6 +3769,27 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             }
         }
         (h, boxes)
+    }
+
+    /// `toks_first`'s walk: the first cells of the macro bodies of the
+    /// `eqtb` entries in chunks `written` lacks (the same word in both
+    /// states), by `mem` address.
+    fn left_out_toks(&self, written: &[u64]) -> Vec<u64> {
+        let words = (MEM_TOP as usize + 64) / 64 + 1;
+        let mut h = vec![0u64; words];
+        let ho = self.o.sc("hash_high").max(self.n.sc("hash_high"));
+        let base = self.o.l.eqtb;
+        for p in (1..INT_BASE).chain(EQTB_SIZE + 1..=EQTB_SIZE + ho) {
+            let c = (base + (p as usize - 1) * 8) >> CHUNK_SHIFT;
+            if written.get(c >> 6).is_some_and(|x| x >> (c & 63) & 1 == 1) {
+                continue;
+            }
+            let (x, y) = (self.o.eqtb(p), self.n.eqtb(p));
+            if x == y && matches!(b0(x), CALL..=LONG_OUTER_CALL) && Self::in_mem(rh(x)) {
+                set(&mut h, rh(x));
+            }
+        }
+        h
     }
 
     /// The save stack, group by group as `show_save_groups` reads it:
@@ -4052,6 +4387,8 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                     // compares by its words)
                     let by_words = ALIGN_BY_WORDS.with(|c| c.get());
                     if !(a == b && (by_words || a >= HI_MEM_STAT_MIN || a <= LO_MEM_STAT_MAX)) {
+                        // (perhaps into a macro body left out)
+                        self.toks_failed();
                         fail!(self, "{what}: {a}/{b} points at nothing the walk reached");
                     }
                 }
@@ -4156,6 +4493,15 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
             w.left_out = Some(heads);
             w.boxes_in = boxes;
             w.written = Some(v);
+        } else if TOKS_LEFT_OUT.with(|c| c.get()) && strs.is_none() {
+            // (`toks_first`)
+            let mut v = vec![0u64; g.arena.chunks().div_ceil(64)];
+            for c in d.written() {
+                v[c as usize >> 6] |= 1 << (c & 63);
+            }
+            w.left_out = Some(w.left_out_toks(&v));
+            w.written = Some(v);
+            w.toks_only = true;
         }
         if let Some(sd) = strs {
             w.strings(sd);
@@ -4217,6 +4563,9 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
         type Dead = Option<Option<Vec<u64>>>;
         let (mut dead_o, mut dead_n): (Dead, Dead) = (None, None);
         let mut n_dead = 0usize;
+        // (`toks_first`: the one-word region of either state, where the
+        // bodies left out lie)
+        let toks_from = w.o.hi_mem_min.min(w.n.hi_mem_min);
         for &p in bad_mem {
             let p = p as i32;
             // (a word past the walk's range: nothing explains it)
@@ -4225,6 +4574,16 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
             }
             let mut ok_o = bit(&w.cov_o, p) || free_o.is_some_and(|f| bit(f, p));
             let mut ok_n = bit(&w.cov_n, p) || free_n.is_some_and(|f| bit(f, p));
+            if w.toks_only
+                && !(ok_o && ok_n)
+                && p >= toks_from
+                && w.left_out.as_ref().is_some_and(|h| bit(h, p))
+            {
+                w.toks_failed();
+                return Err(format!(
+                    "mem[{p}] differs, the first cell of a macro body the walk left out"
+                ));
+            }
             if !(ok_o && ok_n) && dead_rule {
                 if !ok_o {
                     if dead_o.is_none() {
@@ -4255,6 +4614,8 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
                 }
             }
             if !(ok_o && ok_n) {
+                // (the cells left unreached can make more cells live)
+                w.toks_failed();
                 if dead_rule && std::env::var_os("FLASHTEX_DEAD_CELLS_WHY").is_some() {
                     if let (false, Some(f)) = (ok_o, free_o) {
                         eprint!("[dead-cells] old: ");

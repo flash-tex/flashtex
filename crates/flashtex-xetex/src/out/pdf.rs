@@ -2101,7 +2101,20 @@ impl<'a> Writer<'a> {
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
                     nl!();
                     c.extend_from_slice(b"q ");
-                    write_matrix(&mut c, &off(p.matrix(*mk)));
+                    let mut m = p.matrix(*mk);
+                    // a rotated page's form has xdvipdfmx's /Matrix, which
+                    // moves the box's corner; the display list's has not
+                    // (special.rs `place_image`)
+                    if let Some(i) = doc
+                        .images
+                        .get(*id)
+                        .filter(|i| i.kind == Kind::Pdf && i.rotate != 0)
+                    {
+                        let (x, y) = (i.bbox[0], i.bbox[1]);
+                        m[4] -= x * m[0] + y * m[2];
+                        m[5] -= x * m[1] + y * m[3];
+                    }
+                    write_matrix(&mut c, &off(m));
                     let _ = write!(Bytes(&mut c), " cm /{name} ");
                     if let Some(m) = marks.as_deref_mut() {
                         m.push(Mark::place(c.len(), idx));
@@ -2308,14 +2321,15 @@ impl<'a> Writer<'a> {
         let x = match img.kind {
             Kind::Png => flashtex_pdf::images::from_png(&data),
             Kind::Jpeg => flashtex_pdf::images::from_jpeg(&data),
-            // xdvipdfmx's box (`set_bounding_box`); the placement
-            // (special.rs `place_image`) makes up for /Matrix's convention
-            // names' raw high bytes dropped, as dvipdfmx's parser drops them
+            // xdvipdfmx's box (`set_bounding_box`) and /Matrix
+            // (`set_transform_matrix`); names' raw high bytes dropped, as
+            // dvipdfmx's parser drops them
             Kind::Pdf => flashtex_pdf::images::from_pdf_page_box(
                 &data,
                 img.page.max(1) as u32,
                 Some(img.bbox),
                 flashtex_pdf::reader::HighNameBytes::Drop,
+                true,
             ),
             Kind::Bmp => unreachable!("BMP images are written above"),
         };
@@ -2678,8 +2692,11 @@ impl<'a> Writer<'a> {
         // xdvipdfmx embeds a Type 1 font converted to a bare CFF
         // (`/FontFile3 /Subtype /Type1C`): t1_load.c, type1.c, t1_char.c
         let mut warn = Vec::new();
-        let l =
-            super::type1c::load(&r.program, &mut warn).map_err(|e| format!("{ps_name}: {e}"))?;
+        let l = match &self.doc.fonts.cache {
+            Some(c) => (*c.type1(&r.program)).clone(),
+            None => super::type1c::load(&r.program, &mut warn),
+        }
+        .map_err(|e| format!("{ps_name}: {e}"))?;
         let (cap_height, ascent, descent) = l
             .vertical_metrics(&mut warn)
             .map_err(|e| format!("{ps_name}: {e}"))?;
@@ -3136,7 +3153,7 @@ impl<'a> Writer<'a> {
         // names (pdfnames.c's `flat_table` with the `gotos` filter), in
         // the order of the new names (`cmp_key`)
         let mut sorted: BTreeMap<Vec<u8>, Obj> = BTreeMap::new();
-        for (k, v) in &doc.dests {
+        for (k, v) in doc.dests.iter() {
             let k = if doc.check_gotos {
                 match doc.gotos.get(k) {
                     Some(n) => n.clone(),
@@ -6652,7 +6669,7 @@ mod tests {
             "d10", "d02", "d03", "d04", "d05", "d06", "d07", "d08", "d09", "d1", "d1",
         ] {
             let dest = O::Array(vec![O::Name(b"Fit".to_vec())]);
-            doc.dests.push((n.as_bytes().to_vec(), dest));
+            std::sync::Arc::make_mut(&mut doc.dests).push((n.as_bytes().to_vec(), dest));
         }
         doc.catalog.set(
             b"Names",
@@ -6707,7 +6724,7 @@ mod tests {
         // 8 names or fewer: the root holds them, without `/Limits`
         let mut doc = Doc::new();
         doc.check_gotos = false;
-        doc.dests
+        std::sync::Arc::make_mut(&mut doc.dests)
             .push((b"a".to_vec(), O::Array(vec![O::Name(b"Fit".to_vec())])));
         let bytes = write(&doc, &opts).unwrap().0;
         let pdf = PdfFile::parse(&bytes).unwrap();

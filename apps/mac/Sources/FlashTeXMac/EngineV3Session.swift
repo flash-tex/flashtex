@@ -2419,6 +2419,12 @@ final class EngineV3Session {
             }
             // The host's "current" is about the pages it sent, never a stored one.
             markStale(stale.union(newStale))
+        case .diag(let d) where Self.toolOrigins.contains(d.origin):
+            // A tool's message: diag-v1 sends bibtex's, biber's and makeindex's as
+            // DIAGs. They belong with the tool's cycle, as a DIAGNOSTIC with a
+            // `source` does, not with this compile's TeX rows, which the
+            // follow-up compile's start clears.
+            toolDiagnostics.append(Self.toolDiagnostic(d))
         case .diag(let d):
             diags.append(d)
             if EngineV3ErrorPolicy.isFatal(d) { compileFatal = true }
@@ -2739,10 +2745,11 @@ final class EngineV3Session {
     /// `problems(_:model:…)` from the editor's texts by path (`documents`)
     /// and the copy's roots (`copyRoots`): on any thread (EngineV3Problems.swift).
     nonisolated static func problems(_ diags: [DL3JSON], documents: [String: String], roots: [String], texts: [String: String]? = nil,
-                                     mode: EngineV3ErrorPolicy.Mode = .bestEffort, engine: String = "pdfLaTeX") -> [RuntimeV1.Diagnostic] {
+                                     mode: EngineV3ErrorPolicy.Mode = .bestEffort, engine: String = "pdfLaTeX",
+                                     copyTexts: EngineV3CopyTexts? = nil) -> [RuntimeV1.Diagnostic] {
         let kept = EngineV3ErrorPolicy.keptErrors(diags.map(Self.policyItem), mode: mode)
         var lines = EngineV3LineIndexes()
-        var copyTexts = EngineV3CopyTexts(roots: roots)
+        let copyTexts = copyTexts ?? EngineV3CopyTexts(roots: roots)
         func copyText(_ file: String) -> String? { copyTexts.text(file) }
         return diags.enumerated().map { i, d in
             let error = d["severity"]?.string == "error"
@@ -2816,7 +2823,8 @@ final class EngineV3Session {
     /// `problems(diags:model:…)` from the editor's texts by path and the
     /// copy's roots: on any thread (EngineV3Problems.swift).
     nonisolated static func problems(diags: [DL3Diag], documents: [String: String], roots: [String], texts: [String: String]? = nil,
-                                     mode: EngineV3ErrorPolicy.Mode = .bestEffort, engine: String = "pdfLaTeX") -> [RuntimeV1.Diagnostic] {
+                                     mode: EngineV3ErrorPolicy.Mode = .bestEffort, engine: String = "pdfLaTeX",
+                                     copyTexts: EngineV3CopyTexts? = nil) -> [RuntimeV1.Diagnostic] {
         // TeX's errors it recovered from (EngineV3ErrorPolicy): warnings under best effort.
         let kept = EngineV3ErrorPolicy.keptErrors(diags.map(Self.policyItem), mode: mode)
         let recovered = Set(diags.indices.filter { diags[$0].severity == "error" && !kept.contains($0) })
@@ -2832,7 +2840,7 @@ final class EngineV3Session {
         let folds = EngineV3DiagPresent.folds(diags, kept: kept)
         let stopped = Set(folds.filter { EngineV3DiagPresent.isStop(diags[$0.key].code) && !EngineV3DiagPresent.isStop(diags[$0.value].code) }.map(\.value))
         let projectTexts: [String: String] = texts ?? documents
-        var copyTexts = EngineV3CopyTexts(roots: roots)
+        let copyTexts = copyTexts ?? EngineV3CopyTexts(roots: roots)
         // A row in a file no tab has open maps through the copy's text (#2819).
         func text(_ file: String) -> String? { texts?[file] ?? documents[file] ?? copyTexts.text(file) }
         var lines = EngineV3LineIndexes()
@@ -2944,14 +2952,31 @@ final class EngineV3Session {
         }
     }
 
+    /// The programs whose messages the host sends besides TeX's
+    /// (`Tool::name`, crates/flashtex-engine/src/host/external.rs).
+    nonisolated static let toolOrigins: Set<String> = ["bibtex", "biber", "makeindex", "makeglossaries", "pythontex", "bib2gls"]
+
+    /// A tool's DIAG as the DIAGNOSTIC a host without diag-v1 sends for it.
+    nonisolated static func toolDiagnostic(_ d: DL3Diag) -> DL3JSON {
+        var o: [String: DL3JSON] = [
+            "id": .int(Int64(d.id)), "severity": .string(d.severity ?? "warning"),
+            "message": .string("\(d.origin): \(d.message)"), "source": .string(d.origin),
+        ]
+        if let f = d.file { o["file"] = .string(f) }
+        if let l = d.line { o["line"] = .int(Int64(l)) }
+        return .object(o)
+    }
+
     nonisolated static func policyItem(_ d: DL3Diag) -> EngineV3ErrorPolicy.Item {
         .init(error: d.severity == "error", fatal: EngineV3ErrorPolicy.isFatal(d), line: d.line)
     }
 
     nonisolated static func policyItem(_ j: DL3JSON) -> EngineV3ErrorPolicy.Item {
         let error = j["severity"]?.string == "error"
-        // `fatal`: a row that is an error whatever TeX's policy (a flashtex.toml syntax error, #2820).
-        let fatal = j["fatal"]?.bool == true || EngineV3ErrorPolicy.isFatal(message: j["message"]?.string ?? "")
+        // `fatal`: a row that is an error whatever TeX's policy (a flashtex.toml syntax error, #2820;
+        // a tool's own error, which no TeX recovered from: never "pdfLaTeX would report an error here").
+        let fatal = j["fatal"]?.bool == true || j["source"]?.string != nil
+            || EngineV3ErrorPolicy.isFatal(message: j["message"]?.string ?? "")
         return .init(error: error, fatal: error && fatal, line: j["line"]?.int.map(Int.init))
     }
 
@@ -3266,12 +3291,14 @@ struct EngineV3LineStarts {
 /// A project file not open in a tab (#2819): its text as the compile
 /// read it, from the project copy, read once per file. Both ways of
 /// making Problems rows map through it: the structured one had lost it,
-/// so rows of unopened chapters said "no source mapping" again.
-struct EngineV3CopyTexts {
+/// so rows of unopened chapters said "no source mapping" again. The rows'
+/// line labels read the same texts (`EngineV3ProblemsPipeline.run`), so a
+/// file is read once per DONE for both.
+final class EngineV3CopyTexts: @unchecked Sendable {
     let roots: [String]
     private var read: [String: String?] = [:]
     init(roots: [String]) { self.roots = roots }
-    mutating func text(_ file: String) -> String? {
+    func text(_ file: String) -> String? {
         if let known = read[file] { return known }
         var text: String?
         if !file.hasPrefix("/"), !file.contains(".."), let root = roots.first {
