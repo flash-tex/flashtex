@@ -3406,7 +3406,19 @@ final class EngineV3Delivery: @unchecked Sendable {
         scheduled = true
         let last = lastDrainNs
         lock.unlock()
+        // The caret's page, drawn off main and left for main to install with
+        // its caret mark (`EngineV3Raster.committedNs` nil), is the page the
+        // person typing waits for: drained at once, not a frame after the
+        // drain its compile's earlier events started (8 ms of each key's way
+        // to the screen on infdesc-x2's late page).
+        if Self.waitsForMain(out) { EngineV3Session.onMain { self.drain() }; return }
         if schedule { scheduleDrain(after: last) }
+    }
+
+    /// A page drawn off main whose install main does.
+    static func waitsForMain(_ out: EngineV3Reader.Output) -> Bool {
+        if case .page(_, _, _, let image?) = out { return image.committedNs == nil }
+        return false
     }
 
     /// At once after a quiet frame, else a frame after the last drain began.
