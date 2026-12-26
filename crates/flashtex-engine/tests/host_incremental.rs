@@ -2141,9 +2141,14 @@ fn a_page_sent_on_trust_is_sent_again_before_done() {
             break;
         }
     }
-    let at = ch3.find("paragraph 30 is").unwrap() + "paragraph 30".len();
-    let line = 1 + ch3[..at].matches('\n').count() as u32;
-    let page = page_of_line(&view, line, "ch3.tex").expect("the paragraph's page");
+    // (a paragraph late in the chapter, on one page)
+    let (at, page) = (20..40)
+        .find_map(|i| {
+            let at = ch3.find(&format!("paragraph {i} is"))? + format!("paragraph {i}").len();
+            let line = 1 + ch3[..at].matches('\n').count() as u32;
+            Some((at, page_of_line(&view, line, "ch3.tex")?))
+        })
+        .expect("a paragraph on one page");
     // (5 letters are over the bound: keys 4 and 9 cross it, up and down)
     let (mut held, mut corrected) = (0, 0);
     for k in 0..12usize {
@@ -2165,7 +2170,11 @@ fn a_page_sent_on_trust_is_sent_again_before_done() {
             flag("revalidated_after"),
             flag("revalidated")
         );
-        assert!(sent >= 1, "key {k}: the edited page was not sent: {}", o.done);
+        assert!(
+            sent >= 1,
+            "key {k}: the edited page was not sent: {}",
+            o.done
+        );
         if flag("revalidated_after") {
             if flag("revalidated") {
                 held += 1;
