@@ -346,6 +346,141 @@ fn after_a_restart_the_caret_id_is_repinned_wherever_the_caret_is_and_prepare_wo
     assert_eq!(refused.code, "revision_conflict");
 }
 
+// MARK: another file
+
+fn open_at(b: &mut Bridge, path: &str, revision: u64, text: &str) {
+    b.open_document(Document {
+        project_id: "project".into(),
+        path: path.into(),
+        revision,
+        text: text.into(),
+    })
+    .unwrap();
+}
+
+/// Received in one file, inserted in another (the caret went there, or the
+/// file has a new name): the receipt is recorded, and the capture can be read
+/// again after a restart. `converted_first`: converted before or after the
+/// caret moved.
+#[test]
+fn a_capture_follows_the_caret_into_another_file_and_its_receipt_is_recorded() {
+    for converted_first in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = Bridge::new(Store::open(dir.path()).unwrap());
+        open(&mut b, 3, "Hello world\n");
+        pin(&mut b, "mac-caret-1", 3, 5, AnchorMode::Caret);
+        b.receive(capture("c1", "mac-caret-1", 3)).unwrap();
+        if converted_first {
+            b.convert("c1", vec![], &Fixed("$x$")).unwrap();
+        }
+        // The other file's revision is its own, and may be the lower one.
+        open_at(&mut b, "chapter.tex", 1, "A chapter\n");
+        b.pin_with_mode("mac-caret-1", "project", "chapter.tex", 1, 9, 9, AnchorMode::Caret)
+            .unwrap();
+        if !converted_first {
+            b.convert("c1", vec![], &Fixed("$x$")).unwrap();
+        }
+        let edit = b.prepare_insert("c1", 1, true).unwrap();
+        assert_eq!((edit.path.as_str(), edit.start_byte), ("chapter.tex", 9));
+        b.confirm_insert("c1", &edit.edit_id, 2).unwrap();
+        assert_eq!(b.document("project", "chapter.tex").unwrap().text, "A chapter$x$\n");
+        assert_eq!(b.document("project", "main.tex").unwrap().text, "Hello world\n");
+        assert_eq!(b.store.require("c1").unwrap().applied.unwrap().new_revision, 2);
+    }
+}
+
+/// `id`'s record as the bridge saved it before `follows_caret` existed.
+fn as_saved_before(dir: &Path, id: &str) {
+    let path = dir.join(format!("{id}.json"));
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(record.as_object_mut().unwrap().remove("follows_caret").is_some());
+    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+}
+
+/// Records without the mark, for a pin and for the caret, each inserted in the
+/// file it was received in: they go on from where they were.
+#[test]
+fn records_saved_before_the_mark_load_and_work() {
+    let _forks = forks();
+    for (id, mode) in [("mac-anchor-1", AnchorMode::Fixed), ("mac-caret-1", AnchorMode::Caret)] {
+        for prepared_first in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            {
+                let mut b = Bridge::new(Store::open(dir.path()).unwrap());
+                open(&mut b, 1, "Hello world\n");
+                pin(&mut b, id, 1, 5, mode);
+                b.receive(capture("c1", id, 1)).unwrap();
+                b.convert("c1", vec![], &Fixed("$x$")).unwrap();
+                if prepared_first {
+                    b.prepare_insert("c1", 1, true).unwrap();
+                }
+            }
+            as_saved_before(dir.path(), "c1");
+            let mut b = Bridge::new(Store::open(dir.path()).unwrap());
+            open(&mut b, 1, "Hello world\n");
+            pin(&mut b, id, 1, 5, mode);
+            let edit = b.prepare_insert("c1", 1, true).unwrap();
+            assert_eq!((edit.path.as_str(), edit.start_byte), ("main.tex", 5));
+            b.confirm_insert("c1", &edit.edit_id, 2).unwrap();
+            assert_eq!(b.document("project", "main.tex").unwrap().text, "Hello$x$ world\n");
+            assert!(b.store.require("c1").unwrap().applied.is_some());
+        }
+    }
+}
+
+/// The record the bridge used to save and then refuse: prepared in another
+/// file than it was received in, receipt never recorded. It can be read, the
+/// receipt the Mac still owes is taken, and the next capture goes in.
+#[test]
+fn a_record_stuck_in_another_file_is_settled_and_the_next_capture_goes_in() {
+    let _forks = forks();
+    // (an explicit pin that was gone got there too, by Insert at caret)
+    for id in ["mac-caret-1", "mac-anchor-1"] {
+        let dir = tempfile::tempdir().unwrap();
+        let edit = {
+            let mut b = Bridge::new(Store::open(dir.path()).unwrap());
+            open(&mut b, 3, "Hello world\n");
+            pin(&mut b, id, 3, 5, AnchorMode::Caret);
+            b.receive(capture("c1", id, 3)).unwrap();
+            b.convert("c1", vec![], &Fixed("$x$")).unwrap();
+            open_at(&mut b, "chapter.tex", 1, "A chapter\n");
+            b.pin_with_mode(id, "project", "chapter.tex", 1, 9, 9, AnchorMode::Caret).unwrap();
+            b.prepare_insert("c1", 1, true).unwrap()
+        };
+        as_saved_before(dir.path(), "c1");
+        let mut b = Bridge::new(Store::open(dir.path()).unwrap());
+        assert_eq!(b.store.require("c1").unwrap().prepared, Some(edit.clone()));
+        // What the Mac does on attach: the text before the edit, then its receipt.
+        open_at(&mut b, "chapter.tex", 1, "A chapter\n");
+        b.confirm_insert("c1", &edit.edit_id, 2).unwrap();
+        assert_eq!(b.document("project", "chapter.tex").unwrap().text, "A chapter$x$\n");
+        assert_eq!(b.prepare_insert("c1", 2, true).unwrap_err().code, "already_applied");
+        b.pin_with_mode("mac-caret-2", "project", "chapter.tex", 2, 0, 0, AnchorMode::Caret).unwrap();
+        b.receive(capture("c2", "mac-caret-2", 2)).unwrap();
+        b.convert("c2", vec![], &Fixed("$y$")).unwrap();
+        let next = b.prepare_insert("c2", 2, true).unwrap();
+        b.confirm_insert("c2", &next.edit_id, 3).unwrap();
+        assert_eq!(b.document("project", "chapter.tex").unwrap().text, "$y$A chapter$x$\n");
+    }
+}
+
+/// An explicit pin is a promise about one file: a saved record that says
+/// otherwise is still refused.
+#[test]
+fn a_fixed_pins_record_naming_another_file_is_still_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Bridge::new(Store::open(dir.path()).unwrap());
+    open(&mut b, 1, "Hello world\n");
+    pin(&mut b, "mac-anchor-1", 1, 5, AnchorMode::Fixed);
+    b.receive(capture("c1", "mac-anchor-1", 1)).unwrap();
+    b.convert("c1", vec![], &Fixed("$x$")).unwrap();
+    b.prepare_insert("c1", 1, true).unwrap();
+    let mut record = b.store.require("c1").unwrap();
+    record.prepared.as_mut().unwrap().path = "chapter.tex".into();
+    b.store.save(&record).unwrap();
+    assert_eq!(b.store.require("c1").unwrap_err().code, "invalid_journal");
+}
+
 // MARK: wire shape through the compiled binary
 
 fn request(id: &str, kind: &str, payload: Value) -> String {

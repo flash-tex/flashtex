@@ -128,16 +128,24 @@ fn validate_derived_state(record: &CaptureRecord) -> Result<()> {
             return Err(invalid());
         }
     }
+    // One that follows the caret stays in its project, but not in its file, and
+    // each file has its own revisions. An older record does not say whether it
+    // does; it could leave its file only by following the caret.
+    let same_place = |project: &str, path: &str, revision: u64, from: (&str, &str, u64)| {
+        project == from.0 && (record.follows_caret != Some(false) || (path == from.1 && revision >= from.2))
+    };
     if let Some(context) = &record.context {
         if identifier(&context.project_id).is_err() || crate::relative_path(&context.path).is_err()
         {
             return Err(invalid());
         }
         if let Some(binding) = &record.destination_binding {
-            if context.project_id != binding.project_id
-                || context.path != binding.path
-                || context.revision < binding.revision
-            {
+            if !same_place(
+                &context.project_id,
+                &context.path,
+                context.revision,
+                (&binding.project_id, &binding.path, binding.revision),
+            ) {
                 return Err(invalid());
             }
         }
@@ -175,18 +183,22 @@ fn validate_derived_state(record: &CaptureRecord) -> Result<()> {
             return Err(invalid());
         }
         if let Some(binding) = &record.destination_binding {
-            if edit.project_id != binding.project_id
-                || edit.path != binding.path
-                || edit.expected_revision < binding.revision
-            {
+            if !same_place(
+                &edit.project_id,
+                &edit.path,
+                edit.expected_revision,
+                (&binding.project_id, &binding.path, binding.revision),
+            ) {
                 return Err(invalid());
             }
         }
         if let Some(context) = &record.context {
-            if edit.project_id != context.project_id
-                || edit.path != context.path
-                || edit.expected_revision < context.revision
-            {
+            if !same_place(
+                &edit.project_id,
+                &edit.path,
+                edit.expected_revision,
+                (&context.project_id, &context.path, context.revision),
+            ) {
                 return Err(invalid());
             }
         }

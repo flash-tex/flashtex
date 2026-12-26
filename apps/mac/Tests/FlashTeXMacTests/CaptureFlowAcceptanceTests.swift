@@ -375,6 +375,58 @@ final class CaptureFlowAcceptanceTests: XCTestCase {
         model.detachBridge()
     }
 
+    /// Sent with the caret in one file, inserted at the caret in another: the
+    /// bridge confirms it, so the next capture, the other way round, goes in too.
+    func testACaptureInsertedInAnotherFileIsConfirmedAndTheNextOneGoesIn() async throws {
+        let stub = try LoopbackProviderStub(latex: "$x^{2}$")
+        defer { stub.stop() }
+        let store = try BridgeClientTests.tempStore(), dir = try BridgeClientTests.tempStore()
+        defer { for d in [store, dir] { try? FileManager.default.removeItem(at: d) } }
+        let main = dir.appendingPathComponent("main.tex")
+        try Self.demoText.write(to: main, atomically: true, encoding: .utf8)
+        try "A chapter.\n".write(to: dir.appendingPathComponent("chapter.tex"), atomically: true, encoding: .utf8)
+        let model = ShellModel()
+        model.autoCompile = false
+        model.files.policy = .disabled(reason: "test: no helper binary")
+        XCTAssertEqual(model.openTex(at: main), .opened)
+        let opened = await model.project.openDocument("chapter.tex")
+        XCTAssertEqual(opened, .opened(path: "chapter.tex"))
+        model.project.switchDocument(to: "main.tex")
+        try await attach(model, store: store, stub: stub)
+        defer { model.detachBridge() }
+        let h = ListenerHarness(psks: [Self.entry], sink: model, destinations: model)
+        try h.start()
+        defer { h.stop() }
+        let r = reconnector(port: h.port)
+        let session = try await r.connect()
+        /// Sent while `from` is in front with the caret at 5, approved in `to`.
+        func insert(_ id: String, from: String, to: String, at caret: Int) async throws {
+            model.project.switchDocument(to: from)
+            model.caretUTF16 = 5
+            let asked = try await session.connection.destinationQuery()
+            let there = try XCTUnwrap(asked)
+            XCTAssertEqual(there.path, from)
+            let ack = try await r.submit(session.makeCapture(captureId: id, image: Self.fixturePNG, mimeType: "image/png",
+                                                             instructions: "the square", destination: there), requireCurrentDestination: false)
+            XCTAssertTrue(ack.durable)
+            let converted = await model.convertCapture(captureId: id)
+            let proposal = try XCTUnwrap(converted, model.captureNote ?? "")
+            model.project.switchDocument(to: to)
+            model.caretUTF16 = caret
+            let outcome = await model.insertCaptureFromInbox(try XCTUnwrap(model.captureInbox.item(id)), latex: proposal.latex)
+            XCTAssertEqual(outcome, .inserted(byteOffset: caret), "\(id): \(model.captureNote ?? "")")
+        }
+        try await insert("flow-1", from: "main.tex", to: "chapter.tex", at: 9)
+        _ = try await adopt(model, captureId: "flow-1", expectedRange: NSRange(location: 9, length: 0))
+        XCTAssertEqual(model.documents.first { $0.path == "chapter.tex" }?.text, "A chapter$x^{2}$.\n")
+        XCTAssertEqual(model.documents.first { $0.path == "main.tex" }?.text, Self.demoText)
+        try await insert("flow-2", from: "chapter.tex", to: "main.tex", at: 5)
+        _ = try await adopt(model, captureId: "flow-2", expectedRange: NSRange(location: 5, length: 0))
+        XCTAssertEqual(model.documents.first { $0.path == "main.tex" }?.text, "Hello$x^{2}$ FlashTeX.\n")
+        XCTAssertEqual(model.documents.first { $0.path == "chapter.tex" }?.text, "A chapter$x^{2}$.\n")
+        await r.shutdown()
+    }
+
     /// The iPad's pinned file gets a new name (Save As) and its old name is
     /// opened beside it with the same text. A capture the iPad sent before
     /// that, and one it sends after, both land where the pin was, through the
