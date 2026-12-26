@@ -14,10 +14,13 @@
 //!
 //! Not in S1: AAT (Core Text) shaping, out of scope by the Commander's
 //! ruling (PLAN.md §3.1): a font XeTeX on macOS would shape with AAT is
-//! shaped with HarfBuzz; Graphite (S2); OpenType math (S2).
+//! shaped with HarfBuzz; OpenType math (S2). A Graphite font (`/GR`) is
+//! shaped by HarfBuzz's `graphite2` shaper, as in TeX Live, and answers the
+//! Graphite feature queries ([`graphite`]).
 
 pub mod cache;
 pub mod font_inst;
+pub mod graphite;
 pub mod layout;
 pub mod linebreak;
 pub mod otmath;
@@ -574,7 +577,24 @@ impl Globals {
                         1 => ok = true,
                         -1 => {}
                         _ => {
-                            if opt.first() == Some(&b'+') {
+                            // For `/GR`, a "feature=setting" of the font's
+                            // Graphite features, by number or by label.
+                            let gr_feature = if req_engine == b'G' {
+                                graphite::read_feature_number(f, cp1, cp2).or_else(|| {
+                                    graphite::find_feature(graphite::Face::of(&font), f, cp1, cp2)
+                                })
+                            } else {
+                                None
+                            };
+                            if let Some((tag, value)) = gr_feature {
+                                features.push(hb::hb_feature_t {
+                                    tag,
+                                    value: value as u32,
+                                    start: 0,
+                                    end: u32::MAX,
+                                });
+                                ok = true;
+                            } else if opt.first() == Some(&b'+') {
                                 let (tag, mut param) = read_tag_with_param(&opt[1..], 0);
                                 // Feature indices started from 0 before 0.9999.
                                 if param >= 0 {
@@ -1265,7 +1285,7 @@ impl Globals {
         };
         match what {
             1 => e.font.num_glyphs() as i32,
-            8 => 0, // Graphite features (S2)
+            8 => graphite::count_features(graphite::Face::of(&e.font)) as i32,
             16 => layout::count_scripts(&e.font) as i32,
             _ => 0,
         }
@@ -1279,8 +1299,12 @@ impl Globals {
         match what {
             17 => layout::count_languages(&e.font, p as u32) as i32,
             19 => layout::ind_script(&e.font, p as u32) as i32,
+            // Graphite: XeTeX_feature_code, XeTeX_is_exclusive_feature,
+            // XeTeX_count_selectors.
+            9 => graphite::feature_code(graphite::Face::of(&e.font), p as u32) as i32,
             11 => 1,
-            _ => 0, // Graphite features (S2)
+            12 => graphite::count_feature_settings(graphite::Face::of(&e.font), p as u32) as i32,
+            _ => 0,
         }
     }
 
@@ -1292,7 +1316,16 @@ impl Globals {
         match what {
             20 => layout::ind_language(&e.font, p1 as u32, p2 as u32) as i32,
             18 => layout::count_features(&e.font, p1 as u32, p2 as u32) as i32,
-            _ => 0, // Graphite features (S2)
+            // Graphite: XeTeX_selector_code, XeTeX_is_default_selector.
+            13 => graphite::feature_setting_code(graphite::Face::of(&e.font), p1 as u32, p2 as u32),
+            15 => {
+                (graphite::feature_default_setting(
+                    graphite::Face::of(&e.font),
+                    e.language,
+                    p1 as u32,
+                ) == p2 as u32) as i32
+            }
+            _ => 0,
         }
     }
 

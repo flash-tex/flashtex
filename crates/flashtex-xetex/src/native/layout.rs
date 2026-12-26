@@ -1,8 +1,8 @@
 //! `XeTeXLayoutInterface.cpp`: a layout engine (a font with its script,
 //! language, features and shapers), shaping through HarfBuzz, and the
 //! OpenType layout queries of `\XeTeXOT...`. A port of TeX Live 2026's
-//! file (MIT, third_party/xetex/COPYING). Graphite (phase S2) and AAT
-//! (out of scope, PLAN.md §3.1) are left out.
+//! file (MIT, third_party/xetex/COPYING). Its Graphite feature queries are
+//! in `super::graphite`; AAT (out of scope, PLAN.md §3.1) is left out.
 
 use super::font_inst::{FontInst, GlyphBBox};
 use crate::fontlibs::hb;

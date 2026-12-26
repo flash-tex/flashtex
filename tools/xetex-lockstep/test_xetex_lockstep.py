@@ -164,6 +164,45 @@ class UnreadableFontPaths(unittest.TestCase):
             self.assertEqual(b, b0)
 
 
+class RunClock(unittest.TestCase):
+    """A wall-clock date of the run (hyperxmp's `\\filemoddate{\\jobname.log}`,
+    a ModDate of a file the run wrote) is taken as equal when both engines'
+    dates fall in the run; any other date difference stays."""
+
+    import calendar
+    T = calendar.timegm((2026, 12, 25, 19, 54, 37, 0, 0, 0))
+    W = (T - 10, T + 20)
+
+    def test_xmp_and_pdf_dates_in_the_run(self):
+        a = b"<rdf:li>2026-12-25T19:54:37Z</rdf:li> /ModDate (D:20261225195437Z)"
+        b = b"<rdf:li>2026-12-25T19:54:51Z</rdf:li> /ModDate (D:20261225195446Z)"
+        self.assertEqual(latex.accept_run_clock(a, b, self.W), (a, 2))
+        la, lb = ["x", a.decode()], ["x", b.decode()]
+        self.assertEqual(latex.accept_run_clock_lines(la, lb, self.W), 2)
+        self.assertEqual(la, lb)
+
+    def test_instance_id_after_a_date(self):
+        iid = b"<xmpMM:InstanceID>uuid:%s</xmpMM:InstanceID>"
+        u1, u2 = b"882675f2-6c46-47fd-9333-e46205fdcef2", b"ea333959-005f-47fd-8ef2-b1d182bb62bb"
+        a = b"<xmp:CreateDate>2026-12-25T19:54:37</xmp:CreateDate>" + iid % u1
+        b = b"<xmp:CreateDate>2026-12-25T19:54:41</xmp:CreateDate>" + iid % u2
+        self.assertEqual(latex.accept_run_clock(a, b, self.W), (a, 2))
+        # with no date taken, an InstanceID that differs stays
+        a, b = iid % u1, iid % u2
+        self.assertEqual(latex.accept_run_clock(a, b, self.W), (b, 0))
+
+    def test_other_differences_kept(self):
+        for a, b in (
+            # outside the run: SOURCE_DATE_EPOCH's date, a fixed date
+            (b"D:19700101000000Z", b"D:20261225195440Z"),
+            (b"2026-12-25T19:54:40Z", b"2020-01-01T00:00:00Z"),
+            # not a date at the same place
+            (b"x 2026-12-25T19:54:37Z", b"2026-12-25T19:54:40Z x"),
+            (b"D:20261225195437Z", b"D:20261225195437Q"),
+        ):
+            self.assertEqual(latex.accept_run_clock(a, b, self.W), (b, 0), (a, b))
+
+
 class ReadLog(unittest.TestCase):
     """A log over the limit is not read (luwiantype's 16 GB log OOM-killed a
     run, 2026-11-16); its size is returned instead."""

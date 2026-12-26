@@ -172,6 +172,39 @@ pub(super) fn dpx_color(c: &mut Vec<u8>, v: &[f64], stroke: bool) {
     c.extend_from_slice(op);
 }
 
+/// A colour write (`pdf_dev_reset_color`) as pdfcolor.c writes it:
+/// stroke, then fill, a spot colour as its separation.
+fn dpx_write(c: &mut Vec<u8>, w: &super::doc::ColorWrite) {
+    match &w.spot {
+        Some((name, tint)) => {
+            dpx_spot(c, name, *tint, true);
+            dpx_spot(c, name, *tint, false);
+        }
+        None => {
+            dpx_color(c, &w.stroke, true);
+            dpx_color(c, &w.fill, false);
+        }
+    }
+}
+
+/// pdfcolor.c's `pdf_color_to_string` of a spot colour: ` /NAME CS
+/// tint SC` (stroke) or ` /NAME cs tint sc`.
+pub(super) fn dpx_spot(c: &mut Vec<u8>, name: &[u8], tint: f64, stroke: bool) {
+    let (cs, sc): (&[u8], &[u8]) = if stroke {
+        (b"CS", b"SC")
+    } else {
+        (b"cs", b"sc")
+    };
+    c.extend_from_slice(b" /");
+    c.extend_from_slice(name);
+    c.push(b' ');
+    c.extend_from_slice(cs);
+    c.push(b' ');
+    c.extend_from_slice(fmt_g((tint / 0.001 + 0.5).floor() * 0.001).as_bytes());
+    c.push(b' ');
+    c.extend_from_slice(sc);
+}
+
 /// `doc_fill_page_background`: `pdf_dev_gsave`, the colour
 /// (`pdf_dev_set_nonstrokingcolor`), `pdf_dev_rectfill` of the page's
 /// MediaBox, `pdf_dev_grestore`; then the newline `pdf_doc_finish_page`
@@ -926,14 +959,12 @@ impl<'a> Writer<'a> {
             let mut writes = b.sup.color_writes.iter().enumerate().peekable();
             for o in &b.sup.dpx {
                 while let Some((_, w)) = writes.next_if(|&(k, _)| k < o.cw) {
-                    dpx_color(&mut content, &w.stroke, true);
-                    dpx_color(&mut content, &w.fill, false);
+                    dpx_write(&mut content, w);
                 }
                 content.extend_from_slice(&o.bytes);
             }
             for (_, w) in writes {
-                dpx_color(&mut content, &w.stroke, true);
-                dpx_color(&mut content, &w.fill, false);
+                dpx_write(&mut content, w);
             }
             let open = b
                 .sup
@@ -1236,7 +1267,10 @@ impl<'a> Writer<'a> {
                         // a reset that is not forced is written too
                         {
                             leave(&mut c, &mut dev, &mut in_text, &mut group, false);
-                            dpx_color(&mut c, v, stroke);
+                            match &w.spot {
+                                Some((name, tint)) => dpx_spot(&mut c, name, *tint, stroke),
+                                None => dpx_color(&mut c, v, stroke),
+                            }
                             let have = if stroke {
                                 &mut st.dpx_stroke
                             } else {

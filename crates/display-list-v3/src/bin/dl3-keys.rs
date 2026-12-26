@@ -82,6 +82,13 @@
 //! `--open-once` opens with one compile and types from its first `DONE`
 //! (with the tools on, before they have run): the keys come while the
 //! document has not converged yet, as in the app right after a first open.
+//!
+//! `--during-open-ms MS` types while the open's compile still runs: MS after
+//! its next pass has started over (a page arrives 100 or more before the
+//! furthest one so far: a first open's pass from the start because its
+//! `.aux` appeared, after the tools with `--external-tools auto`), the user
+//! who types at a page while a cold open is still converging. The open's
+//! `DONE` is not waited for; the keys preempt it.
 
 use flashtex_display_list::client::{Client, CompileRequest, Edit, Event};
 use flashtex_display_list::json::{s, Json};
@@ -114,7 +121,7 @@ struct Result {
 }
 
 fn compile(c: &mut Client, held: &mut Held, req: &CompileRequest, target: Option<u32>) -> Result {
-    compile_as(c, held, req, target, true)
+    compile_as(c, held, req, target, true, None)
 }
 
 /// `compile`; with `settle` false, the compile ends at its own first `DONE`
@@ -126,8 +133,12 @@ fn compile_as(
     req: &CompileRequest,
     target: Option<u32>,
     settle: bool,
+    cut: Option<Duration>,
 ) -> Result {
     let t0 = Instant::now();
+    // `--during-open-ms`: stop reading `cut` after this compile's pass
+    // started over (a page far before the furthest one so far)
+    let (mut cut_at, mut furthest): (Option<Instant>, u32) = (None, 0);
     c.compile(req).expect("send COMPILE");
     // With the external tools on, the compile lasts until `TOOL` `settled`
     // for it; its follow-up compiles (same id) are part of it.
@@ -137,6 +148,14 @@ fn compile_as(
     let (mut later_pages, mut stale_seen, mut stale_marked) = (0u32, false, true);
     let mut last_pages: Option<Json> = None;
     let done = loop {
+        if cut_at.is_some_and(|t| Instant::now() >= t) {
+            // (the pages so far: the furthest the first pass sent; a `PAGES`
+            // in the pass that started over counts that pass's)
+            break Json::Obj(vec![
+                ("cut".to_string(), Json::Bool(true)),
+                ("pages".to_string(), Json::Int(furthest as i64 + 1)),
+            ]);
+        }
         let ev = c
             .next_event()
             .expect("read")
@@ -157,6 +176,10 @@ fn compile_as(
                 }
             }
             Event::Page(p) => {
+                if cut.is_some() && cut_at.is_none() && p.index + 100 <= furthest {
+                    cut_at = cut.map(|d| Instant::now() + d);
+                }
+                furthest = furthest.max(p.index);
                 first_page.get_or_insert(ms);
                 first_index.get_or_insert(p.index);
                 if Some(p.index) == target {
@@ -286,9 +309,19 @@ fn main() {
     // `DONE`; the keys then come while the document has not converged: its
     // `.aux` passes and the tools' follow-up still to run).
     let once = a.iter().any(|x| x == "--open-once");
+    let during = arg("--during-open-ms")
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_millis);
     for _ in 0..5 {
         id += 1;
-        let r = compile_as(&mut c, &mut held, &req(id), None, !once);
+        let r = compile_as(
+            &mut c,
+            &mut held,
+            &req(id),
+            None,
+            !once && during.is_none(),
+            during,
+        );
         println!(
             "{}",
             Json::Obj(vec![
@@ -301,7 +334,7 @@ fn main() {
                 ("host".into(), r.done.clone()),
             ])
         );
-        if once || r.done.str_field("mode") == Some("unchanged") {
+        if once || during.is_some() || r.done.str_field("mode") == Some("unchanged") {
             break;
         }
     }
