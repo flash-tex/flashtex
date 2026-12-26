@@ -7190,7 +7190,8 @@ pub fn lookup_again(l: &Lookup) -> Option<String> {
         }
     }
     let found = with_resolver(|r| match l.must_exist {
-        Some(m) => r.find_ex(&l.name, l.format, m).0,
+        // (a script that made nothing is not run again: `find_again`)
+        Some(m) => r.find_again(&l.name, l.format, m),
         None => r.find(&l.name, l.format),
     });
     // (as `resolve_ex` names it: a name that is not UTF-8 keeps its bytes)

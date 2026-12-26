@@ -132,6 +132,16 @@ pub trait FileResolver: Send {
     ) -> (Option<PathBuf>, bool) {
         (self.find(name, format), false)
     }
+    /// What `find_ex(name, format, must_exist)` finds now, for a check that
+    /// an earlier lookup still finds the same: as `find_ex`, except that a
+    /// script known to make nothing is not run again (kpathsea's TFM
+    /// lookup finds nothing, and neither do the lookups of the sources
+    /// mktextfm would make it from, `lookup_dirs`). Running it would cost
+    /// seconds per check, and its note in `missfont.log`, made outside any
+    /// run, is a change to an output file by another program.
+    fn find_again(&mut self, name: &str, format: Format, must_exist: bool) -> Option<PathBuf> {
+        self.find_ex(name, format, must_exist).0
+    }
     /// The lookup of `find_ex(name, format, must_exist)` on the search path
     /// `raw` (a `texmf.cnf` value, unexpanded; `None` for kpathsea's
     /// compile-time path) in place of the format's own, with no mktex script
@@ -737,6 +747,12 @@ mod kpse {
             format: c_int,
             must_exist: c_int,
             made: *mut c_int,
+        ) -> *mut c_char;
+        fn flashtex_kpse_find_unmade(
+            k: *mut c_void,
+            name: *const c_char,
+            format: c_int,
+            must_exist: c_int,
         ) -> *mut c_char;
         fn flashtex_kpse_close_missfont(k: *mut c_void);
         fn flashtex_kpse_format(k: *mut c_void, name: *const c_char) -> c_int;
@@ -1791,36 +1807,19 @@ mod kpse {
     impl KpathseaResolver {
         /// What a TFM lookup that ran mktextfm and found nothing depends on
         /// besides its own directories: where the script's own lookups
-        /// would find a source to make the font from. mktextfm runs
-        /// `hbf2gf -t NAME` (a subfont's `.cfg`, along `misc fonts`) and
-        /// METAFONT on `NAME` (`NAME.mf`, along `mf`), whose lookup runs
-        /// mktexmf, which looks for `b-ROOT.mf`, `ROOT.mf`, `cscode.mf` or
-        /// `XXcodes.mf` (ROOT: NAME less its trailing digits; XX: its first
-        /// two letters). Those names join `out`'s tries, and the two
-        /// formats' directories its listed ones (the trees read through
-        /// ls-R only, `!!`, change with their ls-R, which kpathsea reads
-        /// once per process): while none of them shows one of the names,
-        /// the script makes nothing again, so the lookup is no external
-        /// effect but an input, as a lookup of a missing `.sty` is.
+        /// would find a source to make the font from (`mktextfm_sources`).
+        /// Those names join `out`'s tries, and the `mf` and `misc fonts`
+        /// directories its listed ones (the trees read through ls-R only,
+        /// `!!`, change with their ls-R, which kpathsea reads once per
+        /// process): while none of them shows one of the names, the script
+        /// makes nothing again, so the lookup is no external effect but an
+        /// input, as a lookup of a missing `.sty` is.
         fn mktextfm_dirs(&mut self, base: &str, out: &mut LookupDirs) -> Result<(), &'static str> {
-            let base = base.strip_suffix(".tfm").unwrap_or(base);
-            let root = base.trim_end_matches(|c: char| c.is_ascii_digit());
-            let two: String = base.chars().take(2).collect();
-            let sub: String = base
-                .chars()
-                .take(base.chars().count().saturating_sub(2))
+            let mut names: Vec<String> = mktextfm_sources(base)
+                .into_iter()
+                .map(|(n, _)| n)
+                .filter(|n| !out.tries.contains(n))
                 .collect();
-            let mut names = vec![
-                base.to_string(),
-                format!("{base}.mf"),
-                format!("b-{root}.mf"),
-                format!("{root}.mf"),
-                "cscode.mf".to_string(),
-                format!("{two}codes.mf"),
-                format!("{base}.cfg"),
-                format!("{sub}.cfg"),
-            ];
-            names.retain(|n| !out.tries.contains(n));
             names.sort();
             names.dedup();
             out.tries.extend(names);
@@ -1844,6 +1843,57 @@ mod kpse {
             }
             Ok(())
         }
+    }
+
+    /// The names mktextfm's own lookups try for the TFM `base` (its last
+    /// component, as the script's `basename` takes it), each with the
+    /// kpathsea format it is looked up in (`KpathseaResolver::mktextfm_dirs`):
+    /// hbf2gf's subfont `.cfg` (`-t NAME`) along `misc fonts`; along `mf`,
+    /// METAFONT's `input NAME` and then mktexmf's source: `b-ROOT.mf`, else
+    /// by the case of TeX Live's mktexmf `cscode.mf`, `XXcodes.mf` or
+    /// `ROOT.mf` (ROOT: NAME less its trailing digits; XX: its first two
+    /// characters).
+    fn mktextfm_sources(base: &str) -> Vec<(String, &'static str)> {
+        let name = base.strip_suffix(".tfm").unwrap_or(base);
+        let root = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        let b: Vec<char> = root.chars().collect();
+        let at = |i: usize, set: &str| b.get(i).is_some_and(|c| set.contains(*c));
+        let two: String = name.chars().take(2).collect();
+        let sub: String = name
+            .chars()
+            .take(name.chars().count().saturating_sub(2))
+            .collect();
+        let mut out = vec![
+            (format!("{name}.cfg"), "misc fonts"),
+            (format!("{sub}.cfg"), "misc fonts"),
+            (name.to_string(), "mf"),
+            (format!("{name}.mf"), "mf"),
+            (format!("b-{root}.mf"), "mf"),
+        ];
+        let csso = name.len() == 8
+            && name.starts_with("csso12")
+            && name.as_bytes()[6].is_ascii_digit()
+            && b"012345".contains(&name.as_bytes()[6])
+            && name.as_bytes()[7].is_ascii_digit();
+        if csso {
+            // (unsupported by mktexmf)
+        } else if ["cs", "lcsss", "icscsc", "icstt", "ilcsss"]
+            .iter()
+            .any(|p| root.starts_with(p))
+        {
+            out.push(("cscode.mf".to_string(), "mf"));
+        } else if (root.starts_with("wn") && at(2, "bcdfirstuv"))
+            || (b.len() == 4
+                && root.starts_with("rx")
+                && at(2, "bcdfiorstuvx")
+                && at(3, "bcfhilmostx"))
+            || (root.starts_with('l') && at(1, "abcdhl") && at(2, "bcdfiorstuvx"))
+        {
+            out.push((format!("{two}codes.mf"), "mf"));
+        } else {
+            out.push((format!("{root}.mf"), "mf"));
+        }
+        out
     }
 
     impl FileResolver for KpathseaResolver {
@@ -1872,6 +1922,40 @@ mod kpse {
                 });
                 (p, made != 0)
             })
+        }
+        fn find_again(&mut self, name: &str, format: Format, must_exist: bool) -> Option<PathBuf> {
+            let (Some(&f), Some(n)) = (self.formats.get(&format), c_name(name)) else {
+                return None;
+            };
+            // SAFETY (all four calls): the live instance and NUL-terminated
+            // strings; the shims only read them.
+            if format != Format::Tfm
+                || !must_exist
+                || unsafe { flashtex_kpse_make_enabled(self.k, f) } == 0
+            {
+                return self.find_ex(name, format, must_exist).0;
+            }
+            if let Some(p) =
+                take_path(unsafe { flashtex_kpse_find_unmade(self.k, n.as_ptr(), f, 1) })
+            {
+                return Some(p);
+            }
+            let base = name.rsplit('/').next().unwrap_or(name);
+            let source = mktextfm_sources(base).into_iter().any(|(s, kind)| {
+                let (Ok(s), Ok(k)) = (CString::new(s), CString::new(kind)) else {
+                    return true;
+                };
+                let sf = unsafe { flashtex_kpse_format(self.k, k.as_ptr()) };
+                sf < 0
+                    || take_path(unsafe { flashtex_kpse_find_unmade(self.k, s.as_ptr(), sf, 1) })
+                        .is_some()
+            });
+            if source {
+                // the script may make it now: run it, as the run would
+                self.find_ex(name, format, must_exist).0
+            } else {
+                None
+            }
         }
         fn find_on_path(
             &mut self,

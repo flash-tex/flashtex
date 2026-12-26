@@ -286,6 +286,27 @@ char *flashtex_kpse_find_ex(void *k, const char *name, int format, int must_exis
   return r;
 }
 
+/* kpathsea_find_file with MUST_EXIST and no mktex script: the first half of
+   flashtex_kpse_find_ex. A check that a lookup whose script made nothing
+   still finds nothing asks this, and asks for the script's own sources,
+   rather than running the script again (resolver.rs, find_again).
+   Malloc'd path, or NULL. */
+char *flashtex_kpse_find_unmade(void *k, const char *name, int format, int must_exist)
+{
+  kpathsea kpse = (kpathsea) k;
+  kpse_format_info_type *f;
+  boolean enabled;
+  char *r;
+  if (!kpse->format_info[format].type)
+    kpathsea_init_format(kpse, (kpse_file_format_type) format);
+  f = &kpse->format_info[format];
+  enabled = f->program_enabled_p;
+  f->program_enabled_p = false;
+  r = kpathsea_find_file(kpse, name, (kpse_file_format_type) format, must_exist);
+  f->program_enabled_p = enabled;
+  return r;
+}
+
 /* kpathsea_find_file as if FORMAT's search path came from RAW alone (a
    texmf.cnf value, or NULL for the compile-time path) and no environment
    variable or program overrode it: RAW's extra colons take the compile-time

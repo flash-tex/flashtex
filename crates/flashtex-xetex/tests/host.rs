@@ -5657,7 +5657,8 @@ fn a_missing_font_mktextfm_cannot_make_is_no_barrier() {
         .output()
         .unwrap();
     let tfm = String::from_utf8_lossy(&tfm.stdout).trim().to_string();
-    type Out = (String, Option<String>, Vec<Vec<u8>>);
+    // (starts, status, pages, kpathsea's missfont.log)
+    type Out = (String, Option<String>, Vec<Vec<u8>>, String);
     let run = |tag: &str, envs: &[(&str, &str)]| -> Vec<Out> {
         let sub = dir.join(tag);
         std::fs::create_dir_all(&sub).unwrap();
@@ -5693,7 +5694,17 @@ fn a_missing_font_mktextfm_cannot_make_is_no_barrier() {
                     _ => None,
                 })
                 .collect();
-            outs.push((starts, done.str_field("status").map(String::from), pages));
+            let missfont = [Path::new(&out), proj.as_path()]
+                .iter()
+                .map(|d| std::fs::read_to_string(d.join("missfont.log")).unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join("|");
+            outs.push((
+                starts,
+                done.str_field("status").map(String::from),
+                pages,
+                missfont,
+            ));
         }
         c.bye().unwrap();
         drop(h);
@@ -5711,6 +5722,9 @@ fn a_missing_font_mktextfm_cannot_make_is_no_barrier() {
     for (i, (a, b)) in got.iter().zip(&own).enumerate() {
         assert_eq!(a.1, b.1, "compile {}: the status ({})", i + 1, a.0);
         assert!(a.2 == b.2, "compile {}: the pages differ ({})", i + 1, a.0);
+        // kpathsea notes each run of the script: a run from S0 or a page
+        // notes those made before it too, as a run from scratch would
+        assert_eq!(a.3, b.3, "compile {}: missfont.log ({})", i + 1, a.0);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
