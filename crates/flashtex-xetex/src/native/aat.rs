@@ -1386,7 +1386,9 @@ impl Globals {
                             _ => {
                                 if f[cp1..].starts_with(b"tracking") && at(cp1 + 8) == b'=' {
                                     let (tracking, _) = super::read_double(f, cp1 + 9);
-                                    spec.tracking = Some(tracking);
+                                    // (`CFDictionaryAddValue` keeps a key it
+                                    // already has: the first `tracking=` holds)
+                                    spec.tracking.get_or_insert(tracking);
                                     next = true;
                                 }
                             }

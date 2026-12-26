@@ -27,6 +27,7 @@ const INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
 \font\s="Menlo" scaled 1200
 \font\m="Menlo:letterspace=5" at 10pt
 \font\T="Times" at 10pt
+\font\k="Hoefler Text:tracking=5;tracking=0" at 10pt
 \message{[type \the\XeTeXfonttype\h\the\XeTeXfonttype\t\the\XeTeXfonttype\v\the\XeTeXfonttype\c\the\XeTeXfonttype\s]}
 \message{[n=\the\XeTeXcountfeatures\h]}
 \def\feats#1{\ifnum#1<\XeTeXcountfeatures\h
@@ -57,6 +58,7 @@ const INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
 \setbox0\hbox{\s scaled Menlo}\showbox0 \shipout\box0
 \setbox0\hbox{\T שלום עולם and \m عربي}
 \showbox0 \shipout\box0
+\setbox0\hbox{\k ABCD}\showbox0 \shipout\box0
 \XeTeXinterwordspaceshaping=2
 \hsize=150pt \parfillskip=0pt plus 1fil \tolerance=10000 \pretolerance=-1
 \setbox0\vbox{\noindent\T Some words that will be justified across a line and another line for testing the AAT path.\par}
