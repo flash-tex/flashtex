@@ -604,6 +604,34 @@ const COLOUR_FORM_EXPECTED: [FormOut; 1] = [(
     ),
 )];
 
+/// An empty form (powerdot's widget appearance, `pdf:bxobj` then
+/// `pdf:exobj`): its box about the special's point, which `/Matrix` moves
+/// to the origin, at any `\mag`. The writer wrote it as `[0 0 w h]` with
+/// no `/Matrix`. TeX Live 2026's xetex + xdvipdfmx (`-z 0`, MacTeX 2026,
+/// 2026-12-25) for this input, at `\mag` 2000 and 1000 alike.
+const EMPTY_FORM_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2 \mag=2000
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\shipout\hbox{\kern-30bp\raise40bp\hbox{\special{pdf:bxobj @f width 1.0pt height 1.0pt depth 0.0pt}\special{pdf:exobj}}\special{pdf:uxobj @f}}
+\end
+"#;
+
+const EMPTY_FORM_EXPECTED: [FormOut; 1] = [(
+    "Fm0",
+    [-30.0, 0.0, -29.004, 0.996],
+    [1.0, 0.0, 0.0, 1.0, 30.0, 0.0],
+    " 0 G 0 g",
+)];
+
+#[test]
+fn an_empty_form_is_about_its_point_as_xdvipdfmx_writes_it() {
+    check_forms("emptyform2000", EMPTY_FORM_INPUT, &EMPTY_FORM_EXPECTED);
+    check_forms(
+        "emptyform1000",
+        &EMPTY_FORM_INPUT.replace("\\mag=2000", ""),
+        &EMPTY_FORM_EXPECTED,
+    );
+}
+
 /// A spot colour pushed inside a form made only of specials: written in
 /// the form as pdfcolor.c writes it, as on a page. TeX Live 2026's xetex +
 /// xdvipdfmx (`-z 0`, MacTeX 2026, 2026-12-25) for this input.
