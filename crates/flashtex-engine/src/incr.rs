@@ -4857,7 +4857,10 @@ impl Observer for Obs {
         }
         // READ-REVALIDATE: at its page, the comparison with the old run
         if let Some(pr) = self.probe.take() {
-            if j < pr.page {
+            // (a read point lies after `pr.page` pages, so that page's own
+            // shipout comes before it when the restart point is a page
+            // earlier: retention far from the cursor keeps one page in two)
+            if j < pr.page || (pr.at.is_some() && j == pr.page) {
                 self.probe = Some(pr);
             } else {
                 let r = if pr.at.is_some() {
