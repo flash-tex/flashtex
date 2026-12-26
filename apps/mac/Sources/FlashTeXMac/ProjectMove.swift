@@ -368,6 +368,30 @@ extension ProjectDocuments {
         return .init(open: naming(model.documents), closed: naming(closedClosureDocuments(excluding: path)))
     }
 
+    /// What a move or a rename did to the references: results, not the plan.
+    struct Relocated: Equatable {
+        /// The files whose references were updated.
+        var updated = MoveReferences()
+        /// References updated in them.
+        var count = 0
+        /// "path (why)" for every file that still has the old name in it.
+        var failed: [String] = []
+
+        /// The end of the status line, for Move and Rename.
+        var summary: String {
+            var line = ""
+            if count > 0 {
+                line += "; \(count) reference\(count == 1 ? "" : "s") updated"
+                if !updated.open.isEmpty { line += " in \(updated.open.joined(separator: ", ")) (⌘Z reverts the edit in each document; the file itself stays moved)" }
+                if !updated.closed.isEmpty { line += (updated.open.isEmpty ? " " : "; ") + "on disk in \(updated.closed.joined(separator: ", "))" }
+            } else if failed.isEmpty {
+                line += "; no references to update"
+            }
+            if !failed.isEmpty { line += "; NOT updated, still the old name: \(failed.joined(separator: ", "))" }
+            return line
+        }
+    }
+
     enum MoveOutcome: Equatable {
         /// `open`: documents whose buffers got an undoable edit;
         /// `onDisk`: closed closure documents rewritten in place.
@@ -393,7 +417,7 @@ extension ProjectDocuments {
         case .failure(let f): return noteMove(.refused("cannot move \(path): \(f.text)"))
         }
         switch await relocate(path, to: newPath, reviewed: reviewed) {
-        case .success(let r): return noteMove(.moved(from: path, to: newPath, references: r.count, open: r.files.open, onDisk: r.files.closed))
+        case .success(let r): return noteMove(.moved(from: path, to: newPath, references: r.count, open: r.updated.open, onDisk: r.updated.closed), r)
         case .failure(let refusal): return noteMove(.refused("cannot move \(path): \(refusal.why)"))
         }
     }
@@ -402,8 +426,8 @@ extension ProjectDocuments {
     /// every reference to it change, or nothing does. All of it is planned
     /// and checked first; then the disk, which can fail and is put back; then
     /// the buffers, which cannot.
-    func relocate(_ path: String, to newPath: String, reviewed: MoveReferences?) async -> Result<(files: MoveReferences, count: Int), Refusal> {
-        func refuse(_ why: String) -> Result<(files: MoveReferences, count: Int), Refusal> { .failure(Refusal(why: why)) }
+    func relocate(_ path: String, to newPath: String, reviewed: MoveReferences?) async -> Result<Relocated, Refusal> {
+        func refuse(_ why: String) -> Result<Relocated, Refusal> { .failure(Refusal(why: why)) }
         if isOpen(newPath) { return refuse("\(newPath) is open") }
         guard let root = projectRoot else { return refuse("no project root") }
         let from: URL, to: URL
@@ -445,8 +469,9 @@ extension ProjectDocuments {
             if case .file(let url) = Self.rootedFile(plan.path, under: root) { model.noteVersion(url: url, text: plan.text) }
         }
         let outcome = await model.applyProjectEdits(openPlans)
-        if !outcome.skipped.isEmpty { FlashTeXLog.write("project: references not updated: " + outcome.skipped.joined(separator: "; ")) } // each reason is refused above
-        return .success((files, (edits + diskEdits).reduce(0) { $0 + $1.count }))
+        let landed = zip(openPlans, edits).filter { outcome.changed.contains($0.0.path) }
+        return .success(.init(updated: .init(open: landed.map(\.0.path), closed: files.closed),
+                              count: (landed.map(\.1) + diskEdits).reduce(0) { $0 + $1.count }, failed: outcome.skipped))
     }
 
     /// The disk half: the file, then `plans` (each kept in Version History
@@ -500,18 +525,9 @@ extension ProjectDocuments {
         return out
     }
 
-    private func noteMove(_ o: MoveOutcome) -> MoveOutcome {
+    private func noteMove(_ o: MoveOutcome, _ done: Relocated = .init()) -> MoveOutcome {
         switch o {
-        case .moved(let f, let t, let n, let open, let onDisk):
-            var line = "moved \(f) → \(t)"
-            if n == 0 {
-                line += "; no references to update"
-            } else {
-                line += "; \(n) reference\(n == 1 ? "" : "s") updated"
-                if !open.isEmpty { line += " in \(open.joined(separator: ", ")) (⌘Z reverts the edit in each document; the file itself stays moved)" }
-                if !onDisk.isEmpty { line += (open.isEmpty ? " " : "; ") + "on disk in \(onDisk.joined(separator: ", "))" }
-            }
-            noteStatus(line)
+        case .moved(let f, let t, _, _, _): noteStatus("moved \(f) → \(t)" + done.summary)
         case .refused(let why): noteStatus(why)
         }
         return o
