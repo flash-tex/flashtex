@@ -9674,6 +9674,72 @@ fn the_document_start_checkpoint_outlives_retention() {
     }
 }
 
+/// #2834: a pass whose `.aux` changed but gives every entry the meaning it
+/// had (a label defined twice, whose first definition the edit changed: the
+/// second one wins) patches no entry into the kept checkpoints (L5,
+/// `Session::defpatch`). They stay the old run's states, so the next edit
+/// converges with them. Before, the empty patch counted as one, and every
+/// test of the next compile was refused ("holds meanings a later .aux
+/// changed"): on *Infinite Descent* x2, every edit after a `\newpage`
+/// re-typeset the rest of the book. Every compile equals scratch runs.
+#[test]
+fn an_aux_that_changes_no_meaning_patches_nothing() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("aux-no-meaning");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |extra: bool, word: &str| {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        s.push_str(&para(1, "lorem"));
+        if extra {
+            s.push_str("\\begin{equation}b\\end{equation}\n");
+        }
+        s.push_str(
+            "\\begin{equation}a\\label{x}\\end{equation}\n\\newpage\n\
+             \\setcounter{equation}{10}\n\\begin{equation}c\\label{x}\\end{equation}\n\
+             See (\\ref{x}).\n\n",
+        );
+        for p in 2..=30 {
+            s.push_str(&para(p, if p == 25 { word } else { "lorem" }));
+            if p % 3 == 0 {
+                s.push_str("\\newpage\n");
+            }
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    let mut h = Host::start_env(&e, &dir, UNTIMED);
+    for _ in 0..2 {
+        compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc(false, "lorem"))],
+            "settle",
+        );
+    }
+    // (the first label's number changes: the `.aux` changes, no meaning)
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc(true, "lorem"))],
+        "an equation more",
+    );
+    assert!(field(&r, "passes") != "1", "the .aux did not change: {r}");
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc(true, "ipsum"))],
+        "a word on a late page",
+    );
+    assert_ne!(field(&r, "converged_at"), "null", "no convergence: {r}");
+}
+
 /// Lane MEMORY-SAFETY (docs/evidence/mem-soak-2026-10-04/): a long session
 /// of edits that converge keeps the session's bookkeeping the size of its
 /// checkpoints. Every converged compile used to add a position correction,
