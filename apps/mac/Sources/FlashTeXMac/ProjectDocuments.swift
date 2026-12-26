@@ -408,6 +408,7 @@ final class ProjectDocuments {
 
     /// Moves a member's metadata to its new path after a rename (ProjectScaffold.swift).
     func retarget(_ path: String, to newPath: String) {
+        model.editorDocumentIDs.move(path, to: newPath) // its undo history goes with it
         roles[newPath] = roles.removeValue(forKey: path)
         origins[newPath] = origins.removeValue(forKey: path)
         baselines[newPath] = baselines.removeValue(forKey: path)
@@ -1136,6 +1137,7 @@ final class ProjectDocuments {
             if let root = projectRoot { model.preserveDirtyText(doc.text, at: root.appendingPathComponent(path), reason: "detached from the project with unsaved edits") }
         }
         model.documents.removeAll { $0.path == path }
+        model.editorDocumentIDs.close(path)
         armMemberWatchers()
         roles.removeValue(forKey: path); origins.removeValue(forKey: path); baselines.removeValue(forKey: path)
         carets.removeValue(forKey: path); diskBaselines.removeValue(forKey: path)
