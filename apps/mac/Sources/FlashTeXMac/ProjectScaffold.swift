@@ -693,7 +693,7 @@ extension ProjectDocuments {
         }
         if newPath == path { return noteRename(.refused("cannot rename \(path): same name")) }
         switch await relocate(path, to: newPath, reviewed: reviewed) {
-        case .success(let r): return noteRename(.renamed(from: path, to: newPath, references: r.count), files: r.files)
+        case .success(let r): return noteRename(.renamed(from: path, to: newPath, references: r.count), r)
         case .failure(let refusal): return noteRename(.refused("cannot rename \(path): \(refusal.why)"))
         }
     }
@@ -776,11 +776,9 @@ extension ProjectDocuments {
         return o
     }
 
-    private func noteRename(_ o: RenameOutcome, files: MoveReferences = .init()) -> RenameOutcome {
+    private func noteRename(_ o: RenameOutcome, _ done: Relocated = .init()) -> RenameOutcome {
         switch o {
-        case .renamed(let f, let t, let n): noteStatus("renamed \(f) to \(t)" + (n == 0 ? "" : "; \(n) reference\(n == 1 ? "" : "s") rewritten")
-            + (files.open.isEmpty ? "" : " in \(files.open.joined(separator: ", ")) (undo with ⌘Z)")
-            + (files.closed.isEmpty ? "" : (files.open.isEmpty ? " " : "; ") + "on disk in \(files.closed.joined(separator: ", "))"))
+        case .renamed(let f, let t, _): noteStatus("renamed \(f) to \(t)" + done.summary)
         case .refused(let why): noteStatus(why)
         }
         return o

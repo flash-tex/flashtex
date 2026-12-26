@@ -326,5 +326,15 @@ final class ProjectMoveTests: XCTestCase {
         XCTAssertTrue(CommandPaletteModel.isRunnable(.moveFile))
         XCTAssertTrue(CommandPaletteModel.rows(matching: "move").map(\.id).contains(.moveFile))
     }
+
+    /// The status counts what was updated and names every file that was not.
+    func testTheMoveSummaryNamesFilesThatWereNotUpdated() {
+        var done = ProjectDocuments.Relocated(updated: .init(open: ["a.tex"], closed: []), count: 1, failed: ["b.tex (changed)"])
+        XCTAssertTrue(done.summary.hasPrefix("; 1 reference updated in a.tex"), done.summary)
+        XCTAssertTrue(done.summary.hasSuffix("; NOT updated, still the old name: b.tex (changed)"), done.summary)
+        done = .init(failed: ["b.tex (changed)"])
+        XCTAssertEqual(done.summary, "; NOT updated, still the old name: b.tex (changed)")
+        XCTAssertEqual(ProjectDocuments.Relocated().summary, "; no references to update")
+    }
 }
 
