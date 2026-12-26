@@ -4162,6 +4162,123 @@ fn files_outside_the_document_are_watched_and_their_changes_seen() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// FS-WATCH and LOOKUP-SKIP for what the document's body reads (lane
+/// XE-WATCH): a file outside the document that a page `\input`s, and a
+/// lookup there that finds nothing, are checked at each keystroke's
+/// restart search (`resident::Engine::changes`) as the watches vouch for
+/// them and from the lookup's proof, as in the pdfTeX host, and not by a
+/// `stat` and a kpathsea search each; a change to either is still seen.
+/// The keystrokes are on the last page, so the run starts from a page
+/// checkpoint after both: a change missed there leaves the old text.
+#[test]
+fn files_and_lookups_outside_the_document_in_the_body_are_watched() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("fswatch-body");
+    let ext_dir = dir.join("ext");
+    std::fs::create_dir_all(&ext_dir).unwrap();
+    let ext_dir = std::fs::canonicalize(&ext_dir).unwrap();
+    let (ext, late) = (ext_dir.join("ext.tex"), ext_dir.join("late.tex"));
+    let write_ext =
+        |word: &str| std::fs::write(&ext, format!("\\def\\extword{{{word}}}\n")).unwrap();
+    write_ext("Alpha");
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let filler = |n: usize| {
+        let mut b = String::new();
+        for i in 0..n {
+            b.push_str(&format!("\\section{{Part {i}}}\n"));
+            for _ in 0..6 {
+                b.push_str(&para.repeat(3));
+                b.push_str("\n\n");
+            }
+        }
+        b
+    };
+    let doc = |end: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\n{}\
+             \\input{{{}}}\\typeout{{EXT:\\extword}}\\extword.\n\
+             \\IfFileExists{{{}}}{{\\input{{{}}}}}{{\\typeout{{NO LATE}}}}\n\n{}{end}\n\\end{{document}}\n",
+            filler(2),
+            ext.display(),
+            late.display(),
+            late.display(),
+            filler(4)
+        )
+    };
+    let (proj, out) = project(&dir, &doc("End 0."));
+    let err = dir.join("host.err");
+    let h = start_with(
+        &dir,
+        &[("FLASHTEX_FSWATCH_DEBUG", "1"), ("FLASHTEX_RACY_MS", "0")],
+        &err,
+    );
+    let mut c = Client::connect(&h.sock).unwrap();
+    let log = || std::fs::read_to_string(Path::new(&out).join("main.log")).unwrap();
+    let compile = |c: &mut Client, id: i64| -> String {
+        let mut r = request(id, &proj, &out);
+        r.buffers = vec![("main.tex".into(), doc(&format!("End {id}.")))];
+        c.compile(&r).unwrap();
+        let (_, done) = events(c, id);
+        assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+        done.get("starts")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default()
+    };
+    compile(&mut c, 1);
+    assert!(
+        log().contains("EXT:Alpha") && log().contains("NO LATE"),
+        "{}",
+        log()
+    );
+    // keystrokes on the last page: from a page checkpoint after the input
+    let s2 = compile(&mut c, 2);
+    let s3 = compile(&mut c, 3);
+    assert!(
+        log().contains("EXT:Alpha") && log().contains("NO LATE"),
+        "{}",
+        log()
+    );
+    assert_eq!((s2.as_str(), s3.as_str()), ("page", "page"));
+    // the file changes (to another length): seen, and read again
+    write_ext("Beta");
+    compile(&mut c, 4);
+    assert!(log().contains("EXT:Beta"), "{}", log());
+    compile(&mut c, 5);
+    assert!(log().contains("EXT:Beta"), "{}", log());
+    // the file the lookup did not find appears: found, and read
+    std::fs::write(&late, "\\typeout{LATE:here}\n").unwrap();
+    compile(&mut c, 6);
+    assert!(
+        log().contains("LATE:here") && !log().contains("NO LATE"),
+        "{}",
+        log()
+    );
+    c.bye().unwrap();
+    drop(h);
+    let said = std::fs::read_to_string(&err).unwrap();
+    // the restart search took both from the watches: a signature of the
+    // input, and the lookup's proof (kpathsea's readable test of the name)
+    for (what, p) in [("stat", &ext), ("readable", &late)] {
+        let p = p.to_string_lossy();
+        assert!(
+            said.lines()
+                .any(|l| l.starts_with(&format!("[fswatch] {what}")) && l.contains(&*p)),
+            "the host's checks did not watch {p} ({what}):\n{said}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `font` (an sfnt file) with `from` replaced by `to` (as long) in its
 /// `name` table's Mac Roman and UTF-16BE strings: a family no machine has
 /// installed.

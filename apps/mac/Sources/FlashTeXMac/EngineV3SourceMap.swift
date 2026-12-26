@@ -131,41 +131,45 @@ extension ShellModel {
     }
 
     /// Reverse search result → the editor: open the file if the project has
-    /// it but the editor does not yet (`\input`/`\include`), select the
-    /// source character (or the line, when the column is unknown).
-    func navigateEngineV3(path: String, line: Int, col: Int?) {
+    /// it but the editor does not yet (`\input`/`\include`), put the caret
+    /// beside the clicked letter (EngineV3ClickCaret.swift; without `click`,
+    /// before the source character), or at the line when the column is unknown.
+    func navigateEngineV3(path: String, line: Int, col: Int?, click: EngineV3ClickCaret.Click? = nil) {
         if documents.contains(where: { $0.path == path }) {
-            selectEngineV3(path: path, line: line, col: col)
+            selectEngineV3(path: path, line: line, col: col, click: click)
             return
         }
         Task { @MainActor in
             let outcome = await project.openDocument(path)
             switch outcome {
             case .refused(let why): navigationNote = "Cannot open \(path): \(why)"
-            default: selectEngineV3(path: path, line: line, col: col)
+            default: selectEngineV3(path: path, line: line, col: col, click: click)
             }
         }
     }
 
-    private func selectEngineV3(path: String, line: Int, col: Int?) {
+    private func selectEngineV3(path: String, line: Int, col: Int?, click: EngineV3ClickCaret.Click?) {
         guard let doc = documents.first(where: { $0.path == path }) else { navigationNote = "No open document named \(path)."; return }
         guard let lineRange = EngineV3Session.lineByteRange(doc.text, line: line) else {
             navigationNote = "\(path) has no line \(line) now."
             return
         }
-        let start = lineRange.lowerBound + min(col ?? 0, lineRange.count)
-        // One character at the column (a caret with the character selected), else the whole line.
+        var start = lineRange.lowerBound + min(col ?? 0, lineRange.count)
+        // One character at the column, else the whole line: what the highlight shows.
         var end = col == nil ? lineRange.upperBound : start
         if col != nil, start < lineRange.upperBound {
             let bytes = Array(doc.text.utf8)
+            // The engine's column is the character's last byte: `ë` was refused as half a character.
+            while start > lineRange.lowerBound, bytes[start] & 0xC0 == 0x80 { start -= 1 }
             end = start + 1
             while end < lineRange.upperBound, bytes[end] & 0xC0 == 0x80 { end += 1 }
         }
         guard case .selected(let ns, _) = Navigation.editorRange(start: start, end: end, in: doc.text, path: path) else { return }
         if activePath != path { activePath = path }
-        selection = .init(path: path, nsRange: ns, token: (selection?.token ?? 0) + 1)
-        caretUTF16 = ns.location
-        caretLengthUTF16 = ns.length
+        let place = click.flatMap { c in col.flatMap { EngineV3ClickCaret.place(c, lineStart: lineRange.lowerBound, col: min($0, lineRange.count), in: doc.text) } }
+        selection = .init(path: path, nsRange: place?.mark ?? ns, token: (selection?.token ?? 0) + 1, caret: place?.caret)
+        caretUTF16 = place?.caret ?? ns.location
+        caretLengthUTF16 = 0
         navigationNote = "\(path):\(line)" + (col.map { ":\($0 + 1)" } ?? "")
     }
 }

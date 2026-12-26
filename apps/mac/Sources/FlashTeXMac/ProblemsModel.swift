@@ -81,6 +81,72 @@ final class ProblemsModel: @unchecked Sendable {
         return groups[i]
     }
 
+    /// The text the byte offsets of the rows in `path` are in: the one their
+    /// compile read, open in a tab or not. nil when it is not known.
+    func text(of path: String) -> String? { texts[path] ?? unopenedTexts[path] }
+
+    /// Where occurrence `k` of `group`, a row of `shown`, is in this model:
+    /// its place in this model's group of the same id, or nil when this
+    /// result no longer has that problem at that text.
+    ///
+    /// Two results number their rows and offsets apart (each is its own
+    /// compile's), so an index of one never names a row of the other: the
+    /// occurrence is the one with the same severity, code and message over
+    /// the same text, its range carried across the edit between the two
+    /// compiles. A range the edit touched is another text, so not found.
+    func occurrence(_ k: Int, of group: EditorDiagnostics.Group, from shown: ProblemsModel) -> Int? {
+        carrying(from: shown).occurrence(k, of: group)
+    }
+
+    /// `occurrence(_:of:from:)` for several rows of `shown`: the edit in each file is found once.
+    func carrying(from shown: ProblemsModel) -> Carrier { Carrier(old: shown, new: self) }
+
+    final class Carrier {
+        private let old: ProblemsModel, new: ProblemsModel
+        private var regions: [String: SourceMapping.ChangedRegion?] = [:]
+
+        fileprivate init(old: ProblemsModel, new: ProblemsModel) { self.old = old; self.new = new }
+
+        func occurrence(_ k: Int, of group: EditorDiagnostics.Group) -> Int? {
+            guard group.occurrences.indices.contains(k) else { return nil }
+            guard let now = new.group(id: group.id) else { return nil }
+            if old === new { return now.occurrences.indices.contains(k) ? k : nil }
+            guard old.diagnostics.indices.contains(group.occurrences[k]) else { return nil }
+            let was = old.diagnostics[group.occurrences[k]].source
+            var target = was // an unsourced row stays one
+            if let was {
+                guard let moved = carried(was) else { return nil }
+                target = moved
+            }
+            let places = now.occurrences.indices.filter { new.diagnostics[now.occurrences[$0]].source == target }
+            // The same message twice over one text: the first stays the first.
+            let ordinal = group.occurrences[..<k].count { old.diagnostics.indices.contains($0) && old.diagnostics[$0].source == was }
+            return places.isEmpty ? nil : places[min(ordinal, places.count - 1)]
+        }
+
+        /// `source` in the new result's text; nil when the edit touched it.
+        private func carried(_ source: RuntimeV1.SourceRange) -> RuntimeV1.SourceRange? {
+            guard let region = region(source.path) else { return source }
+            switch SourceMapping.rebase(start: source.startByte, end: source.endByte, across: region) {
+            case .unchanged: return source
+            case .rebased(let start, let end): return .init(path: source.path, startByte: start, endByte: end)
+            case .overlapsEdit: return nil
+            }
+        }
+
+        /// The edit between the two results' texts of `path`; nil when they
+        /// are the same (or one is not known: only the same range matches).
+        private func region(_ path: String) -> SourceMapping.ChangedRegion? {
+            if let found = regions[path] { return found }
+            var region: SourceMapping.ChangedRegion?
+            if let a = old.text(of: path), let b = new.text(of: path), !a.sameBytes(as: b) {
+                region = SourceMapping.changedRegion(from: a, to: b)
+            }
+            regions[path] = .some(region)
+            return region
+        }
+    }
+
     /// The line labels over `texts`: this model's own when they are its
     /// texts (a compile's rows and texts arrive together), else an index made
     /// here (the texts came after the rows: a fixture, a document opened).

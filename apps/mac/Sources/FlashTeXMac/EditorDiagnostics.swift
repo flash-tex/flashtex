@@ -494,7 +494,7 @@ extension EditorDiagnostics {
         }
 
         var count: Int { occurrences.count }
-        /// Index of the first occurrence (document order); the row's explanation and quick fix use it.
+        /// Index of the first occurrence (document order).
         var first: Int { occurrences[0] }
         /// "12× \in is not supported in math mode", or just the message for one.
         var title: String { count > 1 ? "\(count)× " + message : message }

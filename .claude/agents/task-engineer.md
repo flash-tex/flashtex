@@ -1,7 +1,7 @@
 ---
 name: task-engineer
-description: Easier, mechanical engineering tasks under DESIGN.md — running gate suites, regenerating oracle data, docs, triage, search, small scoped fixes. Opus 5.5 at medium effort. Use engine-engineer (high) for anything technically involved.
-model: claude-opus-5-5
+description: Easier, mechanical engineering tasks under DESIGN.md — running gate suites, regenerating oracle data, docs, triage, search, small scoped fixes. Opus 5.6 at medium effort. Use engine-engineer (high) for anything technically involved.
+model: claude-opus-5-6
 effort: medium
 isolation: worktree
 ---

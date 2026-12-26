@@ -654,19 +654,33 @@ fn adopt_s1(
 /// cache, with the forms, fonts and images they use, and send them to the
 /// compile's client, the viewport's (`v`) first, stale until the open
 /// confirms them (`confirm_kept_pages`); a run that ships a page again
-/// replaces it as usual. `false`: a font or image the writer cannot take
-/// (nothing is sent).
-fn show_kept_pages(live: &Rc<RefCell<Live>>, k: super::pages::Kept, v: Option<usize>) -> bool {
+/// replaces it as usual. `None`: a font or image the writer cannot take
+/// (nothing is sent). Else the fonts the pages and forms use, each with its
+/// key (`/F<f>`), which the open checks the writer still makes
+/// (`Globals::dl_fonts_hold`).
+fn show_kept_pages(
+    live: &Rc<RefCell<Live>>,
+    k: super::pages::Kept,
+    v: Option<usize>,
+) -> Option<Vec<(u32, [u8; 32])>> {
+    let mut used: Vec<(u32, [u8; 32])> = k
+        .pages
+        .iter()
+        .chain(&k.forms)
+        .flat_map(|e| e.fonts.iter().copied())
+        .collect();
+    used.sort_unstable();
+    used.dedup();
     for (key, f) in &k.fonts {
         if !displaylist::restore_font_res(key, f) {
             eprintln!("flashtex-host: no kept pages: a font the writer cannot take");
-            return false;
+            return None;
         }
     }
     for (key, i) in &k.images {
         if !displaylist::restore_image_res(key, i) {
             eprintln!("flashtex-host: no kept pages: an image the writer cannot take");
-            return false;
+            return None;
         }
     }
     let n = k.pages.len();
@@ -706,7 +720,7 @@ fn show_kept_pages(live: &Rc<RefCell<Live>>, k: super::pages::Kept, v: Option<us
         t.pages_status(t.old_count.max(n), false);
         l.target = Some(t);
     }
-    true
+    Some(used)
 }
 
 /// Lane REOPEN-2 (`incr::Session::set_kept_pages`): the open loaded the
@@ -1646,7 +1660,7 @@ impl Engine {
             let trace = std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some();
             match kept {
                 Ok((n, frames, k)) => {
-                    if show_kept_pages(&self.live, k, stop_at.map(|s| s - 1)) {
+                    if let Some(fonts) = show_kept_pages(&self.live, k, stop_at.map(|s| s - 1)) {
                         if trace {
                             eprintln!(
                                 "flashtex-host: kept pages: {n} shown in {:.1} ms",
@@ -1654,8 +1668,11 @@ impl Engine {
                             );
                         }
                         let live = self.live.clone();
-                        doc.session.set_kept_pages(Some(Box::new(move |at, now| {
-                            confirm_kept_pages(&live, (n, frames), (at, now))
+                        // (lane INCR-AUDIT-3: and their fonts' keys are
+                        // the ones the writer makes from the font files now)
+                        doc.session.set_kept_pages(Some(Box::new(move |at, now, g| {
+                            g.dl_fonts_hold(&fonts)
+                                && confirm_kept_pages(&live, (n, frames), (at, now))
                         })));
                     }
                 }
