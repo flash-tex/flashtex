@@ -1149,7 +1149,7 @@ final class SourceEditorViewTests: XCTestCase {
         /// Fresh buffer and undo stack (a programmatic range deletion would be
         /// folded into AppKit's typing coalescing and pollute the next phase).
         func reset() async throws {
-            model.replaceProject(entryText: ""); try await waitUntil("reset") { tv.string == "" }; undo.removeAllActions()
+            model.replaceProject(entryText: "", sameFile: true); try await waitUntil("reset") { tv.string == "" }; undo.removeAllActions()
             try await turn()
             XCTAssertEqual(model.activeText, "")
         }
