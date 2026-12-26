@@ -7000,11 +7000,13 @@ impl Session {
         // The files it truncated after its restart point hold its partial
         // output, not the last complete run's: keep that run's content (the
         // branch the restore detached holds it) for a restart before them
-        if let Some(start) = obs
-            .keep_r
-            .and_then(|r| g.record_of(r).ok())
-            .map(|r| r.opens)
-        {
+        // (a run after a barrier: from where its pass started, what it wrote
+        // before the barrier being this unfinished document's too)
+        let from = match obs.recon_inner {
+            true => self.pass_restart.or(obs.keep_r),
+            false => obs.keep_r,
+        };
+        if let Some(start) = from.and_then(|r| g.record_of(r).ok()).map(|r| r.opens) {
             let mut seen = std::collections::HashSet::new();
             for (i, k) in system::opens_since(start).into_iter().enumerate() {
                 let at = start + i;
@@ -8505,6 +8507,9 @@ impl Session {
             && bad_lookup.is_none()
             && reemit.is_none()
             && self.reemit_pages == 0
+            // (a stopped run was kept, and the text is again as it read it:
+            // the rest of the document is still to be typeset)
+            && !self.unfinished
             && stale_command.is_none()
             && outputs_changed.is_none()
         {
@@ -11408,6 +11413,14 @@ impl Session {
                 new_mid: 0,
             })
             .collect();
+        // The document before this pass is gone (its journal with the edit's
+        // pages would be no run's): stopped, this run is kept
+        // (`settle_paused`), not given up for it. (A background pass still
+        // is given up for a key, which else waited for every page before
+        // the one typed on: `set_on_provisional`.)
+        if self.pass_user || self.on_provisional.is_none() {
+            self.before_pass = None;
+        }
         self.recon_depth += 1;
         let r = self.incremental(
             t0,
