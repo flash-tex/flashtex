@@ -715,6 +715,19 @@ pub(crate) fn to_u(t: &Table, options: u32, src: &[u8], p: &mut Pivot) {
     }
 }
 
+impl Table {
+    /// `_MBCS_SINGLE_SIMPLE_GET_NEXT_BMP`: the low 16 bits of the byte's
+    /// state-0 entry, whatever its action (for LMBCS, `crate::ucnv_lmb`).
+    pub(crate) fn single_simple_bmp(&self, b: u8) -> u16 {
+        self.states[0][b as usize] as u16
+    }
+
+    /// `ucnv_MBCSIsLeadByte`.
+    pub(crate) fn is_lead_byte(&self, b: u8) -> bool {
+        is_transition(self.states[0][b as usize])
+    }
+}
+
 /// `ucnv_MBCSSimpleGetNextUChar` (with fallbacks, as `TO_U_USE_FALLBACK`
 /// always is): the code point of exactly the bytes `src`, 0xfffe for
 /// unassigned or 0xffff for illegal; for HZ's GBK (`crate::ucnv_hz`).

@@ -43,3 +43,16 @@ line on (TeX Live names the file `./p.tex`, the port's `cwd` resolver
   read through GBK (user-defined rows included), empty segments, bad
   escapes, lead and trail bytes out of range, a lead byte or `~` left at a
   line's end, then a document line in HZ.
+- `scsu`, `bocu1`, `iscii`, `lmbcs` (made with TeX Live 2026's xetex on
+  macOS arm64, MacTeX 2026, ICU 78.2, 2026-12-26): ICU's algorithmic SCSU,
+  BOCU-1, ISCII and LMBCS converters through `\XeTeXdefaultencoding`,
+  over hand-made edge cases (SCSU windows, quotes, reserved window
+  offsets and Unicode mode; BOCU-1 text in many scripts, resets, bad trail
+  bytes, differences out of range and truncated sequences; ISCII script
+  switches with ATR, EXT, INV, nukta and halant contexts, double danda
+  and Gurmukhi clusters, every version 0..8 and a version 9 that ICU
+  refuses; LMBCS group bytes, the exceptions table, the Unicode group,
+  doubled group bytes and every optimization group) and 150 to 200
+  random lines each, then a document line in the encoding. Each `p.tex`
+  writes an empty line first (`\immediate\write17{}`), so that TeX
+  Live's `(./p.tex` and the port's `(p.tex` do not move a log line break.
