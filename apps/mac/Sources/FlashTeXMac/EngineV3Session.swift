@@ -2291,8 +2291,28 @@ final class EngineV3Session {
     /// current connection.
     fileprivate func applyQueued(_ out: EngineV3Reader.Output, connection c: DL3Connection?) {
         guard c == nil || c === connection else { return } // a replaced connection's late frames
-        MainThreadProbe.time("v3.event") { handleOne(out) }
+        MainThreadProbe.time("v3.event") { MainThreadProbe.time(Self.probeName(out)) { handleOne(out) } }
         afterEvent?(out)
+    }
+
+    /// `MainThreadProbe`'s name for one kind of event (`FLASHTEX_REALDOC_PROBE`).
+    private static func probeName(_ out: EngineV3Reader.Output) -> StaticString {
+        switch out {
+        case .started: return "v3.event.started"
+        case .page: return "v3.event.page"
+        case .form: return "v3.event.form"
+        case .pages: return "v3.event.pages"
+        case .diagnostic: return "v3.event.diagnostic"
+        case .diag: return "v3.event.diag"
+        case .sources: return "v3.event.sources"
+        case .spanShift: return "v3.event.spanShift"
+        case .done: return "v3.event.done"
+        case .imageFile: return "v3.event.imageFile"
+        case .exportDone, .exportError: return "v3.event.export"
+        case .tool: return "v3.event.tool"
+        case .progress: return "v3.event.progress"
+        case .error: return "v3.event.error"
+        }
     }
 
     /// What waits for the end of a drain: the pages' layout, once for every
