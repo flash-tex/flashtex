@@ -477,15 +477,11 @@ impl<'a> Writer<'a> {
             self.pages.push(p);
         }
         // What every PDF font draws, from every page and form.
+        // (each page's own glyphs by font, read once per page: `Built::glyph_use`)
         for b in doc.pages.iter().chain(doc.forms.iter()) {
-            let mut g = 0;
-            for it in &b.dl.items {
-                if let Item::Glyph { font, code, .. } = it {
-                    let dev = b.sup.glyphs.get(g).map(|d| d.font);
-                    g += 1;
-                    let f = doc.fonts.pdf_font(*font, dev);
-                    self.used.entry(f).or_default().insert(*code);
-                }
+            for &((font, dev), ref codes) in b.glyph_use() {
+                let f = doc.fonts.pdf_font(font, dev);
+                self.used.entry(f).or_default().extend(codes.iter().copied());
             }
         }
         // A CFF font's two Type 0 fonts (its writing modes) share one
@@ -5962,6 +5958,7 @@ mod tests {
             digest: std::sync::OnceLock::new(),
             forms_at: 0,
             replay: None,
+            glyph_use: Default::default(),
         }));
         let opts = Options {
             producer: "test".into(),
