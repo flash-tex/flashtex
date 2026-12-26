@@ -64,8 +64,9 @@ keystroke, never saw), two rows whose keystroke 0 is a sample like the others:
                                             before brought any page (dl3-keys --burst): a typist
                                             faster than the host on any machine. Every key must be
                                             painted by its own compile, in every gate profile
-  letter@SITE                               the settled keys there, after two warm-ups (the first key,
-                                            and the one that finds the restart point it left)
+  letter@SITE                               the settled keys there, after three warm-ups (run alone,
+                                            key 2 at cold-cardinality still costs 65 M instructions
+                                            more than key 3: lane inf-steady)
 
 Their target is DESIGN.md §1.2's for the slowest supported Mac (owner, 2026-10-06): key -> preview
 commit <= 20 ms p95 for keys 50 ms apart on 1,000-page documents and on Infinite Descent x2
@@ -495,7 +496,7 @@ def settled_budget(doc, name):
 
 def warm_ups(doc, name):
     """The keystrokes of a phase that are left out of its row."""
-    return 0 if is_cold(name) else 2 if is_settled(doc, name) else 1
+    return 0 if is_cold(name) else 3 if is_settled(doc, name) else 1
 
 
 def real_phases(doc, sites=None):

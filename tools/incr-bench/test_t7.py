@@ -353,10 +353,10 @@ class ColdPlaceTests(unittest.TestCase):
                  phases={'letter@cold-x2-modular': dict(keys=keys, load=[1, 1])})
         return t7.verdict(t7.summarise([d]), None)
 
-    def test_settled_keys_have_their_place_s_budget_after_two_warm_ups(self):
+    def test_settled_keys_have_their_place_s_budget_after_three_warm_ups(self):
         g = t7.REAL['docs']['infdesc-x2']['sites']['cold-x2-modular']['settled']
         p, m = g['rerun_pages_max'], g['to_edited_instr_m_max']
-        self.assertEqual(self.settled([(38, 13000), (17, 900)] + [(p, m)] * 14), [])
+        self.assertEqual(self.settled([(38, 13000), (17, 900), (p + 1, m + 1)] + [(p, m)] * 13), [])
         self.assertIn(f'up to {m + 1} M', self.settled([(p, m)] * 15 + [(p, m + 1)])[0])  # one heavy key is enough
         self.assertIn(f're-typeset up to {p + 1} pages > {p}', self.settled([(p, m)] * 15 + [(p + 1, m)])[0])
 
