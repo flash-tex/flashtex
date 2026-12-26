@@ -71,6 +71,10 @@ fn a_keystroke_raises_the_engine_from_its_other_work() {
     wait(t, "a keystroke", |p| p > 40);
     tell.send(|| sched::set(Work::Fill)).unwrap();
     wait(t, "other work", |p| p < 31);
+    tell.send(|| sched::set(Work::Rest)).unwrap();
+    wait(t, "the rest of a compile", |p| p == 31);
+    tell.send(|| sched::set(Work::Fill)).unwrap();
+    wait(t, "other work again", |p| p < 31);
     // Two keystrokes come while it does that: raised until it has begun both.
     sched::key_waits();
     wait(t, "a keystroke waits", |p| p > 40);

@@ -1,11 +1,14 @@
 //! What each of the host's threads is worth to the system's scheduler
 //! (macOS QoS; elsewhere all of this does nothing).
 //!
-//! A keystroke's edited page is what the user waits for: it runs as
-//! user-interactive work. What the same compile does after that page (the
-//! pages below it, the `.aux` passes), the preparation for the next
-//! keystroke, saves and tools run as utility work, which leaves the cores to
-//! the user's other programs.
+//! The page a keystroke edits and the pages in the window are what the user
+//! waits for: they run as user-interactive work. What the same compile does
+//! after them (the pages below, the `.aux` passes) runs at the default
+//! priority: as utility work it could take seconds on a busy Mac, with the
+//! pages below still stale. The pages of a newly opened document that the
+//! window does not show, the preparation for the next keystroke, saves, tools
+//! and exports run as utility work, which leaves the cores to the user's
+//! other programs.
 //!
 //! macOS takes a thread's user-interactive class only in a process with an
 //! application's role. Without one the request succeeds and changes nothing:
@@ -14,8 +17,8 @@
 //! ([`APP_ENV`]); the command line and the tests do not, and there none of
 //! this applies.
 //!
-//! The engine thread does both kinds of work, one after the other. While it
-//! does the second kind a busy Mac may give it no core for long, so it could
+//! The engine thread does all of these, one after the other. While it does
+//! one of the later kinds a busy Mac may give it no core for long, so it could
 //! not see that a keystroke has come: the thread that receives the keystroke
 //! raises it ([`key_waits`]) until it has begun that keystroke's compile
 //! ([`key_begun`]).
@@ -29,8 +32,10 @@ const CHILD_ENV: &str = "FLASHTEX_CHILD_FILL";
 /// What a thread's work is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Work {
-    /// Something the user waits for: a keystroke, the page in view.
+    /// Something the user waits for: a keystroke, the pages in view.
     Key,
+    /// The rest of a keystroke's compile, once those pages are out.
+    Rest,
     /// Anything else.
     Fill,
 }
@@ -44,6 +49,7 @@ mod imp {
 
     // <sys/qos.h>
     const USER_INTERACTIVE: u32 = 0x21;
+    const DEFAULT: u32 = 0x15;
     const UTILITY: u32 = 0x11;
     // <mach/task_policy.h>
     const TASK_CATEGORY_POLICY: u32 = 1;
@@ -110,6 +116,7 @@ mod imp {
         }
         let class = match work {
             Work::Key => USER_INTERACTIVE,
+            Work::Rest => DEFAULT,
             Work::Fill => UTILITY,
         };
         // SAFETY: the calling thread's own class.

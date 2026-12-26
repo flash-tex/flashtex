@@ -523,10 +523,15 @@ impl Live {
             // (a later pass goes forward, so these are in page order too).
             self.deliver(&mut t, i as u32, false);
         }
-        // What the user waits for is out, the forms it draws included: the
-        // rest of this compile leaves the cores to other programs (`sched`).
-        if t.incremental && t.changed_sent && i as u32 >= t.view && t.owed.is_empty() {
-            crate::sched::set(crate::sched::Work::Fill);
+        // What the user waits for is out (`sched`): the edited page, the one
+        // the window shows and the one below it, which it may show too, with
+        // the forms they draw.
+        if i as u32 > t.view && t.owed.is_empty() && (t.changed_sent || !t.incremental) {
+            crate::sched::set(if t.incremental {
+                crate::sched::Work::Rest
+            } else {
+                crate::sched::Work::Fill
+            });
         }
         self.target = Some(t);
     }
@@ -1713,7 +1718,6 @@ impl Engine {
                     t.pages_status(old_count.max(t.next as usize), false);
                     live.target = Some(t);
                 }
-                crate::sched::set(crate::sched::Work::Fill);
                 match doc.session.finish() {
                     Ok(r2) => {
                         rep.status = r2.status;
