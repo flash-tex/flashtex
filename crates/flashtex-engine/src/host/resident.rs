@@ -1121,7 +1121,10 @@ impl Engine {
         let Some(doc) = self.doc.as_mut().filter(|d| settled(d)) else {
             return false;
         };
-        let Some((conn, place, n)) = self.attention.take() else {
+        // (a waiting compile without edits keeps the place)
+        let free =
+            |(c, ..): &mut (Arc<Conn>, incr::Place, u64)| c.queued.load(Ordering::SeqCst) == 0;
+        let Some((conn, place, n)) = self.attention.take_if(free) else {
             return false;
         };
         // (a client whose last compile was another document's)
@@ -1129,7 +1132,7 @@ impl Engine {
             .peers
             .get(&conn.id)
             .is_some_and(|p| p.doc_gen == doc.gen);
-        if !its || !self.profile.prepare || conn.queued.load(Ordering::SeqCst) > 0 {
+        if !its || !self.profile.prepare {
             return false;
         }
         let _busy = crate::busy::enter(crate::busy::Part::Prepare);
