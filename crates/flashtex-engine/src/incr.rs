@@ -5331,6 +5331,10 @@ pub struct Session {
     /// the host persists it again when one took it after the last save
     /// (`s0_taken`).
     s0_taken: u64,
+    /// Lane REOPEN-3: `paused_vs_changes` found the stopped run's restart
+    /// point for the change after the checkpoint it started from: it has
+    /// typeset something before the change, which a settle keeps.
+    paused_ahead: bool,
     /// Lane REOPEN-2 (`set_kept_pages`): the host's check of the pages it
     /// kept with the stored checkpoints, asked once the open loaded them;
     /// and whether it took them, so that the ladder's fills do not run.
@@ -5504,6 +5508,7 @@ impl Session {
             s1_fill_due: false,
             s1_fallback_used: false,
             s0_taken: 0,
+            paused_ahead: false,
             kept_pages: None,
             s1_fills_skipped: false,
             s1_kept_shown: false,
@@ -6882,23 +6887,27 @@ impl Session {
         let r = self.changes();
         self.fixed_inputs = saved_fixed;
         self.fixed_created = saved_created;
+        // the paused run's own restart point
+        let started = self.g.as_mut().and_then(|g| {
+            let o = g.layer().observer.take()?;
+            let o = o.into_any().downcast::<Obs>().ok()?;
+            let k = o.keep_r;
+            g.layer().observer = Some(o);
+            k
+        });
+        let ids = self.g.as_ref().map(|g| g.checkpoints()).unwrap_or_default();
+        let pos = |id: CheckpointId| ids.iter().position(|&i| i == id);
+        let newest = ids.last().copied();
+        self.paused_ahead = false;
         let answer = match r {
             Ok((edits, changed, bad)) => {
                 if changed.is_empty() && bad.is_none() {
                     Some(false)
                 } else {
-                    // the paused run's own restart point
-                    let started = self.g.as_mut().and_then(|g| {
-                        let o = g.layer().observer.take()?;
-                        let o = o.into_any().downcast::<Obs>().ok()?;
-                        let k = o.keep_r;
-                        g.layer().observer = Some(o);
-                        k
-                    });
-                    let ids = self.g.as_ref().map(|g| g.checkpoints()).unwrap_or_default();
-                    let pos = |id: CheckpointId| ids.iter().position(|&i| i == id);
-                    let newest = ids.last().copied();
-                    match (self.restart_point(&edits, &changed, bad), newest, started) {
+                    let rp = self.restart_point(&edits, &changed, bad);
+                    self.paused_ahead = rp.zip(started).is_some_and(|(rp, k)| pos(rp) > pos(k))
+                        && self.change_before_next_rung(&edits, &changed, bad);
+                    match (rp, newest, started) {
                         // a checkpoint the paused run took before the change
                         (Some(rp), Some(n), Some(k)) if rp != n && pos(rp) > pos(k) => Some(true),
                         _ => None,
@@ -6909,6 +6918,56 @@ impl Session {
         };
         self.journal = saved;
         answer
+    }
+
+    /// Lane REOPEN-3: for a stopped fill, whether the change comes before
+    /// the stored rung after the checkpoint the fill started from (none: it
+    /// fills up to S₁), so that the run it was replacing has no checkpoint
+    /// between the fill's start and the change. With the old run's journal
+    /// (`Before::journal`); `false` when it cannot tell.
+    fn change_before_next_rung(
+        &mut self,
+        edits: &[Edit],
+        changed: &[String],
+        bad: Option<usize>,
+    ) -> bool {
+        let Some((start, _)) = self.s1_fill_seg else {
+            return false;
+        };
+        let next = if self.s0.as_ref().is_some_and(|s| s.id == start) {
+            self.s1_rungs.first().copied()
+        } else {
+            match self.s1_rungs.iter().position(|&r| r == start) {
+                Some(i) => self.s1_rungs.get(i + 1).copied(),
+                None => return false,
+            }
+        };
+        let dbg = self.opts.debug;
+        let Some(next) = next else {
+            return true;
+        };
+        let Some(j) = self.before_pass.as_ref().and_then(|b| b.journal.as_ref()) else {
+            if dbg {
+                eprintln!("[incr] change before the next rung {next}: no journal");
+            }
+            return false;
+        };
+        // (the rung is the old run's, detached by the fill's restore)
+        let rec = self
+            .g
+            .as_mut()
+            .and_then(|g| g.record_of(next).ok().or_else(|| g.pending_record(next)));
+        let Some(rec) = rec else {
+            if dbg {
+                eprintln!("[incr] change before the next rung {next}: no record");
+            }
+            return false;
+        };
+        let r = !consumed_nothing_changed(j, &first_reads(j, changed), &rec, edits, changed, bad);
+        if dbg {
+            eprintln!("[incr] change before the next rung {next}: {r} (changed {changed:?}, {} edits, journal {} files, rung reads {:?})", edits.len(), j.files.len(), rec.reads);
+        }
+        r
     }
 
     /// Abandon a paused run: the complete run it was replacing comes back
@@ -7135,7 +7194,30 @@ impl Session {
                     t0.elapsed().as_secs_f64() * 1e3
                 );
             }
+            // Lane REOPEN-3: a short document's fill, stopped by an edit
+            // it read after it typeset pages before the change, with no
+            // stored rung between its start and the change, is kept:
+            // abandoned, the run it was replacing has no checkpoint nearer
+            // the change than the fill's start, maybe S₀ (an edit 1 s after
+            // a 10-page paper's reopen restarted there: 1,695 ms to its page
+            // against 488-1,022 ms after an open from S₀, which a stop
+            // keeps). Settled, it drops the rungs after it, which a short
+            // document's edit runs past at little cost; a long one's fills
+            // do not run after kept pages, and keep the rules below.
+            let short_fill = user
+                && vs != Some(false)
+                && self.paused_ahead
+                && self.s1_fill_seg.is_some()
+                && self
+                    .s1_info
+                    .is_some_and(|(_, total)| total < host::s1::ladder_fills_below());
+            if short_fill {
+                self.settle_paused()?;
+                self.s1_after_settle();
+                paused_how = "settled";
+            }
             match vs {
+                _ if short_fill => {}
                 // nothing new: it goes on (its pages so far are this
                 // compile's: handed over first, `set_on_continue`)
                 // A background pass (a later pass, the tools' follow-up)
@@ -7734,6 +7816,31 @@ impl Session {
                 self.s1_fill_due = false;
                 self.s1_rungs.clear();
             }
+        }
+    }
+
+    /// Lane REOPEN-3: a fill was settled (`settle_paused`): it is done,
+    /// and the fills whose checkpoints the settle dropped (the old run's
+    /// after it) are gone with them; with none left the history is this
+    /// process's.
+    fn s1_after_settle(&mut self) {
+        self.s1_fill_seg = None;
+        let ids: std::collections::HashSet<CheckpointId> = self
+            .g
+            .as_ref()
+            .map(|g| {
+                let mut v = g.checkpoints();
+                v.extend(g.pending_ids());
+                v.into_iter().collect()
+            })
+            .unwrap_or_default();
+        self.s1_segments
+            .retain(|(c, t)| ids.contains(c) && t.is_none_or(|t| ids.contains(&t)));
+        self.s1_rungs.retain(|r| ids.contains(r));
+        if self.s1_segments.is_empty() {
+            self.s1_open = None;
+            self.s1_fill_due = false;
+            self.s1_rungs.clear();
         }
     }
 
