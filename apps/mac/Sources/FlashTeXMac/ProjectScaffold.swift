@@ -679,51 +679,23 @@ extension ProjectDocuments {
         return nil
     }
 
-    /// Rename…: moves the file, retargets the open member, and posts one
-    /// undoable `\input`/`\include` rewrite per open document that
-    /// references it (the active document first; the others after the
-    /// editor has applied the previous one). Refused when the member is
-    /// open with unsaved edits, when the destination exists, or when any
-    /// referencing document has unsaved edits of its own (`ReferenceRewrite`
-    /// edits its buffer, so its baseline must be its file).
-    func renameDocument(_ path: String, to rawNewPath: String) async -> RenameOutcome {
+    /// Rename…: the file and every reference to it, by Move's route
+    /// (`relocate`, ProjectMove.swift): open documents get one undoable edit
+    /// each, closed ones of the include tree are rewritten on disk, and a
+    /// rename that cannot finish changes nothing. `reviewed`: the files the
+    /// user was shown.
+    func renameDocument(_ path: String, to rawNewPath: String, reviewed: MoveReferences? = nil) async -> RenameOutcome {
         if let why = changeRefusal(for: path) { return noteRename(.refused("cannot rename \(path): \(why)")) }
-        guard isOpen(path) || projectRoot != nil else { return noteRename(.refused("cannot rename \(path): no project root")) }
         let newPath: String
         switch NewFilePath.resolve(rawNewPath) {
         case .success(let p): newPath = p
         case .failure(let f): return noteRename(.refused("cannot rename \(path): \(f.text)"))
         }
         if newPath == path { return noteRename(.refused("cannot rename \(path): same name")) }
-        if isOpen(newPath) { return noteRename(.refused("cannot rename \(path): \(newPath) is open")) }
-        guard let root = projectRoot else { return noteRename(.refused("cannot rename \(path): no project root")) }
-        let from: URL, to: URL
-        switch (Self.rootedFile(path, under: root), newFileURL(newPath)) {
-        case (.file(let f), .success(let t)): from = f; to = t
-        case (.refused(let why), _): return noteRename(.refused("cannot rename \(path): \(why)"))
-        case (_, .failure(let r)): return noteRename(.refused("cannot rename \(path): \(r.why)"))
+        switch await relocate(path, to: newPath, reviewed: reviewed) {
+        case .success(let r): return noteRename(.renamed(from: path, to: newPath, references: r.count), r)
+        case .failure(let refusal): return noteRename(.refused("cannot rename \(path): \(refusal.why)"))
         }
-        guard FileManager.default.fileExists(atPath: from.path) else { return noteRename(.refused("cannot rename \(path): no such file under the project root")) }
-        if FileManager.default.fileExists(atPath: to.path) { return noteRename(.refused("cannot rename \(path): \(newPath) already exists")) }
-        let edits = ReferenceRewrite.plan(oldPath: path, newPath: newPath, documents: model.documents)
-        if let dirty = edits.first(where: { $0.path != entryPath && isDirty($0.path) }) ?? edits.first(where: { $0.path == entryPath && isDirty($0.path) }) {
-            return noteRename(.refused("cannot rename \(path): \(dirty.path) references it and has unsaved edits; save it first"))
-        }
-        if model.pendingEdit != nil { return noteRename(.refused("cannot rename \(path): an edit is still pending in the editor")) }
-        do {
-            try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try FileManager.default.moveItem(at: from, to: to)
-        } catch {
-            return noteRename(.refused("cannot rename \(path): \(error.localizedDescription)"))
-        }
-        // The open member follows its file (same text, same baseline).
-        if let i = model.documents.firstIndex(where: { $0.path == path }) {
-            model.documents[i].path = newPath
-            if model.activePath == path { model.activePath = newPath }
-            retarget(path, to: newPath)
-        }
-        applyReferenceEdits(edits)
-        return noteRename(.renamed(from: path, to: newPath, references: edits.reduce(0) { $0 + $1.count }))
     }
 
     enum DeleteOutcome: Equatable {
@@ -804,9 +776,9 @@ extension ProjectDocuments {
         return o
     }
 
-    private func noteRename(_ o: RenameOutcome) -> RenameOutcome {
+    private func noteRename(_ o: RenameOutcome, _ done: Relocated = .init()) -> RenameOutcome {
         switch o {
-        case .renamed(let f, let t, let n): noteStatus("renamed \(f) to \(t)" + (n == 0 ? "" : "; \(n) reference\(n == 1 ? "" : "s") rewritten (undo with ⌘Z)"))
+        case .renamed(let f, let t, _): noteStatus("renamed \(f) to \(t)" + done.summary)
         case .refused(let why): noteStatus(why)
         }
         return o

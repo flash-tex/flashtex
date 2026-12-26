@@ -491,6 +491,33 @@ pub fn offset_words(g: &Globals, words: &[(usize, u64)]) -> Vec<(usize, u64)> {
         .collect()
 }
 
+/// RECONVERGE (`Session::after_run`): the position overrides `over` but
+/// those of the rows the jump's `words` put in. The old run's states after
+/// a barrier keep those rows as it wrote them; the other objects the new
+/// run wrote before converging lie where it wrote them in every later state.
+pub fn overrides_outside(
+    g: &Globals,
+    words: &[(usize, u64)],
+    over: &[(usize, u64)],
+) -> Vec<(usize, u64)> {
+    let Some(base) = g
+        .arena
+        .regions
+        .iter()
+        .find(|r| r.name == "obj_tab")
+        .map(|r| r.off)
+    else {
+        return over.to_vec();
+    };
+    let end = base + g.obj_tab.len() * ROW;
+    let row = |off: usize| (off >= base && off < end).then(|| (off - base) / ROW);
+    let rows: std::collections::HashSet<usize> = words.iter().filter_map(|w| row(w.0)).collect();
+    over.iter()
+        .copied()
+        .filter(|w| row(w.0).is_none_or(|r| !rows.contains(&r)))
+        .collect()
+}
+
 /// OBJ-RENUMBER.md §3 item 4: the words to put in, with every name (a named
 /// object's `obj_info`, minus a string number, and a `dest_names` entry's
 /// `objname`) as the old state's string of the same text. The two string
