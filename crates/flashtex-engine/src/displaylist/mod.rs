@@ -5005,9 +5005,17 @@ mod tests {
     #[test]
     fn eqtb_locations_match_the_translation() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated");
+        // (in name order: `read_dir`'s order is the file system's, and a
+        // routine near the end of the last file read leaves fewer than the
+        // 400 bytes read below)
+        let mut paths: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        paths.sort();
         let mut all = String::new();
-        for e in std::fs::read_dir(dir).unwrap() {
-            all.push_str(&std::fs::read_to_string(e.unwrap().path()).unwrap());
+        for p in paths {
+            all.push_str(&std::fs::read_to_string(p).unwrap());
         }
         // A routine indexes `eqtb` through its local view (web2rust
         // --array-view, crate::arena::ArrView): the same element.
@@ -5019,7 +5027,7 @@ mod tests {
             "self.print_int(((self.eqtb[crate::ix::U((((count_base).wrapping_add(k)) - 1)"
         ));
         let mag_bp = all.split("pub fn pdf_print_mag_bp").nth(1).unwrap();
-        assert!(mag_bp[..400].contains(&format!(
+        assert!(mag_bp[..mag_bp.len().min(400)].contains(&format!(
             "self.eqtb[crate::ix::U((({MAG_LOC}i32) - 1) as usize)].int() != 1000i32"
         )));
     }
