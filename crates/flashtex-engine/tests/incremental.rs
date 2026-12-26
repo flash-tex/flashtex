@@ -12225,13 +12225,19 @@ fn reconverged(report: &str) -> Vec<(usize, usize)> {
         return vec![];
     };
     let rest = &report[at + key.len()..];
-    let end = rest.find("]]").map_or_else(|| rest.find(']').unwrap_or(0), |i| i + 1);
+    let end = rest
+        .find("]]")
+        .map_or_else(|| rest.find(']').unwrap_or(0), |i| i + 1);
     let nums: Vec<usize> = rest[..end]
         .split(|c: char| !c.is_ascii_digit())
         .filter(|x| !x.is_empty())
         .map(|x| x.parse().unwrap())
         .collect();
-    nums.chunks_exact(2).map(|c| (c[0], c[1])).collect()
+    nums.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| (c[0], c[1]))
+        .collect()
 }
 
 #[test]

@@ -2431,7 +2431,11 @@ impl Globals {
             crate::lineshift::unrecord(
                 r.lines.here,
                 r.lines.objs,
-                (r.lines.names, r.lines.outs, r.lines.gens.first().copied().unwrap_or(0)),
+                (
+                    r.lines.names,
+                    r.lines.outs,
+                    r.lines.gens.first().copied().unwrap_or(0),
+                ),
             );
         }
     }

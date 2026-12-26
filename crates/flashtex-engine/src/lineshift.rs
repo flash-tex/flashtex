@@ -143,9 +143,11 @@ impl Rec {
         self.names = names;
         let mut outs: Vec<[u64; 2]> = other
             .outs
-            .chunks_exact(2)
-            .chain(self.outs.chunks_exact(2))
-            .map(|w| [w[0], w[1]])
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .chain(self.outs.as_chunks::<2>().0)
+            .copied()
             .collect();
         outs.sort_unstable();
         outs.dedup();

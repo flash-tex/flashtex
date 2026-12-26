@@ -1908,8 +1908,13 @@ impl Obs {
                                 Some(k) => {
                                     let lines =
                                         Some(line_barrier.as_ref().map_or(k, |b| b.0.min(k)));
-                                    match self.rerun_point(g, old, o.effects_len, written_idx, lines)
-                                    {
+                                    match self.rerun_point(
+                                        g,
+                                        old,
+                                        o.effects_len,
+                                        written_idx,
+                                        lines,
+                                    ) {
                                         Some(m) => {
                                             let ids = g.pending_ids();
                                             let pos =
@@ -2478,7 +2483,9 @@ impl Obs {
             .iter()
             .map(|(n, m)| {
                 let v = match m {
-                    crate::readset::Meaning::Macro { toks, .. } => crate::auxread::digits_value(toks),
+                    crate::readset::Meaning::Macro { toks, .. } => {
+                        crate::auxread::digits_value(toks)
+                    }
                     _ => None,
                 };
                 (n.key(), v)
@@ -2713,24 +2720,7 @@ fn aux_exempt(
     }
     differ.sort_unstable();
     differ.dedup();
-    // (the old run's very next interval reads one: no page can be kept,
-    // and the meanings below are not worth building; a book's labels)
     differ.retain(|&p| g.host.ax.has(p));
-    if let Some(id) = old_id.filter(|_| !differ.is_empty()) {
-        let recs = g.pending_lines();
-        if let Some(at) = recs.iter().position(|(i, _)| *i == id) {
-            let new_vals: HashMap<u64, Option<i64>> = differ
-                .iter()
-                .map(|&p| (crate::readset::name_key_of(g, p), g.ax_live_digits(p)))
-                .collect();
-            if crate::auxread::first_read(&recs, at, &new_vals) == Some(at + 1) {
-                return Err(format!(
-                    "changed .aux entries ({}): the old run reads one in its next interval",
-                    differ.len()
-                ));
-            }
-        }
-    }
     for p in differ {
         if !g.host.ax.has(p) || saved.contains(&p) {
             continue;
@@ -2754,6 +2744,23 @@ fn aux_exempt(
             if a == b {
                 slots.push(p);
                 patch.defs.push((n, mn));
+            }
+        }
+    }
+    // (the old run's very next interval reads one: no page can be kept;
+    // a book's labels, whose `\ref`s are on every page)
+    if let Some(id) = old_id.filter(|_| !slots.is_empty()) {
+        let recs = g.pending_lines();
+        if let Some(at) = recs.iter().position(|(i, _)| *i == id) {
+            let new_vals: HashMap<u64, Option<i64>> = slots
+                .iter()
+                .map(|&p| (crate::readset::name_key_of(g, p), g.ax_live_digits(p)))
+                .collect();
+            if crate::auxread::first_read(&recs, at, &new_vals) == Some(at + 1) {
+                return Err(format!(
+                    "changed .aux entries ({}): the old run reads one in its next interval",
+                    slots.len()
+                ));
             }
         }
     }
@@ -2867,7 +2874,9 @@ fn same_words_inner(
     }
     let words = crate::statediff::words(g, &d);
     // AUX-SHIFT (`Obs::aux_names`): the entries left out of the walk
-    let exempt: Vec<i32> = match AUX_REQ.with(|c| c.borrow().as_ref().map(|r| (r.old, r.marked.clone()))) {
+    let exempt: Vec<i32> = match AUX_REQ
+        .with(|c| c.borrow().as_ref().map(|r| (r.old, r.marked.clone())))
+    {
         Some((old_id, marked)) => {
             let (slots, patch) = aux_exempt(g, &d, &words, &marked, old_id)?;
             if std::env::var_os("FLASHTEX_AUX_SHIFT_DEBUG").is_some() && !patch.defs.is_empty() {
@@ -2881,7 +2890,7 @@ fn same_words_inner(
                         let seen = recs.iter().filter(|(_, r)| r.names.binary_search(&k).is_ok()).count();
                         let outs = recs
                             .iter()
-                            .filter(|(_, r)| r.outs.chunks_exact(2).any(|w| w[0] == k))
+                            .filter(|(_, r)| r.outs.as_chunks::<2>().0.iter().any(|w| w[0] == k))
                             .count();
                         let untracked = recs
                             .iter()

@@ -60,7 +60,9 @@ impl Host {
     /// The flagged slots.
     pub fn slots(&self) -> impl Iterator<Item = i32> + '_ {
         self.bits.iter().enumerate().flat_map(|(i, &w)| {
-            (0..64).filter(move |b| w & (1u64 << b) != 0).map(move |b| (i * 64 + b) as i32)
+            (0..64)
+                .filter(move |b| w & (1u64 << b) != 0)
+                .map(move |b| (i * 64 + b) as i32)
         })
     }
     /// Any name is flagged.
@@ -70,7 +72,11 @@ impl Host {
     #[inline(always)]
     pub fn has(&self, p: i32) -> bool {
         let p = p as usize;
-        self.on && self.bits.get(p >> 6).is_some_and(|w| w & (1 << (p & 63)) != 0)
+        self.on
+            && self
+                .bits
+                .get(p >> 6)
+                .is_some_and(|w| w & (1 << (p & 63)) != 0)
     }
     fn set(&mut self, p: i32) {
         let p = p as usize;
@@ -122,7 +128,7 @@ impl Out {
         Out {
             key: w[0],
             other: w[1] as u32 as i32,
-            rel: [b'<', b'=', b'>'][((w[1] >> 32) & 3).min(2) as usize],
+            rel: b"<=>"[((w[1] >> 32) & 3).min(2) as usize],
             right: (w[1] >> 34) & 1 != 0,
             neg: (w[1] >> 35) & 1 != 0,
             answer: (w[1] >> 36) & 1 != 0,
@@ -282,7 +288,12 @@ pub fn put_back(mut notes: Vec<u64>, outs: Vec<u64>, start_gen: u64) {
         let s = &mut *s.borrow_mut();
         notes.append(&mut s.notes);
         s.notes = notes;
-        let mut o: Vec<Out> = outs.chunks_exact(2).map(|w| Out::unpack([w[0], w[1]])).collect();
+        let mut o: Vec<Out> = outs
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&w| Out::unpack(w))
+            .collect();
         o.append(&mut s.outs);
         s.outs = o;
         s.start_gen = start_gen;
@@ -330,14 +341,22 @@ pub fn flag_aux(g: &mut Globals, at: Option<crate::arena::CheckpointId>) {
     }
     names.sort_by_key(|x| (x.1, x.2));
     names.dedup_by_key(|x| x.1);
-    let gen = names.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, (_, k, p)| mix(h, *k, *p));
+    let gen = names
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, (_, k, p)| mix(h, *k, *p));
     let gen = if names.is_empty() { 0 } else { gen };
     if debug() {
-        eprintln!("[aux-shift] {} names flagged at the .aux close (set {gen:x})", names.len());
+        eprintln!(
+            "[aux-shift] {} names flagged at the .aux close (set {gen:x})",
+            names.len()
+        );
     }
     if gen != 0 {
         SETS.with(|s| {
-            s.borrow_mut().entry(gen).or_insert(Set { parent: 0, add: names });
+            s.borrow_mut().entry(gen).or_insert(Set {
+                parent: 0,
+                add: names,
+            });
         });
     }
     restore(g, gen);
@@ -409,7 +428,7 @@ pub fn first_read(
         .find(|(_, (_, r))| {
             !tracks(&r.gens, &keys)
                 || keys.iter().any(|k| r.names.binary_search(k).is_ok())
-                || r.outs.chunks_exact(2).any(|w| {
+                || r.outs.as_chunks::<2>().0.iter().any(|w| {
                     let o = Out::unpack([w[0], w[1]]);
                     match new.get(&o.key) {
                         None => false,
@@ -489,7 +508,7 @@ impl Globals {
 
     /// Slot `p`'s value as a digit macro in the live state (`digits_value`).
     pub(crate) fn ax_live_digits(&self, p: i32) -> Option<i64> {
-        let t = self.eqtb[(p - 1) as usize].hh_b0() as i32;
+        let t = self.eqtb[(p - 1) as usize].hh_b0();
         if !(k::call..=k::long_outer_call).contains(&t) {
             return None;
         }
@@ -515,7 +534,7 @@ impl Globals {
     /// nothing (`\tracingmacros`): the body's head, its digits' nodes and
     /// value.
     fn ax_digit_body(&self, p: i32) -> Option<(i32, Vec<i32>, i64)> {
-        let t = self.eqtb[(p - 1) as usize].hh_b0() as i32;
+        let t = self.eqtb[(p - 1) as usize].hh_b0();
         if !(k::call..=k::long_outer_call).contains(&t) {
             return None;
         }
@@ -570,8 +589,8 @@ impl Globals {
 
     /// `true` if the input level is the pending read's body.
     fn ax_ours(&self, l: &crate::generated::types::in_state_record, p: &Pend) -> bool {
-        l.state_field as i32 == k::token_list
-            && l.index_field as i32 == k::macro_
+        l.state_field == k::token_list
+            && l.index_field == k::macro_
             && l.start_field == p.head
             && l.name_field == p.slot
     }
@@ -597,8 +616,8 @@ impl Globals {
             // the body below, with the second next, or gone (one digit)
             q == 0
                 && p.backed.is_some_and(|b| b == ci.start_field)
-                && ci.state_field as i32 == k::token_list
-                && ci.index_field as i32 == k::backed_up
+                && ci.state_field == k::token_list
+                && ci.index_field == k::backed_up
                 && ci.loc_field == 0
                 && (after == 0
                     || (self.input_ptr > 0 && {
@@ -622,11 +641,17 @@ impl Globals {
             let n = p.nodes.len() as i32;
             s.last = match (kind, s.last) {
                 (1, _) if q == n && d == n && v == if negative { -p.value } else { p.value } => {
-                    Some(Tag { id: p.id, neg: negative, expr: false })
+                    Some(Tag {
+                        id: p.id,
+                        neg: negative,
+                        expr: false,
+                    })
                 }
-                (2, Some(t)) if t.expr && t.id == p.id => {
-                    Some(Tag { id: p.id, neg: t.neg != negative, expr: false })
-                }
+                (2, Some(t)) if t.expr && t.id == p.id => Some(Tag {
+                    id: p.id,
+                    neg: t.neg != negative,
+                    expr: false,
+                }),
                 _ => None,
             };
         })
@@ -662,8 +687,8 @@ impl Globals {
             let after = p.nodes.get(1).copied().unwrap_or(0);
             let ci = &self.cur_input;
             p.pre = self.cur_tok == self.mem[p.nodes[0] as usize].hh_lh()
-                && ci.state_field as i32 == k::token_list
-                && ci.index_field as i32 == k::macro_
+                && ci.state_field == k::token_list
+                && ci.index_field == k::macro_
                 && ci.start_field == p.head
                 && ci.name_field == p.slot
                 && ci.loc_field == after;
@@ -679,10 +704,7 @@ impl Globals {
                 return;
             };
             let ci = &self.cur_input;
-            if p.pre
-                && ci.state_field as i32 == k::token_list
-                && ci.index_field as i32 == k::backed_up
-            {
+            if p.pre && ci.state_field == k::token_list && ci.index_field == k::backed_up {
                 p.backed = Some(ci.start_field);
             }
             p.pre = false;
@@ -703,7 +725,11 @@ impl Globals {
                         && level == k::int_val
                         && v == if t < 0 { -p.value } else { p.value } =>
                 {
-                    Some(Tag { id: p.id, neg: t < 0, expr: true })
+                    Some(Tag {
+                        id: p.id,
+                        neg: t < 0,
+                        expr: true,
+                    })
                 }
                 _ => None,
             };
@@ -731,7 +757,14 @@ impl Globals {
                 0x3E => b'>',
                 _ => return true,
             };
-            let o = Out { key: p.key, neg: t < 0, rel, right, other, answer: b };
+            let o = Out {
+                key: p.key,
+                neg: t < 0,
+                rel,
+                right,
+                other,
+                answer: b,
+            };
             if o.answer_with(p.value) != b {
                 return true;
             }
@@ -766,7 +799,10 @@ impl Globals {
         if !hit || !self.rs_on || self.host.ax.has(p) {
             return;
         }
-        let Some(name) = crate::readset::View::live(self).ok().and_then(|v| v.name(p)) else {
+        let Some(name) = crate::readset::View::live(self)
+            .ok()
+            .and_then(|v| v.name(p))
+        else {
             return;
         };
         if !matches!(name, Name::Multi(_)) {
@@ -778,7 +814,10 @@ impl Globals {
             let gen = mix(s.gen, key, p);
             let parent = s.gen;
             SETS.with(|x| {
-                x.borrow_mut().entry(gen).or_insert(Set { parent, add: vec![(name, key, p)] });
+                x.borrow_mut().entry(gen).or_insert(Set {
+                    parent,
+                    add: vec![(name, key, p)],
+                });
             });
             s.gen = gen;
             gen

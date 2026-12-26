@@ -3812,7 +3812,11 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                 cells.push(q);
                 q = rh(mem(self, q));
             }
-            let cov = if old { &mut self.cov_o } else { &mut self.cov_n };
+            let cov = if old {
+                &mut self.cov_o
+            } else {
+                &mut self.cov_n
+            };
             for q in cells {
                 set(cov, q);
             }

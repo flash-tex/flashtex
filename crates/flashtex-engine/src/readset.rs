@@ -1054,11 +1054,7 @@ pub fn rebuild_seen_diff(g: &mut Globals) -> Vec<(u32, u8)> {
     let from = g.layer().rs.seg().min(events.len());
     let mut want = vec![0u8; n];
     for e in &events[from..] {
-        if e.p > 0
-            && (e.p as usize) < n
-            && name_key(g, e.p) == e.name
-            && !g.host.ax.has(e.p)
-        {
+        if e.p > 0 && (e.p as usize) < n && name_key(g, e.p) == e.name && !g.host.ax.has(e.p) {
             want[e.p as usize] = 1;
         }
     }

@@ -50,7 +50,7 @@ convergence again (RECONVERGE.md).
 ## 3. The journal (`changes/auxshift.ch`, `src/auxread.rs`)
 
 **Flagged names.** At the `.aux` close, the control sequences whose `eqtb` word the `.aux` read
-changed (multi-letter names; 2,980 on *Infinite Descent*). Then the target of every `\edef` or
+changed (multi-letter names). Then the target of every `\edef` or
 `\xdef` whose body saw a flagged name is flagged too (*derived*: `\PreviousTotalPages`). A set
 of flagged names has an id (a hash of names and slots); the sets live for the process (`SETS`),
 and the flagged slots are a bitmap outside the word space (`Globals::host.ax`), put back from
@@ -118,12 +118,28 @@ page 34 (a barrier there). With `FLASHTEX_AUX_SHIFT=0` no variant's second pass 
 
 ## 9. Effect (measured)
 
-See the PR for the tables (infdesc and ×2: two pages added near the end and removed; a first
-open of ×2).
+Release build, Mac, `flashtex-host iserve`; an edit adding two pages near the end of
+`book/latex/latex.tex` (`\clearpage\null\clearpage` twice), then its undo. Seconds per pass.
+Every compile's PDF, log and `.aux` equal a cold compile's of the same files.
+
+| Document, edit | before (pass 1, pass 2) | after (pass 1, pass 2) |
+|---|---|---|
+| infdesc (592 pages), add 2 pages | 0.33, 12.6 | 0.30, 0.39 |
+| infdesc, undo | 0.17, 12.6 | 0.27, 0.35 |
+| infdesc ×2 (1,152 pages), add 2 pages | 17.8, 41.4 | 17.7, 37.5 |
+| infdesc ×2, undo | 24.3, 43.3 | 19.7, 35.7 |
+
+On ×2 the second pass still typesets most of the second copy: its labels' pages move, and the
+`\ref`s on nearly every page see them (§10). A first open of ×2 is unchanged for the same
+reason: its third pass restarts at page 0 for 2,880 label entries, keeps the first 20 pages, and
+then finds a `\ref` of a moved label in nearly every interval.
 
 ## 10. Gaps
 
 - `\ifcase`, `\ifodd`, `\ifdim`, `\numexpr` with operators, and a digit macro typeset or written
   are seen.
-- A label's page typeset by `\pageref` is seen even where the page did not change.
+- A label's entry (`\r@...`: number, page, title, anchor) is one meaning: a `\ref` that uses
+  only the number sees the page too. On a book whose page count changed near the start, every
+  `\ref` after it is a barrier. Tracking which part of the body reaches the page would need the
+  journal to follow tokens through macro arguments (`\@firstoffive`).
 - `\def` bodies (scanned without expansion) see the names in them.
