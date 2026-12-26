@@ -268,6 +268,44 @@ final class EditorFoldingTests: XCTestCase {
         try check("nested by hand")
     }
 
+    /// #2766: on an article, `document` was the one outermost region, so
+    /// Fold All folded the whole body into one row and an editor scrolled
+    /// into the body went blank until `gg`. Fold All leaves `document` open
+    /// and folds its sections, and the viewport moves to the header of the
+    /// fold that now holds the text it showed.
+    func testFoldAllOnAnArticleFoldsSectionsAndKeepsTheViewportOnText() throws {
+        HostedWindowSupport.prepare()
+        let window = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled])
+        let scroll = CompletingTextView.scrollable()
+        scroll.frame = window.contentView!.bounds
+        window.contentView = scroll
+        let tv = try XCTUnwrap(scroll.documentView as? CompletingTextView)
+        tv.isRichText = false
+        tv.installFolding()
+        var text = "\\documentclass{article}\n\\begin{document}\n"
+        for i in 1...300 {
+            text += "\\section{S\(i)}\nProse \(i).\n\\begin{itemize}\n\\item a\n\\end{itemize}\n\\begin{equation}\nx=\(i)\n\\end{equation}\n\n"
+        }
+        text += "\\end{document}\n"
+        tv.string = text
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        let ns = text as NSString
+        let lm = try XCTUnwrap(tv.layoutManager)
+        lm.ensureLayout(for: tv.textContainer!)
+        let target = ns.range(of: "Prose 200.").location
+        tv.scroll(NSPoint(x: 0, y: lm.lineFragmentRect(forGlyphAt: lm.glyphIndexForCharacter(at: target), effectiveRange: nil).minY))
+        XCTAssertGreaterThan(tv.visibleRect.minY, 1000, "scrolled into the body")
+
+        tv.foldAll(nil)
+        XCTAssertFalse(tv.folds.folds.contains { $0.kind == .environment("document") }, "document stays open")
+        XCTAssertEqual(tv.folds.folds.count, 300, "one fold per section")
+        lm.ensureLayout(for: tv.textContainer!)
+        let top = try XCTUnwrap(tv.topVisibleCharacter(), "text is laid out at the top of the viewport")
+        XCTAssertFalse(tv.folds.isHidden(top), "the viewport shows text, not a hidden range")
+        XCTAssertTrue(ns.substring(from: top).hasPrefix("\\section{S200}"), "the viewport moved to the fold holding what it showed")
+    }
+
     func testKeystrokeWithNoFoldsDoesNotRescanRegions() {
         let text = "\\begin{a}\nbody\n\\end{a}\nplain" as NSString
         let store = EditorFoldStore()
