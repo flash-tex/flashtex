@@ -655,9 +655,17 @@ pub struct Doc {
     pub dev_fonts: std::collections::HashSet<DevFont>,
     /// spc_dvips.c's PSTricks state.
     pub pst: super::pst::State,
+    /// spc_tpic.c's state.
+    pub tpic: super::tpic::State,
     /// specials.c's `pt_fixee`: the points `x:` transformations fix, a
     /// stack `x:gsave` and `x:grestore` push and pop (empty: (0, 0)).
     pub fixed_points: Vec<(f64, f64)>,
+    /// spc_xtx.c's `scaleFactors`: by `x:bscale`, the factors its
+    /// `x:escale` undoes. The slots outlive `scale_depth`, the entries in
+    /// use (`scaleFactorCount + 1`): a `x:bscale` that fails still takes
+    /// one and leaves what it held.
+    pub scale_factors: Vec<(f64, f64)>,
+    pub scale_depth: usize,
 }
 
 /// A pdfdev.c device font: `pdf_dev_locate_font`'s name (a native font's
@@ -705,6 +713,8 @@ impl Doc {
             color_spots,
             color_base_spot,
             tracking,
+            scale_factors,
+            scale_depth,
             phantom,
             html_anchor,
             html_base,
@@ -729,6 +739,7 @@ impl Doc {
             dev_fonts,
             version_asked,
             pst,
+            tpic,
             fixed_points,
             mps_colors,
         } = self;
@@ -781,6 +792,8 @@ impl Doc {
             color_spots,
             color_base_spot,
             tracking,
+            scale_factors,
+            scale_depth,
             phantom,
             html_anchor,
             html_base,
@@ -802,6 +815,7 @@ impl Doc {
             dev_fonts,
             version_asked,
             pst,
+            tpic,
             fixed_points,
             mps_colors
         );
