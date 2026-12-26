@@ -211,19 +211,6 @@ enum EditorNavigation {
             }
             return (span, out)
         }
-        /// `caret` (UTF-16, before the edit) after the renames: moved by the
-        /// length change of each occurrence before it; inside an occurrence,
-        /// at the same offset in its new name (clamped).
-        func caretAfter(_ caret: Int) -> Int {
-            let delta = (replacement as NSString).length
-            var shift = 0
-            for r in ranges {
-                if caret < r.location { break }
-                if caret < NSMaxRange(r) { return r.location + shift + min(caret - r.location, delta) }
-                shift += delta - r.length
-            }
-            return caret + shift
-        }
 
         func applied(to text: NSString) -> String? {
             guard let g = grouped(in: text) else { return nil }

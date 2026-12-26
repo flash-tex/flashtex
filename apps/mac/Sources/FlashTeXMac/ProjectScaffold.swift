@@ -720,42 +720,6 @@ extension ProjectDocuments {
         return noteDelete(.trashed(path: path))
     }
 
-    // MARK: reviewed edits, one document at a time
-
-    /// Posts `edits` to the editor one document at a time: the first one
-    /// after switching to its document, the next after the editor reports
-    /// the previous one applied (or refused — then the rest are dropped and
-    /// the status says which document still holds the old reference).
-    func applyReferenceEdits(_ edits: [ReferenceRewrite.DocumentEdit]) {
-        // The active document first, so the visible buffer changes at once.
-        let ordered = edits.sorted { a, _ in a.path == model.activePath }
-        applyNext(ordered)
-    }
-
-    private func applyNext(_ edits: [ReferenceRewrite.DocumentEdit]) {
-        guard let edit = edits.first else { return }
-        let rest = Array(edits.dropFirst())
-        if model.activePath != edit.path {
-            if case .refused(let why) = switchDocument(to: edit.path) {
-                noteStatus("reference rewrite in \(edit.path) not applied: \(why)"); return
-            }
-        }
-        // Posted with the switch, never later: the editor applies it once it
-        // shows this document, and no other switch can come in between.
-        postReferenceEdit(edit, then: rest)
-    }
-
-    private func postReferenceEdit(_ edit: ReferenceRewrite.DocumentEdit, then rest: [ReferenceRewrite.DocumentEdit]) {
-        guard let doc = model.documents.first(where: { $0.path == edit.path }),
-              let r = doc.text.rangeOfUTF8(start: edit.byteRange.lowerBound, end: edit.byteRange.upperBound),
-              String(doc.text[r]).sameBytes(as: edit.before) else {
-            noteStatus("reference rewrite in \(edit.path) not applied: the text changed"); return
-        }
-        model.pendingEdit = .init(path: edit.path, nsRange: NSRange(r, in: doc.text), text: edit.text,
-                                  token: model.nextEditToken(), revision: model.editorRevision)
-        if !rest.isEmpty { afterPendingEdit { [weak self] in self?.applyNext(rest) } }
-    }
-
     /// Runs `action` once the editor has consumed the current `pendingEdit`
     /// (applied or refused). Observation-based, so no polling.
     func afterPendingEdit(_ action: @escaping @MainActor () -> Void) {
