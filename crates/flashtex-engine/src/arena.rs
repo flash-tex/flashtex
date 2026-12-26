@@ -4327,6 +4327,7 @@ impl Arena {
             differing: Vec::new(),
             old_at: ChunkMap::default(),
             _bufs: (old_buf, r_buf),
+            table: Default::default(),
         };
         for c in cand {
             let live = core.chunk_ptr(c as usize) as *const u64;
@@ -4502,20 +4503,29 @@ pub struct ChunkDiff {
     old_at: ChunkMap<*const u64>,
     /// Where `old_at` points.
     _bufs: (Vec<u64>, Vec<u64>),
+    /// [`table`](Self::table), made once: the convergence test reads the
+    /// old state through it twice (the free lists, `incr::drop_free_mem`,
+    /// and the structural comparison, `iso::Old`), and each making of it
+    /// was 5 M instructions (a pointer per 1 KB chunk of the space, 4 MB,
+    /// freshly allocated).
+    table: std::cell::OnceCell<Vec<*const u64>>,
 }
 
 impl ChunkDiff {
     /// Where each chunk of the old run's space is (`old_word`'s answer for
-    /// a whole chunk), indexed by chunk.
-    pub fn table(&self, a: &Arena) -> Vec<*const u64> {
-        let core = a.core();
-        let mut t: Vec<*const u64> = (0..core.nchunks)
-            .map(|c| core.chunk_ptr(c) as *const u64)
-            .collect();
-        for (&c, &p) in &self.old_at {
-            t[c as usize] = p;
-        }
-        t
+    /// a whole chunk), indexed by chunk. `a` is the arena the diff was made
+    /// in (its chunks do not move while it lives).
+    pub fn table(&self, a: &Arena) -> &[*const u64] {
+        self.table.get_or_init(|| {
+            let core = a.core();
+            let mut t: Vec<*const u64> = (0..core.nchunks)
+                .map(|c| core.chunk_ptr(c) as *const u64)
+                .collect();
+            for (&c, &p) in &self.old_at {
+                t[c as usize] = p;
+            }
+            t
+        })
     }
 
     /// Every chunk either run wrote since the restore target (the chunks
@@ -4551,7 +4561,7 @@ impl ChunkDiff {
 
 /// [`ChunkDiff::old_words`].
 pub struct OldWords<'a> {
-    table: Vec<*const u64>,
+    table: &'a [*const u64],
     d: &'a ChunkDiff,
     a: &'a Arena,
 }
