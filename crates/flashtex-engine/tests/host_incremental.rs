@@ -9145,3 +9145,110 @@ fn a_font_grown_by_a_parameter_read_has_another_version() {
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// A font that is really missing: kpathsea runs mktextfm for it in every
+/// compile, as TeX Live does, and it makes nothing while the trees it
+/// searches are as they were. The failed lookup is an input, not an
+/// external effect: an edit on page 4 restarts from a checkpoint (it ran
+/// from the format each time, mktextfm included, while the lookup was a
+/// barrier). The font put in the project afterwards is found by the next
+/// compile. Each compile equals a scratch compile.
+#[test]
+fn a_missing_font_mktextfm_cannot_make_is_no_barrier() {
+    let Some(bin) = find_texlive_bin() else {
+        common::no_texlive();
+        return;
+    };
+    let base = common::fresh_dir("flashtex-host-missing-font");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let mut doc = String::from(
+        "\\documentclass{article}\n\\font\\missing=Prob3xFoo\n\\begin{document}\n{\\missing A}\n",
+    );
+    for i in 1..=6 {
+        doc.push_str(&format!("Page {i} text.\n\n\\newpage\n"));
+    }
+    doc.push_str("\\end{document}\n");
+    let main = "main.tex";
+    std::fs::write(proj.join(main), &doc).unwrap();
+    let host = start_host("missfont");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert_eq!(o.done.str_field("mode"), Some("cold"), "{:?}", o.done);
+    let log = std::fs::read_to_string(out.join("main.log")).unwrap();
+    assert!(
+        log.contains("not loadable: Metric (TFM) file not found"),
+        "{log}"
+    );
+    let mut text = doc.clone();
+    // the number of page 4's text, `old`, replaced by `new`
+    let edit =
+        |id: i64, c: &mut Client, view: &mut View, text: &mut String, old: &str, new: &str| {
+            let at = text.find(&format!("Page {old} text")).unwrap() + 5;
+            text.replace_range(at..at + old.len(), new);
+            let mut r = req(id, &proj, &out, main);
+            r.edits = vec![Edit {
+                path: main.into(),
+                offset: at as u64,
+                delete: old.len() as u64,
+                insert: new.into(),
+            }];
+            compile(c, view, &r)
+        };
+    let o = edit(2, &mut c, &mut view, &mut text, "4", "IV");
+    // (one pass from page 3, as without the font; with the lookup a
+    // barrier: the first pass from the preamble, then four from the
+    // format, 30 pages, 20 s in a debug build)
+    let modes = o.done.get("pass_modes").and_then(Json::as_array);
+    assert_eq!(
+        modes.map(|m| m.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()),
+        Some(vec!["incremental"]),
+        "{}",
+        o.done
+    );
+    assert_eq!(
+        o.done.get("restart_preamble").and_then(Json::as_bool),
+        Some(false),
+        "{}",
+        o.done
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "2");
+    compare_with_scratch(
+        &host.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        main,
+        "after the edit",
+    );
+    // The font appears: the next compile finds it.
+    let tfm = Command::new(bin.join("kpsewhich"))
+        .arg("cmr10.tfm")
+        .output()
+        .unwrap();
+    let tfm = String::from_utf8_lossy(&tfm.stdout).trim().to_string();
+    std::fs::copy(&tfm, proj.join("Prob3xFoo.tfm")).unwrap();
+    edit(3, &mut c, &mut view, &mut text, "IV", "four");
+    // (found: a TFM with no glyphs, for which mktexpk then fails, as
+    // pdfTeX's "Font Prob3xFoo at 600 not found")
+    let log = std::fs::read_to_string(out.join("main.log")).unwrap();
+    assert!(!log.contains("not loadable"), "{log}");
+    assert!(log.contains("Font Prob3xFoo at 600 not found"), "{log}");
+    let (p3, o3) = snapshot(&base, &proj, &out, "3");
+    compare_with_scratch(
+        &host.1,
+        &view,
+        &proj,
+        &out,
+        &p3,
+        &o3,
+        main,
+        "after the install",
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}

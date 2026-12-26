@@ -5621,3 +5621,96 @@ fn a_settled_export_is_the_whole_build() {
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A font that is really missing, in Unicode mode: kpathsea runs mktextfm
+/// for it in every compile, as TeX Live does, and it makes nothing while
+/// the trees it searches are as they were. The failed lookup is an input,
+/// not an external effect, so an edit on the last page goes on from a page
+/// (it ran from the format each time, mktextfm included, while the lookup
+/// was a barrier); the font put in the project afterwards is found by the
+/// next compile, as by compiles in processes of their own (the oracle,
+/// `FLASHTEX_UNICODE_INPROCESS=0`).
+#[test]
+fn a_missing_font_mktextfm_cannot_make_is_no_barrier() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("missfont");
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let mut body = String::from("{\\missing A}\n\n");
+    for i in 1..=4 {
+        body.push_str(&format!("\\section{{Part {i}}}\n"));
+        for _ in 0..8 {
+            body.push_str(&para.repeat(3));
+            body.push_str("\n\n");
+        }
+    }
+    let doc = format!(
+        "\\documentclass{{article}}\n\\font\\missing=Prob3xFoo\n\\begin{{document}}\n{body}The end.\n\\end{{document}}\n"
+    );
+    let edited = doc.replace("The end.", "The very end.");
+    let bin = flashtex_engine::resolver::find_texlive_bin().unwrap();
+    let tfm = Command::new(bin.join("kpsewhich"))
+        .arg("cmr10.tfm")
+        .output()
+        .unwrap();
+    let tfm = String::from_utf8_lossy(&tfm.stdout).trim().to_string();
+    type Out = (String, Option<String>, Vec<Vec<u8>>);
+    let run = |tag: &str, envs: &[(&str, &str)]| -> Vec<Out> {
+        let sub = dir.join(tag);
+        std::fs::create_dir_all(&sub).unwrap();
+        let (proj, out) = project(&sub, &doc);
+        let mut e = vec![("FLASHTEX_PIN_CLOCK", "1760000000.5")];
+        e.extend_from_slice(envs);
+        let h = start_with(&sub, &e, &sub.join("host.err"));
+        let mut c = Client::connect(&h.sock).unwrap();
+        let mut outs = vec![];
+        for (i, text) in [&doc, &edited, &edited, &doc].into_iter().enumerate() {
+            if i == 2 {
+                std::fs::copy(&tfm, proj.join("Prob3xFoo.tfm")).unwrap();
+            }
+            let id = i as i64 + 1;
+            let mut r = request(id, &proj, &out);
+            r.buffers = vec![("main.tex".into(), text.clone())];
+            c.compile(&r).unwrap();
+            let (ev, done) = events(&mut c, id);
+            let starts = done
+                .get("starts")
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .unwrap_or_default();
+            let pages = ev
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Page(p) => Some(p.encode()),
+                    _ => None,
+                })
+                .collect();
+            outs.push((starts, done.str_field("status").map(String::from), pages));
+        }
+        c.bye().unwrap();
+        drop(h);
+        outs
+    };
+    let own = run("own", &[("FLASHTEX_UNICODE_INPROCESS", "0")]);
+    let got = run("resident", &[]);
+    // the oracle: the font found once installed (its glyph on page 1)
+    assert!(
+        own[1].2[0] != own[2].2[0],
+        "the installed font changed nothing"
+    );
+    // the edit went on from a page, the failed lookup no barrier
+    assert!(got[1].0.starts_with("page"), "{:?}", got[1].0);
+    for (i, (a, b)) in got.iter().zip(&own).enumerate() {
+        assert_eq!(a.1, b.1, "compile {}: the status ({})", i + 1, a.0);
+        assert!(a.2 == b.2, "compile {}: the pages differ ({})", i + 1, a.0);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

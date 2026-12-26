@@ -2603,6 +2603,16 @@ pub fn getc(f: &mut ByteFile) -> i32 {
 
 /// `kpse_find_file(name, format, must_exist)` as web2c's `open_input` asks
 /// it; a file an mktex script made is recorded as an external effect.
+///
+/// A script that ran and made nothing (a font that is really missing:
+/// mktextfm finds no METAFONT source) is no external effect: TeX Live runs
+/// it again in every compile, and it makes nothing again while the trees
+/// it searched are as they were. The lookup is an input like any lookup
+/// that finds nothing, depending on the directories its search and the
+/// script's own lookups list (`FileResolver::lookup_dirs`): a font
+/// installed later changes one of them, and the next compile looks again.
+/// As an effect it was a barrier, and every compile of a document naming
+/// such a font ran from the start, mktextfm included.
 fn resolve_ex(name: &str, format: Format, must_exist: bool) -> Option<String> {
     // Confined: a refused name is not even looked up (no mktex script runs
     // for it), and is noted (`\pdfobj file`, `\font`, a map line's font
@@ -2612,8 +2622,9 @@ fn resolve_ex(name: &str, format: Format, must_exist: bool) -> Option<String> {
         return None;
     }
     let (found, made, deps) = with_resolver(|r| {
-        let (found, made) = r.find_ex(name, format, must_exist);
+        let (found, ran) = r.find_ex(name, format, must_exist);
         // (a file an mktex script made is a barrier: nothing to depend on)
+        let made = ran && found.is_some();
         let deps = (recording_reads() && !made)
             .then(|| r.lookup_dirs(name, format, Some(must_exist), found.as_deref()));
         (found, made, deps)

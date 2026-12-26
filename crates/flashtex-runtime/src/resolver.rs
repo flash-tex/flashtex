@@ -120,8 +120,10 @@ pub trait FileResolver: Send {
     /// calls it: with `must_exist`, kpathsea also searches the disk beyond
     /// `ls-R` and may run an mktex script (`mktextfm`). The flag says
     /// whether a script ran: it made the file, or it made nothing and
-    /// kpathsea noted the name in `missfont.log`. Either is an external
-    /// effect a later run cannot skip (no memo, no proof, a barrier).
+    /// kpathsea noted the name in `missfont.log`. A file made is an
+    /// external effect a later run cannot skip (no memo, no proof, a
+    /// barrier); nothing made is an input like any lookup that finds
+    /// nothing, for a TFM whose script's own lookups `lookup_dirs` lists.
     fn find_ex(
         &mut self,
         name: &str,
@@ -1699,10 +1701,10 @@ mod kpse {
             }
             let f = *self.formats.get(&format).ok_or("a format kpathsea lacks")?;
             // SAFETY: the live instance; the shim only reads it.
-            if found.is_none()
+            let script = found.is_none()
                 && must_exist == Some(true)
-                && unsafe { flashtex_kpse_make_enabled(self.k, f) } != 0
-            {
+                && unsafe { flashtex_kpse_make_enabled(self.k, f) } != 0;
+            if script && format != Format::Tfm {
                 return Err("not found where an mktex script may run");
             }
             let (rel, base) = match name.rfind('/') {
@@ -1731,6 +1733,9 @@ mod kpse {
                 db_dirs,
                 ..LookupDirs::default()
             };
+            if script {
+                self.mktextfm_dirs(base, &mut out)?;
+            }
             if super::kpse_absolute(name) {
                 // opened as given, never along the path
                 out.add(if rel.is_empty() { "/" } else { rel })?;
@@ -1780,6 +1785,64 @@ mod kpse {
                 }
             }
             Ok(out)
+        }
+    }
+
+    impl KpathseaResolver {
+        /// What a TFM lookup that ran mktextfm and found nothing depends on
+        /// besides its own directories: where the script's own lookups
+        /// would find a source to make the font from. mktextfm runs
+        /// `hbf2gf -t NAME` (a subfont's `.cfg`, along `misc fonts`) and
+        /// METAFONT on `NAME` (`NAME.mf`, along `mf`), whose lookup runs
+        /// mktexmf, which looks for `b-ROOT.mf`, `ROOT.mf`, `cscode.mf` or
+        /// `XXcodes.mf` (ROOT: NAME less its trailing digits; XX: its first
+        /// two letters). Those names join `out`'s tries, and the two
+        /// formats' directories its listed ones (the trees read through
+        /// ls-R only, `!!`, change with their ls-R, which kpathsea reads
+        /// once per process): while none of them shows one of the names,
+        /// the script makes nothing again, so the lookup is no external
+        /// effect but an input, as a lookup of a missing `.sty` is.
+        fn mktextfm_dirs(&mut self, base: &str, out: &mut LookupDirs) -> Result<(), &'static str> {
+            let base = base.strip_suffix(".tfm").unwrap_or(base);
+            let root = base.trim_end_matches(|c: char| c.is_ascii_digit());
+            let two: String = base.chars().take(2).collect();
+            let sub: String = base
+                .chars()
+                .take(base.chars().count().saturating_sub(2))
+                .collect();
+            let mut names = vec![
+                base.to_string(),
+                format!("{base}.mf"),
+                format!("b-{root}.mf"),
+                format!("{root}.mf"),
+                "cscode.mf".to_string(),
+                format!("{two}codes.mf"),
+                format!("{base}.cfg"),
+                format!("{sub}.cfg"),
+            ];
+            names.retain(|n| !out.tries.contains(n));
+            names.sort();
+            names.dedup();
+            out.tries.extend(names);
+            for kind in ["mf", "misc fonts"] {
+                let k = CString::new(kind).expect("no NUL");
+                // SAFETY: the live instance and a NUL-terminated string.
+                let f = unsafe { flashtex_kpse_format(self.k, k.as_ptr()) };
+                if f < 0 {
+                    return Err("a format mktextfm searches is unknown");
+                }
+                // SAFETY: the live instance; the list is freed by `list`.
+                let dirs = self
+                    .list(unsafe { flashtex_kpse_search_dirs(self.k, f, std::ptr::null()) })
+                    .ok_or("the directories mktextfm searches are not known")?;
+                for d in dirs {
+                    out.add(match d.trim_end_matches('/') {
+                        "" => "/",
+                        t => t,
+                    })?;
+                }
+            }
+            Ok(())
         }
     }
 
