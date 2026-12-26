@@ -83,7 +83,7 @@ final class ShellSnapshotTests: XCTestCase {
     func testSettings() {
         let model = DesignFixtures.project()
         assertSurfaceBothAppearances(SettingsRootView().environment(model), named: "settings",
-                                     size: CGSize(width: 500, height: 720), settle: 0.5)
+                                     size: DS.Layout.settingsIdealSize, settle: 0.5)
     }
 
     func testCommandPalette() {

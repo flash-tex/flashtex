@@ -327,10 +327,8 @@ final class EditorThemeTests: XCTestCase {
         func controls(_ v: NSView) -> [NSControl] { (v as? NSControl).map { [$0] } ?? [] + v.subviews.flatMap(controls) }
         let found = controls(host)
         XCTAssertTrue(found.contains { $0 is NSPopUpButton }, "the theme picker")
-        XCTAssertTrue(found.contains { $0 is NSSlider }, "line height")
         let kinds = found.map { String(describing: type(of: $0)) }
         XCTAssertEqual(kinds.filter { $0.contains("ColorWell") }.count, EditorColorTheme.Role.chromeRoles.count, "one colour well per chrome role: \(kinds)")
-        XCTAssertEqual(kinds.filter { $0.contains("Switch") }.count, 4, "ligatures, line numbers, current line, invisibles: \(kinds)")
         XCTAssertTrue(kinds.contains { $0.contains("SegmentedControl") }, "the light/dark preview switch")
         p.codeThemeID = "nord"
         p.showInvisibles = true

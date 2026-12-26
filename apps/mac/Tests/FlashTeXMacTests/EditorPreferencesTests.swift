@@ -293,7 +293,6 @@ final class EditorPreferencesTests: XCTestCase {
         p.fontSize = 16
         p.tabWidth = 8
         p.lineWrapping = false
-        p.appearance = .dark
         p.apply(to: tv)
 
         XCTAssertEqual(tv.font?.familyName, monoFamily)
@@ -322,21 +321,14 @@ final class EditorPreferencesTests: XCTestCase {
         XCTAssertTrue(scroll.hasHorizontalScroller)
         XCTAssertEqual(tv.textContainer!.containerSize.width, CGFloat.greatestFiniteMagnitude)
 
-        XCTAssertEqual(scroll.appearance?.name, .darkAqua)
-        XCTAssertEqual(tv.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), .darkAqua)
-
-        // Back to wrapping and the system appearance.
+        // Back to wrapping.
         p.lineWrapping = true
-        p.appearance = .system
         p.apply(to: tv)
         XCTAssertTrue(tv.textContainer!.widthTracksTextView)
         XCTAssertFalse(tv.isHorizontallyResizable)
         XCTAssertFalse(scroll.hasHorizontalScroller)
         XCTAssertEqual(tv.textContainer!.containerSize.width, scroll.contentView.bounds.width)
-        XCTAssertNil(scroll.appearance)
-        p.appearance = .light
-        p.apply(to: tv)
-        XCTAssertEqual(scroll.appearance?.name, .aqua)
+        XCTAssertNil(scroll.appearance, "the whole app follows the setting, not the editor alone")
     }
 
     func testApplyDoesNotChangeTextUndoOrTemporaryAttributes() {
@@ -375,7 +367,7 @@ final class EditorPreferencesTests: XCTestCase {
         p.appearance = .dark
         p.apply(to: tv)
         XCTAssertFalse(tv.textContainer!.widthTracksTextView)
-        XCTAssertEqual(tv.appearance?.name, .darkAqua)
+        XCTAssertNil(tv.appearance)
         XCTAssertEqual(tv.font, p.font)
     }
 
@@ -432,7 +424,7 @@ final class EditorPreferencesTests: XCTestCase {
 
     func testSettingsViewHostsAndReflectsChanges() {
         let p = EditorPreferences(defaults: defaults)
-        let host = NSHostingView(rootView: EditorPreferencesView(preferences: p))
+        let host = NSHostingView(rootView: SettingsPaneView(pane: .editor, preferences: p))
         host.frame = NSRect(x: 0, y: 0, width: 480, height: 600)
         HostedWindowSupport.prepare() // non-activating: hosted windows must never pull the app forward
         let window = HostedWindowSupport.window(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
@@ -461,7 +453,7 @@ final class EditorPreferencesTests: XCTestCase {
         }
         let p = EditorPreferences(defaults: defaults)
         p.fontFamily = monoFamily; p.fontSize = 15; p.tabWidth = 2; p.appearance = .dark
-        let host = NSHostingView(rootView: EditorPreferencesView(preferences: p))
+        let host = NSHostingView(rootView: SettingsPaneView(pane: .editor, preferences: p))
         host.frame = NSRect(x: 0, y: 0, width: 480, height: 660)
         HostedWindowSupport.prepare() // non-activating: hosted windows must never pull the app forward
         let window = HostedWindowSupport.window(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)

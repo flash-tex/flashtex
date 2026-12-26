@@ -382,14 +382,14 @@ final class CommandTableTests: XCTestCase {
         XCTAssertEqual(PanelFocusOrder.helpLines.count, 2)
         XCTAssertTrue(PanelFocusOrder.helpLines[1].hasPrefix("Nearby Companion (⌘⇧N): opens with focus on Show Pairing Code (Return)"), PanelFocusOrder.helpLines[1])
         XCTAssertTrue(PanelFocusOrder.helpLines[1].contains("Advertise on the local network (switch) → "), PanelFocusOrder.helpLines[1])
-        XCTAssertTrue(PanelFocusOrder.helpLines[0].hasPrefix("Settings (⌘,): opens with focus on the font family pop-up. Tab order: Editor font family → "))
+        XCTAssertTrue(PanelFocusOrder.helpLines[0].hasPrefix("Settings (⌘,): opens with focus on the search field; the list of panes follows, then the selected pane. Tab order: Panes → "))
     }
 
     /// The text of the panel's SwiftUI view declarations: from the first view
     /// struct to the file's scene/commands types (which wire menu items, not
     /// panel controls).
     static func viewBody(of panel: PanelFocusOrder.Panel, in text: String) -> String {
-        let starts = ["struct EditorPreferencesView", "struct NearbyView"]
+        let starts = ["struct SettingsRootView", "struct NearbyView"]
         guard let start = starts.compactMap({ text.range(of: $0)?.lowerBound }).min() else { return text }
         let rest = text[start...]
         let end = rest.range(of: ": Scene {")?.lowerBound ?? rest.range(of: ": Commands {")?.lowerBound ?? rest.endIndex
