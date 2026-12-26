@@ -43,7 +43,12 @@ fn a_btrans_that_does_not_read_saves_nothing() {
         .pages()
         .unwrap()
         .into_iter()
-        .map(|p| String::from_utf8(pdf.page_content(p).unwrap()).unwrap().trim().to_string())
+        .map(|p| {
+            String::from_utf8(pdf.page_content(p).unwrap())
+                .unwrap()
+                .trim()
+                .to_string()
+        })
         .collect();
     assert_eq!(pages, [BAD, BAD, BAD, GOOD]);
 }

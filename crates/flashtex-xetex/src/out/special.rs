@@ -1236,7 +1236,8 @@ impl<M: Metrics> Builder<'_, M> {
                 let t = read_dims(&mut p);
                 let ti = t.info();
                 if t.bad || ti.error {
-                    self.doc.diag(format!("bad transformation in `pdf:{}'", lossy(r)));
+                    self.doc
+                        .diag(format!("bad transformation in `pdf:{}'", lossy(r)));
                     return;
                 }
                 let (_, (cx, cy)) = self.dpx_point();
