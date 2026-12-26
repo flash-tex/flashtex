@@ -1750,6 +1750,76 @@ fn an_s0_saved_after_a_keystroke_is_the_one_saved_at_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Lane mem-1: a fresh run's zero pages (tables `initialize` cleared that
+/// the format leaves empty, about 80 MB of a xeCJK report) are given back
+/// after the S₀ save the run asks for, not before it: the save reads every
+/// chunk the run wrote, and on macOS reading a page given back maps a
+/// fresh zeroed page into the process again, so the save brought them all
+/// back until the host ended. The space's resident bytes after the save
+/// (the next run's `[memstat]` line) are below those right after the fresh
+/// run.
+#[test]
+fn a_fresh_runs_zero_pages_stay_given_back_after_the_s0_save() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("zeropages");
+    let doc = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\n\\section{One}\\label{one}\nSome words, ffi. See section~\\ref{one}.\n\n\\end{document}\n";
+    let (proj, out) = project(&dir, doc);
+    let cache = dir.join("cache");
+    let cache_s = cache.to_string_lossy().into_owned();
+    let err = dir.join("h.err");
+    let h = start_with(
+        &dir,
+        &[
+            ("FLASHTEX_S0_CACHE", cache_s.as_str()),
+            ("FLASHTEX_UNICODE_MEMSTAT", "1"),
+        ],
+        &err,
+    );
+    let log = || std::fs::read_to_string(&err).unwrap_or_default();
+    // the space's resident bytes in each `[memstat]` line after a run
+    let resident = |log: &str| -> Vec<u64> {
+        log.lines()
+            .filter(|l| l.starts_with("[memstat] pages="))
+            .filter_map(|l| {
+                l.split_whitespace()
+                    .find_map(|w| w.strip_prefix("space_resident="))
+                    .and_then(|v| v.parse().ok())
+            })
+            .collect()
+    };
+    let mut c = Client::connect(&h.sock).unwrap();
+    c.compile(&request(1, &proj, &out)).unwrap();
+    let (_, done) = events(&mut c, 1);
+    assert_eq!(done.str_field("status"), Some("ok"), "{done}");
+    let t = Instant::now();
+    while !(log().contains("\"saved_s0\"") && log().contains("zero pages given back")) {
+        assert!(
+            t.elapsed() < Duration::from_secs(120),
+            "no save and give-back: {}",
+            log()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    c.compile(&request(2, &proj, &out)).unwrap();
+    let (_, done) = events(&mut c, 2);
+    assert_eq!(done.str_field("status"), Some("ok"), "{done}");
+    c.bye().unwrap();
+    drop(h);
+    let r = resident(&log());
+    assert!(r.len() >= 2, "two [memstat] lines: {}", log());
+    assert!(
+        r[r.len() - 1] < r[0],
+        "the space's resident bytes after the S0 save ({}) are not below those after the fresh run ({}): {}",
+        r[r.len() - 1],
+        r[0],
+        log()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Page checkpoints (`crate::ckpt::PageCk`): an edit on a document's last
 /// page restarts after the pages before it, which are sent again from the
 /// checkpoint (`DONE.starts` `page`); an edit on its first page goes on
