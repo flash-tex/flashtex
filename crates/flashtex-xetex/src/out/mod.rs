@@ -31,6 +31,7 @@
 pub mod agl;
 pub mod cffcid;
 pub mod cffsimple;
+pub mod cfg;
 pub mod cmap;
 pub mod content;
 pub mod doc;
@@ -174,7 +175,7 @@ impl Output {
 
     fn with_sink(dl: Option<DlSink>) -> Output {
         let mut doc = Doc::new();
-        doc.default_paper = default_paper();
+        doc.default_paper = Some(cfg::default_paper());
         Output {
             doc,
             pdf: None,
@@ -222,37 +223,6 @@ impl Output {
             None => eprintln!("{line}"),
         }
     }
-}
-
-/// The paper of a page without `pdf:pagesize`: TeX Live's `dvipdfmx.cfg`
-/// (`p letter` or `p a4`, as `tlmgr paper` set it), A4 without one.
-fn default_paper() -> Option<(
-    flashtex_engine::displaylist::fixed::Fx,
-    flashtex_engine::displaylist::fixed::Fx,
-)> {
-    use flashtex_engine::displaylist::fixed::{Fx, ONE};
-    let a4 = (page::fx(595.27559), page::fx(841.88976));
-    let letter = (Fx(612 * ONE), Fx(792 * ONE));
-    // TEXMFCONFIG (the user's), TEXMFSYSCONFIG (tlmgr's), TEXMFDIST.
-    for var in ["TEXMFCONFIG", "TEXMFSYSCONFIG", "TEXMFDIST"] {
-        let Some(dir) = flashtex_engine::system::texmf_var(var) else {
-            continue;
-        };
-        let dir = dir.trim_start_matches('!');
-        let Ok(text) = std::fs::read_to_string(format!("{dir}/dvipdfmx/dvipdfmx.cfg")) else {
-            continue;
-        };
-        for line in text.lines() {
-            let mut w = line.split_whitespace();
-            if w.next() == Some("p") {
-                return Some(match w.next() {
-                    Some("letter") => letter,
-                    _ => a4,
-                });
-            }
-        }
-    }
-    Some(a4)
 }
 
 /// TFM character dimensions from the engine's font tables.

@@ -37,4 +37,38 @@ final class CloseTabTests: XCTestCase {
         XCTAssertFalse(A.isCloseKey(key("W", [.command, .shift])), "⌘⇧W is Wrap Selection in Environment")
         XCTAssertFalse(A.isCloseKey(key("q", .command)))
     }
+
+    /// #3047: File › Close from the menu closed the whole window (and with
+    /// one window quit the app) while the ⌘W key closed only the active tab.
+    func testFileCloseClosesTheActiveTabBeforeTheWindow() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("file-close-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "\\documentclass{book}\n\\begin{document}\n\\include{ch1}\n\\end{document}\n"
+            .write(to: root.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+        try "\\chapter{One}\n".write(to: root.appendingPathComponent("ch1.tex"), atomically: true, encoding: .utf8)
+        let windows = ProjectWindows()
+        windows.makeModel = { _ in ShellModel(startup: .untitledDocument, launchHooks: false) }
+        let id = windows.newWindow()
+        let m = try XCTUnwrap(windows.entries.first { $0.id == id }?.model)
+        XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        _ = await m.project.openDocument("ch1.tex", role: .included(from: "main.tex"))
+        m.project.switchDocument(to: "ch1.tex")
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled, .closable], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        windows.attach(window, to: id)
+        final class Count: @unchecked Sendable { var n = 0 }
+        let closes = Count()
+        let o = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: nil) { _ in closes.n += 1 }
+        defer { NotificationCenter.default.removeObserver(o) }
+
+        windows.closeCommand(in: window)
+        XCTAssertEqual(closes.n, 0, "File › Close with two tabs: the tab closes, not the window")
+        let deadline = Date().addingTimeInterval(5)
+        while m.documents.count > 1, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(m.documents.map(\.path), ["main.tex"])
+
+        windows.closeCommand(in: window)
+        XCTAssertEqual(closes.n, 1, "the entry alone: File › Close closes the window")
+    }
 }

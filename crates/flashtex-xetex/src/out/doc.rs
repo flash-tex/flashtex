@@ -236,7 +236,15 @@ pub struct ColorWrite {
     pub at: usize,
     pub fill: Vec<f64>,
     pub stroke: Vec<f64>,
+    /// A spot colour on top (`spot NAME TINT`), written as dvipdfmx
+    /// writes it in place of `fill` and `stroke` (its stand-in, see
+    /// [`Doc::color_spots`]).
+    pub spot: Option<Spot>,
 }
+
+/// A spot colour of the colour stack (`color push spot NAME TINT`):
+/// its colour space's resource name and its tint.
+pub type Spot = (Vec<u8>, f64);
 
 impl Supplement {
     /// The index of `look` in [`Supplement::looks`], put there if the last
@@ -511,6 +519,12 @@ pub struct Doc {
     /// by `color SPEC` and by `pdf:scolor` with nothing pushed; `None` is
     /// black.
     pub color_base: Option<(Col, Col)>,
+    /// By entry of [`Doc::colors`]: the spot colour it is, if one
+    /// (pdfcolor.c's `spot_color_name`). Its `Col` is a stand-in grey of
+    /// its tint for the display list, which has no spot colours.
+    pub color_spots: Vec<Option<Spot>>,
+    /// [`Doc::color_base`]'s spot colour, if one.
+    pub color_base_spot: Option<Spot>,
     pub tracking: Option<Tracking>,
     /// `dvipdfmx:catch_phantom`'s mode.
     pub phantom: Phantom,
@@ -613,6 +627,8 @@ impl Doc {
             colors,
             bgcolor,
             color_base,
+            color_spots,
+            color_base_spot,
             tracking,
             phantom,
             html_anchor,
@@ -682,6 +698,8 @@ impl Doc {
             colors,
             bgcolor,
             color_base,
+            color_spots,
+            color_base_spot,
             tracking,
             phantom,
             html_anchor,
@@ -729,7 +747,27 @@ impl Doc {
             return false;
         }
         self.colors.push(c);
+        self.color_spots.push(None);
         true
+    }
+
+    /// [`Doc::color_push`] of a spot colour (its stand-in `c`).
+    pub fn color_push_spot(&mut self, c: (Col, Col), spot: Option<Spot>) -> bool {
+        if !self.color_push(c) {
+            return false;
+        }
+        if let Some(top) = self.color_spots.last_mut() {
+            *top = spot;
+        }
+        true
+    }
+
+    /// The colour stack's top's spot colour, if it is one.
+    pub fn color_spot(&self) -> Option<Spot> {
+        match self.colors.len() {
+            0 => self.color_base_spot.clone(),
+            n => self.color_spots.get(n - 1).cloned().flatten(),
+        }
     }
 
     /// pdfcolor.c's pdf_color_pop: the bottom entry is not popped (and
@@ -739,6 +777,7 @@ impl Doc {
             self.diag("Color stack underflow. Just ignore.".into());
             return false;
         }
+        self.color_spots.truncate(self.colors.len());
         true
     }
 

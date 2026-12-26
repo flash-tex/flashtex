@@ -376,6 +376,13 @@ alignment of `tools/parity/wordalign.py`, pairs), the first diverging page, and
     `selection`. Like `templates` it needs a TeX Live with doc files (a Mac).
   - `.github/workflows/parity-hunt.yml` runs any tier of any ref on the NixOS
     PC by hand, in a cache of the lane's own, and is never a gate.
+- **arxiv-wide** (lane arxiv-wide, 2026-12-25): `corpus/arxiv-wide-2026-12.json`,
+  288 recent e-prints that T3 and T4 don't have. It is drawn by
+  `select-arxiv-grid` with its own seed (`flashtex-arxiv-wide-2026-12`): 24
+  primary categories outside nightly-5k's, 6 per (category, year) cell, for
+  2025 and 2026. So it includes papers from after T4 was drawn, which use
+  current package releases. It is `on_demand`: run it with
+  `--tier arxiv-wide`.
 
 Third-party sources are **never committed**. `corpus.py fetch` downloads them
 into `$FLASHTEX_PARITY_CACHE` (default `~/.cache/flashtex-parity`), verifies
