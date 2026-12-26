@@ -326,8 +326,10 @@ class ColdPlaceTests(unittest.TestCase):
     def test_a_cold_place_gets_its_own_rows_only(self):
         names = [n for n, _, _ in t7.real_phases('infdesc-x2')]
         self.assertEqual([n for n in names if 'cold-' in n],
-                         ['first@cold-functions', 'burst@cold-cardinality', 'first@cold-x2-modular',
-                          'burst@cold-x2-variables'])
+                         ['first@cold-functions', 'letter@cold-functions',
+                          'burst@cold-cardinality', 'letter@cold-cardinality',
+                          'first@cold-x2-modular', 'letter@cold-x2-modular',
+                          'burst@cold-x2-variables', 'letter@cold-x2-variables'])  # (letter last: it warms the place)
         sites = t7.REAL['docs']['infdesc-x2']['sites']
         self.assertEqual(len({s['edit'] for s in sites.values()}), len(sites))  # warmed by no other site
         self.assertTrue(set(t7.PHASE_NAMES) >= {'first@site', 'burst@site'})
@@ -341,6 +343,22 @@ class ColdPlaceTests(unittest.TestCase):
         fails = t7.verdict(t7.summarise([self.doc(first_rerun=17, own=range(8))]), None)
         self.assertEqual(len(fails), 1)
         self.assertIn('first@cold-a: re-typeset up to 17 pages', fails[0])
+
+    def settled(self, costs, gate='counted'):
+        """letter@cold-x2-modular with these (pages, M instructions) per key."""
+        keys = [dict(key=k, edited_page_ms=5.0, first_page_ms=5.0, done_ms=9.0, complete=True, by=10 + k,
+                     host=dict(converged_at=1, typeset_pages=p, rerun_pages=p, stages=dict(to_edited_instr_k=m * 1e3)))
+                for k, (p, m) in enumerate(costs)]
+        d = dict(doc='infdesc-x2', pages=1152, rss_peak=1, real=dict(target_ms=20.0, oracle_pages=1152, gate=gate),
+                 phases={'letter@cold-x2-modular': dict(keys=keys, load=[1, 1])})
+        return t7.verdict(t7.summarise([d]), None)
+
+    def test_settled_keys_have_their_place_s_budget_after_two_warm_ups(self):
+        g = t7.REAL['docs']['infdesc-x2']['sites']['cold-x2-modular']['settled']
+        p, m = g['rerun_pages_max'], g['to_edited_instr_m_max']
+        self.assertEqual(self.settled([(38, 13000), (17, 900)] + [(p, m)] * 14), [])
+        self.assertIn(f'up to {m + 1} M', self.settled([(p, m)] * 15 + [(p, m + 1)])[0])  # one heavy key is enough
+        self.assertIn(f're-typeset up to {p + 1} pages > {p}', self.settled([(p, m)] * 15 + [(p + 1, m)])[0])
 
     def test_a_superseded_key_misses_in_the_hosted_gate(self):
         fails = t7.verdict(t7.summarise([self.doc(first_rerun=2, own=[7])]), None)

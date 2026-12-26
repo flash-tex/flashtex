@@ -120,7 +120,7 @@ if [[ $T7 == 1 ]]; then
     args+=(--phases typing@50ms@site)
   else
     # (and the first key and a burst at four places nothing was typed near before, which the rows
-    # above, warmed by their own first key, never see: t7.py's first@SITE, burst@SITE)
+    # above, warmed by their own first key, never see; then letter@ there: t7.py's first@, burst@)
     args+=(--gate "$GATE" --phases letter@site,typing@150ms@site,first@site,burst@site --keys 8)
   fi
   [[ $BUILD == 1 ]] && args+=(--build)

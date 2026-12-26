@@ -64,6 +64,8 @@ keystroke, never saw), two rows whose keystroke 0 is a sample like the others:
                                             before brought any page (dl3-keys --burst): a typist
                                             faster than the host on any machine. Every key must be
                                             painted by its own compile, in every gate profile
+  letter@SITE                               the settled keys there, after two warm-ups (the first key,
+                                            and the one that finds the restart point it left)
 
 Their target is DESIGN.md §1.2's for the slowest supported Mac (owner, 2026-10-06): key -> preview
 commit <= 20 ms p95 for keys 50 ms apart on 1,000-page documents and on Infinite Descent x2
@@ -181,7 +183,7 @@ REAL_KINDS = [('letter@site', ['--kind', 'letter']), ('typing@50ms@site', ['--ki
               ('typing@150ms@site', ['--kind', 'letter', '--interval-ms', '150'])]
 # at a site that names them (`kinds`), in place of REAL_KINDS: the place is cold only once
 COLD_KINDS = [('first@site', ['--kind', 'letter', '--attend', '500']), ('burst@site', ['--kind', 'letter', '--burst'])]
-FIRST_KEYS, BURST_KEYS = 2, 8
+FIRST_KEYS, BURST_KEYS, SETTLED_KEYS = 2, 8, 16
 PHASE_NAMES = (['open'] + [p for p, _ in BODY_PHASES] + [p for p, _ in TYPING_PHASES] + [PREAMBLE[0], 'reopen']
                + [k for k, _ in REAL_KINDS + COLD_KINDS])
 REAL_SPEC = os.path.join(S, 'realdocs.json')
@@ -480,6 +482,22 @@ def is_cold(name):
     return name.startswith(('first@', 'burst@'))
 
 
+def is_settled(doc, name):
+    """letter@SITE at one of realdocs.json's cold places."""
+    kind, _, site = name.partition('@')
+    return kind == 'letter' and 'kinds' in REAL['docs'].get(doc, {}).get('sites', {}).get(site, {})
+
+
+def settled_budget(doc, name):
+    """What a settled key may cost at a cold place, in place of pr_gate's budgets."""
+    return REAL['docs'][doc]['sites'][name.partition('@')[2]].get('settled', {}) if is_settled(doc, name) else {}
+
+
+def warm_ups(doc, name):
+    """The keystrokes of a phase that are left out of its row."""
+    return 0 if is_cold(name) else 2 if is_settled(doc, name) else 1
+
+
 def real_phases(doc, sites=None):
     """A real document's phases: (name, dl3-keys arguments, kind) for each kind at each site
     (realdocs.json), in the file's order; `sites` keeps those only."""
@@ -493,7 +511,8 @@ def real_phases(doc, sites=None):
         # as the app compiles a trusted project: makeindex, bibtex, biber run, and each compile lasts
         # until their follow-ups settle (without them infdesc-x2 has no index: 1,140 pages, not 1,152)
         where += ['--external-tools', 'auto']
-        kinds = [k for k in COLD_KINDS if k[0].split('@')[0] in s['kinds']] if 'kinds' in s else REAL_KINDS
+        # (the cold rows first: they need the place untouched)
+        kinds = [k for k in COLD_KINDS + REAL_KINDS if k[0].split('@')[0] in s['kinds']] if 'kinds' in s else REAL_KINDS
         for kind, args in kinds:
             out.append((kind.replace('@site', '@' + site), args + where, kind))
     return out
@@ -552,6 +571,7 @@ def run_phases(a, eng, doc, out, i, res):
                 continue
             res['order'].append(name)
             n = (FIRST_KEYS if name.startswith('first@') else BURST_KEYS if name.startswith('burst@') else
+                 SETTLED_KEYS if is_settled(doc, name) else
                  a.preamble if name == 'preamble' else a.typing_keys if is_typing(name) else a.keys)
             l0 = load1()
             t = time.time()
@@ -684,14 +704,14 @@ def typing_row(d, name, ph):
     queue = [x['stages']['queue'] for x in painters
              if isinstance((x.get('stages') or {}).get('queue'), (int, float))]
     return dict(doc=d['doc'], edit=name, metric='edited page (host share), typing', target=target_of(d),
-                gated=True, n=n, **real_fields(d), missing=n - len(lat), ms=stats(lat), not_own=len(ks) - own,
+                gated=True, n=n, **real_fields(d, name), missing=n - len(lat), ms=stats(lat), not_own=len(ks) - own,
                 sent_late=late,
                 queue=stats(queue), off_cpu=stats([x for x in map(off_cpu, painters) if x is not None]),
                 cancelled=sum(1 for x in dones if x.get('status') == 'cancelled'),
                 load=ph['load'], pages=d.get('pages'), rss=d.get('rss_peak'))
 
 
-def real_fields(d, hosts=()):
+def real_fields(d, name, hosts=()):
     """A real document's row fields: the oracle's page count, the gate profile (`wall`: the target;
     `hosted`: realdocs.json's `pr_gate`), and per keystroke the pages re-typeset and the engine
     thread's instructions from the compile's start to the edited page (DONE's `rerun_pages`,
@@ -704,7 +724,8 @@ def real_fields(d, hosts=()):
                 if isinstance((x.get('stages') or {}).get(key), (int, float))]
     instr = instr_m('edited_instr_k')
     out = dict(real=True, oracle_pages=d['real'].get('oracle_pages'), gate=d['real'].get('gate', 'wall'),
-               pr_gate=REAL.get('pr_gate') or d['real'].get('pr_gate', {}))  # (the budgets in force now)
+               # (the budgets in force now)
+               pr_gate={**(REAL.get('pr_gate') or d['real'].get('pr_gate', {})), **settled_budget(d['doc'], name)})
     if hosts:  # (a letter@ row: one DONE per keystroke; a typing@ row's compiles are superseded)
         out.update(rerun_pages=stats([x['rerun_pages'] if x.get('rerun_pages') is not None else x.get('typeset_pages') or 0
                                       for x in hosts]),
@@ -730,14 +751,14 @@ def summarise(raw):
             if is_typing(name):
                 rows.append(typing_row(d, name, ph))
                 continue
-            ks = ph['keys'] if is_cold(name) else ph['keys'][1:]
+            ks = ph['keys'][warm_ups(d['doc'], name):]
             pre = name == 'preamble'
             v = [k['first_page_ms'] if pre else k['edited_page_ms'] for k in ks]
             got = [x for x in v if x is not None]
             hosts = [k.get('host', {}) for k in ks]
             rows.append(dict(
                 doc=d['doc'], edit=name, metric='first visible page' if pre else 'edited page (host share)',
-                target=target_of(d, pre), gated=True, n=len(ks), missing=len(v) - len(got), **real_fields(d, hosts),
+                target=target_of(d, pre), gated=True, n=len(ks), missing=len(v) - len(got), **real_fields(d, name, hosts),
                 ms=stats(got),
                 first_page=stats([k['first_page_ms'] for k in ks if k.get('first_page_ms') is not None]),
                 done=stats([k['done_ms'] for k in ks if 'done_ms' in k]),
