@@ -29,6 +29,9 @@ final class ShellModel {
         /// from a sheet): a hidden editor stays hidden. Every other selection
         /// is a jump the user asked for, and shows the text (EditorVisibility.swift).
         var passive = false
+        /// Shown while the keyboard stays where it is: arrowing through the
+        /// project tree or the outline (`SidebarTree.onBrowse`).
+        var keepsKeyboard = false
     }
 
     var documents: [RuntimeV1.Document] = [] {
@@ -69,7 +72,7 @@ final class ShellModel {
     var fixtureURL: URL?
     var loadError: String?
     var selection: Selection? {
-        didSet { if let selection, !selection.passive { revealEditor() } } // EditorVisibility.swift
+        didSet { if let selection, !selection.passive { revealEditor(keyboard: !selection.keepsKeyboard) } } // EditorVisibility.swift
     }
     var navigationNote: String?
     /// Why the last mode switch (ProjectMode.swift) was not made: shown as an

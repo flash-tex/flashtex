@@ -1462,7 +1462,7 @@ struct SourceEditorView: NSViewRepresentable {
             tv.setSelectedRange(selection.selects || selection.restores && !vim ? range : NSRange(location: caret, length: 0))
             tv.scrollRangeToVisible(range) // scrolls only when the range is off screen
             tv.showFindIndicator(for: range)
-            if !tv.isHiddenOrHasHiddenAncestor { tv.window?.makeFirstResponder(tv) } // EditorVisibility.swift
+            if !selection.keepsKeyboard, !tv.isHiddenOrHasHiddenAncestor { tv.window?.makeFirstResponder(tv) } // EditorVisibility.swift
             programmaticChanges -= 1
             // Navigation ("Go to source", a panel row, the rotor) goes to the
             // diagnostic's span: the marks at its start are spoken on arrival.

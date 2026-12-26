@@ -160,6 +160,7 @@ struct ProjectSection: View {
                                        : Self.rows(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: model.activePath),
                         selectedID: model.activePath,
                         onSelect: { id in select(id, listing: listing, closure: closure) },
+                        onBrowse: { id in select(id, listing: listing, closure: closure, keepsKeyboard: true) },
                         menuItems: { id in menu(for: id, listing: listing) },
                         backgroundMenuItems: { backgroundMenu() },
                         accessibilityLabel: "Project tree",
@@ -240,16 +241,22 @@ struct ProjectSection: View {
                 tooltip: tooltip(for: doc, kind: kinds.kind(of: doc.path)),
                 accessibilityLabel: spoken(for: doc, kind: kinds.kind(of: doc.path), active: doc.path == activePath)))
         }
-        for n in closure.nodes where n.state == .available {
-            let name = n.resolvedPath ?? n.reference.argument
+        // A node is a reference: a file input twice is one row, which names
+        // the first and counts the rest.
+        func name(_ n: ProjectDocuments.ClosureNode) -> String { n.resolvedPath ?? n.reference.argument }
+        let references = Dictionary(grouping: closure.nodes.filter { $0.state == .available }, by: name)
+        var listed: Set<String> = []
+        for n in closure.nodes where n.state == .available && listed.insert(name(n)).inserted {
+            let name = name(n), more = (references[name]?.count ?? 1) - 1
+            let from = n.from + (more == 0 ? "" : " and \(more) more place\(more == 1 ? "" : "s")")
             files.append(.init(path: name, row: SidebarTree.Row(
                 id: "closed:\(name)",
                 icon: "doc.badge.plus",
                 iconColor: DS.Palette.textTertiary,
                 title: name,
                 dimmed: true,
-                tooltip: "\\\(n.reference.kind.rawValue){\(n.reference.argument)} from \(n.from) — click to open",
-                accessibilityLabel: "\(name), not open, included from \(n.from); activate to open")))
+                tooltip: "\\\(n.reference.kind.rawValue){\(n.reference.argument)} from \(from) — click to open",
+                accessibilityLabel: "\(name), not open, included from \(from); activate to open")))
         }
         let openPaths = Set(listing.map(\.path))
         // The bibliographies the project declares (#3055), not open: one
@@ -300,6 +307,7 @@ struct ProjectSection: View {
         var missing: [ProjectFileTree.Item] = []
         for n in closure.nodes {
             guard case .unresolvable(let why) = n.state, why.hasPrefix("no such file") else { continue }
+            guard listed.insert("missing:\(n.reference.argument):\(n.from)").inserted else { continue } // the same line twice
             let name = MissingIncludeFix.path(for: n.reference.argument) ?? n.reference.argument
             missing.append(.init(path: name, row: SidebarTree.Row(
                 id: "missing:\(n.reference.argument):\(n.from)",
@@ -314,14 +322,14 @@ struct ProjectSection: View {
         return (files, group, packageItems, missing)
     }
 
-    private func select(_ id: String, listing: [ProjectDocument], closure: ProjectDocuments.Closure) {
+    private func select(_ id: String, listing: [ProjectDocument], closure: ProjectDocuments.Closure, keepsKeyboard: Bool = false) {
         if id.hasPrefix("closed:") {
             let name = String(id.dropFirst("closed:".count))
             let from = closure.nodes.first { ($0.resolvedPath ?? $0.reference.argument) == name && $0.state == .available }?.from ?? model.chrome.entryPath
-            Task { await model.openAndSwitch(name, role: .included(from: from)) { model.captureNote = $0 } }
+            Task { await model.openAndSwitch(name, role: .included(from: from), keepsKeyboard: keepsKeyboard) { model.captureNote = $0 } }
         } else if id.hasPrefix("bib:") {
             let path = String(id.dropFirst("bib:".count))
-            Task { await model.openAndSwitch(path, role: .opened) { model.captureNote = $0 } }
+            Task { await model.openAndSwitch(path, role: .opened, keepsKeyboard: keepsKeyboard) { model.captureNote = $0 } }
         } else if id.hasPrefix("package:") {
             let path = String(id.dropFirst("package:".count))
             if let row = model.projectPackages.rows.first(where: { $0.path == path }), let source = row.source {
@@ -332,13 +340,17 @@ struct ProjectSection: View {
                 model.captureNote = "\(path) is \(origin), outside the project root; it is compiled from there but cannot be opened as a project member"
                 return
             }
-            Task { await model.openAndSwitch(path, role: .opened) { model.captureNote = $0 } }
+            Task { await model.openAndSwitch(path, role: .opened, keepsKeyboard: keepsKeyboard) { model.captureNote = $0 } }
         } else if id.hasPrefix("missing:") {
             let parts = id.dropFirst("missing:".count).split(separator: ":", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { return }
             Task { _ = await model.project.createMissingInclude(parts[0], from: parts[1]); model.navigationNote = model.project.status }
+        } else if id == model.activePath, !keepsKeyboard {
+            // On screen already (the arrows showed it): only the keyboard moves.
+            model.revealEditor()
+            model.returnKeyboardToEditor()
         } else {
-            model.switchOrNote(id)
+            model.switchOrNote(id, keepsKeyboard: keepsKeyboard)
         }
     }
 
@@ -476,6 +488,9 @@ private struct OutlineSection: View {
                         onSelect: { id in
                             if let item = outline.first(where: { $0.id == id }) { model.reveal(outlineItem: item) }
                         },
+                        onBrowse: { id in
+                            if let item = outline.first(where: { $0.id == id }) { model.reveal(outlineItem: item, keepsKeyboard: true) }
+                        },
                         accessibilityLabel: "Outline")
         }
     }
@@ -574,8 +589,8 @@ enum OutlineItemStyle {
 extension ShellModel {
     /// Sidebar/tab switching: a refused switch (pending capture insertion,
     /// unknown member) lands in the footer note instead of silently failing.
-    func switchOrNote(_ path: String) {
-        if case .refused(let why) = project.switchDocument(to: path) { navigationNote = why }
+    func switchOrNote(_ path: String, keepsKeyboard: Bool = false) {
+        if case .refused(let why) = project.switchDocument(to: path, keepsKeyboard: keepsKeyboard) { navigationNote = why }
     }
 
     /// Opens `path` and switches to it once it is a project member; a
@@ -586,12 +601,12 @@ extension ShellModel {
     /// "Open <name>" item — call sites that previously discarded
     /// `ProjectDocuments.OpenOutcome`.
     @discardableResult
-    func openAndSwitch(_ path: String, role: ProjectDocument.Role, onRefusal: (String) -> Void) async -> Bool {
-        await openAndSwitch(path, role: role, open: { [project] in await project.openDocument($0, role: $1) }, onRefusal: onRefusal)
+    func openAndSwitch(_ path: String, role: ProjectDocument.Role, keepsKeyboard: Bool = false, onRefusal: (String) -> Void) async -> Bool {
+        await openAndSwitch(path, role: role, keepsKeyboard: keepsKeyboard, open: { [project] in await project.openDocument($0, role: $1) }, onRefusal: onRefusal)
     }
 
     /// `open` is the membership step (a seam for tests that hold it in flight).
-    func openAndSwitch(_ path: String, role: ProjectDocument.Role,
+    func openAndSwitch(_ path: String, role: ProjectDocument.Role, keepsKeyboard: Bool = false,
                        open: (String, ProjectDocument.Role) async -> ProjectDocuments.OpenOutcome,
                        onRefusal: (String) -> Void) async -> Bool {
         navigationToken &+= 1
@@ -602,7 +617,7 @@ extension ShellModel {
             // and only if this is still the latest navigation: a newer open
             // request or any document switch meanwhile (even A→B→A, which
             // lands back on the same path) supersedes it. The open still stands.
-            if navigationToken == token { switchOrNote(canonical) }
+            if navigationToken == token { switchOrNote(canonical, keepsKeyboard: keepsKeyboard) }
             return true
         case .refused(let why):
             onRefusal(why)

@@ -44,7 +44,12 @@ struct SidebarTree: NSViewRepresentable {
 
     var rows: [Row]
     var selectedID: String?
+    /// A click, Return or an accessibility press on a row: opens it and moves
+    /// the keyboard to the text.
     var onSelect: (String) -> Void
+    /// The selection moved onto a row (arrows, type-select, VoiceOver): shows
+    /// it, and the keyboard stays in the tree. nil: as `onSelect`.
+    var onBrowse: ((String) -> Void)? = nil
     /// Context menu items for a row id; empty = no menu.
     var menuItems: (String) -> [MenuItem] = { _ in [] }
     /// Context menu for a right-click on the tree's empty space (no row under
@@ -238,7 +243,7 @@ struct SidebarTree: NSViewRepresentable {
             let keptOrigin = clip?.bounds.origin
             defer { if let clip, let keptOrigin { restoreScroll(clip, to: keptOrigin) } }
             let keptID = (outline.selectedRow >= 0 ? outline.item(atRow: outline.selectedRow) as? Node : nil)
-                .flatMap { $0.onlyTakesSelection ? $0.row.id : nil }
+                .flatMap { $0.onlyTakesSelection || hasKeyboard ? $0.row.id : nil }
             let wasHierarchical = hierarchical
             rows = newRows
             var index: [String: Node] = [:]
@@ -249,16 +254,31 @@ struct SidebarTree: NSViewRepresentable {
             outline.indentationPerLevel = hierarchical ? DS.Space.l : 0
             suppressExpansionCallback = true
             defer { suppressExpansionCallback = false }
+            suppressSelectionCallback = true
             outline.reloadData()
             for root in roots { restoreExpansion(root) }
-            if let keptID, let node = nodes[keptID] {
+            suppressSelectionCallback = false
+            if let keptID, let node = nodes[keptID] ?? nodes[Self.openedID(keptID)] {
                 let row = outline.row(forItem: node)
                 if row >= 0 {
                     suppressSelectionCallback = true
                     outline.selectRowIndexes([row], byExtendingSelection: false)
                     suppressSelectionCallback = false
                 }
+            } else if keptID != nil {
+                // Its row is gone (a moved or renamed file): back to the
+                // active one, not to whatever now has that index.
+                suppressSelectionCallback = true
+                outline.deselectAll(nil)
+                suppressSelectionCallback = false
+                lastSyncedID = nil
             }
+        }
+
+        /// The id a file's row has once the file is open.
+        static func openedID(_ id: String) -> String {
+            for prefix in ["closed:", "bib:", "package:"] where id.hasPrefix(prefix) { return String(id.dropFirst(prefix.count)) }
+            return id
         }
 
         private func restoreScroll(_ clip: NSClipView, to origin: NSPoint) {
@@ -389,19 +409,22 @@ struct SidebarTree: NSViewRepresentable {
             parent.onSelect(node.row.id)
         }
 
-        /// Return on a row that selecting did not activate. False when there
-        /// is no such row, so the key keeps its usual handling.
+        /// Whether the arrows and letters go to the tree now.
+        private var hasKeyboard: Bool { outline.map { $0.window?.firstResponder === $0 } ?? false }
+
+        /// Return on a row that is not a folder. False when there is no such
+        /// row, so the key keeps its usual handling.
         func activateSelection() -> Bool {
             guard let outline, outline.selectedRow >= 0,
                   let node = outline.item(atRow: outline.selectedRow) as? Node,
-                  !node.isFolder, node.row.selectable, !node.row.selectionActivates else { return false }
+                  !node.isFolder, node.row.selectable else { return false }
             parent.onSelect(node.row.id)
             return true
         }
 
-        /// Keyboard selection (arrows, type-select) activates too; a folder
-        /// only takes the selection (Right/Left arrows expand/collapse it),
-        /// and so does a row whose activation changes files.
+        /// Keyboard selection (arrows, type-select) shows the row's file; a
+        /// folder only takes the selection (Right/Left arrows expand/collapse
+        /// it), and so does a row whose activation changes files.
         func outlineViewSelectionDidChange(_ notification: Notification) {
             // A mouse click activates through `rowClicked` (the action, on
             // mouse-up); activating here too ran every click twice. For a
@@ -411,7 +434,8 @@ struct SidebarTree: NSViewRepresentable {
             guard !suppressSelectionCallback, let outline,
                   outline.selectedRow >= 0,
                   let node = outline.item(atRow: outline.selectedRow) as? Node, !node.onlyTakesSelection else { return }
-            if node.row.id != parent.selectedID { parent.onSelect(node.row.id) }
+            if let onBrowse = parent.onBrowse { onBrowse(node.row.id) }
+            else if node.row.id != parent.selectedID { parent.onSelect(node.row.id) }
         }
 
         static func isMouseEvent(_ type: NSEvent.EventType?) -> Bool {
@@ -431,7 +455,11 @@ struct SidebarTree: NSViewRepresentable {
             }
             let current = outline.selectedRow
             // A folder or missing file the user selected keeps the selection
-            // until the active row itself changes.
+            // until the active row itself changes. While the tree has the
+            // keyboard its row stays, whatever is active: the next arrow
+            // starts there, and the active row can lag behind quick ones (or
+            // be the section around the outline's row).
+            if current >= 0, hasKeyboard { return }
             if !moved, current >= 0, (outline.item(atRow: current) as? Node)?.onlyTakesSelection == true { return }
             let index = id.flatMap { nodes[$0] }.map { outline.row(forItem: $0) } ?? -1
             suppressSelectionCallback = true
@@ -552,7 +580,7 @@ final class TreeOutlineView: NSOutlineView {
     override func keyDown(with event: NSEvent) {
         let isReturn = event.keyCode == 36 || event.keyCode == 76 // Return, keypad Enter
         if isReturn, !event.isARepeat, event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]),
-           coordinator?.activateSelection() == true { return }
+           coordinator?.activateSelection() == true { HeldKey.ignoreRepeats(of: event); return }
         super.keyDown(with: event)
     }
 
