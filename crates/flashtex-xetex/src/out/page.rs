@@ -63,6 +63,10 @@ pub struct GState {
     /// spc_pdfm.c's `set_rect_for_annot`), so a link inside `\rotatebox`
     /// gets the rotated box's bounds and one inside a TikZ `cm` does not.
     pub dev_ctm: Mat,
+    /// The rest of dvipdfmx's own graphics state that inline PostScript
+    /// draws with (the path, the current point, the line state): what
+    /// `ps:` specials did to it, not literal PDF code.
+    pub dev_draw: super::mpost::Draw,
     pub fill: Col,
     pub stroke: Col,
     pub fill_alpha: f64,
@@ -97,6 +101,7 @@ impl GState {
         GState {
             ctm,
             dev_ctm: ctm,
+            dev_draw: super::mpost::Draw::default(),
             fill: Col::black(),
             stroke: Col::black(),
             fill_alpha: 1.0,
@@ -141,11 +146,12 @@ pub struct Stream {
     /// `pdf:bcontent`'s coordinate stack (dvipdfmx user space, bp).
     pub coords: Vec<(Fx, Fx)>,
     /// dvipdfmx's own graphics-state stack (`pdf_dev_gsave`), the
-    /// [`GState::dev_ctm`] of each: pushed by `pdf:bcontent`, `pdf:btrans`
-    /// and `x:gsave`, popped by their ends. A literal `q`/`Q` never
+    /// [`GState::dev_ctm`] and [`GState::dev_draw`] of each: pushed by
+    /// `pdf:bcontent`, `pdf:btrans`, `x:gsave` and PostScript's `gsave`,
+    /// popped by their ends. A literal `q`/`Q` never
     /// touches it, so pgf's `pdf:bcontent` ... `q` ... `pdf:econtent`
     /// (whose `Q` ends the literal `q`) still ends the `bcontent`.
-    pub dev_stack: Vec<Mat>,
+    pub dev_stack: Vec<(Mat, super::mpost::Draw)>,
     /// The box height in bp: page-space y is `height − Y` (spec §4.2).
     pub height: Fx,
     /// The glyph matrix the reader has (`u32::MAX`: none yet, spec §4.3).
@@ -229,7 +235,8 @@ impl Stream {
 
     /// dvipdfmx's `pdf_dev_gsave` with the stream's `q`.
     pub fn dev_save(&mut self) {
-        self.dev_stack.push(self.gs.dev_ctm);
+        self.dev_stack
+            .push((self.gs.dev_ctm, self.gs.dev_draw.clone()));
         self.save();
     }
 
@@ -239,8 +246,9 @@ impl Stream {
     pub fn dev_restore(&mut self) -> bool {
         let dev = self.dev_stack.pop();
         let ok = self.restore();
-        if let Some(d) = dev {
-            self.gs.dev_ctm = d;
+        if let Some((m, d)) = dev {
+            self.gs.dev_ctm = m;
+            self.gs.dev_draw = d;
         }
         ok
     }
@@ -248,9 +256,10 @@ impl Stream {
     /// A literal `Q`: the stream's state is restored; dvipdfmx's own is
     /// not (it writes literal PDF code without reading it).
     pub fn literal_restore(&mut self) -> bool {
-        let dev = self.gs.dev_ctm;
+        let (m, d) = (self.gs.dev_ctm, self.gs.dev_draw.clone());
         let ok = self.restore();
-        self.gs.dev_ctm = dev;
+        self.gs.dev_ctm = m;
+        self.gs.dev_draw = d;
         ok
     }
 

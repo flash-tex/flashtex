@@ -46,6 +46,7 @@ pub mod pdf;
 pub mod pdfdev;
 pub mod pdfobj;
 pub mod pkfont;
+pub mod psinline;
 pub mod pst;
 pub mod special;
 pub mod t1char;
