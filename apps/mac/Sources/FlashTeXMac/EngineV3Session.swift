@@ -3136,7 +3136,7 @@ final class EngineV3Session {
     private func showHeldProblems() {
         guard let held = problemHold.take(), let model else { return }
         let tex = held.tex, generation = countsGeneration, ref = EngineV3WeakRef(self)
-        let show = { @MainActor (c: Counts) in
+        let show: @MainActor @Sendable (Counts) -> Void = { c in
             // (a newer run's STARTED or DONE has its own counts)
             guard let s = ref.value, s.countsGeneration == generation else { return }
             s.countsHeld = false
