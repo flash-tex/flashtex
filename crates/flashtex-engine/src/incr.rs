@@ -6080,6 +6080,7 @@ impl Session {
         // (each candidate skipped says why, the last one tried wins: what
         // DONE's `s1_save` shows)
         let mut kept = 0;
+        let mut s0_rec = None;
         for k in (S1_MIN_PAGES..=want.min(self.pages.len().saturating_sub(1))).rev() {
             let Some(id) = self.pages[k - 1].ckpt else {
                 continue;
@@ -6093,7 +6094,8 @@ impl Session {
                 why = format!("page {k}'s checkpoint has another page count");
                 continue;
             }
-            let reading_aux = g.record_of(id).is_ok_and(|r| {
+            let rec = g.record_of(id).ok();
+            let reading_aux = rec.as_ref().is_some_and(|r| {
                 r.files
                     .iter()
                     .any(|f| matches!(&f.stream, Stream::In { path, .. } if path.ends_with(".aux")))
@@ -6101,6 +6103,16 @@ impl Session {
             if reading_aux {
                 why = "an .aux is being read there".into();
                 continue;
+            }
+            // (an image read and not yet written: a reopen refuses it)
+            if s0_rec.is_none() {
+                s0_rec = Some(g.record_of(s0_id));
+            }
+            if let (Some(r), Some(Ok(r0))) = (&rec, &s0_rec) {
+                if let Err(e) = host::s1::images_held(r, r0) {
+                    why = format!("page {k}'s checkpoint: {e}");
+                    continue;
+                }
             }
             if self.stale_midline.contains(&id) {
                 why = format!("page {k}'s checkpoint holds a line read again");

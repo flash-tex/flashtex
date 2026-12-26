@@ -2384,7 +2384,15 @@ fn a_reopen_from_a_persisted_s0_draws_the_preambles_fadings() {
     let steps = format!(
         "{{\"file\":\"main.tex\",\"at\":{typed},\"delete\":0,\"insert\":\"x\",\"wire\":true}}\n"
     );
-    let r = edit_fuzz::replay(&PdftexReopenFuzz, &src, "main.tex", &steps);
+    let r = edit_fuzz::replay(
+        &PdftexReopenFuzz {
+            ladder: Some("2"),
+            viewport: 0,
+        },
+        &src,
+        "main.tex",
+        &steps,
+    );
     let _ = std::fs::remove_dir_all(&src);
     if let Err(e) = r {
         panic!("{e}");
@@ -6745,6 +6753,84 @@ fn a_reopen_after_a_first_open_that_ran_bibtex_goes_on_from_s1() {
     let _ = c.bye();
     drop(host);
     let (pdf0, log0) = s1_scratch_pdf_log_tools(&proj, &out, true);
+    assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
+    assert!(log == log0, "the log differs from a scratch compile's");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Lane REOPEN-3: an image read on the first page and written only on the
+/// last (a figure read early that floats to the end) is open at every page
+/// checkpoint between, which no new process can go on from. The save took
+/// one all the same, and the reopen refused it (`s1_error`: "is read and
+/// not written"), the bytes written for nothing. The save now skips such
+/// checkpoints: none is left before the viewport, so it stores no S₁ and
+/// says why (`no_s1`); the reopen runs from S₀ with no S₁ refused, and its
+/// pages, PDF and log equal a scratch compile's.
+#[test]
+fn an_s1_save_skips_a_checkpoint_with_an_image_read_and_not_written() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1img");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/images/png-rgb8.png"),
+        proj.join("logo.png"),
+    )
+    .unwrap();
+    let (main, side) = s1_doc();
+    let main = main
+        .replacen(
+            "\\begin{document}\n",
+            "\\begin{document}\n\\pdfximage{logo.png}\\edef\\logo{\\the\\pdflastximage}\n",
+            1,
+        )
+        .replacen("The end.\n", "The end.\n\n\\pdfrefximage\\logo\n", 1);
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    let why = s1_try_store(
+        &proj,
+        &out,
+        &cache,
+        "s1ia",
+        &[("FLASHTEX_S1_LADDER", "off")],
+    )
+    .expect_err("an S1 was stored with an image open");
+    assert!(why.contains("is read and not written"), "{why}");
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "off"),
+    ];
+    let host = start_host_env("s1ib", &env);
+    let scratch = start_host("s1is");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    let o = s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+    assert_eq!(o.done.str_field("mode"), Some("open"), "{}", o.done);
+    assert!(o.done.get("s1_error").is_none(), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "i1");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the reopen",
+    );
+    let (pdf, log) = (
+        std::fs::read(out.join("main.pdf")).unwrap(),
+        std::fs::read(out.join("main.log")).unwrap(),
+    );
+    let _ = c.bye();
+    drop(host);
+    let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
     assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
     assert!(log == log0, "the log differs from a scratch compile's");
     let _ = std::fs::remove_dir_all(&base);

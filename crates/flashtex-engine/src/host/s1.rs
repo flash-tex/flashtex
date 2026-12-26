@@ -492,6 +492,19 @@ fn side_apply(old: &[(u64, u32)], d: &[(u64, u32)]) -> Vec<(u64, u32)> {
 }
 
 /// The image table's encoding.
+/// The images a checkpoint's record `rec` read since S₀ (whose record is
+/// `s0_rec`) need no reader again (`pdftex::images::State::settled`), or
+/// an S₁ there would hold handles a new process does not have
+/// (`load_into`). The save skips such a checkpoint (lane REOPEN-3: a
+/// figure read early and shipped pages later made every rung of a short
+/// paper's ladder one its reopen refused), and the open refuses one.
+pub fn images_held(rec: &ExtRecord, s0_rec: &ExtRecord) -> Result<(), String> {
+    if img_enc(&rec.cstate) != img_enc(&s0_rec.cstate) {
+        rec.cstate.img.settled()?;
+    }
+    Ok(())
+}
+
 fn img_enc(c: &crate::pdftex::CState) -> Vec<u8> {
     let mut w = vec![];
     (*c.img).enc(&mut w);
@@ -1397,11 +1410,7 @@ impl File {
         stop_at: Option<usize>,
     ) -> Result<(), String> {
         let h = &self.head;
-        // The images read since S₀ need no reader again, or S₁ would hold
-        // handles a new process does not have (`load_into`)
-        if img_enc(&h.rec.cstate) != img_enc(&s0_rec.cstate) {
-            h.rec.cstate.img.settled()?;
-        }
+        images_held(&h.rec, s0_rec)?;
         if h.key.build != super::engine_build() {
             return Err("S1 was saved by another engine build".into());
         }
