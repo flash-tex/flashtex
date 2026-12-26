@@ -45,6 +45,21 @@ extension ShellModel {
     /// The ID of the document the editor shows (`EditorDocumentIDs`).
     var editorDocumentIdentity: String { editorDocumentIDs.id(for: activePath) }
 
+    /// The ID of the document open at `path`; nil when none is.
+    func openDocumentID(_ path: String) -> String? {
+        documents.contains { $0.path == path } ? editorDocumentIDs.id(for: path) : nil
+    }
+
+    /// A jump made another document active while an edit was still posted:
+    /// the editor will not show the edit's document, so the edit is refused.
+    /// On the next turn, after the delivery of an edit already applied.
+    func refuseEditOfHiddenDocument() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let edit = self.pendingEdit, edit.document != self.editorDocumentIdentity else { return }
+            self.editRefused(edit, reason: "\(edit.path) is no longer the file shown")
+        }
+    }
+
     /// The text of the document `id`, for the editor showing it. Not "the
     /// active tab's text": the view can be updated with the ID it was made
     /// for after the active tab changed, and then took the new tab's text
