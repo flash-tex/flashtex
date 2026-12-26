@@ -483,15 +483,14 @@ impl<'a> Writer<'a> {
             self.pages.push(p);
         }
         // What every PDF font draws, from every page and form.
+        // (each page's own glyphs by font, read once per page: `Built::glyph_use`)
         for b in doc.pages.iter().chain(doc.forms.iter()) {
-            let mut g = 0;
-            for it in &b.dl.items {
-                if let Item::Glyph { font, code, .. } = it {
-                    let dev = b.sup.glyphs.get(g).map(|d| d.font);
-                    g += 1;
-                    let f = doc.fonts.pdf_font(*font, dev);
-                    self.used.entry(f).or_default().insert(*code);
-                }
+            for &((font, dev), ref codes) in b.glyph_use() {
+                let f = doc.fonts.pdf_font(font, dev);
+                self.used
+                    .entry(f)
+                    .or_default()
+                    .extend(codes.iter().copied());
             }
         }
         // A CFF font's two Type 0 fonts (its writing modes) share one
@@ -5978,6 +5977,7 @@ mod tests {
             digest: std::sync::OnceLock::new(),
             forms_at: 0,
             replay: None,
+            glyph_use: Default::default(),
         }));
         let opts = Options {
             producer: "test".into(),
@@ -5985,6 +5985,67 @@ mod tests {
             compress: false,
         };
         write(&doc, &opts).unwrap().0
+    }
+
+    /// A page's glyphs by display-list font and device font, each set
+    /// sorted, read once per page and kept by it (a copy keeps none).
+    #[test]
+    fn a_pages_glyphs_by_font_are_read_once() {
+        use super::super::doc::{DevGlyph, FontGlyphs};
+        let mut p = Page::new(StreamKind::Page, 0);
+        let glyph = |font, code| Item::Glyph {
+            font,
+            code,
+            x: 0,
+            y: 0,
+            col: flashtex_display_list::page::NO_COLUMN,
+        };
+        p.items = vec![
+            glyph(0, 5),
+            glyph(0, 3),
+            Item::Matrix(0),
+            glyph(0, 9),
+            glyph(1, 5),
+            glyph(0, 5),
+            glyph(0, 2),
+        ];
+        let mut sup = Supplement::default();
+        for font in [7, 7, 8] {
+            sup.glyphs.push(DevGlyph {
+                font,
+                xpos: 0,
+                ypos: 0,
+                width: 0,
+                look: 0,
+                after_special: false,
+                angle_reset: false,
+            });
+        }
+        let b = Built {
+            dl: p,
+            sup,
+            fonts: vec![0, 1],
+            images: vec![],
+            forms: vec![],
+            frame: std::sync::OnceLock::new(),
+            geometry: std::sync::OnceLock::new(),
+            digest: std::sync::OnceLock::new(),
+            forms_at: 0,
+            replay: None,
+            glyph_use: Default::default(),
+        };
+        let want: Vec<FontGlyphs> = vec![
+            ((0, None), vec![2, 5]),
+            ((0, Some(7)), vec![3, 5]),
+            ((0, Some(8)), vec![9]),
+            ((1, None), vec![5]),
+        ];
+        assert_eq!(b.glyph_use(), &want[..]);
+        let kept = b.glyph_use().as_ptr();
+        assert_eq!(b.glyph_use().as_ptr(), kept);
+        let copy = b.clone();
+        assert_eq!(copy.glyph_use(), &want[..]);
+        assert_ne!(copy.glyph_use().as_ptr(), kept);
     }
 
     /// The `/ID` hash, on its thread or in line, is the SHA-256 of the

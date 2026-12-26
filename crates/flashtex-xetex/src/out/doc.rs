@@ -384,6 +384,58 @@ pub struct Built {
     /// that converges with this one builds it again into its own document
     /// (`crate::conv`, `out::replay_page`).
     pub replay: Option<std::sync::Arc<Replay>>,
+    /// The glyphs it draws by font, once read ([`Built::glyph_use`]).
+    pub glyph_use: GlyphUse,
+}
+
+/// The codes of the glyphs a page or form draws, by display-list font and
+/// device font (the glyph's [`DevGlyph::font`], `None` past the
+/// supplement's glyphs), each set sorted: a function of the page alone.
+/// The PDF writer reads it at every PDF to know what each PDF font draws;
+/// a resident run's later PDFs read the same pages again, and a 166-page
+/// book has some 400,000 glyphs. A copy of a page starts without one.
+#[derive(Default)]
+pub struct GlyphUse(std::sync::OnceLock<Vec<FontGlyphs>>);
+
+/// A display-list font and device font, and the sorted codes of the glyphs
+/// a page draws in them ([`GlyphUse`]).
+pub type FontGlyphs = ((u16, Option<u32>), Vec<u16>);
+
+impl Clone for GlyphUse {
+    fn clone(&self) -> Self {
+        GlyphUse::default()
+    }
+}
+
+impl std::fmt::Debug for GlyphUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GlyphUse")
+    }
+}
+
+impl Built {
+    /// The codes of the glyphs it draws, by display-list font and device
+    /// font ([`GlyphUse`]).
+    pub fn glyph_use(&self) -> &[FontGlyphs] {
+        self.glyph_use.0.get_or_init(|| {
+            let mut by: HashMap<(u16, Option<u32>), std::collections::BTreeSet<u16>> =
+                HashMap::new();
+            let mut g = 0;
+            for it in &self.dl.items {
+                if let flashtex_display_list::page::Item::Glyph { font, code, .. } = it {
+                    let dev = self.sup.glyphs.get(g).map(|d| d.font);
+                    g += 1;
+                    by.entry((*font, dev)).or_default().insert(*code);
+                }
+            }
+            let mut v: Vec<_> = by
+                .into_iter()
+                .map(|(k, codes)| (k, codes.into_iter().collect()))
+                .collect();
+            v.sort_unstable_by_key(|(k, _)| *k);
+            v
+        })
+    }
 }
 
 /// The keys of a document's fonts and images by id (`out::encode` hashes a
