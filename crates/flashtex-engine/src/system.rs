@@ -5543,7 +5543,15 @@ pub fn outside_change(path: &str) -> Option<String> {
 /// commands ([`removed_by_command`], `CHANGED_BY_COMMAND`).
 pub fn left_otherwise(path: &str) -> Option<String> {
     let k = out_key(path);
-    if REMOVED.with(|r| r.borrow().iter().any(|p| out_key(p) == k)) || removed_by_command(path) {
+    // (set aside, and not written again since: the aside copy is the
+    // engine's last write, `remove_output`'s rename keeps its stamp)
+    let last = STAMPS.with(|m| m.borrow().get(&k).copied());
+    let set_aside = REMOVED.with(|r| {
+        r.borrow()
+            .iter()
+            .any(|p| out_key(p) == k && last.is_some() && disk_stamp(&aside_path(p)) == last)
+    });
+    if set_aside || removed_by_command(path) {
         return None;
     }
     let why = outside_change(path)?;
