@@ -146,6 +146,10 @@ pub struct Stream {
     /// touches it, so pgf's `pdf:bcontent` ... `q` ... `pdf:econtent`
     /// (whose `Q` ends the literal `q`) still ends the `bcontent`.
     pub dev_stack: Vec<Mat>,
+    /// A page whose own `q` (`pdf_dev_bop`'s gsave) is still on dvipdfmx's
+    /// stack: a `pdf_dev_grestore` with nothing else saved pops it, writing
+    /// `Q`, and leaves the initial state's CTM, which has no page origin.
+    pub bop_gs: bool,
     /// The box height in bp: page-space y is `height − Y` (spec §4.2).
     pub height: Fx,
     /// The glyph matrix the reader has (`u32::MAX`: none yet, spec §4.3).
@@ -186,6 +190,7 @@ impl Stream {
             stack: Vec::new(),
             coords: Vec::new(),
             dev_stack: Vec::new(),
+            bop_gs: false,
             height,
             told_matrix: u32::MAX,
             glyph_matrix_memo: None,
@@ -234,14 +239,25 @@ impl Stream {
     }
 
     /// dvipdfmx's `pdf_dev_grestore` with the stream's `Q`: its own CTM is
-    /// the one of its last gsave, whatever literal `q`/`Q` came between
-    /// (with nothing saved it warns and keeps its state).
+    /// the one of its last gsave, whatever literal `q`/`Q` came between.
+    /// With nothing saved on a page, it pops the page's own gsave
+    /// ([`Stream::bop_gs`]); with that gone too it warns and keeps its
+    /// state, writing nothing.
     pub fn dev_restore(&mut self) -> bool {
-        let dev = self.dev_stack.pop();
+        let dev = match self.dev_stack.pop() {
+            Some(d) => d,
+            None if self.bop_gs => {
+                self.bop_gs = false;
+                Mat::IDENTITY
+            }
+            None if self.dl.kind == StreamKind::Page => return false,
+            None => {
+                // (a form: as before)
+                return self.restore();
+            }
+        };
         let ok = self.restore();
-        if let Some(d) = dev {
-            self.gs.dev_ctm = d;
-        }
+        self.gs.dev_ctm = dev;
         ok
     }
 
@@ -656,6 +672,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         let mut page = Stream::new(StreamKind::Page, page_no - 1, bh, Mat::IDENTITY);
         page.coords = b.doc.coords.clone();
         page.save();
+        page.bop_gs = true;
         let m = fx(mag as f64 / 1000.0);
         page.gs.ctm = Mat([m, Fx::ZERO, Fx::ZERO, m, Fx(ORIGIN), h - Fx(ORIGIN)]);
         page.gs.dev_ctm = page.gs.ctm;
