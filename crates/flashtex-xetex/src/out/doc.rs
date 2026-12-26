@@ -644,6 +644,8 @@ impl Doc {
             color_spots,
             color_base_spot,
             tracking,
+            scale_factors,
+            scale_depth,
             phantom,
             html_anchor,
             html_base,
@@ -669,8 +671,6 @@ impl Doc {
             version_asked,
             pst,
             fixed_points,
-            scale_factors,
-            scale_depth,
         } = self;
         // (a page that could not be built may have changed the document)
         if !errors.is_empty() || !old.errors.is_empty() {
@@ -720,6 +720,8 @@ impl Doc {
             color_spots,
             color_base_spot,
             tracking,
+            scale_factors,
+            scale_depth,
             phantom,
             html_anchor,
             html_base,
@@ -741,9 +743,7 @@ impl Doc {
             dev_fonts,
             version_asked,
             pst,
-            fixed_points,
-            scale_factors,
-            scale_depth
+            fixed_points
         );
         Ok(())
     }
