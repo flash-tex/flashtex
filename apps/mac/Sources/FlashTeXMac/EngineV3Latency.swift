@@ -248,7 +248,10 @@ final class EngineV3Latency {
     }
 
     /// Medians and p95 of every stage over the samples.
-    func stageStats() -> [String: [String: Double]] {
+    func stageStats() -> [String: [String: Double]] { Self.stageStats(samples) }
+
+    /// Medians and p95 of every stage over `samples`.
+    nonisolated static func stageStats(_ samples: [Sample]) -> [String: [String: Double]] {
         func ms(_ a: UInt64?, _ b: UInt64?) -> Double? {
             guard let a, let b, a > 0, b >= a else { return nil }
             return Double(b - a) / 1e6

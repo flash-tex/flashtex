@@ -296,9 +296,13 @@ final class EditorFoldStore {
 
     /// Folds the outermost regions: a fold inside another's hidden text
     /// had its header, gutter number and marker drawn over the outer fold's
-    /// row (#2766). Unfolding one shows its inner regions open.
+    /// row (#2766). Unfolding one shows its inner regions open. The
+    /// `document` environment is left open: as the outermost region of
+    /// every article it folded the whole body into one row, which blanked
+    /// an editor scrolled into the body and slowed every redraw of that row
+    /// (#2766). Its sections and environments fold instead.
     func foldAll(in text: NSString) {
-        let regions = EditorFolding.outermost(regions(in: text))
+        let regions = EditorFolding.outermost(regions(in: text).filter { $0.kind != .environment("document") })
         folds = regions.map { Fold(kind: $0.kind, header: $0.header, hidden: $0.hidden) }
         rebuild()
         onChange?()
@@ -445,8 +449,32 @@ extension CompletingTextView {
     }
 
     @objc func foldAll(_ sender: Any?) {
+        // The first character shown at the top of the viewport: when Fold All
+        // hides it, the viewport moves to the header of the fold holding it
+        // instead of staying where the text used to be, past the new end of
+        // a much shorter view (#2766: a blank editor until `gg`).
+        let top = topVisibleCharacter()
         folds.foldAll(in: string as NSString)
         snapCaretOutOfFolds()
+        if let top, folds.isHidden(top),
+           let fold = folds.folds.filter({ top >= $0.hidden.location && top < NSMaxRange($0.hidden) })
+               .max(by: { $0.hidden.length < $1.hidden.length }),
+           let lm = layoutManager {
+            let glyph = lm.glyphIndexForCharacter(at: fold.header.location)
+            lm.ensureLayout(forGlyphRange: NSRange(location: 0, length: glyph + 1))
+            let line = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            scroll(NSPoint(x: visibleRect.minX, y: max(0, line.minY + textContainerOrigin.y)))
+        }
+    }
+
+    /// The character at the top-left of the visible rect, or nil when nothing is laid out there.
+    func topVisibleCharacter() -> Int? {
+        guard let lm = layoutManager, let container = textContainer, let storage = textStorage, storage.length > 0 else { return nil }
+        let origin = textContainerOrigin
+        let probe = NSRect(x: 0, y: visibleRect.minY - origin.y, width: container.size.width, height: 1)
+        let glyphs = lm.glyphRange(forBoundingRect: probe, in: container)
+        guard glyphs.length > 0 else { return nil }
+        return lm.characterIndexForGlyph(at: glyphs.location)
     }
 
     @objc func unfoldAll(_ sender: Any?) {

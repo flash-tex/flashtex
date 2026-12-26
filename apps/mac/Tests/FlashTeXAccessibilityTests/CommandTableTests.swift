@@ -102,7 +102,7 @@ final class CommandTableTests: XCTestCase {
             while i < lines.count {
                 let line = lines[i]
                 if line.contains("CommandGroup(after: .appInfo)") || line.contains("CommandGroup(replacing: .appInfo)") { menu = "FlashTeX" }
-                else if line.contains("CommandGroup(replacing: .newItem)") || line.contains("CommandGroup(replacing: .printItem)") { menu = "File" }
+                else if line.contains("CommandGroup(replacing: .newItem)") || line.contains("CommandGroup(replacing: .printItem)") || line.contains("CommandGroup(replacing: .saveItem)") { menu = "File" }
                 else if line.contains("CommandGroup(after: .pasteboard)") || line.contains("CommandGroup(after: .textEditing)") { menu = "Edit" }
                 else if line.contains("CommandMenu(\"Navigate\")") { menu = "Navigate" }
                 else if line.contains("CommandMenu(\"Editor\")") { menu = "Editor" }

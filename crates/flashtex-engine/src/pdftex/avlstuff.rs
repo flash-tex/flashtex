@@ -62,7 +62,7 @@ impl Globals {
     /// `avlputobj`.
     pub fn avl_put_obj(&mut self, objptr: i32, t: i32) {
         let key = self.avl_key(self.obj_tab[objptr as usize].int0);
-        crate::lineshift::note_avl_key(key_hash(t, &key));
+        crate::lineshift::note_avl_put(key_hash(t, &key));
         with_state(|s| {
             s.avl.trees.entry(t).or_default().get_or_insert(key, objptr);
         });
@@ -92,7 +92,7 @@ fn key_hash(t: i32, k: &Key) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     t.hash(&mut h);
     k.hash(&mut h);
-    h.finish() & !(1 << 63)
+    h.finish() & !(3 << 62)
 }
 
 /// OBJ-RENUMBER: one `avl` entry that differs between two states: its type
@@ -109,6 +109,18 @@ impl KeyDiff {
     /// Its note in the line journal (`crate::lineshift::avl_note`).
     pub fn note(&self) -> u64 {
         crate::lineshift::avl_note(key_hash(self.t, &self.key))
+    }
+
+    /// Its note for a lookup that only asks whether it exists
+    /// (`crate::lineshift::avl_exist_note`).
+    pub fn exist_note(&self) -> u64 {
+        crate::lineshift::avl_exist_note(key_hash(self.t, &self.key))
+    }
+
+    /// Its note for a duplicate destination's lookup
+    /// (`crate::lineshift::avl_dup_note`).
+    pub fn dup_note(&self) -> u64 {
+        crate::lineshift::avl_dup_note(key_hash(self.t, &self.key))
     }
 
     /// The key as text, for messages.

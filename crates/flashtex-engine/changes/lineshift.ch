@@ -32,7 +32,8 @@
 % * |ls_nest_tag|, |ls_grp_tag|, |ls_cond_tag|: as a semantic level, a group
 %   or a conditional begins, the SyncTeX tag of the input level its line
 %   is of (|push_nest|, |new_save_level|, the condition stack's push; with
-%   |ls_cond_depth| kept by the pushes and pops), so that the engine can tell
+%   |ls_cond_depth| kept by the pushes and pops; |ls_pack_tag|, the tag of
+%   the level whose line |pack_begin_line| copies), so that the engine can tell
 %   a line of the edited file from a line of another. These are the only
 %   variables this file adds, and nothing reads them but src/; with
 %   |ls_tag_file|, the full name of the file each tag was given to.
@@ -176,6 +177,20 @@ dg_box_begin(r); if output_active then print(") has occurred while \output is ac
 else  begin ls_box_lines; if pack_begin_line<>0 then {it's actually negative}
 @z
 
+@x pdftex.web l.23980 - fin_align: the box reports' line is the alignment's
+save_ptr:=save_ptr-2; pack_begin_line:=-mode_line;
+@y
+save_ptr:=save_ptr-2; pack_begin_line:=-mode_line;
+ls_pack_tag:=ls_nest_tag[nest_ptr];
+@z
+
+@x pdftex.web l.24198 - line_break: ... and the paragraph's
+begin pack_begin_line:=mode_line; {this is for over/underfull box messages}
+@y
+begin pack_begin_line:=mode_line; {this is for over/underfull box messages}
+ls_pack_tag:=ls_nest_tag[nest_ptr];
+@z
+
 @x pdftex.web l.33536 - final_cleanup: an incomplete \if's line
     begin print(" on line "); print_int(if_line);
 @y
@@ -240,6 +255,7 @@ still known to be that file's.
 @!ls_grp_tag:array[0..max_quarterword] of integer; {a group's line's file}
 @!ls_cond_tag:array[0..ls_cond_size] of integer; {a conditional's line's file}
 @!ls_cond_depth:integer; {conditionals open}
+@!ls_pack_tag:integer; {|pack_begin_line|'s file, when it is not 0}
 @!ls_taints:integer; {definitions holding confined reads (the hooks' fast test)}
 @!ls_taint_bits:integer; {a filter of their lists' locations (the hooks' second test)}
 @!ls_the_def:boolean; {|scan_toks|'s \.{\\the} in a definition is next}

@@ -1621,7 +1621,17 @@ impl Obs {
         let r = match r {
             Ok(n) if objs.is_some() || !avl_diffs.is_empty() => {
                 let rows = objs.as_ref().map(|a| a.rows.clone()).unwrap_or_default();
+                // (a lookup that only asks whether a key exists touches it
+                // only when it exists in one state alone, and a duplicate
+                // destination only where its answers differ: `objexist.ch`)
                 let mut keys: Vec<u64> = avl_diffs.iter().map(|d| d.note()).collect();
+                keys.extend(
+                    avl_diffs
+                        .iter()
+                        .filter(|d| d.this == 0 || d.other == 0)
+                        .map(|d| d.exist_note()),
+                );
+                keys.extend(crate::objrows::dup_touches(g, objs.as_ref(), &avl_diffs));
                 // (names put in hold string numbers of this test's old
                 // pool; past a jump that kept states of another pool they
                 // name other texts: that boundary is a touch)
@@ -1676,15 +1686,34 @@ impl Obs {
                                 );
                                 if let Some(k) = touch {
                                     let o = &recs[k].1.objs;
-                                    let hit_rows: Vec<i32> = rows
+                                    let hit = |n: u64| {
+                                        keys.binary_search(&n).is_ok() && o.binary_search(&n).is_ok()
+                                    };
+                                    let hit_rows: Vec<String> = rows
                                         .iter()
-                                        .copied()
-                                        .filter(|&r| o.binary_search(&(r as u64)).is_ok())
+                                        .filter_map(|&r| {
+                                            if o.binary_search(&(r as u64)).is_ok() {
+                                                Some(r.to_string())
+                                            } else if hit(crate::lineshift::row_dup_note(r as u64)) {
+                                                Some(format!("{r} (duplicate)"))
+                                            } else {
+                                                None
+                                            }
+                                        })
                                         .collect();
                                     let hit_keys: Vec<String> = avl_diffs
                                         .iter()
-                                        .filter(|d| o.binary_search(&d.note()).is_ok())
-                                        .map(|d| d.show())
+                                        .filter_map(|d| {
+                                            if hit(d.note()) {
+                                                Some(d.show())
+                                            } else if hit(d.exist_note()) {
+                                                Some(format!("{} (exists?)", d.show()))
+                                            } else if hit(d.dup_note()) {
+                                                Some(format!("{} (duplicate)", d.show()))
+                                            } else {
+                                                None
+                                            }
+                                        })
                                         .collect();
                                     eprintln!(
                                         "[incr]   touched there: rows {hit_rows:?}, keys {hit_keys:?}{}",
