@@ -107,6 +107,43 @@ final class EngineV3ProblemHoldTests: XCTestCase {
         defer { model.engineV3.stop() }
         try await waitUntil("the held rows") { self.messages(model).count == 2 }
         XCTAssertEqual(model.engineV3.errorCount + model.engineV3.warningCount, 2)
+        XCTAssertTrue(inName(model), "the caret never left the name")
+    }
+
+    private func inName(_ model: ShellModel) -> Bool {
+        EngineV3ProblemHold.inEnvironmentName(model.activeText as NSString, caret: model.caretUTF16)
+    }
+
+    private static let realError = row("error", "Undefined control sequence \\foo", line: 4)
+
+    /// A real error elsewhere that was listed stays listed on every compile
+    /// of the unfinished name.
+    func testARealErrorElsewhereStaysWhileTheNameIsTyped() {
+        let model = halfTypedModel()
+        defer { model.engineV3.stop() }
+        type(model, "")
+        compile(model, 3, [Self.realError])
+        XCTAssertEqual(messages(model).count, 1)
+        for (id, name) in [(4, "\\begin{i"), (5, "\\begin{it"), (6, "\\begin{ite")] {
+            type(model, name, tail: "}")
+            compile(model, id, Self.halfTyped + [Self.realError])
+            XCTAssertEqual(messages(model).count, 1, name)
+            XCTAssertTrue(messages(model).first?.contains("\\foo") == true, "\(messages(model))")
+            XCTAssertEqual(model.engineV3.errorCount, 1, name)
+        }
+    }
+
+    /// A new real error elsewhere, first reported by a compile of the
+    /// unfinished name, shows with the name still unfinished.
+    func testANewRealErrorElsewhereShowsWithTheNameUnfinished() async throws {
+        let model = halfTypedModel(pause: 0.3)
+        defer { model.engineV3.stop() }
+        type(model, "\\begin{ite", tail: "}")
+        compile(model, 3, Self.halfTyped + [Self.realError])
+        try await waitUntil("the new error") { self.messages(model).contains { $0.contains("\\foo") } }
+        XCTAssertTrue(inName(model), "the caret never left the name")
+        XCTAssertEqual(messages(model).count, 3)
+        XCTAssertEqual(model.engineV3.errorCount, 2)
     }
 
     /// ⌘B asks for the result now.
