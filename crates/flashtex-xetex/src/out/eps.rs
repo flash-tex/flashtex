@@ -89,7 +89,12 @@ pub fn command_args(tmpl: &str, input: &str, output: &str, version: (u32, u32)) 
             Some('o') => filled.push_str(output),
             Some('i') => filled.push_str(input),
             Some('b') => filled.push_str(input.rfind('.').map_or(input, |k| &input[..k])),
-            Some('v') => filled.push_str(&format!("{}.{}", version.0, version.1)),
+            // (dpxfile.c: `pdf_get_version()`, 10 * major + minor, as
+            // `%d.%d` of its tens and units: 1.15 is `2.5`)
+            Some('v') => {
+                let v = version.0 * 10 + version.1;
+                filled.push_str(&format!("{}.{}", v / 10, v % 10))
+            }
             Some('%') => filled.push('%'),
             _ => {}
         }

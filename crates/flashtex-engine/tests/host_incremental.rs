@@ -9943,6 +9943,182 @@ fn a_pdf_write_failure_leaves_the_host_serving() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// An output the disk refuses is not an input that stays as it was (#1612):
+/// once it takes the file again, the same COMPILE, with nothing changed,
+/// compiles the document instead of answering the refusal again. Here the
+/// refusal is a directory where the PDF goes (`I can't write on file
+/// main.pdf`, a fatal error in nonstop mode), as a full disk or a
+/// directory made read-only refuses it. Before, once a refused run had
+/// read the `.aux` it left (the second refusal in a row), the next compile
+/// was `unchanged` and gave the same error until the document was edited.
+#[test]
+fn a_refused_pdf_compiles_again_once_the_disk_takes_it() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-refused");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(proj.join("main.tex"), article(2)).unwrap();
+    let h = start_host("refused");
+    let mut c = Client::connect(&h.1).unwrap();
+    c.reader()
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(300)))
+        .unwrap();
+    let mut view = View::default();
+    let first = compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
+    assert_eq!(first.done.str_field("status"), Some("ok"), "{}", first.done);
+    let pages = first.done.int_field("pages");
+    let pdf = out.join("main.pdf");
+    std::fs::remove_file(&pdf).unwrap();
+    std::fs::create_dir(&pdf).unwrap();
+    // refused twice: the second run reads the `.aux` the first one cut
+    // short, and leaves it so
+    for id in [2, 3] {
+        let refused = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        let d = &refused.done;
+        assert_eq!(d.str_field("status"), Some("error"), "{id}: {d}");
+        assert!(
+            refused.diagnostics.iter().any(|j| j
+                .str_field("message")
+                .is_some_and(|m| m.contains("I can't write on file `main.pdf'"))),
+            "{id}: {:?}",
+            refused.diagnostics
+        );
+    }
+    // the disk takes the PDF again
+    std::fs::remove_dir(&pdf).unwrap();
+    let again = compile(&mut c, &mut view, &req(4, &proj, &out, "main.tex"));
+    let d = &again.done;
+    assert_eq!(d.str_field("status"), Some("ok"), "{d}");
+    assert_ne!(d.str_field("mode"), Some("unchanged"), "{d}");
+    assert_eq!(d.int_field("pages"), pages, "{d}");
+    assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+    c.bye().unwrap();
+    drop(h);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A run that `pdftex_fail` ends (a full disk's `fwrite() failed`, #1612)
+/// is cut short as a fatal error cuts it short: the compile runs no pass
+/// after it, so its error is the one the client gets, as pdflatex gives it.
+/// Before, the `.aux` it had begun was taken for a change, and the next
+/// pass, from the document's start, said something else (on a full disk:
+/// `I can't write on file main.pdf'`). And what the run left follows from
+/// no input: the same COMPILE again runs again (it fails the same way while
+/// the disk is full), instead of answering the old run's error unchanged.
+/// The full disk is the host's file-size limit (RLIMIT_FSIZE, set before it
+/// starts, SIGXFSZ ignored): a PDF write past it fails (EFBIG).
+#[cfg(unix)]
+#[test]
+fn a_pdf_write_failure_ends_the_compile_with_pdftex_error() {
+    use std::os::unix::process::CommandExt;
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-fwrite");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let text = article(4);
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    // the files' sizes, from a host with no limit
+    let pdf_size = {
+        let h = start_host("fwrite-size");
+        let mut c = Client::connect(&h.1).unwrap();
+        let mut view = View::default();
+        let o = compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+        c.bye().unwrap();
+        std::fs::metadata(out.join("main.pdf")).unwrap().len()
+    };
+    let limit = pdf_size / 2;
+    for e in std::fs::read_dir(&out).unwrap().flatten() {
+        let n = e.metadata().unwrap().len();
+        assert!(
+            e.file_name() == "main.pdf" || n + 4096 < limit,
+            "{:?} ({n} bytes) does not fit below the limit ({limit})",
+            e.file_name()
+        );
+        std::fs::remove_file(e.path()).unwrap();
+    }
+    let sock = PathBuf::from(format!("/tmp/fth-{}-fwrite.sock", std::process::id()));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_flashtex-host"));
+    cmd.args(["--socket", sock.to_str().unwrap()])
+        .env("FLASHTEX_POOL", pool())
+        .env("FLASHTEX_FORMATS", fmt_dir())
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .env_remove("FLASHTEX_S0_CACHE")
+        .stdout(Stdio::piped());
+    let l = libc::rlimit {
+        rlim_cur: limit as libc::rlim_t,
+        rlim_max: libc::RLIM_INFINITY,
+    };
+    // SAFETY: between fork and exec only signal(2) and setrlimit(2), both
+    // async-signal-safe, on values made before the fork.
+    unsafe {
+        cmd.pre_exec(move || {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &l) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap());
+    loop {
+        let mut line = String::new();
+        assert!(lines.read_line(&mut line).unwrap() > 0, "the host exited");
+        if line.contains("listening") {
+            break;
+        }
+    }
+    std::thread::spawn(move || for _ in lines.lines() {});
+    let h = Host(child, sock);
+    let mut c = Client::connect(&h.1).unwrap();
+    c.reader()
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(300)))
+        .unwrap();
+    let mut view = View::default();
+    for id in 1..=2 {
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        let d = &o.done;
+        assert_eq!(d.str_field("status"), Some("error"), "{id}: {d}");
+        assert_eq!(d.get("pdf"), Some(&Json::Null), "{id}: {d}");
+        assert_eq!(
+            d.int_field("passes"),
+            Some(1),
+            "{id}: no pass after it: {d}"
+        );
+        assert_ne!(d.str_field("mode"), Some("unchanged"), "{id}: {d}");
+        assert!(
+            o.diagnostics.iter().any(|j| j
+                .str_field("message")
+                .is_some_and(|m| m.contains("pdfTeX error") && m.ends_with("fwrite() failed"))),
+            "{id}: the error is not pdfTeX's: {:?}",
+            o.diagnostics
+        );
+        let log = std::fs::read_to_string(out.join("main.log")).unwrap();
+        assert!(
+            log.lines()
+                .any(|l| l.starts_with("!pdfTeX error:") && l.ends_with("fwrite() failed")),
+            "{id}: {log}"
+        );
+    }
+    c.bye().unwrap();
+    drop(h);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// (lane AUDIT-HYPH) Hyphenation exceptions added mid-document are state a
 /// checkpoint restores (`hyph_word`, `hyph_list`, `hyph_count` and their
 /// strings), and the version BOX-MEMO keys on (K5). `\hyphenation` on page

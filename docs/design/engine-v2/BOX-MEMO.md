@@ -730,7 +730,8 @@ K2 (2,250 values), hashed it, and copied K3's macros to compare them. Now:
 BOX-MEMO is on in the hosts that serve edits (`flashtex-host --socket`, `serve`, `iserve`;
 `set_default_on`) unless `FLASHTEX_BOXMEMO=off`. The command-line engine and the host's other tools
 (`selftest`, which compares resumed runs word for word, `bench`, `open`, `layout`) keep it off. In
-the host it records only in an edit's window (§6) and replays anywhere; the store is at most 32 MB,
+the host it records only in an edit's window (§6) and replays anywhere; the store is at most 64 MB
+(32 MB until §19.24),
 the macro bodies of the keys interned once (a 58-page Madrid deck: +57 MB peak RSS over a mixed
 T7 session, 245 MB against 188 MB).
 
@@ -1593,7 +1594,7 @@ after the merge with main), none with the hold. Test: `spans_hold_timed_checkpoi
 
 pgfplots pictures log tens of thousands of operations. A span's entry keeps only the replay's
 compressed operations (§12.5, with global assignments to sparse registers compressed too); the full
-log is kept only in verification mode. A span's entry is at most `MAX_BYTES/4` (8 MB, else `Large`),
+log is kept only in verification mode. A span's entry is at most `MAX_SPAN_BYTES` (8 MB, else `Large`),
 so one plot cannot evict the store. Control sequences a span enters are hoisted to the front of its
 replay (`new_cs_first`).
 
@@ -1714,10 +1715,22 @@ is the span's own); the plots' one group still kept whole.
 F may be a token list: a macro's argument (`\scalebox{0.8}{\begin{tikzpicture}..}`, a parameter
 level), its body, or a backed-up or inserted list. The key is the line, the list's type and name and
 `in_open`; a variant is taken only if the list's next tokens are the ones the recording read
-(`SpanEntry::toks`). A replay moves `loc` past them. A token list read is refused when it holds a
-macro parameter (`out_param`: the macro's argument, which the key does not hold). Reading a token
-list moves nothing in the buffer or the file; the buffer's high mark is kept as for a file (§19.2),
-counted from 0.
+(`SpanEntry::toks`). A replay moves `loc` past them. Reading a token list moves nothing in the
+buffer or the file; the buffer's high mark is kept as for a file (§19.2), counted from 0.
+
+A macro's body may hold its parameters (`out_param`, `#1`..`#9`): get_next pushes the argument,
+`param_stack[limit + n - 1]` of F's level, as a list of its own (tex.web §359), and the picture reads
+it. A picture drawn by a document's own `\newcommand` reads them so (the tikz paper's `\nuTree`
+takes seven). Such a picture was refused (`SpanParam`). Now the arguments its `out_param` tokens name
+are part of the key (`SpanEntry::params`: each parameter's number and tokens, once), and a variant is
+taken only where F's level holds the same ones (`bm_span_params_hold`). What the picture does with
+them is the recording's as for any list it reads. Refused still: an `out_param` in a list that is not
+a macro's body, and an argument longer than `MAX_LIST`. A body whose picture is its last token is
+popped before the picture ends (F is gone: `SpanFile`), as before. F ended by `back_input` or
+`macro_call` (tex.web §325, §390) abandons the recording there (`flashtex_bm_list_ended`): a body
+whose last token is `#3`, an argument that calls the same macro again, gets the new call's level at
+F's place, with the same body and `param_start` and other arguments, which the end could not tell
+from F (review; test `a_span_whose_macro_level_is_ended_for_another_call_is_not_kept`).
 
 ### 19.12 The whole-state verifier in the host (measurement only)
 
@@ -2614,6 +2627,71 @@ the first place, spans on, driven and counted as in §19.21 (less the noise name
 
 At the second place DSP's first key costs 1.6% less and M3P21's 3.5%; DSP's first revert 1.5%.
 Every other compile moves by at most 0.1%, except tikz4n's, of 0.25 G each: −0.8% to +0.8%.
+
+### 19.23 Calls at a cell's start: `\ignorespaces`' look-ahead offers them (2026-12-26)
+
+An array or tabular cell's u-template ends in `\ignorespaces` (LaTeX's `l`, `c` and `r` columns
+put it before the cell's `#`), and `\ignorespaces` reads on with its own `get_x_token` loop until a token that is not a
+space (tex.web §1045, §406). A picture or a registered macro at the cell's start was expanded by that
+loop, not by `big_switch`'s `get_x_token`, so it was never offered (`bm_at_switch` false). LaTeX's
+`\begin` is `\protected`, which does not stop `get_x_token`. A table of tikz pictures (the tikz
+paper's figures put `\begin{tikzpicture}` in `tabular` cells) was typeset in full at every key.
+
+The loop now runs with `bm_at_switch` set and `bm_in_ign` on (changes/boxmemo.ch), unless a
+recording is already in progress: a body that runs `\ignorespaces` before its last command (an
+`\else..\fi` still to come) is popped by that look-ahead, which then reads past the call, and must
+be abandoned there (`Level`), not ended without the `\ignorespaces` (review; test
+`a_call_whose_own_ignorespaces_reads_past_it_is_not_cut_short`). There two things
+differ from `big_switch`, so such a call is keyed apart (`Context::ign`):
+
+- the body's spaces before its first command are skipped, not run;
+- the body's first command ends the loop, and the rest of the body runs in `main_control`; a body
+  that runs no command leaves the loop reading on past the call.
+
+A recording notes whether its normal path ran a command (`Entry::commanded`, set at
+`flashtex_bm_command`). A replay of such a call sets `bm_ign_stop`, and the loop stops at its next
+test whatever the token is, as `main_control` would have taken the token after the body. A call that
+ran no command leaves the loop going. After the stop the rest of that `get_x_token` is
+`big_switch`'s, so further offers there are not `ign`. The full verifier replays at the normal path's
+end, after restoring the admission point, which was inside the loop: `Scratch` carries both flags
+from the normal path, where the run goes on.
+
+Offering pictures in cells also offered the big outer pictures of the tikz paper's figures, whose
+recordings are abandoned: they write to the log (a stray `;` in `\nullfont`, `Output`) or their log
+outgrows `MAX_LOG_BYTES` (`Log`), after 360,000 to 830,000 operations. The doomed entry such an
+abandon leaves did not stop them being recorded at every keystroke, because its key (everything read
+up to the refusal) did not hold again. The place's `Fruit` now notes what an abandoned recording read
+(`Fruit::abandoned`: K1, the context and F's next lines, the value §19.15 compares), and an offer
+there that reads the same is not recorded. An edit inside the picture changes what it reads, and it is
+recorded again. This decides only whether to record; the normal path runs either way. Test
+`a_span_abandoned_at_its_place_is_not_recorded_again`.
+
+Tests: `calls_after_ignorespaces_replay_there` (a registered macro whose body starts with a space,
+with and without a command after it, and a picture, after `\ignorespaces` and at `big_switch`).
+
+### 19.24 The store's budget: 64 MB (2026-12-26)
+
+§19.10's arguments and §19.23's cells together make the tikz paper's tables of trees (pictures drawn
+by a macro of the document, `\begin{tikzpicture}..#5..\end{tikzpicture}`, one per cell) recordable.
+On its middle page (19-20) a keystroke then recorded 93 to 127 pictures, 34-49 MB of entries, every
+time, and replayed none: the store's 32 MB budget evicted the oldest entries (least recently used)
+before the next keystroke reached them. The page cost 1,243 M instructions to the edited page
+against main's 128 M (72.7 against 9.3 ms). Neither change alone shows it, since each alone leaves
+those pictures unrecorded.
+
+`MAX_BYTES` is now 64 MB. `MAX_SPAN_BYTES` (8 MB), `MAX_LOG_BYTES` (64 MB) and `MAX_VERIFY_BYTES`
+(512 MB) keep their values: they were derived from the old budget, and the measurements behind them
+(§19.5, §19.18) still hold. On the Mac (release, 8 keys, instructions to the edited page and p50):
+
+| tikz-paper | main | 32 MB store | 64 MB store | 128 MB store |
+|---|---:|---:|---:|---:|
+| middle | 128 M, 9.3 ms | 1,243 M, 72.7 ms | 129 M, 12.6 ms | 132 M, 10.6 ms |
+| end | 2,044 M, 100 ms | 248 M, 24.9 ms | 250 M, 20.0 ms | 249 M, 20.0 ms |
+| all of a key (with its later passes) at the middle | 41.0 G | 55.3 G | 7.3 G | 7.3 G |
+
+Peak RSS was 933 MB on main and 940 MB with 64 MB (pgfplots-paper 407 MB and 412 MB with 128 MB):
+these documents' stores stay under 64 MB. A document whose store fills can now hold up to 32 MB more
+than before. 128 MB gained nothing more here.
 
 ## 20. Review 2026-11-01: four state reads no key held (lane REVIEW-BOXMEMO)
 

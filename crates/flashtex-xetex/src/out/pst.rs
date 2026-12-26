@@ -28,6 +28,11 @@ pub struct State {
     pub rangles: Vec<f64>,
     /// `gs_in`: a drawing waiting for the `pst:` after it.
     pub gs_in: Option<Vec<u8>>,
+    /// mpost.c's operand stack, which inline PostScript (`ps:`) leaves
+    /// to the next `ps:` special until the page ends.
+    pub ps_stack: Vec<super::mpost::Val>,
+    /// The point `ps::[begin]` fixes.
+    pub block: super::psinline::Block,
 }
 
 impl State {
@@ -39,6 +44,8 @@ impl State {
 
     /// `spc_dvips_at_end_page`.
     pub fn end_page(&mut self) {
+        // mps_eop_cleanup
+        self.ps_stack.clear();
         self.temp_defs = None;
     }
 
@@ -460,11 +467,18 @@ fn skip_object(s: &[u8], mut p: usize) -> usize {
             (p + 1).min(s.len())
         }
         _ => {
-            // `[`, `<<`: to the bracket closing it, past strings
+            // `[`, `<<`: to the bracket closing it, past strings (a hex
+            // string's `>` is its own, as pdfparse.c's
+            // `parse_pdf_hex_string` reads it: `<FEFF>>>` ends the
+            // dictionary at its last two bytes)
             let mut depth = 0;
             while p < s.len() {
                 match s[p] {
                     b'(' => {
+                        p = skip_object(s, p);
+                        continue;
+                    }
+                    b'<' if s.get(p + 1) != Some(&b'<') => {
                         p = skip_object(s, p);
                         continue;
                     }
@@ -524,6 +538,23 @@ mod tests {
             "  10 0 m 40 15 l 40 0 l W n -62 -700 30 40 re h W* n"
         );
         assert!(copy_clip(b"1 m", &m).1);
+    }
+
+    /// A hex string that ends a dictionary (`<FEFF0041>>>`, as in a
+    /// marked-content property list Ghostscript writes) is read to its own
+    /// `>`, as pdfparse.c's `parse_pdf_dict` reads its values, so the
+    /// dictionary ends at the last `>>` and the path after it is copied.
+    /// The copy took the hex string's `>` and the next one as the
+    /// dictionary's end, left a `>` that starts no operator, and stopped.
+    #[test]
+    fn a_hex_string_before_a_dictionarys_end_is_its_own() {
+        let m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let page = b"/Span <</ActualText <FEFF0041>>> BDC 0 0 m 10 10 l S EMC\n";
+        let (b, err) = copy_clip(page, &m);
+        assert!(!err);
+        assert_eq!(String::from_utf8(b).unwrap(), "  0 0 m 10 10 l W n");
+        assert_eq!(skip_object(b"<</A <ab>>> x", 0), 11);
+        assert_eq!(skip_object(b"[<ab> <cd>] x", 0), 11);
     }
 
     /// Ghostscript writes three decimals below 1000 (`100.605`, its

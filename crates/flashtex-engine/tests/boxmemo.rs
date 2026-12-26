@@ -1215,6 +1215,89 @@ fn call_level_runs_aftergroup_and_fis_before_a_trailing_ignorespaces() {
     assert!(stat(&s, "hits") >= 2, "{s}");
 }
 
+#[test]
+fn calls_after_ignorespaces_replay_there() {
+    // a call fed by `\ignorespaces`'s look-ahead (an array cell's first
+    // token comes after one): the body's spaces before its first command
+    // are skipped, and that command ends the look-ahead; a body with no
+    // command leaves it reading on, past the spaces after the call. The
+    // same call where `big_switch` reads it runs its spaces: kept apart
+    let s = check_files(
+        "ign-calls",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                "\\def\\measure#1{ #1}\n\
+                 \\def\\row{\\n=0 x\\ignorespaces\\measure{\\vrule width 1pt\\global\\advance\\n1 } y\
+                 \\ignorespaces\\measure{} \\measure{}  z\\ignorespaces \\begin{pic}\\vrule width 2pt\\end{pic} w\
+                 \\measure{\\vrule width 1pt\\global\\advance\\n1 }v\\measure{}u\
+                 \\message{[\\the\\n|\\the\\dimen1|\\the\\lastskip]}}\n\
+                 \\row\\row\\row\\row\\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    assert!(stat(&s, "span_hits") >= 3, "{s}");
+    assert!(stat(&s, "hits") >= 9, "{s}");
+}
+
+#[test]
+fn a_call_whose_own_ignorespaces_reads_past_it_is_not_cut_short() {
+    // (review) a body that runs `\ignorespaces` before its end, which is
+    // not its last command (`\else..\fi` still to come), whose look-ahead
+    // then pops the body and swallows the spaces after the call: called
+    // where `big_switch` reads it, and after another `\ignorespaces` whose
+    // look-ahead its `\relax` ends. Neither may end the recording without
+    // that `\ignorespaces`
+    let s = check_files(
+        "ign-inner",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                "\\def\\measure#1{\\iftrue#1\\ignorespaces\\else\\relax\\fi}\n\
+                 \\def\\row{\\n=0 a\\measure{}   b\\ignorespaces\\measure{\\relax}   c\
+                 \\message{[\\the\\lastskip]}}\n\
+                 \\row\\row\\row\\row\\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    let _ = s;
+}
+
+#[test]
+fn a_span_abandoned_at_its_place_is_not_recorded_again() {
+    // a picture that writes to the log (a character missing from
+    // \nullfont, with \tracinglostchars on: `Output`) and reads a register
+    // the caller changes between calls, so no doomed entry's key holds
+    // again. Its lines and context are the same: recorded once, not at
+    // every call
+    let s = check_files(
+        "span-abandoned",
+        &[
+            (
+                "p.tex",
+                "\\begin{pic}\\vrule width\\count6 sp{\\nullfont ;}\\kern1pt\n\\end{pic}\n",
+            ),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\tracinglostchars=1 \\count6=1 \\one\\count6=2 \\one\\count6=3 \\one\
+                     \\count6=4 \\one\\count6=5 \\one\\par\\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert_eq!(stat(&s, "Output"), 1, "{s}");
+}
+
 /// The calls below define `\reserved@a` before they read it, as LaTeX's
 /// `\@ifnextchar` and expl3's `\tl_set:Nn` do; between the calls the
 /// document gives it other meanings (BOX-MEMO.md §17).
@@ -2830,8 +2913,8 @@ fn spans_change_a_foreign_boxs_dimension() {
 fn spans_in_a_macros_argument() {
     // `\scalebox{..}{\begin{pic}..\end{pic}}` in miniature: the picture is
     // read token by token from the argument (a token list), then the
-    // argument goes on; and from a macro's body. Another argument, or a
-    // body whose picture reads a parameter (`#1`), is not replayed
+    // argument goes on; and from a macro's body, whose picture may read a
+    // parameter (`#1`, keyed). Another argument is not replayed
     let s = check_files(
         "span-toks",
         &[(
@@ -2850,6 +2933,57 @@ fn spans_in_a_macros_argument() {
         "pic",
     );
     assert!(stat(&s, "hits") >= 4, "{s}");
+}
+
+#[test]
+fn spans_read_a_macros_parameters() {
+    // a picture in a macro's body that reads the macro's parameters
+    // (`#1`, twice, and `#2`), as a tikz picture drawn by a document's
+    // own `\newcommand` does: the arguments are part of the key. The
+    // same arguments replay; another first or second argument does not
+    let s = check_files(
+        "span-params",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                "\\def\\body#1#2{\\begin{pic}\\vrule width #1 height #2\\kern#1\\global\\advance\\n1 \\end{pic} }\n\
+                 \\def\\two#1#2{\\n=0 x\\body{#1}{#2}y\\message{[\\the\\n|\\the\\dimen1]}}\n\
+                 \\two{1pt}{2pt}\\two{1pt}{2pt}\\two{1pt}{2pt}\\two{1pt}{3pt}\\two{2pt}{2pt}\\two{1pt}{2pt}\n\
+                 \\two{1pt}{3pt}\\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    assert!(stat(&s, "span_hits") >= 3, "{s}");
+}
+
+#[test]
+fn a_span_whose_macro_level_is_ended_for_another_call_is_not_kept() {
+    // (review) the picture's macro body ends in `#3`, which calls the same
+    // macro again: `macro_call` ends the used-up level F and makes the new
+    // call's at its place, same body, same `param_start`, other arguments.
+    // The picture ends in the new call. Its arguments must not key the
+    // picture the first call drew (1pt), or the second line's picture
+    // (2pt) would replay it
+    let s = check_files(
+        "span-tailcall",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                "\\def\\skipbody#1;{}\n\
+                 \\def\\go#1#2#3{#1\\begin{pic}\\vrule width #2\\relax;#3}\n\
+                 \\def\\two{x\\go{\\relax}{1pt}{\\go{\\skipbody}{2pt}{\\end{pic}\\relax}}\\message{[\\the\\dimen1]}\
+                 \\go{\\relax}{2pt}{\\end{pic}\\relax}\\message{[\\the\\dimen1]}}\n\
+                 \\two\\two\\two\\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    let _ = s;
 }
 
 /// A paragraph of four inputs of `p.tex`; `pre` runs before the fourth.

@@ -777,7 +777,7 @@ impl<M: Metrics> Builder<'_, M> {
     }
 
     /// `pdf_dev_gsave`: ` q`, and the SAVE item made, dvipdfmx's own.
-    fn dpx_gsave(&mut self) {
+    pub(super) fn dpx_gsave(&mut self) {
         self.dpx(b" q");
         let s = self.cur();
         let at = s.dl.items.len();
@@ -842,6 +842,14 @@ impl<M: Metrics> Builder<'_, M> {
             self.pst_cmd(&r[skip_white_dpx(r, 0)..]);
         } else if let Some(r) = t.strip_prefix(b"pst:") {
             self.pst_render(&r[skip_white_dpx(r, 0)..]);
+        } else if let Some(r) = t
+            .strip_prefix(b"ps:")
+            .or_else(|| t.strip_prefix(b"PS:"))
+            .filter(|r| !r.starts_with(b" plotfile "))
+        {
+            self.ps_literal(&r[super::mpost::skip_white(r, 0)..]);
+        } else if let Some(r) = t.strip_prefix(b"\" ") {
+            self.ps_default(&r[super::mpost::skip_white(r, 0)..]);
         } else if t.is_empty() || self.tpic_special(t) {
         } else {
             let w = t
@@ -1034,6 +1042,9 @@ impl<M: Metrics> Builder<'_, M> {
         };
         let ((x, y), _) = self.dpx_point();
         let concat = self.dpx_concat(about((x, y)));
+        if concat {
+            self.dev_draw_concat(about((x, y)));
+        }
         let (px, py) = self.doc.fixed_points.last().copied().unwrap_or((0.0, 0.0));
         match self.doc.fixed_points.last_mut() {
             Some(t) => *t = (x - px, y - py),
@@ -1211,6 +1222,7 @@ impl<M: Metrics> Builder<'_, M> {
                 let (_, (cx, cy)) = self.dpx_point();
                 self.dpx_gsave();
                 let _ = self.dpx_concat([1.0, 0.0, 0.0, 1.0, cx, cy]);
+                self.dev_draw_concat([1.0, 0.0, 0.0, 1.0, cx, cy]);
                 let (x, y) = self.user_point();
                 let (tx, ty) = self.coord_top();
                 let (dx, dy) = self.dev_rel(x, y);
@@ -1237,6 +1249,7 @@ impl<M: Metrics> Builder<'_, M> {
                 m[5] += (1.0 - m[3]) * cy - m[1] * cx;
                 self.dpx_gsave();
                 if self.dpx_concat(m) {
+                    self.dev_draw_concat(m);
                     self.concat_about_point(Mat(ti.matrix.map(fx)));
                 }
             }

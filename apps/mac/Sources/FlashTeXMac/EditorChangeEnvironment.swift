@@ -150,6 +150,7 @@ extension ShellModel {
     /// name, or beep + announce when the pair is missing, unbalanced, or the
     /// caret is in a verbatim body.
     func presentChangeEnvironment() {
+        revealEditor()
         let text = activeText as NSString
         let caret = min(caretUTF16, text.length)
         if let why = EditorChangeEnvironment.refusal(in: text, caret: caret) {
