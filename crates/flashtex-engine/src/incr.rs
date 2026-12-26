@@ -9016,7 +9016,10 @@ impl Session {
                 .map(|v| v.as_slice());
             for f in &rec.files {
                 if let Stream::In { path, offset } = &f.stream {
-                    if *path == e.path && read_through(*offset, e, now) > e.prefix {
+                    if *path == e.path
+                        && read_through(*offset, e, now) > e.prefix
+                        && !(now.is_none() && self.prefix_as_keyed(path, *offset))
+                    {
                         return Some(format!(
                             "{} changed at {} after S0's key was checked (S0 read it to {offset})",
                             e.path, e.prefix
@@ -9026,6 +9029,43 @@ impl Session {
             }
         }
         None
+    }
+
+    /// For `s0_consumed_an_edit`, a file the journal keeps no text of (the
+    /// run's own `.aux`, which `\document` opens before S₀ and reads its
+    /// first line of: the whole file is the edit): whether the version
+    /// `changes` took in (`hash`, made from the bytes it read) begins with
+    /// the `offset` bytes S₀'s key checked (`Key::prefixes`). Then S₀
+    /// consumed nothing the edit changed, whenever the file changed. Without
+    /// this, every pass after the one that rewrote the `.aux` ran from the
+    /// format.
+    fn prefix_as_keyed(&self, path: &str, offset: u64) -> bool {
+        let (Some(j), Some(s0)) = (self.journal.as_ref(), self.s0.as_ref()) else {
+            return false;
+        };
+        let Some(taken) = j
+            .files
+            .iter()
+            .find(|f| f.path == path && f.content.is_none())
+            .map(|f| f.hash)
+        else {
+            return false;
+        };
+        let Some(keyed) = s0
+            .key
+            .prefixes
+            .iter()
+            .find(|(p, len, _, _)| p == path && *len == offset)
+            .map(|(_, _, h, _)| *h)
+        else {
+            return false;
+        };
+        let Ok(now) = std::fs::read(crate::os::name_path(path)) else {
+            return false;
+        };
+        hash128(&now) == taken
+            && now.len() as u64 >= offset
+            && hash128(&now[..offset as usize]) == keyed
     }
 
     /// PREAMBLE-FAST: S₀'s key failed. If the run, its clock and its
