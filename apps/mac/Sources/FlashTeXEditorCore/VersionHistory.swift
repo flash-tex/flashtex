@@ -197,6 +197,10 @@ public struct VersionHistory: Sendable {
         public var text: String
         /// Its number in the later text (in the earlier one, if removed), from 1.
         public var line: Int
+        /// The words of `text` the other side does not have, in UTF-8
+        /// offsets. Empty when the line has too little in common with the
+        /// other side to point at words: all of it changed.
+        public var changed: [Range<Int>] = []
     }
 
     /// The lines of `text`, without their ends.
@@ -235,6 +239,7 @@ public struct VersionHistory: Sendable {
             else if j < b.count, !keepB[j] { add(.added, b[j], j + 1); j += 1 }
             else { add(.same, b[j], j + 1); i += 1; j += 1 }
         }
+        markWords(&all)
         guard let context else { return all }
         // Lines near a change stay; a run of others is one row.
         var near = [Bool](repeating: false, count: all.count)
@@ -253,6 +258,71 @@ public struct VersionHistory: Sendable {
         }
         if out.isEmpty { return [] }
         skip(at: all.count)
+        return out
+    }
+
+    // MARK: the words that changed
+
+    /// Marks the changed words of each stretch of removed lines followed by
+    /// added ones. The stretch is compared as a whole, so a word that only
+    /// moved to the next line when the paragraph was wrapped again is no change.
+    static func markWords(_ rows: inout [Row]) {
+        var i = 0
+        while i < rows.count {
+            guard rows[i].kind == .removed else { i += 1; continue }
+            var mid = i
+            while mid < rows.count, rows[mid].kind == .removed { mid += 1 }
+            var end = mid
+            while end < rows.count, rows[end].kind == .added { end += 1 }
+            if end > mid, end - i <= 400 { markWords(&rows, i ..< mid, mid ..< end) } // (more is a rewrite)
+            i = end
+        }
+    }
+
+    private static func markWords(_ rows: inout [Row], _ old: Range<Int>, _ new: Range<Int>) {
+        func words(_ lines: Range<Int>) -> [(row: Int, range: Range<Int>, bytes: [UInt8])] {
+            lines.flatMap { r in Self.words(rows[r].text).map { (r, $0.range, $0.bytes) } }
+        }
+        let a = words(old), b = words(new)
+        guard a.count + b.count <= 20_000 else { return }
+        let same = common(a.map(\.bytes), b.map(\.bytes), limit: 1000)
+        // Too little in common: marking nearly everything would show nothing.
+        guard same.count * 3 >= max(a.count, b.count) else { return }
+        for (words, kept) in [(a, Set(same.map(\.0))), (b, Set(same.map(\.1)))] {
+            var last: Int? // the word before, if it changed too
+            for (k, w) in words.enumerated() {
+                guard !kept.contains(k) else { last = nil; continue }
+                if let l = last, words[l].row == w.row { // one stretch, the space between them included
+                    let n = rows[w.row].changed.count - 1
+                    rows[w.row].changed[n] = rows[w.row].changed[n].lowerBound ..< w.range.upperBound
+                } else {
+                    rows[w.row].changed.append(w.range)
+                }
+                last = k
+            }
+        }
+    }
+
+    /// The words of a line: letters and digits together (a TeX command with
+    /// its backslash), any other character by itself, spaces left out.
+    static func words(_ line: String) -> [(range: Range<Int>, bytes: [UInt8])] {
+        var out: [(range: Range<Int>, bytes: [UInt8])] = []
+        var at = 0
+        var open = false // whether the last word can go on
+        for c in line {
+            let bytes = Array(String(c).utf8)
+            let letter = c.isLetter || c.isNumber
+            if letter, open {
+                out[out.count - 1].range = out[out.count - 1].range.lowerBound ..< at + bytes.count
+                out[out.count - 1].bytes += bytes
+            } else if !c.isWhitespace {
+                out.append((at ..< at + bytes.count, bytes))
+                open = letter || c == "\\"
+            } else {
+                open = false
+            }
+            at += bytes.count
+        }
         return out
     }
 

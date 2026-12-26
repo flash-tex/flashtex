@@ -136,6 +136,27 @@ final class VersionHistoryTests: XCTestCase {
         }
     }
 
+    /// The words that changed are marked, on both sides.
+    func testChangedWordsAreMarked() {
+        func marked(_ old: String, _ new: String) -> [String] {
+            VersionHistory.rows(old: old, new: new).filter { $0.kind != .same }.flatMap { r in
+                r.changed.map { (r.kind == .removed ? "-" : "+") + String(decoding: Array(r.text.utf8)[$0], as: UTF8.self) }
+            }
+        }
+        XCTAssertEqual(marked("We solve the equation here.", "We solve the integral here."), ["-equation", "+integral"])
+        XCTAssertEqual(marked("See \\cite{a} for the proof.", "See \\citep{a} for the proof."), ["-\\cite", "+\\citep"])
+        XCTAssertEqual(marked("Une d\u{E9}monstration \u{E9}l\u{E9}gante est donn\u{E9}e.", "Une preuve \u{E9}l\u{E9}gante est donn\u{E9}e."),
+                       ["-d\u{E9}monstration", "+preuve"])
+        // neighbours are one stretch; a word only added is marked on its side only
+        XCTAssertEqual(marked("a b c d e f", "a x y d e f"), ["-b c", "+x y"])
+        XCTAssertEqual(marked("a b c d", "a b new c d"), ["+new"])
+        // wrapped again: only the new word
+        XCTAssertEqual(marked("one two three four\nfive six\n", "one two three\nextra four five six\n"), ["+extra"])
+        // too little in common: the lines as wholes
+        XCTAssertEqual(marked("nothing alike here", "completely other words"), [])
+        XCTAssertEqual(marked("", "a new line"), [])
+    }
+
     /// Two long texts with nothing in common are answered at once.
     func testAWholeRewriteIsQuick() {
         let old = (0 ..< 30_000).map { "old \($0)" }.joined(separator: "\n"), new = (0 ..< 30_000).map { "new \($0)" }.joined(separator: "\n")

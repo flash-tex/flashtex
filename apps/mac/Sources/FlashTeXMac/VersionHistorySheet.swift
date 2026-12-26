@@ -4,9 +4,9 @@ import Observation
 import SwiftUI
 import FlashTeXEditorCore
 
-/// File › Version History… (also in the command palette): the active file's
-/// earlier saved texts, what the editor's text changed of each, and one
-/// button to have one back.
+/// File › Version History… (also in the command palette): the earlier saved
+/// texts of the active file or another of the project's, which words the
+/// text now changed of each, and one button to have one back.
 ///
 /// A version is kept whenever a file is opened or saved (autosaves too),
 /// outside the project: Application Support/FlashTeX/version-history, one
@@ -86,7 +86,12 @@ final class VersionHistoryState {
     var shown = false
     /// The file, as the project names it.
     private(set) var path = ""
+    /// The project's files with versions, and the one shown.
+    private(set) var files: [String] = []
     private(set) var versions: [VersionHistory.Version] = []
+    /// What each version changed of the one before it ("+3 −1 lines"), by
+    /// its id; filled in once the list is up.
+    private(set) var changes: [Int64: String] = [:]
     private(set) var loading = false
     /// The chosen version, by its id.
     var selected: Int64? {
@@ -108,6 +113,10 @@ final class VersionHistoryState {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var comparing: Task<Void, Never>?
+    @ObservationIgnored private var summing: Task<Void, Never>?
+    @ObservationIgnored private var listing: Task<Void, Never>?
+    /// The text of `path` when it is not open in the editor.
+    @ObservationIgnored private var closedText: String?
 
     init(model: ShellModel) { self.model = model }
 
@@ -115,37 +124,87 @@ final class VersionHistoryState {
     /// is not simply the text on screen chosen.
     func open() {
         guard let model, let url = model.historyURL else { return }
-        path = model.activePath
-        history = VersionHistoryRecorder.shared.history(for: url)
         keepVersions = VersionHistoryRecorder.shared.enabled
-        note = nil
         showAll = false
+        shown = true
+        files = [model.activePath]
+        show(model.activePath, at: url)
+        guard let root = model.project.projectRoot else { return }
+        listing = Task {
+            let kept = await VersionHistoryRecorder.shared.kept(under: root).map(\.path)
+            guard !Task.isCancelled else { return }
+            // (a file that is gone has nothing to be compared with)
+            files = Set(kept).union([path]).filter { $0 == path || self.url($0) != nil }.sorted()
+        }
+    }
+
+    /// The sheet's file menu: another of the project's files.
+    func choose(_ file: String) {
+        guard file != path, let url = url(file) else { return }
+        show(file, at: url)
+    }
+
+    private func show(_ file: String, at url: URL) {
+        path = file
+        history = VersionHistoryRecorder.shared.history(for: url)
+        closedText = nil
+        note = nil
         selected = nil
         rows = []
         summary = ""
         versions = []
-        shown = true
+        changes = [:]
+        summing?.cancel()
         reading = Task { await load() }
+    }
+
+    /// Where the project's file `file` is, if it is there.
+    private func url(_ file: String) -> URL? {
+        guard let model else { return nil }
+        if file == model.activePath { return model.historyURL }
+        guard model.project.readOnlyNote(for: file) == nil, let root = model.project.projectRoot,
+              case .file(let there) = ProjectDocuments.rootedFile(file, under: root),
+              FileManager.default.fileExists(atPath: there.path) else { return nil }
+        return root.appendingPathComponent(file) // (as saves name it: `historyURL`)
     }
 
     func close() {
         shown = false
         generation += 1
         comparing?.cancel()
+        summing?.cancel()
+        listing?.cancel()
         versions = []
+        changes = [:]
         rows = []
         selected = nil
+        closedText = nil
     }
 
-    /// Once the list is read and the chosen version compared (tests).
-    func loaded() async { await reading?.value }
+    /// Once the files and the versions are listed, the chosen version
+    /// compared and each one's changes counted (tests).
+    func loaded() async {
+        await listing?.value
+        await reading?.value
+        await summing?.value
+    }
 
     /// Reads the list.
     private func load() async {
-        guard let history, let current = text else { return }
+        guard let history else { return }
         generation += 1
         let mine = generation
         loading = true
+        if !isOpen, let url = url(path) {
+            let read = await Task.detached { (try? Data(contentsOf: url)).flatMap { String(exactUTF8: $0) } }.value
+            guard mine == generation else { return }
+            closedText = read
+        }
+        guard let current = text else {
+            loading = false
+            note = "\(path) could not be read."
+            return
+        }
         let (list, first) = await VersionHistoryRecorder.shared.after { () -> ([VersionHistory.Version], Int64?) in
             let list = history.versions()
             let other = list.first { v in
@@ -157,11 +216,23 @@ final class VersionHistoryState {
         loading = false
         versions = list
         selected = first
+        summing = Task { [weak self] in
+            for (v, before) in zip(list, list.dropFirst()) {
+                let line = await Task.detached(priority: .utility) { () -> String? in
+                    guard let old = history.text(before), let new = history.text(v) else { return nil }
+                    return VersionHistory.summary(VersionHistory.rows(old: old, new: new))
+                }.value
+                guard let self, !Task.isCancelled, mine == self.generation else { return }
+                changes[v.id] = line
+            }
+        }
         await comparing?.value
     }
 
-    /// The editor's text for the file.
-    private var text: String? { model?.documents.first { $0.path == path }?.text }
+    private var isOpen: Bool { model?.documents.contains { $0.path == path } ?? false }
+
+    /// The file's text now: the editor's, or the file's if it is not open.
+    private var text: String? { model?.documents.first { $0.path == path }?.text ?? closedText }
 
     private func refreshRows() {
         comparing?.cancel()
@@ -195,12 +266,13 @@ final class VersionHistoryState {
               let plan = ProjectSearch.FileEdits.make(path: path, text: current,
                                                       edits: [.init(location: e.range.location, length: e.range.length, text: e.text)])
         else { return }
-        if let url = model.historyURL, model.activePath == path { VersionHistoryRecorder.shared.note(url, current) }
+        let inEditor = path == model.activePath
+        if let url = url(path) { VersionHistoryRecorder.shared.note(url, current) }
         let outcome = await model.applyProjectEdits([plan])
         if let why = outcome.skipped.first {
             note = "Not restored: \(why)."
         } else {
-            model.captureNote = "Restored \(path) as it was \(Self.when(v.date)). ⌘Z takes it back."
+            model.captureNote = "Restored \(path) as it was \(Self.when(v.date)). \(inEditor ? "⌘Z takes it back." : "The text it replaced is in Version History.")"
             close()
         }
     }
@@ -213,6 +285,8 @@ final class VersionHistoryState {
         }
         selected = nil
         versions = []
+        changes = [:]
+        summing?.cancel()
         note = failed.map { "Not all versions could be deleted: \($0)" } ?? "Every version of \(path) was deleted."
     }
 
@@ -327,6 +401,21 @@ struct VersionHistorySheet: View {
     }
 
     private func list(_ state: VersionHistoryState) -> some View {
+        VStack(spacing: 0) {
+            Picker("File", selection: Binding(get: { state.path }, set: { state.choose($0) })) {
+                ForEach(state.files, id: \.self) { Text($0).tag($0) }
+            }
+            .labelsHidden()
+            .disabled(state.files.count < 2)
+            .padding(DS.Space.m)
+            .accessibilityLabel("File")
+            .accessibilityIdentifier(Self.identifier + ".file")
+            Divider()
+            versionList(state)
+        }
+    }
+
+    private func versionList(_ state: VersionHistoryState) -> some View {
         @Bindable var state = state
         return List(selection: $state.selected) {
             ForEach(state.days) { day in
@@ -335,7 +424,7 @@ struct VersionHistorySheet: View {
                         HStack {
                             Text(VersionHistoryState.timeFormatter.string(from: v.date))
                             Spacer()
-                            Text(ByteCountFormatter.string(fromByteCount: Int64(v.bytes), countStyle: .file))
+                            Text(state.changes[v.id] ?? (v.id == state.versions.last?.id ? "First kept" : ""))
                                 .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                         }
                         .accessibilityElement(children: .combine)
@@ -382,7 +471,8 @@ struct VersionHistorySheet: View {
     }
 }
 
-/// A line of the comparison: − only in the version, + only in the editor.
+/// A line of the comparison: − only in the version, + only in the text now,
+/// the words that changed in a stronger tint.
 struct VersionHistoryRow: View {
     let row: VersionHistory.Row
 
@@ -396,7 +486,7 @@ struct VersionHistoryRow: View {
                 Text("\(row.line)").foregroundStyle(DS.Colors.textTertiary)
                     .frame(width: DS.Layout.historyLineNumberWidth, alignment: .trailing)
                 Text(mark).foregroundStyle(colour)
-                Text(row.text.isEmpty ? " " : row.text)
+                Text(Self.marked(row, colour.opacity(0.3)))
                     .foregroundStyle(row.kind == .same ? DS.Colors.textSecondary : DS.Colors.textPrimary)
                     .textSelection(.enabled)
                 Spacer(minLength: 0)
@@ -407,6 +497,22 @@ struct VersionHistoryRow: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(spoken)line \(row.line): \(row.text)")
         }
+    }
+
+    /// The line with its changed words on `tint`.
+    static func marked(_ row: VersionHistory.Row, _ tint: Color) -> AttributedString {
+        if row.text.isEmpty { return AttributedString(" ") }
+        var out = AttributedString()
+        var at = 0
+        let utf8 = Array(row.text.utf8)
+        for r in row.changed {
+            out += AttributedString(String(decoding: utf8[at ..< r.lowerBound], as: UTF8.self))
+            var word = AttributedString(String(decoding: utf8[r], as: UTF8.self))
+            word.backgroundColor = tint
+            out += word
+            at = r.upperBound
+        }
+        return out + AttributedString(String(decoding: utf8[at...], as: UTF8.self))
     }
 
     private var mark: String {

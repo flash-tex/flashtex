@@ -107,6 +107,37 @@ final class VersionHistorySheetTests: XCTestCase {
         XCTAssertEqual(versions, [main + "% unsaved\n", main])
     }
 
+    /// Another file of the project, not open: compared with the file, and
+    /// restored to it with the replaced text kept.
+    func testAnotherFileOfTheProject() async throws {
+        let m = try paper(["main.tex": main, "part.tex": "A part.\n", "gone.tex": "Gone.\n"])
+        let part = dir.appendingPathComponent("paper/part.tex")
+        VersionHistoryRecorder.shared.note(part, "A part.\n")
+        VersionHistoryRecorder.shared.note(dir.appendingPathComponent("paper/gone.tex"), "Gone.\n")
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("paper/gone.tex"))
+        try "A longer part.\n".write(to: part, atomically: true, encoding: .utf8)
+        VersionHistoryRecorder.shared.note(part, "A longer part.\n")
+        let state = m.versionHistory
+        m.showVersionHistory()
+        await state.loaded()
+        XCTAssertEqual(state.path, "main.tex")
+        XCTAssertEqual(state.files, ["main.tex", "part.tex"])
+        state.choose("part.tex")
+        await state.loaded()
+        XCTAssertEqual(state.path, "part.tex")
+        XCTAssertEqual(state.versions.count, 2)
+        XCTAssertEqual(state.changes, [state.versions[0].id: "+1 −1 lines"])
+        XCTAssertEqual(state.summary, "+1 −1 lines")
+        XCTAssertEqual(state.rows.map(\.changed), [[], [2 ..< 8]])
+        XCTAssertEqual(state.rows.map { String(VersionHistoryRow.marked($0, .red).characters) }, ["A part.", "A longer part."])
+        await state.restore()
+        XCTAssertEqual(try String(contentsOf: part, encoding: .utf8), "A part.\n")
+        XCTAssertNil(m.pendingEdit, "the open file was not touched")
+        let versions = await kept(m, "part.tex")
+        XCTAssertEqual(versions.first, "A part.\n")
+        XCTAssertTrue(versions.contains("A longer part.\n"))
+    }
+
     func testForgettingDeletesTheVersionsOnly() async throws {
         let m = try paper(["main.tex": main])
         let state = m.versionHistory
