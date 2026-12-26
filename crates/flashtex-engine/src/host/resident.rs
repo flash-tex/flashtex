@@ -2240,8 +2240,12 @@ impl Engine {
         let retaken = doc.session.s0_taken() != doc.s0_taken_saved;
         doc.s0_when_idle = !save && (preamble || retaken || doc.s0_when_idle);
         // S₁ at the viewport once the host is idle (a stopped run is not
-        // saved: `prepare_s1` says so, and the next compile asks again)
-        doc.s1_when_idle = self.cfg.s0_cache.is_some() && doc.viewport.is_some();
+        // saved: `prepare_s1` says so, and the next compile asks again).
+        // A compile without a viewport is one whose view is at the first
+        // page (the app sends none there): its ladder and kept pages are
+        // saved all the same, so a book opened and closed at its title page
+        // reopens from them; S₁ itself refuses ("near the start").
+        doc.s1_when_idle = self.cfg.s0_cache.is_some();
         doc.sigs_when_idle = self.cfg.s0_cache.is_some() && !stopped;
         doc.sigs_tries = 8;
         if save {
@@ -2373,9 +2377,10 @@ impl Engine {
             return;
         };
         doc.s1_when_idle = false;
-        let (Some(p0), Some(v)) = (path, doc.viewport) else {
+        let Some(p0) = path else {
             return;
         };
+        let v = doc.viewport.unwrap_or(0);
         let p1 = p0.with_extension("s1");
         // (S₁ is taken over the stored S₀: the one this process writes, first)
         super::s0write::flush(
