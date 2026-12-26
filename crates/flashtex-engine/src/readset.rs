@@ -61,7 +61,7 @@ const UNDEFINED_CS: i32 = 104;
 const CALL: i32 = 114;
 const LONG_OUTER_CALL: i32 = 117;
 const LEVEL_ZERO: i32 = 0;
-const LEVEL_ONE: i32 = 1;
+pub(crate) const LEVEL_ONE: i32 = 1;
 /// A token list longer than this is not a `.aux` entry (and a cycle).
 const MAX_TOKENS: usize = 1 << 20;
 
@@ -529,17 +529,19 @@ impl Patch {
 
     /// This patch, then `later` (a later pass's) over it.
     pub fn then(&self, later: &Patch) -> Patch {
+        // (a book's labels: thousands of names in both)
+        let again = later.keys();
         let mut defs: Vec<(Name, Meaning)> = self
             .defs
             .iter()
-            .filter(|(n, _)| !later.defs.iter().any(|(m, _)| m == n))
+            .filter(|(n, _)| !again.contains(&n.key()))
             .cloned()
             .collect();
         defs.extend(later.defs.iter().cloned());
         let mut share: HashMap<u64, (i32, Name)> = self
             .share
             .iter()
-            .filter(|(k, _)| !later.defs.iter().any(|(m, _)| m.key() == **k))
+            .filter(|(k, _)| !again.contains(k))
             .map(|(k, v)| (*k, v.clone()))
             .collect();
         share.extend(later.share.iter().map(|(k, v)| (*k, v.clone())));

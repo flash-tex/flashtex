@@ -2499,6 +2499,13 @@ impl Globals {
             .collect()
     }
 
+    /// `pending_lines`' record of the checkpoint after `id` alone.
+    pub fn pending_lines_after(&self, id: CheckpointId) -> Option<crate::lineshift::Rec> {
+        let ids = self.pending_ids();
+        let next = *ids.get(ids.iter().position(|&i| i == id)? + 1)?;
+        Some(self.pending_record(next)?.lines)
+    }
+
     /// The line journals of the live chain's checkpoints after `from` up to
     /// and including `to`, as one interval's (`Rec::take_journals_before`,
     /// as retention merges them): what the run read and touched between

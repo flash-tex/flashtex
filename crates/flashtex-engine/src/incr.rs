@@ -771,8 +771,8 @@ struct Obs {
     /// there to the edited page (`Report::typeset_instr`).
     instr_go: Option<(u64, u64)>,
     typeset_instr: Option<(u64, u64)>,
-    /// Checkpoints with L5 patches (`Session::defpatch`).
-    patched: std::collections::HashSet<CheckpointId>,
+    /// Checkpoints with patches of meanings (`Session::defpatch`).
+    patched: HashMap<CheckpointId, Vec<std::sync::Arc<crate::readset::Patch>>>,
     /// Preemption (`Session::set_preempt`): asked at each page and segment
     /// checkpoint of a run that may stop there, with the pass and the
     /// pages this run shipped; whether it stopped the run.
@@ -1144,15 +1144,28 @@ impl Obs {
         }
     }
 
+    /// The meanings a restore of old checkpoint `id` puts in, as one patch.
+    fn patched_at(&self, id: CheckpointId) -> Option<std::sync::Arc<crate::readset::Patch>> {
+        let v = self.patched.get(&id)?;
+        match v.as_slice() {
+            [] => None,
+            [p] => Some(p.clone()),
+            v => Some(std::sync::Arc::new(compose(v))),
+        }
+    }
+
     fn test(&mut self, g: &mut Globals, new: &ExtRecord, old: CheckpointId) -> Result<(), String> {
         let _m = crate::memstat::scope(crate::memstat::tag::TEST);
         if self.dead_verify.is_some() {
             return Err("dead-cell verify: the run goes on live to its end".into());
         }
-        // L5: a checkpoint that holds the meanings an earlier `.aux` gave
-        // (its later restores patch them) is not the old run's state as the
-        // old run's later pages saw it
-        if self.patched.contains(&old) {
+        // L5, AUX-SHIFT: a checkpoint that holds the meanings an earlier
+        // `.aux` gave (its restores patch them) is not the old run's state as
+        // the old run's later pages saw it: `aux_exempt` compares the patched
+        // meanings instead
+        let held = self.patched_at(old);
+        let holds = held.is_some();
+        if holds && !(aux_shift_enabled() && g.host.ax.has_any()) {
             return Err("the old checkpoint holds meanings a later .aux changed".into());
         }
         let o = g
@@ -1550,6 +1563,7 @@ impl Obs {
             AUX_REQ.with(|c| {
                 *c.borrow_mut() = Some(AuxReq {
                     old: Some(old),
+                    held,
                     marked: o
                         .lines
                         .taints
@@ -1566,6 +1580,7 @@ impl Obs {
                         )
                         .collect(),
                     patch: Default::default(),
+                    compared: false,
                 })
             });
         }
@@ -1597,10 +1612,15 @@ impl Obs {
         };
         // AUX-SHIFT: the entries the comparison left out, with the new
         // meanings (checked below, once the other rules have had their say)
-        let aux = AUX_REQ
-            .with(|c| c.borrow_mut().take())
-            .map(|a| a.patch)
-            .filter(|p| !p.is_empty());
+        let aux = AUX_REQ.with(|c| c.borrow_mut().take());
+        let r = match r {
+            // (every way to `Ok` compares the held meanings first)
+            Ok(_) if holds && !aux.as_ref().is_some_and(|a| a.compared) => {
+                Err("the old checkpoint holds meanings a later .aux changed".into())
+            }
+            r => r,
+        };
+        let aux = aux.map(|a| a.patch).filter(|p| !p.is_empty());
         // READ-TRACK: equal but for a dormant line: the old run's pages are
         // the new run's up to its last page checkpoint before it reads the
         // line, prints a line or opens a level (`dormant::jump_point`),
@@ -2164,7 +2184,7 @@ impl Obs {
     ) -> Result<(), String> {
         crate::os::phase_mark('q');
         let old = pr.p1;
-        if self.patched.contains(&old) {
+        if self.patched_at(old).is_some() {
             return Err("the old checkpoint holds meanings a later .aux changed".into());
         }
         let o = g
@@ -2464,36 +2484,6 @@ impl Obs {
     /// A checkpoint whose record has made no further effect and has opened
     /// fewer than `read` + 1 files was taken before both. `None` when there
     /// is no such checkpoint after `old`.
-    /// AUX-SHIFT: the place in the old run's checkpoint order of the first
-    /// record after checkpoint `old` whose interval reads one of `patch`'s
-    /// names, or that cannot say (`None`: no later read).
-    fn aux_barrier(
-        &self,
-        g: &Globals,
-        old: CheckpointId,
-        patch: &crate::readset::Patch,
-    ) -> Result<Option<usize>, String> {
-        let recs = g.pending_lines();
-        let at = recs
-            .iter()
-            .position(|(i, _)| *i == old)
-            .ok_or("changed .aux entries: no record of the old checkpoint")?;
-        let new: HashMap<u64, Option<i64>> = patch
-            .defs
-            .iter()
-            .map(|(n, m)| {
-                let v = match m {
-                    crate::readset::Meaning::Macro { toks, .. } => {
-                        crate::auxread::digits_value(toks)
-                    }
-                    _ => None,
-                };
-                (n.key(), v)
-            })
-            .collect();
-        Ok(crate::auxread::first_read(&recs, at, &new))
-    }
-
     fn rerun_point(
         &self,
         g: &Globals,
@@ -2528,6 +2518,36 @@ impl Obs {
             }
         }
         m
+    }
+
+    /// AUX-SHIFT: the place in the old run's checkpoint order of the first
+    /// record after checkpoint `old` whose interval reads one of `patch`'s
+    /// names, or that cannot say (`None`: no later read).
+    fn aux_barrier(
+        &self,
+        g: &Globals,
+        old: CheckpointId,
+        patch: &crate::readset::Patch,
+    ) -> Result<Option<usize>, String> {
+        let recs = g.pending_lines();
+        let at = recs
+            .iter()
+            .position(|(i, _)| *i == old)
+            .ok_or("changed .aux entries: no record of the old checkpoint")?;
+        let new: HashMap<u64, Option<i64>> = patch
+            .defs
+            .iter()
+            .map(|(n, m)| {
+                let v = match m {
+                    crate::readset::Meaning::Macro { toks, .. } => {
+                        crate::auxread::digits_value(toks)
+                    }
+                    _ => None,
+                };
+                (n.key(), v)
+            })
+            .collect();
+        Ok(crate::auxread::first_read(&recs, at, &new))
     }
 
     /// DESIGN.md §5.3 rule (c): the old run's first read or print of a line
@@ -2645,29 +2665,73 @@ thread_local! {
 struct AuxReq {
     /// The old checkpoint tested.
     old: Option<CheckpointId>,
+    /// The meanings a restore of `old` puts in (`Session::defpatch`).
+    held: Option<std::sync::Arc<crate::readset::Patch>>,
     /// The heads of the lists either state marks (line-number taints,
     /// REG-SHIFT's): never left out.
     marked: std::collections::HashSet<i32>,
     patch: crate::readset::Patch,
+    /// `aux_exempt` ran (and `patch` is its answer).
+    compared: bool,
 }
 
 fn aux_shift_enabled() -> bool {
     crate::auxread::enabled()
 }
 
-/// AUX-SHIFT: the flagged names (`crate::auxread`, the live state's) whose
-/// `eqtb` entry differs between the old state (`d`) and the live one, a
-/// macro of the same type in both, at the same slot, with another body:
-/// their slots and the live meanings.
+/// Put `p` into the checkpoints `ids`, over the patches they hold: one patch
+/// each, shared by the checkpoints that held the same ones (a book's labels
+/// are thousands of meanings, and its kept checkpoints hundreds).
+fn patch_kept(
+    defpatch: &mut HashMap<CheckpointId, Vec<std::sync::Arc<crate::readset::Patch>>>,
+    ids: &[CheckpointId],
+    p: &std::sync::Arc<crate::readset::Patch>,
+) {
+    use crate::readset::Patch;
+    use std::sync::Arc;
+    // (keyed by the patches' addresses; `held` keeps them alive meanwhile)
+    let mut made: HashMap<Vec<*const Patch>, (Vec<Arc<Patch>>, Arc<Patch>)> = HashMap::new();
+    for &id in ids {
+        let held = defpatch.entry(id).or_default();
+        if held.is_empty() {
+            held.push(p.clone());
+            continue;
+        }
+        let key: Vec<*const Patch> = held.iter().map(Arc::as_ptr).collect();
+        let (_, all) = made
+            .entry(key)
+            .or_insert_with(|| (held.clone(), Arc::new(compose(held).then(p))));
+        *held = vec![all.clone()];
+    }
+}
+
+/// The patches `v`, in order, as one.
+fn compose(v: &[std::sync::Arc<crate::readset::Patch>]) -> crate::readset::Patch {
+    v.iter()
+        .fold(crate::readset::Patch::default(), |a, p| a.then(p))
+}
+
 const CALL_TY: i32 = crate::generated::consts::call;
 const LONG_OUTER_CALL_TY: i32 = crate::generated::consts::long_outer_call;
 
+/// AUX-SHIFT: the flagged names (`crate::auxread`, the live state's) whose
+/// meaning in the old state (`d`) is not the live one: the slots to leave
+/// out of the structural walk, and the live meanings the jump puts in. Each
+/// is a macro of the same type in both states, at the same slot.
+///
+/// `held`: the meanings a restore of the old checkpoint puts in, which its
+/// state as stored lacks. The old run's later pages saw those, so they are
+/// what the live meanings are compared with: a name whose stored body
+/// differs and whose held one does not needs no patch, and one whose stored
+/// body is the live one (an edit undone) needs one if the held one differs.
+/// `Err`: a held meaning this cannot compare.
 fn aux_exempt(
     g: &Globals,
     d: &crate::arena::ChunkDiff,
     words: &[crate::statediff::WordDiff],
     marked: &std::collections::HashSet<i32>,
     old_id: Option<CheckpointId>,
+    held: Option<&crate::readset::Patch>,
 ) -> Result<(Vec<i32>, crate::readset::Patch), String> {
     use crate::readset::Meaning;
     let differ: std::collections::HashSet<i32> = words
@@ -2677,11 +2741,35 @@ fn aux_exempt(
         .collect();
     let mut slots = vec![];
     let mut patch = crate::readset::Patch::default();
-    if differ.is_empty() {
+    if differ.is_empty() && held.is_none() {
         return Ok((slots, patch));
     }
     let old = crate::readset::View::old(g, d)?;
     let new = crate::readset::View::live(g)?;
+    let mut held_at: HashMap<i32, &Meaning> = HashMap::new();
+    if let Some(h) = held {
+        let cannot = |n: &crate::readset::Name| {
+            format!("the old checkpoint holds a meaning a later .aux changed ({n})")
+        };
+        if let Some((n, _)) = h.defs.iter().find(|(n, _)| h.share.contains_key(&n.key())) {
+            return Err(cannot(n));
+        }
+        for (n, m) in &h.defs {
+            match new.lookup(n) {
+                Some(p) if g.host.ax.has(p) && old.name(p).as_ref() == Some(n) => {
+                    held_at.insert(p, m);
+                }
+                _ => return Err(cannot(n)),
+            }
+        }
+    }
+    // (what the old run's later pages saw)
+    let was = |p: i32| -> Result<Meaning, String> {
+        match held_at.get(&p) {
+            Some(m) => Ok((*m).clone()),
+            None => old.meaning(p),
+        }
+    };
     // (a meaning a group still open saved: its end restores it, which no
     // patch of the old run's states can follow; `readset::apply` refuses)
     let saved: std::collections::HashSet<i32> = (0..g.save_ptr.max(0) as usize)
@@ -2718,6 +2806,7 @@ fn aux_exempt(
             }
         }
     }
+    differ.extend(held_at.keys());
     differ.sort_unstable();
     differ.dedup();
     differ.retain(|&p| g.host.ax.has(p));
@@ -2725,53 +2814,58 @@ fn aux_exempt(
     // page can be kept, and the other meanings are not worth building; a
     // book's labels, whose `\ref`s are on nearly every page)
     if let Some(id) = old_id.filter(|_| !differ.is_empty()) {
-        let recs = g.pending_lines();
-        if let Some(at) = recs.iter().position(|(i, _)| *i == id) {
-            if let Some((_, next)) = recs.get(at + 1) {
-                let mut new_vals: HashMap<u64, Option<i64>> = HashMap::new();
-                for &p in &differ {
-                    let k = crate::readset::name_key_of(g, p);
-                    let read = next.names.binary_search(&k).is_ok()
-                        || next.outs.as_chunks::<2>().0.iter().any(|w| w[0] == k);
-                    if read && old.meaning(p)? != new.meaning(p)? {
-                        new_vals.insert(k, g.ax_live_digits(p));
-                    }
+        if let Some(next) = g.pending_lines_after(id) {
+            let mut new_vals: HashMap<u64, Option<i64>> = HashMap::new();
+            for &p in &differ {
+                let k = crate::readset::name_key_of(g, p);
+                let read = next.names.binary_search(&k).is_ok()
+                    || next.outs.as_chunks::<2>().0.iter().any(|w| w[0] == k);
+                if read && was(p)? != new.meaning(p)? {
+                    new_vals.insert(k, g.ax_live_digits(p));
                 }
-                if !new_vals.is_empty()
-                    && crate::auxread::first_read(&recs[..at + 2], at, &new_vals) == Some(at + 1)
-                {
-                    return Err(format!(
-                        "changed .aux entries ({}): the old run reads one in its next interval",
-                        differ.len()
-                    ));
-                }
+            }
+            if !new_vals.is_empty() && crate::auxread::reads(&next, &new_vals) {
+                return Err(format!(
+                    "changed .aux entries ({}): the old run reads one in its next interval",
+                    differ.len()
+                ));
             }
         }
     }
     for p in differ {
-        if !g.host.ax.has(p) || saved.contains(&p) {
+        let (stored, seen, live) = (old.meaning(p)?, was(p)?, new.meaning(p)?);
+        if stored == live && seen == live {
             continue;
         }
+        // a macro of one type (a token-only read sees it, `auxread`), global
+        // (all a patch can put in), and neither saved nor marked
+        let ty = |m: &Meaning| match m {
+            Meaning::Macro { ty, level, .. } if *level == crate::readset::LEVEL_ONE => Some(*ty),
+            _ => None,
+        };
         let heads = (old.eqtb(p) as u32 as i32, new.eqtb(p) as u32 as i32);
-        if marked.contains(&heads.0) || marked.contains(&heads.1) {
-            continue;
-        }
-        let Some(n) = new.name(p) else {
+        let name = new.name(p).filter(|n| old.name(p).as_ref() == Some(n));
+        let can = !saved.contains(&p)
+            && !marked.contains(&heads.0)
+            && !marked.contains(&heads.1)
+            && ty(&live).is_some()
+            && ty(&stored) == ty(&live)
+            && ty(&seen) == ty(&live);
+        let Some(n) = name.filter(|_| can) else {
+            // (without a held meaning the walk pairs the entry as it is and
+            // finds the difference; it knows nothing of a held one)
+            if held_at.contains_key(&p) {
+                return Err(format!(
+                    "the old checkpoint holds a meaning a later .aux changed (entry {p})"
+                ));
+            }
             continue;
         };
-        if old.name(p).as_ref() != Some(&n) {
-            continue;
+        if stored != live {
+            slots.push(p);
         }
-        let (mo, mn) = (old.meaning(p)?, new.meaning(p)?);
-        if mo == mn {
-            continue;
-        }
-        // (the same type: a token-only read sees it, `auxread`)
-        if let (Meaning::Macro { ty: a, .. }, Meaning::Macro { ty: b, .. }) = (&mo, &mn) {
-            if a == b {
-                slots.push(p);
-                patch.defs.push((n, mn));
-            }
+        if seen != live {
+            patch.defs.push((n, live));
         }
     }
     Ok((slots, patch))
@@ -2884,11 +2978,13 @@ fn same_words_inner(
     }
     let words = crate::statediff::words(g, &d);
     // AUX-SHIFT (`Obs::aux_names`): the entries left out of the walk
-    let exempt: Vec<i32> = match AUX_REQ
-        .with(|c| c.borrow().as_ref().map(|r| (r.old, r.marked.clone())))
-    {
-        Some((old_id, marked)) => {
-            let (slots, patch) = aux_exempt(g, &d, &words, &marked, old_id)?;
+    let exempt: Vec<i32> = match AUX_REQ.with(|c| {
+        c.borrow()
+            .as_ref()
+            .map(|r| (r.old, r.held.clone(), r.marked.clone()))
+    }) {
+        Some((old_id, held, marked)) => {
+            let (slots, patch) = aux_exempt(g, &d, &words, &marked, old_id, held.as_deref())?;
             if std::env::var_os("FLASHTEX_AUX_SHIFT_DEBUG").is_some() && !patch.defs.is_empty() {
                 let recs = g.pending_lines();
                 let v: Vec<String> = patch
@@ -2930,6 +3026,7 @@ fn same_words_inner(
             AUX_REQ.with(|c| {
                 if let Some(r) = c.borrow_mut().as_mut() {
                     r.patch = patch;
+                    r.compared = true;
                 }
             });
             slots
@@ -7147,13 +7244,14 @@ impl Session {
         let g = self.g.as_mut().unwrap();
         let ids: std::collections::HashSet<CheckpointId> = g.checkpoints().into_iter().collect();
         self.ck_pages.retain(|k, _| ids.contains(k));
-        self.defpatch.retain(|k, _| ids.contains(k));
-        // and their position corrections (those of the pending branch's
-        // checkpoints too: they are reattached at a convergence). Without
+        // and their corrections of meanings and positions (the pending
+        // branch's too: they are reattached at a convergence). Without
         // this every checkpoint ever corrected kept its entry (lane
         // MEMORY-SAFETY, docs/evidence/mem-soak-2026-10-04/).
         let pending = g.pending_ids();
         self.reloc
+            .retain(|k, _| ids.contains(k) || pending.contains(k));
+        self.defpatch
             .retain(|k, _| ids.contains(k) || pending.contains(k));
         for p in self.pages.iter_mut() {
             if p.ckpt.is_some_and(|c| !ids.contains(&c)) {
@@ -7353,13 +7451,14 @@ impl Session {
         };
         let ids: std::collections::HashSet<CheckpointId> = g.checkpoints().into_iter().collect();
         self.ck_pages.retain(|k, _| ids.contains(k));
-        self.defpatch.retain(|k, _| ids.contains(k));
-        // and their position corrections (those of the pending branch's
-        // checkpoints too: they are reattached at a convergence). Without
+        // and their corrections of meanings and positions (the pending
+        // branch's too: they are reattached at a convergence). Without
         // this every checkpoint ever corrected kept its entry (lane
         // MEMORY-SAFETY, docs/evidence/mem-soak-2026-10-04/).
         let pending = g.pending_ids();
         self.reloc
+            .retain(|k, _| ids.contains(k) || pending.contains(k));
+        self.defpatch
             .retain(|k, _| ids.contains(k) || pending.contains(k));
         for p in self.pages.iter_mut() {
             if p.ckpt.is_some_and(|c| !ids.contains(&c)) {
@@ -10108,7 +10207,7 @@ impl Session {
             branch_ck: self.ck_pages.clone(),
             old_frames: self.pages.iter().map(|p| p.frame).collect(),
             edited: None,
-            patched: self.defpatch.keys().copied().collect(),
+            patched: self.defpatch.clone(),
             preempt: None,
             cancel: None,
             painted: None,
@@ -10615,9 +10714,7 @@ impl Session {
                     ids.iter().position(|&i| i == q),
                     ids.iter().position(|&i| i == r),
                 ) {
-                    for &id in &ids[a..=b] {
-                        self.defpatch.entry(id).or_default().push(p.clone());
-                    }
+                    patch_kept(&mut self.defpatch, &ids[a..=b], p);
                 }
             }
         }
@@ -11051,14 +11148,7 @@ impl Session {
         // The new meanings, for the old checkpoints from `Q` to the restart
         // point (a restore puts them in, after those they hold: composed
         // into one, as a keystroke after another patches them again).
-        for &id in &chain[a..=b] {
-            let held = self.defpatch.entry(id).or_default();
-            let all = held
-                .iter()
-                .fold(crate::readset::Patch::default(), |x, p| x.then(p))
-                .then(&jump.patch);
-            *held = vec![std::sync::Arc::new(all)];
-        }
+        patch_kept(&mut self.defpatch, &chain[a..=b], &jump.patch);
         // The anchor is the old run's again (its key is taken again after
         // the run: `self.s0` is `None` since the preamble restart).
         g.set_anchor_state(anchor);
@@ -11647,9 +11737,7 @@ impl Session {
                         .and_then(|m| chain.iter().position(|&i| i == m))
                         .unwrap_or(chain.len().saturating_sub(1));
                     let p = std::sync::Arc::new(p.clone());
-                    for &id in &chain[a..=b.max(a)] {
-                        self.defpatch.entry(id).or_default().push(p.clone());
-                    }
+                    patch_kept(&mut self.defpatch, &chain[a..=b.max(a)], &p);
                     if obs.debug {
                         eprintln!(
                             "[incr] aux-shift: {} meanings into {} kept checkpoints",
@@ -11997,13 +12085,14 @@ impl Session {
         // Forget page counts of checkpoints no longer retained.
         let ids: std::collections::HashSet<CheckpointId> = g.checkpoints().into_iter().collect();
         self.ck_pages.retain(|k, _| ids.contains(k));
-        self.defpatch.retain(|k, _| ids.contains(k));
-        // and their position corrections (those of the pending branch's
-        // checkpoints too: they are reattached at a convergence). Without
+        // and their corrections of meanings and positions (the pending
+        // branch's too: they are reattached at a convergence). Without
         // this every checkpoint ever corrected kept its entry (lane
         // MEMORY-SAFETY, docs/evidence/mem-soak-2026-10-04/).
         let pending = g.pending_ids();
         self.reloc
+            .retain(|k, _| ids.contains(k) || pending.contains(k));
+        self.defpatch
             .retain(|k, _| ids.contains(k) || pending.contains(k));
         for p in self.pages.iter_mut() {
             if p.ckpt.is_some_and(|c| !ids.contains(&c)) {
@@ -12123,13 +12212,14 @@ impl Session {
         );
         let ids: std::collections::HashSet<CheckpointId> = g.checkpoints().into_iter().collect();
         self.ck_pages.retain(|k, _| ids.contains(k));
-        self.defpatch.retain(|k, _| ids.contains(k));
-        // and their position corrections (those of the pending branch's
-        // checkpoints too: they are reattached at a convergence). Without
+        // and their corrections of meanings and positions (the pending
+        // branch's too: they are reattached at a convergence). Without
         // this every checkpoint ever corrected kept its entry (lane
         // MEMORY-SAFETY, docs/evidence/mem-soak-2026-10-04/).
         let pending = g.pending_ids();
         self.reloc
+            .retain(|k, _| ids.contains(k) || pending.contains(k));
+        self.defpatch
             .retain(|k, _| ids.contains(k) || pending.contains(k));
         for p in self.pages.iter_mut() {
             if p.ckpt.is_some_and(|c| !ids.contains(&c)) {

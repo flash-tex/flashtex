@@ -12282,6 +12282,11 @@ fn changed_aux_entries_converge() {
                 &what,
             );
             if what.starts_with("then") || what.starts_with("page 10") {
+                // an ordinary keystroke among the kept pages: their states
+                // hold the count as an earlier `.aux` gave it, and converge
+                assert_eq!(field(&r, "passes"), "1", "{what}: {r}");
+                let pages: usize = field(&r, "rerun_pages").parse().unwrap();
+                assert!(pages < 12, "{what}: {pages} pages typeset: {r}");
                 continue;
             }
             assert_eq!(field(&r, "passes"), "2", "{what}: {r}");
@@ -12306,6 +12311,295 @@ fn changed_aux_entries_converge() {
                 ),
             }
         }
+    }
+}
+
+/// AUX-SHIFT: the first key after a page is added on page 15, and the first
+/// after it is taken out again, typeset a few pages wherever they are:
+/// before the page, just after it and far after it. (The kept pages' states
+/// hold the page count and the label's page as an earlier `.aux` gave them;
+/// a convergence test that refused them typeset the rest of the document:
+/// 472 pages of *Infinite Descent*.) Every compile equals scratch runs.
+#[test]
+fn the_first_key_after_a_catch_up_typesets_a_few_pages() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |added: bool, key: Option<usize>| {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        for p in 1..=40 {
+            s.push_str(&para(p, if key == Some(p) { "ipsum" } else { "lorem" }));
+            match p {
+                15 if added => s.push_str("\\newpage\\null\n"),
+                25 => s.push_str("See page \\pageref{late}.\n\n"),
+                30 => s.push_str("Here\\label{late}.\n\n"),
+                _ => {}
+            }
+            s.push_str("\\newpage\n");
+        }
+        s + "\\end{document}\n"
+    };
+    for place in [5, 17, 36] {
+        let dir = e.dir.join(format!("first-key-{place}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Host::start_env(&e, &dir, UNTIMED);
+        for _ in 0..3 {
+            compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc(false, None))],
+                "settle",
+            );
+        }
+        for (added, key, what) in [
+            (true, None, "a page added"),
+            (true, Some(place), "the first key after it"),
+            (false, Some(place), "the page taken out"),
+            (false, None, "the first key after that"),
+        ] {
+            let what = format!("{what} (page {place})");
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(added, key))], &what);
+            if what.contains("first key") {
+                assert_eq!(field(&r, "passes"), "1", "{what}: {r}");
+                let pages: usize = field(&r, "rerun_pages").parse().unwrap();
+                assert!(pages < 10, "{what}: {pages} pages typeset: {r}");
+            }
+        }
+    }
+}
+
+/// AUX-SHIFT: a key pressed while the second pass catches up stops it, and
+/// the compile the key starts equals scratch runs: stopped on its first
+/// page, before it converges and puts the new meanings into the old run's
+/// states, and on the pages after the barrier at page 34, once it has. The
+/// key is a letter on page 10, or takes the added page out again.
+#[test]
+fn a_key_during_the_catch_up_equals_scratch_runs() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let later = AuxLater::Label;
+    let base = auxshift_doc(false, later, false);
+    let added = auxshift_doc(true, later, false);
+    for at in ["2 1", "2 3", "2 6"] {
+        for (what, next) in [
+            ("key", auxshift_doc(true, later, true)),
+            ("undo", base.clone()),
+        ] {
+            let name = format!("catch-up-{what}-{}", at.replace(' ', "-"));
+            interrupt_then_env(&e, &name, &base, &added, at, &next, UNTIMED);
+        }
+    }
+}
+
+/// Every way a page can read a changed `.aux` entry, one on each of pages
+/// 10, 14, 18, ...: `body` is the page's text, of `\count` (the page count,
+/// which goes from `from` to `from` + 1: the digits grow when it is 99) and
+/// `\late` (`\r@late`, whose page moves).
+const AUX_READS: &[&str] = &[
+    // the comparisons the journal keeps, with the answer the count changes
+    "\\ifnum\\count>COUNT\\space more\\else less\\fi",
+    "\\ifnum COUNT<\\count\\space more\\else less\\fi",
+    "\\ifnum\\numexpr\\count\\relax=COUNT\\space same\\else other\\fi",
+    "\\ifnum-\\count=-COUNT\\space same\\else other\\fi",
+    "\\unless\\ifnum\\count=COUNT\\space other\\else same\\fi",
+    // ... and the numbers that only look like one
+    "\\ifnum\\numexpr\\count+0=COUNT\\space same\\else other\\fi",
+    "\\ifnum\\count0=COUNT0\\space same\\else other\\fi",
+    "\\ifnum0\\count=COUNT\\space same\\else other\\fi",
+    "\\ifnum\\count=\\count\\space\\else\\fi\\ifnum\\number\\count=COUNT\\space same\\else other\\fi",
+    "\\ifodd\\count\\space odd\\else even\\fi",
+    "\\ifcase\\numexpr\\count-COUNT\\relax zero\\or one\\fi",
+    "\\ifdim\\count pt>COUNT pt more\\else less\\fi",
+    // copies, by every kind of definition
+    "{\\let\\copy\\count\\copy}",
+    "{\\edef\\copy{\\count}\\copy}",
+    "{\\expandafter\\def\\expandafter\\copy\\expandafter{\\count}\\copy}",
+    "{\\count255=\\count\\relax\\the\\count255}",
+    "{\\toks0=\\expandafter{\\count}\\the\\toks0}",
+    "\\romannumeral\\count\\relax",
+    "\\expandafter\\meaning\\csname @abspage@last\\endcsname",
+    "\\def\\want{COUNT}\\ifx\\count\\want same\\else other\\fi",
+    "\\pdfstrcmp{\\count}{COUNT}",
+    "\\setbox0\\hbox{\\count}\\unhbox0",
+    "\\hbox to \\count pt{x\\hfil x}",
+    // the label's page, through macros' arguments and expansion
+    "\\pageref{late}",
+    "\\ifcsname r@late\\endcsname\\expandafter\\expandafter\\expandafter\\@secondoftwo\
+     \\csname r@late\\endcsname\\fi",
+    "\\write-1{\\late}\\expandafter\\detokenize\\expandafter{\\late}",
+    "\\expandafter\\ifx\\csname r@late\\endcsname\\relax none\\else\\late\\fi",
+];
+
+/// AUX-SHIFT: no read of a changed `.aux` entry goes unseen
+/// ([`AUX_READS`]): a page is added after the pages that read, and taken out
+/// again, with a keystroke between, and every compile equals scratch runs;
+/// each page that reads is a barrier. The page count grows a digit.
+#[test]
+fn every_read_of_a_changed_aux_entry_is_seen() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    // two documents, so that each has 98 pages (and not 99: a hundredth
+    // page makes the `.aux` a byte longer, and after a first compile that
+    // found no `.aux` a change of its size starts the pass from the format)
+    for (part, reads) in AUX_READS.chunks(AUX_READS.len().div_ceil(2)).enumerate() {
+        let doc = |edit: bool, key: bool| {
+            let mut s =
+                String::from("\\documentclass{article}\n\\begin{document}\n\\makeatletter\n");
+            for p in 1..=98 {
+                s.push_str(&para(p, if p == 5 && key { "ipsum" } else { "lorem" }));
+                if let Some(r) = (p >= 10 && p % 4 == 2)
+                    .then(|| reads.get((p - 10) / 4))
+                    .flatten()
+                {
+                    // (`\count` stands for the kernel's name for the count:
+                    // `\count255` is the register)
+                    let r = r
+                        .replace("\\count255", "\\COUNTER")
+                        .replace("\\count", "\\@abspage@last")
+                        .replace("\\COUNTER", "\\count255")
+                        .replace("COUNT", "98")
+                        .replace("\\late", "\\csname r@late\\endcsname");
+                    s.push_str(&format!("Here: {r}.\n\n"));
+                }
+                if p == 90 && edit {
+                    s.push_str("\\newpage\\null\n");
+                }
+                if p == 95 {
+                    s.push_str("Late\\label{late}.\n\n");
+                }
+                if p < 98 {
+                    s.push_str("\\newpage\n");
+                }
+            }
+            s.push_str("\\end{document}\n");
+            s
+        };
+        let dir = e.dir.join(format!("auxreads-{part}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Host::start_env(&e, &dir, UNTIMED);
+        for _ in 0..3 {
+            compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc(false, false))],
+                "settle",
+            );
+        }
+        for (edit, key, what) in [
+            (true, false, "a page added"),
+            (true, true, "a keystroke"),
+            (false, true, "the page taken out"),
+            (false, false, "the keystroke back"),
+        ] {
+            let what = format!("{what} (part {part})");
+            let text = doc(edit, key);
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &text)], &what);
+            if what.contains("keystroke") {
+                continue;
+            }
+            let recon = reconverged(&r);
+            for (k, read) in reads.iter().enumerate() {
+                let b = 10 + 4 * k;
+                assert!(
+                    recon
+                        .iter()
+                        .any(|&(from, to)| from < b && (to >= b || to == 0)),
+                    "{what}: page {b} was kept over {read}: {r}"
+                );
+            }
+        }
+    }
+}
+
+/// AUX-SHIFT with the packages that read the `.aux` their own way, in
+/// `\include`d files with their own `.aux`: a page added in the second
+/// chapter moves the labels the first one refers to (hyperref's anchors,
+/// cleveref, varioref, nameref, lastpage, a `\ref` in a heading and in a
+/// caption, the lists), the contents come at the end too, and the
+/// bibliography's keys are read from the `.aux`. Every compile, with
+/// keystrokes between, equals scratch runs.
+#[test]
+fn packages_that_read_the_aux_equal_scratch_runs() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let main = "\\documentclass[openany]{book}\n\\usepackage{lastpage}\n\\usepackage{varioref}\n\
+                \\usepackage{hyperref}\n\\usepackage{cleveref}\n\\begin{document}\n\
+                \\tableofcontents\n\\include{ch1}\n\\include{ch2}\n\\include{ch3}\n\
+                \\begin{thebibliography}{9}\n\\bibitem{one} The first.\n\\bibitem[Two]{two} The \
+                second.\n\\end{thebibliography}\n\\listoffigures\n\\end{document}\n";
+    let pages = |from: usize, to: usize| -> String {
+        (from..to)
+            .map(|i| para(i, "lorem") + "\\newpage\n")
+            .collect()
+    };
+    let ch1 = |key: bool| {
+        format!(
+            "\\chapter{{One}}\n{}{}\\newpage\n\\section{{See \\ref{{sec:late}} on \
+             \\pageref{{sec:late}}}}\n{}\\begin{{figure}}[h]x\\caption{{As in \
+             \\cref{{sec:late}}}}\\end{{figure}}\n\\newpage\n\\Cref{{sec:late}}, \
+             \\cpageref{{sec:late}}.\n\\newpage\n{}\\vref{{sec:late}} and \
+             \\vpageref{{fig:late}}.\n\\newpage\n{}\\autoref{{sec:late}}, \
+             \\nameref{{sec:late}}, \\cite{{one,two}}.\n\\newpage\n{}Of \
+             \\pageref{{LastPage}} pages.\n\\newpage\n{}",
+            pages(1, 4),
+            para(4, if key { "ipsum" } else { "lorem" }),
+            pages(5, 8),
+            pages(8, 11),
+            pages(11, 14),
+            pages(14, 17),
+            pages(17, 20)
+        )
+    };
+    let ch2 = |edit: bool, title: &str| {
+        format!(
+            "\\chapter{{Two}}\n{}{}{}\\section{{{title}}}\\label{{sec:late}}\n{}\
+             \\begin{{figure}}[h]y\\caption{{Late}}\\label{{fig:late}}\\end{{figure}}\n{}",
+            pages(20, 25),
+            if edit {
+                "\\newpage\\null\\newpage\n"
+            } else {
+                ""
+            },
+            pages(25, 27),
+            para(27, "lorem"),
+            pages(28, 31)
+        )
+    };
+    let ch3 = format!("\\chapter{{Three}}\n{}", pages(31, 40));
+    let dir = e.dir.join("auxshift-packages");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = Host::start_env(&e, &dir, UNTIMED);
+    for (edit, key, title, what) in [
+        (false, false, "Late", "settle"),
+        (false, false, "Late", "settle"),
+        (true, false, "Late", "a page added"),
+        (true, true, "Late", "a keystroke"),
+        (true, true, "Later", "the title of the section"),
+        (false, true, "Later", "the page taken out"),
+        (false, false, "Later", "the keystroke back"),
+        (true, false, "Late", "the page and the title"),
+        (false, false, "Late", "both back"),
+    ] {
+        let (one, two) = (ch1(key), ch2(edit, title));
+        let files = [
+            ("doc.tex", main),
+            ("ch1.tex", one.as_str()),
+            ("ch2.tex", two.as_str()),
+            ("ch3.tex", ch3.as_str()),
+        ];
+        compile_and_check(&e, &mut h, &dir, &files, what);
     }
 }
 

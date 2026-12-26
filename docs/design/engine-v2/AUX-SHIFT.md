@@ -85,11 +85,24 @@ line or register journal. `iso::with_exempt` leaves their bodies out of the stru
 (each must be held only by its control sequence). `auxread::first_read` finds the barrier from
 the old run's records after *k*, with the new values of the digit macros.
 
+**A checkpoint that already holds a correction.** After a jump (§5) every kept checkpoint holds
+new meanings that only a restore puts in, so its stored state is not what the old run's later
+pages saw. `Obs::patched_at` gives the correction, and `aux_exempt` works with three meanings of
+each flagged name: the *stored* one, the one *seen* (the correction over the stored one) and the
+*live* one. The entry is left out of the walk when stored and live differ; it is new for the
+barrier and the jump when seen and live differ. An edit undone gives stored = live and
+seen != live: nothing to leave out, but the later reads still count. The test refuses a held
+meaning it cannot compare exactly (a name no longer flagged, a shared body, a saved or marked
+one, another type, a local one), and it refuses a corrected checkpoint for which this comparison
+did not run. Refusing every corrected checkpoint, as L5 alone did, made the first plain key
+after a catch-up typeset the rest of the document.
+
 ## 5. The jump
 
 The new meanings go into every kept state from *k* to the barrier's checkpoint (or the run's
 end) through `defpatch`, which a restore of one of them applies (`readset::apply_patch`), as L5
-does for the checkpoints before its restart point.
+does for the checkpoints before its restart point. `patch_kept` keeps one composed correction per
+checkpoint and shares it between the checkpoints that held the same ones.
 
 ## 6. Native writers
 
@@ -115,6 +128,16 @@ compile equals scratch runs. Variants: nothing else reads the count (no barrier 
 pages); `\ifnum` with the same answer (none); with another answer, `\@abspage@last` typeset,
 `\PreviousTotalPages` typeset (a barrier at page 20); a label that moves and its `\pageref` on
 page 34 (a barrier there). With `FLASHTEX_AUX_SHIFT=0` no variant's second pass keeps pages.
+The plain edits in between are one pass of fewer than 12 pages.
+
+- `the_first_key_after_a_catch_up_typesets_a_few_pages`: a key before, just after and far after
+  the page that was added, after the catch-up and after the undo's: fewer than 10 pages each.
+- `a_key_during_the_catch_up_equals_scratch_runs`: the second pass stopped after 1, 34 and 36
+  pages, then a key or the undo.
+- `every_read_of_a_changed_aux_entry_is_seen`: 27 ways to read an entry whose value goes from 99
+  to 100, each a barrier.
+- `packages_that_read_the_aux_equal_scratch_runs`: `\include`, lastpage, varioref, hyperref,
+  cleveref, a bibliography and a list of figures in one book.
 
 ## 9. Effect (measured)
 
@@ -144,4 +167,6 @@ the noise would show).
   only the number sees the page too. On a book whose page count changed near the start, every
   `\ref` after it is a barrier. Tracking which part of the body reaches the page would need the
   journal to follow tokens through macro arguments (`\@firstoffive`).
+- An added or removed label is not covered: the hash table changes, and the pass typesets on.
+- A checkpoint that holds a correction is not saved for a warm reopen until it is typeset again.
 - `\def` bodies (scanned without expansion) see the names in them.

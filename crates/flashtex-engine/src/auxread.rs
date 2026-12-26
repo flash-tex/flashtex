@@ -421,23 +421,27 @@ pub fn first_read(
     at: usize,
     new: &HashMap<u64, Option<i64>>,
 ) -> Option<usize> {
-    let keys: Vec<u64> = new.keys().copied().collect();
     recs.iter()
         .enumerate()
         .skip(at + 1)
-        .find(|(_, (_, r))| {
-            !tracks(&r.gens, &keys)
-                || keys.iter().any(|k| r.names.binary_search(k).is_ok())
-                || r.outs.as_chunks::<2>().0.iter().any(|w| {
-                    let o = Out::unpack([w[0], w[1]]);
-                    match new.get(&o.key) {
-                        None => false,
-                        Some(None) => true,
-                        Some(Some(v)) => o.answer_with(*v) != o.answer,
-                    }
-                })
-        })
+        .find(|(_, (_, r))| reads(r, new))
         .map(|(i, _)| i)
+}
+
+/// Whether record `r`'s interval sees one of the names of `new`, compares
+/// one with another answer under its new value, or did not track one.
+pub fn reads(r: &crate::lineshift::Rec, new: &HashMap<u64, Option<i64>>) -> bool {
+    let keys: Vec<u64> = new.keys().copied().collect();
+    !tracks(&r.gens, &keys)
+        || keys.iter().any(|k| r.names.binary_search(k).is_ok())
+        || r.outs.as_chunks::<2>().0.iter().any(|w| {
+            let o = Out::unpack([w[0], w[1]]);
+            match new.get(&o.key) {
+                None => false,
+                Some(None) => true,
+                Some(Some(v)) => o.answer_with(*v) != o.answer,
+            }
+        })
 }
 
 /// The value of a digit macro's body (`readset::Meaning`'s tokens): an
