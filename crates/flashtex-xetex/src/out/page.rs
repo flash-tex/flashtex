@@ -63,6 +63,10 @@ pub struct GState {
     /// spc_pdfm.c's `set_rect_for_annot`), so a link inside `\rotatebox`
     /// gets the rotated box's bounds and one inside a TikZ `cm` does not.
     pub dev_ctm: Mat,
+    /// The rest of dvipdfmx's own graphics state that inline PostScript
+    /// draws with (the path, the current point, the line state): what
+    /// `ps:` specials did to it, not literal PDF code.
+    pub dev_draw: super::mpost::Draw,
     pub fill: Col,
     pub stroke: Col,
     pub fill_alpha: f64,
@@ -97,6 +101,7 @@ impl GState {
         GState {
             ctm,
             dev_ctm: ctm,
+            dev_draw: super::mpost::Draw::default(),
             fill: Col::black(),
             stroke: Col::black(),
             fill_alpha: 1.0,
@@ -141,11 +146,12 @@ pub struct Stream {
     /// `pdf:bcontent`'s coordinate stack (dvipdfmx user space, bp).
     pub coords: Vec<(Fx, Fx)>,
     /// dvipdfmx's own graphics-state stack (`pdf_dev_gsave`), the
-    /// [`GState::dev_ctm`] of each: pushed by `pdf:bcontent`, `pdf:btrans`
-    /// and `x:gsave`, popped by their ends. A literal `q`/`Q` never
+    /// [`GState::dev_ctm`] and [`GState::dev_draw`] of each: pushed by
+    /// `pdf:bcontent`, `pdf:btrans`, `x:gsave` and PostScript's `gsave`,
+    /// popped by their ends. A literal `q`/`Q` never
     /// touches it, so pgf's `pdf:bcontent` ... `q` ... `pdf:econtent`
     /// (whose `Q` ends the literal `q`) still ends the `bcontent`.
-    pub dev_stack: Vec<Mat>,
+    pub dev_stack: Vec<(Mat, super::mpost::Draw)>,
     /// A page whose own `q` (`pdf_dev_bop`'s gsave) is still on dvipdfmx's
     /// stack: a `pdf_dev_grestore` with nothing else saved pops it, writing
     /// `Q`, and leaves the initial state's CTM, which has no page origin.
@@ -234,7 +240,8 @@ impl Stream {
 
     /// dvipdfmx's `pdf_dev_gsave` with the stream's `q`.
     pub fn dev_save(&mut self) {
-        self.dev_stack.push(self.gs.dev_ctm);
+        self.dev_stack
+            .push((self.gs.dev_ctm, self.gs.dev_draw.clone()));
         self.save();
     }
 
@@ -248,7 +255,7 @@ impl Stream {
             Some(d) => d,
             None if self.bop_gs => {
                 self.bop_gs = false;
-                Mat::IDENTITY
+                (Mat::IDENTITY, super::mpost::Draw::default())
             }
             None if self.dl.kind == StreamKind::Page => return false,
             None => {
@@ -257,16 +264,18 @@ impl Stream {
             }
         };
         let ok = self.restore();
-        self.gs.dev_ctm = dev;
+        self.gs.dev_ctm = dev.0;
+        self.gs.dev_draw = dev.1;
         ok
     }
 
     /// A literal `Q`: the stream's state is restored; dvipdfmx's own is
     /// not (it writes literal PDF code without reading it).
     pub fn literal_restore(&mut self) -> bool {
-        let dev = self.gs.dev_ctm;
+        let (m, d) = (self.gs.dev_ctm, self.gs.dev_draw.clone());
         let ok = self.restore();
-        self.gs.dev_ctm = dev;
+        self.gs.dev_ctm = m;
+        self.gs.dev_draw = d;
         ok
     }
 
@@ -2255,7 +2264,8 @@ fn first_page_config(bytes: &[u8]) -> (i64, (f64, f64), super::doc::AskedVersion
                 .take_while(|&(i, c)| c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+')))
                 .count();
             if let Ok(v) = t[..n].parse::<i64>() {
-                let v = u32::try_from(v).ok();
+                // (`(int)strtol(...)`)
+                let v = Some(v as i32);
                 if k == 0 {
                     version.0 = v;
                 } else {
@@ -2717,16 +2727,20 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// The first page's `pdf:majorversion 2` and `pdf:minorversion 0` are
-    /// the version dvipdfmx has from the start (dvi.c's prescan of page 0),
-    /// which its `D` command gives Ghostscript as `%v` (TeX Live 2026 on
-    /// TL's psvectorian manual: PSTricks drawn by `-dCompatibilityLevel=2.0`,
-    /// `0.498047 g` where 1.7 draws `0.5 g`); the writer still writes 1.x.
-    /// On a later page, or as another version, they are not; a later
-    /// page's version is no version at all (TeX Live writes PDF 1.7 with
-    /// `pdf:minorversion 5` on page 2).
+    /// The first page's `pdf:majorversion` and `pdf:minorversion` are the
+    /// version dvipdfmx has from the start (dvi.c's prescan of page 0), the
+    /// writer's and the one its `D` command gives Ghostscript as `%v` (TeX
+    /// Live 2026 on TL's psvectorian manual: PSTricks drawn by
+    /// `-dCompatibilityLevel=2.0`, `0.498047 g` where 1.7 draws `0.5 g`).
+    /// On a later page they are no version at all (TeX Live writes PDF 1.7
+    /// with `pdf:minorversion 5` on page 2). A version outside 1.3 to 2.0
+    /// leaves pdfobj.c's 1 and `PDF_VERSION_DEFAULT` (15): TeX Live 2026
+    /// (`xetex -ini`, MacTeX, 2026-12-26) writes `%PDF-2.0` for 2 and 0,
+    /// `%PDF-1.9` for 1 and 9, `%PDF-1.5` for a minor 5 alone, and
+    /// `%PDF-1.?` for 2 and 1, 3 and 0, 1 and 2, a major 2 alone and a
+    /// minor 0 alone.
     #[test]
-    fn the_first_pages_pdf_2_0_is_the_filters_version() {
+    fn the_first_pages_version_is_the_documents() {
         let v = |specials: &[&str], page_no| {
             let mut doc = Doc::new();
             let mut body = Vec::new();
@@ -2737,15 +2751,28 @@ pub(crate) mod tests {
                 Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&special("x:none"))).unwrap();
             }
             Builder::page(&mut doc, &NoTfm, 1000, page_no, &page_bytes(&body)).unwrap();
-            (doc.filter_version(), doc.version)
+            assert_eq!(doc.filter_version(), doc.version);
+            doc.version
         };
         let two = ["x:none", "pdf:majorversion 2", "pdf:minorversion 0"];
-        assert_eq!(v(&two, 1), ((2, 0), (1, 4)));
-        assert_eq!(v(&two, 2), ((1, 7), (1, 7)));
-        assert_eq!(v(&["pdf:minorversion 5"], 1), ((1, 5), (1, 5)));
+        assert_eq!(v(&two, 1), (2, 0));
+        assert_eq!(v(&two, 2), (1, 7));
+        assert_eq!(v(&["pdf:minorversion 5"], 1), (1, 5));
+        assert_eq!(v(&["pdf:majorversion 1", "pdf:minorversion 9"], 1), (1, 9));
+        for bad in [
+            &["pdf:majorversion 2", "pdf:minorversion 1"][..],
+            &["pdf:majorversion 3", "pdf:minorversion 0"],
+            &["pdf:majorversion 1", "pdf:minorversion 2"],
+            &["pdf:majorversion 2"],
+            &["pdf:minorversion 0"],
+        ] {
+            assert_eq!(v(bad, 1), (1, 15), "{bad:?}");
+        }
+        assert!(super::super::pdf::header((1, 15)).starts_with(b"%PDF-1.?\n"));
+        assert!(super::super::pdf::header((2, 0)).starts_with(b"%PDF-2.0\n"));
         assert_eq!(
-            v(&["pdf:majorversion 2", "pdf:minorversion 1"], 1).0,
-            (1, 4)
+            super::super::eps::command_args("gs -dCompatibilityLevel=%v", "i", "o", (1, 15)),
+            ["gs", "-dCompatibilityLevel=2.5"]
         );
     }
 

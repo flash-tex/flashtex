@@ -408,6 +408,7 @@ final class ProjectDocuments {
 
     /// Moves a member's metadata to its new path after a rename (ProjectScaffold.swift).
     func retarget(_ path: String, to newPath: String) {
+        model.editorDocumentIDs.move(path, to: newPath) // its undo history goes with it
         roles[newPath] = roles.removeValue(forKey: path)
         origins[newPath] = origins.removeValue(forKey: path)
         baselines[newPath] = baselines.removeValue(forKey: path)
@@ -1127,7 +1128,7 @@ final class ProjectDocuments {
         if isDirty(path), !discardingEdits {
             return note(.refused("\(path) has unsaved edits; save or discard them before detaching"))
         }
-        if model.activePath == path, case .refused(let why) = switchDocument(to: entryPath) {
+        if model.activePath == path, case .refused(let why) = switchDocument(to: entryPath, passive: true) {
             return note(.refused("cannot detach \(path): \(why)"))
         }
         if isDirty(path) {
@@ -1136,6 +1137,7 @@ final class ProjectDocuments {
             if let root = projectRoot { model.preserveDirtyText(doc.text, at: root.appendingPathComponent(path), reason: "detached from the project with unsaved edits") }
         }
         model.documents.removeAll { $0.path == path }
+        model.editorDocumentIDs.close(path)
         armMemberWatchers()
         roles.removeValue(forKey: path); origins.removeValue(forKey: path); baselines.removeValue(forKey: path)
         carets.removeValue(forKey: path); diskBaselines.removeValue(forKey: path)
@@ -1155,11 +1157,16 @@ final class ProjectDocuments {
     /// its current text, on a scalar boundary), via `ShellModel.selection` so
     /// the editor applies them once its text is swapped. Refused while a
     /// capture insertion is still pending in the editor: it carries no
-    /// document check and would be applied to the wrong buffer.
+    /// document check and would be applied to the wrong buffer. Shows a hidden
+    /// editor, unless the app switches by itself (`passive`: a save or reload
+    /// passing through another file, a closed tab).
     @discardableResult
-    func switchDocument(to path: String) -> SwitchOutcome {
+    func switchDocument(to path: String, passive: Bool = false) -> SwitchOutcome {
         prune()
-        guard path != model.activePath else { return .unchanged }
+        guard path != model.activePath else {
+            if !passive { model.revealEditor() }
+            return .unchanged
+        }
         guard isOpen(path) else { return .refused("\(path) is not open") }
         if let pending = model.pendingEdit {
             return .refused("a capture insertion into \(pending.path) is still pending; try again in a moment")
@@ -1171,7 +1178,7 @@ final class ProjectDocuments {
         let restored = Self.clamp(carets[path] ?? NSRange(location: 0, length: 0), to: text)
         model.caretUTF16 = restored.location
         model.caretLengthUTF16 = restored.length
-        model.selection = .init(path: path, nsRange: restored, token: (model.selection?.token ?? 0) + 1)
+        model.selection = .init(path: path, nsRange: restored, token: (model.selection?.token ?? 0) + 1, passive: passive)
         status = "editing \(path)"
         return .switched(to: path, restoredCaret: restored)
     }
@@ -1332,7 +1339,7 @@ final class ProjectDocuments {
         if wasDirty, case .failed(let why) = model.preserveDiscardedText(doc.text, at: url, reason: "discarded by a reload of \(path) from disk") {
             return "not reloaded: the unsaved edits to \(path) could not be kept (\(why))"
         }
-        if model.activePath != path, case .refused(let why) = switchDocument(to: path) { return "cannot reload \(path): \(why)" }
+        if model.activePath != path, case .refused(let why) = switchDocument(to: path, passive: true) { return "cannot reload \(path): \(why)" }
         // The baseline first: the buffer that arrives is then clean.
         baselines[path] = disk
         diskBaselines[path] = SourceDigest.sha256Hex(data)

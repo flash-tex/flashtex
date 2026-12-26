@@ -103,6 +103,34 @@ final class EditorPreviewSplitViewController: ThinSplitViewController {
         if window.firstResponder !== tv { window.makeFirstResponder(tv) }
     }
 
+    /// Shows the editor's column, however it was hidden (the narrow layout's
+    /// toggle, a divider dragged over it), and gives it the keyboard
+    /// (`ShellModel.revealEditor`).
+    func showEditor() {
+        if previewShownWhileNarrow { previewShownWhileNarrow = false }
+        guard editorItem.isCollapsed else { return }
+        editorItem.isCollapsed = false
+        focusEditor()
+    }
+
+    /// The pages take the keyboard, so Page Up/Down and the arrows scroll them.
+    func focusPreview() {
+        guard let pages = Self.pages(in: previewItem.viewController.view) else { return }
+        view.window?.makeFirstResponder(pages)
+    }
+
+    private static func pages(in view: NSView) -> EngineV3PagesView? {
+        if let pages = view as? EngineV3PagesView { return pages }
+        for sub in view.subviews { if let found = Self.pages(in: sub) { return found } }
+        return nil
+    }
+
+    /// Whether the keyboard is in `item`'s column (its text, its find bar).
+    private func keyboard(isIn item: NSSplitViewItem) -> Bool {
+        guard let responder = view.window?.firstResponder as? NSView else { return false }
+        return responder.isDescendant(of: item.viewController.view)
+    }
+
     /// The first text view under `view` that takes the keyboard (the source
     /// editor's is found by its label first: `TypingBenchDriver.findTextView`).
     static func textView(in view: NSView) -> NSTextView? {
@@ -148,8 +176,13 @@ final class EditorPreviewSplitViewController: ThinSplitViewController {
     func applyNarrow() {
         let collapseEditor = narrow && previewShownWhileNarrow
         let collapsePreview = narrow && !previewShownWhileNarrow
+        // The keyboard follows the column that shows: a hidden editor must not have it.
+        let toPreview = collapseEditor && !editorItem.isCollapsed && keyboard(isIn: editorItem)
+        let toEditor = !collapseEditor && editorItem.isCollapsed && keyboard(isIn: previewItem)
         if editorItem.isCollapsed != collapseEditor { editorItem.isCollapsed = collapseEditor }
         if previewItem.isCollapsed != collapsePreview { previewItem.isCollapsed = collapsePreview }
+        if toPreview { focusPreview() }
+        if toEditor { focusEditor() }
     }
 }
 
@@ -288,6 +321,7 @@ struct WorkspaceSplitPane: NSViewControllerRepresentable {
         let problems = NSHostingController(rootView: ProblemsPanel().environment(model).environmentObject(nearby))
         problems.sizingOptions = []
         let vc = WorkspaceSplitViewController(sidebar: sidebar, editor: editor, preview: preview, problems: problems)
+        model.editorColumn = vc.editorPreviewVC
         context.coordinator.sidebarHost = sidebar
         context.coordinator.sidebarInputs = .init(projectVisible: projectVisible, outlineVisible: outlineVisible,
                                                   model: ObjectIdentifier(model), nearby: ObjectIdentifier(nearby))

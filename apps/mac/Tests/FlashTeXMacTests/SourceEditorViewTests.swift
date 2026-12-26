@@ -601,7 +601,8 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(model.editorRevision, base + 3)
         try await turn() // the keystrokes' event (and its by-event undo group) ends before the capture is approved
         let insert = "\n\\[ E = mc^2 \\]\n"
-        let edit = ShellModel.PendingEdit(path: "main.tex", nsRange: NSRange(location: at + 3, length: 0), text: insert, token: 1)
+        var edit = ShellModel.PendingEdit(path: "main.tex", nsRange: NSRange(location: at + 3, length: 0), text: insert, token: 1)
+        edit.document = model.editorDocumentIdentity // what the model fills in
         model.pendingEdit = edit
         try await waitUntil("edit applied in the view") { tv.string.contains(insert) }
         let afterInsert = "\\begin{document}\nabc" + insert + "\\end{document}\n"
@@ -1149,7 +1150,7 @@ final class SourceEditorViewTests: XCTestCase {
         /// Fresh buffer and undo stack (a programmatic range deletion would be
         /// folded into AppKit's typing coalescing and pollute the next phase).
         func reset() async throws {
-            model.replaceProject(entryText: ""); try await waitUntil("reset") { tv.string == "" }; undo.removeAllActions()
+            model.replaceProject(entryText: "", sameFile: true); try await waitUntil("reset") { tv.string == "" }; undo.removeAllActions()
             try await turn()
             XCTAssertEqual(model.activeText, "")
         }

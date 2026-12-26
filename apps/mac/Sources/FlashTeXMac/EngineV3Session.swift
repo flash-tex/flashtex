@@ -2651,9 +2651,9 @@ final class EngineV3Session {
     func restoreCaret(_ s: EngineV3Snapshot, model: ShellModel) {
         guard let path = s.caretPath, let at = s.caretUTF16,
               let doc = model.documents.first(where: { $0.path == path }), at <= doc.text.utf16.count else { return }
-        if path != model.activePath, case .refused = model.project.switchDocument(to: path) { return }
+        if path != model.activePath, case .refused = model.project.switchDocument(to: path, passive: true) { return }
         let ns = NSRange(location: at, length: 0)
-        model.selection = .init(path: path, nsRange: ns, token: (model.selection?.token ?? 0) + 1)
+        model.selection = .init(path: path, nsRange: ns, token: (model.selection?.token ?? 0) + 1, passive: true)
         model.caretUTF16 = at
         model.caretLengthUTF16 = 0
     }
