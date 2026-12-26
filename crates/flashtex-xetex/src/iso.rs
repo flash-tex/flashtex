@@ -249,7 +249,7 @@ impl Space for Live<'_> {
 
 /// The old run's space at a checkpoint, through a chunk table.
 pub struct Old<'a> {
-    table: Vec<*const u64>,
+    table: &'a [*const u64],
     d: &'a ChunkDiff,
     g: &'a Globals,
     /// Words read otherwise than the old run has them ([`HostSide::overlay`]).
