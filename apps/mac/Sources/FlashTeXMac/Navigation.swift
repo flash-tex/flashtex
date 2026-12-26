@@ -323,7 +323,10 @@ extension ShellModel {
         selection = .init(path: source.path, nsRange: ns, token: (selection?.token ?? 0) + 1)
         caretUTF16 = ns.location
         caretLengthUTF16 = ns.length
-        navigationNote = "Selected \(source.path) bytes \(start)..<\(end) → UTF-16 \(ns.location)..<\(NSMaxRange(ns))"
+        // The status bar says where, as an author counts: a line, not
+        // "bytes 6947..<6960 → UTF-16 6941..<6954".
+        let line = (doc.text as NSString).substring(to: ns.location).utf8.reduce(1) { $0 + ($1 == 0x0A ? 1 : 0) }
+        navigationNote = "Selected \(source.path) line \(line)"
             + (notes.isEmpty ? "" : " (" + notes.joined(separator: "; ") + ")")
     }
 

@@ -12,6 +12,7 @@
 
 #include <kpathsea/kpathsea.h>
 #include <kpathsea/tex-file.h>
+#include <kpathsea/expand.h>
 #include <kpathsea/tex-glyph.h>
 #include <kpathsea/proginit.h>
 #include <kpathsea/pathsearch.h>
@@ -254,6 +255,29 @@ char *flashtex_kpse_find(void *k, const char *name, int format)
   return kpathsea_find_file((kpathsea) k, name, (kpse_file_format_type) format, false);
 }
 
+/* Whether kpathsea_make_tex would run FORMAT's mktex script for NAME
+   (tex-make.c): the format has a script and it is enabled, and NAME, as
+   kpathsea_find_file_generic expands it, is one the scripts are given: no
+   leading hyphen, only alphanumerics, `-+_.' and directory separators.
+   Any other name (a system font's, `TeX Gyre Pagella': a space) is
+   declined, silently, with nothing run and nothing in missfont.log. */
+static int make_tex_would_run(kpathsea kpse, kpse_format_info_type *f, const char *name)
+{
+  string base;
+  int ok = 1, i;
+  if (!f->program)
+    return 0;
+  base = kpathsea_expand(kpse, name);
+  if (base[0] == '-')
+    ok = 0;
+  for (i = 0; ok && base[i]; i++)
+    if (!ISALNUM(base[i]) && base[i] != '-' && base[i] != '+' && base[i] != '_'
+        && base[i] != '.' && !IS_DIR_SEP(base[i]))
+      ok = 0;
+  free(base);
+  return ok;
+}
+
 /* kpathsea_find_file with MUST_EXIST, as web2c's open_input calls it,
    telling whether an mktex script (mktextfm) ran: the lookup is first made
    without the script, and only if that finds nothing, with it, which
@@ -272,7 +296,7 @@ char *flashtex_kpse_find_ex(void *k, const char *name, int format, int must_exis
   if (!kpse->format_info[format].type)
     kpathsea_init_format(kpse, (kpse_file_format_type) format);
   f = &kpse->format_info[format];
-  if (!must_exist || !f->program_enabled_p)
+  if (!must_exist || !f->program_enabled_p || !make_tex_would_run(kpse, f, name))
     return kpathsea_find_file(kpse, name, (kpse_file_format_type) format, must_exist);
   f->program_enabled_p = false;
   r = kpathsea_find_file(kpse, name, (kpse_file_format_type) format, must_exist);

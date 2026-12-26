@@ -8,7 +8,8 @@
 //! * **What.** Only the cache's own names: 32 lowercase hex digits and
 //!   `.s0`, `.s1`, `.sigs` (S₀'s settled signatures, `host::settled`) or
 //!   a ladder rung's `.s1rNNNNNN` (lane REOPEN) or the font map table
-//!   they name, `.s1mXXXXXXXXXXXXXXXX` (lane REOPEN-2). A document's files are
+//!   they name, `.s1mXXXXXXXXXXXXXXXX`, or the pages kept with them,
+//!   `.s1p` and `.s1q` (lane REOPEN-2). A document's files are
 //!   one entry, last used when the newest of them was
 //!   written or touched; nothing else in the directory
 //!   is looked at (a writer's temporary file is `host::S0Image::write`'s).
@@ -87,7 +88,8 @@ fn entry_of(p: &Path) -> Option<String> {
     let map = ext.strip_prefix("s1m").is_some_and(|n| {
         n.len() == 16 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     });
-    let ok = (matches!(ext, "s0" | "s1" | "sigs") || rung || map)
+    // (and the pages kept with the ladder, `host::pages`)
+    let ok = (matches!(ext, "s0" | "s1" | "sigs" | "s1p" | "s1q") || rung || map)
         && stem.len() == 32
         && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     ok.then(|| stem.to_string())
