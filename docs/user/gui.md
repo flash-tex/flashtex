@@ -192,8 +192,8 @@ without leaving the app, or open an existing `.tex` file.
   verbatim is left plain. Colours follow the editor appearance (System /
   Light / Dark in Preferences).
 - **Completion (IntelliSense)**: press **⌃Space** or **Esc** to open the list
-  (it does not pop up on its own; typing narrows it once open). ↑/↓ or
-  Tab/⇧Tab choose, Return inserts over the typed token as one undo step, Esc
+  (it does not pop up on its own; typing narrows it once open). ↑/↓
+  choose, Tab or Return inserts over the typed token as one undo step, Esc
   closes. Sources, in rank order: `\end{X}` for still-open environments;
   commands the engine supports (with snippets; the list is generated from the
   engine's measured package support, oracle-checked against pdflatex, by
@@ -985,7 +985,7 @@ not shared** each one left out and why.
 | File › Package for Submission… | The paper's source as an archive for arXiv or a journal (see *Packaging a paper for submission*) |
 | ⌘Z | Undo (including an applied fix or capture insertion) |
 | Esc / ⌃Space | Open the completion list explicitly (it also opens on its own — see below) |
-| ↑ ↓ / Tab ⇧Tab / Return / Esc | While the list is open: choose / insert / close |
+| ↑ ↓ / Tab or Return / Esc | While the list is open: choose / insert / close |
 | Tab / ⇧Tab / Esc | After inserting a snippet: next / previous placeholder / leave |
 | Tab / ⇧Tab | Otherwise: indent / outdent the touched line(s) |
 | ⌘⇧Space | Signature help for the command whose argument the caret is in |
