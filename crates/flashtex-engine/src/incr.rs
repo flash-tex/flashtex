@@ -7808,7 +7808,22 @@ impl Session {
                     pos(*e).is_some() && pos(*e) >= pos(s0_id)
                 })
         });
-        if changed.is_empty() && bad_lookup.is_none() && reemit.is_none() && self.reemit_pages == 0
+        // An output the last run wrote that another program changed or
+        // removed since (its PDF, its log, a file a page writes and never
+        // reads) is no unchanged compile: a run from scratch writes it
+        // again. The run goes on from a checkpoint that can give it back
+        // (`Globals::restorable`), or from scratch.
+        let outputs_changed = system::closed_output_changed(usize::MAX, &[]);
+        if self.opts.debug {
+            if let Some(why) = &outputs_changed {
+                eprintln!("[incr] not unchanged: {why}");
+            }
+        }
+        if changed.is_empty()
+            && bad_lookup.is_none()
+            && reemit.is_none()
+            && self.reemit_pages == 0
+            && outputs_changed.is_none()
         {
             self.fixed_created.clear();
             self.stopped_base = false;
