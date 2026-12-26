@@ -288,7 +288,7 @@ extension ShellModel {
     /// reads it only when the editor revision changes).
     var outline: [DocumentOutline.Item] { DocumentOutline.scan(activeText) }
 
-    /// Sidebar/outline navigation: select the item's command in the editor
+    /// Sidebar/outline navigation: go to the item's command in the editor
     /// (switching documents first when it belongs to another member). The
     /// same `Selection` token the preview click uses, so the editor scrolls
     /// to it and keeps the keyboard.
@@ -301,7 +301,7 @@ extension ShellModel {
             navigationNote = "\(item.title) moved: the outline is older than the buffer."; return
         }
         caretUTF16 = item.utf16.location
-        caretLengthUTF16 = item.utf16.length
+        caretLengthUTF16 = 0
         selection = .init(path: activePath, nsRange: item.utf16, token: (selection?.token ?? 0) + 1)
         navigationNote = "\(item.kind == .section ? "\\\(item.command)" : item.kind == .environment ? "\\begin{\(item.title)}" : "\\label{\(item.title)}") at line \(item.line)."
     }
