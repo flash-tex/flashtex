@@ -434,7 +434,7 @@ extension ShellModel {
         let location = min(max(caretUTF16, 0), text.length)
         let length = min(max(caretLengthUTF16, 0), text.length - location)
         selection = .init(path: activePath, nsRange: NSRange(location: location, length: length),
-                          token: (selection?.token ?? 0) + 1, passive: true)
+                          token: (selection?.token ?? 0) + 1, restores: true, passive: true)
     }
 
     /// The clipboard text the panel copies (see `EditorDiagnostics.copyText`).

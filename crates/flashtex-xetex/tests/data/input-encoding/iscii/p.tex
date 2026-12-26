@@ -1,0 +1,21 @@
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6 \endlinechar=-1
+\def\p#1{\ifx#1\relax\else\message{\number`#1}\expandafter\p\fi}
+\def\l{\readline1 to\x \ifeof1 \else\message{[\x]}\expandafter\p\x\relax\expandafter\l\fi}
+\immediate\write17{}
+\def\t#1#2{\message{βƒβƒ#1βƒβƒ}\XeTeXdefaultencoding "#1"\relax\openin1=#2\relax\XeTeXdefaultencoding "utf8"\relax\l\message{|}}
+\t{ISCII,version=0}{d0.dat}
+\t{ISCII,version=1}{d0.dat}
+\t{ISCII,version=2}{d0.dat}
+\t{ISCII,version=3}{d0.dat}
+\t{ISCII,version=4}{d0.dat}
+\t{ISCII,version=5}{d0.dat}
+\t{ISCII,version=6}{d0.dat}
+\t{ISCII,version=7}{d0.dat}
+\t{ISCII,version=8}{d0.dat}
+\t{ISCII,version=9}{d0.dat}
+\t{x-iscii-be}{d0.dat}
+\t{iscii-dev}{d0.dat}
+\t{ISCII}{d0.dat}
+\XeTeXinputencoding "ISCII,version=0"\relax
+\message{¤³θ³κκ}
+\end

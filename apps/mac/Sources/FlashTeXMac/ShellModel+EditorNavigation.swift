@@ -8,7 +8,15 @@ import FlashTeXProtocol
 struct EditorNavigationState: Equatable {
     var renameShown = false
     var renameSymbol: EditorNavigation.Symbol?
-    var renameNewName = ""
+    /// The name in the field. A plan is for one name only: changing the name
+    /// drops it, so Apply (and Return) can never write the earlier name.
+    var renameNewName = "" {
+        didSet {
+            guard renameNewName != oldValue, renamePlan != nil else { return }
+            renamePlan = nil
+            renameStatus = "The name changed: plan again."
+        }
+    }
     var renamePlan: EditorNavigation.RenamePlan?
     var renameStatus = ""
     var wrapShown = false
@@ -31,7 +39,6 @@ struct EditorNavigationState: Equatable {
 struct GoToLineCaret: Equatable {
     var caret: Int
     var length: Int
-    var selection: ShellModel.Selection?
 }
 
 /// One entry of the Go to Symbol picker: an outline item of one document.
@@ -45,13 +52,13 @@ struct SymbolPickerEntry: Identifiable, Equatable {
 extension ShellModel {
     // MARK: environments
 
-    /// Selects `ns` in the active document (the same `Selection` token the
+    /// Goes to `ns` in the active document, or selects it (the same `Selection` token the
     /// preview click uses, so the editor scrolls to it and keeps the keyboard).
     func selectInEditor(_ ns: NSRange, path: String? = nil, selects: Bool = false) {
         if let path, path != activePath, case .refused(let why) = project.switchDocument(to: path) { navigationNote = why; return }
         selection = .init(path: activePath, nsRange: ns, token: (selection?.token ?? 0) + 1, selects: selects)
         caretUTF16 = ns.location
-        caretLengthUTF16 = ns.length
+        caretLengthUTF16 = selects ? ns.length : 0
     }
 
     /// ⌘⇧A: select the innermost environment around the caret; when the
@@ -202,29 +209,38 @@ extension ShellModel {
             editorNavigation.renameStatus = "No occurrence of \(symbol.displayName) in the project."; editorNavigation.renamePlan = nil; return
         }
         plan.unopened = plan.documents.compactMap { scope.unopened.contains($0.path) ? $0.path : nil }
-        plan.diskTexts = Dictionary(uniqueKeysWithValues: scope.documents.filter { plan.unopened.contains($0.path) }.map { ($0.path, $0.text) })
+        let planned = Set(plan.documents.map(\.path))
+        plan.texts = Dictionary(scope.documents.filter { planned.contains($0.path) }.map { ($0.path, $0.text) }, uniquingKeysWith: { first, _ in first })
         editorNavigation.renamePlan = plan
         let opens = plan.unopened.isEmpty ? "" : "; \(plan.unopened.count) of the files \(plan.unopened.count == 1 ? "is" : "are") not open and will open as tabs (\(plan.unopened.joined(separator: ", ")))"
         editorNavigation.renameStatus = "Proposal: \(plan.summary) — one undoable edit per open document\(opens). Nothing is changed until you click Apply."
     }
 
     /// Apply after review: one grouped undoable edit in the active buffer
-    /// and a direct replacement in the other open buffers.
+    /// and a direct replacement in the other open buffers. The rename is
+    /// planned again first: when the project no longer gives the plan on
+    /// screen, the new one is shown and nothing is changed.
     func applyRenameSymbol() async {
-        guard let plan = editorNavigation.renamePlan else { return }
+        guard let reviewed = editorNavigation.renamePlan else { return }
+        planRenameSymbol()
+        guard let plan = editorNavigation.renamePlan else { return } // refused now; the status says why
+        guard plan == reviewed else {
+            editorNavigation.renameStatus = "The project changed since the plan, so nothing was renamed. Check the new plan. " + editorNavigation.renameStatus
+            return
+        }
         let label = "Rename \(plan.symbol.displayName) to \(plan.newName)"
         var applied = 0
-        var changedOnDisk: [String] = []
+        var changed: [String] = []
         for doc in plan.documents {
-            if let planned = plan.diskTexts[doc.path], !documents.contains(where: { $0.path == doc.path }) {
+            if !documents.contains(where: { $0.path == doc.path }) {
                 // A file of the include tree that was not open: it opens as
                 // a tab, and the rename goes into its buffer (saved like any
                 // edit) only if the file still holds the text planned on.
                 _ = await project.openDocument(doc.path, role: .included(from: project.entryPath))
-                guard let i = documents.firstIndex(where: { $0.path == doc.path }) else { continue }
-                if documents[i].text != planned { changedOnDisk.append(doc.path); continue }
             }
             guard let i = documents.firstIndex(where: { $0.path == doc.path }) else { continue }
+            // Opening a file suspends: any buffer may have changed meanwhile.
+            guard let planned = plan.texts[doc.path], documents[i].text.sameBytes(as: planned) else { changed.append(doc.path); continue }
             let text = documents[i].text as NSString
             if doc.path == activePath {
                 guard let g = doc.grouped(in: text), pendingEdit == nil else { continue }
@@ -239,7 +255,7 @@ extension ShellModel {
                 applied += 1
             }
         }
-        let skipped = changedOnDisk.isEmpty ? "" : " Not renamed in \(changedOnDisk.joined(separator: ", ")): changed on disk since the plan; plan again."
+        let skipped = changed.isEmpty ? "" : " Not renamed in \(changed.joined(separator: ", ")): changed since the plan; plan again."
         editorNavigation.renameStatus = "\(label): \(applied) of \(plan.documents.count) buffer\(plan.documents.count == 1 ? "" : "s") applied (⌘Z undoes the active document's edit).\(skipped)"
         editorNavigation.renamesApplied.append("\(label): \(plan.count)")
         editorNavigation.renamePlan = nil
@@ -257,7 +273,7 @@ extension ShellModel {
         return nil
     }
 
-    /// ⌃⌘J / ⌘-click on `\foo`: select its definition (switching documents
+    /// ⌃⌘J / ⌘-click on `\foo`: go to its definition (switching documents
     /// when it lives in another open one); labels, citations, files and
     /// environments keep their existing routes (`goToMatching`).
     func goToDefinition() {
@@ -331,7 +347,7 @@ extension ShellModel {
         return nil
     }
 
-    /// Opens the definition's file as a tab, then selects the definition in
+    /// Opens the definition's file as a tab, then goes to the definition in
     /// the text as opened (a buffer kept from an earlier session may differ
     /// from the disk).
     private func revealUnopened(_ hit: (path: String, definition: EditorNavigation.Definition), name: String, environment: Bool) {
@@ -416,7 +432,7 @@ extension ShellModel {
 
     /// ⌘L: open the Go to Line field, remembering the caret so Esc can restore it.
     func presentGoToLine() {
-        editorNavigation.goToLineRestore = GoToLineCaret(caret: caretUTF16, length: caretLengthUTF16, selection: selection)
+        editorNavigation.goToLineRestore = GoToLineCaret(caret: caretUTF16, length: caretLengthUTF16)
         editorNavigation.goToLineInput = ""
         editorNavigation.goToLineHint = EditorNavigation.emptyLineTargetHint
         editorNavigation.goToLineShown = true
@@ -463,9 +479,8 @@ extension ShellModel {
         if let saved {
             caretUTF16 = saved.caret
             caretLengthUTF16 = saved.length
-            if let sel = saved.selection {
-                selection = .init(path: sel.path, nsRange: sel.nsRange, token: (selection?.token ?? 0) + 1, passive: true)
-            }
+            selection = .init(path: activePath, nsRange: NSRange(location: saved.caret, length: saved.length),
+                              token: (selection?.token ?? 0) + 1, restores: true, passive: true)
         }
     }
 

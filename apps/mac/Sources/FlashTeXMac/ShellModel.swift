@@ -17,9 +17,14 @@ final class ShellModel {
         var token = 0 // bump so the same range re-applies
         /// A command whose purpose is the selection (Select Environment).
         /// Every other one is a jump (a diagnostic, an outline row, reverse
-        /// sync, a restored tab): with vim on it leaves a caret at its start
-        /// in NORMAL mode, not a VISUAL selection that `u` would lowercase (#2718).
+        /// sync): `nsRange` is only shown, by a highlight that fades, and
+        /// nothing is selected, so the next key inserts instead of replacing.
         var selects = false
+        /// The user's own selection put back (a tab, Esc in a sheet). With vim
+        /// on it is a caret, not a VISUAL selection that `u` would lowercase (#2718).
+        var restores = false
+        /// Where a jump leaves the caret; nil: the start of `nsRange`.
+        var caret: Int?
         /// The app put the caret there by itself (a restored tab, Esc back
         /// from a sheet): a hidden editor stays hidden. Every other selection
         /// is a jump the user asked for, and shows the text (EditorVisibility.swift).
@@ -38,6 +43,7 @@ final class ShellModel {
         didSet {
             guard activePath != oldValue else { return }
             navigationToken &+= 1; refreshDocumentMirror()
+            if pendingEdit != nil { refuseEditOfHiddenDocument() }
             if engineV3Enabled { engineV3.scheduleCaretMark() }
             projectPackages.caretMoved()
         }
@@ -169,6 +175,10 @@ final class ShellModel {
     // Capture review / insertion (contract: "Capture and insertion").
     struct PendingEdit: Equatable {
         var path: String; var nsRange: NSRange; var text: String; var token: Int
+        /// The document `path` was when the edit was posted (EditorDocuments.swift;
+        /// `ShellModel.pendingEdit` fills it in). The editor applies the edit
+        /// to that document only, and only that document gets the result.
+        var document: String? = nil
         /// Editor revision `nsRange` was computed for; the editor refuses the
         /// edit if the buffer moved on (an IME commit, a keystroke) before it
         /// could apply it. nil: not bound (bridge-verified edits).
@@ -210,7 +220,11 @@ final class ShellModel {
     var proposals: [RuntimeV1.CaptureProposal] = []
     var reviewing: RuntimeV1.CaptureProposal?
     var pendingEdit: PendingEdit? {
-        didSet { if let pendingEdit, pendingEdit.showsEditor { revealEditor() } } // EditorVisibility.swift
+        didSet {
+            guard let edit = pendingEdit else { return }
+            if edit.document == nil, let id = openDocumentID(edit.path) { pendingEdit?.document = id }
+            if edit.showsEditor { revealEditor() } // EditorVisibility.swift
+        }
     }
     /// Tokens only ever grow: the editor remembers the last token it consumed,
     /// so a token that restarted at 1 after `pendingEdit` was cleared (an
@@ -1376,7 +1390,8 @@ final class ShellModel {
     /// Called by the editor once it has applied a pending edit (with undo registered).
     func editApplied(_ edit: PendingEdit, newText: String) {
         if pendingEdit == edit { pendingEdit = nil }
-        updateEditorText(newText, of: editorDocumentIDs.id(for: edit.path)) // the edit's document, active still or not
+        // The edit's own document, active still or not; nothing when it was closed.
+        if let id = edit.document ?? openDocumentID(edit.path) { updateEditorText(newText, of: id) }
         reviewHistory.recordApplied(edit, editorRevision: editorRevision)
         // The insertion is the edit that bumped the revision; the anchor is exact for it.
         if let a = anchor, a.path == edit.path {
