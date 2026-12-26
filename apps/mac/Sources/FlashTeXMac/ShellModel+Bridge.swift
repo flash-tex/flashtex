@@ -304,8 +304,9 @@ extension ShellModel {
     /// reviewed again. When only another document came to the front (its own
     /// text is still the one the insertion was made for), that document is
     /// shown and the edit posted once more, but never over another edit that
-    /// is waiting: the two would keep replacing each other. Otherwise the
-    /// bridge stops waiting for it, and the note says how to get it back.
+    /// is waiting: the two would keep replacing each other. Otherwise it
+    /// stays owed: no capture can be inserted until the bridge is attached
+    /// again, and that adopts the ledger's text of the file on screen, whole.
     func bridgeInsertionRefused(_ edit: PendingEdit, reason: String) -> Bool {
         guard let bridge, let expected = bridge.expectedApplication, expected.edit.path == edit.path,
               edit.text == expected.edit.replacement || edit.text == expected.afterText else { return false }
@@ -318,7 +319,7 @@ extension ShellModel {
             pendingEdit = again
         } else {
             bridge.abandonExpectedApplication(reason)
-            captureNote = "Capture \(expected.edit.captureId) was not inserted in \(edit.path): \(reason). It is kept: attach the capture bridge again (Edit > Attach Capture Bridge) to insert it."
+            captureNote = "Capture \(expected.edit.captureId) was not inserted in \(edit.path): \(reason). To insert it, show \(edit.path) and choose Edit > Attach Capture Bridge. Do that before typing there: it brings back the text the capture was approved for, with the capture in it. Other captures wait until the bridge is attached again."
         }
         return true
     }
@@ -538,7 +539,8 @@ extension ShellModel {
             return .refused("edited LaTeX")
         }
         guard bridge.expectedApplication == nil, bridge.pendingTransaction == nil else {
-            captureNote = "Another prepared edit is still being applied or committed."
+            captureNote = bridge.ledgerError.map { "Nothing was inserted: an earlier capture is unfinished (\($0)). Choose Edit > Attach Capture Bridge first." }
+                ?? "Another prepared edit is still being applied or committed."
             return .refused("edit in progress")
         }
         let destinationId = captureDestinationId(proposal.captureId) ?? ""

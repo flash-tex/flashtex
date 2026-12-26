@@ -241,8 +241,77 @@ final class BridgeRecoveryTests: XCTestCase {
         XCTAssertEqual(model.pendingEdit, other)
         XCTAssertEqual(model.activePath, "main.tex")
         XCTAssertNil(model.bridge?.expectedApplication, "the bridge no longer waits for it")
-        XCTAssertTrue(model.captureNote?.contains("attach the capture bridge again") == true, model.captureNote ?? "")
+        XCTAssertTrue(model.captureNote?.contains("show copy.tex and choose Edit > Attach Capture Bridge") == true, model.captureNote ?? "")
         XCTAssertEqual(model.documents.first { $0.path == "main.tex" }?.text, "Main.\n\\input{chapter}\n")
+    }
+
+    /// What the note of a refused insertion promises. Until the bridge is
+    /// attached again no capture goes in. Attached on another file, that one
+    /// takes captures and the refused one stays out; attached with its own
+    /// file on screen, it lands there, once, however often that is repeated.
+    func testARefusedInsertionLandsOnceInItsOwnFileWhenTheBridgeIsAttachedThere() async throws {
+        let store = try BridgeClientTests.tempStore()
+        let model = try await openTwoFiles(in: store)
+        defer { model.detachBridge() }
+        func text(_ path: String) -> String { model.documents.first { $0.path == path }?.text ?? "" }
+        func applyPosted(_ expected: String) async throws {
+            let edit = try XCTUnwrap(model.pendingEdit, model.captureNote ?? "")
+            let new = (model.activeText as NSString).replacingCharacters(in: edit.nsRange, with: edit.text)
+            XCTAssertEqual(new, expected)
+            model.editApplied(edit, newText: new)
+        }
+        func next(_ id: String) async throws -> RuntimeV1.CaptureProposal {
+            model.caretUTF16 = 5
+            model.pinAnchorAtCaret()
+            do { try await T.waitUntil { model.bridgeDestination?.path == model.activePath } } catch { XCTFail("no pin: \(model.captureNote ?? "")"); throw error }
+            let received = await model.submitCapture(image: try BridgeClientTests.fixtureCapture().image, captureId: id, instructions: "t")
+            XCTAssertNotNil(received, model.captureNote ?? "")
+            let converted = await model.convertCapture(captureId: id)
+            return try XCTUnwrap(converted, model.captureNote ?? "")
+        }
+        let main = text("main.tex"), chapter = text("chapter.tex")
+        let first = try await stage(model, store: store) // main.tex, byte 5
+        let approved = await model.approveBridgeProposal(first, latex: first.latex)
+        XCTAssertEqual(approved, .inserted(byteOffset: 5), model.captureNote ?? "")
+        model.editRefused(try XCTUnwrap(model.pendingEdit), reason: "test")
+        XCTAssertNil(model.pendingEdit)
+
+        // Another capture has to wait, and is told why.
+        model.project.switchDocument(to: "chapter.tex")
+        let second = try await next("later-1")
+        let blocked = await model.approveBridgeProposal(second, latex: second.latex)
+        XCTAssertEqual(blocked, .refused("edit in progress"))
+        XCTAssertTrue(model.captureNote?.contains("an earlier capture is unfinished") == true, model.captureNote ?? "")
+
+        // Attached with chapter.tex on screen: it takes captures; main.tex is as it was.
+        var attached = await attach(model, store: store)
+        XCTAssertTrue(attached, model.captureNote ?? model.bridgeStatus)
+        XCTAssertNil(model.pendingEdit)
+        let later = try await next("later-2")
+        let inserted = await model.approveBridgeProposal(later, latex: later.latex)
+        XCTAssertEqual(inserted, .inserted(byteOffset: 5), model.captureNote ?? "")
+        let chapterAfter = "Hello\\fakecapture{later-2} FlashTeX.\n"
+        try await applyPosted(chapterAfter)
+        do { try await T.waitUntil { model.bridge?.hasUnsettledInsertion == false } } catch { return XCTFail("not settled: \(model.bridgeStatus)") }
+        XCTAssertEqual(text("main.tex"), main)
+        XCTAssertNotEqual(chapterAfter, chapter)
+
+        // Attached with main.tex on screen: the first one lands there.
+        model.project.switchDocument(to: "main.tex")
+        attached = await attach(model, store: store)
+        XCTAssertTrue(attached, model.captureNote ?? model.bridgeStatus)
+        let mainAfter = "Main.\\fakecapture{fixture-capture-1}\n\\input{chapter}\n"
+        try await applyPosted(mainAfter)
+        XCTAssertEqual(text("main.tex"), mainAfter)
+        XCTAssertEqual(text("chapter.tex"), chapterAfter)
+        do { try await T.waitUntil { model.bridge?.hasUnsettledInsertion == false } } catch { return XCTFail("not settled: \(model.bridgeStatus)") }
+
+        // Once more: nothing is owed, nothing changes.
+        attached = await attach(model, store: store)
+        XCTAssertTrue(attached, model.captureNote ?? model.bridgeStatus)
+        XCTAssertNil(model.pendingEdit)
+        XCTAssertEqual(text("main.tex"), mainAfter)
+        XCTAssertEqual(text("chapter.tex"), chapterAfter)
     }
 
     /// The pinned file is closed and another one has its name (a tab opened
