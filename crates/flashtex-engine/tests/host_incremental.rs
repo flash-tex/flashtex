@@ -11004,8 +11004,12 @@ fn passes_that_alternate_near_main_memorys_end_stop_in_the_host() {
         if id == 1 {
             assert_eq!(o.done.str_field("mode"), Some("cold"), "{}", o.done);
         }
-        // as many runs of TeX Live's: two, and two more made again
-        pdflatex(&theirs, 4);
+        // as many runs of TeX Live's: two, and two made again. After the
+        // letter three: the first pass reads what the last run read again
+        // (DESIGN.md §5.4, a provisional page), which is not one of
+        // pdfTeX's runs, and its files count as read, so one run fewer
+        // comes before the ones made again.
+        pdflatex(&theirs, if id == 1 { 4 } else { 3 });
         for f in ["main.aux", "main.lor"] {
             assert!(
                 std::fs::read(proj.join(f)).unwrap() == std::fs::read(theirs.join(f)).unwrap(),

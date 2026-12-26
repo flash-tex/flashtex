@@ -2826,9 +2826,10 @@ the format with replays and recordings off, by piece 2's path, and that run is s
   with BOX-MEMO and D9 off; without the change the edit's compile ships the old run's pages.
   Any pass of the compile can ask, not only the first that came near
   (`a_later_pass_that_converges_past_main_memorys_end_is_compiled_again`: the second pass takes the
-  words the third page needs, and pdfTeX stops there). The second compile does not ask for a third:
+  words a later page needs, and pdfTeX stops there). The second compile does not ask for a third:
   the passes of a document whose `.aux` alternates converge with a debt there too, and its result is
-  shipped (`passes_that_alternate_near_main_memorys_end_are_compiled_again_once`). In a document
+  shipped (`tests/host_incremental.rs`
+  `passes_that_alternate_near_main_memorys_end_stop_in_the_host`). In a document
   that stays near the limit, each edit whose passes converge with a debt costs a compile from the
   format.
 - Replays stay off until a compile ends below 7/8 of main memory (as after piece 2's overflow), so a
