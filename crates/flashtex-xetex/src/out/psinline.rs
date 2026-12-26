@@ -61,7 +61,8 @@ impl<M: Metrics> Device for Builder<'_, M> {
 impl<M: Metrics> Builder<'_, M> {
     /// `pdf_dev_current_depth`, less the page's own gsave.
     fn dev_depth(&self) -> usize {
-        self.cur_ref().dev_stack.len()
+        let s = self.cur_ref();
+        s.dev_stack.len() + s.bop_gs as usize
     }
 
     /// `pdf_dev_grestore`: ` Q`, dvipdfmx's own (its `RESTORE` item

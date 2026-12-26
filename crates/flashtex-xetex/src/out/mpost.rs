@@ -1002,8 +1002,9 @@ fn scan_bbox(s: &[u8]) -> Option<([f64; 4], usize)> {
     None
 }
 
-/// `skip_prolog`: past `%%EndProlog` (or the first `%%Page:`), else
-/// nothing skipped.
+/// `skip_prolog`: past `%%EndProlog`, else nothing skipped (a `%%Page:`
+/// before any `%%EndProlog` ends the search, and the picture is read from
+/// its start, as `*start = save` does).
 fn skip_prolog(s: &[u8]) -> usize {
     let mut i = 0;
     while i < s.len() {
@@ -1026,7 +1027,7 @@ fn skip_prolog(s: &[u8]) -> usize {
             return i.min(s.len());
         }
         if page {
-            return i.min(s.len());
+            return 0;
         }
     }
     0

@@ -6825,6 +6825,7 @@ impl Globals {
                             { let __ix2228 = (self.cur_list.tail_field).wrapping_add(3i32); let __v2229 = __av_mem[crate::ix::U(((self.alt_rule).wrapping_add(2i32)) as usize)].int(); __av_mem[crate::ix::U((__ix2228) as usize)].set_int(__v2229); }
                         }
                     }
+                    self.objrows_mark();
                     if (__av_mem[crate::ix::U(((self.cur_list.tail_field).wrapping_add(5i32)) as usize)].hh_b1() != 0i32) {
                         {
                             i = self.tokens_to_string(__av_mem[crate::ix::U(((self.cur_list.tail_field).wrapping_add(5i32)) as usize)].hh_rh());
@@ -6836,11 +6837,14 @@ impl Globals {
                     }
                     if ((k != 0i32) && (self.obj_tab[crate::ix::U((k) as usize)].int4 != null)) {
                         {
+                            self.objrows_dup();
                             self.warn_dest_dup(__av_mem[crate::ix::U(((self.cur_list.tail_field).wrapping_add(5i32)) as usize)].hh_rh(), __av_mem[crate::ix::U(((self.cur_list.tail_field).wrapping_add(5i32)) as usize)].hh_b1(), 1875i32, 1876i32);
                             self.flush_node_list(self.cur_list.tail_field);
                             self.cur_list.tail_field = q;
                             __av_mem[crate::ix::U((q) as usize)].set_hh_rh(null);
                         }
+                    } else {
+                        self.objrows_dup();
                     }
                 }
             }
