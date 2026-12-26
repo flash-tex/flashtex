@@ -739,12 +739,9 @@ extension ProjectDocuments {
             if case .refused(let why) = switchDocument(to: edit.path) {
                 noteStatus("reference rewrite in \(edit.path) not applied: \(why)"); return
             }
-            // The editor swaps its text on the next view update; post the edit after it.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-                MainActor.assumeIsolated { self?.postReferenceEdit(edit, then: rest) }
-            }
-            return
         }
+        // Posted with the switch, never later: the editor applies it once it
+        // shows this document, and no other switch can come in between.
         postReferenceEdit(edit, then: rest)
     }
 
