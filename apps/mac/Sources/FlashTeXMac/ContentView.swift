@@ -164,6 +164,9 @@ struct EditorPane: View {
         // `generation` changes when a session starts, ends or opens its project.
         let _ = model.liveShare.generation
         let liveShareLink = model.liveShare.link(for: model.activePath)
+        // The document this editor shows. Its text is read and written by ID,
+        // not as "the active tab's": the view can lag a switch by an update.
+        let document = model.editorDocumentIdentity
         VStack(spacing: 0) {
             // Switching goes through ProjectDocuments so each document's
             // caret/selection is kept and a pending insertion is never
@@ -177,10 +180,10 @@ struct EditorPane: View {
             if let note = model.project.readOnlyNote(for: model.activePath) { ReadOnlyBanner(note: note) }
             DiskConflictBanner() // the file changed on disk under unsaved edits: autosave paused until you choose (#2597)
             SourceEditorView(
-                text: Binding(get: { model.activeText }, set: { t in PerfSignposts.interval("modelUpdate") { model.updateActiveText(t) } }),
+                text: model.editorTextBinding(of: document),
                 selection: model.selection,
                 pendingEdit: model.pendingEdit,
-                documentID: model.editorDocumentIdentity, // a reload's reset is undoable, a switch's or an open's is not (#2744)
+                documentID: document, // a reload's reset is undoable, a switch's or an open's is not (#2744)
                 marks: model.editorMarks,
                 editorRevision: model.editorRevision,
                 projectIndexMetadata: model.completionMetadata,
@@ -192,7 +195,7 @@ struct EditorPane: View {
                 imagePasteHost: { model.imagePasteHost() }, // paste an image: saved under the project, a figure inserted (PasteImage.swift)
                 onCaretChange: { model.caretUTF16 = $0 },
                 initialCaretUTF16: { model.untitledDocumentCaret }, // the untitled document opens with the caret where typing starts
-                documentIdentity: model.editorDocumentIdentity, // another file opens at its start; a reload keeps the caret (#2660)
+                documentIdentity: document, // another file opens at its start; a reload keeps the caret (#2660)
                 onSelectionChange: { if model.caretLengthUTF16 != $0.length { model.caretLengthUTF16 = $0.length } }, // every keystroke reports length 0; an equal write still invalidates its readers
                 onUserCaretMove: { if model.navigationNote != nil { model.navigationNote = nil } }, // "Line 19, column 1." is not a live caret readout (#2710)
                 onEditApplied: { model.editApplied($0, newText: $1) },
