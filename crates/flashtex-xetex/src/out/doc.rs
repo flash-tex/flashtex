@@ -660,6 +660,9 @@ impl Doc {
             fatal,
             selected,
             dev_fonts,
+            version_asked,
+            pst,
+            fixed_points,
         } = self;
         // (a page that could not be built may have changed the document)
         if !errors.is_empty() || !old.errors.is_empty() {
@@ -727,7 +730,10 @@ impl Doc {
             eop,
             fatal,
             selected,
-            dev_fonts
+            dev_fonts,
+            version_asked,
+            pst,
+            fixed_points
         );
         Ok(())
     }
