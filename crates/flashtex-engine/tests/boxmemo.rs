@@ -1605,7 +1605,10 @@ fn protrusion_around_a_replayed_call_is_the_normal_paths() {
     // (the paragraphs' variable-size nodes take more than the free ring of
     // so short a run holds in one stretch: a box of 300 kerns let go of
     // leaves it one, as a document's earlier pages do)
-    let warm_ring = format!("\\setbox0\\hbox{{{}}}\\setbox0\\box2\n", "\\kern1pt".repeat(300));
+    let warm_ring = format!(
+        "\\setbox0\\hbox{{{}}}\\setbox0\\box2\n",
+        "\\kern1pt".repeat(300)
+    );
     let s = check_with(
         "protrusion",
         &[

@@ -721,7 +721,12 @@ fn a_replay_takes_the_main_memory_its_normal_path_takes() {
     assert!(!on.err.contains(common::MEMORY_AGAIN), "{}", on.err);
     let verify = run_in(&d, "verify", "hook", true);
     assert_eq!(off.log, verify.log, "log in verification mode differs");
-    assert_eq!(stat(&verify.stats, "verify_differences"), 0, "{}", verify.stats);
+    assert_eq!(
+        stat(&verify.stats, "verify_differences"),
+        0,
+        "{}",
+        verify.stats
+    );
 }
 
 #[test]

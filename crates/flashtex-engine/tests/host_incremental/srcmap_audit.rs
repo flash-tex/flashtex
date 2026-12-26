@@ -486,9 +486,16 @@ fn spans_and_diagnostics_of_replayed_calls_equal_a_fresh_run() {
     let mut main = String::from(
         "\\documentclass{article}\n\
          \\newcommand{\\measure}[1]{{\\setbox0\\hbox{#1}\\xdef\\lastw{\\the\\wd0 \\noexpand\\undefinedw}}}\n\
-         \\newcommand{\\drawit}[1]{\\kern1pt #1\\kern1pt}\n\
-         \\begin{document}\n",
+         \\newcommand{\\drawit}[1]{\\kern1pt #1\\kern1pt}\n",
     );
+    // (a box of 3,000 kerns let go of: the free ring of so short a document
+    // holds no room for `\measure`'s nodes, where its normal path takes new
+    // words and a call is not replayed, `src/capacity.rs`'s "Main memory";
+    // a longer document's earlier pages leave it that room)
+    main.push_str(&format!(
+        "\\setbox0\\hbox{{{}}}\\setbox0\\hbox{{}}\n\\begin{{document}}\n",
+        "\\kern1pt".repeat(3000)
+    ));
     main.push_str(&paras("Lead", 0..12));
     main.push_str(
         "Typed text \\measure{some words} here, \\mbox{\\drawit{drawn words}} and \\lastw{} after.\n\n",

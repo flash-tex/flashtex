@@ -4633,7 +4633,7 @@ impl Globals {
                     && self.bm_new_cs_placeable(&e.new_cs);
                 // (where its normal path would take new words of main
                 // memory: `crate::capacity`, "Main memory")
-                if rest_ok && !self.cap_mem_ok(e.cap.one, e.cap.var) {
+                if rest_ok && !self.cap_mem_ok(e.cap.one, e.cap.var, e.cap.var_max) {
                     no_mem = true;
                     continue;
                 }
@@ -4645,7 +4645,13 @@ impl Globals {
                     partial = Some((e.last_used, i));
                 }
             }
-            (best.map(|b| b.1), partial.map(|p| p.1), fits, no_room, no_mem)
+            (
+                best.map(|b| b.1),
+                partial.map(|p| p.1),
+                fits,
+                no_room,
+                no_mem,
+            )
         });
         let (found, partial) = if spanning {
             match self.bm_span_pick(cs, fits) {
@@ -7799,7 +7805,10 @@ impl Globals {
             self.bm_null_hold_head();
             self.best_page_break = 0;
             let mut r = crate::incr::same_state(self, n);
-            if let (Ok(_), Some(d)) = (&r, crate::capacity::mem_state_diff(&mem_n, &self.cap_mem_state())) {
+            if let (Ok(_), Some(d)) = (
+                &r,
+                crate::capacity::mem_state_diff(&mem_n, &self.cap_mem_state()),
+            ) {
                 r = Err(d);
             }
             if r.is_err() && debug() {

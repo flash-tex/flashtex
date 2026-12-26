@@ -235,7 +235,7 @@ const L_HASH_PRIME: usize = 120;
 const L_EQTB_TOP: usize = 121;
 
 const SLOT0: usize = 256;
-const SLOT_INTS: usize = 32;
+const SLOT_INTS: usize = 33;
 const MAX_SLOTS: usize = 64;
 /// Recordings kept per macro (contexts it is called in).
 const MAX_VARIANTS: usize = 4;
@@ -273,9 +273,10 @@ const F_ROOM_PARAM: usize = 24;
 /// (five fields, 25..29, `crate::stackpeak`).
 const F_PEAK: usize = 25;
 /// The main memory the call's normal path takes (`crate::capacity::Need`'s
-/// `one` and `var`, `changes/memroom.ch`).
+/// `one`, `var` and `var_max`, `changes/memroom.ch`).
 const F_NEED_ONE: usize = 30;
 const F_NEED_VAR: usize = 31;
+const F_NEED_VAR_MAX: usize = 32;
 
 const SEEN_DEP: i32 = 1;
 const SEEN_WRITTEN: i32 = 2;
@@ -1719,6 +1720,7 @@ impl Globals {
         self.set_sf(slot, F_NEED_STR, need.strings);
         self.set_sf(slot, F_NEED_ONE, need.one);
         self.set_sf(slot, F_NEED_VAR, need.var);
+        self.set_sf(slot, F_NEED_VAR_MAX, need.var_max);
         self.set_sf(slot, F_ROOM_LEVEL, self.st(S_REC_PEAK_LEVEL));
         let ops = self.sf(slot, F_NOPS);
         self.set_sf(
@@ -1758,6 +1760,7 @@ impl Globals {
                 strings: self.sf(slot, F_NEED_STR),
                 one: self.sf(slot, F_NEED_ONE),
                 var: self.sf(slot, F_NEED_VAR),
+                var_max: self.sf(slot, F_NEED_VAR_MAX),
             })
     }
 

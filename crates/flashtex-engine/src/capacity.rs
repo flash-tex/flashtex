@@ -60,8 +60,10 @@
 //! nodes cover at once ([`Need::var`]: section 125 takes each node from the
 //! top of a block, so the block loses the nodes taken up to the last one
 //! still held). An offer replays only where the free list holds `one`
-//! nodes and the free ring a stretch of `var + 2` free words
-//! ([`Globals::cap_mem_ok`]): there the normal path takes no new word
+//! nodes and the free ring a stretch of `var + 2` free words, or blocks
+//! holding `var` words beyond the largest node's size plus 2 each
+//! ([`Globals::cap_mem_ok`], [`Globals::cap_free_room`]): there the normal
+//! path takes no new word
 //! (`get_avail` grows memory only when the free list is empty; section 127's
 //! `get_node` takes from any block of `s + 2` words or more), so neither
 //! path moves `hi_mem_min`, `mem_end` or `lo_mem_max`. Elsewhere the call
@@ -151,7 +153,7 @@ const FULL_ROOM: i32 = 2;
 /// more than main memory holds, so no offer replays it.
 const UNKNOWN: i32 = 1 << 28;
 
-/// The steps [`Globals::cap_free_block`] takes, from `rover`, beyond one
+/// The steps [`Globals::cap_free_room`] takes, from `rover`, beyond one
 /// per two words it looks for.
 const RING_LOOK: usize = 1024;
 
@@ -177,6 +179,8 @@ pub struct Need {
     /// The most words of one free block the call's variable-size nodes
     /// cover at once (`mr_var`).
     pub var: i32,
+    /// The largest variable-size node the call takes.
+    pub var_max: i32,
 }
 
 /// The marked places of an array whose first free place is `lo` and whose
@@ -224,7 +228,7 @@ thread_local! {
     /// The variable-size nodes the recording in progress took
     /// (`changes/memroom.ch`'s `mr_var`).
     static VAR: std::cell::RefCell<VarNodes> = std::cell::RefCell::new(VarNodes::default());
-    /// [`Globals::cap_free_block`]'s scratch: the end of the free stretch
+    /// [`Globals::cap_free_room`]'s scratch: the end of the free stretch
     /// each block it walked lies in.
     static RUN_ENDS: std::cell::RefCell<std::collections::HashMap<i32, i32>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
@@ -241,6 +245,8 @@ struct VarNodes {
     at: std::collections::HashMap<i32, usize>,
     /// The words of `nodes`.
     words: i32,
+    /// The largest node taken.
+    largest: i32,
 }
 
 /// The words of main memory a state's allocator shows free less than the
@@ -563,6 +569,7 @@ impl Globals {
             strings: n[2],
             one: self.mr_dyn_peak,
             var: self.mr_var,
+            var_max: VAR.with(|v| v.borrow().largest),
         };
         if p.pool + need.pool + POOL_SLACK > pool_size
             || p.str_ptr + need.strings + STR_SLACK > max_strings
@@ -575,7 +582,7 @@ impl Globals {
     /// Whether a call that uses `n` would pass every one of these overflow
     /// tests if it ran now, and take no new word of main memory.
     pub(crate) fn cap_room_ok(&self, n: &Need) -> bool {
-        self.cap_arrays_ok(n) && self.cap_mem_ok(n.one, n.var)
+        self.cap_arrays_ok(n) && self.cap_mem_ok(n.one, n.var, n.var_max)
     }
 
     /// [`Globals::cap_room_ok`] for the buffer, the pool and the string
@@ -588,16 +595,17 @@ impl Globals {
 
     /// Whether a call whose normal path holds at most `one` one-word nodes
     /// at once beyond those it started with, and whose variable-size nodes
-    /// cover at most `var` words of one free block at once, takes no new
-    /// word of main memory if it runs now (module documentation, "Main
-    /// memory"): the free list holds `one` nodes, and the free ring a
-    /// stretch of `var + 2` free words.
-    pub(crate) fn cap_mem_ok(&self, one: i32, var: i32) -> bool {
+    /// (none larger than `var_max` words) cover at most `var` words of one
+    /// free block at once, takes no new word of main memory if it runs now
+    /// (module documentation, "Main memory"): the free list holds `one`
+    /// nodes, and the free ring room for `var` words
+    /// ([`Globals::cap_free_room`]).
+    pub(crate) fn cap_mem_ok(&self, one: i32, var: i32, var_max: i32) -> bool {
         !mem_guard_on()
             || one < UNKNOWN
                 && var < UNKNOWN
                 && self.cap_free_nodes_at_least(one)
-                && (var <= 0 || self.cap_free_block(var + 2))
+                && (var <= 0 || self.cap_free_room(var, var_max))
     }
 
     /// `changes/memroom.ch`: the recording in progress made the token list
@@ -618,6 +626,7 @@ impl Globals {
             v.nodes.push((p, s, true));
             v.at.insert(p, i);
             v.words += s;
+            v.largest = v.largest.max(s);
             v.words
         });
         self.mr_var = self.mr_var.max(words);
@@ -691,36 +700,39 @@ impl Globals {
         left <= 0
     }
 
-    /// Whether the variable-size free ring holds a block of `w` words or
-    /// more, counted as `get_node` counts it before it tries the block
-    /// (tex.web §127): with the free blocks that follow it in memory, which
-    /// it merges first (`node_size` is a free block's `info`, its first
-    /// word's `link` is `empty_flag`, `rlink` is the `link` of its second
-    /// word). Starts at `rover`, where `get_node` starts, changes nothing,
-    /// and stops with no after [`RING_LOOK`] steps plus one per two words
-    /// asked for (the call then runs for real).
+    /// Whether every `get_node` of a call whose nodes (none larger than
+    /// `big` words) cover at most `var` words of one free block at once
+    /// finds room in the free ring as it is now, so that `lo_mem_max` does
+    /// not move. Either holds:
+    /// - one stretch of free words, merged as section 127 merges them, has
+    ///   `var + 2` words: the call's nodes taken from it lie below its top
+    ///   (module documentation), and a block of `s + 2` words takes a node
+    ///   of `s`;
+    /// - the free blocks hold `var` words beyond `big + 2` each: a `get_node`
+    ///   fails only where every block has fewer than `s + 2` words left,
+    ///   and what the call took from the blocks and has not given back is at
+    ///   most `var` (it is the words below each block's top up to the last
+    ///   node still held there, never more than the count over all blocks
+    ///   in the order taken). Merges only add to a block.
     ///
-    /// Why such a block is enough: the free run it starts lies wholly
-    /// free, and every node `get_node` takes from a block inside that run
-    /// is cut from the run's top (it merges up to the run's end first), so
-    /// the run stays one stretch of free words, less what the call took;
-    /// what it frees and merges only adds. So while the call has taken at
-    /// most `w - 2` words, each of its `get_node`s finds a block of `s + 2`
-    /// words or more, and `lo_mem_max` does not move.
-    fn cap_free_block(&self, w: i32) -> bool {
-        // Each free block's run, from `rover` round the ring. A run ends
-        // where the stretch of free words ends, so every block of a
-        // stretch has the same end: `ends` keeps it for each block walked,
-        // and a block already walked is not walked again (a ring freed in
-        // descending order, a discarded box's nodes, would otherwise cost
-        // the square of its length).
+    /// Walks the ring from `rover`, at most [`RING_LOOK`] blocks beyond
+    /// `var / 2`, remembering where each stretch ends: a ring freed in
+    /// descending order, a discarded box's nodes, would otherwise cost the
+    /// square of its length.
+    fn cap_free_room(&self, var: i32, big: i32) -> bool {
+        let w = var + 2;
         RUN_ENDS.with(|ends| {
             let mut ends = ends.borrow_mut();
             ends.clear();
-            let mut budget = RING_LOOK as i64 + i64::from(w) / 2;
+            let mut budget = RING_LOOK as i64 + i64::from(var) / 2;
             let mut walked: Vec<i32> = vec![];
+            let mut spare: i64 = 0;
             let mut p = self.rover;
             loop {
+                spare += i64::from((self.mem[p as usize].hh().lh() - big - 2).max(0));
+                if spare >= i64::from(var) {
+                    return true;
+                }
                 if !ends.contains_key(&p) {
                     walked.clear();
                     let mut q = p;

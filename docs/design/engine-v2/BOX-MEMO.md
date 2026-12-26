@@ -2801,8 +2801,10 @@ memory"). Inside a recording only (`intr_rec_on` or `bm_rec_on`; neither records
 
 **The offer** (`Globals::cap_mem_ok`, after the buffer, pool and string checks): the free list
 (`avail`, then lazyflush's pending segments) must hold `mr_dyn_peak` nodes, walking at most that
-many, and the free ring a stretch of `mr_var + 2` words, walking it from `rover` with a memo of the
-stretches seen and a budget of 1,024 blocks beyond what the size needs. Otherwise the call runs for
+many, and the free ring a stretch of `mr_var + 2` words, or blocks that hold `mr_var` words beyond
+the call's largest node plus 2 each (`get_node` fails only where every block has less than `s + 2`
+left, and the call has taken at most `mr_var` from them all). It walks the ring from `rover` with a
+memo of the stretches seen and a budget of 1,024 blocks beyond what the size needs. Otherwise the call runs for
 real (BOX-MEMO's miss `Memory`; D9's `Room`), which is pdfTeX's, overflow included. A restore while
 a recording is in progress makes its memory unknown, and it never replays. Both verifiers now also
 compare `hi_mem_min`, `mem_end`, `lo_mem_max`, `dyn_used` and `var_used` after the normal path and
@@ -2824,7 +2826,10 @@ compiled again from the format too, replays or not (`capacity::take_rerun`; the 
   1,699,001 words, as with BOX-MEMO off. The earlier verify run (67,741 calls compared) found the
   normal path growing memory in one call only.
 - In a run of a few lines the free list holds next to nothing, so the tests that need replays there
-  first fill it (`\edef\warm{\romannumeral 4000000 }\let\warm\relax`).
+  first fill it (`\edef\warm{\romannumeral 4000000 }\let\warm\relax`). A LaTeX document's
+  free ring is as small at its start (`lo_mem_max` 2,020 after the preamble): in a short test
+  document `\measure`'s normal path raised `lo_mem_max` by 1,000 where it was replayed before (the
+  verifier showed it), so those tests first let go of a box of 300 kerns.
 
 **What is left.** A replay leaves the nodes in use and the extents as the normal path does, but not
 always the free ring's layout: its free blocks lie where the replay's nodes did not take them.

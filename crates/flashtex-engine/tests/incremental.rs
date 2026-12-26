@@ -4308,7 +4308,10 @@ fn a_run_that_replayed_and_runs_out_of_main_memory_is_compiled_again() {
     // (the fourth call is now refused where its normal path grows memory,
     // `src/capacity.rs`'s "Main memory"; this test needs the replay that
     // does not, so that check is off)
-    let env = [("FLASHTEX_BOXMEMO_NAMES", "measure"), ("FLASHTEX_MEM_GUARD", "0")];
+    let env = [
+        ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+        ("FLASHTEX_MEM_GUARD", "0"),
+    ];
     let mut h = Host::start_env(&e, &dir, &env);
     let full = "TeX capacity exceeded, sorry [main memory size=5000000]";
     // from the format: nothing is recorded outside an edit's window, so
@@ -4402,7 +4405,10 @@ fn a_run_that_replayed_and_ends_near_main_memorys_end_is_compiled_again() {
     // (the fourth call is now refused where its normal path grows memory,
     // `src/capacity.rs`'s "Main memory"; this test needs the replay that
     // does not, so that check is off)
-    let env = [("FLASHTEX_BOXMEMO_NAMES", "measure"), ("FLASHTEX_MEM_GUARD", "0")];
+    let env = [
+        ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+        ("FLASHTEX_MEM_GUARD", "0"),
+    ];
     let mut h = Host::start_env(&e, &dir, &env);
     let full = "TeX capacity exceeded, sorry [main memory size=5000000]";
     // from the format, the normal path: the step it runs out at
