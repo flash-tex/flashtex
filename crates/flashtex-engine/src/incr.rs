@@ -11702,6 +11702,12 @@ impl Session {
             let old_base = self.pages.len().min(j);
             pages.extend(self.pages[old_base..].iter().cloned());
             self.pages = pages;
+            // The pages of abandoned runs are shipped again (no test comes
+            // before the last of them, `next_test`): owed no more, whether
+            // or not the end below is stopped.
+            if obs.base <= self.reemit_after && j >= self.reemit_pages {
+                self.reemit_pages = 0;
+            }
             // `\end{document}` re-runs: from the old run's last page's
             // checkpoint (later ones may be past its re-read of the .aux),
             // or from the last page checkpoint before the old run's first
