@@ -240,6 +240,8 @@ final class BridgeRecoveryTests: XCTestCase {
         model.editRefused(again, reason: "test")
         XCTAssertEqual(model.pendingEdit, other)
         XCTAssertEqual(model.activePath, "main.tex")
+        XCTAssertNil(model.bridge?.expectedApplication, "the bridge no longer waits for it")
+        XCTAssertTrue(model.captureNote?.contains("attach the capture bridge again") == true, model.captureNote ?? "")
         XCTAssertEqual(model.documents.first { $0.path == "main.tex" }?.text, "Main.\n\\input{chapter}\n")
     }
 

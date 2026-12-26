@@ -299,19 +299,27 @@ extension ShellModel {
         bridge.edited(path: path, oldText: old, newText: new, base: base, revision: revision)
     }
 
-    /// The editor refused a bridge insertion because another document came to
-    /// the front first. The edit ledger holds it already, so it cannot be
-    /// reviewed again: while its document's text is still the one it was made
-    /// for, that document is shown and the edit posted once more. Never over
-    /// another edit that is waiting: the two would keep replacing each other.
-    func repostBridgeInsertion(_ edit: PendingEdit) -> Bool {
-        guard pendingEdit == nil, let expected = bridge?.expectedApplication?.edit, expected.path == edit.path, let document = edit.document,
-              document != editorDocumentIdentity, let path = editorDocumentIDs.path(of: document), path == edit.path,
-              SourceDigest.sha256Hex(editorText(of: document)) == expected.documentBeforeSha256 else { return false }
-        activePath = path
-        var again = edit
-        again.token = nextEditToken()
-        pendingEdit = again
+    /// The editor refused `edit`. True when it was a bridge insertion, which
+    /// is settled here: the edit ledger holds it already, so it cannot be
+    /// reviewed again. When only another document came to the front (its own
+    /// text is still the one the insertion was made for), that document is
+    /// shown and the edit posted once more, but never over another edit that
+    /// is waiting: the two would keep replacing each other. Otherwise the
+    /// bridge stops waiting for it, and the note says how to get it back.
+    func bridgeInsertionRefused(_ edit: PendingEdit, reason: String) -> Bool {
+        guard let bridge, let expected = bridge.expectedApplication, expected.edit.path == edit.path,
+              edit.text == expected.edit.replacement || edit.text == expected.afterText else { return false }
+        if pendingEdit == nil, let document = edit.document, document != editorDocumentIdentity,
+           editorDocumentIDs.path(of: document) == edit.path,
+           SourceDigest.sha256Hex(editorText(of: document)) == expected.edit.documentBeforeSha256 {
+            activePath = edit.path
+            var again = edit
+            again.token = nextEditToken()
+            pendingEdit = again
+        } else {
+            bridge.abandonExpectedApplication(reason)
+            captureNote = "Capture \(expected.edit.captureId) was not inserted in \(edit.path): \(reason). It is kept: attach the capture bridge again (Edit > Attach Capture Bridge) to insert it."
+        }
         return true
     }
 

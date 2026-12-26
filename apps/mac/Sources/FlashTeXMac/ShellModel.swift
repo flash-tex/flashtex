@@ -1352,7 +1352,7 @@ final class ShellModel {
             // is the path a refused capture insertion takes. navigationNote
             // alone only reaches the status bar, which is behind the modal
             // review sheet — the refusal looked like a dead Insert button.
-            if repostBridgeInsertion(edit) { return }
+            if bridgeInsertionRefused(edit, reason: reason) { return }
             navigationNote = "Edit not applied: \(reason)."
             captureNote = "Nothing was inserted: \(reason)."
             return
