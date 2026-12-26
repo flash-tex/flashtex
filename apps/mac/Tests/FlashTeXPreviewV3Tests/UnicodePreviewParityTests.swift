@@ -109,6 +109,12 @@ final class UnicodePreviewParityTests: XCTestCase {
         let oracleURL = dir.appendingPathComponent("oracle.pdf")
         let oracle = FileManager.default.fileExists(atPath: oracleURL.path) ? CGPDFDocument(oracleURL as CFURL) : nil
         var row = CaseRow(name: name, pages: doc.pages.count, pdfPages: own.numberOfPages, oraclePages: oracle?.numberOfPages, rows: [])
+        // The display list is the app's only if the sweep accepted what the app accepts.
+        if let run = try? JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("run.json"))) as? [String: Any],
+           let report = run["report"] as? [String: Any] {
+            XCTAssertEqual(Set(report["accept"] as? [String] ?? []), Set(DL3.previewAccept),
+                           "\(name): the sweep's HELLO.accept is not the app's (DL3.previewAccept)")
+        }
         XCTAssertEqual(doc.pages.count, own.numberOfPages, "\(name): display-list pages vs FlashTeX's PDF")
         if let oracle { XCTAssertEqual(doc.pages.count, oracle.numberOfPages, "\(name): pages vs xelatex's PDF") }
         // A case whose pages the display list cannot express (`% preview:
@@ -192,15 +198,23 @@ final class UnicodePreviewParityTests: XCTestCase {
             throw XCTSkip("no \(dir.path): run tools/displaylist/unicode_preview_parity.py first")
         }
         var rows: [CaseRow] = []
-        for name in names { rows.append(try check(dir.appendingPathComponent(name), name: name)) }
-        if let out = Self.env["FLASHTEX_V3_PARITY_OUT"] {
-            let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try enc.encode(rows).write(to: URL(fileURLWithPath: out + ".unicode.json"))
-        }
-        for c in rows {
+        // One line per case as it is checked; a case that cannot be read
+        // fails alone and the others are still checked.
+        for name in names {
+            let c: CaseRow
+            do { c = try check(dir.appendingPathComponent(name), name: name) } catch {
+                XCTFail("\(name): \(error)")
+                print("unicode parity \(name): unreadable (\(error))")
+                continue
+            }
+            rows.append(c)
             let own = c.rows.map { r in Self.scales.map { "\(r.ownPixels[$0] ?? -1)" }.joined(separator: "/") }.joined(separator: " ")
             let ora = c.rows.map { $0.oracleMismatch.map { String(format: "%.2f%%", $0 * 100) } ?? "-" }.joined(separator: " ")
             print("unicode parity \(c.name): \(c.pages) pages; vs FlashTeX PDF px \(own); vs xelatex \(ora)")
+        }
+        if let out = Self.env["FLASHTEX_V3_PARITY_OUT"] {
+            let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try enc.encode(rows).write(to: URL(fileURLWithPath: out + ".unicode.json"))
         }
     }
 }
