@@ -256,27 +256,34 @@ final class BrowseKeyboardTests: XCTestCase {
     // MARK: a held Return
 
     /// The repeats of the Return pressed in the tree, sent the way the app
-    /// gets them (NSApp, whose monitors run first), never reach a window.
+    /// gets them: through NSApp, whose monitors run before any window.
     func testAHeldReturnOnARowTypesNothing() async throws {
         let outline = try await tree("Project tree", listing: 4)
-        var reached: [Bool] = []
         try up()
         try await settle()
+        // Monitors added before and after HeldKey's. AppKit promises no order;
+        // without HeldKey both see every repeat, as both do at the end here.
+        var before: [Bool] = [], after: [Bool] = []
+        let first = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in before.append(e.isARepeat); return e }
+        defer { first.map(NSEvent.removeMonitor) }
+        XCTAssertTrue(window.firstResponder === outline)
         try enter()
-        // Added after HeldKey's, so it sees what that lets through.
-        let probe = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in reached.append(e.isARepeat); return nil }
-        defer { probe.map(NSEvent.removeMonitor) }
+        let last = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in after.append(e.isARepeat); return e }
+        defer { last.map(NSEvent.removeMonitor) }
         for _ in 0 ..< 3 { NSApp.sendEvent(try event(36, "\r", repeated: true)) }
-        XCTAssertEqual(reached, [], "the held key's repeats")
-        NSApp.sendEvent(try event(36, "\r"))
-        XCTAssertEqual(reached, [false], "the next Return is typed as usual")
-        NSApp.sendEvent(try event(36, "\r", repeated: true))
-        XCTAssertEqual(reached, [false, true], "and so are its repeats")
-        XCTAssertFalse(window.firstResponder === outline)
+        try await settle() // the keyboard is in the text now
+        assertKeyboard(in: tv, "Return")
+        for _ in 0 ..< 3 { NSApp.sendEvent(try event(36, "\r", repeated: true)) }
+        XCTAssertEqual(min(before.count, after.count), 0, "the repeats are dropped")
         try await settle()
         try assertUnchanged("a held Return")
-    }
 
+        before = []; after = []
+        NSApp.sendEvent(try event(36, "\r"))
+        NSApp.sendEvent(try event(36, "\r", repeated: true))
+        XCTAssertEqual(before, [false, true], "the next Return and its repeats go through")
+        XCTAssertEqual(after, [false, true])
+    }
 
     func testARepeatOfTheReturnThatOpenedARowIsDropped() throws {
         HeldKey.ignoreRepeats(of: try event(36, "\r"))
