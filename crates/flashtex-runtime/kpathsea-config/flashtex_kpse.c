@@ -278,6 +278,17 @@ static size_t mf_disk_len;
 static char *mf_disk_path;    /* where (realpath), or NULL */
 static int mf_settled;        /* the run ended (settle) since the last start */
 
+/* `path` made absolute, malloc'd; NULL if it cannot be. Windows has no
+   realpath: there it is the absolute name (`_fullpath`), links unresolved. */
+static char *mf_realpath(const char *path)
+{
+#ifdef _WIN32
+  return _fullpath(NULL, path, 0);
+#else
+  return realpath(path, NULL);
+#endif
+}
+
 static void mf_disk_forget(void)
 {
   free(mf_disk);
@@ -334,7 +345,7 @@ static char *mf_open_path(kpathsea kpse)
   mf_names(kpse, &n[0], &n[1]);
   for (i = 0; i < 2; i++) {
     if (n[i] && !r && stat(n[i], &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino)
-      r = realpath(n[i], NULL);
+      r = mf_realpath(n[i]);
     free(n[i]);
   }
   return r;
@@ -387,7 +398,7 @@ static void mf_capture(kpathsea kpse, const struct mf_mark *m)
   if (!m->open) {
     char *p0;
     mf_names(kpse, &n[0], &n[1]);
-    p0 = n[0] ? realpath(n[0], NULL) : NULL;
+    p0 = n[0] ? mf_realpath(n[0]) : NULL;
     from = p0 && strcmp(p0, path) == 0 ? m->sizes[0] : m->sizes[1];
     free(p0);
     free(n[0]);
