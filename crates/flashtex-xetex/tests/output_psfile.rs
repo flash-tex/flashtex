@@ -180,3 +180,72 @@ fn a_metapost_picture_is_drawn_as_xdvipdfmx_draws_it() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The PDF version is the first page's, read before the page (dvi.c's
+/// prescan of page 0), for the writer and for Ghostscript alike: a
+/// `pdf:minorversion 4` after the picture on page 1 is the
+/// `-dCompatibilityLevel` of its conversion, and page 2's
+/// `pdf:minorversion 5` changes nothing. TeX Live 2026 (xetex -ini +
+/// xdvipdfmx, gs 10.08.1, 2026-12-25) writes `%PDF-1.4`, and the form's
+/// content names Ghostscript's PDF 1.4 resources, `/R7 cs /R10 scn` (at
+/// 1.7, `/R8 cs /R11 scn`). The writer set the version special by special,
+/// so the picture was converted at 1.7 and page 2 made the file 1.5.
+#[test]
+fn the_first_pages_version_is_ghostscripts_and_the_files() {
+    if !have_gs() {
+        eprintln!("skipped: no Ghostscript (gs)");
+        return;
+    }
+    const SHADED: &str = "%!PS-Adobe-3.0 EPSF-3.0
+%%BoundingBox: 0 0 20 10
+%%EndComments
+<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 20 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> shfill
+showpage
+%%EOF
+";
+    let dir = std::env::temp_dir().join(format!("flashtex-xetex-psver-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("cfg/dvipdfmx")).unwrap();
+    std::fs::write(
+        dir.join("t.tex"),
+        r#"\catcode`\{=1 \catcode`\}=2
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\shipout\hbox{\special{PSfile="r.eps" llx=0 lly=0 urx=20 ury=10 rwi=200}\special{pdf:minorversion 4}}
+\shipout\hbox{\special{pdf:minorversion 5}}
+\end
+"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("r.eps"), SHADED).unwrap();
+    std::fs::write(dir.join("cfg/dvipdfmx/dvipdfmx.cfg"), CFG).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
+        .current_dir(&dir)
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .env("FLASHTEX_RESOLVER", "cwd")
+        .env("TEXMFDIST", dir.join("cfg"))
+        .env_remove("TEXMFCONFIG")
+        .env_remove("TEXMFSYSCONFIG")
+        .args(["-ini", "-interaction=nonstopmode", "t.tex"])
+        .output()
+        .expect("run flashtex-xetex");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let bytes = std::fs::read(dir.join("t.pdf")).unwrap();
+    assert!(bytes.starts_with(b"%PDF-1.4\n"), "{stdout}");
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    let pages = pdf.pages().unwrap();
+    let forms: Vec<String> = pdf
+        .page_attr(pages[0], "Resources")
+        .and_then(|r| r.as_dict())
+        .and_then(|r| pdf.get(r, "XObject"))
+        .and_then(|x| x.as_dict())
+        .map(|x| {
+            x.values()
+                .map(|o| String::from_utf8_lossy(&pdf.decode_stream(o).unwrap()).into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(forms.len(), 1, "{stdout}");
+    assert!(forms[0].contains("/R7 cs\n/R10 scn\n"), "{}", forms[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1015,26 +1015,9 @@ impl<M: Metrics> Builder<'_, M> {
             );
         match cmd.as_slice() {
             b"pagesize" | b"papersize" => {} // read before the page
-            // PDF 1.4 to 1.7, what the writer writes (dvipdfmx's range); a
-            // version outside it is reported and clamped
-            b"majorversion" => {
-                if let Some(v) = p.number() {
-                    if v != 1.0 {
-                        self.doc
-                            .diag(format!("pdf:majorversion {v}: PDF 1.x is written"));
-                    }
-                }
-            }
-            b"minorversion" => {
-                if let Some(v) = p.number() {
-                    let m = (v as i64).clamp(4, 7) as u32;
-                    if m as f64 != v {
-                        self.doc
-                            .diag(format!("pdf:minorversion {v}: PDF 1.{m} is written"));
-                    }
-                    self.doc.version.1 = m;
-                }
-            }
+            // read before the first page and nowhere else (dvi.c's
+            // prescan, `Doc::ask_version`): spc_pdfm.c does nothing here
+            b"majorversion" | b"minorversion" => {}
             // ` ` and the operators, written as they are
             // (spc_handler_pdfm_code); `pdf:page:` and `pdf:direct:` are
             // spc_pdfm.c's pdft_compat_handlers for the same
