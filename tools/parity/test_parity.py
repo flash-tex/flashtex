@@ -572,6 +572,42 @@ class Corpus(unittest.TestCase):
                 self.assertEqual(json.load(f)["generated_v"], tiers.GENERATED_V)
             self.assertEqual(walks, [doc["dir"]])  # walked once, then stamped
 
+    def test_entry_of_another_texlive_tree_is_not_reused(self):
+        """#2904: two TeX Live 2026 trees on one host print the same version, but
+        a traced log names each input by its tree's path; the board read another
+        tree's entries and its fixtures read P-T1 0/88."""
+        import tiers
+        version = "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)"
+        saved = tiers.engine_version, tiers.run_tex
+        with tempfile.TemporaryDirectory() as d:
+            exes = []
+            for tree, tlpdb in (("board", "name latex\nrevision 1\n"), ("lane", "name latex\nrevision 2\n")):
+                bindir = os.path.join(d, tree, "2026", "bin", "x86_64-linux")
+                os.makedirs(bindir)
+                os.makedirs(os.path.join(d, tree, "2026", "tlpkg"))
+                with open(os.path.join(d, tree, "2026", "tlpkg", "texlive.tlpdb"), "w") as f:
+                    f.write(tlpdb)
+                exe = os.path.join(bindir, "pdftex")
+                open(exe, "w").close()
+                exes.append(exe)
+            board, lane = exes
+            self.assertNotEqual(tiers.oracle_installation(board), tiers.oracle_installation(lane))
+            doc = {"id": "plain", "entry": "main.tex", "dir": os.path.join(d, "src")}
+            os.makedirs(doc["dir"])
+            cache = os.path.join(d, "cache")
+            made = []
+            def run_tex(_doc, exe, work, **_kw):
+                os.makedirs(work)
+                made.append(exe)
+                return {"ok": False, "why": "exit 1"}, None, None
+            try:
+                tiers.engine_version, tiers.run_tex = (lambda _exe: version), run_tex
+                for exe in (lane, board, lane, board):
+                    tiers.oracle(doc, exe, cache, True, "t")
+            finally:
+                tiers.engine_version, tiers.run_tex = saved
+            self.assertEqual(made, [lane, board])  # one entry per tree, each made once
+
     def test_traced_time_limits(self):
         import capture
         import tiers
@@ -2681,7 +2717,8 @@ class PTStreamTexmfvar(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d, self.run_as(run_var):
                 doc = {"entry": "main.tex", "dir": os.path.join(d, "src")}
                 os.makedirs(doc["dir"])
-                key = tiers.oracle_key(doc, tiers.engine_version(None), True, "t")
+                key = tiers.oracle_key(doc, tiers.engine_version(None), True, "t",
+                                       texlive=tiers.oracle_installation("pdftex"))
                 odir = os.path.join(d, "pt-oracle", key[:2], key)
                 os.makedirs(odir)
                 with gzip.open(os.path.join(odir, "log.gz"), "wt", encoding="latin-1") as f:
@@ -2825,7 +2862,7 @@ def fixture_logs():
             h = parity.tree_hash(doc["dir"])
             for flag in (saved, None, "-no-shell-escape", "-shell-restricted"):  # any \write18 setting's log will do
                 capture.SHELL_ESCAPE = flag
-                key = tiers.oracle_key(doc, version, True, h)
+                key = tiers.oracle_key(doc, version, True, h, texlive=tiers.oracle_installation(PDFTEX))
                 logz = os.path.join(cache, "pt-oracle", key[:2], key, "log.gz")
                 if os.path.isfile(logz):
                     out.append((doc["id"], logz))

@@ -135,7 +135,7 @@ under `Contents/Resources/texmf/…`:
   document and unsaved edits. Tests: `ProjectScaffoldTests`.
 - Preview: the engine-v3 pane (`EngineV3Preview.swift`) draws the engine's
   display list exactly as Core Graphics draws the engine's PDF; clicking a
-  glyph selects the source character it came from; see
+  glyph puts the caret at the source character it came from; see
   [docs/engine-v3-preview.md](docs/engine-v3-preview.md).
 - Navigation converts the contract's zero-based end-exclusive UTF-8 byte offsets to
   a UTF-16 `NSRange` (`String.nsRange(utf8Bytes:)`). Offsets that are out of range,
@@ -726,13 +726,13 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 - **Go to Matching** (⌘⇧D): from `\ref{X}`-style commands to `\label{X}`; from
   `\label{X}` to its references in turn (wrapping); `\begin{X}` ↔ `\end{X}` with
   same-name nesting. Pure functions over the current buffer with byte-exact
-  ranges converted to UTF-16 for the selection; misses are explained in the footer.
+  ranges converted to UTF-16 for the editor; misses are explained in the footer.
 - **Next / Previous Diagnostic** (⌘⇧] / ⌘⇧[): cycles (wrapping) through the
   result's diagnostics that have a source in the active document, ordered by
   their position in the current buffer. Each jump goes through
   `ShellModel.navigate(to:expectedText:)`, so a diagnostic whose span overlaps an
   edit made since the compile is refused with "recompile to navigate" rather
-  than selected on the wrong text; the others stay reachable. Diagnostics with
+  than taken to the wrong text; the others stay reachable. Diagnostics with
   null `source` are skipped and counted in the footer note.
 - **Reveal Caret in Preview** (⌘⇧J): forward search — the engine-v3 pane
   scrolls to the caret's glyph and flashes it (the engine's source map,
@@ -835,7 +835,7 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌘⌥] / ⌘⌥[ | Next / previous occurrence within the diagnostics panel's selected group (wrapping; the row reads "k of n") |
 | ⌘⌥C | Copy diagnostics as text (`path:line: error/warning: message` lines for the selected row, all when none; ⌘C while the list has the keyboard) |
 | ⌘⇧J | Reveal caret in preview (scrolls the preview to the caret's glyph and flashes it) |
-| Click preview text | Select its source (UTF-8 span → UTF-16; refused if edited since compile) |
+| Click preview text | Go to its source: the caret lands beside the clicked letter, nothing selected (UTF-8 span → UTF-16; refused if edited since compile) |
 | Help > FlashTeX Accessibility Help | Help window: focus order, what VoiceOver reads in each pane, every command above |
 
 ## Editor keys

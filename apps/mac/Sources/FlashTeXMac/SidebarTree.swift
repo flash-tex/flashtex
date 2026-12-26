@@ -35,6 +35,11 @@ struct SidebarTree: NSViewRepresentable {
         /// non-nil makes the row an expandable disclosure row holding these
         /// rows. Clicking one toggles it; it never reaches `onSelect`.
         var children: [Row]? = nil
+        /// False for a row whose activation changes files ("missing,
+        /// create"): moving the selection onto it (arrows, type-select,
+        /// VoiceOver, code) only selects it. A click, Return or an
+        /// accessibility press activates it.
+        var selectionActivates = true
     }
 
     var rows: [Row]
@@ -146,6 +151,9 @@ struct SidebarTree: NSViewRepresentable {
             private(set) var children: [Node] = []
             private(set) weak var parent: Node?
             var isFolder: Bool { row.children != nil }
+            /// Selecting it does nothing else, so the selection may rest on
+            /// it while another row is the active one.
+            var onlyTakesSelection: Bool { isFolder || !row.selectionActivates }
 
             init(_ row: Row, parent: Node?, index: inout [String: Node]) {
                 self.row = row
@@ -168,8 +176,8 @@ struct SidebarTree: NSViewRepresentable {
         weak var outline: NSOutlineView?
         private var suppressSelectionCallback = false
         private var suppressExpansionCallback = false
-        /// The last `selectedID` synced: a folder the user selected (to
-        /// expand it from the keyboard) stays selected until it changes.
+        /// The last `selectedID` synced: a row that only takes the selection
+        /// (a folder, a missing file) stays selected until it changes.
         private var lastSyncedID: String??
         /// The last selection whose folders were revealed (in tree mode).
         private var lastRevealedID: String??
@@ -229,8 +237,8 @@ struct SidebarTree: NSViewRepresentable {
             let clip = outline.enclosingScrollView?.contentView
             let keptOrigin = clip?.bounds.origin
             defer { if let clip, let keptOrigin { restoreScroll(clip, to: keptOrigin) } }
-            let keptFolder = (outline.selectedRow >= 0 ? outline.item(atRow: outline.selectedRow) as? Node : nil)
-                .flatMap { $0.isFolder ? $0.row.id : nil }
+            let keptID = (outline.selectedRow >= 0 ? outline.item(atRow: outline.selectedRow) as? Node : nil)
+                .flatMap { $0.onlyTakesSelection ? $0.row.id : nil }
             let wasHierarchical = hierarchical
             rows = newRows
             var index: [String: Node] = [:]
@@ -243,7 +251,7 @@ struct SidebarTree: NSViewRepresentable {
             defer { suppressExpansionCallback = false }
             outline.reloadData()
             for root in roots { restoreExpansion(root) }
-            if let keptFolder, let node = nodes[keptFolder] {
+            if let keptID, let node = nodes[keptID] {
                 let row = outline.row(forItem: node)
                 if row >= 0 {
                     suppressSelectionCallback = true
@@ -289,6 +297,7 @@ struct SidebarTree: NSViewRepresentable {
             guard let row = row(for: item) else { return nil }
             let cell = (outlineView.makeView(withIdentifier: TreeCellView.reuseID, owner: nil) as? TreeCellView) ?? TreeCellView()
             cell.configure(with: row, hierarchical: hierarchical)
+            cell.onPress = row.selectionActivates ? nil : { [weak self] in self?.parent.onSelect(row.id) }
             return cell
         }
 
@@ -380,8 +389,19 @@ struct SidebarTree: NSViewRepresentable {
             parent.onSelect(node.row.id)
         }
 
+        /// Return on a row that selecting did not activate. False when there
+        /// is no such row, so the key keeps its usual handling.
+        func activateSelection() -> Bool {
+            guard let outline, outline.selectedRow >= 0,
+                  let node = outline.item(atRow: outline.selectedRow) as? Node,
+                  !node.isFolder, node.row.selectable, !node.row.selectionActivates else { return false }
+            parent.onSelect(node.row.id)
+            return true
+        }
+
         /// Keyboard selection (arrows, type-select) activates too; a folder
-        /// only takes the selection (Right/Left arrows expand/collapse it).
+        /// only takes the selection (Right/Left arrows expand/collapse it),
+        /// and so does a row whose activation changes files.
         func outlineViewSelectionDidChange(_ notification: Notification) {
             // A mouse click activates through `rowClicked` (the action, on
             // mouse-up); activating here too ran every click twice. For a
@@ -390,7 +410,7 @@ struct SidebarTree: NSViewRepresentable {
             if Self.isMouseEvent(NSApp.currentEvent?.type) { return }
             guard !suppressSelectionCallback, let outline,
                   outline.selectedRow >= 0,
-                  let node = outline.item(atRow: outline.selectedRow) as? Node, !node.isFolder else { return }
+                  let node = outline.item(atRow: outline.selectedRow) as? Node, !node.onlyTakesSelection else { return }
             if node.row.id != parent.selectedID { parent.onSelect(node.row.id) }
         }
 
@@ -410,9 +430,9 @@ struct SidebarTree: NSViewRepresentable {
                 lastRevealedID = .some(id)
             }
             let current = outline.selectedRow
-            // A folder the user selected keeps the selection until the active
-            // row itself changes.
-            if !moved, current >= 0, (outline.item(atRow: current) as? Node)?.isFolder == true { return }
+            // A folder or missing file the user selected keeps the selection
+            // until the active row itself changes.
+            if !moved, current >= 0, (outline.item(atRow: current) as? Node)?.onlyTakesSelection == true { return }
             let index = id.flatMap { nodes[$0] }.map { outline.row(forItem: $0) } ?? -1
             suppressSelectionCallback = true
             defer { suppressSelectionCallback = false }
@@ -527,6 +547,13 @@ final class TreeOutlineView: NSOutlineView {
         let index = row(at: point)
         guard index >= 0 else { return coordinator?.backgroundMenu() ?? super.menu(for: event) }
         return coordinator?.menu(forRowAt: index) ?? super.menu(for: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let isReturn = event.keyCode == 36 || event.keyCode == 76 // Return, keypad Enter
+        if isReturn, !event.isARepeat, event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]),
+           coordinator?.activateSelection() == true { return }
+        super.keyDown(with: event)
     }
 
     // MARK: hover
@@ -695,6 +722,19 @@ final class TreeCellView: NSTableCellView {
     private let trailingField = NSTextField(labelWithString: "")
     private let dot = NSView()
     private var leadingConstraint: NSLayoutConstraint!
+    /// The accessibility press, for a row that selecting does not activate.
+    var onPress: (() -> Void)? { didSet { setAccessibilityRole(onPress == nil ? .staticText : .button) } }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let onPress else { return false }
+        onPress()
+        return true
+    }
+
+    override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+        if selector == #selector(accessibilityPerformPress) { return onPress != nil }
+        return super.isAccessibilitySelectorAllowed(selector)
+    }
 
     init() {
         super.init(frame: .zero)
