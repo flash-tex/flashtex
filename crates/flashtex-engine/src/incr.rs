@@ -426,6 +426,10 @@ pub struct Report {
     /// The background fill of the pages before S₁ converged with S₁'s run
     /// after this page (`None`: it did not, or none ran).
     pub s1_fill_converged: Option<usize>,
+    /// Lane REOPEN-2: a reopen from a ladder sent the pages before its
+    /// last rung as the host kept them (`Session::set_kept_pages`), this
+    /// many, and ran no fills.
+    pub s1_kept_pages: Option<usize>,
     /// Where a reopen from S₁ spent its time (ms): its read and check, the
     /// journal's reads, putting it on S₀, and the fill's restore, search,
     /// test and whole pass (the host's DONE, `s1_ms`).
@@ -815,6 +819,10 @@ pub type Preempt = std::rc::Rc<dyn Fn(usize, usize) -> bool>;
 /// Whether this compile has sent the client a page it did not hold
 /// (`Session::set_painted`).
 pub type Painted = std::rc::Rc<dyn Fn() -> bool>;
+
+/// `Session::set_kept_pages`'s check: the pages before the last stored
+/// checkpoint loaded, and the hash of their frames.
+pub type KeptPages = Box<dyn FnMut(usize, [u64; 2]) -> bool>;
 
 /// A heartbeat: (pass, pages the run shipped, the engine's state to read
 /// the file it is in from), at every page and segment checkpoint (the
@@ -5279,6 +5287,11 @@ pub struct Session {
     /// Lane REOPEN-2: the open loaded the single S₁ beside a ladder none
     /// of whose rungs held (`open_s1_or`'s fallback; `loaded_s1`).
     s1_fallback_used: bool,
+    /// Lane REOPEN-2 (`set_kept_pages`): the host's check of the pages it
+    /// kept with the stored checkpoints, asked once the open loaded them;
+    /// and whether it took them, so that the ladder's fills do not run.
+    kept_pages: Option<KeptPages>,
+    s1_fills_skipped: bool,
     /// Lane REOPEN-2: the pages and checkpoints of the stored files the
     /// open loaded (`loaded_s1`; the fills do not clear it).
     s1_loaded: Vec<(usize, CheckpointId)>,
@@ -5444,6 +5457,8 @@ impl Session {
             s1_open: None,
             s1_fill_due: false,
             s1_fallback_used: false,
+            kept_pages: None,
+            s1_fills_skipped: false,
             s1_loaded: Vec::new(),
             s1_filling: false,
             s1_rungs: vec![],
@@ -5630,6 +5645,7 @@ impl Session {
         crate::boxmemo::record_window(false);
         self.s1_open = None;
         self.s1_fill_due = false;
+        self.s1_fills_skipped = false;
         self.s1_info = None;
         let mut s1_error = None;
         let mut s1_ms: Vec<(&'static str, f64)> = vec![];
@@ -5872,6 +5888,7 @@ impl Session {
             mode: "open".into(),
             restore_s: orep.total_s,
             find_s: orep.config_s,
+            s1_kept_pages: self.s1_fills_skipped.then_some(base),
             s1_pages: s1.as_ref().map(|_| base),
             s1_error,
             s1_ms,
@@ -5990,6 +6007,23 @@ impl Session {
         self.s1_fill_seg = None;
         self.s1_open = Some(id);
         self.s1_fill_due = true;
+        // (lane REOPEN-2: the host sent the pages before the last rung as
+        // it kept them with this run: no fill ships them again. The rungs
+        // stay checkpoints, which an edit restarts at and converges with,
+        // as during the fills)
+        let frames = host::pages::frames_hash(
+            &self.pages[..n]
+                .iter()
+                .map(|p| (p.frame, p.frame_len))
+                .collect::<Vec<_>>(),
+        );
+        if let Some(mut k) = self.kept_pages.take() {
+            if fs.len() > 1 && k(n, frames) {
+                self.s1_segments.clear();
+                self.s1_fill_due = false;
+                self.s1_fills_skipped = true;
+            }
+        }
         self.s1_info = Some((n, f.head.total as usize));
         self.pass_restart = Some(id);
         Ok(n)
@@ -6097,7 +6131,12 @@ impl Session {
         if self.paused.is_some() {
             return Err("a run is stopped".into());
         }
-        if self.s1_open.is_some() {
+        // (lane REOPEN-2: a ladder whose kept pages the host sent runs no
+        // fills, so its history before the last rung stays the old run's,
+        // which its rungs hold: a page checkpoint after them is this
+        // process's run from one of them, its state whole in the arena, its
+        // reads, frames and line journals the loaded rungs' and the run's)
+        if self.s1_open.is_some() && !self.s1_fills_skipped {
             return Err("the history before the stored S1 is not complete yet".into());
         }
         if self.force_cold.is_some()
@@ -6515,6 +6554,15 @@ impl Session {
         self.on_continue = c;
     }
 
+    /// Lane REOPEN-2 (`host::pages`): the next open from stored checkpoints
+    /// asks `k(pages, frames)` once it has loaded them, with the pages before
+    /// the last one and the hash of their frames (`host::pages::frames_hash`):
+    /// `true` says the host sent those pages as it kept them with that run,
+    /// and a ladder's fills, which would ship them again, do not run.
+    pub fn set_kept_pages(&mut self, k: Option<KeptPages>) {
+        self.kept_pages = k;
+    }
+
     /// The next compile is the user's (an edit), not background work such
     /// as the tools' follow-up (`set_on_provisional`).
     pub fn set_user_edit(&mut self, on: bool) {
@@ -6917,6 +6965,14 @@ impl Session {
 
     pub fn is_paused(&self) -> bool {
         self.paused.is_some()
+    }
+
+    /// A reopen loaded a stored S₁ or ladder and the fills from it have not
+    /// run (nor were they skipped for kept pages it confirmed): the pages
+    /// before its last rung are not this process's yet, and the host may
+    /// hold stale ones (`resident::show_kept_pages`).
+    pub fn s1_fills_pending(&self) -> bool {
+        self.s1_open.is_some() && !self.s1_fills_skipped
     }
 
     /// Compile the document as it is now. With `stop_at`, stop once that
@@ -7458,6 +7514,7 @@ impl Session {
     /// `false`: it was stopped (the compile is paused).
     fn s1_fill(&mut self, t0: Instant, rep: &mut Report) -> Result<bool, String> {
         if !self.s1_fill_due
+            || self.s1_fills_skipped
             || self.s1_open.is_none()
             || self.paused.is_some()
             || rep.deferred
@@ -7509,12 +7566,17 @@ impl Session {
         self.pass = rep.passes.max(1) + 1;
         self.pass_user = false;
         // (lane REOPEN-2: a fill typesets again what the stored files say,
-        // no edit in it: it leaves every page's state as it was, the
-        // stored rungs' too, which a save then keeps; an edit's pass
-        // says where it restarted itself)
+        // no edit in it: once it converges with the rung it fills up to,
+        // it has left every page's state as it was, the stored rungs' too,
+        // which a save then keeps; an edit's pass says where it restarted
+        // itself. A fill that ran on past that rung (a file read before it
+        // changed since the reopen checked it) touched what it typeset,
+        // as any pass does.)
         let touched = self.touched_from;
         let p = self.compile_pass(Instant::now(), None);
-        self.touched_from = touched;
+        if matches!(&p, Ok(p) if p.paused || p.converged_at.is_some()) {
+            self.touched_from = touched;
+        }
         self.s1_filling = false;
         let p = p?;
         rep.passes += 1;
@@ -9741,6 +9803,7 @@ impl Session {
         self.next_edits.clear();
         self.s1_open = None;
         self.s1_fill_due = false;
+        self.s1_fills_skipped = false;
         self.pass_restart = None;
         self.g = None;
         self.pages.clear();

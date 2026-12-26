@@ -413,6 +413,7 @@ impl Globals {
         }
         self.print(1862i32);
         self.print(s2);
+        self.dg_pdf_warning();
         self.print_ln();
         self.show_context();
     }
@@ -4334,32 +4335,37 @@ impl Globals {
         let mut j: i32 = 0; // §794
         let mut s: str_number = 0; // §794
         let mut e: dest_name_entry = dest_name_entry::default(); // §794
-        i = l;
-        j = r;
-        s = self.dest_names[crate::ix::U((((l).wrapping_add(r) / 2i32)) as usize)].objname;
-        loop {
-            while self.str_less_str(self.dest_names[crate::ix::U((i) as usize)].objname, s) {
-                i = (i).wrapping_add(1i32);
+        'l_exit_f: {
+            if self.flashtex_sort_dest_names(l, r) {
+                break 'l_exit_f;
             }
-            while self.str_less_str(s, self.dest_names[crate::ix::U((j) as usize)].objname) {
-                j = (j).wrapping_sub(1i32);
-            }
-            if (i <= j) {
-                {
-                    e = self.dest_names[crate::ix::U((i) as usize)];
-                    { let __v916 = self.dest_names[crate::ix::U((j) as usize)]; self.dest_names[crate::ix::U((i) as usize)] = __v916; }
-                    self.dest_names[crate::ix::U((j) as usize)] = e;
+            i = l;
+            j = r;
+            s = self.dest_names[crate::ix::U((((l).wrapping_add(r) / 2i32)) as usize)].objname;
+            loop {
+                while self.str_less_str(self.dest_names[crate::ix::U((i) as usize)].objname, s) {
                     i = (i).wrapping_add(1i32);
+                }
+                while self.str_less_str(s, self.dest_names[crate::ix::U((j) as usize)].objname) {
                     j = (j).wrapping_sub(1i32);
                 }
+                if (i <= j) {
+                    {
+                        e = self.dest_names[crate::ix::U((i) as usize)];
+                        { let __v916 = self.dest_names[crate::ix::U((j) as usize)]; self.dest_names[crate::ix::U((i) as usize)] = __v916; }
+                        self.dest_names[crate::ix::U((j) as usize)] = e;
+                        i = (i).wrapping_add(1i32);
+                        j = (j).wrapping_sub(1i32);
+                    }
+                }
+                if (i > j) { break; }
             }
-            if (i > j) { break; }
-        }
-        if (l < j) {
-            self.sort_dest_names(l, j);
-        }
-        if (i < r) {
-            self.sort_dest_names(i, r);
+            if (l < j) {
+                self.sort_dest_names(l, j);
+            }
+            if (i < r) {
+                self.sort_dest_names(i, r);
+            }
         }
     }
 
@@ -4385,6 +4391,7 @@ impl Globals {
             }
         }
         self.print(1209i32);
+        self.dg_pdf_warning();
         self.print_ln();
         self.print_ln();
         self.pdf_begin_obj(k, 1i32);
@@ -4454,6 +4461,7 @@ impl Globals {
             }
         }
         self.print(1212i32);
+        self.dg_pdf_warning();
         self.print_ln();
         self.print_ln();
     }

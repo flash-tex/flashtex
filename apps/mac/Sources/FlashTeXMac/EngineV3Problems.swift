@@ -92,10 +92,13 @@ final class EngineV3ProblemsPipeline: @unchecked Sendable {
         let main = Thread.isMainThread
         lock.lock(); if main { counted.onMain += 1 } else { counted.offMain += 1 }; lock.unlock()
         var tex: [RuntimeV1.Diagnostic]?
+        let copy = EngineV3CopyTexts(roots: job.tex?.roots ?? job.roots)
         if let t = job.tex {
             tex = t.diags.isEmpty
-                ? EngineV3Session.problems(t.diagnostics, documents: t.documents, roots: t.roots, texts: t.texts, mode: t.mode, engine: t.engine)
-                : EngineV3Session.problems(diags: t.diags, documents: t.documents, roots: t.roots, texts: t.texts, mode: t.mode, engine: t.engine)
+                ? EngineV3Session.problems(t.diagnostics, documents: t.documents, roots: t.roots, texts: t.texts, mode: t.mode, engine: t.engine,
+                                           copyTexts: copy)
+                : EngineV3Session.problems(diags: t.diags, documents: t.documents, roots: t.roots, texts: t.texts, mode: t.mode, engine: t.engine,
+                                           copyTexts: copy)
         }
         let tools = job.tools.isEmpty ? [] : EngineV3Session.problems(job.tools, documents: job.documents, roots: job.roots)
         lock.lock()
@@ -104,8 +107,16 @@ final class EngineV3ProblemsPipeline: @unchecked Sendable {
         let rows = job.blocked + texRows + tools
         let previous = last
         lock.unlock()
-        if previous.diagnostics == rows, previous.documentOrder == job.documentOrder, previous.texts == job.texts { return previous }
-        let made = ProblemsModel(diagnostics: rows, texts: job.texts, documentOrder: job.documentOrder)
+        // A row in a file no tab has open (#2819) is labelled by its line in
+        // the copy's text, as the row was mapped: "ch3.tex line 52", not
+        // "ch3.tex bytes 6947..<6960".
+        var unopened: [String: String] = [:]
+        for path in Set(rows.compactMap { $0.source?.path }) where job.texts[path] == nil {
+            if let text = copy.text(path) { unopened[path] = text }
+        }
+        if previous.diagnostics == rows, previous.documentOrder == job.documentOrder, previous.texts == job.texts,
+           previous.unopenedTexts == unopened { return previous }
+        let made = ProblemsModel(diagnostics: rows, texts: job.texts, documentOrder: job.documentOrder, unopenedTexts: unopened)
         lock.lock(); last = made; lock.unlock()
         return made
     }

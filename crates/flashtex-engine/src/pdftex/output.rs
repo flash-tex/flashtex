@@ -335,11 +335,9 @@ impl Globals {
     /// `pdf_puts` (utils.c).
     pub fn pdf_puts(&mut self, s: &[u8]) {
         self.c_pdf_room(s.len() as i32 + 1);
-        for &b in s {
-            let p = self.pdf_ptr;
-            self.pdf_buf_set(p, b as i32);
-            self.pdf_ptr += 1;
-        }
+        // (stored as `pdf_buf_set` stores each byte, the write barrier
+        // taken once per chunk, not once per byte)
+        self.pdf_buf_store(s);
         // `pdflastbyte = s[-1]`: for an empty string the byte before it,
         // which no caller passes.
         if let Some(&b) = s.last() {
@@ -391,11 +389,7 @@ impl Globals {
             if fb.len() - p < n {
                 n = fb.len() - p;
             }
-            for &b in &fb[p..p + n] {
-                let q = self.pdf_ptr;
-                self.pdf_buf_set(q, b as i32);
-                self.pdf_ptr += 1;
-            }
+            self.pdf_buf_store(&fb[p..p + n]);
             if self.pdf_ptr == self.pdf_buf_size {
                 self.pdf_flush();
             }

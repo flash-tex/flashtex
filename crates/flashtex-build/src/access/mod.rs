@@ -336,7 +336,10 @@ fn opening(o: &AccessOpts, lang: &str) -> String {
     let standard = if o.two {
         "pdfversion=2.0,pdfstandard=ua-2"
     } else {
-        "pdfstandard=ua-1"
+        // (said, not left to the default: without it LaTeX of TeX Live 2026
+        // loads tagpdf for PDF 2.0, then stops with "The PDF version has
+        // changed" and writes a 2.0 file that PDF/UA-1 does not allow)
+        "pdfversion=1.7,pdfstandard=ua-1"
     };
     let mut s = format!("{METADATA}{{lang={lang},{standard},tagging=on}}");
     if o.header_rows > 0 {

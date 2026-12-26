@@ -39,11 +39,20 @@ use std::time::Instant;
 /// file, bytes on disk) and its seconds on the writer thread.
 pub type Done = Box<dyn FnOnce(Result<(u64, u64), String>, f64) + Send>;
 
+/// A write of another kind of file ([`submit_work`]): it is given whether a newer
+/// save of its path supersedes it.
+pub type Work = Box<dyn FnOnce(&dyn Fn() -> bool) -> Result<(u64, u64), String> + Send>;
+
+enum What {
+    Image(S0Image),
+    Work(Work),
+    /// No file, only `done` once the saves before it are written ([`then`]).
+    Nothing,
+}
+
 struct Job {
     path: String,
-    /// `None`: no file, only `done` once the saves before it are written
-    /// ([`then`]).
-    image: Option<S0Image>,
+    image: What,
     gen: u64,
     done: Done,
 }
@@ -99,8 +108,9 @@ fn run(w: &'static Writer) {
             q.newest.get(&path) != Some(&gen)
         };
         let r = match job.image {
-            Some(image) => image.write(&job.path, &superseded),
-            None => Ok((0, 0)),
+            What::Image(image) => image.write(&job.path, &superseded),
+            What::Work(w) => w(&superseded),
+            What::Nothing => Ok((0, 0)),
         };
         // (a superseded write reports nothing: the newer one will)
         if !(r.is_err() && superseded()) {
@@ -126,7 +136,25 @@ pub fn submit(path: &str, image: S0Image, done: Done) {
     q.newest.insert(path.to_string(), gen);
     q.jobs.push_back(Job {
         path: path.to_string(),
-        image: Some(image),
+        image: What::Image(image),
+        gen,
+        done,
+    });
+    w.cv.notify_all();
+}
+
+/// [`submit`] for another kind of file: `work` writes it, on the writer
+/// thread, in order with the saves (lane REOPEN-2: the kept pages).
+pub fn submit_work(path: &str, work: Work, done: Done) {
+    let w = writer();
+    let mut q = w.q.lock().unwrap_or_else(|e| e.into_inner());
+    q.gen += 1;
+    let gen = q.gen;
+    q.jobs.retain(|j| j.path != path);
+    q.newest.insert(path.to_string(), gen);
+    q.jobs.push_back(Job {
+        path: path.to_string(),
+        image: What::Work(work),
         gen,
         done,
     });
@@ -146,7 +174,7 @@ pub fn then(done: Done) {
     q.newest.insert(path.clone(), gen);
     q.jobs.push_back(Job {
         path,
-        image: None,
+        image: What::Nothing,
         gen,
         done,
     });
