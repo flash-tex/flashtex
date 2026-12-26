@@ -1070,22 +1070,11 @@ impl AatFont {
 /// `fract1` of XeTeX_mac.c's `CTLineCreateJustifiedLine` call.
 const FRACT1: i32 = 0x1000_0000;
 
-/// `kXeTeXEmboldenAttributeName`, `CFSTR("XeTeXEmbolden")`.
-fn xetex_embolden_key() -> &'static StaticCf {
-    static KEY: std::sync::OnceLock<StaticCf> = std::sync::OnceLock::new();
-    KEY.get_or_init(|| {
-        let s = cfstring(b"XeTeXEmbolden").expect("an ASCII CFString");
-        let r = s.0;
-        std::mem::forget(s);
-        StaticCf(r)
-    })
+/// `kXeTeXEmboldenAttributeName`, `CFSTR("XeTeXEmbolden")`. (Made for each
+/// use: the crate keeps no process-wide objects, tests/no_process_state.rs.)
+fn xetex_embolden_key() -> Cf {
+    cfstring(b"XeTeXEmbolden").expect("an ASCII CFString")
 }
-
-/// A Core Foundation object kept for the life of the process.
-struct StaticCf(CFTypeRef);
-// SAFETY: an immutable CFString.
-unsafe impl Send for StaticCf {}
-unsafe impl Sync for StaticCf {}
 
 impl AatFont {
     /// `aatfontget`: `XeTeX_count_glyphs` (1) and `XeTeX_count_features` (8).
