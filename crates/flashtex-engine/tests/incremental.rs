@@ -13557,3 +13557,74 @@ fn a_far_revalidation_starts_at_the_page_before_the_read() {
         );
     }
 }
+
+/// `Session::attend`: the place is typeset again with nothing changed, its
+/// output stays, and the first key there restarts on its own page, not up to
+/// two before. Newer work may stop it anywhere, or come after it.
+#[test]
+fn attending_a_place_prepares_its_first_key_and_changes_nothing() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let restart = |r: &str| -> (usize, bool) {
+        (
+            field(r, "restart_pages").parse().unwrap(),
+            field(r, "restart_mid_page") == "true",
+        )
+    };
+    let at = |t: &str| t.find("paragraph 75 with").unwrap() + "paragraph 75 with".len();
+    let mut stopped = 0;
+    // (0: not stopped)
+    for k in [0usize, 1, 2, 3, 5, 9, 17] {
+        let (mut h, dir, ch3) = attend_host(
+            &e,
+            &format!("attend-{k}"),
+            1,
+            &[("FLASHTEX_SEGMENT_S", "0")],
+        );
+        let state = dir_state(&dir);
+        let pages = h.cmd("pages");
+        let frames = |p: &str| -> Vec<String> {
+            p.split("[\"")
+                .skip(1)
+                .map(|x| x.split('"').next().unwrap().to_string())
+                .collect()
+        };
+        let r = if k == 0 {
+            h.cmd(&format!("attend ch3.tex {}", at(&ch3)))
+        } else {
+            h.cmd(&format!("attend-stop ch3.tex {} {k}", at(&ch3)))
+        };
+        if k == 0 {
+            assert!(r.contains("Prepared"), "{r}");
+        }
+        stopped += usize::from(r.contains("Stopped"));
+        assert!(
+            dir_state(&dir) == state,
+            "stop {k}: the output changed: {r}"
+        );
+        assert_eq!(frames(&h.cmd("pages")), frames(&pages), "stop {k}: {r}");
+        if k == 0 {
+            // (there already: nothing to do)
+            let r = h.cmd(&format!("attend ch3.tex {}", at(&ch3)));
+            assert!(r.contains("Already"), "{r}");
+        }
+        let text = ch3.replacen("paragraph 75 with", "paragraph 75 withx", 1);
+        let r = attend_edit(&e, &mut h, &dir, &text, &format!("stop {k}: the first key"));
+        if k == 0 {
+            assert!(restart(&r).1, "the first key restarts mid-page: {r}");
+            assert_eq!(field(&r, "revalidated"), "true", "{r}");
+        }
+        // and an edit elsewhere, whose restart is before the place
+        let text = text.replacen("paragraph 3 with", "paragraph 3 with a few more words", 1);
+        attend_edit(
+            &e,
+            &mut h,
+            &dir,
+            &text,
+            &format!("stop {k}: an edit before it"),
+        );
+    }
+    assert!(stopped > 2, "newer work stopped {stopped} of them");
+}

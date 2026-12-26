@@ -268,6 +268,12 @@ pub(crate) enum Req {
         profile: crate::profile::Profile,
         reply: bool,
     },
+    /// Where the client's user is looking (`ATTEND`, capability
+    /// `attend-v1`): prepared while nothing else waits.
+    Attend {
+        conn: Arc<Conn>,
+        place: crate::incr::Place,
+    },
     /// The external tools' worker is done (`super::external`).
     ToolsDone {
         gen: u64,
@@ -849,6 +855,8 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     // An export's `recorder` is honoured: `-recorder`, JOBNAME.fls beside
     // the log (`flashtex pack`).
     "recorder",
+    // ATTEND is acted on: the caret's restart point is prepared while idle.
+    flashtex_display_list::ATTEND_CAPABILITY,
     super::passes::CAPABILITY,
     super::passes::PAGES_CAPABILITY,
     flashtex_display_list::diag::CAPABILITY,
@@ -1109,6 +1117,15 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
                     ),
                 }
             }
+            kind::ATTEND => {
+                // (a malformed one asks for nothing: it has no reply)
+                if let Some(place) = j.as_ref().and_then(attended_place) {
+                    let _ = tx.send(Req::Attend {
+                        conn: conn.clone(),
+                        place,
+                    });
+                }
+            }
             kind::BYE => break,
             _ => {} // unknown kinds from a later minor version are ignored
         }
@@ -1117,6 +1134,21 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
         run.cancel();
     }
     let _ = tx.send(Req::Closed(id));
+}
+
+/// An `ATTEND`'s place: the caret when it names one, else the page shown.
+fn attended_place(j: &Json) -> Option<crate::incr::Place> {
+    use crate::incr::Place;
+    let caret = j.str_field("path").zip(j.int_field("offset"));
+    match caret {
+        Some((path, offset)) => Some(Place::Caret {
+            path: path.to_string(),
+            offset: u64::try_from(offset).ok()?,
+        }),
+        None => Some(Place::Page(
+            usize::try_from(j.int_field("viewport")?).ok()?,
+        )),
+    }
 }
 
 /// A `COMPILE`'s job: what pdflatex's command line is made of (§6.3).

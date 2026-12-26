@@ -438,9 +438,11 @@ impl Live {
             .get(i)
             .and_then(|c| c.as_ref())
             .is_none_or(|c| c.e.hash != e.hash);
+        // (nor is one typeset again with no compile going on,
+        // `Engine::attend`: the client holds it as it is)
         let version = match &self.pages[i] {
             Some(c)
-                if delivered
+                if (delivered || self.target.is_none())
                     && c.e.hash == e.hash
                     && c.same_body(&e)
                     && c.e.fonts == e.fonts
@@ -935,6 +937,8 @@ pub(crate) struct Engine {
     /// reading the file again (a 1,000-page source is 4 MB) while the file
     /// is as the host left it.
     written: Written,
+    /// The last `ATTEND` still to act on (`Engine::attend`).
+    attention: Option<(Arc<Conn>, incr::Place)>,
 }
 
 type Written = HashMap<PathBuf, (crate::system::StatSig, Arc<Vec<u8>>)>;
@@ -956,6 +960,7 @@ impl Engine {
             live,
             gens: 0,
             written: HashMap::new(),
+            attention: None,
         }
     }
 
@@ -1066,8 +1071,12 @@ impl Engine {
                         server::send_json(&conn.out, kind::PROFILE, &j);
                     }
                 }
+                Req::Attend { conn, place } => self.attention = Some((conn, place)),
                 Req::Compile { conn, req, t0 } => {
                     conn.queued.fetch_sub(1, Ordering::SeqCst);
+                    // (its offset was in the text before this compile's
+                    // edits; the client says where the caret is again)
+                    self.attention = None;
                     let c = conn.clone();
                     self.compile(conn, req, t0, None);
                     // DONE is out: prepare the next keystroke's restore
@@ -1091,10 +1100,60 @@ impl Engine {
                     report,
                 } => self.tools_done(gen, conn, req, id, report),
             }
+            trim_due |= self.attend();
             if compiled && self.profile.keep_warm_ms > 0 {
                 hot_until = Some(
                     Instant::now() + std::time::Duration::from_millis(self.profile.keep_warm_ms),
                 );
+            }
+        }
+    }
+
+    /// Prepare the restart points where the client's user is
+    /// (`incr::Session::attend`), unless a compile waits or the document's
+    /// is not over: then after it. Whether it ran the engine.
+    fn attend(&mut self) -> bool {
+        let settled = |d: &Doc| {
+            !d.tools.running && d.tools.deferred.is_none() && !d.session.is_paused()
+        };
+        let Some(doc) = self.doc.as_mut().filter(|d| settled(d)) else {
+            return false;
+        };
+        let Some((conn, place)) = self.attention.take() else {
+            return false;
+        };
+        // (a client whose last compile was another document's)
+        let its = self
+            .peers
+            .get(&conn.id)
+            .is_some_and(|p| p.doc_gen == doc.gen);
+        if !its || !self.profile.prepare || conn.queued.load(Ordering::SeqCst) > 0 {
+            return false;
+        }
+        let _busy = crate::busy::enter(crate::busy::Part::Prepare);
+        let c = conn.clone();
+        let done = doc.session.attend(
+            &place,
+            Rc::new(move || c.queued.load(Ordering::SeqCst) > 0),
+        );
+        match done {
+            Ok(a) => {
+                if self.cfg.opts.debug {
+                    eprintln!("[incr] attend {place:?}: {a:?}");
+                }
+                if !matches!(a, incr::Attended::Stopped) {
+                    doc.session
+                        .prepare_next(&mut || conn.queued.load(Ordering::SeqCst) > 0);
+                }
+                matches!(a, incr::Attended::Prepared { .. })
+            }
+            Err(e) => {
+                // The engine's state is unknown: the next compile opens the
+                // document afresh.
+                eprintln!("flashtex-host: attend: {e}");
+                self.doc = None;
+                self.live.borrow_mut().clear();
+                false
             }
         }
     }

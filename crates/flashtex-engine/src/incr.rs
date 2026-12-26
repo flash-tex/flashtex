@@ -43,6 +43,9 @@ use crate::system::{self, FileRead, ReadLog, RunOptions, StatSig, Stream};
 use std::collections::HashMap;
 use std::time::Instant;
 
+mod attend;
+pub use attend::{Attended, Place};
+
 /// One shipped page.
 #[derive(Clone, Debug)]
 pub struct Page {
@@ -5232,6 +5235,10 @@ pub struct Session {
     /// takes as current where it last sent the abandoned run's: an undo
     /// during a long run left that run's text in the preview.
     reemit_pages: usize,
+    /// `attend` runs, up to this many pages (`incr/attend.rs`), and the
+    /// restart point it need not prepare again.
+    attend_to: Option<usize>,
+    attended: Option<CheckpointId>,
     /// `arm_window`'s run from `\document`'s start: S₀, the key's cover,
     /// the pass's flag and the anchor's bookkeeping, put back when its
     /// comparison at the anchor holds.
@@ -5459,6 +5466,8 @@ impl Session {
             before_pass: None,
             reemit_from: None,
             reemit_pages: 0,
+            attend_to: None,
+            attended: None,
             anchor_saved: None,
             midline_refill: None,
             stale_midline: vec![],
@@ -7850,9 +7859,9 @@ impl Session {
         r
     }
 
-    fn compile_pass_once(&mut self, t0: Instant, stop_at: Option<usize>) -> Result<Report, String> {
-        system::file_trace(|| format!("pass {}", self.pass));
-        self.take_up_outside_writes();
+    /// What `abandon_paused` puts back should newer work stop the pass
+    /// about to run.
+    fn note_before_pass(&mut self) {
         self.before_pass = self
             .g
             .as_mut()
@@ -7874,6 +7883,14 @@ impl Session {
                 aux_point,
                 s1_open: self.s1_open,
             });
+    }
+
+    fn compile_pass_once(&mut self, t0: Instant, stop_at: Option<usize>) -> Result<Report, String> {
+        system::file_trace(|| format!("pass {}", self.pass));
+        self.take_up_outside_writes();
+        self.note_before_pass();
+        // (retention follows this pass's cursor)
+        self.attended = None;
         // No run is paused here: `compile` continues, settles or abandons a
         // paused run before its first pass (each clears `paused`, or
         // returns), and `more_passes` runs a pass only after one that did
@@ -10422,6 +10439,14 @@ impl Session {
         obs.painted = self.painted.clone();
         obs.first_incremental = self.pass == 1;
         obs.protect_edit = self.pass == 1 && self.protect_edit;
+        // (`Session::attend`: nothing is edited, so the checkpoints between
+        // pages are all taken, and the comparison waits for its last page)
+        if let Some(to) = self.attend_to {
+            obs.protect_edit = false;
+            obs.edit_out = true;
+            obs.skipped_unchanged = true;
+            obs.next_test = to;
+        }
         g.checkpoint_every_shipout(true);
         g.layer().timed_s = self.opts.timed_s;
         g.layer().timed_at_objects = false;
@@ -11563,6 +11588,8 @@ impl Session {
         // (the loaded format's image is held within the same budget)
         let budget = self.opts.budget.saturating_sub(crate::fmtimage::bytes());
         let (dense, far) = (self.opts.dense, self.opts.far);
+        // (`attend`: newer work comes first; the compile it is does this)
+        let newer = self.attend_to.and(self.preempt.clone());
         let Some(g) = self.g.as_mut() else { return };
         // (`crate::midline`: the checkpoints a refill left holding the old line)
         let stale = std::mem::take(&mut self.stale_midline);
@@ -11592,7 +11619,7 @@ impl Session {
             &keep,
             &pages,
             &self.ck_pages,
-            &mut || false,
+            &mut || newer.as_ref().is_some_and(|p| p(1, 0)),
         );
         let ids: std::collections::HashSet<CheckpointId> = g.checkpoints().into_iter().collect();
         self.ck_pages.retain(|k, _| ids.contains(k));

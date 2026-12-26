@@ -79,6 +79,15 @@
 //! `DONE`'s pages are current). Open compiles' lines carry `first_page_ms`
 //! too (`--keys 0`: open only, e.g. a reopen from a persisted S₀).
 //!
+//! `--tour N` measures the *first* keystroke at N places instead of many at
+//! one: N pages spread over the document, each at a prose line of whichever
+//! project file it was typeset from, visited out of order (so that no place
+//! is prepared by the one before). At each it waits `--gap-ms`, then types
+//! `--keys` (default 2) keystrokes, a letter and its deletion in turn; each
+//! line also has `place`, `file` and `line`, and with `--attend MS` the host
+//! is told the place (`ATTEND`) MS before its first keystroke. The summaries are by
+//! keystroke number.
+//!
 //! `--open-once` opens with one compile and types from its first `DONE`
 //! (with the tools on, before they have run): the keys come while the
 //! document has not converged yet, as in the app right after a first open.
@@ -279,10 +288,13 @@ fn main() {
     };
     let (Some(socket), Some(root), Some(main)) = (arg("--socket"), arg("--root"), arg("--main"))
     else {
-        eprintln!("usage: dl3-keys --socket PATH --root DIR --main FILE [--output-dir DIR] [--keys N] [--at FRACTION] [--gap-ms MS] [--edit FILE] [--page INDEX [--line N]] [--where start|middle|end] [--kind letter|sentence|newline|split|preamble | --sentence] [--overlap | --interval-ms MS] [--no-viewport] [--includeonly NAME,...] [--external-tools auto|off]");
+        eprintln!("usage: dl3-keys --socket PATH --root DIR --main FILE [--output-dir DIR] [--keys N] [--at FRACTION] [--gap-ms MS] [--edit FILE] [--page INDEX [--line N]] [--where start|middle|end] [--kind letter|sentence|newline|split|preamble | --sentence] [--overlap | --interval-ms MS] [--tour N] [--no-viewport] [--includeonly NAME,...] [--external-tools auto|off]");
         std::process::exit(2);
     };
-    let keys: usize = arg("--keys").and_then(|v| v.parse().ok()).unwrap_or(40);
+    let tour = arg("--tour").and_then(|v| v.parse::<usize>().ok());
+    let keys: usize = arg("--keys")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(if tour.is_some() { 2 } else { 40 });
     let at: f64 = arg("--at").and_then(|v| v.parse().ok()).unwrap_or(0.5);
     let gap = Duration::from_millis(arg("--gap-ms").and_then(|v| v.parse().ok()).unwrap_or(0));
     let mut c = Client::connect(socket.as_ref()).unwrap_or_else(|e| {
@@ -344,6 +356,22 @@ fn main() {
         std::thread::sleep(Duration::from_millis(ms));
     }
     if keys == 0 {
+        let _ = std::io::stdout().flush();
+        let _ = c.bye();
+        return;
+    }
+    if let Some(n) = tour {
+        let places = tour_places(&held, std::path::Path::new(&root), n);
+        let attend = arg("--attend").and_then(|v| v.parse().ok());
+        tour_run(
+            &mut c,
+            &mut held,
+            id,
+            &req,
+            &places,
+            keys,
+            (gap, attend.map(Duration::from_millis)),
+        );
         let _ = std::io::stdout().flush();
         let _ = c.bye();
         return;
@@ -891,6 +919,164 @@ fn main() {
     }
     let _ = std::io::stdout().flush();
     let _ = c.bye();
+}
+
+/// A place of `--tour`: a letter goes in at byte `at` of `file` (relative to
+/// the root), on `line`, whose glyphs are on `page` only.
+struct Place {
+    file: String,
+    line: u32,
+    at: u64,
+    page: u32,
+}
+
+/// `n` pages spread over the document, each with the prose line nearest its
+/// middle, in an order that jumps about.
+fn tour_places(held: &Held, root: &std::path::Path, n: usize) -> Vec<Place> {
+    // every line's pages, for the lines of files under the root
+    let mut pages: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+    for (&page, lines) in &held.lines {
+        for &fl in lines {
+            let v = pages.entry(fl).or_default();
+            if !v.contains(&page) {
+                v.push(page);
+            }
+        }
+    }
+    let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let texts: HashMap<u32, (String, String)> = held
+        .files
+        .iter()
+        .filter_map(|(&i, p)| {
+            let full = std::fs::canonicalize(root.join(p.strip_prefix("./").unwrap_or(p))).ok()?;
+            let rel = full.strip_prefix(&real).ok()?.to_str()?.to_string();
+            // (the sources only, not what the run writes and reads back)
+            rel.ends_with(".tex")
+                .then(|| Some((i, (rel, std::fs::read_to_string(&full).ok()?))))?
+        })
+        .collect();
+    let on_page = |page: u32| -> Option<Place> {
+        let mut found: Vec<Place> = pages
+            .iter()
+            .filter(|(_, v)| **v == [page])
+            .filter_map(|(&(f, line), _)| {
+                let (file, text) = texts.get(&f)?;
+                let before: usize = text
+                    .split('\n')
+                    .take(line as usize - 1)
+                    .map(|l| l.len() + 1)
+                    .sum();
+                let this = text.split('\n').nth(line as usize - 1)?;
+                // (prose: no command takes the word as its argument)
+                if this.split(' ').count() < 12 || this.trim_start().starts_with('\\') {
+                    return None;
+                }
+                let word = this.match_indices(' ').map(|(i, _)| i + 1).find(|&i| {
+                    let w = this[i..].split(' ').next().unwrap_or("");
+                    i > this.len() / 3
+                        && w.len() >= 4
+                        && w.bytes().all(|b| b.is_ascii_lowercase())
+                        && this[..i].matches('$').count().is_multiple_of(2)
+                        && this[..i].matches('{').count() == this[..i].matches('}').count()
+                })?;
+                Some(Place {
+                    file: file.clone(),
+                    line,
+                    at: (before + word + 2) as u64,
+                    page,
+                })
+            })
+            .collect();
+        found.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
+        let mid = found.len() / 2;
+        (!found.is_empty()).then(|| found.swap_remove(mid))
+    };
+    let count = held.count;
+    let mut places: Vec<Place> = vec![];
+    for k in 0..n {
+        let (lo, hi) = (count * k / n, count * (k + 1) / n);
+        let mid = (lo + hi) / 2;
+        let mut near: Vec<usize> = (lo..hi).collect();
+        near.sort_by_key(|p| p.abs_diff(mid));
+        places.extend(near.into_iter().find_map(|p| on_page(p as u32)));
+    }
+    // (a stride near the golden section, coprime to the count)
+    let m = places.len();
+    let gcd = |mut a: usize, mut b: usize| {
+        while b > 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    };
+    let stride = (m * 618 / 1000..m).find(|&s| gcd(s.max(1), m) == 1);
+    let mut by: Vec<Option<Place>> = places.into_iter().map(Some).collect();
+    (0..m)
+        .filter_map(|i| by[i * stride.unwrap_or(1).max(1) % m].take())
+        .collect()
+}
+
+/// `--tour`: at each place wait `gap`, say the caret is there and wait
+/// `attend` (where given), then `keys` keystrokes.
+fn tour_run(
+    c: &mut Client,
+    held: &mut Held,
+    mut id: i64,
+    req: &dyn Fn(i64) -> CompileRequest,
+    places: &[Place],
+    keys: usize,
+    (gap, attend): (Duration, Option<Duration>),
+) {
+    let mut by_key: Vec<Vec<f64>> = vec![vec![]; keys];
+    for (i, p) in places.iter().enumerate() {
+        std::thread::sleep(gap);
+        if let Some(before) = attend {
+            c.attend(p.page, Some((&p.file, p.at)))
+                .expect("send ATTEND");
+            std::thread::sleep(before);
+        }
+        for (k, painted) in by_key.iter_mut().enumerate() {
+            id += 1;
+            let mut r = req(id);
+            r.viewport = Some(p.page);
+            let typed = k.is_multiple_of(2);
+            r.edits = vec![Edit {
+                path: p.file.clone(),
+                offset: p.at,
+                delete: u64::from(!typed),
+                insert: if typed { "x".into() } else { String::new() },
+            }];
+            let res = compile(c, held, &r, Some(p.page));
+            let n = |v: Option<f64>| v.map(Json::Num).unwrap_or(Json::Null);
+            painted.extend(res.target_page);
+            println!(
+                "{}",
+                Json::Obj(vec![
+                    ("place".into(), Json::Int(i as i64)),
+                    ("key".into(), Json::Int(k as i64)),
+                    ("file".into(), s(p.file.as_str())),
+                    ("line".into(), Json::Int(p.line as i64)),
+                    ("edited_page".into(), Json::Int(p.page as i64)),
+                    ("first_page_ms".into(), n(res.first_page)),
+                    ("edited_page_ms".into(), n(res.target_page)),
+                    ("done_ms".into(), Json::Num(res.done_ms)),
+                    ("host".into(), res.done),
+                ])
+            );
+        }
+    }
+    for (k, v) in by_key.iter_mut().enumerate() {
+        println!(
+            "{}",
+            Json::Obj(vec![
+                ("places".into(), Json::Int(places.len() as i64)),
+                ("key".into(), Json::Int(k as i64)),
+                ("n".into(), Json::Int(v.len() as i64)),
+                ("p50".into(), Json::Num(pct(v, 0.5))),
+                ("p95".into(), Json::Num(pct(v, 0.95))),
+                ("max".into(), Json::Num(pct(v, 1.0))),
+            ])
+        );
+    }
 }
 
 /// `--interval-ms`'s typist keeps its clock (lane BEAMER, 2026-11-01). A

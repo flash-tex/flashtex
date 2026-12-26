@@ -1654,6 +1654,24 @@ fn set(v: &mut [u64], p: i32) {
     v[p as usize >> 6] |= 1 << (p as usize & 63)
 }
 
+/// A side-table entry for a message: the place it names.
+fn place_name(e: u64) -> String {
+    match crate::displaylist::entry_place(e) {
+        Some((f, l, c)) => format!("{}:{l}:{c}", String::from_utf8_lossy(&f)),
+        None => format!("{e:#x}"),
+    }
+}
+
+/// Node `p` for a message: its type, subtype and first words.
+fn node_name<S: Space>(s: &St<S>, p: i32) -> String {
+    let w = s.mem(p);
+    if s.is_char(p) {
+        return format!("one-word node {p}, info {:#x} link {}", lh(w), rh(w));
+    }
+    let next = [s.mem(p + 1), s.mem(p + 2), s.mem(p + 3)];
+    format!("node {p}, type {}/{}, words {next:x?}", b0(w), b1(w))
+}
+
 macro_rules! fail {
     ($s:expr, $($a:tt)*) => {{
         if $s.err.is_none() {
@@ -2218,7 +2236,10 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
                     if !crate::displaylist::same_place(so, sn) {
                         fail!(
                             self,
-                            "a node's source position differs ({so:#x} vs {sn:#x})"
+                            "a node's source position differs ({} vs {}; {})",
+                            place_name(so),
+                            place_name(sn),
+                            node_name(&self.n, b)
                         );
                     }
                 }
@@ -4630,7 +4651,10 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
                 let so = old[&c][(at & (CHUNK_BYTES - 1)) >> 3];
                 if !crate::displaylist::same_place(so, sn) {
                     return Err(format!(
-                        "a node's source position differs ({so:#x} vs {sn:#x}, node {a})"
+                        "a node's source position differs ({} vs {}; {})",
+                        place_name(so),
+                        place_name(sn),
+                        node_name(&w.n, a)
                     ));
                 }
             }

@@ -515,6 +515,14 @@ benchmarks, an adversarial review and preview-renderer measurements, all dated
   decimation). The **budget drives the policy** (default 1 GB): a fixed dense-16 plus
   4-per-octave scheme measured 0.68–3.69 GiB over 1,000 checkpoints, so the spacing
   is derived from the budget, not fixed.
+- **Attention (lane INF-FIRST, 2026-12-26; `incr/attend.rs`, protocol `ATTEND`):** far from
+  the cursor there is no restart point inside a page, so the first key at a new place typesets
+  one or two pages before its own. Told where the caret or the visible page is, the idle host
+  typesets those pages first, with nothing changed: an ordinary incremental run from the restart
+  point a key there would take, which converges at the next page checkpoint after the caret. The
+  retention cursor moves there with it, so the budget holds as after an edit there. Nothing is
+  sent to the client; newer work stops the run and the complete run comes back as it was. It is
+  refused where the run would repeat a shell command, or a file has changed.
 
 ### 5.3 L3: restart and converge (D8)
 
