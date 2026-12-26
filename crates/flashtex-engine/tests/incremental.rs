@@ -9532,6 +9532,85 @@ fn a_destination_shipped_under_a_matrix_after_a_box_memo_replay() {
     assert!(!field(&r, "cold_reason").contains("unset words"), "{r}");
 }
 
+/// `\setbox n=\copy n` keeps its list in an edit's pages
+/// (changes/boxself.ch): the freed copy pdfTeX makes there is not made, so a
+/// destination made after it has other unset words. A document whose
+/// `\pdfsetmatrix` never holds a destination is not redone; one that gets
+/// its first with an edit is, once; one opened with them never keeps a
+/// list, and is not redone. Every compile equals scratch runs.
+#[test]
+fn a_destination_shipped_under_a_matrix_after_a_box_kept_by_its_copy() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |word: &str, dests: bool| {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\usepackage{hyperref}\n\\newcount\\k\n\\begin{document}\n",
+        );
+        for i in 0..30 {
+            s.push_str(&para(i, if i == 10 { word } else { "alpha" }));
+            if i >= 10 {
+                s.push_str(
+                    "\\setbox1\\vbox{\\hbox{\\vrule width 7pt height 3pt}\\kern1pt\\hbox{abc}}%\n\
+                     \\setbox1=\\copy1 \\ht1=5pt {\\setbox1=\\copy1 \\setbox1=\\copy1 \\dp1=1pt \\copy1 }\\setbox1=\\copy1 \\wd1=9pt \\box1\n\
+                     \\global\\advance\\k by 1 \\noindent\\pdfsave\\pdfsetmatrix{-1 0 0 -1}\\hbox to0pt{",
+                );
+                if dests {
+                    s.push_str("\\pdfdest name{d\\the\\k} ");
+                }
+                s.push_str("xyz\\hss}\\pdfrestore\\par\n");
+            }
+        }
+        s + "\\end{document}\n"
+    };
+    for opened_with in [false, true] {
+        let dir = e.dir.join(format!("boxself-dest-matrix-{opened_with}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // (no macro named: only the kept lists change the memory)
+        let mut h = Host::start_env(
+            &e,
+            &dir,
+            &[
+                ("FLASHTEX_BOXMEMO_NAMES", "none"),
+                ("FLASHTEX_BOXMEMO_SPANS", ""),
+            ],
+        );
+        for k in 0..4 {
+            let r = compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc("alpha", opened_with))],
+                "settle",
+            );
+            if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+                break;
+            }
+        }
+        for (word, dests, redone) in [
+            ("gamma", opened_with, false),
+            ("alpha", opened_with, false),
+            ("gamma", true, !opened_with),
+            ("alpha", true, false),
+        ] {
+            let r = compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc(word, dests))],
+                "an edit",
+            );
+            assert_eq!(
+                field(&r, "cold_reason").contains("unset words"),
+                redone,
+                "{opened_with} {word} {dests}: {r}"
+            );
+        }
+    }
+}
+
 /// Review of #1724: a whole read between `\document`'s start and S₀'s
 /// anchor is left out of S₀'s key (`host::whole_after_arm`: `\document`'s
 /// `\IfFileExists{\jobname.aux}` takes the `.aux`'s size). One that keeps
