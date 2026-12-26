@@ -431,7 +431,11 @@ impl Client {
             o.push(("path".into(), Json::Str(path.into())));
             o.push(("offset".into(), Json::Int(offset as i64)));
         }
-        write_frame(&mut self.w, kind::ATTEND, Json::Obj(o).to_string().as_bytes())?;
+        write_frame(
+            &mut self.w,
+            kind::ATTEND,
+            Json::Obj(o).to_string().as_bytes(),
+        )?;
         self.w.flush()
     }
 
