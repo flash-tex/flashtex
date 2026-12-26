@@ -1331,10 +1331,11 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
         .ok_or("the terminal is shorter than at S0")?
         .to_vec();
     let view = g.arena.view_at(id)?;
-    // The display list's side table (changes/displaylist.ch) is left out,
-    // as it always was: its entries name source spans of this process
-    // (`crate::displaylist`), which a new process numbers afresh. Nodes
-    // made before S₀ are restored without a source span.
+    // The display list's side table (changes/displaylist.ch) is left out
+    // of the space: its entries name source spans of this process
+    // (`crate::displaylist`), which a new process numbers afresh. It goes
+    // by place instead (v16, `displaylist::SidePlaces`), so that the nodes
+    // made before S₀ keep their source spans.
     let side = g
         .arena
         .regions
@@ -1361,6 +1362,9 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
         .map(|c| c as u32)
         .collect();
     let mut data = Scratch::zeroed(chunks.len() * CHUNK_BYTES);
+    // (the side table's nonzero entries, which the space leaves out: by
+    // place, `displaylist::SidePlaces`)
+    let mut side_words: Vec<(u32, u64)> = vec![];
     for (to, &c) in data
         .as_chunks_mut::<CHUNK_BYTES>()
         .0
@@ -1370,6 +1374,15 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
         let c = c as usize;
         to.copy_from_slice(view.chunk(c));
         let (lo, hi) = (c * CHUNK_BYTES, (c + 1) * CHUNK_BYTES);
+        if hi > side.start && lo < side.end {
+            let (a, b) = (side.start.max(lo), side.end.min(hi));
+            for (k, w) in to[a - lo..b - lo].as_chunks::<8>().0.iter().enumerate() {
+                let v = u64::from_ne_bytes(*w);
+                if v != 0 {
+                    side_words.push((((a - side.start) / 8 + k) as u32, v));
+                }
+            }
+        }
         for z in [&side, &seen, &rs_on] {
             if hi > z.start && lo < z.end {
                 to[z.start.max(lo) - lo..z.end.min(hi) - lo].fill(0);
@@ -1406,12 +1419,14 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
     // shadings), which a process that opens S₀ never writes and its pages
     // draw (`displaylist::KeptForm`).
     let forms = crate::displaylist::kept_forms_at(id);
+    let side_places = crate::displaylist::side_places(side_words.into_iter());
     let tail: Encode = Box::new(move |head: &mut Vec<u8>| {
         sites.enc(head);
         opens.enc(head);
         sizes.0.enc(head);
         sizes.1.enc(head);
         forms.enc(head);
+        side_places.enc(head);
     });
     Ok(S0Image {
         head,
@@ -1672,6 +1687,7 @@ pub fn read_s0(
         let arena_len = u64::dec(&mut r)? as usize;
         let scalar_bytes = u64::dec(&mut r)? as usize;
         let forms = Vec::<crate::displaylist::KeptForm>::dec(&mut r)?;
+        let side_places = crate::displaylist::SidePlaces::dec(&mut r)?;
         let present = Vec::<u32>::dec(&mut r)?;
         let pages = Vec::<u32>::dec(&mut r)?;
         <[u64; 2]>::dec(&mut r)?;
@@ -1750,6 +1766,8 @@ pub fn read_s0(
         // (`restore_ext` left placeholders for the opens)
         system::truncate_opens(0);
         system::append_opens(&opens);
+        // (the side table, by place: this process's spans)
+        g.dl_side_restore(&side_places);
         let id = g.checkpoint()?;
         // (the sites just put back are S₀'s, for a later save of it)
         crate::diag::keep_sites_at(id);
@@ -1781,8 +1799,9 @@ pub fn read_s0(
 // hold the error count, `ExtRecord::errors`; v13: the calendar day the run
 // took, `Key::day`; v14: the records hold the warning count,
 // `ExtRecord::warnings`; v15: the kept forms hold what they read,
-// `KeptForm::reads`)
-const MAGIC: &[u8] = b"flashtex S0 v15";
+// `KeptForm::reads`; v16: the side table by place,
+// `displaylist::SidePlaces`)
+const MAGIC: &[u8] = b"flashtex S0 v16";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).
