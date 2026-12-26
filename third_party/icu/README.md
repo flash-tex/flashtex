@@ -128,13 +128,13 @@ The port follows ICU 78.2's sources (TeX Live's
 `src/ucnv_data.rs` lists the tables, and a test of the crate checks it
 against `cnv/`.
 
-The algorithmic UTF-7, IMAP-mailbox-name, HZ, SCSU, BOCU-1, ISCII and
-LMBCS converters are ported too (`src/ucnv_u7.rs`, `src/ucnv_hz.rs`,
-`src/ucnv_scsu.rs`, `src/ucnv_bocu.rs`, `src/ucnv_isci.rs`,
-`src/ucnv_lmb.rs`, after ucnv_u7.cpp, ucnvhz.cpp, ucnvscsu.cpp,
-ucnvbocu.cpp, ucnvisci.cpp and ucnv_lmb.cpp), and `src/icu_iso2022.rs`
-has the ISO-2022 ones. Not ported (the port reports its names as unknown
-encodings): ICU's x11-compound-text converter.
+The algorithmic UTF-7, IMAP-mailbox-name, HZ, SCSU, BOCU-1, ISCII,
+LMBCS and x11-compound-text converters are ported too (`src/ucnv_u7.rs`,
+`src/ucnv_hz.rs`, `src/ucnv_scsu.rs`, `src/ucnv_bocu.rs`,
+`src/ucnv_isci.rs`, `src/ucnv_lmb.rs`, `src/ucnv_ct.rs`, after
+ucnv_u7.cpp, ucnvhz.cpp, ucnvscsu.cpp, ucnvbocu.cpp, ucnvisci.cpp,
+ucnv_lmb.cpp and ucnv_ct.cpp), and `src/icu_iso2022.rs` has the ISO-2022
+ones.
 
 ## Licence
 

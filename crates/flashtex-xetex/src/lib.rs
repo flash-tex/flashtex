@@ -72,6 +72,7 @@ pub mod synctex;
 pub mod system;
 pub mod ucnv;
 mod ucnv_bocu;
+mod ucnv_ct;
 mod ucnv_data;
 mod ucnv_hz;
 mod ucnv_isci;

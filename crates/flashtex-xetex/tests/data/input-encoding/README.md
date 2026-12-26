@@ -56,3 +56,10 @@ line on (TeX Live names the file `./p.tex`, the port's `cwd` resolver
   random lines each, then a document line in the encoding. Each `p.tex`
   writes an empty line first (`\immediate\write17{}`), so that TeX
   Live's `(./p.tex` and the port's `(p.tex` do not move a log line break.
+- `ctext` (made the same way, 2026-12-26): ICU's x11-compound-text
+  converter through `\XeTeXdefaultencoding`: every escape sequence and its
+  table, truncated and unknown escapes, sequences cut by an escape (which
+  the converter hands to the table on its own state), the state carried
+  from line to line (`_CompoundTextReset` keeps it), and 250 random lines;
+  then document lines that switch to Latin-2 and stay there on the next
+  line.

@@ -28,11 +28,11 @@
 //! and IMAP-mailbox-name (ucnv_u7.cpp, `crate::ucnv_u7`) and HZ
 //! (ucnvhz.cpp, `crate::ucnv_hz`), SCSU (ucnvscsu.cpp, `crate::ucnv_scsu`),
 //! BOCU-1 (ucnvbocu.cpp, `crate::ucnv_bocu`), ISCII (ucnvisci.cpp,
-//! `crate::ucnv_isci`) and LMBCS (ucnv_lmb.cpp, `crate::ucnv_lmb`). Not
-//! ported (S1): ICU's algorithmic ISO-2022 and x11-compound-text: [`open`]
-//! reports such a name as [`Opened::Unported`].
-//! For those `system.rs`'s `InputCnv::open` tries [`crate::icu_cnv`], which
-//! has the ISO-2022 converters.
+//! `crate::ucnv_isci`), LMBCS (ucnv_lmb.cpp, `crate::ucnv_lmb`) and
+//! x11-compound-text (ucnv_ct.cpp, `crate::ucnv_ct`). Not ported here:
+//! ICU's ISO-2022 converters, for which [`open`] gives
+//! [`Opened::Unported`] and `system.rs`'s `InputCnv::open` tries
+//! [`crate::icu_cnv`], which has them.
 
 /// `UCNV_MAX_CONVERTER_NAME_LENGTH`.
 const MAX_CONVERTER_NAME_LENGTH: usize = 60;
@@ -75,6 +75,9 @@ enum Kind {
     Iscii,
     /// `LMBCS-n` (crate::ucnv_lmb), of optimization group n.
     Lmbcs(u8),
+    /// `x11-compound-text` (crate::ucnv_ct), in the state its last line
+    /// left it in.
+    CompoundText(u8),
     /// A data converter (a `.cnv` table): its index in
     /// [`crate::ucnv_data::DATA`].
     Data(u16),
@@ -121,6 +124,7 @@ impl Converter {
             Kind::Iscii => 15,
             Kind::Data(i) => 16 + i as i32,
             Kind::Lmbcs(g) => 1024 + g as i32,
+            Kind::CompoundText(st) => 2048 + st as i32,
         };
         (k << 16) | (self.options & 0xffff) as i32
     }
@@ -149,6 +153,9 @@ impl Converter {
             15 => Kind::Iscii,
             k if k >= 1024 && k - 1024 < 256 && crate::ucnv_lmb::is_opt_group((k - 1024) as u8) => {
                 Kind::Lmbcs((k - 1024) as u8)
+            }
+            k if k >= 2048 && ((k - 2048) as usize) < crate::ucnv_ct::STATES => {
+                Kind::CompoundText((k - 2048) as u8)
             }
             k if k >= 16 && ((k - 16) as usize) < crate::ucnv_data::DATA.len() => {
                 Kind::Data((k - 16) as u16)
@@ -516,6 +523,7 @@ fn algorithmic_type(name: &[u8]) -> Option<Algorithmic> {
         "bocu1" => P(Kind::Bocu1),
         "iscii" => P(Kind::Iscii),
         l if l.starts_with("lmbcs") => P(Kind::Lmbcs(l[5..].parse().unwrap())),
+        "x11compoundtext" => P(Kind::CompoundText(0)),
         _ => U,
     })
 }
@@ -586,6 +594,12 @@ pub fn open(name: &[u8]) -> Opened {
         // `_LMBCSOpenWorker`: `ucnv_loadSharedData` of each group's table
         Kind::Lmbcs(_) => {
             if let Err(e) = crate::ucnv_lmb::open_check() {
+                return Opened::Failed(e);
+            }
+        }
+        // `_CompoundTextOpen`: `ucnv_loadSharedData` of each state's table
+        Kind::CompoundText(_) => {
+            if let Err(e) = crate::ucnv_ct::open_check() {
                 return Opened::Failed(e);
             }
         }
@@ -706,6 +720,13 @@ pub(crate) fn to_unicode_with_callback(cnv: &mut impl Stateful, src: &[u8], p: &
 /// `ucnv_toAlgorithmic(UCNV_UTF32_NativeEndian, cnv, ...)` of a line: its
 /// characters, appended to `out`.
 pub fn to_unicode(cnv: Converter, src: &[u8], out: &mut Vec<u32>) {
+    let mut cnv = cnv;
+    to_unicode_mut(&mut cnv, src, out);
+}
+
+/// [`to_unicode`], keeping the state that a converter carries from line
+/// to line (only x11-compound-text has one) in `cnv`.
+pub fn to_unicode_mut(cnv: &mut Converter, src: &[u8], out: &mut Vec<u32>) {
     let mut p = Pivot {
         units: Vec::with_capacity(src.len()),
         sub_char1: 0,
@@ -723,7 +744,7 @@ pub fn to_unicode(cnv: Converter, src: &[u8], out: &mut Vec<u32>) {
                 }
             }
         }
-        Kind::Utf16Be | Kind::Utf16Le | Kind::Utf16 => utf16_to_u(cnv, src, &mut p),
+        Kind::Utf16Be | Kind::Utf16Le | Kind::Utf16 => utf16_to_u(*cnv, src, &mut p),
         Kind::Utf32Be => utf32_to_u(src, true, &mut p),
         Kind::Utf32Le => utf32_to_u(src, false, &mut p),
         Kind::Utf32 => utf32_bom_to_u(src, &mut p),
@@ -738,6 +759,10 @@ pub fn to_unicode(cnv: Converter, src: &[u8], out: &mut Vec<u32>) {
         Kind::Bocu1 => crate::ucnv_bocu::bocu1_to_u(src, &mut p),
         Kind::Iscii => crate::ucnv_isci::iscii_to_u(cnv.version(), src, &mut p),
         Kind::Lmbcs(g) => crate::ucnv_lmb::lmbcs_to_u(g, src, &mut p),
+        Kind::CompoundText(mut st) => {
+            crate::ucnv_ct::ct_to_u(&mut st, src, &mut p);
+            cnv.kind = Kind::CompoundText(st);
+        }
         Kind::Data(i) => {
             if let Ok(t) = crate::ucnv_mbcs::table(i) {
                 crate::ucnv_mbcs::to_u(&t, cnv.options, src, &mut p);
@@ -1036,7 +1061,8 @@ mod tests {
             open(b"ISCII,version=9"),
             Opened::Failed(U_ILLEGAL_ARGUMENT_ERROR)
         );
-        assert_eq!(open(b"x11-compound-text"), Opened::Unported);
+        assert_eq!(kind("x11-compound-text"), Some(Kind::CompoundText(0)));
+        assert_eq!(open(b"ISO-2022-JP"), Opened::Unported);
     }
 
     #[test]
