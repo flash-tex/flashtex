@@ -1865,6 +1865,25 @@ fn type_in_a_book(revalidate: &str) {
     let first = req(id + 1, &proj, &out, "main.tex");
     type_without_pause(&mut c, &mut view, first, edits, page);
     check(&view, "c", "typed in three chapters by turns");
+    id += 11;
+
+    // Typed in chapters 2 and 4 by turns: each run in chapter 4 comes to its
+    // page, whatever the one in chapter 2 before it left.
+    let ((at2, _), (at4, page)) = (late(&view, "ch2.tex"), late(&view, "ch4.tex"));
+    let edits: Vec<Edit> = letters("ch2.tex", at2, KEYS)
+        .into_iter()
+        .zip(letters("ch4.tex", at4, KEYS))
+        .flat_map(|(a, b)| [a, b])
+        .collect();
+    let first = req(id + 1, &proj, &out, "main.tex");
+    let painted = type_without_pause(&mut c, &mut view, first, edits, page);
+    let own = |k: &&usize| **k % 2 == 1 && **k < 2 * KEYS - 1;
+    assert!(
+        painted.iter().filter(own).count() >= 3,
+        "the page typed on came from the compiles {painted:?} of {} only",
+        2 * KEYS
+    );
+    check(&view, "d", "typed in two chapters by turns");
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }

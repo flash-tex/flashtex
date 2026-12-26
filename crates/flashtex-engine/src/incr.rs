@@ -794,13 +794,15 @@ struct Obs {
     /// engine computes.
     protect_edit: bool,
     /// The edit the run is protected to (`Session::set_focus`: where the
-    /// user typed last; else the first edit it found): its file
-    /// (`system::out_key`) and the byte it is at.
+    /// user typed last): its file (`system::out_key`) and the byte it is at.
+    /// `None` (a compile no key asked for): to the first changed page.
     focus: Option<(String, u64)>,
     /// How many times the old run opens that file from the restart point
     /// on, and the live journal's length there.
     focus_opens: usize,
     focus_from: usize,
+    /// The first such opening: its place in the old run's journal.
+    focus_read: Option<usize>,
     /// The pages this run had shipped before the first page that ended past
     /// `focus`. Pages before it do not count for the protection, changed or
     /// not: a run restarted 15 pages before the edit was stopped by every
@@ -4866,7 +4868,7 @@ impl Observer for Obs {
                 ));
             }
         }
-        if self.focus.is_some() && self.shown.is_none() {
+        if (self.focus.is_some() || self.protect_edit) && self.shown.is_none() {
             self.note_focus(g, !unchanged);
         }
         if !self.edit_out
@@ -4936,7 +4938,7 @@ impl Observer for Obs {
         // (before the edit every test fails, the old run having the edited
         // text still to read; counted as misses, those of a long way to it
         // put off the first test after it by pages)
-        if self.converge && due && !skip && !self.edit_ahead() {
+        if self.converge && due && !skip && !self.edit_ahead(g) {
             let old_page = self.old_pages.get(j - self.base - 1);
             if let Some(old) = old_page
                 .and_then(|p| p.ckpt)
@@ -5046,30 +5048,54 @@ impl Obs {
                 .is_some_and(|n| self.new_pages.len() < n + SETTLE_PAGES)
     }
 
-    /// Protect the run to the page typed on at `focus`, the old run's reads
-    /// being `old` (`None`: a run from the format, which has none).
-    fn aim(&mut self, focus: Option<(String, u64)>, old: Option<&ReadLog>) {
-        self.focus_opens = focus.as_ref().zip(old).map_or(usize::MAX, |((p, _), j)| {
-            j.files
-                .iter()
-                .skip(self.focus_from)
-                .filter(|f| f.closed_at.is_none() && system::out_key(&f.path) == *p)
-                .count()
-        });
+    /// Protect the run to the page typed on at `focus`. `old`: the old
+    /// run's reads (none for a run from the format); `complete`: those of
+    /// the last complete run where the old one is unfinished
+    /// (`Session::complete_reads`): a file only that one read is still to
+    /// come, however far; one neither read is not waited for.
+    fn aim(
+        &mut self,
+        focus: Option<(String, u64)>,
+        old: Option<&ReadLog>,
+        complete: Option<&ReadLog>,
+    ) {
+        let opens = |j: Option<&ReadLog>, from: usize| -> Vec<usize> {
+            let Some((j, (path, _))) = j.zip(focus.as_ref()) else {
+                return vec![];
+            };
+            let files = j.files.iter().enumerate().skip(from);
+            files
+                .filter(|(_, f)| f.closed_at.is_none() && system::out_key(&f.path) == *path)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let to_come = opens(old, self.focus_from);
+        self.focus_read = to_come.first().copied();
+        self.focus_opens = if opens(old, 0).is_empty() && !opens(complete, 0).is_empty() {
+            usize::MAX
+        } else {
+            to_come.len()
+        };
         self.focus = focus;
         self.reached = None;
         self.shown = None;
     }
 
-    /// The run has not read the edit it is protected to yet, and it is one
-    /// of the changes the old run has not seen (not of an edit typed and
-    /// taken back).
-    fn edit_ahead(&self) -> bool {
+    /// The run has not read the edit it is protected to yet, and no
+    /// convergence test passes before it has: the edit is one of the changes
+    /// the old run has not seen (not one typed and taken back), and the old
+    /// run reads its file from here on, or opens it before its end.
+    fn edit_ahead(&self, g: &Globals) -> bool {
+        let Some((path, _)) = &self.focus else {
+            return false;
+        };
+        let same = |p: &str| system::out_key(p) == *path;
         self.reached.is_none()
-            && self
-                .focus
-                .as_ref()
-                .is_some_and(|(p, _)| self.changed.iter().any(|c| system::out_key(c) == *p))
+            && self.changed.iter().any(|p| same(p))
+            && (self
+                .focus_read
+                .is_some_and(|i| self.old_reads_end == 0 || i < self.old_reads_end)
+                || (1..=g.in_open).any(|j| crate::lineshift::level_file(g, j).is_some_and(same)))
     }
 
     /// The run restarted `PROTECT_PAGES` pages or more before the edit it
@@ -5280,6 +5306,10 @@ pub struct Session {
     focus: Option<(String, u64)>,
     /// `awaiting`.
     awaiting: std::rc::Rc<std::cell::Cell<bool>>,
+    /// While the document is `unfinished`: what the last complete run read
+    /// (`Obs::aim`: a file the unfinished one has not come to is still to
+    /// be read).
+    complete_reads: Option<ReadLog>,
     /// `set_on_continue`.
     on_continue: Option<std::rc::Rc<dyn Fn(usize)>>,
     /// The heartbeat every run reports to (`set_progress`).
@@ -5573,6 +5603,7 @@ impl Session {
             protect_edit: true,
             focus: None,
             awaiting: Default::default(),
+            complete_reads: None,
             on_continue: None,
             progress: None,
             last_restart: None,
@@ -6720,7 +6751,7 @@ impl Session {
 
     /// Where the user typed last: the file as the request names it and the
     /// byte in it as it is now. Newer work waits for the next compile's page
-    /// there (`Obs::protect_edit`); `None`: for the first edit's it finds.
+    /// there (`Obs::protect_edit`); `None`: for the first changed page.
     pub fn set_focus(&mut self, at: Option<(&str, u64)>) {
         self.focus = at.map(|(p, n)| (system::out_key(p), n));
     }
@@ -6857,7 +6888,7 @@ impl Session {
         if self.paused.take().is_none() {
             return Ok(());
         }
-        self.unfinished = true;
+        let was_complete = !std::mem::replace(&mut self.unfinished, true);
         let g = self.g.as_mut().ok_or("no engine")?;
         let obs: Box<Obs> = g
             .layer()
@@ -6942,7 +6973,10 @@ impl Session {
         for (id, n) in &obs.taken {
             self.ck_pages.insert(*id, *n);
         }
-        self.journal = system::record_reads_into(None);
+        let old = std::mem::replace(&mut self.journal, system::record_reads_into(None));
+        if was_complete {
+            self.complete_reads = old;
+        }
         if let Some(j) = &self.journal {
             self.lookup_dirs = j.dirs.clone();
             // (a later pass from the format took no fixed inputs, and may
@@ -10048,6 +10082,7 @@ impl Session {
             focus: None,
             awaiting: self.awaiting.clone(),
             focus_opens: 0,
+            focus_read: None,
             focus_from: 0,
             reached: None,
             painted_before: 0,
@@ -10618,12 +10653,7 @@ impl Session {
         self.awaiting.set(obs.protect_edit);
         obs.focus_from = rec.reads.0;
         if obs.first_incremental {
-            let first = obs.edits.iter().min_by_key(|e| e.prefix);
-            let focus = self
-                .focus
-                .clone()
-                .or_else(|| first.map(|e| (system::out_key(&e.path), e.prefix)));
-            obs.aim(focus, Some(&jr));
+            obs.aim(self.focus.clone(), Some(jr), self.complete_reads.as_ref());
         }
         g.checkpoint_every_shipout(true);
         g.layer().timed_s = self.opts.timed_s;
@@ -11101,7 +11131,11 @@ impl Session {
             // page typed on.
             o.painted_before = o.painted.as_ref().map_or(0, |p| p());
             if self.focus.is_some() && (o.shown.is_some() || self.focus != o.focus) {
-                o.aim(self.focus.clone(), self.journal.as_ref());
+                o.aim(
+                    self.focus.clone(),
+                    self.journal.as_ref(),
+                    self.complete_reads.as_ref(),
+                );
                 o.protect_edit = self.protect_edit;
             }
             self.awaiting.set(o.protect_edit && o.shown.is_none());
@@ -11641,6 +11675,7 @@ impl Session {
             }
             // (the document is complete again, its newest checkpoints the end's)
             self.unfinished = false;
+            self.complete_reads = None;
             self.pages.extend(o2.new_pages.iter().cloned());
             for (id, n) in &o2.taken {
                 self.ck_pages.insert(*id, *n);
