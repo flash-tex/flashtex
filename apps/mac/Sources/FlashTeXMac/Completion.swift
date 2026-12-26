@@ -2522,13 +2522,14 @@ struct PopupPlacement {
     }
 
     /// The display is the one the caret is on, which for a window across two
-    /// displays need not be the window's own.
+    /// displays need not be the window's own. A window on no display (the
+    /// hosted tests') has no edges to keep inside.
     @MainActor
     init(line: NSRect, parent: NSWindow) {
         let caret = NSPoint(x: line.minX, y: line.midY)
         var screen = parent.screen
         if screen?.frame.contains(caret) != true {
-            screen = NSScreen.screens.first { $0.frame.contains(caret) } ?? screen ?? NSScreen.main
+            screen = NSScreen.screens.first { $0.frame.contains(caret) } ?? screen
         }
         self.init(line: line, visible: screen?.visibleFrame ?? .infinite)
     }
