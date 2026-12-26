@@ -568,18 +568,15 @@ struct Obs {
     /// Every file that changed (convergence: the old run must not read one
     /// after the convergence point).
     changed: Vec<String>,
-    /// The old run's journal (files) and where each old checkpoint was in
-    /// it.
-    old_journal_files: Vec<String>,
     /// The old run's whole journal, the files it closed again too (the
     /// barrier test (b') needs every later read, and what each read of a
     /// file the run wrote found there: `FileRead::seen`).
-    old_journal_all: std::sync::Arc<Vec<system::FileRead>>,
+    old_journal_all: std::sync::Arc<Vec<std::sync::Arc<system::FileRead>>>,
     /// The old run's lookups, and how many it had made at its last page
     /// checkpoint (`old_reads_end`'s count of lookups): the barrier test
     /// (b'') needs the later ones that found nothing. `None`: no last page
     /// checkpoint (every later lookup).
-    old_journal_lookups: std::sync::Arc<Vec<system::Lookup>>,
+    old_journal_lookups: std::sync::Arc<Vec<std::sync::Arc<system::Lookup>>>,
     old_lookups_end: Option<usize>,
     /// `Session::fixed_created` when the run started: a lookup of one that
     /// found nothing is taken as the run it stands for made it (`changes`
@@ -1300,15 +1297,12 @@ impl Obs {
         // re-runs live (`end_point`, after the jump), and it re-reads the
         // `.aux` the pages wrote; that re-read of a changed `.aux` failed
         // every test of an `.aux` pass (PASS-REUSE, #1705).
-        let from = o.reads.0.min(self.old_journal_files.len());
+        let from = o.reads.0.min(self.old_journal_all.len());
         let until = match self.old_reads_end {
-            0 => self.old_journal_files.len(),
-            e => e.min(self.old_journal_files.len()),
+            0 => self.old_journal_all.len(),
+            e => e.min(self.old_journal_all.len()),
         };
-        if let Some(p) = self.old_journal_files[from..until.max(from)]
-            .iter()
-            .find(|p| self.changed.contains(p))
-        {
+        if let Some(p) = self.reads_changed(from, until.max(from)) {
             return Err(format!("the old run reads the changed {p} later"));
         }
         // (b'') ... nor a file one of the new run's commands rewrote since
@@ -1329,7 +1323,7 @@ impl Obs {
         // Every later read counts here, of a file closed again as well: a
         // file both runs write and read back (beamer's `.vrb`, written and
         // `\input` for each fragile frame) was blanked in
-        // `old_journal_files` once closed, and a convergence before such a
+        // the list searched here once closed, and a convergence before such a
         // read kept old pages typeset from what the old run wrote there
         // (soundness sweep A on the NixOS PC, beamer-fragile: a frame
         // with another frame's title, 2026-09-30).
@@ -1393,7 +1387,7 @@ impl Obs {
         // that converges here, and the end may go on from the old run's
         // checkpoint inside it (`end_kept`).
         let end_same = {
-            let files_end = self.old_journal_files.len();
+            let files_end = self.old_journal_all.len();
             let all_end = self.old_journal_all.len();
             let norm = |p: &str| p.strip_prefix("./").unwrap_or(p).to_string();
             let live = system::outputs_since(0);
@@ -1407,9 +1401,9 @@ impl Obs {
             let start = end.max(from_all);
             let since = &self.old_journal_all[from_all..];
             self.old_reads_end != 0
-                && !self.old_journal_files[until.max(from).min(files_end)..]
-                    .iter()
-                    .any(|p| self.changed.contains(p))
+                && self
+                    .reads_changed(until.max(from).min(files_end), files_end)
+                    .is_none()
                 && self
                     .rewritten_since_read(&o, new, until.max(from), files_end)
                     .is_none()
@@ -2141,6 +2135,16 @@ impl Obs {
         carry_garbage(g, &o, self.old_unset_reads_end)?;
         self.probe_shifts = self.shifts.clone();
         Ok(())
+    }
+
+    /// A changed file the old run opened in the reads `from..to` of its
+    /// journal. (A close reads nothing: the convergence test checks the
+    /// streams still open by their positions.)
+    fn reads_changed(&self, from: usize, to: usize) -> Option<&str> {
+        self.old_journal_all[from..to]
+            .iter()
+            .find(|f| f.closed_at.is_none() && self.changed.contains(&f.path))
+            .map(|f| f.path.as_str())
     }
 
     /// A file the old run reads from its checkpoint record `o` on (a stream
@@ -3421,16 +3425,35 @@ fn pdf_mem_owner(g: &Globals, idx: usize) -> String {
     format!("pdf_mem[{idx}]: no object's block")
 }
 
+/// `path` without the `./` kpathsea puts before a file of the working
+/// directory.
+fn undotted(path: &str) -> &str {
+    path.strip_prefix("./").unwrap_or(path)
+}
+
+/// Whether `path`, under any name `j` has for it (`x`, `./x`), is an
+/// external command's scratch file, made and removed within the run
+/// (`ReadLog::scratch`: minted's `.config.minted`): it is not changed, nor
+/// is the lookup that found it.
+fn is_scratch(j: &ReadLog, path: &str) -> bool {
+    let name = undotted(path);
+    j.shell_before.is_some()
+        && j.files
+            .iter()
+            .map(|f| f.path.as_str())
+            .chain(j.lookups.iter().filter_map(|l| l.found.as_deref()))
+            .any(|p| undotted(p) == name && j.scratch(p))
+}
+
 /// The files a run read and has opened for output since (the `.aux` it
 /// reads at `\begin{document}` and rewrites): an unfinished run's version
 /// of them is its own partial output.
 fn own_outputs(j: &ReadLog) -> Vec<String> {
-    let norm = |p: &str| p.strip_prefix("./").unwrap_or(p).to_string();
-    let outs: Vec<String> = j.outputs.iter().map(|p| norm(p)).collect();
+    let outs: std::collections::HashSet<&str> = j.outputs.iter().map(|p| undotted(p)).collect();
     let mut v: Vec<String> = j
         .files
         .iter()
-        .filter(|f| outs.contains(&norm(&f.path)) && !f.written_before)
+        .filter(|f| !f.written_before && outs.contains(undotted(&f.path)))
         .map(|f| f.path.clone())
         .collect();
     v.sort();
@@ -3596,12 +3619,11 @@ fn created_outputs(j: &ReadLog) -> Vec<String> {
 /// so far, `live`) has opened for output: what it holds on disk is the
 /// stopped run's own partial output, whether or not the run has read it.
 fn being_written(live: &ReadLog, old: &ReadLog) -> Vec<String> {
-    let norm = |p: &str| p.strip_prefix("./").unwrap_or(p).to_string();
-    let outs: Vec<String> = live.outputs.iter().map(|p| norm(p)).collect();
+    let outs: std::collections::HashSet<&str> = live.outputs.iter().map(|p| undotted(p)).collect();
     let mut v: Vec<String> = old
         .files
         .iter()
-        .filter(|f| outs.contains(&norm(&f.path)))
+        .filter(|f| outs.contains(undotted(&f.path)))
         .map(|f| f.path.clone())
         .collect();
     v.sort();
@@ -5120,10 +5142,6 @@ fn truncate_journal(
             (d.clone(), s.unwrap_or_default())
         })
         .collect();
-    let paths: Vec<String> = out.files.iter().map(|f| f.path.clone()).collect();
-    for p in &paths {
-        out.mark_seen(p);
-    }
     out
 }
 
@@ -5826,7 +5844,7 @@ impl Session {
         // prefixes).
         let mut j = ReadLog::keeping_content();
         for (path, hash, stat) in &s0.key.files {
-            j.files_mut().push(FileRead {
+            j.push_file(FileRead {
                 path: path.clone(),
                 hash: *hash,
                 stat: *stat,
@@ -5850,7 +5868,7 @@ impl Session {
                 } else {
                     (system::hash_logical(path).map_err(err)?, None)
                 };
-                j.files_mut().push(FileRead {
+                j.push_file(FileRead {
                     path: path.clone(),
                     hash,
                     stat: StatSig::of(path).unwrap_or_default(),
@@ -5879,7 +5897,7 @@ impl Session {
                 (None, None) => *hash,
                 _ => system::hash_logical(path).unwrap_or(*hash),
             };
-            j.files_mut().push(FileRead {
+            j.push_file(FileRead {
                 path: path.clone(),
                 hash,
                 stat: StatSig::default(),
@@ -5899,7 +5917,7 @@ impl Session {
             l.arm_ck = None;
         }
         for (name, fmt, must, found) in &s0.key.lookups {
-            j.lookups_mut().push(system::Lookup {
+            j.push_lookup(system::Lookup {
                 name: name.clone(),
                 format: crate::resolver::Format::all()[*fmt as usize],
                 must_exist: *must,
@@ -8962,43 +8980,50 @@ impl Session {
         // another program changed is changed (`consumed_nothing_changed`).
         // Counted changed, it made every checkpoint after the first fragile
         // frame consumed a changed file: each edit restarted there.
-        let mut own: HashMap<&str, bool> = HashMap::new();
-        for f in j.files.iter() {
-            *own.entry(f.path.as_str()).or_insert(true) &= f.written_before;
-        }
-        let own: std::collections::HashSet<String> = own
-            .into_iter()
-            .filter(|&(p, all)| all && system::outside_change(p).is_none())
-            .map(|(p, _)| p.to_string())
-            .collect();
-        // An external command's scratch file, made and removed within the
-        // run (`ReadLog::scratch`: minted's `.config.minted`): not changed,
-        // nor is the lookup that found it.
-        let scratch: std::collections::HashSet<String> = j
+        //
+        // (Most entries are as they were, which is all that need be asked of
+        // them: whether one is the run's own, or a command's scratch file, is
+        // looked up only for the few that are not.)
+        // (A file the run writes and reads back over and over is looked at
+        // once: within the racy window each look is a `stat`.)
+        let mut written: HashMap<&str, Option<StatSig>> = HashMap::new();
+        let stale: Vec<usize> = j
             .files
             .iter()
-            .map(|f| f.path.as_str())
-            .chain(j.lookups.iter().filter_map(|l| l.found.as_deref()))
-            .filter(|p| j.scratch(p))
-            .map(|p| p.strip_prefix("./").unwrap_or(p).to_string())
-            .collect();
-        let is_scratch = |p: &str| scratch.contains(p.strip_prefix("./").unwrap_or(p));
-        for (i, f) in j.files_mut().iter_mut().enumerate() {
+            .enumerate()
             // S₀'s key checked the files read before it, except those still
             // open there (only their prefix is keyed).
-            if i < key_files && !key_open.contains(&f.path) {
+            .filter(|(i, f)| *i >= key_files || key_open.contains(&f.path))
+            .filter(|(_, f)| {
+                let sig = || crate::fswatch::sig(&f.path);
+                let now = match f.written_before {
+                    true => *written.entry(f.path.as_str()).or_insert_with(sig),
+                    false => sig(),
+                };
+                now.as_ref() != Some(&f.stat)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let mut own: HashMap<String, bool> = HashMap::new();
+        for &i in &stale {
+            let p = &j.files[i].path;
+            if !own.contains_key(p) {
+                let all = j.files.iter().all(|f| f.written_before || f.path != *p);
+                own.insert(
+                    p.clone(),
+                    all && system::outside_change(p).is_none() || is_scratch(j, p),
+                );
+            }
+        }
+        for i in stale {
+            if own[&j.files[i].path] {
                 continue;
             }
-            if own.contains(&f.path) || is_scratch(&f.path) {
-                continue;
-            }
+            let f = std::sync::Arc::make_mut(&mut j.files_mut()[i]);
             let is_fixed = fixed.contains(&f.path);
             // (a fixed input is taken as the run read it: only whether it
             // changed since is noted, `fixed_changed`)
             if is_fixed && fixed_changed {
-                continue;
-            }
-            if crate::fswatch::sig(&f.path).as_ref() == Some(&f.stat) {
                 continue;
             }
             // (the host's copy of a file it wrote, else read)
@@ -9138,7 +9163,7 @@ impl Session {
                     now
                 });
             if *now != l.found {
-                if now.is_none() && l.found.as_deref().is_some_and(is_scratch) {
+                if now.is_none() && l.found.as_deref().is_some_and(|p| is_scratch(j, p)) {
                     continue;
                 }
                 // (a file the run this pass stands for wrote, which it
@@ -9221,12 +9246,19 @@ impl Session {
         if n == 0 {
             return Ok(());
         }
-        // (each read's key once: a book's journal lists thousands of reads,
-        // and the preamble writes a few dozen files, lane FIND-PHASE)
-        let read: std::collections::HashSet<String> =
-            j.files.iter().map(|f| system::out_key(&f.path)).collect();
+        // (a book's journal lists thousands of reads, and the preamble
+        // writes a few dozen files, lane FIND-PHASE)
+        let mut read: HashMap<String, bool> = j.outputs[..n]
+            .iter()
+            .map(|o| (system::out_key(o), false))
+            .collect();
+        for f in j.files.iter() {
+            if let Some(r) = read.get_mut(&*system::out_key_of(&f.path)) {
+                *r = true;
+            }
+        }
         for o in &j.outputs[..n] {
-            if read.contains(&system::out_key(o)) {
+            if read.get(&system::out_key(o)) == Some(&true) {
                 if let Some(why) = system::outside_change(o) {
                     return Err(why);
                 }
@@ -9911,7 +9943,6 @@ impl Session {
             old_pages: vec![],
             edits: vec![],
             changed: vec![],
-            old_journal_files: vec![],
             old_journal_all: Default::default(),
             old_journal_lookups: Default::default(),
             old_lookups_end: None,
@@ -10234,17 +10265,9 @@ impl Session {
         if self.pass == 1 {
             self.next_edits = edits.clone();
         }
-        let journal = self.journal.as_ref().ok_or("no journal")?;
-        // (a close reads nothing: the convergence test checks the streams
-        // still open by their positions)
-        let old_files: Vec<String> = journal
-            .files
-            .iter()
-            .map(|f| match f.closed_at {
-                Some(_) => String::new(),
-                None => f.path.clone(),
-            })
-            .collect();
+        if self.journal.is_none() {
+            return Err("no journal".into());
+        }
         let mut obs = self.observer(t0, base, stop_at);
         // The live state is the old run's end.
         obs.old_last_byte_reads_end = Some(crate::pdftex::last_byte_reads());
@@ -10550,7 +10573,6 @@ impl Session {
             .collect();
         obs.edits = edits;
         obs.changed = changed;
-        obs.old_journal_files = old_files;
         obs.old_journal_all = jr.files.clone();
         obs.old_journal_lookups = jr.lookups.clone();
         obs.old_lookups_end = old_lookups_end;
@@ -10904,14 +10926,7 @@ impl Session {
         // comparison.
         let mut jn = system::record_reads_into(None).unwrap_or_default();
         if let Some(jo) = &self.journal {
-            for f in &jo.files[rec_old.reads.0.min(jo.files.len())..] {
-                jn.files_mut().push(f.clone());
-                jn.mark_seen(&f.path);
-            }
-            jn.lookups_mut()
-                .extend_from_slice(&jo.lookups[rec_old.reads.1.min(jo.lookups.len())..]);
-            jn.outputs
-                .extend_from_slice(&jo.outputs[rec_old.reads.2.min(jo.outputs.len())..]);
+            jn.extend_from(jo, rec_old.reads, jo.end());
         }
         self.journal = Some(jn);
         for (id, n) in &o.taken {
@@ -11435,14 +11450,7 @@ impl Session {
             // the convergence point.
             let mut jn = system::record_reads_into(None).unwrap_or_default();
             if let Some(jo) = &self.journal {
-                for f in &jo.files[rec_old.reads.0.min(jo.files.len())..] {
-                    jn.files_mut().push(f.clone());
-                    jn.mark_seen(&f.path);
-                }
-                jn.lookups_mut()
-                    .extend_from_slice(&jo.lookups[rec_old.reads.1.min(jo.lookups.len())..]);
-                jn.outputs
-                    .extend_from_slice(&jo.outputs[rec_old.reads.2.min(jo.outputs.len())..]);
+                jn.extend_from(jo, rec_old.reads, jo.end());
             }
             // The old run's later pages.
             let old_base = self.pages.len().min(j);
@@ -13126,5 +13134,44 @@ mod tests {
         assert_eq!(read_through(3, &e(4, 1, 1), Some(b"ab\rcX")), 4);
         // past the change: as it is
         assert_eq!(read_through(9, &e(4, 1, 1), Some(b"ab\rcX")), 9);
+    }
+
+    /// A journal cut back at a keystroke shares its entries with the one it
+    /// was cut from, and knows what it read: a file it still holds is listed
+    /// again when read again, and one past the cut is read afresh. So does a
+    /// journal joined with the old run's rest.
+    #[test]
+    fn a_cut_journal_shares_its_entries_and_knows_its_files() {
+        use crate::system::{note_file, record_reads_into, ReadLog};
+        let dir = std::env::temp_dir().join(format!("flashtex-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str, text: &str| {
+            let p = dir.join(n).to_string_lossy().into_owned();
+            std::fs::write(&p, text).unwrap();
+            p
+        };
+        let (a, b) = (file("a.tex", "a"), file("b.tex", "b"));
+        let run = |log: ReadLog, reads: &[&String]| {
+            let was = record_reads_into(Some(log));
+            reads.iter().for_each(|p| note_file(p));
+            record_reads_into(was).unwrap()
+        };
+        let old = run(ReadLog::keeping_content(), &[&a, &b, &a]);
+        assert_eq!(old.files.len(), 3);
+
+        let cut = super::truncate_journal(&old, (1, 0, 0), 0, &[]);
+        assert!(std::sync::Arc::ptr_eq(&cut.files[0], &old.files[0]));
+        std::fs::write(&b, "another b").unwrap();
+        let new = run(cut, &[&a, &b, &b]);
+        let paths: Vec<&String> = new.files.iter().map(|f| &f.path).collect();
+        assert_eq!(paths, [&a, &a, &b, &b]);
+        assert_eq!(new.files[2].hash, crate::persist::hash128(b"another b"));
+
+        let mut joined = super::truncate_journal(&new, (1, 0, 0), 0, &[]);
+        joined.extend_from(&old, (1, 0, 0), old.end());
+        let joined = run(joined, &[&b]);
+        assert_eq!(joined.files.len(), 4);
+        assert_eq!(joined.files[3].hash, old.files[1].hash);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

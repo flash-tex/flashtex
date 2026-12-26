@@ -5859,16 +5859,24 @@ fn note_foreign(path: &str, now: Option<Stamp>) {
 /// On Windows `\` separates as `/` does (kpathsea normalises it so there),
 /// so `C:\d\.\x` is `C:/d/x`.
 pub fn out_key(path: &str) -> String {
-    let mut p = if cfg!(windows) {
-        path.replace('\\', "/")
+    out_key_of(path).into_owned()
+}
+
+/// [`out_key`], borrowed where it is (the end of) `path` itself.
+pub fn out_key_of(path: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let path = if cfg!(windows) {
+        Cow::Owned(path.replace('\\', "/"))
     } else {
-        path.to_string()
+        Cow::Borrowed(path)
     };
-    while let Some(rest) = p.strip_prefix("./") {
-        p = rest.to_string();
-    }
+    let bare = path.trim_start_matches("./").len();
+    let mut p = match path {
+        Cow::Borrowed(p) => Cow::Borrowed(&p[p.len() - bare..]),
+        Cow::Owned(p) => Cow::Owned(p[p.len() - bare..].to_string()),
+    };
     while p.contains("/./") {
-        p = p.replace("/./", "/");
+        p = Cow::Owned(p.replace("/./", "/"));
     }
     p
 }
@@ -6823,17 +6831,21 @@ pub struct ReadLog {
     /// until one changes them, as `seen` is below: a journal is cloned at
     /// every pass and restore, and a clone of thousands of entries was a
     /// quarter of the host's work before a beamer keystroke's restore, lane
-    /// T7-MARGIN. `files_mut`, `lookups_mut` change them.)
-    pub files: std::sync::Arc<Vec<FileRead>>,
-    pub lookups: std::sync::Arc<Vec<Lookup>>,
+    /// T7-MARGIN. `files_mut`, `lookups_mut` change them. Each entry is
+    /// shared too: every keystroke cuts the journal back and changes an
+    /// entry or two of it.)
+    pub files: std::sync::Arc<Vec<std::sync::Arc<FileRead>>>,
+    pub lookups: std::sync::Arc<Vec<std::sync::Arc<Lookup>>>,
     pub barriers: Vec<String>,
     /// Files opened for output, in order (a file the preamble writes and
     /// closes is part of what S₀ stands for).
     pub outputs: Vec<String>,
+    /// The paths of `files`, made from it when first asked for (`None`: a
+    /// journal just cut back, whose run may read nothing new).
     /// (This and the two maps below are shared between a log and its
     /// clones until one changes them: a journal is cloned several times a
     /// compile, and a beamer preamble's listings hold thousands of names.)
-    seen: std::sync::Arc<std::collections::HashSet<String>>,
+    seen: Option<std::sync::Arc<std::collections::HashSet<String>>>,
     /// Keep the content of the user's files read (`FileRead::content`).
     pub keep_content: bool,
     /// The directories lookups depended on, each with its stat signature
@@ -6929,13 +6941,50 @@ impl ReadLog {
         self.listings.get(dir)?.as_ref()
     }
 
+    /// Note a read (or a close) at the journal's end.
+    pub fn push_file(&mut self, f: FileRead) {
+        self.files_mut().push(std::sync::Arc::new(f));
+    }
+
+    /// Note a lookup at the journal's end.
+    pub fn push_lookup(&mut self, l: Lookup) {
+        self.lookups_mut().push(std::sync::Arc::new(l));
+    }
+
+    /// What `old` noted from entry `from` up to `to` (files, lookups,
+    /// outputs), after this log's: a run that converged keeps the old
+    /// run's rest.
+    pub fn extend_from(
+        &mut self,
+        old: &ReadLog,
+        from: (usize, usize, usize),
+        to: (usize, usize, usize),
+    ) {
+        fn cut<T>(v: &[T], from: usize, to: usize) -> &[T] {
+            let to = to.min(v.len());
+            &v[from.min(to)..to]
+        }
+        self.files_mut()
+            .extend_from_slice(cut(&old.files, from.0, to.0));
+        self.seen = None;
+        self.lookups_mut()
+            .extend_from_slice(cut(&old.lookups, from.1, to.1));
+        self.outputs
+            .extend_from_slice(cut(&old.outputs, from.2, to.2));
+    }
+
+    /// Where the log ends (files, lookups, outputs).
+    pub fn end(&self) -> (usize, usize, usize) {
+        (self.files.len(), self.lookups.len(), self.outputs.len())
+    }
+
     /// The files, to change (copied first if a clone shares them).
-    pub fn files_mut(&mut self) -> &mut Vec<FileRead> {
+    pub fn files_mut(&mut self) -> &mut Vec<std::sync::Arc<FileRead>> {
         std::sync::Arc::make_mut(&mut self.files)
     }
 
     /// The lookups, to change (copied first if a clone shares them).
-    pub fn lookups_mut(&mut self) -> &mut Vec<Lookup> {
+    pub fn lookups_mut(&mut self) -> &mut Vec<std::sync::Arc<Lookup>> {
         std::sync::Arc::make_mut(&mut self.lookups)
     }
 
@@ -6961,7 +7010,18 @@ impl ReadLog {
     /// Mark `path` as already noted (a journal carried over from an earlier
     /// run segment, `crate::incr`).
     pub fn mark_seen(&mut self, path: &str) {
-        std::sync::Arc::make_mut(&mut self.seen).insert(path.to_string());
+        std::sync::Arc::make_mut(self.seen()).insert(path.to_string());
+    }
+
+    fn seen(&mut self) -> &mut std::sync::Arc<std::collections::HashSet<String>> {
+        let files = &self.files;
+        self.seen.get_or_insert_with(|| {
+            files
+                .iter()
+                .map(|f| f.path.clone())
+                .collect::<std::collections::HashSet<_>>()
+                .into()
+        })
     }
 }
 
@@ -7009,7 +7069,10 @@ pub fn reads_since(n: (usize, usize, usize)) -> (Vec<(String, [u64; 2])>, Vec<Lo
                     .iter()
                     .map(|f| (f.path.clone(), f.seen.unwrap_or(f.hash)))
                     .collect(),
-                l.lookups[n.1.min(l.lookups.len())..].to_vec(),
+                l.lookups[n.1.min(l.lookups.len())..]
+                    .iter()
+                    .map(|l| Lookup::clone(l))
+                    .collect(),
             )
         })
     })
@@ -7154,8 +7217,8 @@ fn note_lookup(
             // and a lookup they make again must be seen there, not only at
             // its first occurrence (#1502: `\pdffilesize` early, the same
             // file tested pages later). Other read-sets keep the first.
-            if log.keep_content || !log.lookups.contains(&l) {
-                log.lookups_mut().push(l);
+            if log.keep_content || !log.lookups.iter().any(|x| **x == l) {
+                log.push_lookup(l);
             }
             // The directory whose listing decides this lookup, as it was
             // the first time one depended on it (`host::Key::dirs`): the
@@ -7265,22 +7328,23 @@ fn note_file_timed(path: &str) {
     let read = READS.with(|r| {
         let mut b = r.borrow_mut();
         let log = b.as_mut()?;
-        if log.seen.contains(path) {
+        if log.seen().contains(path) {
             // Read again (a `.toc` at every \tableofcontents, a file \input
             // twice): an incremental journal lists every read, since a run
             // that converges keeps the old run's later reads (`crate::incr`
             // must know that the old future reads a file that changed).
             if log.keep_content {
-                if let Some(mut again) = log.files.iter().find(|f| f.path == path).cloned() {
+                if let Some(first) = log.files.iter().find(|f| f.path == path) {
+                    let mut again = FileRead::clone(first);
                     // (what it holds now, for a file the run wrote)
                     again.seen = written_by(log, path).then(|| content_hash(path)).flatten();
                     again.opens = opens_len();
-                    log.files_mut().push(again);
+                    log.push_file(again);
                 }
             }
             return None;
         }
-        std::sync::Arc::make_mut(&mut log.seen).insert(path.to_string());
+        log.mark_seen(path);
         // (one `stat` for the signature, the hash's identity and the open
         // that follows: `LAST_STAT`)
         let meta = crate::os::metadata_and_change_time(path);
@@ -7306,7 +7370,7 @@ fn note_file_timed(path: &str) {
         }
         let written_before = written_by(log, path);
         let read = content.clone().filter(|_| !written_before);
-        log.files_mut().push(FileRead {
+        log.push_file(FileRead {
             path: path.to_string(),
             hash,
             stat,
@@ -7361,10 +7425,10 @@ fn note_close(path: &str, consumed: u64) {
         let Some(first) = log.files.iter().find(|f| f.path == path) else {
             return;
         };
-        let mut e = first.clone();
+        let mut e = FileRead::clone(first);
         e.closed_at = Some(consumed);
         e.seen = None;
-        log.files_mut().push(e);
+        log.push_file(e);
     })
 }
 
@@ -7385,12 +7449,12 @@ pub fn note_whole_read(path: &str) {
         let Some(first) = log.files.iter().find(|f| f.path == path) else {
             return;
         };
-        let mut e = first.clone();
+        let mut e = FileRead::clone(first);
         e.closed_at = Some(u64::MAX);
         e.seen = None;
         e.stamp = None;
         e.size = None;
-        log.files_mut().push(e);
+        log.push_file(e);
     })
 }
 
@@ -7411,7 +7475,7 @@ pub fn note_size_read(path: &str) {
             .rev()
             .find(|f| f.path == path && f.closed_at == Some(u64::MAX))
         {
-            e.size = len;
+            std::sync::Arc::make_mut(e).size = len;
         }
     })
 }
@@ -7458,7 +7522,7 @@ pub fn note_stamp(path: &str, mtime: i64) {
             .rev()
             .find(|f| f.path == path && f.closed_at == Some(u64::MAX))
         {
-            e.stamp = Some(mtime);
+            std::sync::Arc::make_mut(e).stamp = Some(mtime);
         }
     })
 }
@@ -8508,7 +8572,7 @@ mod scratch_tests {
             shell_before: Some(std::sync::Arc::new(Default::default())),
             ..Default::default()
         };
-        log.lookups_mut().push(Lookup {
+        log.push_lookup(Lookup {
             name: "early-x-review-3".into(),
             format: Format::Tex,
             must_exist: None,

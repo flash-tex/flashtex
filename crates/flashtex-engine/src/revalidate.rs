@@ -72,8 +72,8 @@ pub struct Probe {
     /// The restart point's record (`P0`).
     pub p0: ExtRecord,
     /// The old run's journal from `P0` to `P1`: files, lookups, outputs.
-    pub old_files: Vec<system::FileRead>,
-    pub old_lookups: Vec<system::Lookup>,
+    pub old_files: Vec<Arc<system::FileRead>>,
+    pub old_lookups: Vec<Arc<system::Lookup>>,
     pub old_outputs: Vec<String>,
     /// The files the old run opens for output after `P1`.
     pub later_outputs: Vec<String>,
@@ -88,7 +88,7 @@ pub fn window_journal(j: &ReadLog, windows: &[(usize, usize)]) -> ReadLog {
     for &(from, to) in windows {
         let to = to.min(w.files.len());
         for f in w.files_mut()[from.min(to)..to].iter_mut() {
-            f.path = String::new();
+            Arc::make_mut(f).path = String::new();
         }
     }
     w
@@ -289,7 +289,7 @@ mod tests {
     fn the_window_is_left_out_and_the_rest_keeps_its_place() {
         let mut j = ReadLog::default();
         for p in ["a", "b", "c", "d"] {
-            j.files_mut().push(system::FileRead {
+            j.push_file(system::FileRead {
                 path: p.into(),
                 hash: [0, 0],
                 stat: Default::default(),
