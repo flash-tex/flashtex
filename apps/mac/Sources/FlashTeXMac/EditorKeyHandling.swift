@@ -198,7 +198,7 @@ extension SourceEditorView.Coordinator {
         tv.setSelectedRange(selection)
         let s = SourceEditorView.nativeText(of: tv)
         lastKnownText = s
-        if pushBinding { parent.text = s }
+        if pushBinding { shownText.wrappedValue = s }
         refreshBraceHighlight(tv)
     }
 }

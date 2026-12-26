@@ -1198,6 +1198,9 @@ extension ShellModel {
         }
     }
 
+    /// Whether `url` is the entry file open now.
+    private func isOpenEntry(_ url: URL) -> Bool { documentURL?.standardizedFileURL == url.standardizedFileURL }
+
     /// Replaces the project with `text` read from `url` (open or direct reload).
     /// Only a successful read consumes a discard decision: a failed open leaves
     /// the dirty buffer in place, not "discarded"; so does a discard whose
@@ -1211,7 +1214,7 @@ extension ShellModel {
         // The project's manifest is read before the engine session hears of
         // the new project (its mode depends on it: UnicodeFonts.swift).
         engineChoicePending = true
-        replaceProject(entryText: text, named: url.lastPathComponent)
+        replaceProject(entryText: text, named: url.lastPathComponent, sameFile: isOpenEntry(url))
         documentURL = url
         savedText = text
         noteVersion(url: url, text: text) // what it was before any edit made here (VersionHistorySheet.swift)
@@ -1237,7 +1240,7 @@ extension ShellModel {
             captureNote = "Current buffer has unsaved edits; save it before restoring the discarded buffer."
             return false
         }
-        replaceProject(entryText: kept.text, named: kept.url?.lastPathComponent ?? "main.tex")
+        replaceProject(entryText: kept.text, named: kept.url?.lastPathComponent ?? "main.tex", sameFile: kept.url.map(isOpenEntry) ?? false)
         documentURL = kept.url
         // "Saved" is whatever is on disk now, so the restored text stays dirty
         // (it differs from disk) and cannot be lost again silently. No file on
