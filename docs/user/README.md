@@ -95,7 +95,7 @@ preferences are kept.
    the **Problems** panel (⌘⇧M); click one to jump to its source, or use the
    *Fix…* button where a quick fix exists.
 
-4. **Navigate.** Click any word in the preview to select its source; put the
+4. **Navigate.** Click any word in the preview to go to it in the source; put the
    caret in the editor and the matching preview text is highlighted (⌘⇧J
    scrolls the preview to it). Zoom the preview with ⌘= / ⌘- and reset with
    ⌘9 (fit width) or ⌘0 (actual size).

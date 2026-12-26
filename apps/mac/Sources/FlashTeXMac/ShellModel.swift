@@ -17,9 +17,14 @@ final class ShellModel {
         var token = 0 // bump so the same range re-applies
         /// A command whose purpose is the selection (Select Environment).
         /// Every other one is a jump (a diagnostic, an outline row, reverse
-        /// sync, a restored tab): with vim on it leaves a caret at its start
-        /// in NORMAL mode, not a VISUAL selection that `u` would lowercase (#2718).
+        /// sync): `nsRange` is only shown, by a highlight that fades, and
+        /// nothing is selected, so the next key inserts instead of replacing.
         var selects = false
+        /// The user's own selection put back (a tab, Esc in a sheet). With vim
+        /// on it is a caret, not a VISUAL selection that `u` would lowercase (#2718).
+        var restores = false
+        /// Where a jump leaves the caret; nil: the start of `nsRange`.
+        var caret: Int?
         /// The app put the caret there by itself (a restored tab, Esc back
         /// from a sheet): a hidden editor stays hidden. Every other selection
         /// is a jump the user asked for, and shows the text (EditorVisibility.swift).
@@ -309,6 +314,17 @@ final class ShellModel {
     @ObservationIgnored private var problemsListPending = false
     static let problemsListInterval: Double = 0.5
 
+    /// The list shows the latest rows now, not at its next turn: an action on
+    /// a row is about to use them. Each group stays on the occurrence it
+    /// showed, which another compile may have numbered differently.
+    func showLatestProblems() {
+        let latest = engineV3Problems
+        guard problems !== latest else { return }
+        problemsPanel.carryOccurrences(from: problems, to: latest)
+        problemsLines = latest.lines(over: compiledDocuments)
+        problems = latest
+    }
+
     private func publishProblemsList() {
         let now = MonotonicClock.nowNs(), interval = UInt64(Self.problemsListInterval * 1e9)
         let latest = engineV3Problems
@@ -316,8 +332,7 @@ final class ShellModel {
         // At once after a quiet spell, and when the list empties or fills.
         if now &- problemsListAt >= interval || problems.diagnostics.isEmpty || latest.diagnostics.isEmpty {
             problemsListAt = now
-            problemsLines = latest.lines(over: compiledDocuments)
-            problems = latest
+            showLatestProblems()
             return
         }
         guard !problemsListPending else { return }
@@ -460,6 +475,20 @@ final class ShellModel {
     /// The revision a diagnostic's mechanical fix was computed against:
     /// "Fix…" and Tab apply it only while the editor is at that revision.
     var fixCompiledRevision: Int? { engineV3CompiledEditorRevision }
+
+    /// The text the rows' byte offsets in `path` are in. Not
+    /// `compiledDocuments`, which a DONE replaces before a long document's
+    /// rows are made: until then the rows are still an earlier compile's.
+    func problemsText(for path: String) -> String? { engineV3Problems.text(of: path) ?? compiledDocuments[path] }
+
+    /// Whether the rows' offsets in `path` are in the text the editor's
+    /// revision was compiled from (`fixCompiledRevision`): false between a
+    /// DONE and its rows, when an earlier compile's fix would edit the wrong
+    /// bytes. Read only once a fix is otherwise at hand: it compares the texts.
+    func problemsAreOfCompiledText(in path: String) -> Bool {
+        guard let compiled = compiledDocuments[path], let rows = engineV3Problems.text(of: path) else { return true }
+        return rows.sameBytes(as: compiled)
+    }
 
     /// What the editor marks (underlines, gutter, Error Lens, ⌘⇧]/[) are built
     /// from: the host's rows of the last completed compile as one result, with
@@ -605,7 +634,7 @@ final class ShellModel {
             markPlanCache = (engineV3MarksRevision, path, plan)
         }
         return EditorDiagnostics.report(for: source.result, resultID: source.id, path: path,
-                                        compiledText: compiledDocuments[path], currentText: currentText, plan: plan)
+                                        compiledText: problemsText(for: path), currentText: currentText, plan: plan)
     }
     @ObservationIgnored private var markPlanCache: (revision: Int, path: String, plan: EditorDiagnostics.PathPlan)?
     @ObservationIgnored private var editorMarksCache: (key: EditorMarksKey, report: EditorDiagnostics.Report)?
@@ -624,7 +653,8 @@ final class ShellModel {
         guard diags.indices.contains(diagnosticIndex) else { navigationNote = "No fix for this diagnostic."; return }
         let d = diags[diagnosticIndex]
         guard EditorDiagnostics.canApplyHelpReplacement(d, path: activePath, currentText: activeText,
-                                                        compiledRevision: fixCompiledRevision, editorRevision: editorRevision) else {
+                                                        compiledRevision: fixCompiledRevision, editorRevision: editorRevision),
+              problemsAreOfCompiledText(in: activePath) else {
             navigationNote = "No fix for this diagnostic."; return
         }
         let compiled = compiledDocuments[activePath] ?? activeText
@@ -672,7 +702,7 @@ final class ShellModel {
             at: caretByte, in: diagnostics, path: activePath,
             currentText: activeText, compiledRevision: fixCompiledRevision,
             editorRevision: editorRevision
-        ) else { return nil }
+        ), problemsAreOfCompiledText(in: activePath) else { return nil }
         return fix == dismissedCaretFix ? nil : fix
     }
 

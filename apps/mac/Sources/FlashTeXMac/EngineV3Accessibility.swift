@@ -327,11 +327,11 @@ extension EngineV3PageView: PreviewPageAXTarget, NSAccessibilityElementLoading {
         ax.setAccessibilityHelp("Page \(n), line \(line.number)")
         // The click a mouse user makes on the line's first glyph: reverse search.
         guard let first = line.words.first else { ax.setAccessibilityCustomActions([]); return }
-        let i = index, at = CGPoint(x: first.rect.midX, y: first.rect.midY)
+        let i = index, at = CGPoint(x: first.rect.minX + 0.1, y: first.rect.midY)
         ax.setAccessibilityCustomActions([
             NSAccessibilityCustomAction(name: PreviewAccessibility.goToSourceAction) { [weak self] in
                 guard let session = self?.owner?.session, let src = session.source(page: i, at: at) else { return false }
-                session.model?.navigateEngineV3(path: src.path, line: src.line, col: src.col)
+                session.model?.navigateEngineV3(path: src.path, line: src.line, col: src.col, click: session.clickedText(page: i, at: at))
                 return true
             },
         ])
