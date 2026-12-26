@@ -91,6 +91,8 @@ ap.add_argument('--key-text', default='x',
                      'commits it)')
 ap.add_argument('--at', default='end', help='end, mid, a fraction of the body, or a marker word in the text')
 ap.add_argument('--seed', type=int, default=1)
+ap.add_argument('--format', default='xelatex',
+                help='the format to ask for: pdflatex drives the pdfTeX host (flashtex-host) the same way, for a comparison')
 ap.add_argument('--kinds', default='replace,insert,delete')
 ap.add_argument('--verify', action='store_true')
 ap.add_argument('--out')
@@ -279,7 +281,7 @@ class Host:
         when the engine has written the first page that differs from it
         (`edited_ins`; callgrind's per-page dumps, `Callgrind`)."""
         self.n += 1
-        req = {'id': self.n, 'root': os.path.join(root, 'src'), 'main': main, 'format': 'xelatex',
+        req = {'id': self.n, 'root': os.path.join(root, 'src'), 'main': main, 'format': a.format,
                'shell_escape': 'default', 'output_dir': os.path.join(root, 'out')}
         if self.app:
             req['incremental'] = True
@@ -340,7 +342,7 @@ class Host:
         """A compile cancelled `ms` milliseconds after it is sent, with
         `between()` run just before the cancel: its DONE."""
         self.n += 1
-        req = {'id': self.n, 'root': os.path.join(root, 'src'), 'main': main, 'format': 'xelatex',
+        req = {'id': self.n, 'root': os.path.join(root, 'src'), 'main': main, 'format': a.format,
                'shell_escape': 'default', 'output_dir': os.path.join(root, 'out')}
         write_frame(self.s, 0x02, json.dumps(req))
         time.sleep(ms / 1e3)

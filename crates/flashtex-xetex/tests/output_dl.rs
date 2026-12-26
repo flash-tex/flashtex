@@ -219,3 +219,54 @@ fn pdf_mode_sends_the_borders_of_links() {
         pages[1].link_borders
     );
 }
+
+/// Lane fuzz-4: a form placed (`pdf:uxobj`) on a page before it is made
+/// (`pdf:bxobj` on a later page; tkz-tab's shadings) is sent empty with
+/// that page, and sent again once it is made: a run resumed after it was
+/// made sent it whole, and the edit fuzz found the compile that made it
+/// different from such a run.
+#[test]
+fn a_form_used_before_it_is_made_is_sent_again_once_made() {
+    let dir = std::env::temp_dir().join(format!("flashtex-xetex-outdl-res-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("t.tex"),
+        r#"\catcode`\{=1 \catcode`\}=2
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\shipout\hbox{\special{pdf:uxobj @f}}
+\shipout\hbox{\special{pdf:bxobj @f width 20bp height 10bp depth 0bp}\vrule width 10bp height 10bp depth 0bp\special{pdf:exobj}}
+\end
+"#,
+    )
+    .unwrap();
+    let dl = dir.join("t.dl3");
+    let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
+        .current_dir(&dir)
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .env("FLASHTEX_RESOLVER", "cwd")
+        .env("FLASHTEX_DISPLAY_LIST", &dl)
+        .args(["-ini", "-interaction=nonstopmode", "t.tex"])
+        .output()
+        .expect("run flashtex-xetex");
+    let log = std::fs::read_to_string(dir.join("t.log")).unwrap_or_default();
+    assert!(log.contains("[0] [0]"), "not two pages:\n{log}\n{out:?}");
+    let mut r = std::io::BufReader::new(std::fs::File::open(&dl).unwrap());
+    let mut forms = Vec::new();
+    while let Some((k, body)) = read_frame(&mut r).unwrap() {
+        if k == kind::FORM {
+            forms.push(Page::decode(StreamKind::Form, &body).unwrap());
+        }
+    }
+    let last = forms
+        .iter()
+        .rev()
+        .find(|f| f.index == 1)
+        .expect("form 1 sent");
+    assert!(
+        last.items.iter().any(|i| matches!(i, Item::Rule { .. })),
+        "form 1 was last sent empty: {forms:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

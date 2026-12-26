@@ -1313,13 +1313,18 @@ pub fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
 ///   (`imp::create_private_dir`), so the socket file inherits that DACL
 ///   from its first instant; it is then given its own protected DACL
 ///   ([`restrict_to_owner`]), renamed to `path`, and the directory removed.
-/// * Unix: `bind`, then mode 0600. Between the two the socket has the mode
-///   the umask leaves, which under the usual 022 already denies other
+/// * Unix: bound and listening at a fresh name beside `path`, made mode
+///   0600, then renamed to `path`. Before the rename the socket has the
+///   mode the umask leaves, which under the usual 022 already denies other
 ///   users the write permission `connect` needs; the Mac app puts it in
 ///   the per-user, mode-0700 `NSTemporaryDirectory()` besides.
 ///
-/// Either way a failure to restrict removes the socket: the caller never
-/// listens on one it could not restrict.
+/// Either way `path` appears only once the socket listens and is
+/// restricted, so a client that waits for the file and then connects is
+/// never refused (bound at `path` itself, it was there between `bind` and
+/// `listen`, and a test host under load refused its client). A failure to
+/// restrict removes the socket: the caller never listens on one it could
+/// not restrict.
 #[cfg(not(feature = "tex82"))]
 pub fn bind_owner_only(path: &Path) -> std::io::Result<flashtex_display_list::transport::Listener> {
     use flashtex_display_list::transport::Listener;
@@ -1351,10 +1356,31 @@ pub fn bind_owner_only(path: &Path) -> std::io::Result<flashtex_display_list::tr
     }
     #[cfg(not(windows))]
     {
-        let l = Listener::bind(path)?;
-        if let Err(e) = restrict_to_owner(path) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let name = format!(
+            ".s{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        );
+        let tmp = path.with_file_name(name);
+        let _ = std::fs::remove_file(&tmp);
+        let (l, at) = match Listener::bind(&tmp) {
+            Ok(l) => (l, tmp.as_path()),
+            // the fresh name too long for a socket address where `path`
+            // is not: bound at `path` itself, as before
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => (Listener::bind(path)?, path),
+            Err(e) => return Err(e),
+        };
+        let r = restrict_to_owner(at).and_then(|()| {
+            if at != path {
+                std::fs::rename(at, path)?;
+            }
+            Ok(())
+        });
+        if let Err(e) = r {
             drop(l);
-            let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(at);
             return Err(e);
         }
         Ok(l)
@@ -2330,6 +2356,40 @@ mod tests {
         drop(l);
         let _ = std::fs::remove_file(&p);
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// The socket file appears only once it listens, owner-only: a client
+    /// that connects the moment it sees the file is never refused (bound at
+    /// the path itself, the file was there before `listen`).
+    #[cfg(all(unix, not(feature = "tex82")))]
+    #[test]
+    fn bind_owner_only_listens_before_the_file_appears() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("ready");
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..300 {
+            let p = dir.join(format!("{i}.sock"));
+            // the first sight of the file, connected to at once
+            let watcher = {
+                let p = p.clone();
+                std::thread::spawn(move || loop {
+                    if let Ok(m) = std::fs::symlink_metadata(&p) {
+                        let c = std::os::unix::net::UnixStream::connect(&p);
+                        break (
+                            m.permissions().mode() & 0o777,
+                            c.map(drop).map_err(|e| e.to_string()),
+                        );
+                    }
+                    std::hint::spin_loop();
+                })
+            };
+            let l = super::bind_owner_only(&p).unwrap();
+            let seen = watcher.join().unwrap();
+            drop(l);
+            let _ = std::fs::remove_file(&p);
+            assert_eq!(seen, (0o600, Ok(())), "try {i}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Owner-only at its final path, connectable there after the rename

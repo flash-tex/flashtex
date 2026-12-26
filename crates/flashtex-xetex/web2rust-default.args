@@ -85,6 +85,15 @@
 # Every array subscript becomes crate::ix::U(...), as in the pdfTeX engine.
 --index-type crate::ix::U
 
+# web2c's texmfmem.h declares twohalves' B0 and B1 `short`, not quarterword:
+# TeX Live's xetex reads type, subtype, font and character sign-extended (a
+# character node's code of 32768 or more is negative, which `print` shows as
+# `???`; xetex.web's own cast_to_ushort undoes it where it needs the code).
+--signed-field two_halves.b0
+--signed-field two_halves.b1
+--signed-field memory_word.hh.b0
+--signed-field memory_word.hh.b1
+
 --stat                        # stat/tats null: statistics compiled in, as in web2c
 # glue_ratio stays xetex.web's `real`, a C double as in web2c's texmfmp.h.
 

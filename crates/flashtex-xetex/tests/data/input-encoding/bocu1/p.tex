@@ -1,0 +1,12 @@
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6 \endlinechar=-1
+\def\p#1{\ifx#1\relax\else\message{\number`#1}\expandafter\p\fi}
+\def\l{\readline1 to\x \ifeof1 \else\message{[\x]}\expandafter\p\x\relax\expandafter\l\fi}
+\immediate\write17{}
+\def\t#1#2{\message{â˜ƒâ˜ƒ#1â˜ƒâ˜ƒ}\XeTeXdefaultencoding "#1"\relax\openin1=#2\relax\XeTeXdefaultencoding "utf8"\relax\l\message{|}}
+\t{BOCU-1}{d0.dat}
+\t{csBOCU-1}{d0.dat}
+\t{ibm-1214}{d0.dat}
+\XeTeXinputencoding "BOCU-1"\relax
+¬½µÃÃ±·µË´ÐvOêÐm OöÅ ûLÔ?‹$®`
+¬µ¾´
+\end

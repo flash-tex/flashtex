@@ -101,6 +101,7 @@ enum CommandPaletteModel {
         case .projectFonts: model.projectFonts.present() // ProjectFonts.swift
         case .save: model.saveTexInteractive()
         case .saveAs: _ = model.saveTexAs()
+        case .close: (model.windows ?? .shared).closeCommand(in: NSApp.keyWindow) // ProjectWindows.swift
         case .showInFinder: model.showActiveDocumentInFinder() // RevealInFinder.swift
         case .compile: model.compileCommand()
         case .stopCompile: model.engineV3.stopCompile()
@@ -121,13 +122,13 @@ enum CommandPaletteModel {
         case .nearbyCompanion: openWindow(id: "nearby")
         case .restoreDiscardedBuffer: _ = model.restoreDiscardedBuffer()
         case .undo: NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
-        case .find: EditorFindAction.send(.showFindInterface)
-        case .findAndReplace: EditorFindAction.send(.showReplaceInterface)
+        case .find: EditorFindAction.send(.showFindInterface, showing: model)
+        case .findAndReplace: EditorFindAction.send(.showReplaceInterface, showing: model)
         case .findInProject: model.projectSearch.present() // ProjectSearchPanel.swift
-        case .findNext: EditorFindAction.send(.nextMatch)
-        case .findPrevious: EditorFindAction.send(.previousMatch)
+        case .findNext: EditorFindAction.send(.nextMatch, showing: model)
+        case .findPrevious: EditorFindAction.send(.previousMatch, showing: model)
         case .useSelectionForFind: EditorFindAction.send(.setSearchString)
-        case .jumpToSelection: EditorFindAction.centerSelection()
+        case .jumpToSelection: EditorFindAction.centerSelection(showing: model)
         case .duplicateLine: EditorLineCommandAction.duplicateBelow()
         case .duplicateLineUp: EditorLineCommandAction.duplicateAbove()
         case .moveLineUp: EditorLineCommandAction.moveUp()
@@ -145,11 +146,11 @@ enum CommandPaletteModel {
         case .goToSymbol: model.editorNavigation.symbolPickerShown = true
         case .goToLine: model.presentGoToLine()
         case .selectEnvironment: model.selectEnvironment()
-        case .wrapInEnvironment: model.editorNavigation.wrapShown = true
+        case .wrapInEnvironment: model.presentWrapInEnvironment()
         case .boldSelection: model.wrapSelectionBold()
         case .emphasizeSelection: model.wrapSelectionEmphasis()
         case .underlineSelection: model.wrapSelectionUnderline()
-        case .wrapInCommand: model.editorNavigation.wrapCommandShown = true
+        case .wrapInCommand: model.presentWrapInCommand()
         case .changeEnvironment: model.presentChangeEnvironment()
         case .editTable: model.presentTableEditor() // EditorTableEditor.swift
         case .texpandCommand: TeXpandCommandAction.run() // TeXpandPrompt.swift

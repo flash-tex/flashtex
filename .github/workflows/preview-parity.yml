@@ -220,6 +220,7 @@ jobs:
           set -o pipefail
           swift test --filter 'PreviewParityTests/(testEveryParityFixtureIsPixelIdenticalToThePDF|testCheckedInFixtureIsPixelIdenticalToThePDF|testGlyphsAreDrawnAtTheirOrigins|testScreenLayoutDrawsTheSamePixels)' \
             2>&1 | tee "$DL3/swift-test.log" | grep -vE '^\s*$' | tail -n 200
+          "$GITHUB_WORKSPACE/scripts/ci/swift-test-ran.sh" "$DL3/swift-test.log"
       - name: summary (per scale, fallback rate, fallback pages)
         if: always()
         run: |

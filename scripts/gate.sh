@@ -144,6 +144,19 @@ skip() { # skip <name> <why>
   bold "==> $1"; note "skipped: $2"; record "$1" SKIP 0 "$2"
 }
 
+# tool_missing <name> <why>: a step whose tool is not installed. Locally that
+# is a SKIP (install it and rerun). In CI it is a FAIL: every CI runner that
+# runs gate.sh installs rustfmt and clippy, so a missing one is a broken
+# runner, and a SKIP there let a merge group pass unformatted or unlinted
+# (#2116; the NixOS PC's runner toolchain once lacked rustfmt, 2026-10-06).
+tool_missing() {
+  if [[ -n "${GITHUB_ACTIONS:-}" ]] && (( ! LIST_ONLY )); then
+    bold "==> $1"; note "FAILED: $2 (CI runners must have it)"; record "$1" FAIL 0 "$2"
+  else
+    skip "$1" "$2"
+  fi
+}
+
 have() { command -v "$1" >/dev/null 2>&1; }
 
 # ---------------------------------------------------------------------------
@@ -677,17 +690,17 @@ case "$TIER" in
     # so an existing file passed unchecked (its base "failed" too) and a new
     # one failed as unformatted (the NixOS PC's runner toolchain, 2026-10-06).
     if rustfmt --version >/dev/null 2>&1; then step "rustfmt (changed files)" -- gate_fmt
-    else skip "rustfmt (changed files)" "rustfmt is not installed (rustup component add rustfmt)"; fi
+    else tool_missing "rustfmt (changed files)" "rustfmt is not installed (rustup component add rustfmt)"; fi
     if (( ROOT_MANIFEST )); then
       step "workspace check (root manifest changed)" -- gate_workspace_check
       if cargo clippy --version >/dev/null 2>&1; then
         step "clippy (workspace, root manifest changed)" -- gate_workspace_clippy
       else
-        skip "clippy (workspace, root manifest changed)" "clippy is not installed (rustup component add clippy)"
+        tool_missing "clippy (workspace, root manifest changed)" "clippy is not installed (rustup component add clippy)"
       fi
     fi
     if cargo clippy --version >/dev/null 2>&1; then step "clippy (changed crates)" -- gate_clippy
-    else skip "clippy (changed crates)" "clippy is not installed (rustup component add clippy)"; fi
+    else tool_missing "clippy (changed crates)" "clippy is not installed (rustup component add clippy)"; fi
     step "tests (changed crates)" -- gate_tests_touched
     # A here-string, not `printf | grep -q`: under pipefail the writer's
     # SIGPIPE would turn a hit into a miss.

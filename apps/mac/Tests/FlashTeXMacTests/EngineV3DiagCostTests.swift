@@ -98,6 +98,30 @@ final class EngineV3DiagCostTests: XCTestCase {
         XCTAssertEqual(s.warningCount, 0, "a superseded run's counts were applied")
     }
 
+    /// A run's errors as the host sends them, in one drain (typing in a
+    /// document with errors answers every key with its errors again): the
+    /// counts are made once at the drain's end, not again at each error. A
+    /// recount per error walked 200 errors 20,100 times on main per run.
+    func testADrainOfErrorsIsCountedOnce() async throws {
+        env.set("FLASHTEX_V3_DRAIN_MS", "10000") // one drain, however slow the machine
+        let model = ShellModel()
+        model.autoCompile = false
+        model.replaceProject(entryText: "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n", named: "main.tex")
+        model.engineV3Enabled = true
+        defer { model.engineV3Enabled = false }
+        let s = model.engineV3
+        let delivery: EngineV3Delivery = s.delivery
+        let n = 200
+        s.handle(.started(.object(["id": .int(1)])))
+        let visits0 = s.recountVisits
+        for k in 0 ..< n { delivery.post(.diag(try diag(id: 1, seq: k, error: true, line: k + 1)), connection: nil) }
+        let deadline = Date().addingTimeInterval(30)
+        while s.recountVisits == visits0 || delivery.drains == 0, Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(delivery.drains, 1)
+        XCTAssertEqual(s.recountVisits - visits0, n, "the drain's errors were recounted at each error")
+        XCTAssertEqual(s.errorCount + s.warningCount, n, "every error counted by the drain's end")
+    }
+
     /// A few DIAGs (a document's usual handful): each error is counted at
     /// once, before the run ends.
     func testAFewErrorsAreCountedAsTheyArrive() throws {

@@ -198,4 +198,29 @@ final class EngineV3ToolsTests: XCTestCase {
         try await waitUntil("the tools to settle") { s.toolsSettled && !s.compiling }
         XCTAssertNil(s.toolNote, "the tools ran: \(s.toolNote ?? "")")
     }
+
+    /// A BibTeX error stays in Problems once the compile that follows bibtex
+    /// is done. Under diag-v1 the host sends a tool's messages as DIAGs, which
+    /// went with the TeX rows of the compile in progress, so the follow-up
+    /// compile's start dropped them: the status line said "bibtex: errors"
+    /// over an empty Problems list.
+    func testABibtexErrorStaysInProblemsAfterTheFollowUpCompile() async throws {
+        let main = try project(quarantined: false)
+        let broken = Self.bib + "@article{broken, author = {A. Nobody}, title = {No comma here}\n  year = {2001}}\n"
+        try broken.write(to: main.deletingLastPathComponent().appendingPathComponent("refs.bib"), atomically: true, encoding: .utf8)
+        let model = try await started(main)
+        defer { model.engineV3.stop() }
+        let s = model.engineV3
+        try await waitUntil("the tools to settle") { s.toolsSettled && !s.compiling }
+        XCTAssertNotNil(s.toolNote, "bibtex reported its error in the status line")
+        // (the Problems list is made off the main thread: give it a moment)
+        func row() -> Bool { model.engineV3Problems.diagnostics.contains { $0.message.contains("expecting a `,' or a `}'") } }
+        let start = Date()
+        while !row(), Date().timeIntervalSince(start) < 5 { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertTrue(row(), "Problems: \(model.engineV3Problems.diagnostics.map(\.message))")
+        // BibTeX's own error: an error, never "pdfLaTeX would report an error here".
+        let bib = model.engineV3Problems.diagnostics.first { $0.message.contains("expecting") }
+        XCTAssertEqual(bib?.severity, .error, bib?.message ?? "")
+        XCTAssertFalse(bib?.message.contains("would report") ?? true, bib?.message ?? "")
+    }
 }

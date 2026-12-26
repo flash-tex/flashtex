@@ -3,7 +3,8 @@
 # fv.sh: launch, check, capture and stop an isolated FlashTeX Mac app instance for verification.
 #
 #   fv.sh build [--unicode]             build flashtex-host, the bridge, project-files and edit-ledger
-#                                       helpers and the app (release); --unicode adds flashtex-host-unicode
+#                                       helpers, the flashtex command line and the app (release);
+#                                       --unicode adds flashtex-host-unicode
 #   fv.sh launch [--doc PATH|demo|recovery] [--entry FILE] [--frame x,y,w,h] [--capture PAGES]
 #                [--keep-cache DIR] [--keep-project DIR]
 #                                       --entry: the file of a folder --doc to open, relative to it;
@@ -26,24 +27,33 @@
 #   live in that defaults domain, never in yours (tech.jay3332.flashtex.mac, FlashTeXMac). The wrapper
 #   claims no file types or URL schemes, so it never becomes the app that opens your .tex files.
 #   `stop` deletes its defaults domain. One instance at a time (they would share that domain).
+#   FV_NAME=Speed makes that a second app, "FlashTeX Speed", tech.jay3332.flashtex.speed in
+#   ~/.cache/flashtex-agents/verify-speed: one name per agent, so that agents working at the same
+#   time never drive, stop or reset each other's. Set it on every command of the run.
 #   CFFIXED_USER_HOME=<run>/home moves Application Support and Caches (snapshots, review history).
 #   FLASHTEX_V3_CACHE=<run>/cache is the engine's cache; FLASHTEX_KEYCHAIN_OFF=1 keeps it off the Keychain.
 #   FLASHTEX_NO_ACTIVATE=1: the window never takes keyboard focus from you.
 #   The document is a copy in <run>/project; your files are never opened.
 #
-# Paths: runs in ~/.cache/flashtex-agents/verify/runs/RUN, evidence in
+# Paths (FV_NAME unset): runs in ~/.cache/flashtex-agents/verify/runs/RUN, evidence in
 # ~/.cache/flashtex-agents/verify/evidence/RUN (kept by `stop`).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
-BASE="${FV_BASE:-$HOME/.cache/flashtex-agents/verify}"
+# FV_NAME (default Verify): one app copy per agent, "FlashTeX $FV_NAME" with its own bundle id,
+# settings, runs and window, so two agents never drive the same one. `mac` is the owner's app.
+NAME="${FV_NAME:-Verify}"
+SLUG="$(tr '[:upper:]' '[:lower:]' <<<"$NAME")"
+[[ "$SLUG" =~ ^[a-z0-9]+$ && "$SLUG" != mac ]] || { echo "fv.sh: FV_NAME must be letters and digits, and not 'mac'" >&2; exit 1; }
+DIR=verify; [[ "$SLUG" == verify ]] || DIR="verify-$SLUG"
+BASE="${FV_BASE:-$HOME/.cache/flashtex-agents/$DIR}"
 RUNS="$BASE/runs"
 EVID="$BASE/evidence"
 BUILT="$ROOT/apps/mac/.build/release/FlashTeXMac"
 HOST="$ROOT/target/release/flashtex-host"
 BRIDGE="$ROOT/target/release/flashtex-bridge"
-BUNDLE_ID="tech.jay3332.flashtex.verify"
-WRAP="$BASE/FlashTeX Verify.app"
+BUNDLE_ID="tech.jay3332.flashtex.$SLUG"
+WRAP="$BASE/FlashTeX $NAME.app"
 EXE="$WRAP/Contents/MacOS/FlashTeXMac"
 
 die() { echo "fv.sh: $*" >&2; exit 1; }
@@ -57,10 +67,13 @@ cmd_build() {
   [[ "${1:-}" == "--unicode" ]] && unicode=1
   # The helpers the shipped app bundles (make-app.sh), found by the app at <repo>/target/release:
   # without flashtex-project-files there is no flashtex.toml and no conflict check, without
-  # flashtex-edit-ledger no edit history.
+  # flashtex-edit-ledger no edit history. The `flashtex` command line runs File › Compare With…,
+  # Export Accessible PDF…, Export as Web Page or E-Book…, Package for Submission… and Check Before
+  # Submitting… (EngineV3.locateCLI finds it at <repo>/target/release/flashtex).
   (cd "$ROOT" && export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}" \
     && nice -n 10 cargo build --release -p flashtex-engine --bin flashtex-host \
-    && nice -n 10 cargo build --release -p flashtex-bridge -p flashtex-project-files -p flashtex-edit-ledger)
+    && nice -n 10 cargo build --release -p flashtex-bridge -p flashtex-project-files -p flashtex-edit-ledger \
+    && nice -n 10 cargo build --release -p flashtex-build --bin flashtex)
   # XeTeX documents (fontspec, xeCJK, flashtex.toml mode = "unicode") need the Unicode host, a
   # separate workspace with its own target directory; it takes a long first build, so it is opt-in.
   if (( unicode )); then
@@ -81,7 +94,7 @@ make_wrapper() {
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleExecutable</key><string>FlashTeXMac</string>
-  <key>CFBundleName</key><string>FlashTeX Verify</string>
+  <key>CFBundleName</key><string>FlashTeX $NAME</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.0.0</string>
   <key>CFBundleVersion</key><string>0</string>
@@ -165,7 +178,7 @@ cmd_launch() {
     FLASHTEX_ENGINE_V3=1 FLASHTEX_HOST="$HOST" FLASHTEX_POOL="$ROOT/crates/flashtex-engine/pdftex.pool"
     FLASHTEX_BRIDGE="$BRIDGE" FLASHTEX_REPO="$ROOT" FLASHTEX_OPEN="$open"
     FLASHTEX_V3_CACHE="$cache" CFFIXED_USER_HOME="$d/home" FLASHTEX_KEYCHAIN_OFF=1
-    FLASHTEX_INSTANCE="verify-$id" FLASHTEX_NO_ACTIVATE=1
+    FLASHTEX_INSTANCE="$SLUG-$id" FLASHTEX_NO_ACTIVATE=1
     FLASHTEX_LOG="$d/app.log" FLASHTEX_V3_LOG_DONE=1
   )
   [[ -n "$frame" ]] && env+=(FLASHTEX_WINDOW_FRAME="$frame")
@@ -286,6 +299,6 @@ case "$sub" in
   evidence) cmd_evidence "$@" ;;
   stop) cmd_stop "$@" ;;
   list) cmd_list ;;
-  -h|--help|"") sed -n '3,35p' "${BASH_SOURCE[0]}" ;;
+  -h|--help|"") sed -n '3,39p' "${BASH_SOURCE[0]}" ;;
   *) die "unknown command $sub (fv.sh --help)" ;;
 esac

@@ -158,6 +158,9 @@ struct E<'a> {
     total_division: bool,
     /// `--exact-abs` (main.rs): see `exact_abs`.
     exact_abs_on: bool,
+    /// `--signed-field` (main.rs): the packed-record fields, `RECORD.PATH`,
+    /// read sign-extended (`emit_packed`).
+    signed_fields: std::collections::BTreeSet<String>,
 }
 
 /// How a global is stored.
@@ -1980,6 +1983,7 @@ pub fn emit(
     translate: &[String],
     total_division: bool,
     exact_abs: bool,
+    signed_fields: &[String],
 ) -> Result<(), String> {
     for (n, _) in inline {
         if !p.routines.iter().any(|r| r.name == *n) {
@@ -1987,6 +1991,16 @@ pub fn emit(
         }
     }
     let lay = build_layout(p);
+    for f in signed_fields {
+        let known = lay.packed.values().any(|q| {
+            q.leaves
+                .iter()
+                .any(|l| l.bits == 16 && format!("{}.{}", q.name, l.path) == *f)
+        });
+        if !known {
+            return Err(format!("--signed-field: no 16-bit packed field {f}"));
+        }
+    }
     let mut sigs: HashMap<String, (Vec<Ty>, Option<Ty>)> = HashMap::new();
     for r in &p.routines {
         sigs.insert(
@@ -2060,6 +2074,7 @@ pub fn emit(
         used_views: std::cell::RefCell::new(std::collections::BTreeSet::new()),
         total_division,
         exact_abs_on: exact_abs,
+        signed_fields: signed_fields.iter().cloned().collect(),
     };
 
     // Array type aliases become `[T; N]`, so that an array of them can live
@@ -2747,10 +2762,18 @@ fn emit_packed(s: &mut String, q: &Packed, e: &E) {
             ),
         };
         let _ = set;
+        // `--signed-field`: a 16-bit field that the C build declares
+        // `short` (web2c's texmfmem.h gives `twohalves` `short B0, B1`) is
+        // read sign-extended; it is stored as the same 16 bits.
+        let signed = matches!(l.kind, Scalar::I32)
+            && l.bits == 16
+            && e.signed_fields.contains(&format!("{}.{}", q.name, l.path));
         let get = match l.kind {
             Scalar::I32 | Scalar::U8 => match narrow_load(l.bits, l.off, q.width) {
                 Some((ld, _)) if matches!(l.kind, Scalar::U8) => ld,
+                Some((ld, _)) if signed => format!("({ld}) as i16 as i32"),
                 Some((ld, _)) => format!("({ld}) as i32"),
+                None if signed => format!("((self.0 >> {}) & {mask}) as u16 as i16 as i32", l.off),
                 None => get,
             },
             _ => get,

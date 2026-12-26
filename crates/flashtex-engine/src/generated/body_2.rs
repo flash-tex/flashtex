@@ -1853,7 +1853,12 @@ impl Globals {
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
         while (((self.cur_input.loc_field == null) && (self.cur_input.index_field != v_template)) && (self.cur_input.index_field != output_text)) {
-            self.end_token_list();
+            {
+                if self.bm_rec_on {
+                    self.flashtex_bm_list_ended();
+                }
+                self.end_token_list();
+            }
         }
         self.dl_token_begin();
         p = self.get_avail();
@@ -4056,7 +4061,12 @@ impl Globals {
             }
             // §417
             while (((self.cur_input.loc_field == null) && (self.cur_input.index_field != v_template)) && (self.cur_input.index_field != output_text)) {
-                self.end_token_list();
+                {
+                    if self.bm_rec_on {
+                        self.flashtex_bm_list_ended();
+                    }
+                    self.end_token_list();
+                }
             }
             self.begin_token_list(ref_count, macro_);
             self.cur_input.name_field = self.warning_index;

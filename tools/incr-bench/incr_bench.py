@@ -341,8 +341,10 @@ def compare(tag, started, after_interrupt=False):
     REFRUNS[tag] = ref['<runs>']
     left = after_interrupt and FATAL in (ref.get(f'{a.doc}.log') or b'')
     bad = []
-    for ext in ('pdf', 'log', 'aux', 'out', 'toc'):
-        n = f'{a.doc}.{ext}'
+    # (and kpathsea's missfont.log: a line for each mktex script that made nothing, in every
+    # pass, which a run from a checkpoint notes too; not the other .log files, which `SKIP` leaves)
+    for ext in ('pdf', 'log', 'aux', 'out', 'toc', 'missfont'):
+        n = 'missfont.log' if ext == 'missfont' else f'{a.doc}.{ext}'
         if n in ref or n in got:
             if left and n not in ref and (ext != 'pdf' or got[n].rstrip().endswith(b'%%EOF')):
                 continue

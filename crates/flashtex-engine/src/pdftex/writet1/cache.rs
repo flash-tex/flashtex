@@ -23,6 +23,13 @@
 //! (`pdftex_warn`: a subr that does not end in `return`) goes to the log
 //! again. So a font from the cache is the font a run from scratch writes.
 //!
+//! A font the cache holds is not read again ([`kept`]): the program's hash
+//! comes from the file's identity (`crate::hashcache`, by which the
+//! read-sets take every file a run opens), so a keystroke on a late page
+//! no longer reads each font file of the document and hashes it (10 M
+//! instructions of *Infinite Descent* x2's keystroke, 4 M of a 1000-page
+//! article's).
+//!
 //! The cache is bounded by the performance mode (`set_limit`: 4 MB of fonts
 //! in Low Memory, 32 MB in Balanced, 128 MB in High Performance; the oldest
 //! go first) and is off with `FLASHTEX_T1_CACHE=0`.
@@ -37,8 +44,8 @@ use std::sync::Mutex;
 /// What [`subset::embed`] reads.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
+    /// `hash128` of the font program (its length is folded in).
     font: [u64; 2],
-    font_len: usize,
     slant: i32,
     extend: i32,
     subsetted: bool,
@@ -156,34 +163,67 @@ impl Host for Recording<'_> {
     }
 }
 
+impl Key {
+    /// The key of `job` on the font program whose hash is `font`.
+    fn of(font: [u64; 2], job: &Job) -> Key {
+        Key {
+            font,
+            slant: job.fm.slant,
+            extend: job.fm.extend,
+            subsetted: job.fm.is_subsetted(),
+            fontname: job.fd.fontname.clone(),
+            all_glyphs: job.fd.all_glyphs,
+            font_dim: job.fd.font_dim.iter().map(|d| (d.val, d.set)).collect(),
+            tx_tree: job.fd.tx_tree.clone(),
+            gl_tree: job.fd.gl_tree.clone(),
+            persist: job.persist.clone(),
+            fb_base: job.fb_base,
+        }
+    }
+}
+
+fn lookup(key: &Key) -> Option<Entry> {
+    let hit = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|c| c.map.get(key).cloned());
+    #[cfg(test)]
+    if hit.is_some() {
+        HITS.with(|h| h.set(h.get() + 1));
+    }
+    hit
+}
+
+/// A font the cache holds ([`kept`]).
+pub(super) struct Kept(Entry);
+
+/// The font `job` makes of the program in the file at `path`, when the
+/// cache holds it, without reading the file: the program's hash is
+/// `hashcache::hash_file`'s, kept while the file's identity is the one it
+/// was taken with (what `hash128` of the bytes `fs::read` gives is). `None`:
+/// read the file and [`embed`] it.
+pub(super) fn kept(path: &str, job: &Job) -> Option<Kept> {
+    if !enabled() {
+        return None;
+    }
+    let font = crate::hashcache::hash_file(path).ok()?;
+    lookup(&Key::of(font, job)).map(Kept)
+}
+
+/// A [`kept`] font, as [`embed`] gives it from the cache.
+pub(super) fn replay_kept(k: Kept, job: Job, host: &mut dyn Host) -> Embedded {
+    replay(k.0, job, host)
+}
+
 /// [`subset::embed`], from the cache when this process has embedded the
 /// same font program the same way before.
 pub(super) fn embed(font: &[u8], job: Job, host: &mut dyn Host) -> Result<Embedded> {
     if !enabled() {
         return subset::embed(font, job, host);
     }
-    let key = Key {
-        font: crate::persist::hash128(font),
-        font_len: font.len(),
-        slant: job.fm.slant,
-        extend: job.fm.extend,
-        subsetted: job.fm.is_subsetted(),
-        fontname: job.fd.fontname.clone(),
-        all_glyphs: job.fd.all_glyphs,
-        font_dim: job.fd.font_dim.iter().map(|d| (d.val, d.set)).collect(),
-        tx_tree: job.fd.tx_tree.clone(),
-        gl_tree: job.fd.gl_tree.clone(),
-        persist: job.persist.clone(),
-        fb_base: job.fb_base,
-    };
-    let hit = CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|c| c.map.get(&key).cloned());
-    if let Some(e) = hit {
-        #[cfg(test)]
-        HITS.with(|h| h.set(h.get() + 1));
+    let key = Key::of(crate::persist::hash128(font), &job);
+    if let Some(e) = lookup(&key) {
         return Ok(replay(e, job, host));
     }
     let Job {
@@ -487,6 +527,74 @@ mod tests {
         let (again, _) = go(true, at as i32, b"QWERTY");
         assert_eq!(hits(), h + 1, "a hit");
         assert_eq!(again, direct);
+    }
+
+    /// A font the cache holds is found by its file without reading it, and
+    /// replayed as a run makes it; once the file holds another program it
+    /// is not found.
+    #[test]
+    fn a_kept_font_is_found_by_its_file() {
+        let d = std::env::temp_dir().join(format!("flashtex-t1cache-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("test.pfa");
+        let path = p.to_str().unwrap();
+        std::fs::write(&p, super::super::subset::tests::pfa()).unwrap();
+        let go = |file: bool, glyphs: &[&str], tag: &[u8; 6]| -> Option<Out> {
+            let mut fm = FmEntry::new();
+            fm.typ = F_SUBSETTED | F_TYPE1;
+            let mut fd = FdEntry {
+                gl_tree: Some(glyphs.iter().map(|g| g.as_bytes().to_vec()).collect()),
+                ..Default::default()
+            };
+            let mut persist = Persist::default();
+            let mut host = TagHost::new(&[tag]);
+            let job = Job {
+                fm: &fm,
+                fd: &mut fd,
+                persist: &mut persist,
+                fb_base: 0,
+            };
+            let out = if file {
+                let k = kept(path, &job)?;
+                replay_kept(k, job, &mut host)
+            } else {
+                embed(&std::fs::read(&p).unwrap(), job, &mut host).unwrap()
+            };
+            Some(Out {
+                bytes: out.bytes,
+                lengths: (out.length1, out.length2),
+                fontname: fd.fontname,
+                subset_tag: fd.subset_tag,
+                font_dim: fd.font_dim.iter().map(|d| (d.val, d.set)).collect(),
+                gl_tree: fd.gl_tree,
+                builtin: fd.builtin_glyph_names,
+                persist: persist.last_arg_other_subr3,
+                calls: host.calls,
+            })
+        };
+        assert!(
+            go(true, &["A", "C"], b"AAAAAA").is_none(),
+            "not embedded yet"
+        );
+        let made = go(false, &["A", "C"], b"AAAAAA").unwrap();
+        let h = hits();
+        let again = go(true, &["A", "C"], b"QWERTY").expect("kept");
+        assert_eq!(hits(), h + 1);
+        let p0 = Persist::default().last_arg_other_subr3;
+        let direct = run(false, &["A", "C"], p0, &[b"QWERTY"]);
+        assert_eq!(again, direct);
+        assert_ne!(again.bytes, made.bytes, "the tag given now");
+        assert!(go(true, &["A"], b"AAAAAA").is_none(), "another glyph set");
+        // (another program: the font's clear part with another name)
+        let other = String::from_utf8(subset::tests::CLEAR.to_vec())
+            .unwrap()
+            .replace("/FontName /Test def", "/FontName /Tesu def");
+        std::fs::write(&p, subset::tests::pfa_with(other.as_bytes())).unwrap();
+        assert!(
+            go(true, &["A", "C"], b"AAAAAA").is_none(),
+            "the file changed"
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn find_bytes(hay: &[u8], needle: &[u8]) -> bool {

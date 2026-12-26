@@ -48,6 +48,13 @@ pub struct MapIndex {
 }
 
 impl FontMap {
+    /// The same map: the same file's lines and the same changes to them.
+    pub fn alike(&self, old: &FontMap) -> bool {
+        let FontMap { base, changed } = self;
+        (std::sync::Arc::ptr_eq(base, &old.base) || base.data == old.base.data)
+            && *changed == old.changed
+    }
+
     pub fn parse(data: &[u8]) -> FontMap {
         FontMap::from_vec(data.to_vec())
     }

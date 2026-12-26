@@ -75,7 +75,7 @@ the engine and how it shares one runtime and one engine interface with the pdfTe
 |---|---|---|
 | **S0** (done, #1489) | web2rust translates `xetex.web` into `crates/flashtex-xetex`; TFM fonts only; native fonts, TECkit, ICU, Graphite and pictures stubbed as "not found"; XDV for TFM text | P-T1 (box dumps + `\tracingall` log) and exit status equal to TeX Live 2026's `xetex -no-pdf` on the plain-TeX lockstep cases that need no pdfTeX primitive plus XeTeX-specific ones (target about 200); XeTeX's own tests (`xetex-*.test`) pass; XDV byte-identical after the two normalisations; pdftex.web's translation byte-identical (drift test). **Met: §4.** |
 | **S1** Native fonts in FlashTeX's runtime | The engine side of §3.1: the handle and state work of §4.7; `find_native_font`, `XeTeXFontInst`/`XeTeXLayoutInterface`'s metrics and shaping, native word nodes and their glyph-info arrays, `\XeTeXglyph*`, `\XeTeXfeature*`, `\XeTeXinterchartoks` classes, `define_native_font` and the glyph records in XDV; font lookup by file name (bundle, TeX Live, project) and by name through the platform-free index (§3.1); TECkit mappings (`mapping=tex-text`), input encodings and normalisation, `\XeTeXlinebreaklocale` | P-T1 + XDV equal to `xetex -no-pdf` (font path normalised, §4.7) on a native-font corpus: plain-TeX cases with OpenType fonts by file name (Latin Modern and TeX Gyre OTF from TeX Live), then by name, then `xelatex` documents with `fontspec` against `xelatex -no-pdf`; a test that fails when a pinned shaping or metrics library changes version; the pdfTeX engine's lockstep unchanged |
-| **S2** OpenType math, pictures, and output | OpenType math (`XeTeXOTMath.cpp`: the `MATH` table, variants, assemblies, kerns, `\Umath...` with OpenType fonts); pictures (`XeTeX_pic.c`: PNG, JPEG, BMP, PDF bounds, `\XeTeXpicfile`, `\XeTeXpdffile`); Graphite2 (no AAT, §3.1); the **output path of §3.2**: `ship_out` to `display-list-v3` (native glyph runs as `FONT.format: "opentype"`), and FlashTeX's PDF writer from the display list, with the `\special`s that the `xetex`/`xdvipdfmx` drivers of real packages emit | P-T1 + XDV equal on `unicode-math` documents (amsmath + unicode-math with Latin Modern Math, STIX Two, Libertinus Math) and on `\XeTeXpicfile`/`graphicx` documents; **PDF parity against `xelatex`'s PDF, visual and structural (§3.5), not byte-level**, on the same corpus plus hyperref, xcolor and TikZ documents |
+| **S2** OpenType math, pictures, and output | OpenType math (`XeTeXOTMath.cpp`: the `MATH` table, variants, assemblies, kerns, `\Umath...` with OpenType fonts); pictures (`XeTeX_pic.c`: PNG, JPEG, BMP, PDF bounds, `\XeTeXpicfile`, `\XeTeXpdffile`); Graphite2 (AAT through Core Text on macOS, §3.1); the **output path of §3.2**: `ship_out` to `display-list-v3` (native glyph runs as `FONT.format: "opentype"`), and FlashTeX's PDF writer from the display list, with the `\special`s that the `xetex`/`xdvipdfmx` drivers of real packages emit | P-T1 + XDV equal on `unicode-math` documents (amsmath + unicode-math with Latin Modern Math, STIX Two, Libertinus Math) and on `\XeTeXpicfile`/`graphicx` documents; **PDF parity against `xelatex`'s PDF, visual and structural (§3.5), not byte-level**, on the same corpus plus hyperref, xcolor and TikZ documents |
 | **S3** Shared runtime, Unicode binary, product integration | §3.3: a shared runtime crate and one FlashTeX engine trait over both translated engines, **two binaries (`flashtex-host` for Classic, `flashtex-host-unicode` for Unicode), the mode chosen per document, a switch starting the other binary**; the incremental system (§5 of DESIGN.md) for Unicode-mode documents (checkpoints include the handle tables, §4.7); the `xelatex` format built by FlashTeX from `latex.ltx` (D12, §3.4); the no-TeX-Live bundle's Unicode-mode files; the preview and Export/Print through the host | The S1 and S2 corpora at P-T1/XDV in the host, incremental (edit replay equal to a cold run); PDF parity (§3.5) on the same corpora in the host; a no-TeX-Live gate (bundle only, no TeX Live on the machine) for Unicode mode; DESIGN.md §1.2's latency targets for Unicode-mode documents; each binary's size, start-up and memory measured (§3.3); `flashtex-host` unchanged after the runtime split: P-T1 lockstep, P-T2, the web2rust drift test, and its size and start-up |
 
 ### 3.1 Fonts and shaping in FlashTeX's runtime (S1)
@@ -111,12 +111,19 @@ the engine and how it shares one runtime and one engine interface with the pdfTe
   resources of the display list and the PDF writer are shared with the
   Classic and Modern modes (the engine-modes proposal). Shaping stays per
   mode: Unicode mode shapes exactly as XeTeX does, with the pinned HarfBuzz.
-- **Out of scope: AAT-only fonts** (Commander ruling, 2026-10-04). XeTeX
-  shapes them through Core Text on macOS; FlashTeX takes no Core Text
-  dependency, so a font with AAT tables and no OpenType layout is shaped by
-  HarfBuzz as any other font, and where that differs from `xelatex` on macOS
-  the difference is documented, not fixed. Vendoring HarfBuzz, FreeType and
-  ICU is not shipping a separate TeX: they are libraries.
+- **AAT fonts through Core Text on macOS** (2026-12-25, replacing the
+  Commander's 2026-10-04 ruling that left them to HarfBuzz). XeTeX on macOS
+  lays out a font found by name with AAT when `/AAT` asks for it or when the
+  font has no `GSUB` or `GPOS` table (Times, Menlo, Helvetica Neue, Courier,
+  Hoefler Text and other system fonts), through Core Text. The port does the
+  same with the same Core Text calls (`crates/flashtex-xetex/src/native/aat.rs`,
+  a port of `XeTeX_mac.c`): Core Text is the system's, not a vendored copy,
+  so the output matches `xelatex` on the same Mac. Elsewhere such a font is
+  shaped by HarfBuzz as any other font. The 14 documents of the TL 2026
+  xelatex set that differed only by this became equal; the gate is
+  `crates/flashtex-xetex/tests/aat_oracle.rs` on a hosted Mac. Vendoring
+  HarfBuzz, FreeType and ICU is not shipping a separate TeX: they are
+  libraries.
 - **Licensing (§3 of DESIGN.md; a belief until the §3 legal review):**
   HarfBuzz (MIT), FreeType (FTL), ICU (Unicode licence) and the font index
   (MIT) can live on the MIT side and so be shared with the Typst host; TECkit

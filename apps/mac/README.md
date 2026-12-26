@@ -135,7 +135,7 @@ under `Contents/Resources/texmf/…`:
   document and unsaved edits. Tests: `ProjectScaffoldTests`.
 - Preview: the engine-v3 pane (`EngineV3Preview.swift`) draws the engine's
   display list exactly as Core Graphics draws the engine's PDF; clicking a
-  glyph selects the source character it came from; see
+  glyph puts the caret at the source character it came from; see
   [docs/engine-v3-preview.md](docs/engine-v3-preview.md).
 - Navigation converts the contract's zero-based end-exclusive UTF-8 byte offsets to
   a UTF-16 `NSRange` (`String.nsRange(utf8Bytes:)`). Offsets that are out of range,
@@ -726,13 +726,13 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 - **Go to Matching** (⌘⇧D): from `\ref{X}`-style commands to `\label{X}`; from
   `\label{X}` to its references in turn (wrapping); `\begin{X}` ↔ `\end{X}` with
   same-name nesting. Pure functions over the current buffer with byte-exact
-  ranges converted to UTF-16 for the selection; misses are explained in the footer.
+  ranges converted to UTF-16 for the editor; misses are explained in the footer.
 - **Next / Previous Diagnostic** (⌘⇧] / ⌘⇧[): cycles (wrapping) through the
   result's diagnostics that have a source in the active document, ordered by
   their position in the current buffer. Each jump goes through
   `ShellModel.navigate(to:expectedText:)`, so a diagnostic whose span overlaps an
   edit made since the compile is refused with "recompile to navigate" rather
-  than selected on the wrong text; the others stay reachable. Diagnostics with
+  than taken to the wrong text; the others stay reachable. Diagnostics with
   null `source` are skipped and counted in the footer note.
 - **Reveal Caret in Preview** (⌘⇧J): forward search — the engine-v3 pane
   scrolls to the caret's glyph and flashes it (the engine's source map,
@@ -758,6 +758,7 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | File > Move To… | Move file: the active document into another folder of the project (also "Move to…" in a project row's context menu; dragging a row onto another row moves it into that row's folder, onto the tree's empty space to the project root). Every `\input`/`\include`/`\includegraphics`/`\bibliography`/`\addbibresource`/`\lstinputlisting` that resolved to the file is rewritten to the new rooted path — one undoable edit per open document (⌘Z there), closed documents of the include tree on disk; refused for the entry document, with unsaved edits, or onto an existing file |
 | File > Project Fonts… | Project fonts sheet: the manifest's `[fonts]` table as four rows (Text, Math, Sans, Mono), each a searchable picker over the installed families the engine's index finds (Math lists the families with an OpenType MATH table) with a sample line in that family and "Class default" first; Apply writes the table into `flashtex.toml` (created from the template when absent; "Class default" everywhere without a manifest writes nothing) and the preview recompiles. The document's own `\setmainfont`/`\setmathfont`/`\setsansfont`/`\setmonofont` still win |
 | ⌘S / ⌘⇧S | Save / Save As… (UTF-8; header shows "— edited" when dirty) |
+| ⌘W | Close the active tab; with only the entry document open, close the window (File › Close Window closes the window whatever tabs are open) |
 | ⌘⌥R | Show in Finder: the active document's file, selected (also "Reveal in Finder" in a sidebar row's context menu; right-click the project tree's empty space for "Reveal Project in Finder") |
 | Edit > Restore Discarded Buffer | Brings back the unsaved text replaced by a "Discard" decision when opening another file |
 | ⌘B | Compile now (and restart the engine after it stopped; with auto-compile on, edits also compile as they are typed) |
@@ -834,7 +835,7 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌘⌥] / ⌘⌥[ | Next / previous occurrence within the diagnostics panel's selected group (wrapping; the row reads "k of n") |
 | ⌘⌥C | Copy diagnostics as text (`path:line: error/warning: message` lines for the selected row, all when none; ⌘C while the list has the keyboard) |
 | ⌘⇧J | Reveal caret in preview (scrolls the preview to the caret's glyph and flashes it) |
-| Click preview text | Select its source (UTF-8 span → UTF-16; refused if edited since compile) |
+| Click preview text | Go to its source: the caret lands beside the clicked letter, nothing selected (UTF-8 span → UTF-16; refused if edited since compile) |
 | Help > FlashTeX Accessibility Help | Help window: focus order, what VoiceOver reads in each pane, every command above |
 
 ## Editor keys

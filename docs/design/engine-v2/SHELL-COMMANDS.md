@@ -14,6 +14,8 @@ they land.
 | Outputs a command removed; scratch files in the output directory | #2848 | open | `0d4e56d547` |
 | A restore refuses a checkpoint whose files a later command changed | #2875 | open | `74c50f4355` |
 | The same check for subfolders and pipes | #2877 | open, stacked on #2875 | `9106926c14` |
+| A restore refuses a checkpoint after an earlier compile's command (§7) | lane incr-audit | 2026-12-25 | this PR |
+| A command whose inputs the run changed after it runs again (§8) | lane incr-audit-2 | 2026-12-26 | stacked on §7 |
 
 ## 1. Terms
 
@@ -424,6 +426,7 @@ them.
 | latexminted replay (§3) | no: the command stays a barrier | no | `FLASHTEX_SHELL_REPLAY=off` |
 | Removed outputs (§4) | no | yes: a file a command removed may be absent at a restore | none |
 | Restore file checks (§5) | no | yes: a checkpoint may be refused | none |
+| Earlier compiles' commands (§7) | no | yes: a checkpoint after one may be refused | none |
 
 On a minted document the last three meet: #2848 makes the edits incremental at all, #2857 makes
 the two commands before the first block cheap, and #2875/#2877 make restores across them
@@ -434,3 +437,94 @@ main + #2848 + #2857, plus #2875 for #2877). After each edit the held pages and 
 must equal a fresh host's, and the exported PDF must match `latexmk -pdf` from TeX Live
 2026 at DESIGN.md §1.1's P-T2 tier (the same font subsets and content streams after qpdf
 normalisation and object renumbering).
+
+## 7. A restore refuses a checkpoint after an earlier compile's command (lane incr-audit)
+
+### What was wrong
+
+A command reads files no journal lists: bibtex reads the `.bib`, a pipe reads whatever its
+program reads. The convergence test treated a command as a barrier (§1), and the
+preamble's commands made S₀ fail its key (`host::Key::check_fresh`). A restart point after a
+command in the body was still accepted: the new run kept what the command did in the old
+run. With no edit at all, the compile answered `unchanged`. A run from scratch runs the
+command again on the files as they are now. Repro (`tests/incremental.rs`,
+`a_write18_of_an_earlier_compile_runs_again`): page 2 runs `\immediate\write18{bibtex
+refs-job}` on an `.aux` of the project's, page 4 inputs `refs-job.bbl`, and only `refs.bib`
+is edited. The host kept the old `.bbl` and the old PDF.
+
+### The rule
+
+`system::stale_command_before(n)` returns the first of a checkpoint's first `n` external
+effects that matches all of these:
+- an earlier compile ran it: its `seq` is below the count `system::commands_stale_now` took
+  when the current `Session::compile` began;
+- it is a `write18`, `pipe-in` or `pipe-out`;
+- it is not shown to give what it gave then.
+
+`checkpoint::unrestorable` refuses a checkpoint after such a command, so
+`Globals::restorable`, every restart-point search and every restore refuse it, and the
+restart walks back to before the command, or the compile runs from scratch. The
+`unchanged` early return asks the same question of the whole run.
+
+Shown to give the same:
+- the in-process makeindex (§2), when its style lookups, its reads and its readability
+  checks are the same now, except for files the run had opened for output before the
+  command (such as an `.idx` closed just before it): a checkpoint after the command has the
+  same prefix of them. A file the run writes only after the command is compared (§8);
+- minted's kept `latexminted` subcommands (§3, `shellmemo::kept`), when what they read that
+  the run does not write before them is the same (`shellmemo::inputs_key`, kept with the
+  effect at the run): the working directory, the environment, the ids, the roots, the
+  `.latexminted_config` files, the program, and `config`'s data file unless the run wrote it
+  before the command. The other `*.minted` files are not read: `config` removes them, and
+  `cleanconfig` and `cleantemp` only remove.
+
+The clock reads and mktex's font files are left alone. A run from scratch reads another
+clock, and the journal lists the read of a made font.
+
+### What it costs
+
+A document whose body runs a command that is not exempt never answers `unchanged`. Each
+compile restarts before the command's page and runs the command again, as a run from
+scratch does. A `latexminted highlight` runs only on a cache miss. Once its block is in the
+cache, the next compile that restarts before it runs no command, and later compiles are free
+again. The XeTeX resident host already refused every page checkpoint after a command
+(`restart_page`).
+
+## 8. A command whose inputs the run changed after it runs again (lane incr-audit-2)
+
+### What was wrong
+
+§7 refuses a restore past an earlier compile's command whose inputs changed, but only at the
+start of a compile. Within one compile, a command may read a file the run writes only on a
+later page: makeindex reads an `.idx` that a later `\openout` truncates and writes again, or
+a `cp`/`bibtex` reads such a file. The command reads what the run before left there. An edit
+between the two changes what the later page writes, and a run from scratch on what the compile
+left runs the command again on it (latexmk's next run). The compile ended after one pass, with
+the command's result for the old file. The fuzz lane's shell-files document and
+`tests/incremental.rs` `a_command_reading_a_file_a_later_page_writes_runs_again` (makeindex
+on `other.idx`, bibtex on `refs-job.aux`) show it.
+
+### The rule
+
+At the end of each pass (`incr::Session::dirty`), `system::command_input_moved` looks at every
+command of the run:
+- a memoised makeindex: a file it read that the run had not opened for output before it and
+  that holds other bytes now (`tool_inputs_changed`);
+- a command whose reads are not known (not memoised, not a kept `latexminted`): each text
+  file the run first opened for output after it (`ExternalEffect::held`, noted at
+  `open_output_file` with the hash of what the file held just before that open) that holds
+  other bytes at the end. The PDF, DVI, format and `.log` are not noted.
+- a kept `latexminted` reads nothing the run writes after it.
+
+If one is found, the pass is not the last: `commands_stale_now` marks the compile's commands
+stale, and the next pass restarts before the command and runs it again, as the scratch chain's
+next run does.
+
+Not covered: an unknown command that reads a file a later *command* changes (the effects keep
+only stamps of those).
+
+### What it costs
+
+A pass more where a command's input changed in the run, which the scratch chain also pays. A
+document whose commands read only files written before them pays nothing; the check hashes
+the noted files once per pass.

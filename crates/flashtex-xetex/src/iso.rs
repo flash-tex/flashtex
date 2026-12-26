@@ -536,6 +536,25 @@ pub struct Iso<'a, O: Space, N: Space> {
     /// the same address in both states is paired without a cover
     /// (`chain_from`), since only differing words are looked up in it.
     equal_tokens: bool,
+    /// The convergence test: the chunks where the two states may differ,
+    /// by chunk (those either run wrote since the restore target, and the
+    /// overlay's). Elsewhere both states hold the same words.
+    differ: Option<Vec<u64>>,
+    /// Its first walk ([`EqtbScan::bodies`]): the macro bodies of the
+    /// target's `eqtb` entries that lie wholly in chunks the two states
+    /// share are not followed.
+    skip_bodies: bool,
+    /// Bodies not followed.
+    skipped: usize,
+    /// A node in a shared chunk was paired with another node than itself:
+    /// where the walk found the states the same, a body not followed could
+    /// have shown them different, so the walk is made again in full.
+    skip_doubt: bool,
+    /// A pointer checked after the walk found no partner: a body not
+    /// followed could explain it, so the walk is made again in full. (Any
+    /// other difference a walk finds stands: not following a body only
+    /// leaves out pairs, and the words it compares are compared the same.)
+    skip_unpaired: bool,
 }
 
 /// The hasher of the relocation map (`Iso::fwd`, keyed by `mem` address,
@@ -617,6 +636,11 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             scratch_heads_dead: false,
             dormant: -1,
             equal_tokens: false,
+            differ: None,
+            skip_bodies: false,
+            skipped: 0,
+            skip_doubt: false,
+            skip_unpaired: false,
             stop: None,
             side_written: None,
             side_later: Vec::new(),
@@ -652,10 +676,53 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
         set(&mut self.head_o, a);
         set(&mut self.head_n, b);
         if a != b {
+            // (a body not followed holds only cells of shared chunks, each
+            // paired with itself)
+            if self.skip_bodies && (self.shared(a) || self.shared(b)) {
+                self.skip_doubt = true;
+            }
             self.fwd.insert(a, b);
         }
         self.nodes += 1;
         Some(true)
+    }
+
+    /// Whether `mem` cell `p` lies in a chunk the two states share
+    /// ([`Iso::differ`]).
+    fn shared(&self, p: i32) -> bool {
+        self.shared_chunk((self.n.l.mem + p as usize * 8) >> CHUNK_SHIFT)
+    }
+
+    /// Whether chunk `c` is one the two states share ([`Iso::differ`]).
+    fn shared_chunk(&self, c: usize) -> bool {
+        self.differ
+            .as_ref()
+            .is_some_and(|bits| bits.get(c >> 6).is_some_and(|w| w >> (c & 63) & 1 == 0))
+    }
+
+    /// The chunks the token list at `a` (its reference count, then its
+    /// tokens) lies in, read in the live state, if every one is shared
+    /// ([`Iso::shared`]); else the first that is not (or `u32::MAX`).
+    fn shared_body(&self, a: i32) -> Result<Box<[u32]>, u32> {
+        let mut cs: Vec<u32> = vec![];
+        let (mut q, mut steps) = (a, 0usize);
+        while q != NULL {
+            if !Self::in_mem(q) || steps > 1 << 22 {
+                return Err(u32::MAX);
+            }
+            let c = ((self.n.l.mem + q as usize * 8) >> CHUNK_SHIFT) as u32;
+            if cs.last() != Some(&c) {
+                if !self.shared_chunk(c as usize) {
+                    return Err(c);
+                }
+                cs.push(c);
+            }
+            q = rh(self.n.mem(q));
+            steps += 1;
+        }
+        cs.sort_unstable();
+        cs.dedup();
+        Ok(cs.into_boxed_slice())
     }
 
     fn partner(&self, a: i32) -> Option<i32> {
@@ -1161,8 +1228,10 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             // the same successor, without covering the cell -- only a
             // differing word needs a cover, `bad_mem`, and this one is not)
             if self.equal_tokens && a == b && self.watch != a && Self::in_mem(a) {
-                let x = self.o.mem(a);
-                if x == self.n.mem(a) {
+                // (in a chunk the states share the words are the same: O's
+                // is not read)
+                let x = self.n.mem(a);
+                if self.shared(a) || x == self.o.mem(a) {
                     if bit(&self.head_o, a) {
                         if self.fwd.contains_key(&a) {
                             fail!(self, "token {a}/{b} paired inconsistently");
@@ -1903,14 +1972,31 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
         // defined since) before the thousands of macro bodies the two
         // states share. Whether it succeeds does not depend on its order
         // (`roots`).
-        for &p in scan.pointers {
+        // (the first walk of a convergence test: a macro body that lies
+        // wholly in shared chunks is not followed, [`EqtbScan::bodies`])
+        let mut bodies = scan
+            .bodies
+            .filter(|_| self.skip_bodies)
+            .map(|b| b.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Some(b) = bodies.as_mut() {
+            if b.0 != self.n.l.mem || b.1.len() != scan.pointers.len() {
+                **b = (self.n.l.mem, vec![Body::Unread; scan.pointers.len()]);
+            }
+        }
+        for (k, &p) in scan.pointers.iter().enumerate() {
             if in_range(p) && !bit(scan.written_bits, chunk_of(p) as i32) {
+                if let Some(b) = bodies.as_mut() {
+                    if self.skip_body(&mut b.1[k], p) {
+                        continue;
+                    }
+                }
                 self.eqtb_at(p);
                 if self.err.is_some() {
                     return;
                 }
             }
         }
+        drop(bodies);
         for &c in scan.written {
             let lo = (c as usize) << CHUNK_SHIFT;
             let hi = lo + CHUNK_BYTES;
@@ -1936,6 +2022,34 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             }
         }
         let _ = (GLUE_BASE, LOCAL_BASE);
+    }
+
+    /// Whether `eqtb` entry `p` is a macro the same in both states whose
+    /// body lies wholly in shared chunks, not followed ([`EqtbScan::bodies`]);
+    /// `body` is what an earlier test found for the entry.
+    fn skip_body(&mut self, body: &mut Body, p: i32) -> bool {
+        let x = self.o.eqtb(p);
+        if x != self.n.eqtb(p) || !(CALL..=LONG_OUTER_CALL).contains(&b0(x)) {
+            return false;
+        }
+        let a = rh(x);
+        let kept = match body {
+            Body::Shared(h, cs) if *h == a => cs.iter().all(|&c| self.shared_chunk(c as usize)),
+            // (still through a chunk where the states may differ)
+            Body::Not(h, c) if *h == a && !self.shared_chunk(*c as usize) => false,
+            _ => match self.shared_body(a) {
+                Ok(cs) => {
+                    *body = Body::Shared(a, cs);
+                    true
+                }
+                Err(c) => {
+                    *body = Body::Not(a, c);
+                    false
+                }
+            },
+        };
+        self.skipped += kept as usize;
+        kept
     }
 
     /// One `eqtb` entry below `int_base` (or above `eqtb_size`).
@@ -2315,6 +2429,8 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                     // not reached by the walk: only the same address in both
                     // states is safe, and only for a static head
                     if !(a == b && (a >= HI_MEM_STAT_MIN || a <= LO_MEM_STAT_MAX)) {
+                        // (perhaps into a body not followed)
+                        self.skip_unpaired = true;
                         fail!(self, "{what}: {a}/{b} points at nothing the walk reached");
                     }
                 }
@@ -2324,6 +2440,7 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
         for (a, b) in fields {
             let ok = (1..=5).any(|k| self.partner(a - k) == Some(b - k));
             if !ok {
+                self.skip_unpaired = true;
                 fail!(self, "a saved math field {a}/{b} is not in paired noads");
             }
         }
@@ -2349,6 +2466,39 @@ pub struct EqtbScan<'a> {
     pub written: &'a [u32],
     pub written_bits: &'a [u64],
     pub pointers: &'a [i32],
+    /// The macro bodies of `pointers` as the target has them, as far as
+    /// known ([`Bodies`]); `None`: every body is followed.
+    pub bodies: Option<&'a Bodies>,
+}
+
+/// The macro bodies of a restore target's `eqtb` entries ([`eqtb_pointers`],
+/// by index) the convergence tests from it read (and where `mem` lay in the
+/// arena then). A body read in the live state wholly in chunks neither run wrote
+/// since the target is the target's, so it is kept for every later test
+/// from that target (a checkpoint does not change): while those chunks are
+/// still shared, the body at that cell is the same.
+///
+/// A convergence test's first walk does not follow a body that still lies
+/// wholly in chunks the two states share: there both states hold the same
+/// words, so the walk would pair each of its cells with itself. Nothing is
+/// lost by not marking those pairs as long as no other pair takes one of
+/// those cells, and no pointer checked after the walk needs one: the walk
+/// notes any pair of two different cells where one lies in a shared chunk
+/// (`Iso::skip_doubt`: if it found the states the same) and any such
+/// pointer without a partner (`Iso::skip_unpaired`), and then walks again
+/// following every body. The bodies' cells are in no differing word, so the
+/// cover check does not need them.
+pub type Bodies = std::sync::Mutex<(usize, Vec<Body>)>;
+
+/// What a convergence test found for one `eqtb` entry's macro body
+/// ([`Bodies`]): by its first cell, the chunks it lies in, or one chunk
+/// that was not shared then (only a hint: read again once it is).
+#[derive(Clone, Default)]
+pub enum Body {
+    #[default]
+    Unread,
+    Shared(i32, Box<[u32]>),
+    Not(i32, u32),
 }
 
 /// The `eqtb` entries of the live state that point into `mem`
@@ -2472,22 +2622,57 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
             hi_mem_min: hn,
             ..n
         };
-        let mut w = Iso::new(o, n);
-        w.hyph_len = hyph_len;
-        w.glyphs = host.glyphs;
-        w.side_eq = host.side_eq;
-        w.eqtb_scan = host.eqtb_scan;
-        w.scratch_heads_dead = true;
-        w.equal_tokens = true;
-        w.dormant = host.dormant;
-        w.stop = Some(stop);
         let mut fetch = None;
+        let mut side_written = None;
         if let Some(sd) = side {
-            w.side_written = Some(sd.written);
+            side_written = Some(sd.written);
             fetch = Some(sd.fetch);
         }
-        w.roots();
-        w.finish();
+        // (the chunks where the states may differ: [`EqtbScan::bodies`])
+        let differ = host.eqtb_scan.filter(|s| s.bodies.is_some()).and_then(|s| {
+            let mut bits = s.written_bits.to_vec();
+            for &c in host.overlay.map_or(&[][..], |o| &o.chunks[..]) {
+                *bits.get_mut(c >> 6)? |= 1 << (c & 63);
+            }
+            Some(bits)
+        });
+        let mut skip = differ.is_some();
+        let w = loop {
+            let mut w = Iso::new(St { ..o }, St { ..n });
+            w.hyph_len = hyph_len;
+            w.glyphs = host.glyphs;
+            w.side_eq = host.side_eq;
+            w.eqtb_scan = host.eqtb_scan;
+            w.scratch_heads_dead = true;
+            w.equal_tokens = true;
+            w.dormant = host.dormant;
+            w.stop = Some(&mut *stop);
+            w.side_written = side_written;
+            w.differ = differ.clone();
+            w.skip_bodies = std::mem::take(&mut skip);
+            w.roots();
+            w.finish();
+            // (bodies not followed, and something they could explain: in
+            // full)
+            let again = match &w.err {
+                None => w.skip_doubt,
+                Some(e) => w.skip_unpaired && e != STOPPED,
+            };
+            if w.skipped > 0 && again {
+                if crate::conv::on() {
+                    eprintln!(
+                        "[conv]   walk again with every body ({} not followed): {}",
+                        w.skipped,
+                        w.err.as_deref().unwrap_or("a shared cell paired elsewhere")
+                    );
+                }
+                continue;
+            }
+            if crate::conv::on() && w.skipped > 0 {
+                eprintln!("[conv]   {} macro bodies shared, not followed", w.skipped);
+            }
+            break w;
+        };
         if let Some(e) = w.err {
             return Err(e);
         }
@@ -2873,6 +3058,74 @@ mod tests {
         g.cur_group = INSERT_GROUP as _;
         g.cur_level = 2;
         assert_eq!(walk_save_stack(&mut g), None);
+    }
+
+    /// A macro's body that lies wholly in chunks the two states share is not
+    /// followed by the convergence test's first walk, and what the test
+    /// found is kept for the next one, until a chunk of the body may differ
+    /// (`Iso::skip_body`, [`Bodies`]); a pair of two different cells where
+    /// one lies in a shared chunk makes the test walk again in full.
+    #[test]
+    fn a_macro_body_in_shared_chunks_is_not_followed() {
+        let mut g = Globals::new();
+        // `\def\x{ab}`'s body: the reference count, then two tokens, far
+        // apart so that the second lies in a chunk of its own
+        let per_chunk = (CHUNK_BYTES / 8) as i32;
+        let (q, t1, t2) = (
+            HI_MEM_STAT_MIN - 4 * per_chunk,
+            HI_MEM_STAT_MIN - 4 * per_chunk + 1,
+            HI_MEM_STAT_MIN - per_chunk,
+        );
+        g.mem[q as usize] = word(0, 0, t1);
+        g.mem[t1 as usize] = word(0, 0x61, t2);
+        g.mem[t2 as usize] = word(0, 0x62, NULL);
+        let p = 1000;
+        // (the arena's `eqtb` starts at entry 1, `St::eqtb`)
+        g.eqtb[p as usize - 1] = word(CALL, 1, q);
+        g.spill_scalars();
+        let slots = crate::statediff::scalar_layout(&mut g);
+        let g = &g;
+        let l = Layout::new(g, &slots);
+        let live = Live {
+            bytes: g.arena.bytes(),
+        };
+        let st = || St {
+            sp: &live,
+            l: &l,
+            hi_mem_min: g.hi_mem_min,
+        };
+        let mut w = Iso::new(st(), st());
+        assert_eq!(rh(w.n.eqtb(p)), q, "the entry as the walk reads it");
+        assert_eq!(rh(w.n.mem(t1)), t2);
+        w.differ = Some(vec![0; g.arena.chunks().div_ceil(64) + 1]);
+        w.skip_bodies = true;
+        let chunk = |a: i32| (l.mem + a as usize * 8) >> CHUNK_SHIFT;
+        let mut body = Body::Unread;
+        assert!(w.skip_body(&mut body, p));
+        assert!(
+            matches!(&body, Body::Shared(h, cs) if *h == q && cs.contains(&(chunk(t2) as u32)))
+        );
+        // the next test reads only the kept chunks
+        assert!(w.skip_body(&mut body, p));
+        assert_eq!(w.skipped, 2);
+        // the second token's chunk may differ: followed, and noted
+        let c = chunk(t2);
+        w.differ.as_mut().unwrap()[c >> 6] |= 1 << (c & 63);
+        assert!(!w.skip_body(&mut body, p));
+        assert!(matches!(body, Body::Shared(..)), "still the target's body");
+        // (read for the first time: the chunk is noted, and not read again
+        // while it may differ)
+        let mut fresh = Body::Unread;
+        assert!(!w.skip_body(&mut fresh, p));
+        assert!(matches!(fresh, Body::Not(h, n) if h == q && n as usize == c));
+        assert!(!w.skip_body(&mut fresh, p));
+        assert_eq!(w.skipped, 2);
+        // a shared cell paired with another: the walk is not to be trusted
+        assert!(!w.skip_doubt);
+        assert_eq!(w.pair(t1, t1), Some(true));
+        assert!(!w.skip_doubt);
+        assert_eq!(w.pair(q, q + 7), Some(true));
+        assert!(w.skip_doubt);
     }
 
     #[test]

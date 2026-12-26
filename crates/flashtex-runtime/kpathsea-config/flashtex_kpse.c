@@ -25,6 +25,8 @@
 #include <kpathsea/hash.h>
 #include <string.h>
 #include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /* The mktex discard flag a new instance starts with
    (flashtex_kpse_set_make_tex_discard_errors). */
@@ -255,6 +257,258 @@ char *flashtex_kpse_find(void *k, const char *name, int format)
   return kpathsea_find_file((kpathsea) k, name, (kpse_file_format_type) format, false);
 }
 
+/* ---- missfont.log (tex-make.c's misstex) ------------------------------
+
+   A resident engine that goes on from a checkpoint does not make again the
+   lookups before it, so kpathsea does not note again the scripts that
+   failed there, which a run from scratch notes in missfont.log once more.
+   The engine keeps what the run noted (flashtex_engine::system, MISSFONT)
+   and, as the run ends, makes the file end in it (flashtex_kpse_missfont_
+   settle). Here: the notes kpathsea appends, read back as they are made,
+   and the bytes this instance has appended for the run so far ("disk"):
+   since the start of the last run that ended, so that a compile that
+   stopped before its end has its notes put right by the next one, whose
+   reference is the directory the last complete compile left. */
+
+static char *mf_new;          /* notes not yet taken (missfont_take) */
+static size_t mf_new_len;
+static int mf_lost;           /* a note could not be read back */
+static char *mf_disk;         /* appended for the current run */
+static size_t mf_disk_len;
+static char *mf_disk_path;    /* where (realpath), or NULL */
+static int mf_settled;        /* the run ended (settle) since the last start */
+
+/* `path` made absolute, malloc'd; NULL if it cannot be. Windows has no
+   realpath: there it is the absolute name (`_fullpath`), links unresolved. */
+static char *mf_realpath(const char *path)
+{
+#ifdef _WIN32
+  return _fullpath(NULL, path, 0);
+#else
+  return realpath(path, NULL);
+#endif
+}
+
+static void mf_disk_forget(void)
+{
+  free(mf_disk);
+  mf_disk = NULL;
+  mf_disk_len = 0;
+  free(mf_disk_path);
+  mf_disk_path = NULL;
+}
+
+static void mf_add(char **buf, size_t *len, const char *b, size_t n)
+{
+  *buf = xrealloc(*buf, *len + n + 1);
+  memcpy(*buf + *len, b, n);
+  *len += n;
+}
+
+/* misstex's names for the log: MISSFONT_LOG (or missfont.log; NULL when
+   the user asked for none), under TEXMF_OUTPUT_DIRECTORY when relative;
+   else under TEXMFOUTPUT, which misstex tries when the first fails. */
+static void mf_names(kpathsea kpse, string *first, string *second)
+{
+  string v = kpathsea_var_value(kpse, "MISSFONT_LOG");
+  const_string name = v;
+  string out;
+  *first = *second = NULL;
+  if (!name || *name == '1')
+    name = "missfont.log";
+  else if (*name == 0 || *name == '0') {
+    free(v);
+    return;
+  }
+  if (!kpathsea_absolute_p(kpse, name, false) && getenv("TEXMF_OUTPUT_DIRECTORY"))
+    *first = concat3(getenv("TEXMF_OUTPUT_DIRECTORY"), DIR_SEP_STRING, name);
+  else
+    *first = xstrdup(name);
+  out = kpathsea_var_value(kpse, "TEXMFOUTPUT");
+  if (out) {
+    *second = concat3(out, DIR_SEP_STRING, name);
+    free(out);
+  }
+  free(v);
+}
+
+/* Which of misstex's names the open log is (by device and inode), as a
+   realpath; NULL if it is not open or none matches. */
+static char *mf_open_path(kpathsea kpse)
+{
+  struct stat a, b;
+  string n[2];
+  char *r = NULL;
+  int i;
+  if (!kpse->missfont || fstat(fileno(kpse->missfont), &a) != 0)
+    return NULL;
+  mf_names(kpse, &n[0], &n[1]);
+  for (i = 0; i < 2; i++) {
+    if (n[i] && !r && stat(n[i], &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino)
+      r = mf_realpath(n[i]);
+    free(n[i]);
+  }
+  return r;
+}
+
+static long mf_size(const char *path)
+{
+  struct stat st;
+  return path && stat(path, &st) == 0 ? (long) st.st_size : 0;
+}
+
+/* Before a lookup that may run a script: the log's size now, open or not. */
+struct mf_mark { int open; long size; long sizes[2]; };
+static void mf_mark(kpathsea kpse, struct mf_mark *m)
+{
+  struct stat st;
+  string n[2];
+  m->open = kpse->missfont != NULL;
+  m->size = 0;
+  if (m->open) {
+    fflush(kpse->missfont);
+    m->size = fstat(fileno(kpse->missfont), &st) == 0 ? (long) st.st_size : 0;
+    return;
+  }
+  mf_names(kpse, &n[0], &n[1]);
+  m->sizes[0] = mf_size(n[0]);
+  m->sizes[1] = mf_size(n[1]);
+  free(n[0]);
+  free(n[1]);
+}
+
+/* After it: what kpathsea appended since `m`, kept for missfont_take and as
+   the run's bytes on disk. */
+static void mf_capture(kpathsea kpse, const struct mf_mark *m)
+{
+  string n[2];
+  char *path;
+  long from, end;
+  FILE *f;
+  char *b;
+  if (!kpse->missfont)
+    return;
+  fflush(kpse->missfont);
+  path = mf_open_path(kpse);
+  if (!path) {
+    mf_lost = 1;
+    return;
+  }
+  from = m->size;
+  if (!m->open) {
+    char *p0;
+    mf_names(kpse, &n[0], &n[1]);
+    p0 = n[0] ? mf_realpath(n[0]) : NULL;
+    from = p0 && strcmp(p0, path) == 0 ? m->sizes[0] : m->sizes[1];
+    free(p0);
+    free(n[0]);
+    free(n[1]);
+  }
+  end = mf_size(path);
+  if (end <= from) {
+    free(path);
+    return;
+  }
+  f = fopen(path, "rb");
+  b = xmalloc(end - from);
+  if (!f || fseek(f, from, SEEK_SET) != 0 || fread(b, 1, end - from, f) != (size_t) (end - from)) {
+    mf_lost = 1;
+  } else {
+    mf_add(&mf_new, &mf_new_len, b, end - from);
+    if (mf_disk_path && strcmp(mf_disk_path, path) != 0)
+      mf_disk_forget();
+    if (!mf_disk_path)
+      mf_disk_path = xstrdup(path);
+    mf_add(&mf_disk, &mf_disk_len, b, end - from);
+  }
+  if (f)
+    fclose(f);
+  free(b);
+  free(path);
+}
+
+/* A run starts (a pass; a stopped run going on is none): what the last
+   run that ended appended is the file's now, not this run's. */
+void flashtex_kpse_missfont_run(void *k)
+{
+  (void) k;
+  if (mf_settled)
+    mf_disk_forget();
+  mf_settled = 0;
+}
+
+/* The notes kpathsea appended since the last call (malloc'd, *LEN bytes;
+   NULL when none), and whether one could not be read back (*LOST). */
+char *flashtex_kpse_missfont_take(void *k, size_t *len, int *lost)
+{
+  char *r = mf_new_len ? mf_new : NULL;
+  (void) k;
+  *len = mf_new_len;
+  *lost = mf_lost;
+  if (!r)
+    free(mf_new);
+  mf_new = NULL;
+  mf_new_len = 0;
+  mf_lost = 0;
+  return r;
+}
+
+/* The run ends, having noted BYTES (N): make the log end in them in place
+   of what the run appended to it (a run from a checkpoint did not make the
+   lookups before it again). The log is opened as misstex opens it, if it
+   is not open. Nothing changes where the two are the same, the common
+   case. 0, or -1 if the log could not be put right. */
+int flashtex_kpse_missfont_settle(void *k, const char *bytes, size_t n)
+{
+  kpathsea kpse = (kpathsea) k;
+  char *path = NULL;
+  struct stat st;
+  long base;
+  int r = 0;
+  mf_settled = 1;
+  if (n == mf_disk_len && (n == 0 || memcmp(bytes, mf_disk, n) == 0))
+    return 0;
+  if (!kpse->missfont && !kpse->make_tex_discard_errors) {
+    string n0, n1, at = NULL;
+    mf_names(kpse, &n0, &n1);
+    if (n0 && (kpse->missfont = fopen(n0, FOPEN_A_MODE)))
+      at = n0;
+    else if (n1 && (kpse->missfont = fopen(n1, FOPEN_A_MODE)))
+      at = n1;
+    if (at)
+      fprintf(stderr, "kpathsea: Appending font creation commands to %s.\n", at);
+    free(n0);
+    free(n1);
+  }
+  if (!kpse->missfont)
+    goto done;
+  fflush(kpse->missfont);
+  path = mf_open_path(kpse);
+  if (!path || fstat(fileno(kpse->missfont), &st) != 0) {
+    r = -1;
+    goto done;
+  }
+  base = (long) st.st_size;
+  if (mf_disk_path && strcmp(mf_disk_path, path) == 0)
+    base -= (long) mf_disk_len;
+  if (base < 0)
+    base = 0;
+  if (ftruncate(fileno(kpse->missfont), base) != 0
+      || (n && fwrite(bytes, 1, n, kpse->missfont) != n)
+      || fflush(kpse->missfont) != 0)
+    r = -1;
+  /* (the run may go on, and end again: these are its bytes now) */
+  mf_disk_forget();
+  mf_disk_path = path;
+  path = NULL;
+  mf_add(&mf_disk, &mf_disk_len, bytes, n);
+done:
+  if (r != 0)
+    mf_disk_forget();
+  free(path);
+  return r;
+}
+
 /* Whether kpathsea_make_tex would run FORMAT's mktex script for NAME
    (tex-make.c): the format has a script and it is enabled, and NAME, as
    kpathsea_find_file_generic expands it, is one the scripts are given: no
@@ -291,6 +545,7 @@ char *flashtex_kpse_find_ex(void *k, const char *name, int format, int must_exis
 {
   kpathsea kpse = (kpathsea) k;
   kpse_format_info_type *f;
+  struct mf_mark m;
   char *r;
   *made = 0;
   if (!kpse->format_info[format].type)
@@ -303,10 +558,31 @@ char *flashtex_kpse_find_ex(void *k, const char *name, int format, int must_exis
   f->program_enabled_p = true;
   if (r)
     return r;
+  mf_mark(kpse, &m);
   r = kpathsea_find_file(kpse, name, (kpse_file_format_type) format, must_exist);
   *made = r != NULL ? 1 : 2;
-  if (kpse->missfont)
-    fflush(kpse->missfont);
+  mf_capture(kpse, &m);
+  return r;
+}
+
+/* kpathsea_find_file with MUST_EXIST and no mktex script: the first half of
+   flashtex_kpse_find_ex. A check that a lookup whose script made nothing
+   still finds nothing asks this, and asks for the script's own sources,
+   rather than running the script again (resolver.rs, find_again).
+   Malloc'd path, or NULL. */
+char *flashtex_kpse_find_unmade(void *k, const char *name, int format, int must_exist)
+{
+  kpathsea kpse = (kpathsea) k;
+  kpse_format_info_type *f;
+  boolean enabled;
+  char *r;
+  if (!kpse->format_info[format].type)
+    kpathsea_init_format(kpse, (kpse_file_format_type) format);
+  f = &kpse->format_info[format];
+  enabled = f->program_enabled_p;
+  f->program_enabled_p = false;
+  r = kpathsea_find_file(kpse, name, (kpse_file_format_type) format, must_exist);
+  f->program_enabled_p = enabled;
   return r;
 }
 
@@ -359,6 +635,7 @@ char *flashtex_kpse_cnf_value(void *k, const char *var)
 void flashtex_kpse_close_missfont(void *k)
 {
   kpathsea kpse = (kpathsea) k;
+  flashtex_kpse_missfont_run(k);
   if (kpse && kpse->missfont) {
     fclose(kpse->missfont);
     kpse->missfont = NULL;
@@ -495,6 +772,7 @@ char *flashtex_kpse_find_pk(void *k, const char *name, unsigned dpi, int make,
   kpathsea kpse = (kpathsea) k;
   kpse_glyph_file_type g;
   kpse_format_info_type *f;
+  struct mf_mark m;
   boolean enabled;
   char *r;
   g.name = NULL;
@@ -507,7 +785,9 @@ char *flashtex_kpse_find_pk(void *k, const char *name, unsigned dpi, int make,
   enabled = f->program_enabled_p;
   if (!make)
     f->program_enabled_p = false;
+  mf_mark(kpse, &m);
   r = kpathsea_find_glyph(kpse, name, dpi, kpse_pk_format, &g);
+  mf_capture(kpse, &m);
   f->program_enabled_p = enabled;
   *ret_name = NULL;
   *ret_dpi = 0;

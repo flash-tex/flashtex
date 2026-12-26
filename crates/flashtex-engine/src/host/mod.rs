@@ -333,6 +333,13 @@ fn peek_in(c: &[u8], offset: u64) -> Peek {
     }
 }
 
+/// Whether the file at `path` starts with `prefix`.
+fn starts_with(path: &str, prefix: &[u8]) -> bool {
+    use std::io::Read;
+    let mut b = vec![0u8; prefix.len()];
+    std::fs::File::open(path).is_ok_and(|mut f| f.read_exact(&mut b).is_ok()) && b == prefix
+}
+
 fn hash_prefix(path: &str, len: u64) -> Result<[u64; 2], String> {
     let (h, n) =
         crate::persist::hash128_file(path, Some(len)).map_err(|e| format!("{path}: {e}"))?;
@@ -801,6 +808,8 @@ impl Session {
         system::truncate_terminal(0);
         crate::diag::reset();
         system::truncate_external_effects(0);
+        // (and its own missfont.log notes: none yet, not the last run's)
+        system::set_missfont(&[]);
         system::record_reads(true);
         system::set_command_line(vec![self.first_line.clone()]);
         crate::capacity::new_run();
@@ -1332,10 +1341,11 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
         .ok_or("the terminal is shorter than at S0")?
         .to_vec();
     let view = g.arena.view_at(id)?;
-    // The display list's side table (changes/displaylist.ch) is left out,
-    // as it always was: its entries name source spans of this process
-    // (`crate::displaylist`), which a new process numbers afresh. Nodes
-    // made before S₀ are restored without a source span.
+    // The display list's side table (changes/displaylist.ch) is left out
+    // of the space: its entries name source spans of this process
+    // (`crate::displaylist`), which a new process numbers afresh. It goes
+    // by place instead (v16, `displaylist::SidePlaces`), so that the nodes
+    // made before S₀ keep their source spans.
     let side = g
         .arena
         .regions
@@ -1362,6 +1372,9 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
         .map(|c| c as u32)
         .collect();
     let mut data = Scratch::zeroed(chunks.len() * CHUNK_BYTES);
+    // (the side table's nonzero entries, which the space leaves out: by
+    // place, `displaylist::SidePlaces`)
+    let mut side_words: Vec<(u32, u64)> = vec![];
     for (to, &c) in data
         .as_chunks_mut::<CHUNK_BYTES>()
         .0
@@ -1371,6 +1384,15 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
         let c = c as usize;
         to.copy_from_slice(view.chunk(c));
         let (lo, hi) = (c * CHUNK_BYTES, (c + 1) * CHUNK_BYTES);
+        if hi > side.start && lo < side.end {
+            let (a, b) = (side.start.max(lo), side.end.min(hi));
+            for (k, w) in to[a - lo..b - lo].as_chunks::<8>().0.iter().enumerate() {
+                let v = u64::from_ne_bytes(*w);
+                if v != 0 {
+                    side_words.push((((a - side.start) / 8 + k) as u32, v));
+                }
+            }
+        }
         for z in [&side, &seen, &rs_on] {
             if hi > z.start && lo < z.end {
                 to[z.start.max(lo) - lo..z.end.min(hi) - lo].fill(0);
@@ -1407,12 +1429,14 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
     // shadings), which a process that opens S₀ never writes and its pages
     // draw (`displaylist::KeptForm`).
     let forms = crate::displaylist::kept_forms_at(id);
+    let side_places = crate::displaylist::side_places(side_words.into_iter());
     let tail: Encode = Box::new(move |head: &mut Vec<u8>| {
         sites.enc(head);
         opens.enc(head);
         sizes.0.enc(head);
         sizes.1.enc(head);
         forms.enc(head);
+        side_places.enc(head);
     });
     Ok(S0Image {
         head,
@@ -1646,6 +1670,22 @@ pub fn read_s0(
     path: &str,
     prepare: &mut dyn FnMut(&mut Key) -> Result<(), String>,
 ) -> Result<(Box<Globals>, S0, OpenReport), String> {
+    read_s0_keeping(path, false, prepare)
+}
+
+/// [`read_s0`], and with `keep_pdf` (a stored S₁ is to be checked next) a
+/// PDF S₀ has open stays as it is on disk when it starts with S₀'s bytes
+/// of it: S₁ verifies the PDF the last run left by its prefix and cuts it
+/// at its own length (`s1::File::check`, `load_into`), and S₀'s bytes
+/// written over it left nothing to verify (lane REOPEN-3: every reopen of
+/// a document whose preamble opens the PDF, a beamer one's, refused S₁).
+/// The file is then longer than S₀'s length, as a restore in a session
+/// leaves it (`system::reopen_out`).
+pub fn read_s0_keeping(
+    path: &str,
+    keep_pdf: bool,
+    prepare: &mut dyn FnMut(&mut Key) -> Result<(), String>,
+) -> Result<(Box<Globals>, S0, OpenReport), String> {
     {
         let t0 = Instant::now();
         let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
@@ -1673,6 +1713,7 @@ pub fn read_s0(
         let arena_len = u64::dec(&mut r)? as usize;
         let scalar_bytes = u64::dec(&mut r)? as usize;
         let forms = Vec::<crate::displaylist::KeptForm>::dec(&mut r)?;
+        let side_places = crate::displaylist::SidePlaces::dec(&mut r)?;
         let present = Vec::<u32>::dec(&mut r)?;
         let pages = Vec::<u32>::dec(&mut r)?;
         <[u64; 2]>::dec(&mut r)?;
@@ -1733,7 +1774,9 @@ pub fn read_s0(
 
         let t3 = Instant::now();
         for (p, d) in &outputs {
-            std::fs::write(p, d).map_err(|e| format!("{p}: {e}"))?;
+            if !(keep_pdf && p.ends_with(".pdf") && starts_with(p, d)) {
+                std::fs::write(p, d).map_err(|e| format!("{p}: {e}"))?;
+            }
             system::stamp_output(p);
         }
         system::truncate_terminal(0);
@@ -1751,6 +1794,8 @@ pub fn read_s0(
         // (`restore_ext` left placeholders for the opens)
         system::truncate_opens(0);
         system::append_opens(&opens);
+        // (the side table, by place: this process's spans)
+        g.dl_side_restore(&side_places);
         let id = g.checkpoint()?;
         // (the sites just put back are S₀'s, for a later save of it)
         crate::diag::keep_sites_at(id);
@@ -1782,8 +1827,9 @@ pub fn read_s0(
 // hold the error count, `ExtRecord::errors`; v13: the calendar day the run
 // took, `Key::day`; v14: the records hold the warning count,
 // `ExtRecord::warnings`; v15: the kept forms hold what they read,
-// `KeptForm::reads`)
-const MAGIC: &[u8] = b"flashtex S0 v15";
+// `KeptForm::reads`; v16: the side table by place,
+// `displaylist::SidePlaces`)
+const MAGIC: &[u8] = b"flashtex S0 v16";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).

@@ -102,18 +102,28 @@ fn quiet(cmd: &mut Command, dir: &Path) -> bool {
         .success()
 }
 
-/// A scratch directory of this test's own.
+/// A scratch directory of this test's own. The clock alone does not tell
+/// two apart: the Mac's counts microseconds, and two tests that started
+/// in the same one shared a directory, each removing the other's
+/// `t.synctex` ("no t.synctex"); the count and `create_dir` do.
 fn fresh_dir(name: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let d = std::env::temp_dir().join(format!(
-        "flashtex-xetex-synctex-{name}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    loop {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!(
+            "flashtex-xetex-synctex-{name}-{}-{nanos}-{n}",
+            std::process::id()
+        ));
+        match std::fs::create_dir(&d) {
+            Ok(()) => return d,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("creating {}: {e}", d.display()),
+        }
+    }
 }
 
 /// TeX Live's bin directory, or `None` (a skip, unless
@@ -269,4 +279,22 @@ fn included_chapters_with_relative_paths() {
 #[test]
 fn synctex_set_in_the_document() {
     check("xelatex", &[("t.tex", IN_DOCUMENT)], &[], true);
+}
+
+/// Tests started at once get directories of their own.
+#[test]
+fn scratch_directories_started_at_once_are_distinct() {
+    let threads: Vec<_> = (0..8)
+        .map(|_| std::thread::spawn(|| (0..50).map(|_| fresh_dir("once")).collect::<Vec<_>>()))
+        .collect();
+    let dirs: Vec<PathBuf> = threads
+        .into_iter()
+        .flat_map(|t| t.join().unwrap())
+        .collect();
+    let distinct: std::collections::BTreeSet<_> = dirs.iter().collect();
+    let n = distinct.len();
+    for d in &dirs {
+        let _ = std::fs::remove_dir(d);
+    }
+    assert_eq!(n, dirs.len(), "directories shared");
 }

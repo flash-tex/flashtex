@@ -7,7 +7,8 @@ Line-based reads of .github/workflows (no YAML library on every runner):
   that says nothing ran), so a run without the runners is not silently green;
 - sweeps-unicode's reopen leg is red when a pull request removes or renames
   tools/incr-bench/unicode_reopen.py (its absence otherwise passes);
-- unicode-m3 and unicode-m3-bundle trigger on the tools they build and run.
+- unicode-m3 and unicode-m3-bundle trigger on the tools they build and run
+  (unicode-m3 on the crates only after a merge: see test_unicode_m3).
 
 FLASHTEX_WORKFLOWS_DIR points the checks at another directory (to show they
 fail on the workflows before the fixes).
@@ -68,6 +69,13 @@ def paths_blocks(text):
             else:
                 cur = None
     return blocks
+
+
+def trigger_paths(text, trigger):
+    """The `paths:` list of one trigger under `on:`, or None if it has none."""
+    m = re.search(rf"^  {trigger}:[^\n]*\n((?:    .*\n|\s*\n)*)", text, re.M)
+    blocks = paths_blocks(m.group(1)) if m else []
+    return blocks[0] if blocks else None
 
 
 class SelfHostedJobsSayWhenTheyDoNotRun(unittest.TestCase):
@@ -137,13 +145,61 @@ class PathFiltersCoverWhatTheJobsRun(unittest.TestCase):
                 self.assertIn(w, b, f"{wf}: a paths filter lacks {w}")
 
     def test_unicode_m3(self):
-        self.check(
-            "unicode-m3.yml",
-            ["tools/xetex-lockstep/**", "tools/xetex-pdfparity/**", "crates/display-list-v3/**"],
-        )
+        # A pull request runs unicode-m3 only when it changes the workflow or
+        # its tools. On 2026-12-26 the runs for crate changes (three jobs of
+        # up to 300 min each) held the GitHub-hosted runners while merge
+        # groups waited 40-60 min for one. So for a change to
+        # crates/flashtex-xetex or crates/display-list-v3 these run only after
+        # the merge, on main (or by hand: `gh workflow run unicode-m3.yml
+        # --ref <branch>`):
+        #   - the corpus and [fonts] fixtures against XeTeX (`pt1`);
+        #   - the PDF comparison against xelatex's (`export`, `mac` visual);
+        #   - the host leg with the edit sweep (`host`; no TeX Live in `mac`).
+        # The push filter is then the only automatic run for the crates, so it
+        # must keep every path below.
+        text = (WORKFLOWS / "unicode-m3.yml").read_text()
+        tools = [
+            ".github/workflows/unicode-m3.yml",
+            "tools/unicode-m3/**",
+            "tools/xetex-lockstep/**",
+            "tools/xetex-pdfparity/**",
+        ]
+        push = trigger_paths(text, "push")
+        self.assertIsNotNone(push, "unicode-m3.yml: no push paths filter read")
+        for w in tools + ["crates/display-list-v3/**", "crates/flashtex-xetex/**"]:
+            self.assertIn(w, push, f"unicode-m3.yml: the push paths filter lacks {w}")
+        self.assertRegex(text, r"(?m)^  push:\n    branches:\n      - main$")
+        self.assertCountEqual(trigger_paths(text, "pull_request") or [], tools)
 
     def test_unicode_m3_bundle(self):
         self.check("unicode-m3-bundle.yml", ["tools/bundle/texbundle.py"])
+
+
+SWIFT_FILTER = re.compile(r"^\s*(?=\S)(?!#|- name:).*\bswift test\b.*--filter\b")
+
+
+class SwiftTestFiltersMustMatchATest(unittest.TestCase):
+    """`swift test --filter X` exits 0 with "No matching test cases were run"
+    when X names nothing, so each filtered run in a workflow is followed by a
+    check that tests ran: scripts/ci/swift-test-ran.sh, or app_parity_rows.py
+    check-log (which requires its named tests to have passed)."""
+
+    def test_every_filtered_swift_test_checks_that_tests_ran(self):
+        missing = []
+        for wf in sorted(WORKFLOWS.glob("*.yml")):
+            lines = wf.read_text().splitlines()
+            for i, line in enumerate(lines):
+                if not SWIFT_FILTER.match(line):
+                    continue
+                after = "\n".join(lines[i + 1:i + 12])
+                if "swift-test-ran.sh" not in after and "check-log" not in after:
+                    missing.append(f"{wf.name}:{i + 1}")
+        self.assertEqual(missing, [], "swift test --filter without a did-it-run check")
+
+    def test_the_pattern_sees_the_runs(self):
+        self.assertTrue(SWIFT_FILTER.match("          swift test --filter Foo 2>&1 | tee x"))
+        self.assertFalse(SWIFT_FILTER.match("      - name: swift test --filter Foo"))
+        self.assertFalse(SWIFT_FILTER.match("# `swift test --filter Foo` draws"))
 
 
 if __name__ == "__main__":

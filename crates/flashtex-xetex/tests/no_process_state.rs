@@ -4,7 +4,9 @@
 //! engine, `flashtex_engine::system`, still keeps the run's configuration
 //! and resolver per process; that moves in phase S3, PLAN.md §3.3.) A
 //! `static` item or a `thread_local!` in this crate's sources fails this
-//! test; a constant is a `const`.
+//! test; a constant is a `const`. A `static` declared in an `extern` block
+//! is a foreign library's read-only constant (Core Text's attribute keys,
+//! src/native/aat.rs), not state of this crate, and is allowed.
 
 use std::path::Path;
 
@@ -16,8 +18,14 @@ fn scan(dir: &Path, hits: &mut Vec<String>) {
         } else if p.extension().is_some_and(|x| x == "rs") {
             let text = std::fs::read_to_string(&p).unwrap();
             let mut prev = "";
+            let mut in_extern = false;
             for (i, line) in text.lines().enumerate() {
                 let code = line.split("//").next().unwrap_or("").trim_start();
+                if code.starts_with("extern \"C\" {") || code.starts_with("unsafe extern \"C\" {") {
+                    in_extern = true;
+                } else if in_extern && code.trim_end() == "}" {
+                    in_extern = false;
+                }
                 let item = code
                     .strip_prefix("pub(crate) ")
                     .or_else(|| code.strip_prefix("pub "))
@@ -25,7 +33,9 @@ fn scan(dir: &Path, hits: &mut Vec<String>) {
                 // (a program's global allocator holds no engine state)
                 let allocator = prev.trim() == "#[global_allocator]";
                 prev = line;
-                if (item.starts_with("static ") && !allocator) || code.contains("thread_local!") {
+                if (item.starts_with("static ") && !allocator && !in_extern)
+                    || code.contains("thread_local!")
+                {
                     hits.push(format!("{}:{}: {}", p.display(), i + 1, line.trim()));
                 }
             }

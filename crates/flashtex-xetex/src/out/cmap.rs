@@ -31,14 +31,14 @@ fn defined(f: u8) -> bool {
 }
 
 /// cmap_p.h's `mapDef`: one byte's entry of a 256-entry table.
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, PartialEq)]
 struct Entry {
     flag: u8,
     code: Vec<u8>,
     next: Option<Box<Table>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Table(Vec<Entry>);
 
 impl Table {
@@ -48,7 +48,7 @@ impl Table {
 }
 
 /// A CMap (cmap.c's `struct CMap`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CMap {
     name: Option<Vec<u8>>,
     ty: i32,
@@ -1169,6 +1169,20 @@ impl Default for Cache {
 }
 
 impl Cache {
+    /// The same CMaps loaded, in the same order (each `pdf:tounicode` of a
+    /// CMap whose `/CMapName` is not its file's name loads it again), and
+    /// none being read.
+    pub fn alike(&self, old: &Cache) -> bool {
+        self.loading.is_empty()
+            && old.loading.is_empty()
+            && self.cmaps.len() == old.cmaps.len()
+            && self
+                .cmaps
+                .iter()
+                .zip(&old.cmaps)
+                .all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+    }
+
     pub fn get(&self, id: usize) -> &Arc<CMap> {
         &self.cmaps[id]
     }
@@ -1234,6 +1248,27 @@ pub struct ToUnicode {
     pub cmap: Option<usize>,
     pub unescape_backslash: bool,
     pub extra_keys: Vec<Vec<u8>>,
+}
+
+impl ToUnicode {
+    pub fn alike(&self, old: &ToUnicode) -> Result<(), &'static str> {
+        let ToUnicode {
+            cache,
+            cmap,
+            unescape_backslash,
+            extra_keys,
+        } = self;
+        if !cache.alike(&old.cache) {
+            return Err("tounicode: CMaps");
+        }
+        if *cmap != old.cmap || *unescape_backslash != old.unescape_backslash {
+            return Err("tounicode: CMap");
+        }
+        if *extra_keys != old.extra_keys {
+            return Err("tounicode: keys");
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

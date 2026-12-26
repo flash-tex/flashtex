@@ -406,11 +406,12 @@ fn tokens(s: &[u8]) -> Vec<Tok> {
     out
 }
 
-/// What content stream `s` draws ([`Drawn`]), its fonts in `fonts`.
-fn read(pdf: &PdfFile, s: &[u8], fonts: &BTreeMap<String, Obj>) -> Drawn {
+/// What content stream `s` draws ([`Drawn`]), its fonts in `fonts`,
+/// starting from `ctm` (a form's `/Matrix`, the identity for a page).
+fn read(pdf: &PdfFile, s: &[u8], fonts: &BTreeMap<String, Obj>, ctm: M) -> Drawn {
     let mut cache: BTreeMap<String, Widths> = BTreeMap::new();
     let mut gs = Gs {
-        ctm: ID,
+        ctm,
         lw: 1.0,
         tc: 0.0,
         tw: 0.0,
@@ -706,7 +707,7 @@ fn pdf_drawn(bytes: &[u8]) -> (Vec<Drawn>, Vec<Drawn>) {
     for p in pdf.pages().unwrap() {
         let content = pdf.page_content(p).unwrap();
         let res = pdf.page_attr(p, "Resources");
-        pages.push(read(&pdf, &content, &fonts_of(&pdf, res)));
+        pages.push(read(&pdf, &content, &fonts_of(&pdf, res), ID));
         // its forms (and theirs)
         let mut todo: Vec<Obj> = xobjects(res);
         while let Some(x) = todo.pop() {
@@ -723,7 +724,19 @@ fn pdf_drawn(bytes: &[u8]) -> (Vec<Drawn>, Vec<Drawn>) {
             }
             let content = pdf.decode_stream(o).unwrap();
             let r = pdf.get(d, "Resources");
-            forms.push(read(&pdf, &content, &fonts_of(&pdf, r)));
+            // drawn about the form's origin, as the display list's form is:
+            // through its `/Matrix` (xdvipdfmx's `pdf:bxobj` content is
+            // about the reference point, moved back by it)
+            let matrix = pdf
+                .get(d, "Matrix")
+                .and_then(|m| match pdf.resolve(m) {
+                    Obj::Array(a) if a.len() == 6 => {
+                        Some(std::array::from_fn(|i| num(pdf.resolve(&a[i]))))
+                    }
+                    _ => None,
+                })
+                .unwrap_or(ID);
+            forms.push(read(&pdf, &content, &fonts_of(&pdf, r), matrix));
             todo.extend(xobjects(r));
         }
     }

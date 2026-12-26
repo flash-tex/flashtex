@@ -23,11 +23,23 @@ fn host() -> Option<PathBuf> {
     Some(target.join("release").join(name)).filter(|p| p.is_file())
 }
 
-fn pdflatex() -> bool {
+/// TeX Live's programs: where `pdflatex` is.
+fn texbin() -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> =
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
     dirs.push("/Library/TeX/texbin".into());
-    dirs.iter().any(|d| d.join("pdflatex").is_file())
+    dirs.into_iter().find(|d| d.join("pdflatex").is_file())
+}
+
+fn pdflatex() -> bool {
+    texbin().is_some()
+}
+
+/// Whether that TeX Live has `file`.
+fn texlive_has(file: &str) -> bool {
+    let Some(bin) = texbin() else { return false };
+    let o = Command::new(bin.join("kpsewhich")).arg(file).output();
+    o.is_ok_and(|o| o.status.success())
 }
 
 /// The host, when it and TeX Live are both there; else the test says it
@@ -891,6 +903,12 @@ the \"best\" one. TODO
 #[test]
 fn a_missing_package_can_be_installed() {
     let Some(host) = ready() else { return };
+    // (with it there, the document has no error, and nothing is told to
+    // wait for: a full TeX Live has it)
+    if texlive_has("askmaps.sty") {
+        eprintln!("SKIPPED a_missing_package_can_be_installed: this TeX Live has askmaps.sty");
+        return;
+    }
     let main =
         "\\documentclass{article}\n\\usepackage{askmaps}\n\\begin{document}\nA\n\\end{document}\n";
     let mut e = Editor::start("installs", Some(&host), &[("main.tex", main)]);
@@ -898,11 +916,7 @@ fn a_missing_package_can_be_installed() {
     let options = r#""initializationOptions":{"installs":true}"#;
     e.ask("initialize", json(&format!("{{{can},{options}}}")));
     e.open("main.tex");
-    let numbers = e.told("main.tex", |_| true);
-    if numbers.is_empty() {
-        eprintln!("SKIPPED: this TeX Live has askmaps");
-        return;
-    }
+    let numbers = e.told("main.tex", |l| !l.is_empty());
     let said = &numbers[0];
     assert!(
         said.contains("askmaps.sty is in TeX Live's askmaps package"),

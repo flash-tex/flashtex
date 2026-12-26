@@ -7,6 +7,7 @@
 //!         [--diag FILE] [--format NAME] [--shell-escape off|restricted|on] [--export]
 //!         [--includeonly NAME,...]
 //!         [--external-tools auto|off] [--font-formats type3,truetype,opentype]
+//!         [--accept FAMILY,...]
 //!
 //! Per compile it prints one JSON line: time to STARTED, to the first PAGE
 //! and to DONE (ms, measured here from sending COMPILE), pages, forms,
@@ -14,7 +15,10 @@
 //! into pages, fonts and resources by this client).
 //!
 //! `--diag FILE` accepts `diag-v1` (spec §6.7) and writes every `DIAG` of
-//! every compile to FILE, one JSON object a line. `--format`,
+//! every compile to FILE, one JSON object a line. `--accept` names more
+//! optional families for `HELLO.accept` (spec §6.2), such as the app's
+//! `shading,alpha,soft-mask,...`: a page that draws what the client does not
+//! accept arrives incomplete (spec §4.7). `--format`,
 //! `--shell-escape` and `--export` set the request's fields of those names
 //! (spec §6.3); an export's pages arrive from the engine child through its
 //! display-list channel, as the resident engine's do.
@@ -51,15 +55,15 @@ fn main() {
     let reuse = a.iter().any(|x| x == "--reuse-fonts");
     let mut held: Vec<String> = Vec::new();
     let diag_out = arg("--diag");
-    let accept: &[&str] = if diag_out.is_some() {
-        &[flashtex_display_list::diag::CAPABILITY]
-    } else {
-        &[]
-    };
+    let accept_arg = arg("--accept").unwrap_or_default();
+    let mut accept: Vec<&str> = accept_arg.split(',').filter(|f| !f.is_empty()).collect();
+    if diag_out.is_some() && !accept.contains(&flashtex_display_list::diag::CAPABILITY) {
+        accept.push(flashtex_display_list::diag::CAPABILITY);
+    }
     let mut diag_w = diag_out
         .as_ref()
         .map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
-    let mut c = Client::connect_accepting(socket.as_ref(), accept).unwrap_or_else(|e| {
+    let mut c = Client::connect_accepting(socket.as_ref(), &accept).unwrap_or_else(|e| {
         eprintln!("dl3-client: {socket}: {e}");
         std::process::exit(1)
     });

@@ -213,12 +213,85 @@ fn enc_object(o: &Object, w: &mut Vec<u8>, made: &mut Vec<Made>) -> Result<(), S
             } else if let Some(b) = a.downcast_ref::<Vec<u8>>() {
                 5u8.enc(w);
                 b.enc(w);
+            } else if let Some(f) = aat_font(a) {
+                enc_aat(f, w, made)?;
             } else {
                 return Err("an object S0 cannot keep".into());
             }
         }
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn aat_font(a: &Arc<dyn std::any::Any + Send + Sync>) -> Option<&crate::native::aat::AatFont> {
+    a.downcast_ref::<crate::native::aat::AatFont>()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn aat_font(_a: &Arc<dyn std::any::Any + Send + Sync>) -> Option<&std::convert::Infallible> {
+    None
+}
+
+/// An AAT font's recipe: its file, face, size and options, and the file
+/// Core Text read it from.
+#[cfg(target_os = "macos")]
+fn enc_aat(
+    f: &crate::native::aat::AatFont,
+    w: &mut Vec<u8>,
+    made: &mut Vec<Made>,
+) -> Result<(), String> {
+    6u8.enc(w);
+    let path = String::from_utf8_lossy(&f.path).into_owned();
+    made.push((path.clone(), hash_of(&path)?));
+    f.path.enc(w);
+    f.index.enc(w);
+    f.ps_name.enc(w);
+    f.scaled_size.enc(w);
+    f.spec.settings.enc(w);
+    f.spec.tracking.enc(w);
+    f.spec.vertical.enc(w);
+    f.spec.rgb_value.enc(w);
+    f32_bits(f.spec.extend).enc(w);
+    f32_bits(f.spec.slant).enc(w);
+    f32_bits(f.spec.embolden).enc(w);
+    f.file.enc(w);
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn enc_aat(f: &std::convert::Infallible, _: &mut Vec<u8>, _: &mut Vec<Made>) -> Result<(), String> {
+    match *f {}
+}
+
+#[cfg(target_os = "macos")]
+fn dec_aat(r: &mut Reader) -> Result<Object, String> {
+    use crate::native::aat::{AatBase, AatFont, AatSpec};
+    let path = Vec::<u8>::dec(r)?;
+    let index = u32::dec(r)?;
+    let ps_name = Option::<Vec<u8>>::dec(r)?;
+    let scaled_size = i32::dec(r)?;
+    let spec = AatSpec {
+        settings: Codec::dec(r)?,
+        tracking: Codec::dec(r)?,
+        vertical: Codec::dec(r)?,
+        rgb_value: Codec::dec(r)?,
+        extend: f32::from_bits(u32::dec(r)?),
+        slant: f32::from_bits(u32::dec(r)?),
+        embolden: f32::from_bits(u32::dec(r)?),
+    };
+    let file = Option::<(Vec<u8>, u32)>::dec(r)?;
+    let fail = || {
+        format!(
+            "{}: Core Text cannot make the font",
+            String::from_utf8_lossy(&path)
+        )
+    };
+    let base = AatBase::open(&path, index, ps_name.as_deref(), scaled_size).ok_or_else(fail)?;
+    let mut font =
+        AatFont::new(base, path.clone(), index, ps_name, scaled_size, spec).ok_or_else(fail)?;
+    font.file = file;
+    Ok(Object::Other(Arc::new(font)))
 }
 
 /// Make an object again from its recipe (fonts with the engine's FreeType
@@ -306,6 +379,8 @@ fn dec_object(
             Object::Other(Arc::new(crate::native::otmath::Assembly { parts }))
         }
         5 => Object::Other(Arc::new(Vec::<u8>::dec(r)?)),
+        #[cfg(target_os = "macos")]
+        6 => dec_aat(r)?,
         t => return Err(format!("S0 file: bad object {t}")),
     })
 }
@@ -1138,6 +1213,59 @@ pub fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An AAT font (macOS) is kept as its recipe and made again the same:
+    /// the same options, file, metrics and layout.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_aat_font_is_made_again_from_its_recipe() {
+        use crate::native::aat::{AatBase, AatFont, AatSpec};
+        let path = b"/System/Library/Fonts/Menlo.ttc";
+        let spec = AatSpec {
+            tracking: Some(0.5),
+            rgb_value: Some(0xFF00_0080),
+            extend: 1.2,
+            slant: 0.2,
+            embolden: 0.4,
+            ..AatSpec::default()
+        };
+        let base = AatBase::open(path, 0, Some(b"Menlo-Regular"), 10 << 16).expect("Menlo");
+        let mut font = AatFont::new(
+            base,
+            path.to_vec(),
+            0,
+            Some(b"Menlo-Regular".to_vec()),
+            10 << 16,
+            spec,
+        )
+        .expect("an AAT font");
+        font.file = Some((path.to_vec(), 0));
+        let mut w = vec![];
+        let mut made = vec![];
+        enc_object(&Object::Other(Arc::new(font)), &mut w, &mut made).unwrap();
+        assert_eq!(made.len(), 1);
+        let lib = crate::native::font_inst::FtLibrary::new();
+        let Object::Other(o) = dec_object(&mut Reader::new(&w), &lib).unwrap() else {
+            panic!("not an AAT font");
+        };
+        let again = o.downcast_ref::<AatFont>().expect("an AAT font");
+        let base = AatBase::open(path, 0, Some(b"Menlo-Regular"), 10 << 16).unwrap();
+        let first = AatFont::new(
+            base,
+            path.to_vec(),
+            0,
+            Some(b"Menlo-Regular".to_vec()),
+            10 << 16,
+            again.spec.clone(),
+        )
+        .unwrap();
+        assert_eq!(again.file, Some((path.to_vec(), 0)));
+        assert_eq!(again.font_metrics(), first.font_metrics());
+        assert_eq!(again.font_def_parts(), first.font_def_parts());
+        let text: Vec<u16> = "office ffi".encode_utf16().collect();
+        let (a, b) = (again.layout(&text, None), first.layout(&text, None));
+        assert_eq!((a.ids, a.locations, a.width), (b.ids, b.locations, b.width));
+    }
 
     /// The collector removes the bases no S₀ refers to that are older than
     /// the grace, and nothing else: not a referenced base, not a recent

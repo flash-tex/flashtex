@@ -96,6 +96,8 @@ fn engine(argv: &[String]) -> ! {
     use flashtex_engine::system;
     let o = flashtex_engine::cli::parse(argv);
     system::configure(o);
+    // (one run: the lookup memo would serve no later compile)
+    system::lookup_memo_off();
     flashtex_engine::host::pin_clock_from_env();
     if std::env::var_os("FLASHTEX_PREVIEW").is_some_and(|v| v == "1") {
         flashtex_engine::pdftex::set_preview(true);

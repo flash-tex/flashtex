@@ -6,7 +6,7 @@ import Foundation
 /// "Accessibility help" list; the test target checks it against the README.
 public enum AccessibilityCommand: String, CaseIterable, Equatable {
     case editorPreferences, checkForUpdates
-    case openLaTeXFile, newProject, newWindow, newFile, moveFile, projectFonts, save, saveAs, showInFinder
+    case openLaTeXFile, newProject, newWindow, newFile, moveFile, projectFonts, save, saveAs, close, showInFinder
     case compile, stopCompile
     case exportPDF, exportAccessiblePDF, exportWebPage, printDocument, printSource, compareWith, versionHistory, checkBeforeSubmitting, packageForSubmission
     case pinInsertionPoint, openCaptureProposal, submitSampleCapture, convertCapture, nearbyCompanion
@@ -89,6 +89,10 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
             return Entry(command: self, title: "Save As", shortcuts: ["⌘⇧S"], menu: "File",
                          description: "Saves the entry document under a new name.",
                          menuItem: "Save As…")
+        case .close:
+            return Entry(command: self, title: "Close", shortcuts: ["⌘W"], menu: "File",
+                         description: "Closes the active tab; with only the entry document open, closes the window (asking about unsaved edits). File › Close Window closes the window whatever tabs are open.",
+                         menuItem: "Close")
         case .showInFinder:
             return Entry(command: self, title: "Show in Finder", shortcuts: ["⌘⌥R"], menu: "File",
                          description: "Reveals the active document's file in Finder, selected (also “Reveal in Finder” in a sidebar row's context menu; right-click the project tree's empty space for the project folder itself). Nothing happens for a file that is not on disk.",
@@ -302,11 +306,11 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Unfold All")
         case .goToMatching:
             return Entry(command: self, title: "Go to matching", shortcuts: ["⌘⇧D"], menu: "Navigate",
-                         description: "Selects the matching \\begin/\\end or \\label/\\ref for the command under the caret; misses are explained in the footer.",
+                         description: "Goes to the matching \\begin/\\end or \\label/\\ref for the command under the caret; misses are explained in the footer.",
                          menuItem: "Go to Matching \\begin/\\end or \\label/\\ref")
         case .goToDefinition:
             return Entry(command: self, title: "Go to definition", shortcuts: ["⌃⌘J"], menu: "Navigate",
-                         description: "Selects the \\newcommand/\\def/\\DeclareMathOperator/\\newenvironment definition of the command or environment under the caret (in any open document; ⌘-click does the same); on a citation key, its .bib entry; labels and files keep their Go to Matching routes.",
+                         description: "Goes to the \\newcommand/\\def/\\DeclareMathOperator/\\newenvironment definition of the command or environment under the caret (in any open document; ⌘-click does the same); on a citation key, its .bib entry; labels and files keep their Go to Matching routes.",
                          menuItem: "Go to Definition")
         case .goToSymbol:
             return Entry(command: self, title: "Go to symbol", shortcuts: ["⌘⇧T"], menu: "Navigate",
@@ -314,7 +318,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Go to Symbol…")
         case .goToLine:
             return Entry(command: self, title: "Go to line", shortcuts: ["⌘L"], menu: "Navigate",
-                         description: "Opens a field for a 1-based line, line:column, or +N/−N relative to the caret; out-of-range numbers clamp, invalid text shows an inline hint. Return selects the caret and centres it, Esc cancels. Typing :42 in the Commands list jumps directly.",
+                         description: "Opens a field for a 1-based line, line:column, or +N/−N relative to the caret; out-of-range numbers clamp, invalid text shows an inline hint. Return puts the caret there and centres it, Esc cancels. Typing :42 in the Commands list jumps directly.",
                          menuItem: "Go to Line…")
         case .selectEnvironment:
             return Entry(command: self, title: "Select environment", shortcuts: ["⌘⇧A"], menu: "Navigate",
@@ -362,12 +366,12 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Add Citation…")
         case .nextDiagnostic:
             return Entry(command: self, title: "Next diagnostic", shortcuts: ["⌘⇧]"], menu: "Navigate",
-                         description: "Selects the next diagnostic with a source in the active document (wrapping); refused if its span was edited since the compile.",
+                         description: "Goes to the next diagnostic with a source in the active document (wrapping); refused if its span was edited since the compile.",
                          requires: "a compile result",
                          menuItem: "Next Diagnostic")
         case .previousDiagnostic:
             return Entry(command: self, title: "Previous diagnostic", shortcuts: ["⌘⇧["], menu: "Navigate",
-                         description: "Selects the previous diagnostic with a source in the active document (wrapping).",
+                         description: "Goes to the previous diagnostic with a source in the active document (wrapping).",
                          requires: "a compile result",
                          menuItem: "Previous Diagnostic")
         case .nextOccurrence:
@@ -387,7 +391,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Copy Diagnostics as Text")
         case .revealCaretInPreview:
             return Entry(command: self, title: "Reveal caret in preview", shortcuts: ["⌘⇧J"], menu: "Navigate",
-                         description: "Selects the source span of the preview item under the caret and names its page: the enclosing formula for a caret inside math, the cluster otherwise.",
+                         description: "Scrolls the preview to the caret's place on the page and flashes it.",
                          requires: "a preview showing the document",
                          menuItem: "Reveal Caret in Preview")
         case .restoreDiscardedBuffer:
@@ -400,8 +404,8 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Opens the Accessibility Help window: focus order, what VoiceOver reads in each pane, and every command in this table.",
                          menuItem: "FlashTeX Accessibility Help")
         case .selectPreviewItemSource:
-            return Entry(command: self, title: "Select source of a preview item", shortcuts: ["Click preview text"], menu: "Preview",
-                         description: "Selects the item's source in the editor; with VoiceOver, use the “Go to source” action on the item.",
+            return Entry(command: self, title: "Go to the source of a preview item", shortcuts: ["Click preview text"], menu: "Preview",
+                         description: "Puts the caret at the item's source in the editor; with VoiceOver, use the “Go to source” action on the item.",
                          requires: "a compile result")
         case .editorPreferences:
             return Entry(command: self, title: "Settings window", shortcuts: ["⌘,"], menu: "FlashTeX",

@@ -1115,6 +1115,7 @@ pub fn exit_process(g: &mut Globals, code: i32) -> ! {
         f.flush();
     }
     g.dvi_file.flush();
+    flashtex_engine::system::settle_missfont();
     if g.host.resident.is_some() {
         std::panic::resume_unwind(Box::new(crate::resident::EngineExit(code)));
     }
@@ -1787,7 +1788,13 @@ impl Globals {
             exit_process(self, 1);
         }
         let mut chars = Vec::with_capacity(bytes.len());
-        crate::ucnv::to_unicode(cnv, &bytes, &mut chars);
+        // (no input: `ucnv_convertAlgorithmic` does not call the converter)
+        if !bytes.is_empty() {
+            let mut cnv = cnv;
+            crate::ucnv::to_unicode_mut(&mut cnv, &bytes, &mut chars);
+            // the state x11-compound-text carries to the next line
+            f.cnv = Some(InputCnv::Ucnv(cnv));
+        }
         let norm = self.get_input_normalization_state();
         // the room `ucnv_toAlgorithmic` is given, in characters: `utf32Buf`
         // (`bufsize`) to normalize, else `buffer[first..bufsize-1]`

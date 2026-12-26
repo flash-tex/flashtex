@@ -114,6 +114,7 @@ jobs:
           set -o pipefail
           swift test --filter UnicodePreviewParityTests 2>&1 | tee "$RUNNER_TEMP/dl3-unicode/swift-test.log" \
             | grep -vE '^\s*$' | tail -n 120
+          "$GITHUB_WORKSPACE/scripts/ci/swift-test-ran.sh" "$RUNNER_TEMP/dl3-unicode/swift-test.log"
           grep -E '^unicode parity' "$RUNNER_TEMP/dl3-unicode/swift-test.log" | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4
         if: always()

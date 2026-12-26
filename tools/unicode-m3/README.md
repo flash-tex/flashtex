@@ -68,6 +68,21 @@ level comes from the font's script), and `\XeTeXinterwordspaceshaping` 0, 1
 and 2. `p03-polyglossia-arabic` and `p04-polyglossia-hebrew` are the Unicode
 corpus's documents of the same issue (`tools/xetex-corpus/docs`).
 
+The `tl-*` cases (family `tl-doc`) are unmodified TeX Live 2026 documents
+that need xelatex: bidi, bidi-atbegshi, eledmac, reledmac, eledform, ctex
+through alterqcm, pgfornament-han's beamer sample, and others, one to two
+per package. They come from the xe-pkg-wide lane, which compared 617
+`doc/` and `source/` documents beyond uni-m3's 503 with xelatex. Each one
+listed here met all of these conditions:
+- compiled with no error on both passes, on its own in an empty directory;
+- matched xelatex (MacTeX TL 2026) in log, box dumps, XDV and structural PDF;
+- is at most 20 kB;
+- reads no other local file, file date, random number or tagging UUID;
+- comes from a package whose catalogue licences are all LPPL or CC BY.
+
+Each case's `source` names the TeX Live path and licence. They run with
+`trace: boxes` and `reference_clean`.
+
 A case directory may set `trace` to `boxes` (box dumps at every `\shipout`,
 no `\tracingall`) for documents too long to trace in full; the P-T1 results
 say which cases were compared that way.
