@@ -2152,8 +2152,12 @@ impl<'a> Writer<'a> {
                     }
                     c.extend_from_slice(b"Do Q\n");
                 }
-                Item::Unsupported(k) => {
-                    let Some(Some(raw)) = sup.raw.get(*k as usize) else {
+                Item::Unsupported(_) | Item::Shading { .. } => {
+                    let raw = match it {
+                        Item::Unsupported(k) => sup.raw.get(*k as usize).and_then(Option::as_ref),
+                        _ => sup.shadings.get(&idx),
+                    };
+                    let Some(raw) = raw else {
                         continue;
                     };
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
