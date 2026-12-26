@@ -20,7 +20,11 @@ repository root; `fv.sh --help` lists commands). The app runs isolated:
 - The document is a copy, so the owner's files are never opened.
 - The window never takes keyboard focus.
 
-Only one verification instance runs at a time.
+Only one verification instance runs at a time. When several agents verify at once, each sets its
+own `FV_NAME` on every `fv.sh` command: `FV_NAME=Speed` runs "FlashTeX Speed", bundle id
+`tech.jay3332.flashtex.speed`, in `~/.cache/flashtex-agents/verify-speed/`, with its own settings,
+runs and computer-use grant. Drive only the app of your own name; replace the bundle id and the
+folder below with yours.
 
 ## Rules before you touch the GUI
 

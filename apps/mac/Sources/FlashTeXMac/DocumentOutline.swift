@@ -92,9 +92,16 @@ enum DocumentOutline {
 
     private static let pattern: NSRegularExpression = {
         // 1: sectioning name, 2: its argument; 3: begin env; 4: label key.
+        // The argument may hold braced groups two deep: a title that
+        // starts with a macro (`\subsection*{\optmark{Title}}`) is still a
+        // heading, or the previous section's fold swallowed it (#2766).
         let sections = sectionLevels.keys.sorted().joined(separator: "|")
+        let plain = "[^{}\\n]"
+        let group1 = "\\{\(plain)*\\}"
+        let group2 = "\\{(?:\(plain)|\(group1))*\\}"
+        let argument = "(?:\(plain)|\(group2))*"
         return try! NSRegularExpression(pattern:
-            "\\\\(\(sections))\\*?(?:\\[[^\\]\\n]*\\])?\\{([^{}\\n]*)\\}"
+            "\\\\(\(sections))\\*?(?:\\[[^\\]\\n]*\\])?\\{(\(argument))\\}"
             + "|\\\\begin\\{([A-Za-z*]+)\\}"
             + "|\\\\label\\{([^{}\\n]*)\\}"
             + "|\\\\end\\{([A-Za-z*]+)\\}")
@@ -281,7 +288,7 @@ extension ShellModel {
     /// reads it only when the editor revision changes).
     var outline: [DocumentOutline.Item] { DocumentOutline.scan(activeText) }
 
-    /// Sidebar/outline navigation: select the item's command in the editor
+    /// Sidebar/outline navigation: go to the item's command in the editor
     /// (switching documents first when it belongs to another member). The
     /// same `Selection` token the preview click uses, so the editor scrolls
     /// to it and keeps the keyboard.
@@ -294,7 +301,7 @@ extension ShellModel {
             navigationNote = "\(item.title) moved: the outline is older than the buffer."; return
         }
         caretUTF16 = item.utf16.location
-        caretLengthUTF16 = item.utf16.length
+        caretLengthUTF16 = 0
         selection = .init(path: activePath, nsRange: item.utf16, token: (selection?.token ?? 0) + 1)
         navigationNote = "\(item.kind == .section ? "\\\(item.command)" : item.kind == .environment ? "\\begin{\(item.title)}" : "\\label{\(item.title)}") at line \(item.line)."
     }

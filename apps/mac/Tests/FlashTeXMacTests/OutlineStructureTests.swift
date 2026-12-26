@@ -33,6 +33,33 @@ final class OutlineStructureTests: XCTestCase {
         XCTAssertEqual(frames.first?.displayTitle, "frame: Graph 58")
     }
 
+    /// #2766: a heading whose title holds a braced group (`\optmark{…}`,
+    /// `\texorpdfstring{…}{…}`, `\emph{…}`) was not a heading, so the fold
+    /// of the section before it ran on and hid it. Every sectioning level,
+    /// starred or not, with or without a short title.
+    func testHeadingsWithBracedGroupsInTheirTitleAreHeadings() {
+        let text = """
+        \\part*{\\optmark{P}}
+        \\chapter[Short]{\\emph{C} and {\\bfseries more}}
+        \\section{\\texorpdfstring{$\\mathbb{R}$}{R}}
+        \\subsection*{\\optmark{Geometric interpretation}}
+        \\subsubsection{a {b {c}} d}
+        \\paragraph*{\\textbf{Para}}
+        \\subparagraph{\\textit{Sub}}
+        \\section{Plain}
+        """
+        let sections = DocumentOutline.scan(text).filter { $0.kind == .section }
+        XCTAssertEqual(sections.map(\.command), ["part", "chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph", "section"])
+        XCTAssertEqual(sections.map(\.title), ["\\optmark{P}", "\\emph{C} and {\\bfseries more}", "\\texorpdfstring{$\\mathbb{R}$}{R}",
+                                               "\\optmark{Geometric interpretation}", "a {b {c}} d", "\\textbf{Para}", "\\textit{Sub}", "Plain"])
+
+        // The fold of the subsection before such a heading stops at it.
+        let doc = "\\subsection*{Polynomials}\nText.\n\\subsection*{\\optmark{Geometric}}\nMore.\n" as NSString
+        let regions = EditorFolding.regions(in: doc)
+        let first = regions.first { doc.substring(with: $0.header) == "\\subsection*{Polynomials}" }
+        XCTAssertEqual(first.map { NSMaxRange($0.hidden) }, doc.range(of: "\\subsection*{\\optmark").location)
+    }
+
     func testFloatsAndTheoremsCarryCaptions() {
         let text = """
         \\newtheorem{claim}{Claim}

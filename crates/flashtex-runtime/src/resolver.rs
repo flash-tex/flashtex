@@ -126,8 +126,10 @@ pub trait FileResolver: Send {
     /// calls it: with `must_exist`, kpathsea also searches the disk beyond
     /// `ls-R` and may run an mktex script (`mktextfm`). The flag says
     /// whether a script ran: it made the file, or it made nothing and
-    /// kpathsea noted the name in `missfont.log`. Either is an external
-    /// effect a later run cannot skip (no memo, no proof, a barrier).
+    /// kpathsea noted the name in `missfont.log`. A file made is an
+    /// external effect a later run cannot skip (no memo, no proof, a
+    /// barrier); nothing made is an input like any lookup that finds
+    /// nothing, for a TFM whose script's own lookups `lookup_dirs` lists.
     fn find_ex(
         &mut self,
         name: &str,
@@ -135,6 +137,16 @@ pub trait FileResolver: Send {
         _must_exist: bool,
     ) -> (Option<PathBuf>, bool) {
         (self.find(name, format), false)
+    }
+    /// What `find_ex(name, format, must_exist)` finds now, for a check that
+    /// an earlier lookup still finds the same: as `find_ex`, except that a
+    /// script known to make nothing is not run again (kpathsea's TFM
+    /// lookup finds nothing, and neither do the lookups of the sources
+    /// mktextfm would make it from, `lookup_dirs`). Running it would cost
+    /// seconds per check, and its note in `missfont.log`, made outside any
+    /// run, is a change to an output file by another program.
+    fn find_again(&mut self, name: &str, format: Format, must_exist: bool) -> Option<PathBuf> {
+        self.find_ex(name, format, must_exist).0
     }
     /// The lookup of `find_ex(name, format, must_exist)` on the search path
     /// `raw` (a `texmf.cnf` value, unexpanded; `None` for kpathsea's
@@ -209,6 +221,23 @@ pub trait FileResolver: Send {
     /// this compile's output directory). Nothing where there is no
     /// kpathsea.
     fn run_starts(&mut self) {}
+    /// What kpathsea appended to `missfont.log` since the last call: a
+    /// line for each mktex script that made nothing (tex-make.c's
+    /// `misstex`). `None`: a note was made that could not be read back.
+    fn missfont_notes(&mut self) -> Option<Vec<u8>> {
+        Some(Vec::new())
+    }
+    /// The run ends, having noted `notes` in `missfont.log`, those of the
+    /// lookups before the checkpoint it went on from included: the log
+    /// ends in them in place of what this run appended to it (as a run
+    /// from scratch, which notes every failed script again). False: the
+    /// log could not be put right.
+    fn settle_missfont(&mut self, _notes: &[u8]) -> bool {
+        true
+    }
+    /// A run starts (each pass; not a stopped run that goes on): what the
+    /// last run that ended noted in `missfont.log` is the file's now.
+    fn missfont_run(&mut self) {}
     /// writet3.c's `kpse_find_pk(name, dpi, &font_ret)`: the PK file of
     /// font `name` at `dpi` (or an alias or a fallback resolution), which
     /// mktexpk may make if `make` (and kpathsea's settings allow it). None
@@ -246,6 +275,12 @@ pub trait FileResolver: Send {
     /// `false` each key noted is looked up again and remembered as a miss
     /// then would be (`Memo`, "Deferred"). By default nothing is memoized.
     fn defer_memo(&mut self, _on: bool) {}
+    /// The lookup memo off for the rest of the process: a process that
+    /// runs the engine once (the command line's engine, each pass of an
+    /// export) has no later compile for an entry to serve, and making one
+    /// lists every directory the lookup searched. Every answer is then
+    /// kpathsea's own, which is all an entry ever stands for.
+    fn memo_off(&mut self) {}
 }
 
 /// The directories a lookup's answer depends on (`FileResolver::lookup_dirs`).
@@ -742,7 +777,20 @@ mod kpse {
             must_exist: c_int,
             made: *mut c_int,
         ) -> *mut c_char;
+        fn flashtex_kpse_find_unmade(
+            k: *mut c_void,
+            name: *const c_char,
+            format: c_int,
+            must_exist: c_int,
+        ) -> *mut c_char;
         fn flashtex_kpse_close_missfont(k: *mut c_void);
+        fn flashtex_kpse_missfont_take(
+            k: *mut c_void,
+            len: *mut usize,
+            lost: *mut c_int,
+        ) -> *mut c_char;
+        fn flashtex_kpse_missfont_settle(k: *mut c_void, bytes: *const c_char, n: usize) -> c_int;
+        fn flashtex_kpse_missfont_run(k: *mut c_void);
         fn flashtex_kpse_format(k: *mut c_void, name: *const c_char) -> c_int;
         fn flashtex_kpse_set_lsr_cache(dir: *const c_char, salt: *const c_char);
         fn flashtex_kpse_find(k: *mut c_void, name: *const c_char, format: c_int) -> *mut c_char;
@@ -1420,6 +1468,12 @@ mod kpse {
             self.memo.off = Some(!on);
         }
 
+        /// The memo's entries, for the tests.
+        #[cfg(test)]
+        pub fn memo_len(&self) -> usize {
+            self.memo.entries.len()
+        }
+
         /// Lookups the memo answered and lookups it passed to kpathsea, in
         /// this process.
         pub fn memo_counts() -> (u64, u64) {
@@ -1705,10 +1759,10 @@ mod kpse {
             }
             let f = *self.formats.get(&format).ok_or("a format kpathsea lacks")?;
             // SAFETY: the live instance; the shim only reads it.
-            if found.is_none()
+            let script = found.is_none()
                 && must_exist == Some(true)
-                && unsafe { flashtex_kpse_make_enabled(self.k, f) } != 0
-            {
+                && unsafe { flashtex_kpse_make_enabled(self.k, f) } != 0;
+            if script && format != Format::Tfm {
                 return Err("not found where an mktex script may run");
             }
             let (rel, base) = match name.rfind('/') {
@@ -1737,6 +1791,9 @@ mod kpse {
                 db_dirs,
                 ..LookupDirs::default()
             };
+            if script {
+                self.mktextfm_dirs(base, &mut out)?;
+            }
             if super::kpse_absolute(name) {
                 // opened as given, never along the path
                 out.add(if rel.is_empty() { "/" } else { rel })?;
@@ -1789,6 +1846,98 @@ mod kpse {
         }
     }
 
+    impl KpathseaResolver {
+        /// What a TFM lookup that ran mktextfm and found nothing depends on
+        /// besides its own directories: where the script's own lookups
+        /// would find a source to make the font from (`mktextfm_sources`).
+        /// Those names join `out`'s tries, and the `mf` and `misc fonts`
+        /// directories its listed ones (the trees read through ls-R only,
+        /// `!!`, change with their ls-R, which kpathsea reads once per
+        /// process): while none of them shows one of the names, the script
+        /// makes nothing again, so the lookup is no external effect but an
+        /// input, as a lookup of a missing `.sty` is.
+        fn mktextfm_dirs(&mut self, base: &str, out: &mut LookupDirs) -> Result<(), &'static str> {
+            let mut names: Vec<String> = mktextfm_sources(base)
+                .into_iter()
+                .map(|(n, _)| n)
+                .filter(|n| !out.tries.contains(n))
+                .collect();
+            names.sort();
+            names.dedup();
+            out.tries.extend(names);
+            for kind in ["mf", "misc fonts"] {
+                let k = CString::new(kind).expect("no NUL");
+                // SAFETY: the live instance and a NUL-terminated string.
+                let f = unsafe { flashtex_kpse_format(self.k, k.as_ptr()) };
+                if f < 0 {
+                    return Err("a format mktextfm searches is unknown");
+                }
+                // SAFETY: the live instance; the list is freed by `list`.
+                let dirs = self
+                    .list(unsafe { flashtex_kpse_search_dirs(self.k, f, std::ptr::null()) })
+                    .ok_or("the directories mktextfm searches are not known")?;
+                for d in dirs {
+                    out.add(match d.trim_end_matches('/') {
+                        "" => "/",
+                        t => t,
+                    })?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// The names mktextfm's own lookups try for the TFM `base` (its last
+    /// component, as the script's `basename` takes it), each with the
+    /// kpathsea format it is looked up in (`KpathseaResolver::mktextfm_dirs`):
+    /// hbf2gf's subfont `.cfg` (`-t NAME`) along `misc fonts`; along `mf`,
+    /// METAFONT's `input NAME` and then mktexmf's source: `b-ROOT.mf`, else
+    /// by the case of TeX Live's mktexmf `cscode.mf`, `XXcodes.mf` or
+    /// `ROOT.mf` (ROOT: NAME less its trailing digits; XX: its first two
+    /// characters).
+    fn mktextfm_sources(base: &str) -> Vec<(String, &'static str)> {
+        let name = base.strip_suffix(".tfm").unwrap_or(base);
+        let root = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        let b: Vec<char> = root.chars().collect();
+        let at = |i: usize, set: &str| b.get(i).is_some_and(|c| set.contains(*c));
+        let two: String = name.chars().take(2).collect();
+        let sub: String = name
+            .chars()
+            .take(name.chars().count().saturating_sub(2))
+            .collect();
+        let mut out = vec![
+            (format!("{name}.cfg"), "misc fonts"),
+            (format!("{sub}.cfg"), "misc fonts"),
+            (name.to_string(), "mf"),
+            (format!("{name}.mf"), "mf"),
+            (format!("b-{root}.mf"), "mf"),
+        ];
+        let csso = name.len() == 8
+            && name.starts_with("csso12")
+            && name.as_bytes()[6].is_ascii_digit()
+            && b"012345".contains(&name.as_bytes()[6])
+            && name.as_bytes()[7].is_ascii_digit();
+        if csso {
+            // (unsupported by mktexmf)
+        } else if ["cs", "lcsss", "icscsc", "icstt", "ilcsss"]
+            .iter()
+            .any(|p| root.starts_with(p))
+        {
+            out.push(("cscode.mf".to_string(), "mf"));
+        } else if (root.starts_with("wn") && at(2, "bcdfirstuv"))
+            || (b.len() == 4
+                && root.starts_with("rx")
+                && at(2, "bcdfiorstuvx")
+                && at(3, "bcfhilmostx"))
+            || (root.starts_with('l') && at(1, "abcdhl") && at(2, "bcdfiorstuvx"))
+        {
+            out.push((format!("{two}codes.mf"), "mf"));
+        } else {
+            out.push((format!("{root}.mf"), "mf"));
+        }
+        out
+    }
+
     impl FileResolver for KpathseaResolver {
         fn find(&mut self, name: &str, format: Format) -> Option<PathBuf> {
             let f = *self.formats.get(&format)?;
@@ -1815,6 +1964,40 @@ mod kpse {
                 });
                 (p, made != 0)
             })
+        }
+        fn find_again(&mut self, name: &str, format: Format, must_exist: bool) -> Option<PathBuf> {
+            let (Some(&f), Some(n)) = (self.formats.get(&format), c_name(name)) else {
+                return None;
+            };
+            // SAFETY (all four calls): the live instance and NUL-terminated
+            // strings; the shims only read them.
+            if format != Format::Tfm
+                || !must_exist
+                || unsafe { flashtex_kpse_make_enabled(self.k, f) } == 0
+            {
+                return self.find_ex(name, format, must_exist).0;
+            }
+            if let Some(p) =
+                take_path(unsafe { flashtex_kpse_find_unmade(self.k, n.as_ptr(), f, 1) })
+            {
+                return Some(p);
+            }
+            let base = name.rsplit('/').next().unwrap_or(name);
+            let source = mktextfm_sources(base).into_iter().any(|(s, kind)| {
+                let (Ok(s), Ok(k)) = (CString::new(s), CString::new(kind)) else {
+                    return true;
+                };
+                let sf = unsafe { flashtex_kpse_format(self.k, k.as_ptr()) };
+                sf < 0
+                    || take_path(unsafe { flashtex_kpse_find_unmade(self.k, s.as_ptr(), sf, 1) })
+                        .is_some()
+            });
+            if source {
+                // the script may make it now: run it, as the run would
+                self.find_ex(name, format, must_exist).0
+            } else {
+                None
+            }
         }
         fn find_on_path(
             &mut self,
@@ -1846,6 +2029,32 @@ mod kpse {
         fn run_starts(&mut self) {
             // SAFETY: the live instance or null, which the shim checks.
             unsafe { flashtex_kpse_close_missfont(self.k) }
+        }
+        fn missfont_notes(&mut self) -> Option<Vec<u8>> {
+            let (mut len, mut lost): (usize, c_int) = (0, 0);
+            // SAFETY: the shim hands over a malloc'd buffer of `len` bytes,
+            // or null.
+            let p = unsafe { flashtex_kpse_missfont_take(self.k, &mut len, &mut lost) };
+            let mut v = Vec::new();
+            if !p.is_null() {
+                v.extend_from_slice(unsafe { std::slice::from_raw_parts(p as *const u8, len) });
+                unsafe { flashtex_kpse_free(p as *mut c_void) };
+            }
+            (lost == 0).then_some(v)
+        }
+        fn missfont_run(&mut self) {
+            // SAFETY: the shim keeps its own state; `k` is not read.
+            unsafe { flashtex_kpse_missfont_run(self.k) }
+        }
+        fn settle_missfont(&mut self, notes: &[u8]) -> bool {
+            if self.k.is_null() {
+                return true;
+            }
+            // SAFETY: the live instance and `notes.len()` readable bytes.
+            unsafe {
+                flashtex_kpse_missfont_settle(self.k, notes.as_ptr() as *const c_char, notes.len())
+                    == 0
+            }
         }
         fn refresh_disk_dirs(&mut self) {
             use crate::statsig::StatSig;
@@ -1943,6 +2152,12 @@ mod kpse {
                     .collect();
             }
             self.disk.1 = next;
+        }
+        fn memo_off(&mut self) {
+            self.memo = Memo {
+                off: Some(true),
+                ..Memo::default()
+            };
         }
         fn defer_memo(&mut self, on: bool) {
             if on {
@@ -2294,6 +2509,34 @@ mod tests {
         r.set_make_tex_discard_errors(false);
         assert!(!r.make_tex_discard_errors(), "the instance, set again");
         assert!(!super::kpathsea_make_tex_discard_errors(), "the next one");
+    }
+
+    /// With the memo off (a process that runs the engine once) a lookup
+    /// makes no entry, and finds what it finds with the memo on.
+    #[cfg(feature = "kpathsea")]
+    #[test]
+    fn a_lookup_with_the_memo_off_makes_no_entry() {
+        use super::{FileResolver, Format, KpathseaResolver};
+        let Some(bin) = super::find_texlive_bin() else {
+            return;
+        };
+        let mut on = KpathseaResolver::for_texlive(&bin, "pdftex", "pdftex");
+        on.set_memo(true);
+        let mut off = KpathseaResolver::for_texlive(&bin, "pdftex", "pdftex");
+        off.memo_off();
+        for name in ["article.cls", "cmr10.tfm", "no-such-file-here.sty"] {
+            let format = if name.ends_with(".tfm") {
+                Format::Tfm
+            } else {
+                Format::Tex
+            };
+            assert_eq!(
+                on.find_ex(name, format, false),
+                off.find_ex(name, format, false)
+            );
+        }
+        assert!(on.memo_len() > 0, "the memo on remembers");
+        assert_eq!(off.memo_len(), 0);
     }
 
     /// A name kpathsea declines to give an mktex script (tex-make.c: a

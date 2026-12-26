@@ -606,10 +606,12 @@ impl<M: Metrics> Builder<'_, M> {
         let cw = self.cur_ref().sup.color_writes.len();
         self.dpx_buf = None;
         self.dpx_reset_fonts = false;
+        self.dpx_cw = None;
         self.special_inner(s);
         if let Some(bytes) = self.dpx_buf.take() {
             if on_page && self.streams.len() == depth {
                 let reset_fonts = self.dpx_reset_fonts;
+                let cw = self.dpx_cw.take().unwrap_or(cw);
                 let st = self.cur();
                 let end = st.dl.items.len();
                 st.sup.dpx.push(super::doc::DpxOut {
@@ -625,7 +627,7 @@ impl<M: Metrics> Builder<'_, M> {
 
     /// The special being carried out writes `b` into the page (claiming
     /// the items it makes for these bytes).
-    fn dpx(&mut self, b: &[u8]) {
+    pub(super) fn dpx(&mut self, b: &[u8]) {
         self.dpx_buf
             .get_or_insert_with(Vec::new)
             .extend_from_slice(b);
@@ -704,8 +706,78 @@ impl<M: Metrics> Builder<'_, M> {
         (super::page::dpx_rounded(f).0, super::page::dpx_rounded(s).0)
     }
 
+    /// Load picture `path`, named `ident` in the special, PDF page `page`
+    /// and box `pagebox` as given: [`postscript_as_pdf`], then the image
+    /// cache. A MetaPost picture is one form per name, page and box
+    /// (`pdf_ximage_findresource`), drawn in the colour its first load
+    /// grabbed (`mps_include_page`), and that load ends dvipdfmx's
+    /// grabbing on the page ([`Self::grabbing_ended`]) before the
+    /// picture is placed.
+    fn load_picture(
+        &mut self,
+        ident: &str,
+        path: &str,
+        page: Option<i32>,
+        pagebox: Option<i32>,
+    ) -> Result<u32, String> {
+        let key = (ident.to_string(), page.unwrap_or(1), pagebox.unwrap_or(0));
+        let known = self.doc.mps_colors.get(&key).cloned();
+        let colors = known.clone().unwrap_or_else(|| self.grab_colors());
+        let (pdf, mps) = postscript_as_pdf(path, self.doc.filter_version(), colors.clone())?;
+        let id = self
+            .doc
+            .images
+            .load(ident, &pdf, page.unwrap_or(1), pagebox.unwrap_or(0))?;
+        if mps && known.is_none() {
+            self.doc.mps_colors.insert(key, colors);
+            self.grabbing_ended();
+            // (written before the picture is placed)
+            self.dpx_cw = Some(self.cur_ref().sup.color_writes.len());
+        }
+        Ok(id)
+    }
+
+    /// `pdf_doc_end_grabbing` (`pdf:exobj`, a MetaPost picture's load):
+    /// back on the page, dvipdfmx's fonts and colour are reset
+    /// (`pdf_dev_reset_color(0)`); back in an outer form, the same is
+    /// written into that form (a form made only of specials is written
+    /// from these bytes).
+    fn grabbing_ended(&mut self) {
+        if self.streams.len() > 1 && self.mag == 1000 {
+            let (f, s) = self
+                .doc
+                .color_current()
+                .unwrap_or((Col::black(), Col::black()));
+            let mut bytes = Vec::new();
+            super::pdf::dpx_color(&mut bytes, &s.0, true);
+            super::pdf::dpx_color(&mut bytes, &f.0, false);
+            let st = self.cur();
+            let at = st.dl.items.len();
+            let cw = st.sup.color_writes.len();
+            st.sup.dpx.push(super::doc::DpxOut {
+                start: at,
+                end: at,
+                cw,
+                bytes,
+                reset_fonts: true,
+            });
+        } else if self.streams.len() == 1 && self.mag == 1000 {
+            let s = self.cur();
+            let at = s.dl.items.len();
+            let cw = s.sup.color_writes.len();
+            s.sup.dpx.push(super::doc::DpxOut {
+                start: at,
+                end: at,
+                cw,
+                bytes: Vec::new(),
+                reset_fonts: true,
+            });
+            self.note_color_write();
+        }
+    }
+
     /// `pdf_dev_gsave`: ` q`, and the SAVE item made, dvipdfmx's own.
-    fn dpx_gsave(&mut self) {
+    pub(super) fn dpx_gsave(&mut self) {
         self.dpx(b" q");
         let s = self.cur();
         let at = s.dl.items.len();
@@ -770,7 +842,15 @@ impl<M: Metrics> Builder<'_, M> {
             self.pst_cmd(&r[skip_white_dpx(r, 0)..]);
         } else if let Some(r) = t.strip_prefix(b"pst:") {
             self.pst_render(&r[skip_white_dpx(r, 0)..]);
-        } else if t.is_empty() {
+        } else if let Some(r) = t
+            .strip_prefix(b"ps:")
+            .or_else(|| t.strip_prefix(b"PS:"))
+            .filter(|r| !r.starts_with(b" plotfile "))
+        {
+            self.ps_literal(&r[super::mpost::skip_white(r, 0)..]);
+        } else if let Some(r) = t.strip_prefix(b"\" ") {
+            self.ps_default(&r[super::mpost::skip_white(r, 0)..]);
+        } else if t.is_empty() || self.tpic_special(t) {
         } else {
             let w = t
                 .split(|c| c.is_ascii_whitespace() || *c == b':')
@@ -890,6 +970,39 @@ impl<M: Metrics> Builder<'_, M> {
                 };
                 self.xtx_transform([sx, 0.0, 0.0, sy]);
             }
+            b"bscale" => {
+                // spc_handler_xtx_bscale: the slot taken before the numbers
+                // are read
+                let depth = self.doc.scale_depth + 1;
+                self.doc.scale_depth = depth;
+                if self.doc.scale_factors.len() < depth {
+                    self.doc.scale_factors.resize(depth, (0.0, 0.0));
+                }
+                let (Some(sx), Some(sy)) = (p.number(), p.number()) else {
+                    self.doc.diag(format!("bad `x:{}'", lossy(r)));
+                    return;
+                };
+                if sx.abs() < 1e-7 || sy.abs() < 1e-7 {
+                    self.doc.diag(format!("bad `x:{}'", lossy(r)));
+                    return;
+                }
+                self.doc.scale_factors[depth - 1] = (1.0 / sx, 1.0 / sy);
+                self.xtx_transform([sx, 0.0, 0.0, sy]);
+            }
+            b"escale" => {
+                // spc_handler_xtx_escale: the last factors undone. With
+                // none taken dvipdfmx reads before its array; TeX Live
+                // 2026 measurably gets zeros there, a matrix it refuses
+                // (no `cm`) but whose point it fixes.
+                let (fx, fy) = match self.doc.scale_depth.checked_sub(1) {
+                    Some(depth) => {
+                        self.doc.scale_depth = depth;
+                        self.doc.scale_factors[depth]
+                    }
+                    None => (0.0, 0.0),
+                };
+                self.xtx_transform([fx, 0.0, 0.0, fy]);
+            }
             b"rotate" => {
                 let Some(a) = p.number() else {
                     self.doc.diag(format!("bad `x:{}'", lossy(r)));
@@ -929,6 +1042,9 @@ impl<M: Metrics> Builder<'_, M> {
         };
         let ((x, y), _) = self.dpx_point();
         let concat = self.dpx_concat(about((x, y)));
+        if concat {
+            self.dev_draw_concat(about((x, y)));
+        }
         let (px, py) = self.doc.fixed_points.last().copied().unwrap_or((0.0, 0.0));
         match self.doc.fixed_points.last_mut() {
             Some(t) => *t = (x - px, y - py),
@@ -1106,6 +1222,7 @@ impl<M: Metrics> Builder<'_, M> {
                 let (_, (cx, cy)) = self.dpx_point();
                 self.dpx_gsave();
                 let _ = self.dpx_concat([1.0, 0.0, 0.0, 1.0, cx, cy]);
+                self.dev_draw_concat([1.0, 0.0, 0.0, 1.0, cx, cy]);
                 let (x, y) = self.user_point();
                 let (tx, ty) = self.coord_top();
                 let (dx, dy) = self.dev_rel(x, y);
@@ -1124,14 +1241,24 @@ impl<M: Metrics> Builder<'_, M> {
                 self.reset_color(false);
             }
             b"btrans" | b"begintransform" | b"begintrans" | b"bt" => {
-                // spc_handler_pdfm_btrans: about the current point
-                let ti = read_dims(&mut p).info();
+                // spc_handler_pdfm_btrans: about the current point; a
+                // transformation that does not read (spc_read_dimtrns_pdfm's
+                // error) saves nothing, so its `etrans` restores what was
+                // saved before it
+                let t = read_dims(&mut p);
+                let ti = t.info();
+                if t.bad || ti.error {
+                    self.doc
+                        .diag(format!("bad transformation in `pdf:{}'", lossy(r)));
+                    return;
+                }
                 let (_, (cx, cy)) = self.dpx_point();
                 let mut m = ti.matrix;
                 m[4] += (1.0 - m[0]) * cx - m[2] * cy;
                 m[5] += (1.0 - m[3]) * cy - m[1] * cx;
                 self.dpx_gsave();
                 if self.dpx_concat(m) {
+                    self.dev_draw_concat(m);
                     self.concat_about_point(Mat(ti.matrix.map(fx)));
                 }
             }
@@ -1183,41 +1310,7 @@ impl<M: Metrics> Builder<'_, M> {
                     _ => None,
                 };
                 self.end_form(d);
-                // back on the page, `pdf_doc_end_grabbing` resets dvipdfmx's
-                // fonts and colour (`pdf_dev_reset_color(0)`); back in an
-                // outer form, the same is written into that form (a form
-                // made only of specials is written from these bytes)
-                if self.streams.len() > 1 && self.mag == 1000 {
-                    let (f, s) = self
-                        .doc
-                        .color_current()
-                        .unwrap_or((Col::black(), Col::black()));
-                    let mut bytes = Vec::new();
-                    super::pdf::dpx_color(&mut bytes, &s.0, true);
-                    super::pdf::dpx_color(&mut bytes, &f.0, false);
-                    let st = self.cur();
-                    let at = st.dl.items.len();
-                    let cw = st.sup.color_writes.len();
-                    st.sup.dpx.push(super::doc::DpxOut {
-                        start: at,
-                        end: at,
-                        cw,
-                        bytes,
-                        reset_fonts: true,
-                    });
-                } else if self.streams.len() == 1 && self.mag == 1000 {
-                    let s = self.cur();
-                    let at = s.dl.items.len();
-                    let cw = s.sup.color_writes.len();
-                    s.sup.dpx.push(super::doc::DpxOut {
-                        start: at,
-                        end: at,
-                        cw,
-                        bytes: Vec::new(),
-                        reset_fonts: true,
-                    });
-                    self.note_color_write();
-                }
+                self.grabbing_ended();
             }
             b"obj" | b"object" => {
                 let Some(Obj::Named(name)) = p.object() else {
@@ -1676,7 +1769,7 @@ impl<M: Metrics> Builder<'_, M> {
             if cat == b"Dests" {
                 match v {
                     Obj::Array(a) => self.add_dest(k, &a),
-                    o => self.doc.dests.push((k, o)),
+                    o => std::sync::Arc::make_mut(&mut self.doc.dests).push((k, o)),
                 }
                 continue;
             }
@@ -2136,12 +2229,7 @@ impl<M: Metrics> Builder<'_, M> {
             self.cur().unsupported(format!("image {f} not found"), None);
             return;
         };
-        let id = match postscript_as_pdf(&path, self.doc.filter_version(), self.grab_colors())
-            .and_then(|path| {
-                self.doc
-                    .images
-                    .load(&f, &path, t.page.unwrap_or(1), t.pagebox.unwrap_or(0))
-            }) {
+        let id = match self.load_picture(&f, &path, t.page, t.pagebox) {
             Ok(id) => id,
             Err(e) => {
                 self.doc.diag(e.clone());
@@ -2612,8 +2700,7 @@ impl<M: Metrics> Builder<'_, M> {
         let f = String::from_utf8_lossy(file).into_owned();
         let path = flashtex_engine::system::find_file(&f, flashtex_engine::resolver::Format::Pict);
         let loaded = match path {
-            Some(path) => postscript_as_pdf(&path, self.doc.filter_version(), self.grab_colors())
-                .and_then(|path| self.doc.images.load(&f, &path, 1, 0)),
+            Some(path) => self.load_picture(&f, &path, None, None),
             None => Err(format!("Failed to read image file: {f}")),
         };
         match loaded {
@@ -2709,13 +2796,14 @@ impl<M: Metrics> Builder<'_, M> {
     }
 }
 
-/// A picture xdvipdfmx converts (PostScript, [`super::eps`]) as the
-/// converted PDF's path; any other picture's path as it is.
+/// A picture xdvipdfmx converts (PostScript, [`super::eps`]; MetaPost,
+/// [`super::mpost`], drawn in `fill` and `stroke`) as the converted PDF's
+/// path; any other picture's path as it is. With whether it is MetaPost.
 fn postscript_as_pdf(
     path: &str,
     version: (u32, u32),
     (fill, stroke): (Vec<f64>, Vec<f64>),
-) -> Result<String, String> {
+) -> Result<(String, bool), String> {
     use std::io::Read;
     let mut head = Vec::new();
     std::fs::File::open(path)
@@ -2724,11 +2812,11 @@ fn postscript_as_pdf(
     if super::eps::is_metapost(&head) {
         // xdvipdfmx draws it itself, in its own coordinates (gs would move
         // its bounding box's corner to the origin)
-        super::mpost::convert(path, &fill, &stroke)
+        super::mpost::convert(path, &fill, &stroke).map(|p| (p, true))
     } else if super::eps::is_postscript(&head) {
-        super::eps::convert(path, version)
+        super::eps::convert(path, version).map(|p| (p, false))
     } else {
-        Ok(path.to_string())
+        Ok((path.to_string(), false))
     }
 }
 
@@ -2955,6 +3043,10 @@ pub struct Dims {
     /// The C's `xscale` and `yscale` after the keys in their order (`scale`
     /// sets both, `xscale`/`yscale` one), from 1.
     pub sxy: (f64, f64),
+    /// The C's key loop failed ("Unrecognized key or invalid value for
+    /// dimension/transformation"): a key without its value, or a word
+    /// that is not a key (simplecd's `rotate \c@sc@backsheetspinerot`).
+    pub bad: bool,
 }
 
 /// `transform_info` as `spc_util_read_blahblah` (and
@@ -3186,7 +3278,10 @@ pub fn read_dims(p: &mut Parser) -> Dims {
                     t.sxy.1 = v;
                 }
             }
-            b"rotate" => t.rotate = p.number(),
+            b"rotate" => {
+                t.rotate = p.number();
+                t.bad |= t.rotate.is_none();
+            }
             b"bbox" => {
                 let v: Option<Vec<f64>> = (0..4).map(|_| p.number()).collect();
                 t.bbox = v.map(|v| [v[0], v[1], v[2], v[3]]);
@@ -3204,11 +3299,26 @@ pub fn read_dims(p: &mut Parser) -> Dims {
                     .map(|w| super::images::pagebox_code(&w.to_ascii_lowercase()).unwrap_or(0))
             }
             b"hide" => t.hide = true,
-            _ => {
+            // (parse_c_ident: a word that does not start like an
+            // identifier ends the keys without an error)
+            w => {
+                t.bad |= w[0].is_ascii_alphabetic() || w[0] == b'_';
                 p.i = save;
                 break;
             }
         }
+        t.bad |= match w {
+            b"width" => t.width.is_none(),
+            b"height" => t.height.is_none(),
+            b"depth" => t.depth.is_none(),
+            b"scale" => t.scale.is_none(),
+            b"xscale" => t.xscale.is_none(),
+            b"yscale" => t.yscale.is_none(),
+            b"bbox" => t.bbox.is_none(),
+            b"matrix" => t.matrix.is_none(),
+            b"clip" => t.clip.is_none(),
+            _ => false,
+        };
     }
     t
 }

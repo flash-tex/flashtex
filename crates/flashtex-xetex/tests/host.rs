@@ -1750,6 +1750,76 @@ fn an_s0_saved_after_a_keystroke_is_the_one_saved_at_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Lane mem-1: a fresh run's zero pages (tables `initialize` cleared that
+/// the format leaves empty, about 80 MB of a xeCJK report) are given back
+/// after the S₀ save the run asks for, not before it: the save reads every
+/// chunk the run wrote, and on macOS reading a page given back maps a
+/// fresh zeroed page into the process again, so the save brought them all
+/// back until the host ended. The space's resident bytes after the save
+/// (the next run's `[memstat]` line) are below those right after the fresh
+/// run.
+#[test]
+fn a_fresh_runs_zero_pages_stay_given_back_after_the_s0_save() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("zeropages");
+    let doc = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\n\\section{One}\\label{one}\nSome words, ffi. See section~\\ref{one}.\n\n\\end{document}\n";
+    let (proj, out) = project(&dir, doc);
+    let cache = dir.join("cache");
+    let cache_s = cache.to_string_lossy().into_owned();
+    let err = dir.join("h.err");
+    let h = start_with(
+        &dir,
+        &[
+            ("FLASHTEX_S0_CACHE", cache_s.as_str()),
+            ("FLASHTEX_UNICODE_MEMSTAT", "1"),
+        ],
+        &err,
+    );
+    let log = || std::fs::read_to_string(&err).unwrap_or_default();
+    // the space's resident bytes in each `[memstat]` line after a run
+    let resident = |log: &str| -> Vec<u64> {
+        log.lines()
+            .filter(|l| l.starts_with("[memstat] pages="))
+            .filter_map(|l| {
+                l.split_whitespace()
+                    .find_map(|w| w.strip_prefix("space_resident="))
+                    .and_then(|v| v.parse().ok())
+            })
+            .collect()
+    };
+    let mut c = Client::connect(&h.sock).unwrap();
+    c.compile(&request(1, &proj, &out)).unwrap();
+    let (_, done) = events(&mut c, 1);
+    assert_eq!(done.str_field("status"), Some("ok"), "{done}");
+    let t = Instant::now();
+    while !(log().contains("\"saved_s0\"") && log().contains("zero pages given back")) {
+        assert!(
+            t.elapsed() < Duration::from_secs(120),
+            "no save and give-back: {}",
+            log()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    c.compile(&request(2, &proj, &out)).unwrap();
+    let (_, done) = events(&mut c, 2);
+    assert_eq!(done.str_field("status"), Some("ok"), "{done}");
+    c.bye().unwrap();
+    drop(h);
+    let r = resident(&log());
+    assert!(r.len() >= 2, "two [memstat] lines: {}", log());
+    assert!(
+        r[r.len() - 1] < r[0],
+        "the space's resident bytes after the S0 save ({}) are not below those after the fresh run ({}): {}",
+        r[r.len() - 1],
+        r[0],
+        log()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Page checkpoints (`crate::ckpt::PageCk`): an edit on a document's last
 /// page restarts after the pages before it, which are sent again from the
 /// checkpoint (`DONE.starts` `page`); an edit on its first page goes on
@@ -4092,6 +4162,123 @@ fn files_outside_the_document_are_watched_and_their_changes_seen() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// FS-WATCH and LOOKUP-SKIP for what the document's body reads (lane
+/// XE-WATCH): a file outside the document that a page `\input`s, and a
+/// lookup there that finds nothing, are checked at each keystroke's
+/// restart search (`resident::Engine::changes`) as the watches vouch for
+/// them and from the lookup's proof, as in the pdfTeX host, and not by a
+/// `stat` and a kpathsea search each; a change to either is still seen.
+/// The keystrokes are on the last page, so the run starts from a page
+/// checkpoint after both: a change missed there leaves the old text.
+#[test]
+fn files_and_lookups_outside_the_document_in_the_body_are_watched() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("fswatch-body");
+    let ext_dir = dir.join("ext");
+    std::fs::create_dir_all(&ext_dir).unwrap();
+    let ext_dir = std::fs::canonicalize(&ext_dir).unwrap();
+    let (ext, late) = (ext_dir.join("ext.tex"), ext_dir.join("late.tex"));
+    let write_ext =
+        |word: &str| std::fs::write(&ext, format!("\\def\\extword{{{word}}}\n")).unwrap();
+    write_ext("Alpha");
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let filler = |n: usize| {
+        let mut b = String::new();
+        for i in 0..n {
+            b.push_str(&format!("\\section{{Part {i}}}\n"));
+            for _ in 0..6 {
+                b.push_str(&para.repeat(3));
+                b.push_str("\n\n");
+            }
+        }
+        b
+    };
+    let doc = |end: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\n{}\
+             \\input{{{}}}\\typeout{{EXT:\\extword}}\\extword.\n\
+             \\IfFileExists{{{}}}{{\\input{{{}}}}}{{\\typeout{{NO LATE}}}}\n\n{}{end}\n\\end{{document}}\n",
+            filler(2),
+            ext.display(),
+            late.display(),
+            late.display(),
+            filler(4)
+        )
+    };
+    let (proj, out) = project(&dir, &doc("End 0."));
+    let err = dir.join("host.err");
+    let h = start_with(
+        &dir,
+        &[("FLASHTEX_FSWATCH_DEBUG", "1"), ("FLASHTEX_RACY_MS", "0")],
+        &err,
+    );
+    let mut c = Client::connect(&h.sock).unwrap();
+    let log = || std::fs::read_to_string(Path::new(&out).join("main.log")).unwrap();
+    let compile = |c: &mut Client, id: i64| -> String {
+        let mut r = request(id, &proj, &out);
+        r.buffers = vec![("main.tex".into(), doc(&format!("End {id}.")))];
+        c.compile(&r).unwrap();
+        let (_, done) = events(c, id);
+        assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+        done.get("starts")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default()
+    };
+    compile(&mut c, 1);
+    assert!(
+        log().contains("EXT:Alpha") && log().contains("NO LATE"),
+        "{}",
+        log()
+    );
+    // keystrokes on the last page: from a page checkpoint after the input
+    let s2 = compile(&mut c, 2);
+    let s3 = compile(&mut c, 3);
+    assert!(
+        log().contains("EXT:Alpha") && log().contains("NO LATE"),
+        "{}",
+        log()
+    );
+    assert_eq!((s2.as_str(), s3.as_str()), ("page", "page"));
+    // the file changes (to another length): seen, and read again
+    write_ext("Beta");
+    compile(&mut c, 4);
+    assert!(log().contains("EXT:Beta"), "{}", log());
+    compile(&mut c, 5);
+    assert!(log().contains("EXT:Beta"), "{}", log());
+    // the file the lookup did not find appears: found, and read
+    std::fs::write(&late, "\\typeout{LATE:here}\n").unwrap();
+    compile(&mut c, 6);
+    assert!(
+        log().contains("LATE:here") && !log().contains("NO LATE"),
+        "{}",
+        log()
+    );
+    c.bye().unwrap();
+    drop(h);
+    let said = std::fs::read_to_string(&err).unwrap();
+    // the restart search took both from the watches: a signature of the
+    // input, and the lookup's proof (kpathsea's readable test of the name)
+    for (what, p) in [("stat", &ext), ("readable", &late)] {
+        let p = p.to_string_lossy();
+        assert!(
+            said.lines()
+                .any(|l| l.starts_with(&format!("[fswatch] {what}")) && l.contains(&*p)),
+            "the host's checks did not watch {p} ({what}):\n{said}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `font` (an sfnt file) with `from` replaced by `to` (as long) in its
 /// `name` table's Mac Roman and UTF-16BE strings: a family no machine has
 /// installed.
@@ -5439,8 +5626,9 @@ fn a_font_mktextfm_cannot_make_is_noted_as_a_run_of_its_own_notes_it() {
         eprintln!("skipped: no mktextfm");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-missfont-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    // (its own directory: `a_missing_font_mktextfm_cannot_make_is_no_barrier`
+    // has `scratch("missfont")`, which this test's path used to equal)
+    let dir = scratch("missfont-own-run");
     let doc = "\\documentclass{article}\n\\suppressfontnotfounderror=1\n\
                \\font\\nofont=nosuchfontzz\n\\begin{document}\nSome text.\n\\end{document}\n";
     let texts = [
@@ -5619,5 +5807,112 @@ fn a_settled_export_is_the_whole_build() {
     assert_eq!(done.str_field("status"), Some("cancelled"), "{done}");
     c.bye().unwrap();
     drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A font that is really missing, in Unicode mode: kpathsea runs mktextfm
+/// for it in every compile, as TeX Live does, and it makes nothing while
+/// the trees it searches are as they were. The failed lookup is an input,
+/// not an external effect, so an edit on the last page goes on from a page
+/// (it ran from the format each time, mktextfm included, while the lookup
+/// was a barrier); the font put in the project afterwards is found by the
+/// next compile, as by compiles in processes of their own (the oracle,
+/// `FLASHTEX_UNICODE_INPROCESS=0`).
+#[test]
+fn a_missing_font_mktextfm_cannot_make_is_no_barrier() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("missfont");
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let mut body = String::from("{\\missing A}\n\n");
+    for i in 1..=4 {
+        body.push_str(&format!("\\section{{Part {i}}}\n"));
+        for _ in 0..8 {
+            body.push_str(&para.repeat(3));
+            body.push_str("\n\n");
+        }
+    }
+    let doc = format!(
+        "\\documentclass{{article}}\n\\font\\missing=Prob3xFoo\n\\begin{{document}}\n{body}The end.\n\\end{{document}}\n"
+    );
+    let edited = doc.replace("The end.", "The very end.");
+    let bin = flashtex_engine::resolver::find_texlive_bin().unwrap();
+    let tfm = Command::new(bin.join("kpsewhich"))
+        .arg("cmr10.tfm")
+        .output()
+        .unwrap();
+    let tfm = String::from_utf8_lossy(&tfm.stdout).trim().to_string();
+    // (starts, status, pages, kpathsea's missfont.log)
+    type Out = (String, Option<String>, Vec<Vec<u8>>, String);
+    let run = |tag: &str, envs: &[(&str, &str)]| -> Vec<Out> {
+        let sub = dir.join(tag);
+        std::fs::create_dir_all(&sub).unwrap();
+        let (proj, out) = project(&sub, &doc);
+        let mut e = vec![("FLASHTEX_PIN_CLOCK", "1760000000.5")];
+        e.extend_from_slice(envs);
+        let h = start_with(&sub, &e, &sub.join("host.err"));
+        let mut c = Client::connect(&h.sock).unwrap();
+        let mut outs = vec![];
+        for (i, text) in [&doc, &edited, &edited, &doc].into_iter().enumerate() {
+            if i == 2 {
+                std::fs::copy(&tfm, proj.join("Prob3xFoo.tfm")).unwrap();
+            }
+            let id = i as i64 + 1;
+            let mut r = request(id, &proj, &out);
+            r.buffers = vec![("main.tex".into(), text.clone())];
+            c.compile(&r).unwrap();
+            let (ev, done) = events(&mut c, id);
+            let starts = done
+                .get("starts")
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .unwrap_or_default();
+            let pages = ev
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Page(p) => Some(p.encode()),
+                    _ => None,
+                })
+                .collect();
+            let missfont = [Path::new(&out), proj.as_path()]
+                .iter()
+                .map(|d| std::fs::read_to_string(d.join("missfont.log")).unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join("|");
+            outs.push((
+                starts,
+                done.str_field("status").map(String::from),
+                pages,
+                missfont,
+            ));
+        }
+        c.bye().unwrap();
+        drop(h);
+        outs
+    };
+    let own = run("own", &[("FLASHTEX_UNICODE_INPROCESS", "0")]);
+    let got = run("resident", &[]);
+    // the oracle: the font found once installed (its glyph on page 1)
+    assert!(
+        own[1].2[0] != own[2].2[0],
+        "the installed font changed nothing"
+    );
+    // the edit went on from a page, the failed lookup no barrier
+    assert!(got[1].0.starts_with("page"), "{:?}", got[1].0);
+    for (i, (a, b)) in got.iter().zip(&own).enumerate() {
+        assert_eq!(a.1, b.1, "compile {}: the status ({})", i + 1, a.0);
+        assert!(a.2 == b.2, "compile {}: the pages differ ({})", i + 1, a.0);
+        // kpathsea notes each run of the script: a run from S0 or a page
+        // notes those made before it too, as a run from scratch would
+        assert_eq!(a.3, b.3, "compile {}: missfont.log ({})", i + 1, a.0);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

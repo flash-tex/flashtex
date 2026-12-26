@@ -552,7 +552,7 @@ pub struct Engine {
     /// run's pages, and the `eqtb` pointer entries of each checkpoint
     /// restored.
     last_pages: Vec<Arc<crate::out::doc::Built>>,
-    eqtb_pointers: HashMap<CheckpointId, Arc<Vec<i32>>>,
+    eqtb_pointers: HashMap<CheckpointId, (Arc<Vec<i32>>, Arc<crate::iso::Bodies>)>,
     /// Where the user edits (the retention's cursor, `ckpt::thin`): the
     /// pages before the last restart point of a run in the body.
     cursor: usize,
@@ -572,6 +572,9 @@ pub struct Engine {
     /// A save of S₀ asked for and not made yet ([`Engine::save_s0`],
     /// [`Engine::save_pending`]).
     pending_save: Option<PendingSave>,
+    /// A fresh run's zero pages are still to be given back
+    /// ([`Engine::release_zero_pages`]).
+    zero_pages_due: bool,
     /// The state of the font directories ([`Fonts::dirs`]) that the
     /// catalog of the page checkpoints' lookups by name was made from,
     /// when a lookup was made after S₀ (S₀'s key watches the directories
@@ -705,6 +708,7 @@ impl Engine {
             writers: vec![],
             lean_save: false,
             pending_save: None,
+            zero_pages_due: false,
             named_dirs: None,
             named_catalog: None,
         }
@@ -729,6 +733,9 @@ impl Engine {
         self.journal = None;
         self.regs = Arc::default();
         self.opens.clear();
+        // (a new engine's checkpoint ids start again: what was kept by
+        // them is another engine's)
+        self.eqtb_pointers.clear();
         self.g = None;
         self.named_dirs = None;
         self.named_catalog = None;
@@ -936,6 +943,30 @@ impl Engine {
     /// A save of S₀ is asked for and not made yet.
     pub fn has_pending_save(&self) -> bool {
         self.pending_save.is_some()
+    }
+
+    /// Whether a fresh run's zero pages wait to be given back
+    /// ([`Engine::release_zero_pages`]).
+    pub fn zero_pages_due(&self) -> bool {
+        self.zero_pages_due
+    }
+
+    /// Give back the pages a fresh run left all zero (`initialize` cleared
+    /// them and the format left them empty; the pdfTeX engine's host gives
+    /// them back at its idle trim; 77 MB of 277 on a fontspec book, in
+    /// 14 ms). The host calls it when the engine is idle, after the S₀
+    /// save the run asked for: the save reads every chunk the run wrote,
+    /// and on macOS a read of a page given back maps a fresh zeroed page
+    /// into the process again (lane mem-1: the save of a 44-page xeCJK
+    /// report brought 80 MB back, 224 -> 301 MB, to the host's end).
+    pub fn release_zero_pages(&mut self) {
+        self.zero_pages_due = false;
+        if let Some(g) = self.g.as_mut() {
+            let n = g.arena.release_zero_pages();
+            if std::env::var_os("FLASHTEX_UNICODE_MEMSTAT").is_some() {
+                eprintln!("[memstat] zero pages given back: {n}");
+            }
+        }
     }
 
     /// Make the save [`Engine::save_s0`] asked for: the engine thread takes
@@ -1216,6 +1247,9 @@ impl Engine {
     fn changes(&self, now: &HashMap<String, Arc<Vec<u8>>>) -> Option<Changes> {
         let j = self.journal.as_ref()?;
         let s0 = self.s0.as_ref()?;
+        // (the files and directories outside the document as the watches
+        // vouch for them, as in the pdfTeX engine's `changes`: `fswatch`)
+        let _check = flashtex_engine::fswatch::check();
         let mut files: HashMap<String, Option<u64>> = HashMap::new();
         let mut seen = HashSet::new();
         // every file read since S₀, and those open at S₀ (the main file)
@@ -1236,10 +1270,20 @@ impl Engine {
                     .find(|f| f.path == p)
                     .and_then(|f| f.content.clone())
             });
+            // (`\filemoddate`'s read since S₀: the time changing alone changes
+            // it, as an edit after all of the file, which that whole read has
+            // consumed; the pdfTeX engine's `changes` likewise)
+            let moved = || {
+                j.files[s0.reads.0.min(j.files.len())..].iter().any(|f| {
+                    f.path == p
+                        && f.stamp
+                            .is_some_and(|t| flashtex_engine::system::mtime_secs(p) != Some(t))
+                })
+            };
             let change = match old {
                 // the user's file: where it changed
                 Some(old) => match now.get(p) {
-                    Some(new) if new[..] == old[..] => None,
+                    Some(new) if new[..] == old[..] => moved().then_some(Some(old.len() as u64)),
                     Some(new) => Some(Some(common_prefix(&old, new) as u64)),
                     None => Some(None),
                 },
@@ -1247,9 +1291,9 @@ impl Engine {
                 // content's hash)
                 None => {
                     let f = j.files.iter().find(|f| f.path == p)?;
-                    let same = StatSig::of(p).is_some_and(|s| s == f.stat)
+                    let same = flashtex_engine::fswatch::sig(p).is_some_and(|s| s == f.stat)
                         || flashtex_engine::hashcache::hash_file(p).ok() == Some(f.hash);
-                    (!same).then_some(None)
+                    (!same || moved()).then_some(None)
                 }
             };
             if let Some(c) = change {
@@ -1265,8 +1309,13 @@ impl Engine {
         // for `FONT.fontspec` at every font selection: a polyglossia
         // document's keystroke made the same failed search hundreds of
         // times, a fifth of its compile.)
+        // (LOOKUP-SKIP, as in the pdfTeX engine's `changes`: each lookup
+        // checked against what it depends on, and made again only where
+        // that does not show its answer; making them all again was a fifth
+        // of a CJK thesis's keystroke check, lane XE-WATCH)
         let upto = self.pages.iter().map(|c| c.reads.1).max().unwrap_or(0);
         let mut again: HashMap<(&str, Format, Option<bool>), Option<String>> = HashMap::new();
+        let mut verify = flashtex_engine::lookupproof::Verifier::new();
         let lookup = j.lookups[s0.reads.1.min(j.lookups.len())
             ..upto
                 .min(j.lookups.len())
@@ -1275,7 +1324,7 @@ impl Engine {
             .position(|l| {
                 let now = again
                     .entry((l.name.as_str(), l.format, l.must_exist))
-                    .or_insert_with(|| flashtex_engine::system::lookup_again(l));
+                    .or_insert_with(|| verify.lookup_again_deps(l).0);
                 *now != l.found
             })
             .map(|i| s0.reads.1 + i);
@@ -1408,8 +1457,13 @@ impl Engine {
         let _cwd = flashtex_engine::os::cwd_scope();
         let c = crate::driver::command(&spec.argv);
         flashtex_engine::system::configure(c.options);
-        // a directory made since the last run is searched (#1493)
-        flashtex_engine::system::refresh_disk_dirs();
+        // a directory made since the last run is searched (#1493; the
+        // directories outside the document as the watches vouch for them,
+        // as in the pdfTeX engine's compiles: `fswatch`)
+        {
+            let _check = flashtex_engine::fswatch::check();
+            flashtex_engine::system::refresh_disk_dirs();
+        }
         let first_line = (!c.args.is_empty()).then(|| system::command_line(&c.args));
         let line = first_line.clone().unwrap_or_default();
         let key = PointKey {
@@ -1625,7 +1679,7 @@ impl Engine {
                             match g.restore_branch(id) {
                                 Err(e) => Err(e),
                                 Ok(branch) => {
-                                    let ptrs = self
+                                    let (ptrs, bodies) = self
                                         .eqtb_pointers
                                         .entry(id)
                                         .or_insert_with(|| {
@@ -1636,7 +1690,7 @@ impl Engine {
                                                     "[conv] UNSOUND: a code table holds a pointer"
                                                 );
                                             }
-                                            Arc::new(crate::iso::eqtb_pointers(g))
+                                            (Arc::new(crate::iso::eqtb_pointers(g)), Arc::default())
                                         })
                                         .clone();
                                     conv = Some(crate::conv::Old {
@@ -1656,6 +1710,7 @@ impl Engine {
                                         journal: self.journal.clone(),
                                         tables,
                                         eqtb_pointers: ptrs,
+                                        eqtb_bodies: bodies,
                                         claim: None,
                                         tests: vec![],
                                         dormant: None,
@@ -1860,6 +1915,8 @@ impl Engine {
         if !start.in_body() {
             flashtex_engine::system::truncate_external_effects(0);
         }
+        // (a run of its own: what the last one noted in missfont.log stays)
+        flashtex_engine::system::missfont_run_starts();
         // (the result's type is spelled out: a closure ending in `!` is
         // otherwise inferred as returning `()` by the toolchain CI pins)
         let ran: std::thread::Result<std::convert::Infallible> = match resumed {
@@ -2095,12 +2152,10 @@ impl Engine {
         }
         self.retain(retention);
         if start == Start::Fresh {
-            // the pages `initialize` cleared and the format left empty
-            // (the pdfTeX engine's host gives them back at its idle trim;
-            // 77 MB of 277 on a fontspec book, in 14 ms)
-            if let Some(g) = self.g.as_mut() {
-                g.arena.release_zero_pages();
-            }
+            // the pages `initialize` cleared and the format left empty go
+            // back when the engine is next idle, after the S₀ save that
+            // follows the run (`release_zero_pages`)
+            self.zero_pages_due = true;
         }
         // (`FLASHTEX_UNICODE_MEMSTAT=1`: what the engine holds after each
         // run, and each thinning pass, `ckpt::thin`, on standard error)

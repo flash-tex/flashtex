@@ -178,6 +178,9 @@ struct FontMemo {
     /// The font file's lookup (name, format), what it found, and that
     /// file's signature taken before its program was read.
     file: Option<(String, Format, Option<String>, Option<StatSig>)>,
+    /// The SHA-256 of the program read from that file (`compile_scope`
+    /// tells a changed program from a signature that only moved).
+    sha: [u8; 32],
     /// The compile the key holds in (`State::compile`).
     compile: u64,
 }
@@ -243,6 +246,10 @@ struct State {
     /// What those forms read (`KeptForm::reads`), by `/Fm` number, for a
     /// form `memo` does not have (`WidthEnv::written_form_reads`).
     kept_reads: HashMap<u32, (u32, Deferred)>,
+    /// Those forms, and the ones a loaded S₁ brought
+    /// (`Globals::dl_keep_s1_forms`), by `/Fm` number: this process never
+    /// builds them, and an S₁ it stores holds them too ([`emitted_forms`]).
+    kept_forms: HashMap<u32, KeptForm>,
     /// The raw objects pdfTeX has written (`\pdfobj`, `dl_obj`), by
     /// number: the last bytes each was written with, in this run or an
     /// earlier one. Names: they outlive restores (each use says which).
@@ -322,6 +329,7 @@ impl State {
             memo: HashMap::new(),
             kept_pending: Vec::new(),
             kept_reads: HashMap::new(),
+            kept_forms: HashMap::new(),
             objs: HashMap::new(),
             streams: HashMap::new(),
             waiting: Vec::new(),
@@ -1348,6 +1356,7 @@ pub fn keep_forms(id: u64, forms: Vec<KeptForm>) {
             .map(|f| (f.index, (f.reads, Arc::new(f.deferred.clone()))))
             .collect();
         st.kept_pending = forms.clone();
+        st.kept_forms = forms.iter().map(|f| (f.index, f.clone())).collect();
     });
     keep_at(id, Arc::new(forms));
 }
@@ -1408,6 +1417,59 @@ impl Globals {
     }
 }
 
+/// Every form the display list has emitted, each as it last emitted it,
+/// by `/Fm` number ([`KeptForm`]): for S₁ (`host::s1::Head::forms`), whose
+/// writer may hold another state than S₁'s when it stores it, so that the
+/// reopen picks those written by S₁ ([`Globals::dl_keep_s1_forms`]). A
+/// form's last emission is the live run's: pdfTeX writes a form once in a
+/// run, and a run that restarts before that writes it again. With them,
+/// the forms an opened S₀ or S₁ brought that this process has not built
+/// (a reopen of a process that was itself reopened from S₁, with no fill
+/// before its save: lane fuzz-4).
+pub fn emitted_forms() -> Vec<KeptForm> {
+    with(|st| {
+        let mut n: Vec<u32> = st.memo.keys().filter(|k| k.0).map(|k| k.1).collect();
+        n.extend(
+            st.kept_forms
+                .keys()
+                .filter(|k| !st.memo.contains_key(&(true, **k))),
+        );
+        n.sort_unstable();
+        n.into_iter()
+            .filter_map(|n| st.kept_form(n).or_else(|| st.kept_forms.get(&n).cloned()))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+impl State {
+    /// Form `/Fm<n>` as the display list last emitted it.
+    fn kept_form(&self, n: u32) -> Option<KeptForm> {
+        let m = self.memo.get(&(true, n))?;
+        let e = &m.emitted;
+        let places = e
+            .spans
+            .iter()
+            .filter_map(|&s| {
+                let &(f, line) = self.spans.get((s as usize).checked_sub(1)?)?;
+                let name = self.files.get((f as usize).checked_sub(1)?)?;
+                Some((s, name.clone(), line))
+            })
+            .collect();
+        Some(KeptForm {
+            index: n,
+            body: e.body.bytes().as_ref().clone(),
+            hash: e.hash,
+            fonts: e.fonts.clone(),
+            images: e.images.clone(),
+            forms: e.forms.clone(),
+            places,
+            reads: m.reads,
+            deferred: m.deferred.as_ref().clone(),
+        })
+    }
+}
+
 impl Globals {
     /// At S₀ and the `.aux` point (checkpoint `id`): keep the forms the
     /// engine has written by now (pdfTeX's `is_obj_written`), each as the
@@ -1416,6 +1478,12 @@ impl Globals {
         if !enabled() {
             return;
         }
+        keep_at(id, Arc::new(self.dl_written_forms()));
+    }
+
+    /// The forms pdfTeX has written by now (`is_obj_written`), by `/Fm`
+    /// number, oldest first.
+    fn dl_written_form_ids(&self) -> Vec<u32> {
         // pdfTeX's list of form objects, newest first (`head_tab`,
         // `obj_link`); `obj_info` is the form's `/Fm` number
         let mut written = vec![];
@@ -1431,37 +1499,38 @@ impl Globals {
             left -= 1;
         }
         written.reverse();
-        let forms = with(|st| {
-            written
-                .iter()
-                .filter_map(|&n| {
-                    let m = st.memo.get(&(true, n))?;
-                    let e = &m.emitted;
-                    let places = e
-                        .spans
-                        .iter()
-                        .filter_map(|&s| {
-                            let &(f, line) = st.spans.get((s as usize).checked_sub(1)?)?;
-                            let name = st.files.get((f as usize).checked_sub(1)?)?;
-                            Some((s, name.clone(), line))
-                        })
-                        .collect();
-                    Some(KeptForm {
-                        index: n,
-                        body: e.body.bytes().as_ref().clone(),
-                        hash: e.hash,
-                        fonts: e.fonts.clone(),
-                        images: e.images.clone(),
-                        forms: e.forms.clone(),
-                        places,
-                        reads: m.reads,
-                        deferred: m.deferred.as_ref().clone(),
-                    })
-                })
-                .collect::<Vec<KeptForm>>()
-        })
-        .unwrap_or_default();
-        keep_at(id, Arc::new(forms));
+        written
+    }
+
+    /// The forms pdfTeX has written by now, each as the display list last
+    /// emitted it ([`KeptForm`]; one it has not emitted is left out).
+    fn dl_written_forms(&self) -> Vec<KeptForm> {
+        let written = self.dl_written_form_ids();
+        with(|st| written.iter().filter_map(|&n| st.kept_form(n)).collect()).unwrap_or_default()
+    }
+
+    /// S₁ was loaded (`host::s1`) with `forms`, those its writer's display
+    /// list had emitted when it stored it ([`emitted_forms`]): of them, the
+    /// ones pdfTeX had written by S₁ go with S₀'s ([`keep_forms`]). This process never
+    /// builds a form the old run wrote on a page before S₁, and a page after
+    /// it that draws the form again asks what it reads (lane fuzz-4: taken
+    /// for everything, a line width that differs from a new page's made the
+    /// page incomplete), and its client may never have had it.
+    pub fn dl_keep_s1_forms(&self, forms: &[KeptForm]) {
+        if !enabled() || forms.is_empty() {
+            return;
+        }
+        let written: HashSet<u32> = self.dl_written_form_ids().into_iter().collect();
+        with(|st| {
+            for f in forms {
+                if written.contains(&f.index) && !st.kept_reads.contains_key(&f.index) {
+                    st.kept_reads
+                        .insert(f.index, (f.reads, Arc::new(f.deferred.clone())));
+                    st.kept_pending.push(f.clone());
+                    st.kept_forms.insert(f.index, f.clone());
+                }
+            }
+        });
     }
 
     /// Emit the forms a persisted S₀ brought ([`keep_forms`]), once, before
@@ -1755,20 +1824,29 @@ const FONT_MEMO_MAX: usize = 4096;
 /// made again. Restores within the compile keep them: the compile is taken
 /// as of its check, as the journal's check takes the engine's own reads.
 /// Work between compiles makes its keys again.
+///
+/// A font whose lookup finds another file now, or whose file holds another
+/// program, has another key, also on the pages shipped before where the
+/// compile restarts, which it does not ship again (lane INCR-AUDIT-3: no
+/// journal lists the font files, which pdfTeX reads only as the PDF ends):
+/// [`CompileScope::font_changed`] says so, and the compile runs from the
+/// format.
 pub fn compile_scope() -> CompileScope {
+    let none = CompileScope { changed: None };
     if !enabled() {
-        return CompileScope;
+        return none;
     }
     let Some(mut memo) = with(|st| {
         st.compile += 1;
         std::mem::take(&mut st.font_memo)
     }) else {
-        return CompileScope;
+        return none;
     };
     if memo.len() > FONT_MEMO_MAX {
         memo.clear();
     }
     let mut verify = crate::lookupproof::Verifier::new();
+    let mut changed = None;
     memo.retain(|_, m| {
         let Some((name, format, found, sig)) = &m.file else {
             return true;
@@ -1780,12 +1858,19 @@ pub fn compile_scope() -> CompileScope {
             found: None,
         };
         if verify.lookup_again_deps(&l).0 != *found {
+            changed.get_or_insert_with(|| format!("{name}: another font file is found"));
             return false;
         }
         // (a racy or missing signature equals nothing)
-        found
-            .as_deref()
-            .is_none_or(|p| sig.is_some() && crate::fswatch::sig(p) == *sig)
+        let p = found.as_deref();
+        if p.is_none_or(|p| sig.is_some() && crate::fswatch::sig(p) == *sig) {
+            return true;
+        }
+        // (one that only moved holds the same program)
+        if p.is_some_and(|p| read_program(p).is_none_or(|(_, sha, _)| sha != m.sha)) {
+            changed.get_or_insert_with(|| format!("{name}: the font file changed"));
+        }
+        false
     });
     with(|st| {
         for m in memo.values_mut() {
@@ -1793,11 +1878,21 @@ pub fn compile_scope() -> CompileScope {
         }
         st.font_memo = memo;
     });
-    CompileScope
+    CompileScope { changed }
 }
 
 /// [`compile_scope`]'s guard: the compile's end.
-pub struct CompileScope;
+pub struct CompileScope {
+    changed: Option<String>,
+}
+
+impl CompileScope {
+    /// A font program a page was shipped with is not the one the writer
+    /// would read now (`compile_scope`): why.
+    pub fn font_changed(&self) -> Option<&str> {
+        self.changed.as_deref()
+    }
+}
 
 impl Drop for CompileScope {
     fn drop(&mut self) {
@@ -3847,6 +3942,17 @@ fn uri_of(raw: &[u8]) -> Option<Vec<u8>> {
 // resources
 
 impl Globals {
+    /// Whether each font of `fonts` (`/F<f>` and the key a page was shipped
+    /// with) has that key as the writer makes it now, from this state and
+    /// the font files as they are (lane INCR-AUDIT-3). A key is made from
+    /// the font's program, encoding and map entry, read when a page first
+    /// uses the font: no checkpoint's key covers those files (pdfTeX reads
+    /// a Type 1 font's file only as the PDF ends), so pages kept from
+    /// another process hold only while this answers `true`.
+    pub fn dl_fonts_hold(&mut self, fonts: &[(u32, [u8; 32])]) -> bool {
+        enabled() && fonts.iter().all(|&(f, k)| self.dl_font_key(f) == k)
+    }
+
     /// The key of font `/F<f>` as the engine has it now, describing it in
     /// the resource store the first time the key is seen.
     fn dl_font_key(&mut self, f: u32) -> [u8; 32] {
@@ -4087,6 +4193,7 @@ impl Globals {
                     FontMemo {
                         key,
                         file: file_dep,
+                        sha: program_sha,
                         compile,
                     },
                 );
@@ -4898,9 +5005,17 @@ mod tests {
     #[test]
     fn eqtb_locations_match_the_translation() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated");
+        // (in name order: `read_dir`'s order is the file system's, and a
+        // routine near the end of the last file read leaves fewer than the
+        // 400 bytes read below)
+        let mut paths: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        paths.sort();
         let mut all = String::new();
-        for e in std::fs::read_dir(dir).unwrap() {
-            all.push_str(&std::fs::read_to_string(e.unwrap().path()).unwrap());
+        for p in paths {
+            all.push_str(&std::fs::read_to_string(p).unwrap());
         }
         // A routine indexes `eqtb` through its local view (web2rust
         // --array-view, crate::arena::ArrView): the same element.
@@ -4912,7 +5027,7 @@ mod tests {
             "self.print_int(((self.eqtb[crate::ix::U((((count_base).wrapping_add(k)) - 1)"
         ));
         let mag_bp = all.split("pub fn pdf_print_mag_bp").nth(1).unwrap();
-        assert!(mag_bp[..400].contains(&format!(
+        assert!(mag_bp[..mag_bp.len().min(400)].contains(&format!(
             "self.eqtb[crate::ix::U((({MAG_LOC}i32) - 1) as usize)].int() != 1000i32"
         )));
     }

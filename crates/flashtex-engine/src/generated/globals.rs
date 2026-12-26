@@ -1341,6 +1341,8 @@ pub struct Globals {
     // §1956
     pub ls_cond_depth: i32,
     // §1956
+    pub ls_pack_tag: i32,
+    // §1956
     pub ls_taints: i32,
     // §1956
     pub ls_taint_bits: i32,
@@ -1357,6 +1359,10 @@ pub struct Globals {
     // §1960
     pub bm_at_switch: bool,
     // §1960
+    pub bm_in_ign: bool,
+    // §1960
+    pub bm_ign_stop: bool,
+    // §1960
     pub bm_cand: crate::arena::Arr<bool>,
     // §1960
     pub bm_font_version: i32,
@@ -1364,19 +1370,19 @@ pub struct Globals {
     pub bm_hyph_version: i32,
     // §1960
     pub bm_span_cs: halfword,
-    // §1966
+    // §1967
     pub seg_stack: crate::arena::Arr<halfword>,
-    // §1966
+    // §1967
     pub seg_ptr: i32,
-    // §1969
+    // §1970
     pub pk_in_stack: i32,
-    // §1969
+    // §1970
     pub pk_nest_stack: i32,
-    // §1969
+    // §1970
     pub pk_param_stack: i32,
-    // §1969
+    // §1970
     pub pk_buf_stack: i32,
-    // §1969
+    // §1970
     pub pk_save_stack: i32,
     /// The word space every `Arr` above lives in (crates/flashtex-engine/src/arena.rs).
     pub arena: crate::arena::Arena,
@@ -1929,6 +1935,9 @@ pub const SCALAR_BYTES: usize = 0
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
+    + crate::arena::slot::<i32>()
+    + crate::arena::slot::<bool>()
+    + crate::arena::slot::<bool>()
     + crate::arena::slot::<bool>()
     + crate::arena::slot::<bool>()
     + crate::arena::slot::<bool>()
@@ -2794,6 +2803,7 @@ impl Globals {
             ls_grp_tag: __arena.arr(__r_ls_grp_tag, 256),
             ls_cond_tag: __arena.arr(__r_ls_cond_tag, 1001),
             ls_cond_depth: 0,
+            ls_pack_tag: 0,
             ls_taints: 0,
             ls_taint_bits: 0,
             ls_the_def: false,
@@ -2802,6 +2812,8 @@ impl Globals {
             bm_on: false,
             bm_rec_on: false,
             bm_at_switch: false,
+            bm_in_ign: false,
+            bm_ign_stop: false,
             bm_cand: __arena.arr(__r_bm_cand, 630193),
             bm_font_version: 0,
             bm_hyph_version: 0,
@@ -3362,6 +3374,7 @@ impl Globals {
         v.pod(&mut self.intr_all);
         v.pod(&mut self.intr_weak);
         v.pod(&mut self.ls_cond_depth);
+        v.pod(&mut self.ls_pack_tag);
         v.pod(&mut self.ls_taints);
         v.pod(&mut self.ls_taint_bits);
         v.pod(&mut self.ls_the_def);
@@ -3369,6 +3382,8 @@ impl Globals {
         v.pod(&mut self.bm_on);
         v.pod(&mut self.bm_rec_on);
         v.pod(&mut self.bm_at_switch);
+        v.pod(&mut self.bm_in_ign);
+        v.pod(&mut self.bm_ign_stop);
         v.pod(&mut self.bm_font_version);
         v.pod(&mut self.bm_hyph_version);
         v.pod(&mut self.bm_span_cs);

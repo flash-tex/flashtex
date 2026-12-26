@@ -327,12 +327,151 @@ struct Writer<'a> {
     /// The `pdf:bop`/`pdf:eop` streams written, by their content's address.
     bop_eop: HashMap<usize, u32>,
     /// Pages' content streams made ahead ([`Writer::prepare_pages`]).
-    prepared: HashMap<usize, Prepared>,
+    prepared: HashMap<usize, Arc<PageStream>>,
+    /// The ICC profile streams written, by their checksum
+    /// ([`icc_checksum`]): pdfcolor.c's `iccp_load_profile` finds a
+    /// profile it has already defined (`compare_iccbased`) and uses it
+    /// again.
+    icc: HashMap<[u8; 16], u32>,
 }
 
-/// A page's content stream made ahead: its resources, its data and the
-/// data's compression (when the PDF's streams are compressed).
-type Prepared = (Res, Vec<u8>, Option<Vec<u8>>);
+/// A page's content stream as made ([`Writer::prepare_pages`]): its
+/// resources, its compression (when the PDF's streams are compressed), its
+/// data (kept unless the compression stands for it), and what making it
+/// read of the document beyond the page ([`Reads`]).
+pub struct PageStream {
+    reads: Reads,
+    res: Res,
+    content: Option<Vec<u8>>,
+    z: Option<Vec<u8>>,
+}
+
+/// A page's [`PageStream`] as the last PDF written of it made it
+/// (`super::doc::Built::pdf`). A later PDF writes it again without making
+/// it when that PDF's document answers what the stream read as it did
+/// ([`Reads::hold`]): a content stream is a function of its page and of
+/// those answers. A copy of a page starts without one.
+#[derive(Default)]
+pub struct PdfMemo(std::sync::Mutex<Option<Arc<PageStream>>>);
+
+impl PdfMemo {
+    fn get(&self) -> Option<Arc<PageStream>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set(&self, s: Arc<PageStream>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+    }
+}
+
+impl Clone for PdfMemo {
+    fn clone(&self) -> Self {
+        PdfMemo::default()
+    }
+}
+
+impl std::fmt::Debug for PdfMemo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PdfMemo")
+    }
+}
+
+/// What a content stream read of the document beyond its page and form,
+/// each with the answer: [`Writer::content_marked`] reads the document only
+/// through this. So the stream is the one made again from the same page
+/// wherever every answer is the same ([`Reads::hold`]).
+#[derive(Default)]
+pub struct Reads {
+    /// By display-list font and its glyphs' device font.
+    fonts: HashMap<(u16, Option<u32>), GlyphFont>,
+    /// By PDF font and glyph: the code the stream writes.
+    cids: HashMap<(u16, u16), u16>,
+    /// By image: what [`Writer::image_facts`] answered.
+    images: HashMap<u32, ImageFacts>,
+    /// By form: its XObject name.
+    forms: HashMap<u32, String>,
+}
+
+/// What a page's content takes from an image ([`Writer::image_facts`]).
+#[derive(Clone, PartialEq)]
+struct ImageFacts {
+    /// A PNG with alpha: the page needs a transparency group.
+    alpha: bool,
+    /// Its XObject name.
+    name: String,
+    /// A rotated PDF page's box corner, which its form's /Matrix moves.
+    origin: Option<(f64, f64)>,
+}
+
+/// What a glyph's content takes from its font ([`Writer::glyph_font`]).
+#[derive(Clone)]
+struct GlyphFont {
+    /// The PDF font (an alias's, a TrueType variant's own) and its name.
+    pdf: u16,
+    name: u32,
+    /// Its resource: a native font's (two-byte codes), or a TFM font's
+    /// map entry's slant and extend.
+    face: Face,
+    /// The PDF font's vertical metrics, a vertical font's.
+    vm: Option<Arc<super::vmetrics::VMetrics>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Face {
+    Native,
+    Simple { slant: i32, extend: i32 },
+    Other,
+}
+
+impl PartialEq for GlyphFont {
+    fn eq(&self, o: &Self) -> bool {
+        self.pdf == o.pdf
+            && self.name == o.name
+            && self.face == o.face
+            && match (&self.vm, &o.vm) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+                _ => false,
+            }
+    }
+}
+
+impl Reads {
+    fn glyph_font(&mut self, w: &Writer, font: u16, dev: Option<u32>) -> GlyphFont {
+        self.fonts
+            .entry((font, dev))
+            .or_insert_with(|| w.glyph_font(font, dev))
+            .clone()
+    }
+
+    fn cid(&mut self, w: &Writer, pdf: u16, gid: u16) -> u16 {
+        *self
+            .cids
+            .entry((pdf, gid))
+            .or_insert_with(|| w.cid(pdf, gid))
+    }
+
+    fn image(&mut self, w: &Writer, id: u32) -> &ImageFacts {
+        self.images.entry(id).or_insert_with(|| w.image_facts(id))
+    }
+
+    fn form(&mut self, w: &Writer, id: u32) -> &str {
+        self.forms.entry(id).or_insert_with(|| w.form_name(id))
+    }
+
+    /// `w`'s document answers each read as it was answered.
+    fn hold(&self, w: &Writer) -> bool {
+        self.fonts
+            .iter()
+            .all(|(&(font, dev), f)| w.glyph_font(font, dev) == *f)
+            && self
+                .cids
+                .iter()
+                .all(|(&(pdf, gid), &c)| w.cid(pdf, gid) == c)
+            && self.images.iter().all(|(&id, v)| w.image_facts(id) == *v)
+            && self.forms.iter().all(|(&id, v)| w.form_name(id) == *v)
+    }
+}
 
 /// The resources a content stream uses.
 #[derive(Default)]
@@ -372,6 +511,7 @@ impl<'a> Writer<'a> {
             warnings: Vec::new(),
             bop_eop: HashMap::new(),
             prepared: HashMap::new(),
+            icc: HashMap::new(),
         }
     }
 
@@ -477,15 +617,14 @@ impl<'a> Writer<'a> {
             self.pages.push(p);
         }
         // What every PDF font draws, from every page and form.
+        // (each page's own glyphs by font, read once per page: `Built::glyph_use`)
         for b in doc.pages.iter().chain(doc.forms.iter()) {
-            let mut g = 0;
-            for it in &b.dl.items {
-                if let Item::Glyph { font, code, .. } = it {
-                    let dev = b.sup.glyphs.get(g).map(|d| d.font);
-                    g += 1;
-                    let f = doc.fonts.pdf_font(*font, dev);
-                    self.used.entry(f).or_default().insert(*code);
-                }
+            for &((font, dev), ref codes) in b.glyph_use() {
+                let f = doc.fonts.pdf_font(font, dev);
+                self.used
+                    .entry(f)
+                    .or_default()
+                    .extend(codes.iter().copied());
             }
         }
         // A CFF font's two Type 0 fonts (its writing modes) share one
@@ -764,7 +903,10 @@ impl<'a> Writer<'a> {
     /// compression, made on as many threads as the machine has: zlib at
     /// level 9 on a page's text is most of the time a PDF takes to write,
     /// and each stream is compressed alone, so the bytes are those one
-    /// thread makes. `content` only reads the writer.
+    /// thread makes. `content` only reads the writer. A page's stream an
+    /// earlier PDF made is taken again where this document answers what it
+    /// read the same ([`PdfMemo`]): a keystroke's PDF makes only the pages
+    /// typeset again.
     fn prepare_pages(&mut self, i: usize) {
         const BATCH: usize = 64;
         let doc = self.doc;
@@ -777,12 +919,27 @@ impl<'a> Writer<'a> {
         let me = &*self;
         let make = |k: usize| {
             let b = &doc.pages[k];
+            if let Some(s) = b.pdf.get() {
+                if s.z.is_some() == compress && s.reads.hold(me) {
+                    return (k, s);
+                }
+            }
             let mut res = Res::default();
-            let c = me.content(&b.dl, &b.sup, &mut res);
+            let mut reads = Reads::default();
+            let c = me.content_marked(&b.dl, &b.sup, &mut res, None, &mut reads);
             let z = compress.then(|| self::compress(&c));
-            (k, (res, c, z))
+            // (the data is written only where the compression failed)
+            let content = (!z.as_ref().is_some_and(|z| !z.is_empty())).then_some(c);
+            let s = Arc::new(PageStream {
+                reads,
+                res,
+                content,
+                z,
+            });
+            b.pdf.set(s.clone());
+            (k, s)
         };
-        let made: Vec<(usize, Prepared)> = if threads <= 1 {
+        let made: Vec<(usize, Arc<PageStream>)> = if threads <= 1 {
             (i..end).map(make).collect()
         } else {
             let next = std::sync::atomic::AtomicUsize::new(i);
@@ -817,15 +974,29 @@ impl<'a> Writer<'a> {
         if !self.prepared.contains_key(&i) {
             self.prepare_pages(i);
         }
-        let (res, mut content, mut z) = self.prepared.remove(&i).expect("prepared");
+        let made = self.prepared.remove(&i).expect("prepared");
+        let res = &made.res;
         let bop = self.bop_eop(&b.sup.bop, &doc.bop);
         let eop = self.bop_eop(&b.sup.eop, &doc.eop);
         // (a page at `\mag` 1000 is written as dvipdfmx writes it already:
         // its `q`, origin and colours first, every `q` closed at its end)
-        if (bop.is_some() || eop.is_some()) && b.sup.origin.is_none() {
-            content = between_bop_eop(&content, &b.sup);
-            z = self.opts.compress.then(|| self::compress(&content));
-        }
+        let wrapped = if (bop.is_some() || eop.is_some()) && b.sup.origin.is_none() {
+            let c = match &made.content {
+                Some(c) => between_bop_eop(c, &b.sup),
+                None => between_bop_eop(&self.content(&b.dl, &b.sup, &mut Res::default()), &b.sup),
+            };
+            let z = self.opts.compress.then(|| self::compress(&c));
+            Some((c, z))
+        } else {
+            None
+        };
+        let (content, z) = match &wrapped {
+            Some((c, z)) => (&c[..], z.as_deref()),
+            None => (
+                made.content.as_deref().unwrap_or_default(),
+                made.z.as_deref(),
+            ),
+        };
         // `doc_fill_page_background`'s content stream, after the bop's and
         // before the page's (`pdf_doc_finish_page`)
         let background = match &b.sup.background {
@@ -838,7 +1009,7 @@ impl<'a> Writer<'a> {
             _ => None,
         };
         let contents = self.alloc();
-        self.stream_as(contents, b"", &content, z.as_deref());
+        self.stream_as(contents, b"", content, z);
         let contents = match (bop, background, eop) {
             (None, None, None) => format!("{contents} 0 R"),
             _ => {
@@ -850,7 +1021,7 @@ impl<'a> Writer<'a> {
                 format!("[{}]", refs.join(" "))
             }
         };
-        let resources = self.resources(&res, &b.sup)?;
+        let resources = self.resources(res, &b.sup)?;
         // annotations
         let mut annots = Vec::new();
         // dvipdfmx's `pdf_doc_add_annot`: the dictionary as the special gave
@@ -1128,6 +1299,57 @@ impl<'a> Writer<'a> {
             .unwrap_or_else(|| format!("Fm{id}"))
     }
 
+    /// What a glyph of display-list font `font` (device font `dev`) takes
+    /// from it in a content stream.
+    fn glyph_font(&self, font: u16, dev: Option<u32>) -> GlyphFont {
+        let doc = self.doc;
+        let pdf = doc.fonts.pdf_font(font, dev);
+        let face = match doc.fonts.resource(font).map(|r| &r.kind) {
+            Some(ResKind::Native { .. }) => Face::Native,
+            Some(
+                ResKind::Type1 { slant, extend, .. }
+                | ResKind::TrueType { slant, extend, .. }
+                | ResKind::Type1C { slant, extend, .. },
+            ) => Face::Simple {
+                slant: *slant,
+                extend: *extend,
+            },
+            _ => Face::Other,
+        };
+        GlyphFont {
+            pdf,
+            name: doc.fonts.name(pdf),
+            face,
+            vm: vertical_metrics(doc, pdf),
+        }
+    }
+
+    /// The code a native font's glyph `gid` is written with in PDF font
+    /// `pdf`: its CID where the font's outlines are CID-keyed CFF.
+    fn cid(&self, pdf: u16, gid: u16) -> u16 {
+        self.cids
+            .get(&pdf)
+            .and_then(|m| m.get(&gid))
+            .copied()
+            .unwrap_or(gid)
+    }
+
+    /// Image `id`: a PNG with alpha, its XObject name, and a rotated PDF
+    /// page's box corner.
+    fn image_facts(&self, id: u32) -> ImageFacts {
+        let doc = self.doc;
+        let img = doc.images.get(id);
+        let alpha = img.is_some_and(|i| i.kind == Kind::Png) && png_has_alpha(doc, id);
+        let origin = img
+            .filter(|i| i.kind == Kind::Pdf && i.rotate != 0)
+            .map(|i| (i.bbox[0], i.bbox[1]));
+        ImageFacts {
+            alpha,
+            name: self.image_name(id),
+            origin,
+        }
+    }
+
     /// A page's or form's content stream, from its display list.
     ///
     /// A glyph dvipdfmx would place as a page position (see
@@ -1135,20 +1357,21 @@ impl<'a> Writer<'a> {
     /// ([`Dev`]), so that runs of text are `Td` moves and `TJ` arrays as
     /// xdvipdfmx writes them; any other glyph gets its own `Tm`.
     fn content(&self, p: &Page, sup: &Supplement, res: &mut Res) -> Vec<u8> {
-        self.content_marked(p, sup, res, None)
+        self.content_marked(p, sup, res, None, &mut Reads::default())
     }
 
     /// [`Writer::content`], noting in `marks` where it writes each glyph
     /// and rule of the display list ([`Mark`]): what [`geometry`] reads
-    /// back.
+    /// back. It reads the document only through `reads`, which notes each
+    /// answer ([`PdfMemo`] relies on it).
     fn content_marked(
         &self,
         p: &Page,
         sup: &Supplement,
         res: &mut Res,
         mut marks: Option<&mut Vec<Mark>>,
+        reads: &mut Reads,
     ) -> Vec<u8> {
-        let doc = self.doc;
         let h = p.pdf_box[3];
         // dvipdfmx's origin, set by the page's first `q`, as written there
         let written = |v: f64| {
@@ -1370,9 +1593,7 @@ impl<'a> Writer<'a> {
                     // (an image or form the special put: its resource)
                     Item::Image { id, .. } => {
                         res.images.insert(*id);
-                        if doc.images.get(*id).is_some_and(|i| i.kind == Kind::Png) {
-                            res.group |= png_has_alpha(doc, *id);
-                        }
+                        res.group |= reads.image(self, *id).alpha;
                     }
                     Item::Form { id, .. } => {
                         res.forms.insert(*id);
@@ -1404,21 +1625,17 @@ impl<'a> Writer<'a> {
                     let look = dg.and_then(|g| sup.looks.get(g.look as usize).copied());
                     glyph_no += 1;
                     // the PDF font (an alias's, a TrueType variant's own)
-                    let pf = doc.fonts.pdf_font(*font, dg.map(|g| g.font));
+                    let gf = reads.glyph_font(self, *font, dg.map(|g| g.font));
+                    let pf = gf.pdf;
                     // (dvipdfmx draws a glyph in the colour the page has)
                     if !dpx_page {
                         sync!(true, matches!(st.want_tr, 1 | 2));
                     }
                     res.fonts.insert(pf);
-                    let fr = doc.fonts.resource(*font);
-                    let two_byte = matches!(fr.map(|r| &r.kind), Some(ResKind::Native { .. }));
+                    let two_byte = gf.face == Face::Native;
                     let gid = *code;
                     let code = if two_byte {
-                        self.cids
-                            .get(&pf)
-                            .and_then(|m| m.get(code))
-                            .copied()
-                            .unwrap_or(*code)
+                        reads.cid(self, pf, *code)
                     } else {
                         code & 0xFF
                     };
@@ -1434,28 +1651,24 @@ impl<'a> Writer<'a> {
                         .filter(|_| ctm.is_some() && sup.origin.is_some())
                         .zip(look)
                         .and_then(|(g, l)| {
-                            let (extend, slant) = match fr.map(|r| &r.kind) {
-                                Some(ResKind::Native { .. }) => (l.extend, l.slant),
-                                Some(
-                                    ResKind::Type1 { slant, extend, .. }
-                                    | ResKind::TrueType { slant, extend, .. }
-                                    | ResKind::Type1C { slant, extend, .. },
-                                ) => (
-                                    if *extend != 0 {
-                                        *extend as f64 / 1000.0
+                            let (extend, slant) = match gf.face {
+                                Face::Native => (l.extend, l.slant),
+                                Face::Simple { slant, extend } => (
+                                    if extend != 0 {
+                                        extend as f64 / 1000.0
                                     } else {
                                         1.0
                                     },
-                                    *slant as f64 / 1000.0,
+                                    slant as f64 / 1000.0,
                                 ),
-                                _ => (1.0, 0.0),
+                                Face::Other => (1.0, 0.0),
                             };
                             // (a render mode a literal set is in the
                             // literal's bytes, written as they are: dvipdfmx
                             // writes its glyphs as any others)
                             (l.size != 0 && extend != 0.0).then_some(DevFont {
                                 id: g.font,
-                                res: doc.fonts.name(pf),
+                                res: gf.name,
                                 size: l.size,
                                 extend,
                                 slant,
@@ -1537,18 +1750,14 @@ impl<'a> Writer<'a> {
                         in_text = true;
                         cur_font = None;
                     }
-                    let adjust = match fr.map(|r| &r.kind) {
-                        Some(
-                            ResKind::Type1 { slant, extend, .. }
-                            | ResKind::TrueType { slant, extend, .. }
-                            | ResKind::Type1C { slant, extend, .. },
-                        ) if *slant != 0 || *extend != 0 => {
-                            let e = if *extend != 0 {
-                                *extend as f64 / 1000.0
+                    let adjust = match gf.face {
+                        Face::Simple { slant, extend } if slant != 0 || extend != 0 => {
+                            let e = if extend != 0 {
+                                extend as f64 / 1000.0
                             } else {
                                 1.0
                             };
-                            Some((e, *slant as f64 / 1000.0))
+                            Some((e, slant as f64 / 1000.0))
                         }
                         _ => None,
                     };
@@ -1572,7 +1781,7 @@ impl<'a> Writer<'a> {
                     if !matches!(&cur_font, Some((f, s)) if *f == pf && *s == size) {
                         // `/F{font} {size} Tf`
                         c.extend_from_slice(b"/F");
-                        push_uint(&mut c, doc.fonts.name(pf) as u64);
+                        push_uint(&mut c, gf.name as u64);
                         c.push(b' ');
                         c.extend_from_slice(&size);
                         c.extend_from_slice(b" Tf\n");
@@ -1591,7 +1800,7 @@ impl<'a> Writer<'a> {
                     // origin at the text position: the display list's
                     // origin plus the position vector
                     let (mut tx, mut ty) = (x_of(*x), y_of(*y));
-                    if let Some(vm) = vertical_metrics(doc, pf) {
+                    if let Some(vm) = &gf.vm {
                         let (_, vx, vy) = vm.position(gid, true);
                         // (the text rendering matrix is [a b cc d], `Tf`
                         // size or `Tm`)
@@ -1904,11 +2113,10 @@ impl<'a> Writer<'a> {
                 }
                 Item::Image { id, matrix: mk } => {
                     res.images.insert(*id);
-                    if doc.images.get(*id).is_some_and(|i| i.kind == Kind::Png) {
-                        // a PNG with alpha needs the page's transparency group
-                        res.group |= png_has_alpha(doc, *id);
-                    }
-                    let name = self.image_name(*id);
+                    // (a PNG with alpha needs the page's transparency group)
+                    let facts = reads.image(self, *id).clone();
+                    res.group |= facts.alpha;
+                    let name = facts.name;
                     // (an image mask paints with the fill colour)
                     if !dpx_page {
                         sync!(true, false);
@@ -1920,12 +2128,7 @@ impl<'a> Writer<'a> {
                     // a rotated page's form has xdvipdfmx's /Matrix, which
                     // moves the box's corner; the display list's has not
                     // (special.rs `place_image`)
-                    if let Some(i) = doc
-                        .images
-                        .get(*id)
-                        .filter(|i| i.kind == Kind::Pdf && i.rotate != 0)
-                    {
-                        let (x, y) = (i.bbox[0], i.bbox[1]);
+                    if let Some((x, y)) = facts.origin {
                         m[4] -= x * m[0] + y * m[2];
                         m[5] -= x * m[1] + y * m[3];
                     }
@@ -1943,7 +2146,7 @@ impl<'a> Writer<'a> {
                     res.forms.insert(*id);
                     c.extend_from_slice(b"q ");
                     write_matrix(&mut c, &off(p.matrix(*mk)));
-                    let _ = write!(Bytes(&mut c), " cm /{} ", self.form_name(*id));
+                    let _ = write!(Bytes(&mut c), " cm /{} ", reads.form(self, *id));
                     if let Some(m) = marks.as_deref_mut() {
                         m.push(Mark::place(c.len(), idx));
                     }
@@ -2008,9 +2211,19 @@ impl<'a> Writer<'a> {
             if !icc_accepted(icc, n_base, self.doc.version) {
                 return device.to_string();
             }
-            let o = self.alloc();
-            let d = format!(" /N {n_base} /Filter /FlateDecode");
-            self.stream(o, d.as_bytes(), icc, false);
+            let key = flashtex_pdf::inflate::inflate_zlib(icc, 1 << 26)
+                .map(|p| icc_checksum(&p))
+                .unwrap_or_default();
+            let o = match self.icc.get(&key) {
+                Some(&o) => o,
+                None => {
+                    let o = self.alloc();
+                    let d = format!(" /N {n_base} /Filter /FlateDecode");
+                    self.stream(o, d.as_bytes(), icc, false);
+                    self.icc.insert(key, o);
+                    o
+                }
+            };
             format!("[/ICCBased {o} 0 R]")
         } else {
             cal_space(col, n_base).unwrap_or_else(|| device.to_string())
@@ -2163,6 +2376,10 @@ impl<'a> Writer<'a> {
         });
         // a JPEG's ICC profile: an ICCBased space in place of the Device one
         let icc_space = jpeg_profile.map(|p| {
+            let key = icc_checksum(&p);
+            if let Some(&o) = self.icc.get(&key) {
+                return format!("[/ICCBased {o} 0 R]");
+            }
             let o = self.alloc();
             let comps = if p.len() > 20 && &p[16..20] == b"GRAY" {
                 1
@@ -2173,6 +2390,7 @@ impl<'a> Writer<'a> {
             };
             let d = format!(" /N {comps}");
             self.stream(o, d.as_bytes(), &p, true);
+            self.icc.insert(key, o);
             format!("[/ICCBased {o} 0 R]")
         });
         let icc_space = icc_space.or(png_space);
@@ -2540,12 +2758,16 @@ impl<'a> Writer<'a> {
             .map_err(|e| format!("{ps_name}: {e}"))?;
         let ff = self.alloc();
         self.stream(ff, b" /Subtype /Type1C", &conv.program, true);
+        // (type1.c: no `/CharSet` from PDF 2.0)
         let mut charset = Vec::new();
-        super::pdfobj::write_string(&conv.charset, &mut charset);
+        if self.doc.version < (2, 0) {
+            charset.extend_from_slice(b" /CharSet ");
+            super::pdfobj::write_string(&conv.charset, &mut charset);
+        }
         let fd = self.alloc();
         let p = |v: f64| super::num::p_dtoa(v, 8);
         let d = format!(
-            "<</Type /FontDescriptor /FontName /{base} /Flags {flags} /FontBBox [{} {} {} {}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV {} /FontFile3 {ff} 0 R /CharSet {}>>",
+            "<</Type /FontDescriptor /FontName /{base} /Flags {flags} /FontBBox [{} {} {} {}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV {} /FontFile3 {ff} 0 R{}>>",
             p(bbox[0]),
             p(bbox[1]),
             p(bbox[2]),
@@ -2757,11 +2979,15 @@ impl<'a> Writer<'a> {
         let info = FaceInfo::read(&r.program, 0);
         let ff = self.alloc();
         self.stream(ff, b" /Subtype /Type1C", &program, true);
+        // (type1c.c: no `/CharSet` from PDF 2.0)
         let mut cs = Vec::new();
-        super::pdfobj::write_string(&charset, &mut cs);
+        if self.doc.version < (2, 0) {
+            cs.extend_from_slice(b" /CharSet ");
+            super::pdfobj::write_string(&charset, &mut cs);
+        }
         let fd = self.alloc();
         let d = format!(
-            "<</Type /FontDescriptor /FontName /{base}{} /CharSet {} /FontFile3 {ff} 0 R>>",
+            "<</Type /FontDescriptor /FontName /{base}{}{} /FontFile3 {ff} 0 R>>",
             info.descriptor_entries(std_vw, false),
             String::from_utf8_lossy(&cs)
         );
@@ -2968,7 +3194,7 @@ impl<'a> Writer<'a> {
         // names (pdfnames.c's `flat_table` with the `gotos` filter), in
         // the order of the new names (`cmp_key`)
         let mut sorted: BTreeMap<Vec<u8>, Obj> = BTreeMap::new();
-        for (k, v) in &doc.dests {
+        for (k, v) in doc.dests.iter() {
             let k = if doc.check_gotos {
                 match doc.gotos.get(k) {
                     Some(n) => n.clone(),
@@ -3347,8 +3573,16 @@ fn outline_items(entries: &[Outline]) -> Vec<OlItem> {
 
 /// The file's first two lines: the version, and a comment of non-ASCII
 /// characters (in UTF-8).
-fn header((maj, min): (u32, u32)) -> Vec<u8> {
-    format!("%PDF-{maj}.{min}\n%\u{00d0}\u{00d4}\u{00c5}\u{00d8}\n").into_bytes()
+pub(crate) fn header((maj, min): (u32, u32)) -> Vec<u8> {
+    // (pdf_out_init: each as `'0' + n`, one byte: a minor version of 15
+    // is `?`)
+    let digit = |n: u32| b'0'.wrapping_add(n as u8) as char;
+    format!(
+        "%PDF-{}.{}\n%\u{00d0}\u{00d4}\u{00c5}\u{00d8}\n",
+        digit(maj),
+        digit(min)
+    )
+    .into_bytes()
 }
 
 /// The SHA-256 of the file up to its trailer, which the trailer's `/ID`
@@ -4412,18 +4646,24 @@ fn icc_accepted(icc: &[u8], n_base: u8, version: (u32, u32)) -> bool {
     }
     // the checksum, with the device attributes, intent and ID zero
     let id = &p[84..100];
-    if id.iter().any(|&b| b != 0) {
-        let mut m = Vec::with_capacity(n);
-        m.extend_from_slice(&p[..56]);
-        m.extend_from_slice(&[0; 12]);
-        m.extend_from_slice(&p[68..84]);
-        m.extend_from_slice(&[0; 16]);
-        m.extend_from_slice(&p[100..]);
-        if flashtex_engine::pdftex::md5::digest(&m) != id {
-            return false;
-        }
+    !(id.iter().any(|&b| b != 0) && icc_checksum(&p) != id)
+}
+
+/// pdfcolor.c's `iccp_get_checksum`: the MD5 of an ICC profile (of at
+/// least 128 bytes) with its device attributes, rendering intent (bytes
+/// 56 to 67) and profile ID (84 to 99) zero, which is the profile ID when
+/// it has one.
+fn icc_checksum(p: &[u8]) -> [u8; 16] {
+    if p.len() < 128 {
+        return [0; 16];
     }
-    true
+    let mut m = Vec::with_capacity(p.len());
+    m.extend_from_slice(&p[..56]);
+    m.extend_from_slice(&[0; 12]);
+    m.extend_from_slice(&p[68..84]);
+    m.extend_from_slice(&[0; 16]);
+    m.extend_from_slice(&p[100..]);
+    flashtex_engine::pdftex::md5::digest(&m)
 }
 
 /// ` /Intent /...` for a PNG's `sRGB` chunk without an `iCCP` one.
@@ -4678,18 +4918,7 @@ fn icc_profile_accepted(p: &[u8], want: &[u8; 4]) -> bool {
         return false;
     }
     let id = &p[84..100];
-    if id.iter().any(|&b| b != 0) {
-        let mut m = Vec::with_capacity(p.len());
-        m.extend_from_slice(&p[..56]);
-        m.extend_from_slice(&[0; 12]);
-        m.extend_from_slice(&p[68..84]);
-        m.extend_from_slice(&[0; 16]);
-        m.extend_from_slice(&p[100..]);
-        if flashtex_engine::pdftex::md5::digest(&m) != id {
-            return false;
-        }
-    }
-    true
+    !(id.iter().any(|&b| b != 0) && icc_checksum(p) != id)
 }
 
 /// libpng's 8-bit gamma table for `png_set_gamma(png_ptr, 2.2, G)`, which
@@ -4918,7 +5147,13 @@ pub fn geometry(doc: &Doc, b: &Built) -> Seen {
     let w = Writer::new(doc, &opts);
     let mut res = Res::default();
     let mut marks = Vec::new();
-    let c = w.content_marked(&b.dl, &b.sup, &mut res, Some(&mut marks));
+    let c = w.content_marked(
+        &b.dl,
+        &b.sup,
+        &mut res,
+        Some(&mut marks),
+        &mut Reads::default(),
+    );
     // by PDF font and display-list font: its widths, and its map entry's
     // extend and slant
     type Kept<'a> = (
@@ -5849,14 +6084,18 @@ fn bmp_image(d: &[u8]) -> Result<(String, Vec<u8>), String> {
     Ok((dict, samples))
 }
 
+/// PNG image `id`'s colour type (its `IHDR`'s, byte 25 of the file) has
+/// alpha. (Read again at each PDF: [`Reads::hold`] asks it of each image
+/// a page draws.)
 fn png_has_alpha(doc: &Doc, id: u32) -> bool {
+    use std::io::Read as _;
     let Some(img) = doc.images.get(id) else {
         return false;
     };
-    let Ok(data) = std::fs::read(&img.path) else {
-        return false;
-    };
-    data.get(25).is_some_and(|&t| t == 4 || t == 6)
+    let mut head = [0u8; 26];
+    std::fs::File::open(&img.path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok_and(|()| head[25] == 4 || head[25] == 6)
 }
 
 #[cfg(test)]
@@ -5962,6 +6201,8 @@ mod tests {
             digest: std::sync::OnceLock::new(),
             forms_at: 0,
             replay: None,
+            pdf: Default::default(),
+            glyph_use: Default::default(),
         }));
         let opts = Options {
             producer: "test".into(),
@@ -5969,6 +6210,136 @@ mod tests {
             compress: false,
         };
         write(&doc, &opts).unwrap().0
+    }
+
+    /// A page's content stream an earlier PDF made is written again only
+    /// where the document answers what it read the same: renaming the
+    /// image the page draws makes it again, as a page never written would.
+    #[test]
+    fn a_kept_content_stream_is_made_again_when_the_document_differs() {
+        let mut doc = Doc::new();
+        let mut p = Page::new(StreamKind::Page, 0);
+        p.pdf_box = [0.0, 0.0, 100.0, 100.0];
+        p.matrices.push([10.0, 0.0, 0.0, 10.0, 0.0, 0.0]);
+        p.items = vec![Item::Image { id: 1, matrix: 0 }];
+        doc.pages.push(std::sync::Arc::new(Built {
+            dl: p,
+            sup: Supplement::default(),
+            fonts: vec![],
+            images: vec![1],
+            forms: vec![],
+            frame: std::sync::OnceLock::new(),
+            geometry: std::sync::OnceLock::new(),
+            digest: std::sync::OnceLock::new(),
+            forms_at: 0,
+            replay: None,
+            pdf: Default::default(),
+            glyph_use: Default::default(),
+        }));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: true,
+        };
+        // (a page's stream as made from nothing: a copy keeps none)
+        let fresh = |doc: &Doc| {
+            let mut d = doc.clone();
+            d.pages = d
+                .pages
+                .iter()
+                .map(|b| std::sync::Arc::new((**b).clone()))
+                .collect();
+            write(&d, &opts).unwrap().0
+        };
+        let first = write(&doc, &opts).unwrap().0;
+        assert!(doc.pages[0].pdf.get().is_some());
+        assert_eq!(first, fresh(&doc));
+        let kept = doc.pages[0].pdf.get().unwrap();
+        // the same document: the stream is taken again
+        assert_eq!(write(&doc, &opts).unwrap().0, first);
+        assert!(Arc::ptr_eq(&kept, &doc.pages[0].pdf.get().unwrap()));
+        // the image named otherwise: made again
+        doc.image_names.insert(1, "Pic".into());
+        let renamed = write(&doc, &opts).unwrap().0;
+        assert_ne!(renamed, first);
+        assert_eq!(renamed, fresh(&doc));
+        assert!(!Arc::ptr_eq(&kept, &doc.pages[0].pdf.get().unwrap()));
+        // uncompressed, it is made again too
+        let plain = Options {
+            compress: false,
+            ..opts
+        };
+        let mut d = doc.clone();
+        d.pages = d
+            .pages
+            .iter()
+            .map(|b| std::sync::Arc::new((**b).clone()))
+            .collect();
+        assert_eq!(write(&doc, &plain).unwrap().0, write(&d, &plain).unwrap().0);
+        let text = write(&doc, &plain).unwrap().0;
+        assert!(text.windows(10).any(|w| w == b"/Pic Do Q\n"));
+    }
+
+    /// A page's glyphs by display-list font and device font, each set
+    /// sorted, read once per page and kept by it (a copy keeps none).
+    #[test]
+    fn a_pages_glyphs_by_font_are_read_once() {
+        use super::super::doc::{DevGlyph, FontGlyphs};
+        let mut p = Page::new(StreamKind::Page, 0);
+        let glyph = |font, code| Item::Glyph {
+            font,
+            code,
+            x: 0,
+            y: 0,
+            col: flashtex_display_list::page::NO_COLUMN,
+        };
+        p.items = vec![
+            glyph(0, 5),
+            glyph(0, 3),
+            Item::Matrix(0),
+            glyph(0, 9),
+            glyph(1, 5),
+            glyph(0, 5),
+            glyph(0, 2),
+        ];
+        let mut sup = Supplement::default();
+        for font in [7, 7, 8] {
+            sup.glyphs.push(DevGlyph {
+                font,
+                xpos: 0,
+                ypos: 0,
+                width: 0,
+                look: 0,
+                after_special: false,
+                angle_reset: false,
+            });
+        }
+        let b = Built {
+            dl: p,
+            sup,
+            fonts: vec![0, 1],
+            images: vec![],
+            forms: vec![],
+            frame: std::sync::OnceLock::new(),
+            geometry: std::sync::OnceLock::new(),
+            digest: std::sync::OnceLock::new(),
+            forms_at: 0,
+            replay: None,
+            pdf: Default::default(),
+            glyph_use: Default::default(),
+        };
+        let want: Vec<FontGlyphs> = vec![
+            ((0, None), vec![2, 5]),
+            ((0, Some(7)), vec![3, 5]),
+            ((0, Some(8)), vec![9]),
+            ((1, None), vec![5]),
+        ];
+        assert_eq!(b.glyph_use(), &want[..]);
+        let kept = b.glyph_use().as_ptr();
+        assert_eq!(b.glyph_use().as_ptr(), kept);
+        let copy = b.clone();
+        assert_eq!(copy.glyph_use(), &want[..]);
+        assert_ne!(copy.glyph_use().as_ptr(), kept);
     }
 
     /// The `/ID` hash, on its thread or in line, is the SHA-256 of the
@@ -6406,7 +6777,7 @@ mod tests {
             "d10", "d02", "d03", "d04", "d05", "d06", "d07", "d08", "d09", "d1", "d1",
         ] {
             let dest = O::Array(vec![O::Name(b"Fit".to_vec())]);
-            doc.dests.push((n.as_bytes().to_vec(), dest));
+            std::sync::Arc::make_mut(&mut doc.dests).push((n.as_bytes().to_vec(), dest));
         }
         doc.catalog.set(
             b"Names",
@@ -6461,7 +6832,7 @@ mod tests {
         // 8 names or fewer: the root holds them, without `/Limits`
         let mut doc = Doc::new();
         doc.check_gotos = false;
-        doc.dests
+        std::sync::Arc::make_mut(&mut doc.dests)
             .push((b"a".to_vec(), O::Array(vec![O::Name(b"Fit".to_vec())])));
         let bytes = write(&doc, &opts).unwrap().0;
         let pdf = PdfFile::parse(&bytes).unwrap();

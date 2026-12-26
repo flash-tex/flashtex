@@ -553,6 +553,11 @@ struct Doc {
     /// persisted once the host is idle (`TRIM_AFTER`), not after every
     /// keystroke in the preamble (20 MB each).
     s0_when_idle: bool,
+    /// Lane REOPEN-3: `incr::Session::s0_taken` when S₀ was last saved (or
+    /// opened from disk): one taken since (the `.aux` point the anchor
+    /// after a tool's follow-up compile) is persisted once the host is
+    /// idle, before S₁, which is taken over the stored S₀.
+    s0_taken_saved: u64,
     /// The last `COMPILE`'s `viewport`, and S₁ (`incr::Session::prepare_s1`)
     /// is to be persisted for it once the host is idle.
     viewport: Option<usize>,
@@ -626,7 +631,10 @@ fn adopt_s1(
             .map_while(|&(k, id)| {
                 let i = stored.iter().position(|s| s.0 == k)?;
                 let (_, map, hb, _) = stored.swap_remove(i);
-                Some((k, id, hb, map, false))
+                // (its header as encoded is read again when a save writes
+                // over it, `save_s1`, and must hash as this one)
+                let h = crate::persist::hash128(&hb);
+                Some((k, id, Vec::new(), map, false, h))
             })
             .collect();
         doc.s1_last_s0 = Some(s0_data);
@@ -646,19 +654,33 @@ fn adopt_s1(
 /// cache, with the forms, fonts and images they use, and send them to the
 /// compile's client, the viewport's (`v`) first, stale until the open
 /// confirms them (`confirm_kept_pages`); a run that ships a page again
-/// replaces it as usual. `false`: a font or image the writer cannot take
-/// (nothing is sent).
-fn show_kept_pages(live: &Rc<RefCell<Live>>, k: super::pages::Kept, v: Option<usize>) -> bool {
+/// replaces it as usual. `None`: a font or image the writer cannot take
+/// (nothing is sent). Else the fonts the pages and forms use, each with its
+/// key (`/F<f>`), which the open checks the writer still makes
+/// (`Globals::dl_fonts_hold`).
+fn show_kept_pages(
+    live: &Rc<RefCell<Live>>,
+    k: super::pages::Kept,
+    v: Option<usize>,
+) -> Option<Vec<(u32, [u8; 32])>> {
+    let mut used: Vec<(u32, [u8; 32])> = k
+        .pages
+        .iter()
+        .chain(&k.forms)
+        .flat_map(|e| e.fonts.iter().copied())
+        .collect();
+    used.sort_unstable();
+    used.dedup();
     for (key, f) in &k.fonts {
         if !displaylist::restore_font_res(key, f) {
             eprintln!("flashtex-host: no kept pages: a font the writer cannot take");
-            return false;
+            return None;
         }
     }
     for (key, i) in &k.images {
         if !displaylist::restore_image_res(key, i) {
             eprintln!("flashtex-host: no kept pages: an image the writer cannot take");
-            return false;
+            return None;
         }
     }
     let n = k.pages.len();
@@ -698,7 +720,7 @@ fn show_kept_pages(live: &Rc<RefCell<Live>>, k: super::pages::Kept, v: Option<us
         t.pages_status(t.old_count.max(n), false);
         l.target = Some(t);
     }
-    true
+    Some(used)
 }
 
 /// Lane REOPEN-2 (`incr::Session::set_kept_pages`): the open loaded the
@@ -864,10 +886,20 @@ fn save_pages(
     }
 }
 
-/// [`Doc::ladder`]'s rung: page, checkpoint, header as encoded, font map
-/// hash, and whether this process stored it (a rung stored over it holds
-/// its side table's differences: `s1::RungBase::side_over`).
-type Rung = (usize, crate::arena::CheckpointId, Vec<u8>, [u64; 2], bool);
+/// [`Doc::ladder`]'s rung: page, checkpoint, header as encoded (empty
+/// between saves: `save_s1` reads it from the files), font map
+/// hash, whether this process stored it (a rung stored over it holds
+/// its side table's differences: `s1::RungBase::side_over`), and the hash
+/// of its header as encoded (the one read back must be it: lane
+/// INCR-AUDIT-3).
+type Rung = (
+    usize,
+    crate::arena::CheckpointId,
+    Vec<u8>,
+    [u64; 2],
+    bool,
+    [u64; 2],
+);
 
 /// [`Doc::s1_last`]: its page, the run's page count then, the S₀ file's
 /// content hash it was stored over and its font map hash.
@@ -1220,6 +1252,7 @@ impl Engine {
             texts: HashMap::new(),
             tools: DocTools::default(),
             s0_unsaved: false,
+            s0_taken_saved: 0,
             s0_when_idle: false,
             viewport: None,
             s1_when_idle: false,
@@ -1627,7 +1660,7 @@ impl Engine {
             let trace = std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some();
             match kept {
                 Ok((n, frames, k)) => {
-                    if show_kept_pages(&self.live, k, stop_at.map(|s| s - 1)) {
+                    if let Some(fonts) = show_kept_pages(&self.live, k, stop_at.map(|s| s - 1)) {
                         if trace {
                             eprintln!(
                                 "flashtex-host: kept pages: {n} shown in {:.1} ms",
@@ -1635,8 +1668,11 @@ impl Engine {
                             );
                         }
                         let live = self.live.clone();
-                        doc.session.set_kept_pages(Some(Box::new(move |at, now| {
-                            confirm_kept_pages(&live, (n, frames), (at, now))
+                        // (lane INCR-AUDIT-3: and their fonts' keys are
+                        // the ones the writer makes from the font files now)
+                        doc.session.set_kept_pages(Some(Box::new(move |at, now, g| {
+                            g.dl_fonts_hold(&fonts)
+                                && confirm_kept_pages(&live, (n, frames), (at, now))
                         })));
                     }
                 }
@@ -2196,6 +2232,11 @@ impl Engine {
                 "written".into(),
                 Json::Int(self.written.values().map(|(_, t)| t.len() as i64).sum()),
             ));
+            // (the S₁ ladder's rung headers held between saves)
+            m.push((
+                "ladder_heads".into(),
+                Json::Int(doc.ladder.iter().map(|r| r.2.len() as i64).sum()),
+            ));
             kv.push(("mem".into(), Json::Obj(m)));
         }
         if let Some(c) = cause {
@@ -2223,7 +2264,8 @@ impl Engine {
         let _busy = crate::busy::enter(crate::busy::Part::Other);
         let save = (cold || doc.s0_unsaved) && !stopped;
         doc.s0_unsaved = (cold || doc.s0_unsaved) && stopped;
-        doc.s0_when_idle = !save && (preamble || doc.s0_when_idle);
+        let retaken = doc.session.s0_taken() != doc.s0_taken_saved;
+        doc.s0_when_idle = !save && (preamble || retaken || doc.s0_when_idle);
         // S₁ at the viewport once the host is idle (a stopped run is not
         // saved: `prepare_s1` says so, and the next compile asks again)
         doc.s1_when_idle = self.cfg.s0_cache.is_some() && doc.viewport.is_some();
@@ -2305,6 +2347,8 @@ impl Engine {
         // does not wait for the file.
         let t = Instant::now();
         let i0 = crate::os::thread_counts();
+        // (tried once per S₀ taken: one refused is not tried at every idle)
+        doc.s0_taken_saved = doc.session.s0_taken();
         let image = doc.session.prepare_s0();
         let engine_ms = (t.elapsed().as_secs_f64() * 1e4).round() / 10.0;
         let engine_instr_k = match (i0, crate::os::thread_counts()) {
@@ -2405,7 +2449,7 @@ impl Engine {
         // whatever its id: a reopen's fills take those afresh, `incr::
         // Session::s1_fill_one`)
         let mut stay = 0;
-        for (k, id, _, m, _) in kept.iter_mut() {
+        for (k, id, _, m, _, _) in kept.iter_mut() {
             let now = doc.session.page_checkpoint(*k);
             let holds = spacing.is_some()
                 && same_s0
@@ -2428,6 +2472,47 @@ impl Engine {
             stay += 1;
         }
         kept.truncate(stay);
+        // (lane mem-1: the rungs are kept without their headers, 8-12 MB
+        // each on a 1,152-page book; the one this save writes over comes
+        // back from the files, `s1::ladder_head`. If it does not, a file
+        // changed under the host: the ladder is written whole again.)
+        // (Lane INCR-AUDIT-3: and only the header this process stored or
+        // loaded: the rung written over it stores the chunks that differ
+        // from this run's state there, so a file another host saved, or one
+        // a failed write left, would put that one's chunks under ours. The
+        // header in memory, which the rung over it was a delta of, made a
+        // reopen refuse such a chain before; its hash does now.)
+        let t_head = Instant::now();
+        match kept.last().filter(|r| r.2.is_empty()).map(|r| {
+            super::s1::ladder_head(&p1, r.0).and_then(|h| {
+                if crate::persist::hash128(&h) == r.5 {
+                    Ok(h)
+                } else {
+                    Err(format!(
+                        "the rung at page {} on disk is not the one this process holds",
+                        r.0
+                    ))
+                }
+            })
+        }) {
+            Some(Ok(h)) => {
+                if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
+                    eprintln!(
+                        "flashtex-host: the header of the rung at page {} read in {:.1} ms",
+                        kept.last().unwrap().0,
+                        t_head.elapsed().as_secs_f64() * 1e3
+                    );
+                }
+                kept.last_mut().unwrap().2 = h;
+            }
+            Some(Err(e)) => {
+                if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
+                    eprintln!("flashtex-host: the ladder is not kept: {e}");
+                }
+                kept.clear();
+            }
+            None => {}
+        }
         for r in &kept {
             maps_used.push(r.3);
         }
@@ -2472,7 +2557,7 @@ impl Engine {
                 for p in tries {
                     let over = base
                         .as_ref()
-                        .map(|(k, id, h, _, mine)| (*id, *k, h.as_slice(), *mine));
+                        .map(|(k, id, h, _, mine, _)| (*id, *k, h.as_slice(), *mine));
                     match doc.session.prepare_rung(p, &p0.to_string_lossy(), over) {
                         Ok((k, id, image, head, map)) => {
                             store_map(&map, &mut maps_used);
@@ -2500,10 +2585,14 @@ impl Engine {
                             } else {
                                 super::s0write::submit(&at.to_string_lossy(), image, done);
                             }
-                            if let Some(b) = base.take() {
+                            if let Some(mut b) = base.take() {
+                                // (no rung is written over it now: its
+                                // header goes at once, not after the save)
+                                b.2 = Vec::new();
                                 kept.push(b);
                             }
-                            base = Some((k, id, head, map.hash, true));
+                            let hh = crate::persist::hash128(&head);
+                            base = Some((k, id, head, map.hash, true, hh));
                             why = None;
                             break;
                         }
@@ -2523,6 +2612,9 @@ impl Engine {
                 "flashtex-host: {{\"saved_ladder\":{},\"kept\":{stay},\"written\":{written},\"bytes\":{bytes}}}",
                 kept.len()
             ));
+            for r in &mut kept {
+                r.2 = Vec::new();
+            }
             doc.ladder = kept;
             // Lane REOPEN-2: the pages before the last rung, as the host
             // has them, for a reopen to send at once

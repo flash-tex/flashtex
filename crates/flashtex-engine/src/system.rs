@@ -146,7 +146,10 @@ impl Tracked {
         } else {
             None
         };
-        let n = self.f.write(b)?;
+        let n = self
+            .f
+            .write(b)
+            .inspect_err(|e| note_output_refused(&self.path, e))?;
         if let Some(at) = at {
             after_write(&self.path, at + n as u64);
         }
@@ -1560,6 +1563,8 @@ pub fn configure(mut o: RunOptions) {
     if let Some(r) = RESOLVER.lock().unwrap().as_mut() {
         r.run_starts();
     }
+    // (a run from a checkpoint puts its notes back: `set_missfont`)
+    set_missfont(&[]);
 
     // get_input_file_name: a plain file name as the first argument.
     let mut main_input_file = None;
@@ -1990,11 +1995,7 @@ pub fn with_resolver_for<T>(prog: &str, f: impl FnOnce(&mut dyn FileResolver) ->
     let mut g = RESOLVER.lock().unwrap();
     let r = g.get_or_insert_with(|| {
         crate::lookupproof::resolver_changed();
-        let mut r = crate::resolver::default_resolver(prog, ENGINE_NAME);
-        if DEFER_MEMO.load(std::sync::atomic::Ordering::Relaxed) {
-            r.defer_memo(true);
-        }
-        r
+        new_resolver(prog)
     });
     crate::lookupproof::process_resolver(r.as_ref());
     f(r.as_mut())
@@ -2005,11 +2006,7 @@ pub(crate) fn with_resolver<T>(f: impl FnOnce(&mut dyn FileResolver) -> T) -> T 
     let mut g = RESOLVER.lock().unwrap();
     let r = g.get_or_insert_with(|| {
         crate::lookupproof::resolver_changed();
-        let mut r = crate::resolver::default_resolver(&prog, ENGINE_NAME);
-        if DEFER_MEMO.load(std::sync::atomic::Ordering::Relaxed) {
-            r.defer_memo(true);
-        }
-        r
+        new_resolver(&prog)
     });
     crate::lookupproof::process_resolver(r.as_ref());
     f(r.as_mut())
@@ -2040,6 +2037,36 @@ pub fn defer_lookup_memo(on: bool) {
 
 /// Inside [`defer_lookup_memo`]'s span.
 static DEFER_MEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A resolver for program name `prog`, its lookup memo as the process has
+/// it now ([`defer_lookup_memo`], [`lookup_memo_off`]).
+fn new_resolver(prog: &str) -> Box<dyn FileResolver> {
+    let mut r = crate::resolver::default_resolver(prog, ENGINE_NAME);
+    if NO_MEMO.load(std::sync::atomic::Ordering::Relaxed) {
+        r.memo_off();
+    } else if DEFER_MEMO.load(std::sync::atomic::Ordering::Relaxed) {
+        r.defer_memo(true);
+    }
+    r
+}
+
+/// The lookup memo off for the rest of the process
+/// (`FileResolver::memo_off`): the engine run once, as pdfTeX on the command
+/// line and each pass of the host's export (`flashtex-initex`, and
+/// `flashtex-host` invoked as `pdftex`). Its entries serve only the compiles
+/// after the one that made them, and a process like that has none; making
+/// them listed every directory each lookup searched, about a tenth of a
+/// short paper's pass. Nothing else reads an entry, so what the run computes
+/// is the same.
+pub fn lookup_memo_off() {
+    NO_MEMO.store(true, std::sync::atomic::Ordering::Relaxed);
+    if RESOLVER.lock().unwrap().is_some() {
+        with_resolver(|r| r.memo_off());
+    }
+}
+
+/// [`lookup_memo_off`] was called.
+static NO_MEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `kpse_invocation_name`: what pdfTeX's C parts name the program in their
 /// warnings, `argv[0]` as the program was invoked (a path, if it was run by
@@ -2603,6 +2630,19 @@ pub fn getc(f: &mut ByteFile) -> i32 {
 
 /// `kpse_find_file(name, format, must_exist)` as web2c's `open_input` asks
 /// it; a file an mktex script made is recorded as an external effect.
+///
+/// A script that ran and made nothing (a font that is really missing:
+/// mktextfm finds no METAFONT source) is no external effect: TeX Live runs
+/// it again in every compile, and it makes nothing again while the trees
+/// it searched are as they were. The lookup is an input like any lookup
+/// that finds nothing, depending on the directories its search and the
+/// script's own lookups list (`FileResolver::lookup_dirs`): a font
+/// installed later changes one of them, and the next compile looks again.
+/// As an effect it was a barrier, and every compile of a document naming
+/// such a font ran from the start, mktextfm included. What it leaves is
+/// kpathsea's line in `missfont.log`, which the run keeps (`MISSFONT`,
+/// with each checkpoint) and notes again as it ends where a restore
+/// skipped the lookup (`settle_missfont`).
 fn resolve_ex(name: &str, format: Format, must_exist: bool) -> Option<String> {
     // Confined: a refused name is not even looked up (no mktex script runs
     // for it), and is noted (`\pdfobj file`, `\font`, a map line's font
@@ -2612,8 +2652,12 @@ fn resolve_ex(name: &str, format: Format, must_exist: bool) -> Option<String> {
         return None;
     }
     let (found, made, deps) = with_resolver(|r| {
-        let (found, made) = r.find_ex(name, format, must_exist);
-        // (a file an mktex script made is a barrier: nothing to depend on)
+        let (found, ran) = r.find_ex(name, format, must_exist);
+        // (a file an mktex script made is a barrier: nothing to depend on;
+        // so is a failure whose note in missfont.log could not be read)
+        let notes = r.missfont_notes();
+        let made = ran && (found.is_some() || notes.is_none());
+        note_missfont(notes.as_deref());
         let deps = (recording_reads() && !made)
             .then(|| r.lookup_dirs(name, format, Some(must_exist), found.as_deref()));
         (found, made, deps)
@@ -2643,7 +2687,12 @@ pub fn find_pk(name: &str, dpi: u32) -> Option<crate::resolver::PkGlyph> {
     if refused_name(name, Format::Pk) {
         return None;
     }
-    let g = with_resolver(|r| r.find_pk(name, dpi, true)).filter(|g| pk_confined_ok(name, g));
+    let (g, notes) = with_resolver(|r| (r.find_pk(name, dpi, true), r.missfont_notes()));
+    let g = g.filter(|g| pk_confined_ok(name, g));
+    note_missfont(notes.as_deref());
+    if notes.is_none() {
+        record_effect("mktex", format!("{name}.{dpi}pk").as_bytes());
+    }
     let path = g.as_ref().map(|g| g.path.to_string_lossy().into_owned());
     read_set_lookup(
         &format!("{name}.{dpi}pk"),
@@ -2998,6 +3047,16 @@ pub struct ExternalEffect {
     /// what it was just before: what a restore to a checkpoint before the
     /// command must find there again (`changed_by_command_since`).
     pub changed: Vec<FsChange>,
+    /// For a command whose reads are not known (not a memoised tool, not a
+    /// kept `latexminted` run): the files the run first opened for output
+    /// after it, each with the hash of what it held just before that open
+    /// (`None`: no file), which the command may have read there
+    /// ([`command_input_moved`]).
+    pub held: Vec<(String, Option<[u64; 2]>)>,
+    /// For a kept `latexminted` run: what it reads that the run does not
+    /// write before it, as it was then (`shellmemo::inputs_key`; `None`:
+    /// not known, so it is stale as an unknown command is).
+    pub inputs: Option<[u64; 2]>,
 }
 
 /// What a run of a deterministic in-process tool (`\write18` to
@@ -3086,6 +3145,251 @@ pub fn disk_hash(p: &str) -> Option<[u64; 2]> {
         .map(|d| crate::persist::hash128(&d))
 }
 
+/// `EFFECT_SEQ` when the current compile began (`commands_stale_now`): an
+/// effect numbered below it is an earlier compile's.
+static FRESH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A compile begins: every command recorded so far is an earlier
+/// compile's, run on the files as they were then
+/// ([`stale_command_before`]).
+pub fn commands_stale_now() {
+    use std::sync::atomic::Ordering::Relaxed;
+    FRESH_SEQ.store(EFFECT_SEQ.load(Relaxed), Relaxed);
+    INPUTS_NOW.with(|c| c.borrow_mut().clear());
+}
+
+/// A kept command line and the opens before it: its `shellmemo::inputs_key`.
+type InputsNow = std::collections::HashMap<(Vec<u8>, usize), Option<[u64; 2]>>;
+
+thread_local! {
+    /// `shellmemo::inputs_key` of each kept command line (with the opens
+    /// before it) as found since the last `commands_stale_now`: the same
+    /// for every restore a compile tries.
+    static INPUTS_NOW: std::cell::RefCell<InputsNow> = std::cell::RefCell::new(InputsNow::new());
+}
+
+/// Whether the run had opened the file at `path` for output
+/// among its first `opens` opens: what it held when a command then read it
+/// was the run's own, which a restore to a checkpoint after the command,
+/// with nothing changed before it, gives as the run gave it.
+fn file_opened_before(path: &str, opens: usize) -> bool {
+    if opened_by_name(path, opens) {
+        return true;
+    }
+    let key = place_key(path);
+    OPENS.with(|o| {
+        o.borrow()
+            .iter()
+            .take(opens)
+            .any(|q| !q.is_empty() && place_key(q) == key)
+    })
+}
+
+/// [`file_opened_before`] where the run opened the file under this very
+/// name: no path to resolve.
+fn opened_by_name(path: &str, opens: usize) -> bool {
+    let key = out_key(path);
+    OPENS.with(|o| {
+        o.borrow()
+            .iter()
+            .take(opens)
+            .any(|q| !q.is_empty() && *q == key)
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many paths [`place_key`] resolved (`tool_inputs_tests`).
+    static PLACE_KEYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`file_key`], for a file that may not be there now (a command removed
+/// it): its folder's real path and its name. (`file_key` of a missing file
+/// keeps the path as written: `/var/...` and `/private/var/...` differ.)
+fn place_key(p: &str) -> String {
+    #[cfg(test)]
+    PLACE_KEYS.with(|n| n.set(n.get() + 1));
+    let path = crate::os::name_path(p);
+    if let Ok(c) = std::fs::canonicalize(&path) {
+        return out_key(&crate::os::path_name(&c));
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(d), Some(n)) => {
+            let d = if d.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                d
+            };
+            match std::fs::canonicalize(d) {
+                Ok(c) => out_key(&crate::os::path_name(&c.join(n))),
+                Err(_) => abs_key(Path::new(p)),
+            }
+        }
+        _ => abs_key(Path::new(p)),
+    }
+}
+
+/// The first command among the first `effects` external effects that an
+/// earlier compile ran and that is not shown to give what it gave then
+/// (`None`: there is none). A command reads what no journal lists (bibtex
+/// a `.bib`, a pipe whatever its program reads): a restore to a checkpoint
+/// taken after it keeps what it did then, where a run from scratch runs it
+/// on the files as they are now (DESIGN.md §4.5: an executed command is an
+/// L3 barrier; the preamble's make S₀ fail its key, `host::Key`). Shown to
+/// give the same: the in-process makeindex whose style lookups and reads of
+/// files the runs do not write are the same now (`ToolMemo`; the runs'
+/// own files are the restore's), and minted's `latexminted config`,
+/// `cleanconfig` and `cleantemp` (`shellmemo::kept`: what they read is
+/// the environment, and the scratch files they make and remove within the
+/// run, `ReadLog::scratch`). The clock reads and mktex's font files are
+/// left alone: a run from scratch reads another clock, and a made font is
+/// read through the journal.
+pub fn stale_command_before(effects: usize) -> Option<String> {
+    let fresh = FRESH_SEQ.load(std::sync::atomic::Ordering::Relaxed);
+    let fx = EXTERNAL_EFFECTS.lock().unwrap();
+    fx.iter()
+        .take(effects)
+        .filter(|e| e.seq < fresh && matches!(e.kind, "write18" | "pipe-in" | "pipe-out"))
+        .find_map(|e| {
+            let cmd = || String::from_utf8_lossy(&e.command).into_owned();
+            if crate::shellmemo::kept(&e.command) {
+                let opens = e.opens;
+                let now = INPUTS_NOW.with(|c| {
+                    *c.borrow_mut()
+                        .entry((e.command.clone(), opens))
+                        .or_insert_with(|| {
+                            crate::shellmemo::inputs_key(&e.command, &|p| {
+                                file_opened_before(&p.to_string_lossy(), opens)
+                            })
+                        })
+                });
+                return match (e.inputs, now) {
+                    (Some(a), Some(b)) if a == b => None,
+                    _ => Some(format!(
+                        "{} `{}` of an earlier compile read what is not as it was",
+                        e.kind,
+                        cmd()
+                    )),
+                };
+            }
+            match &e.memo {
+                Some(m) => tool_inputs_changed(m, e.opens).map(|why| format!("{}: {why}", cmd())),
+                None => Some(format!(
+                    "{} `{}` of an earlier compile read what no journal lists",
+                    e.kind,
+                    cmd()
+                )),
+            }
+        })
+}
+
+/// Why a memoised tool run would not read what it read (`None`: it
+/// would), but for the files the run had opened for output before it, among
+/// its first `opens` ([`file_opened_before`]). A file the run writes only after
+/// the command is compared: the command read what an earlier run left there
+/// (lane incr-audit-2: makeindex on an `.idx` that a later page writes).
+fn tool_inputs_changed(m: &ToolMemo, opens: usize) -> Option<String> {
+    for (name, found) in &m.lookups {
+        #[cfg(feature = "makeindex")]
+        let now = crate::makeindex::find_ist_now(name);
+        #[cfg(not(feature = "makeindex"))]
+        let now: Option<Vec<u8>> = None;
+        if now != *found {
+            return Some(format!(
+                "its style file {} is found elsewhere now",
+                String::from_utf8_lossy(name)
+            ));
+        }
+    }
+    for (p, h) in &m.reads {
+        // (the cheap answers first: `file_opened_before` resolves the real
+        // path of every file the run opened, 1 ms of each keystroke's
+        // restart point on a book with four indexes)
+        if !opened_by_name(p, opens) && tool_read_hash(p) != Ok(*h) && !file_opened_before(p, opens)
+        {
+            return Some(format!("{p} changed"));
+        }
+    }
+    for (p, ok) in &m.access {
+        if !opened_by_name(p, opens) && readable(p) != *ok && !file_opened_before(p, opens) {
+            return Some(format!("whether {p} is readable changed"));
+        }
+    }
+    None
+}
+
+/// A command the run ran (or a restore kept) whose inputs the run changed
+/// after it (`None`: there is none): a run from scratch run again on what
+/// this one left runs it on those (latexmk's next run), so the compile is
+/// not done (`incr`'s `dirty`). For a memoised tool, a file it read that
+/// the run had not opened for output before it, and that holds other bytes
+/// now ([`tool_inputs_changed`]); for a command whose reads are not known,
+/// a file the run first opened for output after it that holds other bytes
+/// than before that open (`ExternalEffect::held`: the fuzz lane's `cp` of a
+/// file a later `\openout` truncated). A kept `latexminted` run reads
+/// nothing the run writes after it. Files other commands change are not
+/// looked at.
+pub fn command_input_moved() -> Option<String> {
+    let fx = EXTERNAL_EFFECTS.lock().unwrap();
+    for e in fx.iter() {
+        if !matches!(e.kind, "write18" | "pipe-in" | "pipe-out") {
+            continue;
+        }
+        let cmd = || String::from_utf8_lossy(&e.command).into_owned();
+        if let Some(m) = &e.memo {
+            if let Some(why) = tool_inputs_changed(m, e.opens) {
+                return Some(format!("{} `{}`: {why}", e.kind, cmd()));
+            }
+            continue;
+        }
+        if crate::shellmemo::kept(&e.command) {
+            continue;
+        }
+        for (k, h) in &e.held {
+            if content_hash(k) != *h {
+                return Some(format!(
+                    "{} `{}` may have read {k} as it was before the run wrote it",
+                    e.kind,
+                    cmd()
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// The run is about to open `fname` for output: if it has not before, each
+/// command whose reads are not known that ran before keeps what the file
+/// holds now (`ExternalEffect::held`), unless it has a note of it from
+/// before a restore (what the command read then).
+///
+/// Not a `.log` (the job's log, opened after a command only where the
+/// command ran from the first line before any `\input`: it holds other
+/// bytes at every end, and no command reads the run's own log).
+fn note_held(fname: &str) {
+    let unknown = |e: &ExternalEffect| {
+        matches!(e.kind, "write18" | "pipe-in" | "pipe-out")
+            && e.memo.is_none()
+            && !crate::shellmemo::kept(&e.command)
+    };
+    let mut fx = EXTERNAL_EFFECTS.lock().unwrap();
+    if !fx.iter().any(unknown) {
+        return;
+    }
+    let k = out_key(fname);
+    if k.ends_with(".log") || OPENS.with(|o| o.borrow().contains(&k)) {
+        return;
+    }
+    let mut held = None;
+    for e in fx.iter_mut().filter(|e| unknown(e)) {
+        if e.held.iter().any(|(p, _)| *p == k) {
+            continue;
+        }
+        let h = *held.get_or_insert_with(|| content_hash(fname));
+        e.held.push((k.clone(), h));
+    }
+}
+
 /// Keep `memo` with the last external effect recorded (the command just run).
 fn memo_last_effect(memo: ToolMemo) {
     if let Some(e) = EXTERNAL_EFFECTS.lock().unwrap().last_mut() {
@@ -3140,6 +3444,8 @@ fn record_effect(kind: &'static str, command: &[u8]) {
         seq: EFFECT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         opens: opens_len(),
         changed: vec![],
+        held: vec![],
+        inputs: None,
     });
     if let Some(p) = std::env::var_os("FLASHTEX_EXTERNAL_EFFECTS") {
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -3176,6 +3482,15 @@ pub fn runsystem(cmd: &[u8]) -> i32 {
         let _ = std::io::stdout().flush();
         record_effect("write18", &safecmd);
         let at = external_effects_len() - 1;
+        if crate::shellmemo::kept(&safecmd) {
+            let opens = opens_len();
+            let key = crate::shellmemo::inputs_key(&safecmd, &|p| {
+                file_opened_before(&p.to_string_lossy(), opens)
+            });
+            if let Some(e) = EXTERNAL_EFFECTS.lock().unwrap().get_mut(at) {
+                e.inputs = key;
+            }
+        }
         let before = recording_reads().then(|| command_scene(true));
         let status = match in_process_tool(&safecmd, allow == 2) {
             Some(status) => status,
@@ -3495,7 +3810,10 @@ impl Globals {
     /// lib/openclose.c's `open_output`: a relative name goes into
     /// `-output-directory`; if it cannot be created there, into texmf.cnf's
     /// `TEXMFOUTPUT`. The name opened is written back into `name_of_file`.
-    fn open_output_file(&mut self) -> Option<(File, String)> {
+    /// `text`: a text file (`a_open_out`: an `\openout`, the log), which a
+    /// command run before may have read ([`note_held`]); not the PDF, DVI
+    /// or format.
+    fn open_output_file(&mut self, text: bool) -> Option<(File, String)> {
         // Under web2c a document's name is literal (`\openout1=TeXinputs:x`
         // writes a file of that name, as pdfTeX does); pure tex.web
         // (`tex82`, trip) parses the device off, as `input_path` does.
@@ -3515,7 +3833,9 @@ impl Globals {
         } else {
             self.non_utf8_file_name()
         };
-        let create = |prefix: Option<&str>, fname: &str| match &raw {
+        // (why the disk refused the file: `note_output_refused`)
+        let mut refused = None;
+        let mut create = |prefix: Option<&str>, fname: &str| match &raw {
             Some(r) => {
                 let mut b = prefix
                     .map(|p| format!("{p}/").into_bytes())
@@ -3523,7 +3843,7 @@ impl Globals {
                 b.extend_from_slice(r);
                 create_by_bytes(&b)
             }
-            None => File::create(fname).ok(),
+            None => File::create(fname).map_err(|e| refused = Some(e)).ok(),
         };
         let mut fname = name.clone();
         let out_dir = run().output_directory;
@@ -3535,6 +3855,9 @@ impl Globals {
             }
         }
         file_trace(|| format!("openout {fname} disk {:?}", disk_len(&fname)));
+        if text {
+            note_held(&fname);
+        }
         keep_instance(&fname, &out_key(&fname));
         before_truncate(&fname);
         let mut f = create(prefix, &fname);
@@ -3549,10 +3872,16 @@ impl Globals {
         if f.is_none() && !absolute {
             if let Some(out) = texmf_var("TEXMFOUTPUT").filter(|v| !v.is_empty()) {
                 fname = format!("{out}/{name}");
+                if text {
+                    note_held(&fname);
+                }
                 keep_instance(&fname, &out_key(&fname));
                 before_truncate(&fname);
                 f = create(Some(&out), &fname);
             }
+        }
+        if let (None, Some(e)) = (&f, &refused) {
+            note_output_refused(&fname, e);
         }
         if f.is_some() {
             OPENS.with(|o| o.borrow_mut().push(out_key(&fname)));
@@ -3655,7 +3984,7 @@ impl Globals {
             f.err = 0;
             return true;
         }
-        match self.open_output_file() {
+        match self.open_output_file(true) {
             Some((h, name)) => {
                 f.output = Some(Tracked::new(h, &name).stdio_text());
                 f.path = Some(name);
@@ -3795,7 +4124,7 @@ impl Globals {
 
     pub fn b_open_out(&mut self, f: &mut ByteFile) -> bool {
         *f = ByteFile::default();
-        match self.open_output_file() {
+        match self.open_output_file(false) {
             Some((h, name)) => {
                 f.output = Some(Tracked::new(h, &name).stdio());
                 f.path = Some(name);
@@ -3839,7 +4168,7 @@ impl Globals {
 
     pub fn w_open_out(&mut self, f: &mut WordFile) -> bool {
         *f = WordFile::default();
-        match self.open_output_file() {
+        match self.open_output_file(false) {
             Some((h, name)) => {
                 f.output = Some(BufWriter::new(h));
                 f.path = Some(name);
@@ -4503,7 +4832,21 @@ fn edit_command(edit: &[u8], name: &[u8], n: i32) -> Result<Vec<u8>, char> {
 pub fn final_end(g: &mut Globals) -> ! {
     g.ready_already = 0;
     let code = if g.history > 1 { 1 } else { 0 };
-    exit_process(g, code)
+    end_process(g, code)
+}
+
+/// C's `exit(code)` anywhere but at `final_end`: the run stops before its
+/// end (`pdftex_fail`, as for a full disk's `fwrite() failed`; an editor
+/// run from the error prompt; a line longer than the buffer). Such a run
+/// is cut short as a fatal error cuts it short, so `history` says so
+/// (`fatal_error_stop`). pdfTeX's process is gone at this point and
+/// nothing reads `history` again; a resident host reads it: no further
+/// pass after it (`incr`'s `more_passes`, as after a fatal error, #2815),
+/// and the error stays the one this run gave (#1612: a second pass on the
+/// full disk replaced `fwrite() failed` with `I can't write on file`).
+pub fn exit_process(g: &mut Globals, code: i32) -> ! {
+    g.history = crate::generated::consts::fatal_error_stop;
+    end_process(g, code)
 }
 
 /// C's `exit(code)`, which every way out of web2c's pdfTeX ends in: all
@@ -4511,7 +4854,7 @@ pub fn final_end(g: &mut Globals) -> ! {
 /// `update_terminal`), the log, the `\write` files and the DVI or PDF file
 /// -- so a run that stops early (`pdftex_fail`, `-halt-on-error`) leaves
 /// complete files behind.
-pub fn exit_process(g: &mut Globals, code: i32) -> ! {
+fn end_process(g: &mut Globals, code: i32) -> ! {
     // (#2309: a command-line run that replayed and ended near main
     // memory's end starts over without replays, `crate::capacity`; a
     // resident run's host does that, after `catch_exit`)
@@ -4551,6 +4894,7 @@ pub fn exit_process(g: &mut Globals, code: i32) -> ! {
         g.pdf_file.flush();
         crate::host::passreport::finish(g);
     }
+    settle_missfont();
     #[cfg(feature = "bench-count-writes")]
     {
         let v = g.arena.write_counts_by_region();
@@ -5718,6 +6062,35 @@ pub fn set_resident(on: bool) {
 /// Forget that a run was terminating (a new run in the same process).
 pub fn reset_run_flags() {
     TERMINATING.store(false, Ordering::SeqCst);
+    *OUTPUT_REFUSED.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+/// The first output file the run could not create or write, and why (a
+/// full disk, its directory removed or made read-only meanwhile).
+static OUTPUT_REFUSED: Mutex<Option<String>> = Mutex::new(None);
+
+/// The disk refused output file `path` (`e`): what the run made of that
+/// (`fwrite() failed`, `I can't write on file`, a `.aux` cut short) is not
+/// a function of its inputs, so a resident session does not take the next
+/// compile for an unchanged one, nor restore the run's state: it runs from
+/// scratch (`take_output_refused`; #1612: once the disk had room again, the
+/// same compile still answered the full disk's error).
+fn note_output_refused(path: &str, e: &std::io::Error) {
+    if e.kind() == std::io::ErrorKind::Interrupted {
+        return;
+    }
+    let mut r = OUTPUT_REFUSED.lock().unwrap_or_else(|p| p.into_inner());
+    if r.is_none() {
+        *r = Some(format!("the last run could not write {path}: {e}"));
+    }
+}
+
+/// [`note_output_refused`]'s note of the last run, taken.
+pub fn take_output_refused() -> Option<String> {
+    OUTPUT_REFUSED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take()
 }
 
 /// Capture the terminal into memory from now on (`Some`) or write it to
@@ -5805,6 +6178,55 @@ pub fn append_terminal(b: &[u8]) {
             v.extend_from_slice(b);
         }
     })
+}
+
+/// What the run has noted in kpathsea's `missfont.log` so far (a line for
+/// each mktex script that made nothing): run state, kept with each
+/// checkpoint and put back with it, so that a run that goes on from one
+/// still ends the log as a run from scratch does (`settle_missfont`).
+static MISSFONT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+/// Add the notes a lookup made to the run's (`None`: none could be read).
+fn note_missfont(notes: Option<&[u8]>) {
+    if let Some(n) = notes.filter(|n| !n.is_empty()) {
+        MISSFONT.lock().unwrap().extend_from_slice(n);
+    }
+}
+
+/// The run's `missfont.log` notes so far.
+pub fn missfont_bytes() -> Vec<u8> {
+    MISSFONT.lock().unwrap().clone()
+}
+
+/// Put the run's `missfont.log` notes back to `b` (a restore, a new run).
+pub fn set_missfont(b: &[u8]) {
+    let mut m = MISSFONT.lock().unwrap();
+    m.clear();
+    m.extend_from_slice(b);
+}
+
+/// Add notes an old run made after the point a restore went on from (a
+/// convergence jump, `reattach_pending`).
+pub fn append_missfont(b: &[u8]) {
+    MISSFONT.lock().unwrap().extend_from_slice(b);
+}
+
+/// A run starts (each pass; not a stopped run that goes on): the notes the
+/// last run that ended left in `missfont.log` are the file's, not this
+/// run's to put right (`FileResolver::missfont_run`). The hosts' runs.
+pub fn missfont_run_starts() {
+    with_resolver(|r| r.missfont_run());
+}
+
+/// The run ends: `missfont.log` ends in the run's notes, those of the
+/// lookups a restore skipped included, as kpathsea leaves it after a run
+/// from scratch (`FileResolver::settle_missfont`). Both engines' exits.
+pub fn settle_missfont() {
+    let notes = missfont_bytes();
+    let ok = with_resolver(|r| r.settle_missfont(&notes));
+    if !ok {
+        eprintln!("{}: missfont.log could not be written", invocation_name());
+    }
 }
 
 /// Number of external effects (`\write18`, pipes, mktex) so far.
@@ -6574,6 +6996,25 @@ pub fn reads_len() -> (usize, usize, usize) {
     })
 }
 
+/// What the log lists after its first `n.0` files and `n.1` lookups
+/// ([`reads_len`]): each file read's path and content hash (as the file is
+/// now, for one the run wrote), and each lookup. What one part of a run
+/// read (XeTeX's page builder, as it builds a page), to tell whether that
+/// part of another run read the same.
+pub fn reads_since(n: (usize, usize, usize)) -> (Vec<(String, [u64; 2])>, Vec<Lookup>) {
+    READS.with(|r| {
+        r.borrow().as_ref().map_or_else(Default::default, |l| {
+            (
+                l.files[n.0.min(l.files.len())..]
+                    .iter()
+                    .map(|f| (f.path.clone(), f.seen.unwrap_or(f.hash)))
+                    .collect(),
+                l.lookups[n.1.min(l.lookups.len())..].to_vec(),
+            )
+        })
+    })
+}
+
 /// Start recording the read-set (or stop, returning it).
 pub fn record_reads(on: bool) -> Option<ReadLog> {
     READS.with(|r| {
@@ -7245,7 +7686,13 @@ pub fn lookup_again(l: &Lookup) -> Option<String> {
         }
     }
     let found = with_resolver(|r| match l.must_exist {
-        Some(m) => r.find_ex(&l.name, l.format, m).0,
+        // (a script that made nothing is not run again: `find_again`;
+        // one that runs notes nothing the run noted)
+        Some(m) => {
+            let p = r.find_again(&l.name, l.format, m);
+            let _ = r.missfont_notes();
+            p
+        }
         None => r.find(&l.name, l.format),
     });
     // (as `resolve_ex` names it: a name that is not UTF-8 keeps its bytes)
@@ -7881,6 +8328,53 @@ mod confined_read_tests {
             true
         ));
         std::fs::remove_dir_all(&base).unwrap();
+    }
+}
+
+#[cfg(all(test, feature = "makeindex", unix))]
+mod tool_inputs_tests {
+    use super::*;
+
+    /// Whether a kept makeindex run's inputs changed is asked at every
+    /// keystroke, more than once: with nothing changed it resolves no real
+    /// path, however many files the run opened. A file that did change
+    /// counts, unless the run had opened it for output before the command,
+    /// under that name or another.
+    #[test]
+    fn unchanged_inputs_resolve_no_paths() {
+        let d = std::env::temp_dir().join(format!("ftx-tool-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("real")).unwrap();
+        std::os::unix::fs::symlink(d.join("real"), d.join("link")).unwrap();
+        let name = |f: &str| d.join(f).to_str().unwrap().to_string();
+        let idx = name("real/a.idx");
+        std::fs::write(&idx, "\\indexentry{a}{1}\n").unwrap();
+        let memo = ToolMemo {
+            reads: vec![(idx.clone(), tool_read_hash(&idx).unwrap())],
+            access: vec![(idx.clone(), true)],
+            ..ToolMemo::default()
+        };
+        let opened = |names: &[String]| OPENS.with(|o| *o.borrow_mut() = names.to_vec());
+        let ask = |opens: usize| {
+            PLACE_KEYS.with(|n| n.set(0));
+            let why = tool_inputs_changed(&memo, opens);
+            (why.is_some(), PLACE_KEYS.with(|n| n.get()))
+        };
+        let others: Vec<String> = (0..50).map(|i| name(&format!("real/{i}.aux"))).collect();
+        opened(&others);
+        assert_eq!(ask(50), (false, 0), "nothing changed");
+        std::fs::write(&idx, "\\indexentry{b}{1}\n").unwrap();
+        assert!(ask(50).0, "changed by someone else");
+        let mut own = others.clone();
+        own.push(idx.clone());
+        opened(&own);
+        assert_eq!(ask(51), (false, 0), "the run's own file");
+        assert!(ask(50).0, "opened only after the command");
+        *own.last_mut().unwrap() = name("link/a.idx");
+        opened(&own);
+        assert!(!ask(51).0, "the run's own file, under another name");
+        opened(&[]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
 

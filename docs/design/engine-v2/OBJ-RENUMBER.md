@@ -125,7 +125,8 @@ If nothing else differs, the test passes, provided all of these hold:
    first old-run record after the convergence point (`objrows::POOL_BREAK` in its journal). A
    later renumbering that puts names in counts the mark as a touch, so it stops there (a
    barrier). The `Named` case of the test caught this: without the mark, moving the
-   destinations back wrote the Names tree with the names rotated.
+   destinations back wrote the Names tree with the names rotated. Since §10.5 the boundary is
+   a touch only when the names cannot be put in in the other pool's numbering.
 5. **The old future never touches them.** From *k* to the old run's end point, the old run:
    - never reads or writes a row in R (the `obj_tab` access journal, §4);
    - never looks up or inserts a key in K (the `avl` journal, §4).
@@ -544,3 +545,120 @@ reader of token nodes in the engine, generated and native. That inventory is the
 part and could not be done in this lane, so the rule stays unbuilt. Until it is built, every
 `\arrow` after the convergence point stays a barrier, and so do the digits left in
 `\tikzcd@savedpaths`.
+
+## 10. Lookups that observe only existence (built: changes/objexist.ch, lane incr-5)
+
+With REG-SHIFT ([REG-SHIFT.md](REG-SHIFT.md)) the vspace edit of #2834 converges at page 390,
+and the old run's pages were kept only up to page 421. Two barriers were left, and neither
+observed anything that differs between the two runs.
+
+### 10.1 A link to a renumbered destination by name
+
+The first touch of K was a lookup of `theorem.I.3.8`, a destination the edit renumbered, by a
+link on a later page (`\pdfstartlink ... goto name{theorem.I.3.8}`, hyperref's `\hyperlink`).
+`write_action` calls `get_obj(obj_type_dest, id, 1)` for it, but a named action is written by
+name (`/D (theorem.I.3.8)`): the object number is not used. The lookup's only effect is to
+create the object when the name is missing. So it observes whether the key exists, not what it
+maps to. The same holds for a named thread action.
+
+**The rule.** `objrows_exist(true)` before those two `get_obj` calls makes the `avl` lookup
+note `avl_exist_note(h)` instead of `avl_note(h)` (`crate::lineshift::note_avl_key`; the flag
+is taken by the one lookup, and cleared by `objrows_exist(false)`, a restore and a new job).
+The convergence test counts an exist note as a touch only for a key of K that is in one state
+alone (`KeyDiff::this == 0 || other == 0`): only there can the answer differ. An insertion
+(`pdf_create_obj` after a lookup that found nothing) is noted as before
+(`note_avl_put`).
+
+### 10.2 A destination placed twice
+
+The next touch, at old page 924, was `\pdfdest name{theorem.I.3.8}` again: *infdesc-x2* includes
+the book twice, so the second copy places every destination again. pdfTeX finds the
+duplicate as `\pdfdest` is scanned: `find_obj`, then `obj_dest_ptr(k) <> null`, and a duplicate
+is dropped with a warning that names it by its name or number, never by its object. That scan
+observes only whether the key exists and whether its row's `obj_dest_ptr` is null, whichever
+branch it takes. `do_dest` makes the same check at shipout, and observes the same when it
+finds a duplicate (a copied destination node).
+
+**The rule.** `objrows_mark` before the check and `objrows_dup` after it turn the notes made in
+between into duplicate notes: `avl_dup_note(h)` for the key, `row_dup_note(k)` for the row
+(`Globals::objrows_dup`). The convergence test counts them as touches only where the two
+states can answer differently (`objrows::dup_touches`):
+- a row of R whose `obj_dest_ptr` is null in one state and not in the other;
+- a key of K in one state alone, or whose two rows answer that differently.
+
+**Soundness.** Between the convergence point and the check, the old run neither wrote the row
+nor inserted the key (either would be an ordinary touch, and earlier), so the check reads in
+the old run what the old state held at the convergence point. The test compares that with what
+the new state holds there. Where both say the same, a fresh run from the new state takes the
+same branch, prints the same warning and drops the same node. A row of R that the key maps to
+in both states is covered by the row's note, and a key that maps to different rows by the
+key's note.
+
+### 10.3 A box report's line
+
+With 10.1 and 10.2 a third barrier showed: a box report ("Underfull \hbox ... in paragraph at
+lines 226--230") printed a line of no known file. `pack_begin_line` is a copy of a semantic
+level's `mode_line` that `line_break` and `fin_align` make for the box reports, so its file is
+that level's. changes/lineshift.ch now records it as the copy is made (`ls_pack_tag :=
+ls_nest_tag[nest_ptr]`), and `ls_box_lines` journals the line with its file. A box report of a
+file the edit did not touch is then no barrier. Checkpoints where `pack_begin_line` may hold a
+moved line stay dirty (`lineshift::marks`): nothing corrects the copy.
+
+### 10.4 Effect on #2834
+
+**Measured** (Mac, release builds, `flashtex-host iserve` on *infdesc-x2*, 1152 pages; pages
+typeset = pages run to the convergence + pages after `rerun_from`, which the run typesets live
+after the jump):
+
+| Edit | main | REG-SHIFT | + §10 |
+|---|---:|---:|---:|
+| `\vspace{1cm}` on a new line, series-sums.tex l.98 | 782 | 750 | 248 |
+| its undo | 782 | 764 | 262 |
+| `\vspace{1cm}` at the start of l.99 (no new line) | 782 | not measured | 238 |
+| its undo | 782 | not measured | 781; 237 with §10.5 |
+
+The PDFs equal main's. What is left:
+- **Old page 924**: the second copy of the book places `theorem.I.3.7` for the first time (the
+  first copy only links to it), and the destination's object is written with its number. That
+  is a real touch: the page's bytes differ between the runs (§2).
+- **An undo that converges before the edit's own convergence point** (the l.99 edit converges at
+  page 380, its undo at 379) met the pool boundary the first jump left at page 380 (§3 item 4)
+  and kept no page: 781 pages. §10.5 removes that barrier: 237 pages, and the PDF equals the
+  original's.
+- **`\newpage`** converges at page 404 but keeps the old run only to page 788, where the first
+  copy reads its index: the `.idx` the run writes has other page numbers, so makeindex's output
+  differs (a real effect). Its second pass reads an `.aux` with other page numbers from the
+  start and runs cold (1152 pages).
+
+RECONVERGE.md (lane incr-6) goes past both barriers: the run tests convergence again after
+each, against the old run's later checkpoints, which the jump leaves as the old run had them.
+`\vspace` 238 → 30 pages, its undo 237 → 29, `\newpage` 398 → 98 (first pass).
+
+### 10.5 Names past a pool boundary (built, lane incr-5)
+
+A jump between runs whose string pools differ (#2851's strings rule) keeps the new run's states
+up to the convergence point and the old run's from there, and marks the record of the first
+old-run state (`POOL_BREAK`, §3 item 4): from there on a string number names another text. A
+later renumbering that puts names in counted that mark as a touch. An undo after an edit
+converges where the edit's run and the original run meet, often a page before the edit's own
+convergence point, so its first touch was that mark and it kept no page.
+
+**The rule.** For each pool boundary after the convergence point and before the first touch,
+the test translates the names again for the states from that boundary on
+(`objrows::translate_at`): the same rule as §3 item 4, with that stretch's own `avl` (its
+first checkpoint's record) and its own `obj_info` words (read from the old run's state there,
+`Globals::pending_old_chunks`). A name the stretch lacks fails, and the boundary is then a touch
+as before. The jump puts the words for the first stretch in from the convergence point on, then
+each later stretch's from its first checkpoint on (`Arena::set_from`, later calls overriding
+later states).
+
+**Soundness.** Within a stretch the pool only grows, so a string number names the same text in
+every state of it. The words put into a stretch are the new run's, with each name the string of
+the same text in that stretch's pool, which is what §3 item 4 requires of the whole kept run.
+The `avl` entries hold texts, not string numbers, so they go in unchanged.
+
+**Tests.** `renumbered_objects_converge`: moving the named destinations back in `Named` and
+`NamedRow` converges before the first jump's boundary. Without the stretches' words (the jump
+putting the first stretch's in everywhere) moving back in `Named` differs from a scratch
+compile; with the boundary a touch, as before, `NamedRow` converges only at page 10.
+
