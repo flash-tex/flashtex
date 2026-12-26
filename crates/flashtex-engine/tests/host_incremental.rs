@@ -1656,6 +1656,219 @@ fn a_newer_compile_preempts_the_running_one() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A book of `chapters` `\include`d files of ten prose pages or so.
+fn write_book(proj: &Path, chapters: usize) {
+    let words = [
+        "alpha", "beta", "gamma", "delta", "kernel", "glue", "penalty", "boxes", "rules", "marks",
+    ];
+    let mut main = String::from("\\documentclass{book}\n\\begin{document}\n");
+    for c in 1..=chapters {
+        let mut t = format!("\\chapter{{Chapter {c}}}\n");
+        for p in 0..60 {
+            let l: Vec<&str> = (0..70)
+                .map(|w| words[(c * 7 + p * 3 + w) % words.len()])
+                .collect();
+            t += &format!("{} end of paragraph {p}.\n\n", l.join(" "));
+        }
+        std::fs::write(proj.join(format!("ch{c}.tex")), t).unwrap();
+        main += &format!("\\include{{ch{c}}}\n");
+    }
+    std::fs::write(proj.join("main.tex"), main + "\\end{document}\n").unwrap();
+}
+
+/// Types without a pause: each of `edits` goes out as soon as the host has
+/// started the compile of the one before, so that newer work waits for every
+/// run but the last. Returns, for each compile that shipped page `page`, its
+/// place in `edits`, up to the last one's `DONE`.
+fn type_without_pause(
+    c: &mut Client,
+    view: &mut View,
+    first: CompileRequest,
+    edits: Vec<Edit>,
+    page: u32,
+) -> Vec<usize> {
+    let id0 = first.id;
+    let request = |k: usize| {
+        let mut r = first.clone();
+        r.id = id0 + k as i64;
+        r.viewport = Some(page);
+        r.edits = vec![edits[k].clone()];
+        r
+    };
+    c.compile(&request(0)).unwrap();
+    let (mut sent, mut started) = (1, 0);
+    let mut painted = vec![];
+    loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Started(j) => {
+                assert_eq!(j.get("keep").and_then(Json::as_bool), Some(true), "{j}");
+                started = (j.int_field("id").unwrap() - id0) as usize;
+                if sent < edits.len() {
+                    c.compile(&request(sent)).unwrap();
+                    sent += 1;
+                }
+            }
+            Event::Font(f) => {
+                view.fonts.insert(f.id, f.key);
+            }
+            Event::Sources(s) => {
+                view.files.extend(s.files);
+                view.spans
+                    .extend(s.spans.into_iter().map(|(i, f, l)| (i, (f, l))));
+            }
+            Event::Page(p) => {
+                if p.index == page && painted.last() != Some(&started) {
+                    painted.push(started);
+                }
+                view.page_fonts.insert(p.index, view.fonts.clone());
+                view.pages.insert(p.index, p);
+            }
+            Event::Done(d) if d.int_field("id") == Some(id0 + edits.len() as i64 - 1) => {
+                assert_eq!(d.str_field("status"), Some("ok"), "{d}");
+                view.count = d.int_field("pages").unwrap_or(0) as usize;
+                let count = view.count;
+                view.pages.retain(|&i, _| (i as usize) < count);
+                return painted;
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    }
+}
+
+/// Typing without a pause far from the newest restart point (the owner's
+/// *Infinite Descent*, page 445: 39 of 40 keys' compiles stopped, nothing
+/// painted for 5.3 s): a compile that newer keys wait for still goes on to
+/// the page typed on, and one stopped far on its way to a later edit is gone
+/// on from. The last key's pages equal a from-scratch compile's.
+#[test]
+fn typing_without_a_pause_paints_the_page_typed_on() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    // Without the revalidation every edit restarts where LaTeX took the
+    // chapter's length: at the chapter's start, whatever the checkpoints.
+    type_in_a_book("off");
+    type_in_a_book("on");
+}
+
+fn type_in_a_book(revalidate: &str) {
+    let base = common::fresh_dir(&format!("flashtex-host-starve-{revalidate}"));
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    write_book(&proj, 4);
+    let host = start_host_env(
+        &format!("st{revalidate}"),
+        &[("FLASHTEX_REVALIDATE", revalidate)],
+    );
+    let scratch = start_host(&format!("sc{revalidate}"));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let line = |file: &str, p: usize| {
+        let t = std::fs::read_to_string(proj.join(file)).unwrap();
+        let at = t.find(&format!("end of paragraph {p}.")).unwrap();
+        (at as u64, t[..at].matches('\n').count() as u32 + 1)
+    };
+    let letters = |file: &str, at: u64, n: usize| -> Vec<Edit> {
+        (0..n)
+            .map(|k| Edit {
+                path: file.into(),
+                offset: at + k as u64,
+                delete: 0,
+                insert: "x".into(),
+            })
+            .collect()
+    };
+    let check = |view: &View, tag: &str, what: &str| {
+        let (p2, o2) = snapshot(&base, &proj, &out, tag);
+        compare_with_scratch(&scratch.1, view, &proj, &out, &p2, &o2, "main.tex", what);
+    };
+    const KEYS: usize = 10;
+
+    // (the chapter's last paragraph that no page break divides, and its page)
+    let late = |view: &View, file: &str| {
+        (0..60)
+            .rev()
+            .find_map(|p| {
+                let (at, l) = line(file, p);
+                Some((at, page_of_line(view, l, file)?))
+            })
+            .expect("a paragraph on one page")
+    };
+
+    // Near the end of a chapter: the restart is some ten pages before.
+    let (at, page) = late(&view, "ch3.tex");
+    let start = pages_of(&view, "ch3.tex")[0].0 as u32;
+    assert!(page >= start + 6, "ch3.tex: pages {start} to {page}");
+    let first = req(id + 1, &proj, &out, "main.tex");
+    let painted = type_without_pause(&mut c, &mut view, first, letters("ch3.tex", at, KEYS), page);
+    id += KEYS as i64;
+    assert!(
+        painted.iter().filter(|&&k| k < KEYS - 1).count() >= 3,
+        "the page typed on came from the compiles {painted:?} of {KEYS} only"
+    );
+    check(&view, "a", "typed without a pause");
+
+    // A paragraph more in chapter 1 (every later page changes, and the run
+    // goes on to the document's end), then typing in chapter 4 before it is
+    // there: that run is gone on from, not begun again at every key.
+    let (at1, _) = line("ch1.tex", 1);
+    let (at4, page) = late(&view, "ch4.tex");
+    let mut edits = vec![Edit {
+        path: "ch1.tex".into(),
+        offset: at1,
+        delete: 0,
+        insert: "more words and glue here. ".repeat(80) + "\n\n",
+    }];
+    edits.extend(letters("ch4.tex", at4, KEYS));
+    let first = req(id + 1, &proj, &out, "main.tex");
+    let painted = type_without_pause(&mut c, &mut view, first, edits, page);
+    assert!(
+        painted.iter().any(|&k| k < KEYS),
+        "the page typed on came from the compiles {painted:?} of {} only",
+        KEYS + 1
+    );
+    check(&view, "b", "typed after an edit further up");
+    id += KEYS as i64 + 1;
+
+    // Letters typed and taken back in three chapters by turns: each key's run
+    // is stopped by one that restarts elsewhere, and the client holds pages of
+    // runs that never ended.
+    let mut edits = vec![];
+    for (k, file) in ["ch4.tex", "ch2.tex", "ch3.tex", "ch2.tex", "ch4.tex"]
+        .into_iter()
+        .enumerate()
+    {
+        let (at, _) = line(file, 30 + 5 * k);
+        for (delete, insert) in [(0, "y"), (1, "")] {
+            edits.push(Edit {
+                path: file.into(),
+                offset: at,
+                delete,
+                insert: insert.into(),
+            });
+        }
+    }
+    edits.extend(letters("ch3.tex", line("ch3.tex", 20).0, 1));
+    let page = pages_of(&view, "ch3.tex")[0].0 as u32;
+    let first = req(id + 1, &proj, &out, "main.tex");
+    type_without_pause(&mut c, &mut view, first, edits, page);
+    check(&view, "c", "typed in three chapters by turns");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Issue #2808: an undo while the edit's long run is still shipping pages.
 /// The edit (a word replaced on every page) runs, ships several pages, and
 /// is stopped by the undo, which puts the text back as the complete run

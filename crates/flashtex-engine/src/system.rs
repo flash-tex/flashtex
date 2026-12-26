@@ -6937,6 +6937,15 @@ pub fn reads_so_far() -> Option<ReadLog> {
     READS.with(|r| r.borrow().clone())
 }
 
+/// The reads recorded so far from the `from`th on, each given to `f`.
+pub fn with_reads(from: usize, mut f: impl FnMut(&FileRead)) {
+    READS.with(|r| {
+        if let Some(log) = r.borrow().as_ref() {
+            log.files.iter().skip(from).for_each(&mut f);
+        }
+    });
+}
+
 /// Whether a read-set is being recorded (`record_reads`).
 fn recording_reads() -> bool {
     READS.with(|r| r.borrow().is_some())

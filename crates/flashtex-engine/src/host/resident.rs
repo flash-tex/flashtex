@@ -177,6 +177,11 @@ struct Target {
     /// sends its first changed page, the keystroke's edit, then the forms
     /// that page draws; `forms_after`).
     changed_sent: bool,
+    /// How many times it did so (`incr::Session::set_painted`).
+    changed_pages: usize,
+    /// The run is still on its way to the page typed on, which newer work
+    /// waits for (`incr::Session::awaiting`).
+    awaiting: Rc<std::cell::Cell<bool>>,
     forms_after: bool,
     /// Stage timings (DONE's `stages`): the engine thread's CPU time and
     /// display-list time at the start of the compile, the time spent
@@ -239,6 +244,12 @@ impl Target {
 
     fn out(&self) -> &Out {
         &self.conn.out
+    }
+
+    /// A page went out that the client did not hold (`changed`).
+    fn sent_changed(&mut self, changed: bool) {
+        self.changed_sent |= changed;
+        self.changed_pages += usize::from(changed);
     }
 
     /// Send `e` (with what the client lacks before it).
@@ -472,29 +483,31 @@ impl Live {
         let first = t.incremental && t.first_index.is_none() && (i as u32) > t.next && !t.quiet();
         if first {
             self.deliver(&mut t, i as u32, false);
-            t.changed_sent |= changed;
+            t.sent_changed(changed);
         }
         self.catch_up(&mut t, i as u32);
         let quiet = t.quiet();
-        // Superseded before its first changed page: send that page anyway
-        // (the edit it shows is nearer the editor than what the client
-        // shows), not the pages before it, which the client holds.
+        // Superseded before the page typed on, which it still goes on to
+        // (`incr::Obs::protect_edit`): send the changed pages up to it
+        // anyway (the edit it shows is nearer the editor than what the
+        // client shows), not the unchanged ones, which the client holds.
+        // Any other superseded run: its first changed page.
         let edited_anyway = quiet
             && changed
             && t.incremental
-            && !t.changed_sent
+            && (!t.changed_sent || t.awaiting.get())
             && t.superseded_only()
             && (i as u32) >= t.next;
         if edited_anyway {
             self.deliver(&mut t, i as u32, false);
-            t.changed_sent = true;
+            t.sent_changed(true);
             t.forms_after = true;
         }
         if (!quiet && t.next == i as u32) || edited_anyway {
             if !edited_anyway {
                 self.deliver(&mut t, i as u32, false);
                 t.next = i as u32 + 1;
-                t.changed_sent |= changed;
+                t.sent_changed(changed);
             }
             if t.first_index.is_none() {
                 t.first_index = Some(i as u32);
@@ -1455,6 +1468,8 @@ impl Engine {
             broken: false,
             went_quiet: false,
             changed_sent: false,
+            changed_pages: 0,
+            awaiting: doc.session.awaiting(),
             forms_after: false,
             cpu0,
             emit0: displaylist::emit_ns(),
@@ -1505,8 +1520,8 @@ impl Engine {
             doc.session.set_painted(Some(std::rc::Rc::new(move || {
                 live.try_borrow()
                     .ok()
-                    .and_then(|l| l.target.as_ref().map(|t| t.changed_sent))
-                    .unwrap_or(false)
+                    .and_then(|l| l.target.as_ref().map(|t| t.changed_pages))
+                    .unwrap_or(0)
             })));
             // Nothing new against the run a newer keystroke stopped (a letter
             // typed and deleted again): the pages that run shipped are this
@@ -1522,6 +1537,13 @@ impl Engine {
                     .is_some_and(|a| !a.is_empty())
             });
             doc.session.set_user_edit(cause.is_none() && edited);
+            // (the last edit is where the user types)
+            let last = req.get("edits").and_then(Json::as_array);
+            doc.session
+                .set_focus(last.and_then(|a| a.last()).and_then(|e| {
+                    let at = u64::try_from(e.int_field("offset")?).ok()?;
+                    Some((e.str_field("path")?, at))
+                }));
             let live = self.live.clone();
             doc.session
                 .set_on_provisional(Some(std::rc::Rc::new(move || {

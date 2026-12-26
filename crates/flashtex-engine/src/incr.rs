@@ -775,10 +775,11 @@ struct Obs {
     /// A run from the format: newer work stops it only once S₀ is taken
     /// (`cold`), so that the next compile restarts from S₀ or later.
     preempt_after_s0: bool,
-    /// Newer work does not stop this run before its first changed page has
-    /// shipped (or [`PROTECT_PAGES`] pages have, when no page changed): the
-    /// first pass of every incremental compile (lane TYPING-50MS; a cancel
-    /// still stops it). Each keystroke's compile paints its edited page
+    /// Newer work does not stop this run before the page typed on has
+    /// shipped: the first changed page after the run has read the edit
+    /// ([`Obs::reached`], or [`PROTECT_PAGES`] pages from there, when none
+    /// changed), however far before it the run restarted. The first pass of
+    /// every incremental compile (lane TYPING-50MS; a cancel still stops it). Each keystroke's compile paints its edited page
     /// before the next keystroke's compile starts: when that page alone
     /// takes less than the time between keys, every key is painted by its
     /// own compile, and when it takes longer, a key waits at most for the
@@ -792,6 +793,28 @@ struct Obs {
     /// than the interval. Stopping later than asked changes nothing the
     /// engine computes.
     protect_edit: bool,
+    /// The edit the run is protected to (`Session::set_focus`: where the
+    /// user typed last; else the first edit it found): its file
+    /// (`system::out_key`) and the byte it is at.
+    focus: Option<(String, u64)>,
+    /// How many times the old run opens that file from the restart point
+    /// on, and the live journal's length there.
+    focus_opens: usize,
+    focus_from: usize,
+    /// The pages this run had shipped before the first page that ended past
+    /// `focus`. Pages before it do not count for the protection, changed or
+    /// not: a run restarted 15 pages before the edit was stopped by every
+    /// key three pages on, or at a page that differs for another reason, and
+    /// the next one started from there again, as long as the user typed
+    /// (Infinite Descent, page 445: 39 of 40 keys' compiles, 5.3 s).
+    reached: Option<usize>,
+    /// The changed pages the client had been sent (`painted`) by the last
+    /// page before `reached`.
+    painted_before: usize,
+    /// The pages shipped when the page typed on was out.
+    shown: Option<usize>,
+    /// Whether the run is still on its way there (`Session::awaiting`).
+    awaiting: std::rc::Rc<std::cell::Cell<bool>>,
     /// The first pass of an incremental compile.
     first_incremental: bool,
     /// The hold before the edited page is over (`on_checkpoint`): from
@@ -814,17 +837,25 @@ struct Obs {
 /// it (`Obs::thin`): a keystroke waits at most this and one merge for it.
 const THIN_SLICE: std::time::Duration = std::time::Duration::from_millis(2);
 
-/// The most pages an incremental compile ships, none changed, before newer
-/// work may stop it (`Obs::protect_edit`): the page before the edited
-/// paragraph, the edited page and one more.
+/// The most pages an incremental compile ships past the edit, none changed,
+/// before newer work may stop it (`Obs::protect_edit`): the page before the
+/// edited paragraph, the edited page and one more.
 const PROTECT_PAGES: usize = 3;
+
+/// After a run that restarted [`PROTECT_PAGES`] pages or more before the
+/// edit has shipped the page typed on, it may converge on this many pages
+/// more before newer work stops it (`Obs::settling`): converged, its
+/// checkpoints beside the edit and the old run's later pages are the
+/// document's, and the next key restarts beside the edit. Stopped before,
+/// the complete run came back and the next key made the whole way again.
+const SETTLE_PAGES: usize = 4;
 
 /// Whether newer work waits: (pass, pages the run shipped) -> stop now.
 pub type Preempt = std::rc::Rc<dyn Fn(usize, usize) -> bool>;
 
-/// Whether this compile has sent the client a page it did not hold
+/// How many pages it did not hold this compile has sent the client
 /// (`Session::set_painted`).
-pub type Painted = std::rc::Rc<dyn Fn() -> bool>;
+pub type Painted = std::rc::Rc<dyn Fn() -> usize>;
 
 /// `Session::set_kept_pages`'s check: the pages before the last stored
 /// checkpoint loaded, and the hash of their frames.
@@ -4835,6 +4866,9 @@ impl Observer for Obs {
                 ));
             }
         }
+        if self.focus.is_some() && self.shown.is_none() {
+            self.note_focus(g, !unchanged);
+        }
         if !self.edit_out
             && (self.edited.is_some() || !unchanged || self.new_pages.len() >= PROTECT_PAGES)
         {
@@ -4899,7 +4933,10 @@ impl Observer for Obs {
             Some(c) => g.pdf_os_cntr != c || os_stream_done(g),
             None => j >= self.next_test,
         };
-        if self.converge && due && !skip {
+        // (before the edit every test fails, the old run having the edited
+        // text still to read; counted as misses, those of a long way to it
+        // put off the first test after it by pages)
+        if self.converge && due && !skip && !self.edit_ahead() {
             let old_page = self.old_pages.get(j - self.base - 1);
             if let Some(old) = old_page
                 .and_then(|p| p.ckpt)
@@ -4930,7 +4967,7 @@ impl Observer for Obs {
                 }
                 // (interruptible at the requested page too: the page is out
                 // before its test, and an interrupted test only failed)
-                self.interruptible = true;
+                self.interruptible = !self.settling();
                 if !lists_differ && self.converged(g, &rec, old) {
                     if self.verify_lists_at == Some(j) {
                         eprintln!(
@@ -4985,14 +5022,111 @@ impl Obs {
     /// Newer work may not stop the run yet (`protect_edit`); a cancel
     /// always may.
     fn protecting(&self) -> bool {
+        let held = match (self.shown, self.reached) {
+            (Some(_), _) => self.settling(),
+            (None, Some(n)) => self.new_pages.len() < n + PROTECT_PAGES,
+            (None, None) => true,
+        };
         self.protect_edit
-            && self.edited.is_none()
-            && self.new_pages.len() < PROTECT_PAGES
-            && !self.painted.as_ref().is_some_and(|p| p())
+            && held
             && !self
                 .cancel
                 .as_ref()
                 .is_some_and(|c| c(self.pass, self.new_pages.len()))
+    }
+
+    /// The page typed on is out, after a long way to it (`SETTLE_PAGES`):
+    /// the run may still converge before newer work stops it.
+    fn settling(&self) -> bool {
+        self.protect_edit
+            && self.converge
+            && self.long_way()
+            && self
+                .shown
+                .is_some_and(|n| self.new_pages.len() < n + SETTLE_PAGES)
+    }
+
+    /// Protect the run to the page typed on at `focus`, the old run's reads
+    /// being `old` (`None`: a run from the format, which has none).
+    fn aim(&mut self, focus: Option<(String, u64)>, old: Option<&ReadLog>) {
+        self.focus_opens = focus.as_ref().zip(old).map_or(usize::MAX, |((p, _), j)| {
+            j.files
+                .iter()
+                .skip(self.focus_from)
+                .filter(|f| f.closed_at.is_none() && system::out_key(&f.path) == *p)
+                .count()
+        });
+        self.focus = focus;
+        self.reached = None;
+        self.shown = None;
+    }
+
+    /// The run has not read the edit it is protected to yet, and it is one
+    /// of the changes the old run has not seen (not of an edit typed and
+    /// taken back).
+    fn edit_ahead(&self) -> bool {
+        self.reached.is_none()
+            && self
+                .focus
+                .as_ref()
+                .is_some_and(|(p, _)| self.changed.iter().any(|c| system::out_key(c) == *p))
+    }
+
+    /// The run restarted `PROTECT_PAGES` pages or more before the edit it
+    /// has now read.
+    fn long_way(&self) -> bool {
+        self.reached.is_some_and(|n| n >= PROTECT_PAGES)
+    }
+
+    /// At a page: whether the run has read the edit it is protected to, and
+    /// then whether the page typed on is out (it differs from the old run's,
+    /// `changed`, or the client did not hold it: typing a letter and deleting
+    /// it again returns to the complete run's text, and no page differs from
+    /// it).
+    fn note_focus(&mut self, g: &mut Globals, changed: bool) {
+        let painted = self.painted.as_ref().map_or(0, |p| p());
+        if self.reached.is_none() {
+            if !self.past_focus(g) {
+                self.painted_before = painted;
+                return;
+            }
+            self.reached = Some(self.new_pages.len() - 1);
+        }
+        if changed || painted > self.painted_before {
+            self.shown = Some(self.new_pages.len());
+            self.awaiting.set(false);
+        }
+    }
+
+    /// The run has read past `focus`: a level reads its file beyond it, a
+    /// read since the restart closed at or beyond it (the lengths LaTeX
+    /// takes of a chapter before it opens it, `FileRead::size`, are none),
+    /// or no opening of it is left to come, by the old run's journal.
+    fn past_focus(&self, g: &mut Globals) -> bool {
+        let Some((path, at)) = &self.focus else {
+            return true;
+        };
+        for j in 1..=g.in_open.max(0) {
+            if crate::lineshift::level_file(g, j).is_none_or(|p| system::out_key(p) != *path) {
+                continue;
+            }
+            let off = g
+                .input_file
+                .get_mut(j as usize - 1)
+                .and_then(|f| f.read_offset());
+            return off.is_none_or(|o| o > *at);
+        }
+        let mut opens = 0;
+        let mut past = false;
+        system::with_reads(self.focus_from, |f| {
+            if system::out_key(&f.path) == *path {
+                match f.closed_at {
+                    None => opens += 1,
+                    Some(n) => past |= n != u64::MAX && n >= *at,
+                }
+            }
+        });
+        past || opens >= self.focus_opens
     }
 
     /// Newer work waits and may stop the run (as `preempt_now` would ask,
@@ -5142,6 +5276,10 @@ pub struct Session {
     painted: Option<Painted>,
     /// `set_protect_edit` (default on).
     protect_edit: bool,
+    /// `set_focus`.
+    focus: Option<(String, u64)>,
+    /// `awaiting`.
+    awaiting: std::rc::Rc<std::cell::Cell<bool>>,
     /// `set_on_continue`.
     on_continue: Option<std::rc::Rc<dyn Fn(usize)>>,
     /// The heartbeat every run reports to (`set_progress`).
@@ -5229,6 +5367,10 @@ pub struct Session {
     /// takes as current where it last sent the abandoned run's: an undo
     /// during a long run left that run's text in the preview.
     reemit_pages: usize,
+    /// The pages before the first one an abandoned run shipped, while
+    /// `reemit_pages` is set: a READ-REVALIDATE jump to there or earlier
+    /// ships them all again, one past it would leave some (`reships`).
+    reemit_after: usize,
     /// `arm_window`'s run from `\document`'s start: S₀, the key's cover,
     /// the pass's flag and the anchor's bookkeeping, put back when its
     /// comparison at the anchor holds.
@@ -5429,6 +5571,8 @@ impl Session {
             cancel: None,
             painted: None,
             protect_edit: true,
+            focus: None,
+            awaiting: Default::default(),
             on_continue: None,
             progress: None,
             last_restart: None,
@@ -5456,6 +5600,7 @@ impl Session {
             before_pass: None,
             reemit_from: None,
             reemit_pages: 0,
+            reemit_after: 0,
             anchor_saved: None,
             midline_refill: None,
             stale_midline: vec![],
@@ -6573,6 +6718,20 @@ impl Session {
         self.preempt = p;
     }
 
+    /// Where the user typed last: the file as the request names it and the
+    /// byte in it as it is now. Newer work waits for the next compile's page
+    /// there (`Obs::protect_edit`); `None`: for the first edit's it finds.
+    pub fn set_focus(&mut self, at: Option<(&str, u64)>) {
+        self.focus = at.map(|(p, n)| (system::out_key(p), n));
+    }
+
+    /// Set while a protected run (`Obs::protect_edit`) is on its way to the
+    /// page typed on: newer work waits for that page, so the host sends the
+    /// changed pages of a superseded compile until it is out.
+    pub fn awaiting(&self) -> std::rc::Rc<std::cell::Cell<bool>> {
+        self.awaiting.clone()
+    }
+
     /// Whether newer work waits for an incremental compile's first changed
     /// page (`Obs::protect_edit`; on unless turned off). Off, a preemption
     /// stops the run at the checkpoint it is asked at, as a cancel does:
@@ -6582,9 +6741,9 @@ impl Session {
         self.protect_edit = on;
     }
 
-    /// The client has been sent a page it did not hold (`p()` says so):
-    /// the protection to the first changed page (`Obs::protect_edit`) is
-    /// over. The first changed page is the one that differs from the last
+    /// The client has been sent pages it did not hold (`p()` of them): one
+    /// at or after the edit, and the protection to the first changed page
+    /// (`Obs::protect_edit`) is over. The first changed page is the one that differs from the last
     /// complete run; the client may hold another (typing a letter and
     /// deleting it again returns to the complete run's text, and then no
     /// page differs from it, and the run was held for [`PROTECT_PAGES`]
@@ -6857,10 +7016,14 @@ impl Session {
                     Some(false)
                 } else {
                     // the paused run's own restart point
+                    let mut long = false;
+                    let mut ahead = false;
                     let started = self.g.as_mut().and_then(|g| {
                         let o = g.layer().observer.take()?;
                         let o = o.into_any().downcast::<Obs>().ok()?;
                         let k = o.keep_r;
+                        long = o.long_way();
+                        ahead = o.new_pages.len() >= PROTECT_PAGES;
                         g.layer().observer = Some(o);
                         k
                     });
@@ -6870,6 +7033,19 @@ impl Session {
                     match (self.restart_point(&edits, &changed, bad), newest, started) {
                         // a checkpoint the paused run took before the change
                         (Some(rp), Some(n), Some(k)) if rp != n && pos(rp) > pos(k) => Some(true),
+                        // It has not reached the change, pages on from its
+                        // restart: an earlier edit's run, whose later pages do
+                        // not converge, and the user types beyond it now. Going
+                        // back would make that way again at every key.
+                        (Some(rp), Some(n), Some(k)) if ahead && rp == n && pos(rp) > pos(k) => {
+                            Some(true)
+                        }
+                        // It made a long way to the edit and took checkpoints
+                        // beside it, and only a whole read of the file before
+                        // them (its length, `crate::revalidate`) holds the
+                        // restart point back: they are what the next compile
+                        // revalidates, where the complete run has none.
+                        (Some(rp), Some(_), Some(k)) if long && pos(rp) >= pos(k) => Some(true),
                         _ => None,
                     }
                 }
@@ -6907,6 +7083,10 @@ impl Session {
             .map(|o| (o.fixed_carry.clone(), o.created_carry.clone()))
             .unwrap_or_default();
         if let Some(o) = obs.as_ref().filter(|o| !o.new_pages.is_empty()) {
+            self.reemit_after = match self.reemit_pages {
+                0 => o.base,
+                _ => self.reemit_after.min(o.base),
+            };
             self.reemit_pages = self.reemit_pages.max(o.pages_so_far());
         }
         self.reemit_from = obs
@@ -7042,6 +7222,7 @@ impl Session {
         // (the hosts change the working directory only between compiles)
         let _cwd = crate::os::cwd_scope();
         let t0 = Instant::now();
+        self.awaiting.set(false);
         // (the commands run so far ran on the files as they were then:
         // `system::stale_command_before`)
         system::commands_stale_now();
@@ -7363,6 +7544,18 @@ impl Session {
         if self.compile_base.is_none() {
             self.compile_base = self.journal.as_ref().map(CompileBase::of);
         }
+    }
+
+    /// A run from `p` ships every page that abandoned runs shipped again
+    /// (`reemit_after`). Keys that each stop the run before them would
+    /// otherwise lose the jump (`revalidation`) with the first such run, and
+    /// every later one would typeset the whole way to the edit.
+    fn reships(&self, p: CheckpointId) -> bool {
+        self.reemit_pages == 0
+            || self
+                .ck_pages
+                .get(&p)
+                .is_some_and(|&n| n <= self.reemit_after)
     }
 
     /// A compile whose runs ended (none paused) has shipped again what
@@ -8227,17 +8420,13 @@ impl Session {
         }
         // READ-REVALIDATE: a later restart point, if what holds this one
         // back left nothing behind (`crate::revalidate`)
-        let probe = if ordinary == Some(r)
-            && patch.is_none()
-            && !forced
-            && !self.no_tests
-            && !s1_open
-            && self.reemit_pages == 0
-        {
-            self.revalidation(r, &edits, &changed, bad_lookup, &[])
-        } else {
-            None
-        };
+        let probe =
+            if ordinary == Some(r) && patch.is_none() && !forced && !self.no_tests && !s1_open {
+                self.revalidation(r, &edits, &changed, bad_lookup, &[])
+                    .filter(|p| self.reships(p.p2))
+            } else {
+                None
+            };
         // A whole read between `\document`'s start and the anchor, left out
         // of S₀'s key (`host::whole_after_arm`), whose file changed: the run
         // restarts where `\document` starts, and keeps the restart above
@@ -9856,6 +10045,13 @@ impl Session {
             hist: None,
             preempt_after_s0: false,
             protect_edit: false,
+            focus: None,
+            awaiting: self.awaiting.clone(),
+            focus_opens: 0,
+            focus_from: 0,
+            reached: None,
+            painted_before: 0,
+            shown: None,
             first_incremental: false,
             edit_out: false,
             held_stop: false,
@@ -10419,6 +10615,16 @@ impl Session {
         obs.painted = self.painted.clone();
         obs.first_incremental = self.pass == 1;
         obs.protect_edit = self.pass == 1 && self.protect_edit;
+        self.awaiting.set(obs.protect_edit);
+        obs.focus_from = rec.reads.0;
+        if obs.first_incremental {
+            let first = obs.edits.iter().min_by_key(|e| e.prefix);
+            let focus = self
+                .focus
+                .clone()
+                .or_else(|| first.map(|e| (system::out_key(&e.path), e.prefix)));
+            obs.aim(focus, Some(&jr));
+        }
         g.checkpoint_every_shipout(true);
         g.layer().timed_s = self.opts.timed_s;
         g.layer().timed_at_objects = false;
@@ -10616,6 +10822,7 @@ impl Session {
                         // (the next window, from `p2`: `revalidate::MAX_CHAIN`)
                         let next = chain.and_then(|(windows, bad)| {
                             self.revalidation(p2, &edits, &changed, bad, &windows)
+                                .filter(|p| self.reships(p.p2))
                         });
                         let rep = self.incremental(
                             t0,
@@ -10888,6 +11095,16 @@ impl Session {
             // open of a book left it at 31-1,130 pages, "recovered")
             o.held_stop = false;
             o.newer_seen = false;
+            // The edit it is protected to is the newest one, which it has
+            // not read (`paused_vs_changes`): protected to its first edit
+            // still, it went one page on at every key and never came to the
+            // page typed on.
+            o.painted_before = o.painted.as_ref().map_or(0, |p| p());
+            if self.focus.is_some() && (o.shown.is_some() || self.focus != o.focus) {
+                o.aim(self.focus.clone(), self.journal.as_ref());
+                o.protect_edit = self.protect_edit;
+            }
+            self.awaiting.set(o.protect_edit && o.shown.is_none());
             match &again {
                 Ok((_, changed, _)) => {
                     o.changed_lookup_last = o.changed_lookup_last.max(self.changed_lookup_last);
