@@ -517,4 +517,73 @@ final class ProjectReplaceUndoTests: XCTestCase {
         try await show(one, model, tv)
         try await waitUntil("freed") { history == nil }
     }
+
+    // MARK: moving a file that many open chapters include
+
+    /// `count` open chapters that each include `s1.tex`, and `aother.tex`, which includes none and is shown last.
+    private func openChaptersIncludingOneFile(_ count: Int) async throws -> (ShellModel, NSTextView, [String]) {
+        try write("s1.tex", "Shared.\n")
+        try write("aother.tex", "\\chapter{Other}\nOTHER text, never edited.\n")
+        let chapters = (1 ... count).map { "c\($0).tex" }
+        for c in chapters { try write(c, "\\chapter{\(c)}\n\\input{s1}\nOnly in \(c).\n") }
+        try write("main.tex", "\\documentclass{book}\n\\begin{document}\n" + (chapters + ["aother.tex"]).map { "\\include{\($0.dropLast(4))}\n" }.joined() + "\\end{document}\n")
+        let (model, tv) = try await open()
+        for path in chapters + ["aother.tex"] {
+            let ok = await model.openAndSwitch(path, role: .opened) { XCTFail($0) }
+            XCTAssertTrue(ok)
+        }
+        try await waitUntil("aother.tex shown") { tv.string == model.activeText }
+        try await turn()
+        return (model, tv, chapters)
+    }
+
+    private func moved(_ chapter: String) -> String { "\\chapter{\(chapter)}\n\\input{moved/s1}\nOnly in \(chapter).\n" }
+
+    /// Another file is clicked between every two of the 24 edits, as a user
+    /// waiting for the tab to stay put does. In the app this put another
+    /// file's whole text into three of the chapters.
+    func testAMoveUpdates24ChaptersWithASwitchBetweenEveryTwoEdits() async throws {
+        let (model, tv, chapters) = try await openChaptersIncludingOneFile(24)
+        _ = await model.project.moveDocument("s1.tex", intoFolder: "moved")
+        var switches = 0, quiet = Date()
+        while Date().timeIntervalSince(quiet) < 0.5 {
+            if model.pendingEdit != nil {
+                quiet = Date()
+            } else if model.activePath != "aother.tex", case .switched = model.project.switchDocument(to: "aother.tex") {
+                switches += 1
+                quiet = Date()
+            }
+            await Task.yield() // back in the main queue before the app can post its next edit
+        }
+        print("switches during the move: \(switches)")
+        XCTAssertGreaterThanOrEqual(switches, 23, "one between every two edits")
+        for c in chapters { XCTAssertEqual(text(c, model), moved(c), c) }
+        XCTAssertEqual(text("aother.tex", model), "\\chapter{Other}\nOTHER text, never edited.\n")
+        try await save(model)
+        for c in chapters {
+            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(c), encoding: .utf8), moved(c), "\(c) on disk")
+        }
+        try await waitUntil("the editor shows its file") { tv.string == model.activeText }
+    }
+
+    /// The report counts the references that were changed when it is shown,
+    /// and a jump to another file at that moment (a click in the preview)
+    /// costs no chapter its reference.
+    func testAMoveReportsOnlyTheReferencesThatWereUpdated() async throws {
+        let (model, _, chapters) = try await openChaptersIncludingOneFile(3)
+        _ = await model.project.moveDocument("s1.tex", intoFolder: "moved")
+        let said = model.project.status
+        let updated = chapters.filter { text($0, model) == moved($0) }
+        print("said: \(said) | updated then: \(updated)")
+        XCTAssertTrue(said.contains("\(updated.count) reference"), "\(updated.count) updated, but the report is: \(said)")
+        model.activePath = "main.tex"
+        try await turn()
+        try await waitUntil("settled") { model.pendingEdit == nil }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let missed = chapters.filter { text($0, model) != moved($0) }
+        print("missed: \(missed) | note: \(model.navigationNote ?? "none")")
+        XCTAssertEqual(missed, [], "every reference is updated")
+        for c in missed { XCTAssertTrue((model.navigationNote ?? "").contains(c), "the note names \(c)") }
+        XCTAssertEqual(text("aother.tex", model), "\\chapter{Other}\nOTHER text, never edited.\n")
+    }
 }
