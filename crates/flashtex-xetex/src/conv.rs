@@ -123,8 +123,10 @@ pub struct Old {
     pub journal: Option<ReadLog>,
     /// Its source map's span and file tables.
     pub tables: crate::dlsource::Tables,
-    /// The `eqtb` pointer entries of the restore target.
+    /// The `eqtb` pointer entries of the restore target, and their macro
+    /// bodies as far as known (`iso::Bodies`).
     pub eqtb_pointers: Arc<Vec<i32>>,
+    pub eqtb_bodies: Arc<crate::iso::Bodies>,
     /// Where the test passed: (pages shipped, index into `pages`).
     pub claim: Option<(usize, usize)>,
     /// Each test: pages shipped, the answer, milliseconds.
@@ -1153,6 +1155,7 @@ impl Globals {
                 written: &written,
                 written_bits: &written_bits,
                 pointers: &c.eqtb_pointers,
+                bodies: Some(&c.eqtb_bodies),
             }),
             dormant: level.map_or(-1, |l| l.j),
             overlay: (!overlay.words.is_empty()).then_some(&overlay),
