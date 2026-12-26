@@ -1811,16 +1811,21 @@ jumps somewhere and types a moment later.
   caret is in no file the host has, or in text it has not sent.
 
 The latest `ATTEND` or `COMPILE` says where the user is. A client sends one
-once the caret has settled where a click, a jump, an opened file or arrow
-keys put it, never per key: a keystroke's `COMPILE` carries its own place.
+when a click, a jump, a search hit or an opened file puts the caret at a new
+place, and once the caret has settled after arrow keys or a drag, never per
+key: a keystroke's `COMPILE` carries its own place. A newer `ATTEND` replaces
+the one before, which the host may still be working on. A `COMPILE` without
+`edits` or `buffers` leaves it standing, and the host goes back to it
+afterwards; one with either drops it, so a client that sends such a
+`COMPILE` for something other than a key sends `ATTEND` again after it.
 Only to a host that lists `"attend-v1"` in `HELLO.capabilities`.
 
 It is **a hint**: it never changes what a compile produces and it starts no
 compile. An idle host may use it to make the restart that a key at the
 caret (first) or on the visible page needs, once per `ATTEND`; it leaves
 that work at once for a `COMPILE` and is idle again when it is done. A
-client that never sends one loses only that head start. A place the host cannot use (an unknown file, an offset or a
-page out of range) is ignored.
+client that never sends one loses only that head start. A place the host
+cannot use (an unknown file, an offset or a page out of range) is ignored.
 
 ## 7. Errors
 
