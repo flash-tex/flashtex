@@ -3170,6 +3170,9 @@ thread_local! {
 /// was the run's own, which a restore to a checkpoint after the command,
 /// with nothing changed before it, gives as the run gave it.
 fn file_opened_before(path: &str, opens: usize) -> bool {
+    if opened_by_name(path, opens) {
+        return true;
+    }
     let key = place_key(path);
     OPENS.with(|o| {
         o.borrow()
@@ -3179,10 +3182,30 @@ fn file_opened_before(path: &str, opens: usize) -> bool {
     })
 }
 
+/// [`file_opened_before`] where the run opened the file under this very
+/// name: no path to resolve.
+fn opened_by_name(path: &str, opens: usize) -> bool {
+    let key = out_key(path);
+    OPENS.with(|o| {
+        o.borrow()
+            .iter()
+            .take(opens)
+            .any(|q| !q.is_empty() && *q == key)
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many paths [`place_key`] resolved (`tool_inputs_tests`).
+    static PLACE_KEYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// [`file_key`], for a file that may not be there now (a command removed
 /// it): its folder's real path and its name. (`file_key` of a missing file
 /// keeps the path as written: `/var/...` and `/private/var/...` differ.)
 fn place_key(p: &str) -> String {
+    #[cfg(test)]
+    PLACE_KEYS.with(|n| n.set(n.get() + 1));
     let path = crate::os::name_path(p);
     if let Ok(c) = std::fs::canonicalize(&path) {
         return out_key(&crate::os::path_name(&c));
@@ -3276,12 +3299,16 @@ fn tool_inputs_changed(m: &ToolMemo, opens: usize) -> Option<String> {
         }
     }
     for (p, h) in &m.reads {
-        if !file_opened_before(p, opens) && tool_read_hash(p) != Ok(*h) {
+        // (the cheap answers first: `file_opened_before` resolves the real
+        // path of every file the run opened, 1 ms of each keystroke's
+        // restart point on a book with four indexes)
+        if !opened_by_name(p, opens) && tool_read_hash(p) != Ok(*h) && !file_opened_before(p, opens)
+        {
             return Some(format!("{p} changed"));
         }
     }
     for (p, ok) in &m.access {
-        if !file_opened_before(p, opens) && readable(p) != *ok {
+        if !opened_by_name(p, opens) && readable(p) != *ok && !file_opened_before(p, opens) {
             return Some(format!("whether {p} is readable changed"));
         }
     }
@@ -8231,6 +8258,53 @@ mod confined_read_tests {
             true
         ));
         std::fs::remove_dir_all(&base).unwrap();
+    }
+}
+
+#[cfg(all(test, feature = "makeindex", unix))]
+mod tool_inputs_tests {
+    use super::*;
+
+    /// Whether a kept makeindex run's inputs changed is asked at every
+    /// keystroke, more than once: with nothing changed it resolves no real
+    /// path, however many files the run opened. A file that did change
+    /// counts, unless the run had opened it for output before the command,
+    /// under that name or another.
+    #[test]
+    fn unchanged_inputs_resolve_no_paths() {
+        let d = std::env::temp_dir().join(format!("ftx-tool-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("real")).unwrap();
+        std::os::unix::fs::symlink(d.join("real"), d.join("link")).unwrap();
+        let name = |f: &str| d.join(f).to_str().unwrap().to_string();
+        let idx = name("real/a.idx");
+        std::fs::write(&idx, "\\indexentry{a}{1}\n").unwrap();
+        let memo = ToolMemo {
+            reads: vec![(idx.clone(), tool_read_hash(&idx).unwrap())],
+            access: vec![(idx.clone(), true)],
+            ..ToolMemo::default()
+        };
+        let opened = |names: &[String]| OPENS.with(|o| *o.borrow_mut() = names.to_vec());
+        let ask = |opens: usize| {
+            PLACE_KEYS.with(|n| n.set(0));
+            let why = tool_inputs_changed(&memo, opens);
+            (why.is_some(), PLACE_KEYS.with(|n| n.get()))
+        };
+        let others: Vec<String> = (0..50).map(|i| name(&format!("real/{i}.aux"))).collect();
+        opened(&others);
+        assert_eq!(ask(50), (false, 0), "nothing changed");
+        std::fs::write(&idx, "\\indexentry{b}{1}\n").unwrap();
+        assert!(ask(50).0, "changed by someone else");
+        let mut own = others.clone();
+        own.push(idx.clone());
+        opened(&own);
+        assert_eq!(ask(51), (false, 0), "the run's own file");
+        assert!(ask(50).0, "opened only after the command");
+        *own.last_mut().unwrap() = name("link/a.idx");
+        opened(&own);
+        assert!(!ask(51).0, "the run's own file, under another name");
+        opened(&[]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
 
