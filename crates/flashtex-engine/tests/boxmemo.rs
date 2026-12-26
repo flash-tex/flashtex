@@ -1269,6 +1269,35 @@ fn a_call_whose_own_ignorespaces_reads_past_it_is_not_cut_short() {
     let _ = s;
 }
 
+#[test]
+fn a_span_abandoned_at_its_place_is_not_recorded_again() {
+    // a picture that writes to the log (a character missing from
+    // \nullfont, with \tracinglostchars on: `Output`) and reads a register
+    // the caller changes between calls, so no doomed entry's key holds
+    // again. Its lines and context are the same: recorded once, not at
+    // every call
+    let s = check_files(
+        "span-abandoned",
+        &[
+            (
+                "p.tex",
+                "\\begin{pic}\\vrule width\\count6 sp{\\nullfont ;}\\kern1pt\n\\end{pic}\n",
+            ),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\tracinglostchars=1 \\count6=1 \\one\\count6=2 \\one\\count6=3 \\one\
+                     \\count6=4 \\one\\count6=5 \\one\\par\\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert_eq!(stat(&s, "Output"), 1, "{s}");
+}
+
 /// The calls below define `\reserved@a` before they read it, as LaTeX's
 /// `\@ifnextchar` and expl3's `\tl_set:Nn` do; between the calls the
 /// document gives it other meanings (BOX-MEMO.md §17).

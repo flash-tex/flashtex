@@ -2655,6 +2655,16 @@ ran no command leaves the loop going. After the stop the rest of that `get_x_tok
 end, after restoring the admission point, which was inside the loop: `Scratch` carries both flags
 from the normal path, where the run goes on.
 
+Offering pictures in cells also offered the big outer pictures of the tikz paper's figures, whose
+recordings are abandoned: they write to the log (a stray `;` in `\nullfont`, `Output`) or their log
+outgrows `MAX_LOG_BYTES` (`Log`), after 360,000 to 830,000 operations. The doomed entry such an
+abandon leaves did not stop them being recorded at every keystroke, because its key (everything read
+up to the refusal) did not hold again. The place's `Fruit` now notes what an abandoned recording read
+(`Fruit::abandoned`: K1, the context and F's next lines, the value §19.15 compares), and an offer
+there that reads the same is not recorded. An edit inside the picture changes what it reads, and it is
+recorded again. This decides only whether to record; the normal path runs either way. Test
+`a_span_abandoned_at_its_place_is_not_recorded_again`.
+
 Tests: `calls_after_ignorespaces_replay_there` (a registered macro whose body starts with a space,
 with and without a command after it, and a picture, after `\ignorespaces` and at `big_switch`).
 
