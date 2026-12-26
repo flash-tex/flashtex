@@ -215,6 +215,20 @@ pub struct Resolved {
     pub forms: Vec<(u32, [u8; 32])>,
 }
 
+/// Whether a log says the run stopped on a fatal error. TeX wraps the
+/// log's lines at 79 columns, and the line before the message names the
+/// file it stopped in: with a long path, the message itself is wrapped
+/// (lane fuzz-3, a fatal error in a tcblisting's `main.listing`).
+fn log_says_fatal(log: &[u8]) -> bool {
+    const LINE: &[u8] = b"==> Fatal error occurred, no output PDF file produced!";
+    let joined: Vec<u8> = log
+        .iter()
+        .copied()
+        .filter(|&c| c != b'\n' && c != b'\r')
+        .collect();
+    joined.windows(LINE.len()).any(|w| w == LINE)
+}
+
 /// After a fatal stop: whether a scratch run's page `b`, which says an
 /// ExtGState it never got is unsupported (`gs`, `gs /SMask`, INCOMPLETE),
 /// is the host's kept page `a` but for what an ExtGState sets: the
@@ -2119,10 +2133,7 @@ fn fuzz_compare_from(
         "{}.log",
         Path::new(main).file_stem().unwrap().to_string_lossy()
     )))
-    .is_ok_and(|l| {
-        const LINE: &[u8] = b"==> Fatal error occurred, no output PDF file produced!";
-        l.windows(LINE.len()).any(|w| w == LINE)
-    });
+    .is_ok_and(|l| log_says_fatal(&l));
     let snap = if from == StartFrom::Mid { "mid" } else { "pre" };
     if ((fatal && from == StartFrom::Auto) || from == StartFrom::Pre || from == StartFrom::Mid)
         && base.join(snap).is_dir()
@@ -2200,10 +2211,7 @@ fn fuzz_compare_from(
         // #2218: the pages it sent must be the scratch compile's, and the
         // old ones after them stay -- a scratch compile has none)
         let no_pdf = so.done.str_field("status") == Some("error")
-            && std::fs::read(o2.join(format!("{stem}.log"))).is_ok_and(|l| {
-                const LINE: &[u8] = b"==> Fatal error occurred, no output PDF file produced!";
-                l.windows(LINE.len()).any(|w| w == LINE)
-            });
+            && std::fs::read(o2.join(format!("{stem}.log"))).is_ok_and(|l| log_says_fatal(&l));
         if sv.count != view.count && !(no_pdf && view.count > sv.count) {
             return Err(format!(
                 "{} pages, a scratch compile {}",
