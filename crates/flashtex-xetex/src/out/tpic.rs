@@ -13,7 +13,7 @@ const MI2DEV: f64 = 0.072;
 
 /// spc_tpic.c's `_tpic_state`, one for the document: the pen size lasts
 /// from page to page, the path and the shading do not.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct State {
     pen_size: f64,
     fill_shape: bool,

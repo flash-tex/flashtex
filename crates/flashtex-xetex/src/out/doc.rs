@@ -664,6 +664,7 @@ impl Doc {
             dev_fonts,
             version_asked,
             pst,
+            tpic,
             fixed_points,
         } = self;
         // (a page that could not be built may have changed the document)
@@ -735,6 +736,7 @@ impl Doc {
             dev_fonts,
             version_asked,
             pst,
+            tpic,
             fixed_points
         );
         Ok(())
