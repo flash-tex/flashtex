@@ -12777,6 +12777,130 @@ fn a_run_converges_again_after_a_barrier() {
     }
 }
 
+/// RECONVERGE: a run after a barrier that newer work stops holds the edit's
+/// pages from before the barrier. Whatever comes next (the edit undone,
+/// changed again before or after the barrier, nothing more), and when that
+/// run is stopped too, the compile that ends equals scratch runs: the
+/// document as it was before the edit does not come back with the edit's
+/// pages in it.
+#[test]
+fn a_run_stopped_after_a_barrier_is_not_taken_back() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    // (page 20 reads the clock, or runs a command, which every run does
+    // again; the edit adds a line to page 3)
+    fn barrier(edit: bool, what: &str) -> String {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        for p in 1..=30 {
+            s.push_str(&para(p, "lorem"));
+            if p == 3 && edit {
+                s.push_str("A line more.\n\n");
+            }
+            if p == 20 {
+                s.push_str(what);
+            }
+            s.push_str("\\newpage\n");
+        }
+        s + "\\end{document}\n"
+    }
+    type Doc = fn(bool) -> String;
+    let docs: [(&str, Doc); 4] = [
+        ("index", recon_index_doc),
+        ("link", |edit| renumber_doc(edit, Later::Link)),
+        ("clock", |edit| {
+            barrier(edit, "\\ifnum\\pdfelapsedtime<0 Never.\\fi\n\n")
+        }),
+        ("command", |edit| {
+            barrier(edit, "\\immediate\\write18{kpsewhich no-such-file.xyz}\n\n")
+        }),
+    ];
+    let mut wrong = vec![];
+    for (name, doc) in docs {
+        let (base, first) = (doc(false), doc(true));
+        let on = |t: &str, p: usize, word: &str| {
+            let was = para(p, "lorem");
+            assert!(t.contains(&was), "{name}: page {p}");
+            t.replacen(&was, &para(p, word), 1)
+        };
+        // (the texts typed after the stop, each but the last stopped too)
+        let nexts = [
+            ("undone", vec![base.clone()]),
+            ("changed again", vec![on(&first, 3, "ipsum dolor")]),
+            ("undone, later", vec![base.clone()]),
+            ("page 26 changed", vec![on(&first, 26, "ipsum dolor")]),
+            ("nothing more", vec![first.clone()]),
+            (
+                "changed again, stopped, undone",
+                vec![on(&first, 3, "ipsum dolor"), base.clone()],
+            ),
+            (
+                "undone, stopped, done again",
+                vec![base.clone(), first.clone()],
+            ),
+            (
+                "changed twice, stopped twice",
+                vec![
+                    on(&first, 3, "ipsum dolor"),
+                    on(&first, 3, "ipsum"),
+                    on(&base, 5, "ipsum"),
+                ],
+            ),
+        ];
+        // (the stop points: those of the run before the barrier come first,
+        // and those after it are gone through again when they run out)
+        let (mut hits, mut nth, mut past) = (0, 0, None);
+        while hits < 2 * nexts.len() {
+            nth += 1;
+            let dir = e.dir.join(format!("recon-stop-{name}-{nth}"));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut h = Host::start_env(&e, &dir, UNTIMED);
+            for _ in 0..2 {
+                compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], "settle");
+            }
+            let reference = dir.with_extension("ref");
+            copy_dir(&dir, &reference);
+            std::fs::write(dir.join("doc.tex"), &first).unwrap();
+            let r = h.cmd(&format!("compile-interrupt 1 1 {nth}"));
+            if field(&r, "paused") != "true" {
+                nth = past.expect("no stop after the barrier") - 1;
+                continue;
+            }
+            // (stopped before it converged after the barrier)
+            if !r.contains(",0]") {
+                continue;
+            }
+            past = past.or(Some(nth));
+            let (what, texts) = &nexts[hits % nexts.len()];
+            hits += 1;
+            let what = format!("{name}, stop {nth}, {what}");
+            // (before the next run's first page, and after it)
+            let at = ["1 0", "1 1 2"][usize::from(hits > nexts.len())];
+            let (last, stopped) = texts.split_last().unwrap();
+            for text in stopped {
+                std::fs::write(dir.join("doc.tex"), text).unwrap();
+                let r = h.cmd(&format!("compile-interrupt {at}"));
+                assert_eq!(field(&r, "paused"), "true", "{what}: not stopped: {r}");
+            }
+            std::fs::write(dir.join("doc.tex"), last).unwrap();
+            std::fs::write(reference.join("doc.tex"), last).unwrap();
+            let r2 = h.cmd("compile");
+            // (every case is tried, to tell which of them are wrong)
+            let check = std::panic::AssertUnwindSafe(|| {
+                check_against(&e, &dir, &reference, &r2, &what);
+                compile_and_check(&e, &mut h, &dir, &[], &what);
+                compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], &what);
+            });
+            if std::panic::catch_unwind(check).is_err() {
+                wrong.push(format!("{what}: {}", field(&r2, "mode")));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "wrong: {wrong:#?}");
+}
+
 /// RECONVERGE: a run after a barrier that newer work stops, and that goes
 /// on later (`finish`), moves the definition sites no further than one
 /// that does not stop: the first jump of the pass moved them already. The
