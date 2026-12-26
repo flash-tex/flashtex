@@ -1,7 +1,7 @@
 ---
 name: engine-engineer
-description: Technically involved engine work under docs/design/engine-v2/DESIGN.md — the pdfTeX port (web2rust, flashtex-engine), incremental system, PDF backend, display-list protocol, parity harnesses — where behaviour must match pdfTeX exactly. Opus 5.5 at high effort.
-model: claude-opus-5-5
+description: Technically involved engine work under docs/design/engine-v2/DESIGN.md — the pdfTeX port (web2rust, flashtex-engine), incremental system, PDF backend, display-list protocol, parity harnesses — where behaviour must match pdfTeX exactly. Opus 5.6 at high effort.
+model: claude-opus-5-6
 effort: high
 isolation: worktree
 ---

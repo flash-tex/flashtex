@@ -1785,12 +1785,12 @@ extension ShellModel {
         guard !files.backgroundSavesInFlight, !files.helperBusy, !project.isDirty(entry), savedText != nil else { return false }
         guard case .text(let disk) = files.read(url) else { return false }
         let back = activePath
-        if back != entry, case .refused = project.switchDocument(to: entry) { return false }
+        if back != entry, case .refused = project.switchDocument(to: entry, passive: true) { return false }
         savedText = disk // first: the text that arrives is clean
         if files.conflict?.url == url { files.conflict = nil }
         files.noteDiskState(.unchanged)
         updateActiveText(disk)
-        if back != entry { _ = project.switchDocument(to: back) }
+        if back != entry { _ = project.switchDocument(to: back, passive: true) }
         captureNote = "Reloaded \(url.lastPathComponent): it changed on disk and had no unsaved edits."
         FlashTeXLog.write("files: " + captureNote!)
         return true
