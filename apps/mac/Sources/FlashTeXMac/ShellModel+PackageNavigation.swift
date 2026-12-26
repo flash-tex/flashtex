@@ -128,7 +128,7 @@ extension ShellModel {
     }
 
     /// ⌘-click / ⌃⌘J on a macro a package defines: opens the file (read-only
-    /// when virtual) and selects the definition, like `reveal` does for an
+    /// when virtual) and goes to the definition, like `reveal` does for an
     /// open document.
     func goToPackageDefinition(_ hit: PackageDefinition) {
         Task { @MainActor [weak self] in

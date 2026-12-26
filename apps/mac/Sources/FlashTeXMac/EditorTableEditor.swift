@@ -288,6 +288,7 @@ extension ShellModel {
     /// when there is none; refused (beep and VoiceOver) in a read-only
     /// document, for a Live Share viewer, or on a table it cannot read.
     func presentTableEditor() {
+        revealEditor()
         if let why = tableEditRefusal() { refuseTableEditor(why); return }
         let text = activeText as NSString
         let caret = min(caretUTF16, text.length)

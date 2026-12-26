@@ -351,9 +351,9 @@ says which bundle the host reads and from which configuration.
 
 ## Source mapping
 
-- **Click on a page** (reverse search). The click selects the source character
-  that glyph came from, opening an `\input`/`\include` file if it is not
-  open yet.
+- **Click on a page** (reverse search). The click puts the caret beside the
+  source character that glyph came from, with nothing selected, opening an
+  `\input`/`\include` file if it is not open yet.
 - **⌘⇧J or ⌘-click in the editor** (forward search). The preview scrolls to
   the caret's glyph and flashes it.
 - **While you type**, the preview follows the edit ("Preview follows the
