@@ -6136,6 +6136,35 @@ fn a_reopen_from_s1_knows_the_forms_written_before_it() {
     );
     let _ = c.bye();
     drop(host);
+    // An edit after S₁, and a host that opens S₁ stores S₁ again: it has
+    // not built the form either, and its S₁ holds it as the open kept it,
+    // for the next reopen
+    let main = main.replacen("The end. ", "The end, again. ", 1);
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    s1_store(&proj, &out, &cache, "s1fc");
+    let host = start_host_env("s1fd", &[("FLASHTEX_S0_CACHE", cache.to_str().unwrap())]);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let o = s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+    assert_eq!(o.done.str_field("mode"), Some("open"), "{}", o.done);
+    assert!(
+        o.done.int_field("s1_pages").is_some(),
+        "S1 not used again: {}",
+        o.done
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "s1fy");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "second reopen",
+    );
+    let _ = c.bye();
+    drop(host);
     let _ = std::fs::remove_dir_all(&base);
 }
 

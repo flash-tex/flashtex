@@ -243,6 +243,10 @@ struct State {
     /// What those forms read (`KeptForm::reads`), by `/Fm` number, for a
     /// form `memo` does not have (`WidthEnv::written_form_reads`).
     kept_reads: HashMap<u32, (u32, Deferred)>,
+    /// Those forms, and the ones a loaded S₁ brought
+    /// (`Globals::dl_keep_s1_forms`), by `/Fm` number: this process never
+    /// builds them, and an S₁ it stores holds them too ([`emitted_forms`]).
+    kept_forms: HashMap<u32, KeptForm>,
     /// The raw objects pdfTeX has written (`\pdfobj`, `dl_obj`), by
     /// number: the last bytes each was written with, in this run or an
     /// earlier one. Names: they outlive restores (each use says which).
@@ -322,6 +326,7 @@ impl State {
             memo: HashMap::new(),
             kept_pending: Vec::new(),
             kept_reads: HashMap::new(),
+            kept_forms: HashMap::new(),
             objs: HashMap::new(),
             streams: HashMap::new(),
             waiting: Vec::new(),
@@ -1348,6 +1353,7 @@ pub fn keep_forms(id: u64, forms: Vec<KeptForm>) {
             .map(|f| (f.index, (f.reads, Arc::new(f.deferred.clone()))))
             .collect();
         st.kept_pending = forms.clone();
+        st.kept_forms = forms.iter().map(|f| (f.index, f.clone())).collect();
     });
     keep_at(id, Arc::new(forms));
 }
@@ -1413,12 +1419,22 @@ impl Globals {
 /// writer may hold another state than S₁'s when it stores it, so that the
 /// reopen picks those written by S₁ ([`Globals::dl_keep_s1_forms`]). A
 /// form's last emission is the live run's: pdfTeX writes a form once in a
-/// run, and a run that restarts before that writes it again.
+/// run, and a run that restarts before that writes it again. With them,
+/// the forms an opened S₀ or S₁ brought that this process has not built
+/// (a reopen of a process that was itself reopened from S₁, with no fill
+/// before its save: lane fuzz-4).
 pub fn emitted_forms() -> Vec<KeptForm> {
     with(|st| {
         let mut n: Vec<u32> = st.memo.keys().filter(|k| k.0).map(|k| k.1).collect();
+        n.extend(
+            st.kept_forms
+                .keys()
+                .filter(|k| !st.memo.contains_key(&(true, **k))),
+        );
         n.sort_unstable();
-        n.into_iter().filter_map(|n| st.kept_form(n)).collect()
+        n.into_iter()
+            .filter_map(|n| st.kept_form(n).or_else(|| st.kept_forms.get(&n).cloned()))
+            .collect()
     })
     .unwrap_or_default()
 }
@@ -1508,6 +1524,7 @@ impl Globals {
                     st.kept_reads
                         .insert(f.index, (f.reads, Arc::new(f.deferred.clone())));
                     st.kept_pending.push(f.clone());
+                    st.kept_forms.insert(f.index, f.clone());
                 }
             }
         });
