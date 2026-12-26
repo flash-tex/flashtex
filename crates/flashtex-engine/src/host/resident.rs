@@ -1578,7 +1578,8 @@ impl Engine {
             // Edits before the document has converged (DESIGN.md §5.4): a
             // user's compile may run a provisional first pass, whose pages
             // go out at once, marked stale.
-            doc.session.set_user_edit(cause.is_none() && has_edits(req));
+            doc.session
+                .set_user_edit(cause.is_none() && has_edits(&req));
             let live = self.live.clone();
             doc.session
                 .set_on_provisional(Some(std::rc::Rc::new(move || {
