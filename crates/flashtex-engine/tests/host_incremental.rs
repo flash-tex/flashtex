@@ -5654,25 +5654,13 @@ fn s1_try_store(
 /// (so that the PDF's /ID, made from its name, is the same): a host without
 /// a cache, the output directory emptied first.
 fn s1_scratch_pdf_log(proj: &Path, out: &Path) -> (Vec<u8>, Vec<u8>) {
-    s1_scratch_pdf_log_tools(proj, out, false)
-}
-
-/// [`s1_scratch_pdf_log`], with `tools`: its compiles run bibtex and
-/// makeindex as they are needed (`external_tools`).
-fn s1_scratch_pdf_log_tools(proj: &Path, out: &Path, tools: bool) -> (Vec<u8>, Vec<u8>) {
     let _ = std::fs::remove_dir_all(out);
     std::fs::create_dir_all(out).unwrap();
     let host = start_host("s1p");
     let mut c = Client::connect(&host.1).unwrap();
     let mut view = View::default();
-    let mut id = 0;
-    for _ in 0..6 {
-        id += 1;
-        let mut r = req(id, proj, out, "main.tex");
-        if tools {
-            r.external_tools = Some("auto".into());
-        }
-        let o = compile(&mut c, &mut view, &r);
+    for id in 1..=6 {
+        let o = compile(&mut c, &mut view, &req(id, proj, out, "main.tex"));
         if o.done.str_field("mode") == Some("unchanged") {
             break;
         }
@@ -5682,6 +5670,86 @@ fn s1_scratch_pdf_log_tools(proj: &Path, out: &Path, tools: bool) -> (Vec<u8>, V
         std::fs::read(out.join("main.pdf")).unwrap(),
         std::fs::read(out.join("main.log")).unwrap(),
     )
+}
+
+/// Compile with `external_tools` and read until the host says the tools are
+/// settled: the last DONE. A compile's own DONE comes before bibtex has run
+/// (the host runs it on another thread and compiles again after it), and so
+/// may the DONEs of compiles sent while it runs, `unchanged` ones too: what
+/// is on disk then has no bibliography.
+fn compile_settled(c: &mut Client, view: &mut View, req: &CompileRequest) -> Json {
+    let mut done = compile(c, view, req).done;
+    loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Tool(t)
+                if t.int_field("id") == Some(req.id) && t.str_field("event") == Some("settled") =>
+            {
+                return done;
+            }
+            e @ Event::Started(_) => done = edit_fuzz::receive(c, view, Some(e)).done,
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    }
+}
+
+/// Where two PDFs part: their lengths, the first byte that differs and the
+/// object it is in. Both are written beside `out` first.
+fn assert_same_pdf(out: &Path, a: &[u8], b: &[u8], what: &str) {
+    if a == b {
+        return;
+    }
+    let base = out.parent().unwrap();
+    std::fs::write(base.join("differs-a.pdf"), a).unwrap();
+    std::fs::write(base.join("differs-b.pdf"), b).unwrap();
+    let at = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let obj = |d: &[u8]| {
+        let head = String::from_utf8_lossy(&d[..at.min(d.len())]).into_owned();
+        head.rfind(" 0 obj").map(|e| {
+            let s = head[..e].rfind('\n').map_or(0, |n| n + 1);
+            head[s..e].to_string()
+        })
+    };
+    panic!(
+        "{what}: the PDFs ({} and {} bytes, kept in {}) differ from byte {at}, in objects {:?} and {:?}",
+        a.len(),
+        b.len(),
+        base.display(),
+        obj(a),
+        obj(b)
+    );
+}
+
+/// A TeX Live `bin` directory whose bibtex waits `secs` before it runs, in a
+/// tree of links to the real one: the environment that makes a host use it.
+#[cfg(unix)]
+fn slow_bibtex(base: &Path, secs: u32) -> Vec<(&'static str, String)> {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let real = find_texlive_bin().unwrap().canonicalize().unwrap();
+    let root = real.parent().unwrap().parent().unwrap();
+    let tree = base.join("texlive");
+    let bin = tree.join("bin").join(real.file_name().unwrap());
+    std::fs::create_dir_all(&bin).unwrap();
+    for e in std::fs::read_dir(root).unwrap().flatten() {
+        if e.file_name() != "bin" {
+            symlink(e.path(), tree.join(e.file_name())).unwrap();
+        }
+    }
+    for e in std::fs::read_dir(&real).unwrap().flatten() {
+        if e.file_name() != "bibtex" {
+            symlink(e.path(), bin.join(e.file_name())).unwrap();
+        }
+    }
+    let sh = format!(
+        "#!/bin/sh\nsleep {secs}\nexec '{}' \"$@\"\n",
+        real.join("bibtex").display()
+    );
+    std::fs::write(bin.join("bibtex"), sh).unwrap();
+    std::fs::set_permissions(bin.join("bibtex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    vec![
+        ("FLASHTEX_TEXLIVE_BIN", bin.to_str().unwrap().to_string()),
+        ("FLASHTEX_BIBTEX", "external".to_string()),
+    ]
 }
 
 /// `compare_with_scratch`, for the pages from `from` on only (a reopen
@@ -6836,7 +6904,25 @@ fn a_reopen_after_a_first_open_that_ran_bibtex_goes_on_from_s1() {
         common::no_texlive();
         return;
     }
-    let base = common::fresh_dir("flashtex-host-s1bib");
+    bibtex_then_reopen("s1bib", |_| vec![]);
+}
+
+/// The same with a bibtex slower than the compiles sent while it runs (lane
+/// reopen-fix): whichever comes first, what is compared is the document
+/// after bibtex. On a loaded machine the test above read the scratch
+/// compile's PDF before it.
+#[cfg(unix)]
+#[test]
+fn a_reopen_after_a_slow_bibtex_equals_a_scratch_compile() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    bibtex_then_reopen("s1bibslow", |base| slow_bibtex(base, 3));
+}
+
+fn bibtex_then_reopen(name: &str, tools_env: impl FnOnce(&Path) -> Vec<(&'static str, String)>) {
+    let base = common::fresh_dir(&format!("flashtex-host-{name}"));
     let _ = std::fs::remove_dir_all(&base);
     let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
     std::fs::create_dir_all(&proj).unwrap();
@@ -6867,23 +6953,25 @@ fn a_reopen_after_a_first_open_that_ran_bibtex_goes_on_from_s1() {
         r.external_tools = Some("auto".into());
         r
     };
-    let cache_s = cache.to_str().unwrap();
-    let env = [
-        ("FLASHTEX_S0_CACHE", cache_s),
+    let tools_env = tools_env(&base);
+    let tools_env: Vec<(&str, &str)> = tools_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let mut env = tools_env.clone();
+    env.extend([
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
         ("FLASHTEX_S1_LADDER", "off"),
-    ];
+    ]);
     // The first open, with no `.aux`: bibtex runs, and the compile after
     // it; then the host is idle until S₁ is saved or refused.
     let (tx, notes) = std::sync::mpsc::channel();
     let host = start_host_lines("s1ba", &env, Some(tx));
     let mut c = Client::connect(&host.1).unwrap();
     let mut view = View::default();
-    // (until a compile finds nothing changed: it waits behind bibtex's
-    // follow-up; the notes before it are of S₁ saved before that)
+    // (until bibtex's follow-up is done and a compile finds nothing
+    // changed; the notes before it are of S₁ saved before that)
     for id in 1..=6 {
-        let o = compile(&mut c, &mut view, &tools_req(id));
-        assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
-        if id > 1 && o.done.str_field("mode") == Some("unchanged") {
+        let done = compile_settled(&mut c, &mut view, &tools_req(id));
+        assert_eq!(done.str_field("status"), Some("ok"), "{done}");
+        if done.str_field("mode") == Some("unchanged") {
             break;
         }
     }
@@ -6914,13 +7002,9 @@ fn a_reopen_after_a_first_open_that_ran_bibtex_goes_on_from_s1() {
     let scratch = start_host("s1bs");
     let mut c = Client::connect(&host.1).unwrap();
     let mut view = View::default();
-    let o = compile(&mut c, &mut view, &tools_req(1));
-    assert_eq!(o.done.str_field("mode"), Some("open"), "{}", o.done);
-    assert!(
-        o.done.int_field("s1_pages").is_some(),
-        "S1 not used: {}",
-        o.done
-    );
+    let done = compile_settled(&mut c, &mut view, &tools_req(1));
+    assert_eq!(done.str_field("mode"), Some("open"), "{done}");
+    assert!(done.int_field("s1_pages").is_some(), "S1 not used: {done}");
     let (p2, o2) = snapshot(&base, &proj, &out, "b1");
     compare_with_scratch(
         &scratch.1,
@@ -6938,8 +7022,26 @@ fn a_reopen_after_a_first_open_that_ran_bibtex_goes_on_from_s1() {
     );
     let _ = c.bye();
     drop(host);
-    let (pdf0, log0) = s1_scratch_pdf_log_tools(&proj, &out, true);
-    assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
+    // from scratch, with the tools, in the same directories
+    std::fs::remove_dir_all(&out).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let host = start_host_env("s1bp", &tools_env);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    for id in 1..=6 {
+        let mut r = tools_req(id);
+        r.viewport = None;
+        let done = compile_settled(&mut c, &mut view, &r);
+        if done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let _ = c.bye();
+    let (pdf0, log0) = (
+        std::fs::read(out.join("main.pdf")).unwrap(),
+        std::fs::read(out.join("main.log")).unwrap(),
+    );
+    assert_same_pdf(&out, &pdf, &pdf0, "the reopen and a scratch compile");
     assert!(log == log0, "the log differs from a scratch compile's");
     let _ = std::fs::remove_dir_all(&base);
 }
