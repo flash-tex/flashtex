@@ -2854,6 +2854,153 @@ fn a_font_program_found_anew_gives_every_page_its_new_key() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane INCR-AUDIT-3: what a page's font key is made from beside the
+/// font program, an encoding file its map line names and the PK file of a
+/// Type 3 font, changed in a session: a scratch compile gives every page
+/// drawn in that font its new key, so the pages before where the compile
+/// restarts, which it does not ship again, must not keep the old one.
+/// `main` is the document (its first line maps or unmaps `cmr10`); `change`
+/// changes the file in `proj`.
+fn font_side_file_change(
+    tag: &str,
+    main: &str,
+    proj_files: &[(&str, &Path)],
+    change: &dyn Fn(&Path),
+) {
+    let base = common::fresh_dir(&format!("flashtex-host-{tag}"));
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    for d in [&proj, &out] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    for (name, from) in proj_files {
+        std::fs::copy(from, proj.join(name)).unwrap();
+    }
+    std::fs::write(proj.join("main.tex"), main).unwrap();
+    let host = start_host(tag);
+    let scratch = start_host(&format!("{tag}s"));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    assert!(view.count > 2, "too few pages: {}", view.count);
+    change(&proj);
+    id += 1;
+    compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+    let (p2, o2) = snapshot(&base, &proj, &out, "f0");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        &format!("{tag}: after the change"),
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The path kpathsea finds for `name`, if any.
+fn kpse_path(name: &str) -> Option<PathBuf> {
+    Command::new("kpsewhich")
+        .arg(name)
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+}
+
+/// [`font_side_file_change`]: the encoding file a map line names.
+#[test]
+fn an_encoding_file_that_changes_gives_every_page_its_new_key() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let (Some(e8r), Some(ansi)) = (kpse_path("8r.enc"), kpse_path("texnansi.enc")) else {
+        common::no_texlive();
+        return;
+    };
+    let main = format!(
+        "\\pdfmapline{{=cmr10 CMR10 <fontx.enc <cmr10.pfb}}\n{}",
+        article(6)
+    );
+    font_side_file_change("encx", &main, &[("fontx.enc", &e8r)], &|proj| {
+        std::fs::copy(&ansi, proj.join("fontx.enc")).unwrap();
+    });
+}
+
+/// [`font_side_file_change`]: the PK file a Type 3 font is drawn from (the
+/// document's own `cmr10.600pk`, made by METAFONT here, then cmr12's).
+#[test]
+fn a_pk_font_that_changes_gives_every_page_its_new_key() {
+    let Some(bin) = find_texlive_bin() else {
+        common::no_texlive();
+        return;
+    };
+    let pk = common::fresh_dir("flashtex-host-pkmake");
+    let _ = std::fs::remove_dir_all(&pk);
+    std::fs::create_dir_all(&pk).unwrap();
+    // (in an environment of their own: this process's kpathsea variables,
+    // `resolver::env_set_by_resolver`, are not METAFONT's)
+    let run = |exe: &str, args: &[String]| {
+        Command::new(bin.join(exe))
+            .args(args)
+            .current_dir(&pk)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", std::env::var_os("HOME").unwrap_or_default())
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| e.to_string())
+            .and_then(|o| {
+                if o.status.success() {
+                    Ok(())
+                } else {
+                    Err(String::from_utf8_lossy(&o.stdout).into_owned())
+                }
+            })
+    };
+    for f in ["cmr10", "cmr12"] {
+        let made = run(
+            "mf-nowin",
+            &[
+                // (named by itself, mf-nowin looks for an mf-nowin.base)
+                "-base=mf".to_string(),
+                format!("\\mode:=ljfour; mag:=1; nonstopmode; input {f}"),
+            ],
+        )
+        .and_then(|()| run("gftopk", &[format!("{f}.600gf"), format!("{f}.600pk")]));
+        if let Err(e) = made {
+            let tail: String = e
+                .chars()
+                .rev()
+                .take(400)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            common::not_installed(&format!("METAFONT making {f}.600pk: {tail}"));
+            return;
+        }
+    }
+    let main = format!("\\pdfmapline{{-cmr10}}\n{}", article(6));
+    let (p10, p12) = (pk.join("cmr10.600pk"), pk.join("cmr12.600pk"));
+    font_side_file_change("pkx", &main, &[("cmr10.600pk", &p10)], &|proj| {
+        std::fs::copy(&p12, proj.join("cmr10.600pk")).unwrap();
+    });
+    let _ = std::fs::remove_dir_all(&pk);
+}
+
 /// Lane FIND-PHASE: the document's own files, read relative to its
 /// directory (`\input{chap/sec/body}`), are watched like TeX Live's
 /// (`fswatch`), so that a keystroke does not `stat` and open each of them
