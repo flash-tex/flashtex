@@ -8398,7 +8398,7 @@ impl Globals {
                     let mut arg = vec![];
                     if l.index_field != k::macro_
                         || !(1..=9).contains(&n)
-                        || l.limit_field + n - 1 >= self.param_ptr
+                        || l.limit_field + n > self.param_ptr
                         || !self
                             .bm_tokens(self.param_stack[(l.limit_field + n - 1) as usize], &mut arg)
                     {
