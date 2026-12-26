@@ -3,11 +3,9 @@
  * TeX Live's libs/harfbuzz/configure writes config.h from its config.h.in
  * (libs/harfbuzz/configure.ac). This file is that configure's output, run
  * unmodified on macOS 26 / Apple clang (2026-10-04, at texlive-2026.1,
- * commit 6a300188053b8f2ded89dbd52293732a706b9c0e), with two changes:
+ * commit 6a300188053b8f2ded89dbd52293732a706b9c0e), with one change:
  *
- *  1. HAVE_GRAPHITE2 is not defined. TeX Live builds HarfBuzz with Graphite2;
- *     FlashTeX adds Graphite2 in phase S2 (third_party/harfbuzz/README.md).
- *  2. The header and function checks configure makes are made here per
+ *  1. The header and function checks configure makes are made here per
  *     target: header checks with __has_include, the POSIX-only functions
  *     only off Windows. On macOS and on glibc Linux the result is what
  *     configure writes there (macOS: every check below passes; glibc 2.26+
@@ -27,8 +25,8 @@
 /* define if the compiler supports basic C++11 syntax */
 #define HAVE_CXX11 1
 
-/* Use Graphite library: phase S2 (see above). */
-/* #undef HAVE_GRAPHITE2 */
+/* Use Graphite library (third_party/graphite2) */
+#define HAVE_GRAPHITE2 1
 
 #define HAVE_ATEXIT 1
 #define HAVE_ROUND 1

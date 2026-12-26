@@ -1,0 +1,43 @@
+% n024-graphite-queries: the Graphite feature queries of /GR fonts (TeX Live's Graphite2 1.3.14)
+% XeTeX-specific (docs/design/xetex/PLAN.md, phase S2: Graphite2)
+\input prelude
+\def\space{ }
+\font\a="[AwamiNastaliq-Regular.ttf]/GR:script=arab" at 12pt
+\font\b="[Doulos_SIL_Regular.ttf]/GR" at 10pt
+\font\c="[Doulos_SIL_Regular.ttf]/GR:language=vi" at 10pt
+% \XeTeXcountfeatures and the rest answer only once the font has been shaped
+% with Graphite (usingGraphite reads the shaper of the last shaping).
+\message{[before: \the\XeTeXcountfeatures\b]}
+\setbox0=\hbox{\a سلام \b office \c office}
+\message{[\the\XeTeXfonttype\a][\the\XeTeXfonttype\b]}
+\def\feats#1#2{\message{[\the\XeTeXcountfeatures#1 features]}%
+  \count1=0
+  \def\next{\ifnum\count1<\XeTeXcountfeatures#1
+    \count2=\XeTeXfeaturecode#1\count1
+    \message{[\the\count1: \the\count2\space(\XeTeXfeaturename#1\count2)
+      \the\XeTeXcountselectors#1\count2\space
+      \the\XeTeXisexclusivefeature#1\count2\space
+      \the\XeTeXselectorcode#1\count2 0 \the\XeTeXselectorcode#1\count2 1
+      \the\XeTeXselectorcode#1\count2 7 #2
+      (\XeTeXselectorname#1\count2 \XeTeXselectorcode#1\count2 0)]}%
+    \advance\count1 1 \expandafter\next\fi}%
+  \next}
+\feats\a{}
+\feats\b{}
+% \XeTeXisdefaultselector reads the engine's language: only with language=
+% (without one TeX Live's xetex faults in hb_language_to_string's strlen).
+\feats\c{\the\XeTeXisdefaultselector\c\count2 \XeTeXselectorcode\c\count2 0
+  \the\XeTeXisdefaultselector\c\count2 \XeTeXselectorcode\c\count2 1}
+\message{[\the\XeTeXfeaturecode\b 99][\the\XeTeXcountselectors\b 12345]
+  [\the\XeTeXselectorcode\b 12345 0][\the\XeTeXfeaturecode\b -1]}
+\def\byname#1#2{\message{[#2: \the\XeTeXfindfeaturebyname#1 "#2" ]}}
+\byname\b{Small} \byname\b{Literacy} \byname\b{L} \byname\b{Capital Q}
+\byname\b{Vietnamese} \byname\b{} \byname\a{S} \byname\a{Short} \byname\a{N}
+\byname\a{Nope}
+\def\selbyname#1#2#3{\message{[#2/#3: \the\XeTeXfindselectorbyname#1#2 "#3" ]}}
+\selbyname\b{1936548720}{True} \selbyname\b{1936548720}{False}
+\selbyname\b{1936548720}{T} \selbyname\b{1936548720}{Nope}
+\selbyname\b{12345}{True} \selbyname\a{1936224884}{T}
+\selbyname\a{1936224884}{F}
+\lsshipbox0
+\end

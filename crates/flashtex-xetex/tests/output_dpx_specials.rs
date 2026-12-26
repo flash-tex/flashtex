@@ -136,6 +136,25 @@ const FAKEBOLD_EXPECTED: &str = concat!(
     " BT /F1 9.9626 Tf 5.23 -10.122 Td[<0022>]TJ ET Q\n",
 );
 
+/// A spot colour on the colour stack (`color push spot NAME TINT`, as
+/// xespotcolor pushes one): written as pdfcolor.c writes it, ` /NAME CS
+/// tint SC /NAME cs tint sc`, at every reset, so a rule under it is in the
+/// spot colour. The writer did not read the colour, so it pushed nothing
+/// and the rule was black. TeX Live 2026's xetex + xdvipdfmx (`-z 0`,
+/// MacTeX 2026, 2026-12-25) for this input, at A4's origin.
+const SPOT_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{\special{color push spot Blue 0.5}\vrule width 10bp height 5bp\special{color push gray 0}A\special{color pop}%
+\special{color pop}A}
+\end
+"#;
+
+const SPOT_EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g /Blue CS 0.5 SC /Blue cs 0.5 sc q 0 -13.27 10 8.148 re f Q",
+    " 0 G 0 g BT /F1 9.9626 Tf 10 -10.122 Td[<001b>]TJ ET /Blue CS 0.5 SC /Blue cs 0.5 sc",
+    " 0 G 0 g BT /F1 9.9626 Tf 15.23 -10.122 Td[<001b>]TJ ET Q\n",
+);
+
 /// A render mode set by a literal (`1 Tr`, as styleitems' outlined item
 /// labels under pgf's `pdf:bcontent`): the literal's bytes set it and
 /// dvipdfmx writes its glyphs as any others, in its own user space. The
@@ -534,6 +553,26 @@ const COLOUR_FORM_EXPECTED: [FormOut; 1] = [(
     ),
 )];
 
+/// A spot colour pushed inside a form made only of specials: written in
+/// the form as pdfcolor.c writes it, as on a page. TeX Live 2026's xetex +
+/// xdvipdfmx (`-z 0`, MacTeX 2026, 2026-12-25) for this input.
+const SPOT_FORM_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\shipout\hbox{\special{pdf:bxobj @f width 10bp height 10bp}\special{color push spot Blue 0.5}\special{pdf:code 0 0 m 5 5 l S}\special{color pop}\special{pdf:exobj}\special{pdf:uxobj @f}}
+\end
+"#;
+
+const SPOT_FORM_EXPECTED: [FormOut; 1] = [(
+    "Fm0",
+    [0.0, 0.0, 10.0, 10.0],
+    [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    " 0 G 0 g /Blue CS 0.5 SC /Blue cs 0.5 sc 0 0 m 5 5 l S 0 G 0 g",
+)];
+
+#[test]
+fn a_spot_colour_in_a_form_is_written_as_xdvipdfmx_writes_it() {
+    check_forms("spotform", SPOT_FORM_INPUT, &SPOT_FORM_EXPECTED);
+}
+
 #[test]
 fn a_form_with_colour_specials_is_written_as_xdvipdfmx_writes_it() {
     check_forms("colourform", COLOUR_FORM_INPUT, &COLOUR_FORM_EXPECTED);
@@ -594,6 +633,11 @@ fn form_boxes(
 #[test]
 fn a_literals_restore_restores_the_text_render_mode() {
     assert_eq!(page_content("fakebold", FAKEBOLD_INPUT), FAKEBOLD_EXPECTED);
+}
+
+#[test]
+fn a_spot_colour_is_written_as_xdvipdfmx_writes_it() {
+    assert_eq!(page_content("spot", SPOT_INPUT), SPOT_EXPECTED);
 }
 
 #[test]
