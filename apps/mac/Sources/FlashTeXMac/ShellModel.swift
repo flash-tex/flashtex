@@ -17,9 +17,14 @@ final class ShellModel {
         var token = 0 // bump so the same range re-applies
         /// A command whose purpose is the selection (Select Environment).
         /// Every other one is a jump (a diagnostic, an outline row, reverse
-        /// sync, a restored tab): with vim on it leaves a caret at its start
-        /// in NORMAL mode, not a VISUAL selection that `u` would lowercase (#2718).
+        /// sync): `nsRange` is only shown, by a highlight that fades, and
+        /// nothing is selected, so the next key inserts instead of replacing.
         var selects = false
+        /// The user's own selection put back (a tab, Esc in a sheet). With vim
+        /// on it is a caret, not a VISUAL selection that `u` would lowercase (#2718).
+        var restores = false
+        /// Where a jump leaves the caret; nil: the start of `nsRange`.
+        var caret: Int?
         /// The app put the caret there by itself (a restored tab, Esc back
         /// from a sheet): a hidden editor stays hidden. Every other selection
         /// is a jump the user asked for, and shows the text (EditorVisibility.swift).

@@ -242,10 +242,10 @@ extension ShellModel {
         proofread.open()
     }
 
-    /// Selects line `line` of the open document `path`.
+    /// Goes to line `line` of the open document `path`.
     fileprivate func revealLine(_ line: Int, in path: String, note: String) {
         guard let text = documents.first(where: { $0.path == path })?.text else { return }
-        selectInEditor(Proofread.range(ofLine: line, in: text), path: path, selects: true)
+        selectInEditor(Proofread.range(ofLine: line, in: text), path: path)
         if activePath == path { navigationNote = "\(path):\(line): \(note)" }
     }
 }
