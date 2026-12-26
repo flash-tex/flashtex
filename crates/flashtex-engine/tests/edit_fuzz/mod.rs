@@ -2052,6 +2052,16 @@ fn fuzz_files_differ(
             }
             t
         };
+        // (biber's log stamps each line with the time it took and its
+        // header with the date: not compared)
+        if name.ends_with(".blg")
+            && [&x, &y].iter().any(|t| {
+                t.as_ref()
+                    .is_some_and(|t| t.windows(9).any(|w| w == b"> INFO - "))
+            })
+        {
+            continue;
+        }
         match (x.map(unid), y.map(unid)) {
             (Some(x), Some(y)) if x == y => {}
             (Some(x), Some(y)) => {
@@ -2457,7 +2467,9 @@ fn fuzz_replay(
                     );
                 }
                 fuzz_compare(fh, &scratch.1, &view, &base, main, tools)
-                    .map_err(|e| (k, format!("the reopen before step {}: {e}", k + 1)))?;
+                    // (k + 1: a shrunk sequence keeps the step after the
+                    // reopen, or it never reopens)
+                    .map_err(|e| (k + 1, format!("the reopen before step {}: {e}", k + 1)))?;
             }
             id += 1;
             // (kept for the compile after one in flight: `fuzz_compare`)
