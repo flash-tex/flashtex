@@ -510,15 +510,25 @@ impl<M: Metrics> Builder<'_, M> {
                 b"Type" => {}
                 b"AIS" if v == Obj::Bool(false) => {}
                 b"BM" if matches!(v.as_name(), Some(b"Normal" | b"Compatible")) => {}
-                // (a reader's mask is a clip: it cannot widen one in effect)
+                // (a reader's mask is a clip: it cannot widen one in effect,
+                // which a form may have from where it is drawn)
                 b"SMask" if !self.cur_ref().gs.soft_mask => {
                     if v.as_name() != Some(b"None") {
                         mask = Some(self.luminosity_form(&v));
                         self.cur().gs.soft_mask = true;
+                    } else if in_form {
+                        other = true;
                     }
                 }
                 _ => other = true,
             }
+        }
+        // The PDF writer copies the `gs` of a mask or of a key it cannot
+        // express, and the alphas in it: the next paint tells them again.
+        if (mask.is_some() || other) && (d.get(b"ca").is_some() || d.get(b"CA").is_some()) {
+            let s = self.cur();
+            s.gs.told_fill_alpha = f64::NAN;
+            s.gs.told_stroke_alpha = f64::NAN;
         }
         // (an entry that sets something else too is copied whole)
         let mask = match mask {
@@ -858,5 +868,34 @@ mod tests {
             built.dl.unsupported,
             ["ExtGState /pgfsmask1 beyond constant alpha"]
         );
+    }
+
+    /// One `gs` that sets a mask and an alpha: the PDF writer copies it, so
+    /// an alpha set back after it is told, though the reader has it already.
+    #[test]
+    fn an_alpha_set_with_a_mask_is_told_again() {
+        let mut doc = Doc::new();
+        let built = page_of(
+            &mut doc,
+            2000,
+            &[
+                "pdf:bxobj @m width 10pt height 10pt",
+                "pdf:code 1 g 0 0 9 9 re f",
+                "pdf:exobj <</Group <</S/Transparency /CS/DeviceGray>> >>",
+                "pdf:put @resources << /ExtGState << /one << /ca 1 >> \
+                 /both << /ca 0.5 /SMask << /S /Luminosity /G @m >> >> >> >>",
+                "pdf:code q /both gs /one gs 0 0 9 9 re f Q",
+            ],
+        );
+        let items = &built.dl.items;
+        let at = |i: &Item| items.iter().position(|x| x == i);
+        let mask = items
+            .iter()
+            .position(|i| matches!(i, Item::SoftMask { .. }));
+        assert!(
+            mask.is_some() && mask < at(&Item::FillAlpha(1.0)),
+            "{items:?}"
+        );
+        assert_eq!(built.dl.unsupported, Vec::<String>::new());
     }
 }
