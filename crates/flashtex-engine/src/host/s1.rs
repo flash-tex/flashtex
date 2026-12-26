@@ -1106,15 +1106,37 @@ pub fn ladder_on() -> bool {
 /// The ladder unless `FLASHTEX_S1_LADDER` says otherwise.
 pub const LADDER_DEFAULT: bool = true;
 
-/// `auto`: no ladder for a document shorter than this. A reopen from a
-/// ladder costs more than one from S₁ alone (each rung is read, checked and
-/// loaded) and gains only when an edit would otherwise wait behind the
-/// re-typesetting of many pages: an arXiv paper's 51 pages lost (8.0 G
-/// instructions to open and 0.40 G to the edited page against 3.0 G and
-/// 0.35 G), *Infinite Descent ×2*'s 1,140 won (21 G and 27.5 G against
-/// 2.1 G and a 467 G compile, the edited page 4.6 s after the key against
-/// 55.6 s). Between them it is not measured.
-pub const LADDER_MIN_PAGES: usize = 200;
+/// `auto`: no ladder for a document shorter than this (none has a rung:
+/// the first page checkpoint S₁ may take is after page 4). Since the
+/// ladder keeps the host's pages (#3064), a reopen shows a short document
+/// at once: on five arXiv papers of 8-54 pages (lane REOPEN-3, an M5 Pro
+/// under load, two runs each), the first page 15-24 ms after the reopen's
+/// request against 127-364 ms from S₁ or S₀, every page 135-252 ms against
+/// 245-2,121 ms; a keystroke 6 s later as fast (13-26 ms), one 300 ms
+/// later, while the fills run, 18-1,832 ms against 25-1,125 ms. The first
+/// idle save writes 6-18 MB more (the rungs and the kept pages). Lane
+/// REOPEN measured the ladder losing below 200 pages (an arXiv paper's 51
+/// pages: 8.0 G instructions to open against 3.0 G) before the kept pages.
+pub const LADDER_MIN_PAGES: usize = 5;
+
+/// A reopen whose kept pages hold runs no fills for a document of this
+/// many pages or more (#3064: *Infinite Descent ×2*'s fills typeset 1,140
+/// pages, 472 G instructions). A shorter one's run in the background as a
+/// single S₁'s fill does, its pages already shown: without them its page
+/// checkpoints are the rungs alone, and the first keystroke after a reopen
+/// restarted at the rung before it, or S₀ (a 10-page paper's 6 s after the
+/// reopen showed its page in 1,036 ms against 20 ms after a fill).
+pub const LADDER_FILLS_BELOW: usize = 200;
+
+/// [`LADDER_FILLS_BELOW`], unless `FLASHTEX_S1_LADDER_FILLS_BELOW` gives
+/// another page count (0: never a fill after kept pages, as for a long
+/// document).
+pub fn ladder_fills_below() -> usize {
+    std::env::var("FLASHTEX_S1_LADDER_FILLS_BELOW")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(LADDER_FILLS_BELOW)
+}
 
 /// `auto`: about this many rungs, at least [`LADDER_MIN_SPACING`] pages
 /// apart.

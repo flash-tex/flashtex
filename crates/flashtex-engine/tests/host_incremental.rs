@@ -5492,9 +5492,10 @@ fn s1_compile_until_unchanged(
 
 /// Store S₀ and S₁: a host with the cache opens the document at the
 /// viewport, compiles until nothing changes, and is left idle until both
-/// are written.
+/// are written. No ladder (`auto` stores one for a document of 5 pages or
+/// more, lane REOPEN-3): the tests of S₁ itself.
 fn s1_store(proj: &Path, out: &Path, cache: &Path, name: &str) {
-    s1_store_env(proj, out, cache, name, &[]);
+    s1_store_env(proj, out, cache, name, &[("FLASHTEX_S1_LADDER", "off")]);
 }
 
 /// [`s1_store`] with more of the host's environment.
@@ -5563,6 +5564,12 @@ fn s1_try_store(
 /// (so that the PDF's /ID, made from its name, is the same): a host without
 /// a cache, the output directory emptied first.
 fn s1_scratch_pdf_log(proj: &Path, out: &Path) -> (Vec<u8>, Vec<u8>) {
+    s1_scratch_pdf_log_tools(proj, out, false)
+}
+
+/// [`s1_scratch_pdf_log`], with `tools`: its compiles run bibtex and
+/// makeindex as they are needed (`external_tools`).
+fn s1_scratch_pdf_log_tools(proj: &Path, out: &Path, tools: bool) -> (Vec<u8>, Vec<u8>) {
     let _ = std::fs::remove_dir_all(out);
     std::fs::create_dir_all(out).unwrap();
     let host = start_host("s1p");
@@ -5571,7 +5578,11 @@ fn s1_scratch_pdf_log(proj: &Path, out: &Path) -> (Vec<u8>, Vec<u8>) {
     let mut id = 0;
     for _ in 0..6 {
         id += 1;
-        let o = compile(&mut c, &mut view, &req(id, proj, out, "main.tex"));
+        let mut r = req(id, proj, out, "main.tex");
+        if tools {
+            r.external_tools = Some("auto".into());
+        }
+        let o = compile(&mut c, &mut view, &r);
         if o.done.str_field("mode") == Some("unchanged") {
             break;
         }
@@ -6439,7 +6450,13 @@ fn a_reopen_from_s1_puts_back_a_file_rewritten_after_it() {
     // came through a reattach and a jump can lack (timing: where the pass
     // restarted). Then no S₁ is stored, for that reason, and the reopen runs
     // from S₀; its pages must equal scratch all the same.
-    let stored_s1 = match s1_try_store(&proj, &out, &cache, "s1wa", &[]) {
+    let stored_s1 = match s1_try_store(
+        &proj,
+        &out,
+        &cache,
+        "s1wa",
+        &[("FLASHTEX_S1_LADDER", "off")],
+    ) {
         Ok(()) => true,
         Err(why) => {
             assert!(
@@ -6567,6 +6584,128 @@ fn a_reopen_from_s1_holds_when_the_preamble_opens_the_pdf() {
     let _ = c.bye();
     drop(host);
     let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+    assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
+    assert!(log == log0, "the log differs from a scratch compile's");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Lane REOPEN-3: a document opened for the first time with a
+/// bibliography runs bibtex, and the compile after it takes S₀ again, at
+/// the `.aux` point (the `.aux` is there now). That S₀ was not persisted,
+/// and S₁, taken over the session's S₀, was refused at every save ("the
+/// stored S0 is another"): no reopen of such a paper went on from S₁. S₀
+/// taken again is now persisted once the host is idle, before S₁; the
+/// reopen goes on from S₁, and its pages, PDF and log equal a scratch
+/// compile's.
+#[test]
+fn a_reopen_after_a_first_open_that_ran_bibtex_goes_on_from_s1() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1bib");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    let main = main
+        .replacen(
+            "\\begin{document}\n",
+            "\\begin{document}\nAs \\cite{knuth} shows.\n",
+            1,
+        )
+        .replacen(
+            "\\end{document}\n",
+            "\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n",
+            1,
+        );
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    std::fs::write(
+        proj.join("refs.bib"),
+        "@book{knuth, author={Donald E. Knuth}, title={The {\\TeX}book}, \
+         publisher={Addison-Wesley}, year={1984}}\n",
+    )
+    .unwrap();
+    let tools_req = |id: i64| {
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        r.external_tools = Some("auto".into());
+        r
+    };
+    let cache_s = cache.to_str().unwrap();
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache_s),
+        ("FLASHTEX_S1_LADDER", "off"),
+    ];
+    // The first open, with no `.aux`: bibtex runs, and the compile after
+    // it; then the host is idle until S₁ is saved or refused.
+    let (tx, notes) = std::sync::mpsc::channel();
+    let host = start_host_lines("s1ba", &env, Some(tx));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    // (until a compile finds nothing changed: it waits behind bibtex's
+    // follow-up; the notes before it are of S₁ saved before that)
+    for id in 1..=6 {
+        let o = compile(&mut c, &mut view, &tools_req(id));
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+        if id > 1 && o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    while notes.try_recv().is_ok() {}
+    let deadline = Instant::now() + Duration::from_secs(900);
+    let mut said = None;
+    while said.is_none() && Instant::now() < deadline {
+        match notes.recv_timeout(Duration::from_millis(200)) {
+            Ok(l) if l.contains("\"saved_s1\"") => said = Some(Ok(l)),
+            Ok(l) if l.contains("\"no_s1\"") => said = Some(Err(l)),
+            Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let _ = c.bye();
+    drop(host);
+    match said {
+        Some(Ok(_)) => {}
+        Some(Err(l)) => panic!("S1 was refused: {l}"),
+        None => panic!("the host said nothing of S1"),
+    }
+    assert!(
+        std::fs::read_to_string(out.join("main.bbl")).is_ok_and(|b| b.contains("knuth")),
+        "bibtex did not run"
+    );
+    // The reopen goes on from S₁.
+    let host = start_host_env("s1bb", &env);
+    let scratch = start_host("s1bs");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &tools_req(1));
+    assert_eq!(o.done.str_field("mode"), Some("open"), "{}", o.done);
+    assert!(
+        o.done.int_field("s1_pages").is_some(),
+        "S1 not used: {}",
+        o.done
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "b1");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the reopen",
+    );
+    let (pdf, log) = (
+        std::fs::read(out.join("main.pdf")).unwrap(),
+        std::fs::read(out.join("main.log")).unwrap(),
+    );
+    let _ = c.bye();
+    drop(host);
+    let (pdf0, log0) = s1_scratch_pdf_log_tools(&proj, &out, true);
     assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
     assert!(log == log0, "the log differs from a scratch compile's");
     let _ = std::fs::remove_dir_all(&base);
@@ -6892,9 +7031,12 @@ fn an_edit_after_a_reopen_from_an_s1_ladder_converges_at_the_next_rung() {
 
 /// Lane REOPEN-2: an idle save keeps the host's pages before the ladder's
 /// last rung (`host::pages`). A reopen whose rungs hold sends them at once
-/// and runs no fills; every page the client holds then equals a scratch
-/// compile's, and so does the client's view after an edit, and after a
-/// second reopen from what the save after that edit kept.
+/// and runs no fills (a long document's: FLASHTEX_S1_LADDER_FILLS_BELOW=0
+/// makes this one long); every page the client holds then equals a
+/// scratch compile's, and so does the client's view after an edit, and
+/// after a second reopen from what the save after that edit kept. Lane
+/// REOPEN-3: as the short document it is, a third reopen runs the fills
+/// in the background and sends no kept page again.
 #[test]
 fn a_reopen_sends_the_kept_pages_and_runs_no_fills() {
     if find_texlive_bin().is_none() {
@@ -6920,6 +7062,7 @@ fn a_reopen_sends_the_kept_pages_and_runs_no_fills() {
     let env = [
         ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
         ("FLASHTEX_S1_LADDER", "3"),
+        ("FLASHTEX_S1_LADDER_FILLS_BELOW", "0"),
     ];
     let scratch = start_host("s1kps");
     let edit_at = |main: &str, id: i64, mark: &str, text: &str| {
@@ -6987,7 +7130,7 @@ fn a_reopen_sends_the_kept_pages_and_runs_no_fills() {
     let _ = c.bye();
     drop(host);
     // a second reopen, from what that save kept
-    let (host, mut c, mut view, _notes) = reopen("s1kpc", "k2");
+    let (host, mut c, mut view, notes) = reopen("s1kpc", "k2");
     let main2 = std::fs::read_to_string(proj.join("main.tex")).unwrap();
     let o = compile(
         &mut c,
@@ -7005,6 +7148,57 @@ fn a_reopen_sends_the_kept_pages_and_runs_no_fills() {
         &o2,
         "main.tex",
         "the edit after the second reopen",
+    );
+    // (and the save after it, for the third)
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let mut saved = false;
+    while !saved && Instant::now() < deadline {
+        if let Ok(l) = notes.recv_timeout(Duration::from_millis(200)) {
+            saved = l.contains("\"saved_pages\"");
+        }
+    }
+    assert!(saved, "no pages kept after the second edit");
+    let _ = c.bye();
+    drop(host);
+    // a third reopen, the short document's fills on: the kept pages are
+    // current at once, and the fills that follow send none of them again
+    let mut short_env = env.to_vec();
+    short_env.pop();
+    let host = start_host_lines("s1kpd", &short_env, None);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut r = req(1, &proj, &out, "main.tex");
+    r.viewport = Some(S1_VIEW);
+    let o = compile(&mut c, &mut view, &r);
+    let n = o.done.int_field("s1_kept_pages").expect("kept pages shown");
+    assert!(
+        o.done.int_field("passes").unwrap_or(0) > 1,
+        "no fill ran: {}",
+        o.done
+    );
+    // (a page the fills typeset as it was kept keeps its version: not sent
+    // again; one whose span list differs, the same places, is)
+    let mut seen = std::collections::HashSet::new();
+    let again = o
+        .order
+        .iter()
+        .filter(|&&p| (p as i64) < n && !seen.insert(p))
+        .count();
+    assert!(
+        (again as i64) < n / 2,
+        "the fills sent {again} of the {n} kept pages again: {:?}",
+        o.order
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "k4");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the reopen with the fills",
     );
     let (pdf, log) = (
         std::fs::read(out.join("main.pdf")).unwrap(),

@@ -428,7 +428,8 @@ pub struct Report {
     pub s1_fill_converged: Option<usize>,
     /// Lane REOPEN-2: a reopen from a ladder sent the pages before its
     /// last rung as the host kept them (`Session::set_kept_pages`), this
-    /// many, and ran no fills.
+    /// many, current; and ran no fills, unless the document is short
+    /// (`host::s1::ladder_fills_below`).
     pub s1_kept_pages: Option<usize>,
     /// Where a reopen from S₁ spent its time (ms): its read and check, the
     /// journal's reads, putting it on S₀, and the fill's restore, search,
@@ -5154,11 +5155,17 @@ pub struct Session {
     /// Lane REOPEN-2: the open loaded the single S₁ beside a ladder none
     /// of whose rungs held (`open_s1_or`'s fallback; `loaded_s1`).
     s1_fallback_used: bool,
+    /// Lane REOPEN-3: how many times a run took S₀ (`take_s0`), so that
+    /// the host persists it again when one took it after the last save
+    /// (`s0_taken`).
+    s0_taken: u64,
     /// Lane REOPEN-2 (`set_kept_pages`): the host's check of the pages it
     /// kept with the stored checkpoints, asked once the open loaded them;
     /// and whether it took them, so that the ladder's fills do not run.
     kept_pages: Option<KeptPages>,
     s1_fills_skipped: bool,
+    /// Lane REOPEN-3: the host took them (with the fills or not).
+    s1_kept_shown: bool,
     /// Lane REOPEN-2: the pages and checkpoints of the stored files the
     /// open loaded (`loaded_s1`; the fills do not clear it).
     s1_loaded: Vec<(usize, CheckpointId)>,
@@ -5324,8 +5331,10 @@ impl Session {
             s1_open: None,
             s1_fill_due: false,
             s1_fallback_used: false,
+            s0_taken: 0,
             kept_pages: None,
             s1_fills_skipped: false,
+            s1_kept_shown: false,
             s1_loaded: Vec::new(),
             s1_filling: false,
             s1_rungs: vec![],
@@ -5357,6 +5366,17 @@ impl Session {
     /// Persist S₀ (DESIGN.md §5.1) to `path`: (bytes, bytes on disk).
     pub fn save_s0(&mut self, path: &str) -> Result<(u64, u64), String> {
         self.prepare_s0()?.write(path, &|| false)
+    }
+
+    /// Lane REOPEN-3: a count that changes whenever a run takes S₀ again
+    /// (a run from the format; the `.aux` point becoming the anchor once
+    /// the `.aux` is there, as after a first open with tools; a restart in
+    /// the preamble): the stored S₀ is this session's only if it was saved
+    /// since (an S₀ opened from disk is the stored one). S₁ is taken over
+    /// the stored S₀, and refused over another ("the stored S0 is
+    /// another").
+    pub fn s0_taken(&self) -> u64 {
+        self.s0_taken
     }
 
     /// S₀ taken out of the engine, to be written by another thread
@@ -5513,6 +5533,7 @@ impl Session {
         self.s1_open = None;
         self.s1_fill_due = false;
         self.s1_fills_skipped = false;
+        self.s1_kept_shown = false;
         self.s1_info = None;
         let mut s1_error = None;
         let mut s1_ms: Vec<(&'static str, f64)> = vec![];
@@ -5759,7 +5780,7 @@ impl Session {
             mode: "open".into(),
             restore_s: orep.total_s,
             find_s: orep.config_s,
-            s1_kept_pages: self.s1_fills_skipped.then_some(base),
+            s1_kept_pages: self.s1_kept_shown.then_some(base),
             s1_pages: s1.as_ref().map(|_| base),
             s1_error,
             s1_ms,
@@ -5889,8 +5910,14 @@ impl Session {
                 .map(|p| (p.frame, p.frame_len))
                 .collect::<Vec<_>>(),
         );
+        // (lane REOPEN-3: a short document's fills run all the same, the
+        // pages shown: they cost what a single S₁'s fill does and leave a
+        // page checkpoint at every page, which the first keystroke restarts
+        // at, `host::s1::LADDER_FILLS_BELOW`; a page they ship as it was
+        // kept is not sent again)
         if let Some(mut k) = self.kept_pages.take() {
-            if ladder && k(n, frames) {
+            self.s1_kept_shown = ladder && k(n, frames);
+            if self.s1_kept_shown && f.head.total as usize >= host::s1::ladder_fills_below() {
                 self.s1_segments.clear();
                 self.s1_fill_due = false;
                 self.s1_fills_skipped = true;
@@ -9671,6 +9698,7 @@ impl Session {
         self.s1_open = None;
         self.s1_fill_due = false;
         self.s1_fills_skipped = false;
+        self.s1_kept_shown = false;
         self.pass_restart = None;
         self.g = None;
         self.pages.clear();
@@ -11202,6 +11230,7 @@ impl Session {
         match host::make_key(g, id, &rec, j, self.clock, &self.first_line) {
             Ok(key) => {
                 self.s0 = Some(host::S0 { id, key });
+                self.s0_taken += 1;
                 // (the pages shipped before it, as the run counted them at
                 // the anchor: none, unless the preamble shipped a page --
                 // text before `\documentclass` -- which a restart at S₀

@@ -553,6 +553,11 @@ struct Doc {
     /// persisted once the host is idle (`TRIM_AFTER`), not after every
     /// keystroke in the preamble (20 MB each).
     s0_when_idle: bool,
+    /// Lane REOPEN-3: `incr::Session::s0_taken` when S₀ was last saved (or
+    /// opened from disk): one taken since (the `.aux` point the anchor
+    /// after a tool's follow-up compile) is persisted once the host is
+    /// idle, before S₁, which is taken over the stored S₀.
+    s0_taken_saved: u64,
     /// The last `COMPILE`'s `viewport`, and S₁ (`incr::Session::prepare_s1`)
     /// is to be persisted for it once the host is idle.
     viewport: Option<usize>,
@@ -1220,6 +1225,7 @@ impl Engine {
             texts: HashMap::new(),
             tools: DocTools::default(),
             s0_unsaved: false,
+            s0_taken_saved: 0,
             s0_when_idle: false,
             viewport: None,
             s1_when_idle: false,
@@ -2223,7 +2229,8 @@ impl Engine {
         let _busy = crate::busy::enter(crate::busy::Part::Other);
         let save = (cold || doc.s0_unsaved) && !stopped;
         doc.s0_unsaved = (cold || doc.s0_unsaved) && stopped;
-        doc.s0_when_idle = !save && (preamble || doc.s0_when_idle);
+        let retaken = doc.session.s0_taken() != doc.s0_taken_saved;
+        doc.s0_when_idle = !save && (preamble || retaken || doc.s0_when_idle);
         // S₁ at the viewport once the host is idle (a stopped run is not
         // saved: `prepare_s1` says so, and the next compile asks again)
         doc.s1_when_idle = self.cfg.s0_cache.is_some() && doc.viewport.is_some();
@@ -2305,6 +2312,8 @@ impl Engine {
         // does not wait for the file.
         let t = Instant::now();
         let i0 = crate::os::thread_counts();
+        // (tried once per S₀ taken: one refused is not tried at every idle)
+        doc.s0_taken_saved = doc.session.s0_taken();
         let image = doc.session.prepare_s0();
         let engine_ms = (t.elapsed().as_secs_f64() * 1e4).round() / 10.0;
         let engine_instr_k = match (i0, crate::os::thread_counts()) {
