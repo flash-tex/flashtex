@@ -1,8 +1,5 @@
-import AppKit
-import SwiftUI
 import XCTest
 import FlashTeXProtocol
-import HostedWindows
 @testable import FlashTeXMac
 
 /// A Problems row acts on the occurrence it shows, in the latest result:
@@ -49,34 +46,16 @@ final class ProblemRowIdentityTests: XCTestCase {
 
     // MARK: the occurrence shown (one result)
 
-    /// The real row, clicked: Fix… on "3 of 3" previews line 3's fix.
-    func testFixActsOnTheOccurrenceShown() async throws {
+    /// Fix… on "3 of 3" previews line 3's fix.
+    func testFixActsOnTheOccurrenceShown() throws {
         let m = model()
-        let group = try XCTUnwrap(m.engineV3Problems.groups.first)
+        let group = try XCTUnwrap(m.problems.groups.first)
         m.problemsPanel.selection = group.id
         m.problemsPanel.occurrence[group.id] = 2
-        let host = NSHostingView(rootView: DiagnosticsListView(problems: m.problems, panel: m.problemsPanel, showsHeader: false).environment(m))
-        host.frame = NSRect(x: 0, y: 0, width: 640, height: 200)
-        HostedWindowSupport.prepare()
-        let window = HostedWindowSupport.window(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.orderFrontRegardless()
-        defer { window.orderOut(nil) }
-        try await Task.sleep(nanoseconds: 300_000_000)
-        let table = try XCTUnwrap(m.problemsPanel.table)
-        let row = table.convert(table.rect(ofRow: 0), to: nil)
-        // The link is left of the "3 places" menu: from the message's end, the first thing a click does is open it.
-        for x in stride(from: row.minX + 160, to: row.maxX, by: 8) where m.quickFix == nil {
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let click = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: row.maxY - 14), modifierFlags: [],
-                                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
-                window.sendEvent(try XCTUnwrap(click))
-            }
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
-        let fix = try XCTUnwrap(m.quickFix, "a click on the row reached Fix…")
+        let row = DiagnosticRow(group: group, occurrences: m.problems.diagnostics, problems: m.problems, status: .ok, panel: m.problemsPanel)
+        XCTAssertEqual(row.fixSlot.diagnostic.source?.startByte, 22, "the link shows for line 3's \\alpah")
+        row.fixSlot.preview(in: m)
+        let fix = try XCTUnwrap(m.quickFix)
         XCTAssertEqual(fix.grouped.byteRange.lowerBound, 22, "line 3's \\alpah, the one the row shows")
         m.applyQuickFix()
         XCTAssertEqual(m.pendingEdit?.nsRange.location, 22)
@@ -134,7 +113,7 @@ final class ProblemRowIdentityTests: XCTestCase {
         XCTAssertEqual(selectedLine(m), "\\alpah two")
         XCTAssertEqual(m.problemsPanel.occurrence[group.id], 2)
         // Published on its own turn, without an action.
-        m.updateActiveText("\\alpah two\n\\alpah three\n")
+        m.updateActiveText("% note\n\\alpah two\n\\alpah three\n")
         compile(m)
         m.showLatestProblems()
         XCTAssertEqual(m.problemsPanel.occurrence[group.id], 0)

@@ -616,6 +616,12 @@ struct DiagnosticRow: View {
         row(group, local: local, status: status)
     }
 
+    /// The Fix… link of the occurrence the row stands on.
+    var fixSlot: DiagnosticHelpFixSlot {
+        let k = panel.currentOccurrence(of: group)
+        return DiagnosticHelpFixSlot(diagnostic: occurrences[k], group: group, occurrence: k, problems: problems)
+    }
+
     /// "3 of 12: main.tex line 41" for a group, "main.tex line 3" for one
     /// diagnostic when the compiled text is known (an author never thinks in
     /// bytes; "bytes a..<b" stays the fallback), "no source mapping" otherwise.
@@ -663,7 +669,7 @@ struct DiagnosticRow: View {
                 // Row actions are JetBrains inline links, not bezelled push
                 // buttons (owner on #653: no glass/bezel controls).
                 if fixable {
-                    DiagnosticHelpFixSlot(diagnostic: d, group: g, occurrence: k, problems: problems)
+                    fixSlot
                 } else {
                     MissingIncludeFixButton(diagnostic: d)
                 }
@@ -773,10 +779,12 @@ struct DiagnosticHelpFixSlot: View {
     let occurrence: Int
     let problems: ProblemsModel
 
+    func preview(in model: ShellModel) { model.previewQuickFix(occurrence, of: group, in: problems) }
+
     var body: some View {
         if EditorDiagnostics.canApplyHelpReplacement(diagnostic, path: model.activePath, currentText: model.activeText,
                                                      compiledRevision: model.fixCompiledRevision, editorRevision: model.editorRevision) {
-            InlineActionButton(title: "Fix…") { model.previewQuickFix(occurrence, of: group, in: problems) }
+            InlineActionButton(title: "Fix…") { preview(in: model) }
                 .help(diagnostic.help?.message ?? "Preview a suggested fix")
         } else {
             MissingIncludeFixButton(diagnostic: diagnostic)
