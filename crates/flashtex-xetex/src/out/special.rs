@@ -625,7 +625,7 @@ impl<M: Metrics> Builder<'_, M> {
 
     /// The special being carried out writes `b` into the page (claiming
     /// the items it makes for these bytes).
-    fn dpx(&mut self, b: &[u8]) {
+    pub(super) fn dpx(&mut self, b: &[u8]) {
         self.dpx_buf
             .get_or_insert_with(Vec::new)
             .extend_from_slice(b);
@@ -770,7 +770,7 @@ impl<M: Metrics> Builder<'_, M> {
             self.pst_cmd(&r[skip_white_dpx(r, 0)..]);
         } else if let Some(r) = t.strip_prefix(b"pst:") {
             self.pst_render(&r[skip_white_dpx(r, 0)..]);
-        } else if t.is_empty() {
+        } else if t.is_empty() || self.tpic_special(t) {
         } else {
             let w = t
                 .split(|c| c.is_ascii_whitespace() || *c == b':')
