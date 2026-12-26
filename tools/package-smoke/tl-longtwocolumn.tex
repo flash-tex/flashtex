@@ -1,0 +1,43 @@
+%%
+%% This is file `longtwocolumn-example.tex',
+%% generated with the docstrip utility.
+%%
+%% The original source files were:
+%%
+%% longtwocolumn.dtx  (with options: `example')
+%% 
+%% IMPORTANT NOTICE:
+%% 
+%% For the copyright see the source file.
+%% 
+%% Any modified versions of this file must be renamed
+%% with new filenames distinct from longtwocolumn-example.tex.
+%% 
+%% For distribution of the original source see the terms
+%% for copying and modification in the file longtwocolumn.dtx.
+%% 
+%% This generated file may be distributed as long as the
+%% original source files, as listed above, are part of the
+%% same distribution. (The sources need not necessarily be
+%% in the same archive or directory.)
+\documentclass[twocolumn,abstract]{scrartcl}
+\usepackage{longtwocolumn}
+\usepackage{lipsum}
+\begin{document}
+
+\title{Long One Column Abstract with Two Column Document}
+\author{Markus Kohm}
+
+\longtwocolumn[{
+  \maketitle
+  \begin{abstract}
+  \lipsum[1-8]
+  \end{abstract}
+  \vskip\baselineskip
+}]
+\section{Here we go}
+\lipsum[1-7]
+\end{document}
+\endinput
+%%
+%% End of file `longtwocolumn-example.tex'.
