@@ -15,6 +15,7 @@ they land.
 | A restore refuses a checkpoint whose files a later command changed | #2875 | open | `74c50f4355` |
 | The same check for subfolders and pipes | #2877 | open, stacked on #2875 | `9106926c14` |
 | A restore refuses a checkpoint after an earlier compile's command (§7) | lane incr-audit | 2026-12-25 | this PR |
+| A command whose inputs the run changed after it runs again (§8) | lane incr-audit-2 | 2026-12-26 | stacked on §7 |
 
 ## 1. Terms
 
@@ -466,11 +467,16 @@ restart walks back to before the command, or the compile runs from scratch. The
 `unchanged` early return asks the same question of the whole run.
 
 Shown to give the same:
-- the in-process makeindex (§2), when its style lookups, its reads of files the runs do not
-  write, and its readability checks are the same now. The runs' own files, such as the
-  `.idx`, are the restore's: a checkpoint after the command has the same prefix of them;
-- minted's kept `latexminted` subcommands (§3, `shellmemo::kept`). They read the
-  environment and the scratch files they make and remove within the run.
+- the in-process makeindex (§2), when its style lookups, its reads and its readability
+  checks are the same now, except for files the run had opened for output before the
+  command (such as an `.idx` closed just before it): a checkpoint after the command has the
+  same prefix of them. A file the run writes only after the command is compared (§8);
+- minted's kept `latexminted` subcommands (§3, `shellmemo::kept`), when what they read that
+  the run does not write before them is the same (`shellmemo::inputs_key`, kept with the
+  effect at the run): the working directory, the environment, the ids, the roots, the
+  `.latexminted_config` files, the program, and `config`'s data file unless the run wrote it
+  before the command. The other `*.minted` files are not read: `config` removes them, and
+  `cleanconfig` and `cleantemp` only remove.
 
 The clock reads and mktex's font files are left alone. A run from scratch reads another
 clock, and the journal lists the read of a made font.
@@ -484,3 +490,41 @@ cache, the next compile that restarts before it runs no command, and later compi
 again. The XeTeX resident host already refused every page checkpoint after a command
 (`restart_page`).
 
+## 8. A command whose inputs the run changed after it runs again (lane incr-audit-2)
+
+### What was wrong
+
+§7 refuses a restore past an earlier compile's command whose inputs changed, but only at the
+start of a compile. Within one compile, a command may read a file the run writes only on a
+later page: makeindex reads an `.idx` that a later `\openout` truncates and writes again, or
+a `cp`/`bibtex` reads such a file. The command reads what the run before left there. An edit
+between the two changes what the later page writes, and a run from scratch on what the compile
+left runs the command again on it (latexmk's next run). The compile ended after one pass, with
+the command's result for the old file. The fuzz lane's shell-files document and
+`tests/incremental.rs` `a_command_reading_a_file_a_later_page_writes_runs_again` (makeindex
+on `other.idx`, bibtex on `refs-job.aux`) show it.
+
+### The rule
+
+At the end of each pass (`incr::Session::dirty`), `system::command_input_moved` looks at every
+command of the run:
+- a memoised makeindex: a file it read that the run had not opened for output before it and
+  that holds other bytes now (`tool_inputs_changed`);
+- a command whose reads are not known (not memoised, not a kept `latexminted`): each text
+  file the run first opened for output after it (`ExternalEffect::held`, noted at
+  `open_output_file` with the hash of what the file held just before that open) that holds
+  other bytes at the end. The PDF, DVI, format and `.log` are not noted.
+- a kept `latexminted` reads nothing the run writes after it.
+
+If one is found, the pass is not the last: `commands_stale_now` marks the compile's commands
+stale, and the next pass restarts before the command and runs it again, as the scratch chain's
+next run does.
+
+Not covered: an unknown command that reads a file a later *command* changes (the effects keep
+only stamps of those).
+
+### What it costs
+
+A pass more where a command's input changed in the run, which the scratch chain also pays. A
+document whose commands read only files written before them pays nothing; the check hashes
+the noted files once per pass.
