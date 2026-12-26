@@ -405,7 +405,7 @@ final class DiagnosticsPanelTests: XCTestCase {
         m.caretUTF16 = 12; m.caretLengthUTF16 = 0
         XCTAssertNil(m.selection)
         m.returnKeyboardToEditor()
-        XCTAssertEqual(m.selection, .init(path: "main.tex", nsRange: NSRange(location: 12, length: 0), token: 1))
+        XCTAssertEqual(m.selection, .init(path: "main.tex", nsRange: NSRange(location: 12, length: 0), token: 1, restores: true, passive: true))
         m.returnKeyboardToEditor()
         XCTAssertEqual(m.selection?.token, 2, "a new token re-applies the same range (the editor takes first responder again)")
         m.caretUTF16 = 10_000; m.caretLengthUTF16 = 5
@@ -495,7 +495,7 @@ final class DiagnosticsPanelTests: XCTestCase {
             try await settle()
         }
         XCTAssertEqual(m.selection?.nsRange, NSRange(location: 29, length: 3), "Return jumps to 2 of 3 (\(returnPath))")
-        XCTAssertEqual(editor.selectedRange(), NSRange(location: 29, length: 3), "the editor shows the occurrence")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 29, length: 0), "a caret at the occurrence, nothing selected")
         XCTAssertTrue(window.firstResponder === editor, "a jump gives the editor the keyboard (\(returnPath))")
 
         // Esc from the list: the editor's text view is first responder again at its caret.
@@ -510,7 +510,7 @@ final class DiagnosticsPanelTests: XCTestCase {
             try await settle()
         }
         XCTAssertTrue(window.firstResponder === editor, "Esc returns the keyboard to the editor (\(escPath))")
-        XCTAssertEqual(editor.selectedRange(), NSRange(location: 29, length: 3), "the caret is where it was")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 29, length: 3), "the selection is what it was")
         print("DiagnosticsPanelTests: Return via \(returnPath); Esc via \(escPath)")
     }
 }

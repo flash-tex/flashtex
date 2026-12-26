@@ -17,9 +17,18 @@ final class ShellModel {
         var token = 0 // bump so the same range re-applies
         /// A command whose purpose is the selection (Select Environment).
         /// Every other one is a jump (a diagnostic, an outline row, reverse
-        /// sync, a restored tab): with vim on it leaves a caret at its start
-        /// in NORMAL mode, not a VISUAL selection that `u` would lowercase (#2718).
+        /// sync): `nsRange` is only shown, by a highlight that fades, and
+        /// nothing is selected, so the next key inserts instead of replacing.
         var selects = false
+        /// The user's own selection put back (a tab, Esc in a sheet). With vim
+        /// on it is a caret, not a VISUAL selection that `u` would lowercase (#2718).
+        var restores = false
+        /// Where a jump leaves the caret; nil: the start of `nsRange`.
+        var caret: Int?
+        /// The app put the caret there by itself (a restored tab, Esc back
+        /// from a sheet): a hidden editor stays hidden. Every other selection
+        /// is a jump the user asked for, and shows the text (EditorVisibility.swift).
+        var passive = false
     }
 
     var documents: [RuntimeV1.Document] = [] {
@@ -34,6 +43,7 @@ final class ShellModel {
         didSet {
             guard activePath != oldValue else { return }
             navigationToken &+= 1; refreshDocumentMirror()
+            if pendingEdit != nil { refuseEditOfHiddenDocument() }
             if engineV3Enabled { engineV3.scheduleCaretMark() }
             projectPackages.caretMoved()
         }
@@ -58,7 +68,9 @@ final class ShellModel {
     @ObservationIgnored var diagnosticAnnouncements: [String] = []
     var fixtureURL: URL?
     var loadError: String?
-    var selection: Selection?
+    var selection: Selection? {
+        didSet { if let selection, !selection.passive { revealEditor() } } // EditorVisibility.swift
+    }
     var navigationNote: String?
     /// Why the last mode switch (ProjectMode.swift) was not made: shown as an
     /// alert, so a refusal is never silent.
@@ -77,6 +89,8 @@ final class ShellModel {
     /// which column the narrow window shows.
     var narrowLayout = false
     var narrowPreviewShown = false
+    /// The window's editor and preview columns (WorkspaceSplitPane), for `revealEditor()`.
+    @ObservationIgnored weak var editorColumn: EditorPreviewSplitViewController?
     var problemsSeverityFilter: RuntimeV1.Severity?
     var commandPaletteShown = false
     /// Rename Symbol / Wrap in Environment / Go to Symbol / Go to Line sheets (ShellModel+EditorNavigation.swift).
@@ -161,6 +175,10 @@ final class ShellModel {
     // Capture review / insertion (contract: "Capture and insertion").
     struct PendingEdit: Equatable {
         var path: String; var nsRange: NSRange; var text: String; var token: Int
+        /// The document `path` was when the edit was posted (EditorDocuments.swift;
+        /// `ShellModel.pendingEdit` fills it in). The editor applies the edit
+        /// to that document only, and only that document gets the result.
+        var document: String? = nil
         /// Editor revision `nsRange` was computed for; the editor refuses the
         /// edit if the buffer moved on (an IME commit, a keystroke) before it
         /// could apply it. nil: not bound (bridge-verified edits).
@@ -202,7 +220,13 @@ final class ShellModel {
     var anchor: InsertionAnchor?
     var proposals: [RuntimeV1.CaptureProposal] = []
     var reviewing: RuntimeV1.CaptureProposal?
-    var pendingEdit: PendingEdit?
+    var pendingEdit: PendingEdit? {
+        didSet {
+            guard let edit = pendingEdit else { return }
+            if edit.document == nil, let id = openDocumentID(edit.path) { pendingEdit?.document = id }
+            if edit.showsEditor { revealEditor() } // EditorVisibility.swift
+        }
+    }
     /// Tokens only ever grow: the editor remembers the last token it consumed,
     /// so a token that restarted at 1 after `pendingEdit` was cleared (an
     /// applied or refused edit) would never be applied.
@@ -291,6 +315,17 @@ final class ShellModel {
     @ObservationIgnored private var problemsListPending = false
     static let problemsListInterval: Double = 0.5
 
+    /// The list shows the latest rows now, not at its next turn: an action on
+    /// a row is about to use them. Each group stays on the occurrence it
+    /// showed, which another compile may have numbered differently.
+    func showLatestProblems() {
+        let latest = engineV3Problems
+        guard problems !== latest else { return }
+        problemsPanel.carryOccurrences(from: problems, to: latest)
+        problemsLines = latest.lines(over: problemTexts)
+        problems = latest
+    }
+
     private func publishProblemsList() {
         let now = MonotonicClock.nowNs(), interval = UInt64(Self.problemsListInterval * 1e9)
         let latest = engineV3Problems
@@ -298,8 +333,7 @@ final class ShellModel {
         // At once after a quiet spell, and when the list empties or fills.
         if now &- problemsListAt >= interval || problems.diagnostics.isEmpty || latest.diagnostics.isEmpty {
             problemsListAt = now
-            problemsLines = latest.lines(over: problemTexts)
-            problems = latest
+            showLatestProblems()
             return
         }
         guard !problemsListPending else { return }
@@ -389,18 +423,19 @@ final class ShellModel {
         // a document opened): not at each reply while typing.
         didSet {
             // (The labels also hold the unopened files' texts, ProblemsModel.unopenedTexts.)
-            heldProblemTexts = nil
-            if Set(problemsLines.texts.keys) != Set(compiledDocuments.keys).union(problems.unopenedTexts.keys) {
-                problemsLines = problems.lines(over: compiledDocuments)
+            if compiledDocuments.isEmpty { problemsHeld = false }
+            let texts = problemTexts
+            if Set(problemsLines.texts.keys) != Set(texts.keys).union(problems.unopenedTexts.keys) {
+                problemsLines = problems.lines(over: texts)
             }
         }
     }
 
-    /// The texts the shown Problems are from, while a newer compile's are
-    /// held (EngineV3ProblemHold.swift); nil: `compiledDocuments`.
-    private var heldProblemTexts: [String: String]?
+    /// A newer compile's Problems are held back (EngineV3ProblemHold.swift):
+    /// the shown ones are an earlier compile's, in its texts.
+    private var problemsHeld = false
     /// The texts the shown Problems' byte offsets refer to.
-    var problemTexts: [String: String] { heldProblemTexts ?? compiledDocuments }
+    var problemTexts: [String: String] { problemsHeld ? engineV3Problems.texts : compiledDocuments }
 
     /// The engine's diagnostics of its last completed compile.
     var displayedDiagnostics: [RuntimeV1.Diagnostic] { engineV3Diagnostics }
@@ -449,7 +484,21 @@ final class ShellModel {
     /// The revision a diagnostic's mechanical fix was computed against:
     /// "Fix…" and Tab apply it only while the editor is at that revision.
     /// (Never while a newer compile's rows are held: the shown ones are older.)
-    var fixCompiledRevision: Int? { heldProblemTexts == nil ? engineV3CompiledEditorRevision : nil }
+    var fixCompiledRevision: Int? { problemsHeld ? nil : engineV3CompiledEditorRevision }
+
+    /// The text the rows' byte offsets in `path` are in. Not
+    /// `compiledDocuments`, which a DONE replaces before a long document's
+    /// rows are made: until then the rows are still an earlier compile's.
+    func problemsText(for path: String) -> String? { engineV3Problems.text(of: path) ?? compiledDocuments[path] }
+
+    /// Whether the rows' offsets in `path` are in the text the editor's
+    /// revision was compiled from (`fixCompiledRevision`): false between a
+    /// DONE and its rows, when an earlier compile's fix would edit the wrong
+    /// bytes. Read only once a fix is otherwise at hand: it compares the texts.
+    func problemsAreOfCompiledText(in path: String) -> Bool {
+        guard let compiled = compiledDocuments[path], let rows = engineV3Problems.text(of: path) else { return true }
+        return rows.sameBytes(as: compiled)
+    }
 
     /// What the editor marks (underlines, gutter, Error Lens, ⌘⇧]/[) are built
     /// from: the host's rows of the last completed compile as one result, with
@@ -595,7 +644,7 @@ final class ShellModel {
             markPlanCache = (engineV3MarksRevision, path, plan)
         }
         return EditorDiagnostics.report(for: source.result, resultID: source.id, path: path,
-                                        compiledText: problemTexts[path], currentText: currentText, plan: plan)
+                                        compiledText: problemsText(for: path), currentText: currentText, plan: plan)
     }
     @ObservationIgnored private var markPlanCache: (revision: Int, path: String, plan: EditorDiagnostics.PathPlan)?
     @ObservationIgnored private var editorMarksCache: (key: EditorMarksKey, report: EditorDiagnostics.Report)?
@@ -614,7 +663,8 @@ final class ShellModel {
         guard diags.indices.contains(diagnosticIndex) else { navigationNote = "No fix for this diagnostic."; return }
         let d = diags[diagnosticIndex]
         guard EditorDiagnostics.canApplyHelpReplacement(d, path: activePath, currentText: activeText,
-                                                        compiledRevision: fixCompiledRevision, editorRevision: editorRevision) else {
+                                                        compiledRevision: fixCompiledRevision, editorRevision: editorRevision),
+              problemsAreOfCompiledText(in: activePath) else {
             navigationNote = "No fix for this diagnostic."; return
         }
         let compiled = compiledDocuments[activePath] ?? activeText
@@ -662,7 +712,7 @@ final class ShellModel {
             at: caretByte, in: diagnostics, path: activePath,
             currentText: activeText, compiledRevision: fixCompiledRevision,
             editorRevision: editorRevision
-        ) else { return nil }
+        ), problemsAreOfCompiledText(in: activePath) else { return nil }
         return fix == dismissedCaretFix ? nil : fix
     }
 
@@ -877,21 +927,20 @@ final class ShellModel {
     /// text was.
     /// `keepingProblems`: the shown Problems stay an earlier compile's, on its texts.
     func setEngineV3CompiledDocuments(_ docs: [String: String], keepingProblems: Bool = false) {
-        let shown = keepingProblems ? problemTexts : nil
         // The editor revision the compile's texts are, when the editor still
         // has them: a mechanical fix applies only then (`fixCompiledRevision`).
         let current = documents.allSatisfy { doc in docs[doc.path].map { $0.sameBytes(as: doc.text) } ?? true }
         engineV3CompiledEditorRevision = current ? editorRevision : nil
-        guard compiledDocuments != docs || (heldProblemTexts != nil && shown == nil) else { return }
+        guard compiledDocuments != docs || problemsHeld != keepingProblems else { return }
+        problemsHeld = keepingProblems
         compiledDocuments = docs
-        heldProblemTexts = shown
         engineV3MarksRevision &+= 1
     }
 
     /// The held Problems are about to show: they are `compiledDocuments`'.
     func showProblemsOfCompiledDocuments() {
-        guard heldProblemTexts != nil else { return }
-        heldProblemTexts = nil
+        guard problemsHeld else { return }
+        problemsHeld = false
         engineV3MarksRevision &+= 1
     }
 
@@ -1361,7 +1410,8 @@ final class ShellModel {
     /// Called by the editor once it has applied a pending edit (with undo registered).
     func editApplied(_ edit: PendingEdit, newText: String) {
         if pendingEdit == edit { pendingEdit = nil }
-        updateEditorText(newText, of: editorDocumentIDs.id(for: edit.path)) // the edit's document, active still or not
+        // The edit's own document, active still or not; nothing when it was closed.
+        if let id = edit.document ?? openDocumentID(edit.path) { updateEditorText(newText, of: id) }
         reviewHistory.recordApplied(edit, editorRevision: editorRevision)
         // The insertion is the edit that bumped the revision; the anchor is exact for it.
         if let a = anchor, a.path == edit.path {
