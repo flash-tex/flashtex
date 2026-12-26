@@ -35,6 +35,11 @@
 //! on other pages than `--page`), or a line with no plain word for the edit,
 //! exits 2 with a message.
 //!
+//! `--attend MS` tells the host where the first key will be typed (`ATTEND`,
+//! spec §6.10: the page as the viewport, the edit's byte as the caret) and
+//! waits MS, as the app does between the user's click and the first key. A
+//! host without `attend-v1` is only waited for.
+//!
 //! `--interval-ms MS` types on a clock instead (keystroke k sent at k * MS,
 //! whatever the host is doing, as a user types; with `--kind letter`, two
 //! letters typed and deleted in turn, `--keys` a multiple of 4, so that no
@@ -43,6 +48,14 @@
 //! later one (what the app paints), so compiles superseded before their
 //! edited page show as waiting keystrokes; `unpainted` counts those never
 //! shown.
+//!
+//! `--burst` types as `--interval-ms` does, but its clock is the host's
+//! progress: a keystroke is sent as soon as the one before has brought any
+//! page (or its `DONE`), so it always arrives while that compile is still on
+//! its way to the edited page when the restart point is pages before it. A
+//! typist faster than the host, on any machine: `by` tells whether each
+//! keystroke was painted by its own compile (lane inf-speed, 2026-12-26: at a
+//! cold place of Infinite Descent, 39 of 40 keys 120 ms apart were not).
 //!
 //! `--external-tools auto` (a trusted project, as the app sends it: spec
 //! §6.4) lets the host run makeindex, bibtex and biber; every compile then
@@ -547,9 +560,10 @@ fn main() {
     // client holds already, and the host sends nothing: the client shows
     // the right text, but the key reads as not painted by its own compile
     // (lane TYPING-50MS). A user's keys rarely undo each other so.
-    let cycle4 = kind == "letter" && arg("--interval-ms").is_some();
+    let burst = a.iter().any(|x| x == "--burst");
+    let cycle4 = kind == "letter" && (burst || arg("--interval-ms").is_some());
     if cycle4 && !keys.is_multiple_of(4) {
-        eprintln!("dl3-keys: --interval-ms with --kind letter types 4 keys a cycle: --keys {keys} is not a multiple of 4");
+        eprintln!("dl3-keys: --interval-ms and --burst with --kind letter type 4 keys a cycle: --keys {keys} is not a multiple of 4");
         std::process::exit(2)
     }
     let edit = |k: usize| {
@@ -583,6 +597,19 @@ fn main() {
         "dl3-keys: {} pages; {kind} on line {line} (page {page}), byte {at_byte}",
         held.count
     );
+    if let Some(ms) = arg("--attend").and_then(|v| v.parse::<u64>().ok()) {
+        let offered = c.hello.get("capabilities").and_then(Json::as_array);
+        if offered.is_some_and(|v| {
+            v.iter()
+                .any(|x| x.as_str() == Some(flashtex_display_list::ATTEND_CAPABILITY))
+        }) {
+            c.attend(page, Some((&efile, at_byte)))
+                .expect("send ATTEND");
+        } else {
+            eprintln!("dl3-keys: --attend: this host does not take ATTEND");
+        }
+        std::thread::sleep(Duration::from_millis(ms));
+    }
     let (mut firsts, mut targets, mut dones) = (vec![], vec![], vec![]);
     let overlap = a.iter().any(|x| x == "--overlap");
     if overlap && arg("--external-tools").as_deref() == Some("auto") {
@@ -601,7 +628,8 @@ fn main() {
     // later one (the app's measure: the first commit that shows it). A
     // keystroke whose compile is superseded before that page waits for
     // the next compile's.
-    if let Some(ms) = arg("--interval-ms").and_then(|v| v.parse::<u64>().ok()) {
+    let interval = arg("--interval-ms").and_then(|v| v.parse::<u64>().ok());
+    if let Some(ms) = interval.or(burst.then_some(0)) {
         let reqs: Vec<CompileRequest> = (0..keys)
             .map(|k| {
                 let mut r = req(id + 1 + k as i64);
@@ -618,10 +646,20 @@ fn main() {
         // time: `sent_late_ms`)
         let sent: std::sync::Arc<std::sync::Mutex<Vec<(Instant, f64)>>> = Default::default();
         let sent2 = sent.clone();
+        // (`--burst`: the keystroke before brought a page, or is done)
+        let (go, came) = std::sync::mpsc::channel::<()>();
+        let mut gone = first_id - 1;
         let typist = std::thread::spawn(move || {
             clock_thread();
             for (k, r) in reqs.iter().enumerate() {
-                let due = t_start + Duration::from_millis(ms * k as u64);
+                let due = if burst {
+                    if k > 0 {
+                        let _ = came.recv();
+                    }
+                    Instant::now()
+                } else {
+                    t_start + Duration::from_millis(ms * k as u64)
+                };
                 wait_until(due);
                 let now = Instant::now();
                 let late = now.saturating_duration_since(due).as_secs_f64() * 1e3;
@@ -639,6 +677,15 @@ fn main() {
                 .expect("read")
                 .expect("host closed the connection");
             let now = Instant::now();
+            let brought = match &ev {
+                Event::Page(_) => started,
+                Event::Done(d) => d.int_field("id").unwrap_or(0),
+                _ => 0,
+            };
+            if brought > gone {
+                gone = brought;
+                let _ = go.send(());
+            }
             match ev {
                 Event::Started(j) => started = j.int_field("id").unwrap_or(0),
                 // A compile can find its keystroke's page already on screen:
