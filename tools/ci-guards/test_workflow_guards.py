@@ -146,5 +146,32 @@ class PathFiltersCoverWhatTheJobsRun(unittest.TestCase):
         self.check("unicode-m3-bundle.yml", ["tools/bundle/texbundle.py"])
 
 
+SWIFT_FILTER = re.compile(r"^\s*(?=\S)(?!#|- name:).*\bswift test\b.*--filter\b")
+
+
+class SwiftTestFiltersMustMatchATest(unittest.TestCase):
+    """`swift test --filter X` exits 0 with "No matching test cases were run"
+    when X names nothing, so each filtered run in a workflow is followed by a
+    check that tests ran: scripts/ci/swift-test-ran.sh, or app_parity_rows.py
+    check-log (which requires its named tests to have passed)."""
+
+    def test_every_filtered_swift_test_checks_that_tests_ran(self):
+        missing = []
+        for wf in sorted(WORKFLOWS.glob("*.yml")):
+            lines = wf.read_text().splitlines()
+            for i, line in enumerate(lines):
+                if not SWIFT_FILTER.match(line):
+                    continue
+                after = "\n".join(lines[i + 1:i + 12])
+                if "swift-test-ran.sh" not in after and "check-log" not in after:
+                    missing.append(f"{wf.name}:{i + 1}")
+        self.assertEqual(missing, [], "swift test --filter without a did-it-run check")
+
+    def test_the_pattern_sees_the_runs(self):
+        self.assertTrue(SWIFT_FILTER.match("          swift test --filter Foo 2>&1 | tee x"))
+        self.assertFalse(SWIFT_FILTER.match("      - name: swift test --filter Foo"))
+        self.assertFalse(SWIFT_FILTER.match("# `swift test --filter Foo` draws"))
+
+
 if __name__ == "__main__":
     unittest.main()
