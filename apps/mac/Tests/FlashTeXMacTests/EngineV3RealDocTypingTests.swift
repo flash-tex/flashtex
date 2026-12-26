@@ -76,6 +76,8 @@ struct RealDocStallLimits {
 /// to the chapter file of the edited page, and types keys 50 ms apart (`ClockTypist`, from another
 /// thread, as an input source arrives):
 ///   - `cold`: while the document's first compile is still streaming its pages in;
+///   - `converging` (only with `FLASHTEX_REALDOC_CONVERGING=N`, N keys; reported, not gated): at
+///     the late page while the open still converges, in its pass from the start after the tools;
 ///   - `late`: once it has settled, at the late page, where each key starts the long compile;
 ///     timing goes on until that compile has settled again (or 120 s), since a freeze may come
 ///     when its results arrive.
@@ -308,6 +310,39 @@ final class EngineV3RealDocTypingTests: XCTestCase {
         let coldRunning = s.compiling
         let cold = e["FLASHTEX_REALDOC_SKIP_COLD"] == "1" ? Phase(name: "cold", keys: [], report: .init(), wanted: 0)
             : try await typePhase("cold", keys, into: tv, session: s)
+        // converging (`FLASHTEX_REALDOC_CONVERGING=N`, N keys; off by default): typing at the late
+        // page while the open still converges, in its pass from the start after the tools (DESIGN.md
+        // §5.4, the hold of the old run): once the first pass has sent its pages and the next one
+        // has sent 50 again (it re-sends them all), each key timed to its pixels. N is made odd:
+        // the keys insert a letter and delete it in turn, so an even N's last compile leaves the
+        // page as the open's first pass made it, and no page changes until the passes after it.
+        if let wanted = Int(e["FLASHTEX_REALDOC_CONVERGING"] ?? ""), wanted > 0 {
+            let n = wanted | 1
+            var settledAt: (count: Int, installs: Int, at: Date)?
+            let until = Date().addingTimeInterval(900)
+            while true {
+                // (the first pass's end: no page count change for 2 s)
+                if let p = settledAt, p.count != s.pageCount { settledAt = nil }
+                if settledAt == nil, s.pageCount > 900 { settledAt = (s.pageCount, s.pageInstalls, Date()) }
+                if let p = settledAt, Date().timeIntervalSince(p.at) > 2, s.pageInstalls > p.installs + 50 { break }
+                guard Date() < until, s.compiling || settledAt == nil else {
+                    XCTFail("converging: no next pass of the open seen (pages \(s.pageCount), installs \(s.pageInstalls), compiling \(s.compiling))")
+                    throw CancellationError()
+                }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            let running = s.compiling
+            try placeCaret()
+            model.revealCaretInPreview()
+            try await waitUntil("the caret's page on screen in the preview", timeout: 30) {
+                model.engineV3CaretTarget().map { s.view?.isOnScreen(page: $0.page) == true } ?? false
+            }
+            _ = try await typePhase("converging", n, into: tv, session: s) {
+                let deadline = Date().addingTimeInterval(120)
+                while s.latency.pendingCount > 0, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+            }
+            print("RealDocTyping converging: the open was still compiling when it began: \(running)")
+        }
         try await waitUntil("the first compile settled", timeout: 1800) { !s.compiling && s.pageCount > 0 }
         try await Task.sleep(nanoseconds: 500_000_000)
         print("RealDocTyping after the first compile: pages \(s.pageCount), status \(s.statusNote)")

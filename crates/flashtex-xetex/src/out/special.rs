@@ -416,6 +416,21 @@ fn read_color_exact(p: &mut Parser) -> Option<Col> {
     Some(c)
 }
 
+/// A colour special's colour: [`read_color`]'s, or a spot colour
+/// (`spot NAME TINT`, tint 0 to 1, pdf_color_spotcolor) with a grey of its
+/// tint standing in for it in the display list.
+fn read_color_or_spot(p: &mut Parser) -> Option<(Col, Option<super::doc::Spot>)> {
+    let at = p.i;
+    if let Some(Paint::Spot(name, tint)) = read_spot(p) {
+        if !(0.0..=1.0).contains(&tint) {
+            return None;
+        }
+        return Some((rounded(Col(vec![1.0 - tint])), Some((name, tint))));
+    }
+    p.i = at;
+    read_color(p).map(|c| (c, None))
+}
+
 /// `spot NAME TINT`, a spot colour of a `background` special (spc_util.c's
 /// spc_read_color_color; `NAME` a C identifier, `parse_c_ident`).
 fn read_spot(p: &mut Parser) -> Option<Paint> {
@@ -754,12 +769,12 @@ impl<M: Metrics> Builder<'_, M> {
     fn color_special(&mut self, r: &[u8]) {
         let mut p = Parser::new(r);
         if p.keyword(b"push") {
-            let Some(c) = read_color(&mut p) else {
+            let Some((c, spot)) = read_color_or_spot(&mut p) else {
                 self.doc
                     .diag(format!("bad colour in `color push{}'", lossy(r)));
                 return;
             };
-            if self.doc.color_push((c.clone(), c.clone())) {
+            if self.doc.color_push_spot((c.clone(), c.clone()), spot) {
                 self.set_colors(Some(c.clone()), Some(c));
                 self.note_color_write();
             }
@@ -768,14 +783,16 @@ impl<M: Metrics> Builder<'_, M> {
                 self.reset_color(true);
             }
         } else {
-            let Some(c) = read_color(&mut p) else {
+            let Some((c, spot)) = read_color_or_spot(&mut p) else {
                 self.doc.diag(format!("bad colour in `color{}'", lossy(r)));
                 return;
             };
             // `color SPEC` (pdf_color_clear_stack, pdf_color_set): the
             // stack is emptied and its bottom entry is that colour.
             self.doc.colors.clear();
+            self.doc.color_spots.clear();
             self.doc.color_base = Some((c.clone(), c.clone()));
+            self.doc.color_base_spot = spot;
             self.set_colors(Some(c.clone()), Some(c));
             self.note_color_write();
         }
@@ -1125,6 +1142,10 @@ impl<M: Metrics> Builder<'_, M> {
                 match self.doc.colors.last_mut() {
                     Some(top) => *top = (f.clone(), s.clone()),
                     None => self.doc.color_base = Some((f.clone(), s.clone())),
+                }
+                match self.doc.color_spots.last_mut() {
+                    Some(top) => *top = None,
+                    None => self.doc.color_base_spot = None,
                 }
                 self.set_colors(Some(f), Some(s));
                 self.note_color_write();

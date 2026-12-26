@@ -505,6 +505,15 @@ struct ProjectCommandsMore: Commands {
                 .disabled(!PrintController.sourceEnabled(model))
                 .help(PrintController.sourceHelp(model))
         }
+        // File › Close (SwiftUI's `.saveItem` group holds the system Close):
+        // the menu item and ⌘W both close the active tab first (#3047);
+        // Close Window closes the window whatever tabs are open (⇧⌘W and
+        // ⌥⌘W are the Wrap Selection commands, so it has no key).
+        CommandGroup(replacing: .saveItem) {
+            Button("Close") { windows.closeCommand(in: NSApp.keyWindow) }
+                .keyboardShortcut("w")
+            Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
+        }
         CommandGroup(replacing: .appInfo) {
             // The standard About panel with the GPL source offer in its credits (AboutPanel.swift, #1806).
             Button("About FlashTeX") { AboutPanel.show() }

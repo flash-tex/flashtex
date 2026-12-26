@@ -1452,12 +1452,6 @@ impl Obs {
                 self.pages_so_far(),
                 line_barrier.as_ref().map(|b| b.0)
             );
-            if let Some((k, r)) = &line_barrier {
-                eprintln!(
-                    "[incr]   the line barrier: {r:?} after old page {:?}",
-                    self.old_page_of(g, *k)
-                );
-            }
         }
         // the C parts (OBJ-RENUMBER, `crate::objrows`: but for `avl`
         // entries of renumbered objects, put in by the jump)
@@ -1706,8 +1700,7 @@ impl Obs {
                                         })
                                         .collect();
                                     eprintln!(
-                                        "[incr]   touched after old page {:?}: rows {hit_rows:?}, keys {hit_keys:?}{}",
-                                        self.old_page_of(g, k),
+                                        "[incr]   touched there: rows {hit_rows:?}, keys {hit_keys:?}{}",
                                         if o.binary_search(&crate::objrows::POOL_BREAK).is_ok() {
                                             ", the pool boundary"
                                         } else {
@@ -1775,10 +1768,9 @@ impl Obs {
                             if self.debug {
                                 eprintln!(
                                     "[incr] page {}: shifted registers {:?}, first touched in the \
-                                     old run at {touch:?} (after old page {:?})",
+                                     old run at {touch:?}",
                                     self.pages_so_far(),
-                                    v,
-                                    touch.and_then(|k| self.old_page_of(g, k))
+                                    v
                                 );
                             }
                             self.reg_jump = Some(v);
@@ -2364,25 +2356,6 @@ impl Obs {
                     .find(|x| self.shifts.iter().any(|s| s.moves(x)))
                     .map(|x| (k, x.clone()))
             })
-    }
-
-    /// Debug output: how many of the old run's pages its checkpoint at
-    /// place `k` of `Globals::pending_lines` follows.
-    fn old_page_of(&self, g: &Globals, k: usize) -> Option<usize> {
-        let id = g.pending_lines().get(k)?.0;
-        let ids = g.pending_ids();
-        let at = ids.iter().position(|&i| i == id)?;
-        // the last page checkpoint at or before it
-        self.old_pages
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| {
-                p.ckpt
-                    .and_then(|c| ids.iter().position(|&i| i == c))
-                    .is_some_and(|j| j <= at)
-            })
-            .map(|(n, _)| n + 1)
-            .last()
     }
 
     /// Whether the old run's last page checkpoint (where `\end{document}`
@@ -5211,12 +5184,15 @@ pub struct Session {
     aux_appeared: bool,
     no_tests: bool,
     /// The pass about to run is one with no tests because an `.aux`
-    /// appeared (`no_tests`), outside an S₁ opened from disk, and its
-    /// compile's first (the tools' follow-up) or a user's compile's (the
-    /// pass after a provisional one): its restore keeps the old run while
-    /// that is small (`HOLD_SHARE`). A first compile's own next pass keeps
-    /// nothing, as before: the open does not pay for it (a 900-page
-    /// document's pass held 135 MB more).
+    /// appeared (`no_tests`), outside an S₁ opened from disk: the tools'
+    /// follow-up, a user's compile's pass after a provisional one, or a first
+    /// open's own next pass (in the app too, on Infinite Descent x2, the pass
+    /// from the anchor after the tools is a compile's second). Its restore
+    /// keeps the old run while that is small (`HOLD_SHARE`), so that a key
+    /// typed while it runs abandons it: on Infinite Descent x2 keys during
+    /// the open's next pass reached page 887 in 26 s (p50), 0.75 s with the
+    /// hold, which held 167 MB of the old run's 435 MB (every 8th page's
+    /// checkpoint) until the pass ended.
     hold_old: bool,
     /// The session as the running pass found it (`Before`).
     before_pass: Option<Before>,
@@ -5295,6 +5271,12 @@ pub struct Session {
     /// The fill (the pages before S₁, from S₀) is still to run, after the
     /// compile's passes (`more_passes`); and is running (`compile_pass`).
     s1_fill_due: bool,
+    /// Lane REOPEN-2: the open loaded the single S₁ beside a ladder none
+    /// of whose rungs held (`open_s1_or`'s fallback; `loaded_s1`).
+    s1_fallback_used: bool,
+    /// Lane REOPEN-2: the pages and checkpoints of the stored files the
+    /// open loaded (`loaded_s1`; the fills do not clear it).
+    s1_loaded: Vec<(usize, CheckpointId)>,
     s1_filling: bool,
     /// Lane REOPEN (an S₁ ladder, `host::s1::File::extends`): the rungs
     /// opened from disk, in page order (the last is `s1_open`), kept by
@@ -5456,6 +5438,8 @@ impl Session {
             force_cold: None,
             s1_open: None,
             s1_fill_due: false,
+            s1_fallback_used: false,
+            s1_loaded: Vec::new(),
             s1_filling: false,
             s1_rungs: vec![],
             s1_segments: vec![],
@@ -5707,6 +5691,7 @@ impl Session {
                     let fs = match (pick(f), fallback) {
                         (Ok(fs), _) => fs,
                         (Err(e), Some(p)) if p.is_file() => {
+                            self.s1_fallback_used = true;
                             let one = host::s1::File::read(&p.to_string_lossy()).map(|f| vec![f]);
                             pick(one).map_err(|e1| format!("{e}; the S1 beside it: {e1}"))?
                         }
@@ -5914,7 +5899,9 @@ impl Session {
         reads: Vec<Vec<FileRead>>,
         stop_at: Option<usize>,
     ) -> Result<usize, String> {
-        self.touched_from = 0;
+        // (lane REOPEN-2: the stored files hold the states loaded, which
+        // a save keeps until a run reaches them: `loaded_s1`)
+        self.touched_from = usize::MAX;
         let s0 = self.s0.as_ref().map(|s| s.id).ok_or("no S0")?;
         let last = fs.len().checked_sub(1).ok_or("no S1")?;
         let mut rungs: Vec<(CheckpointId, usize)> = Vec::with_capacity(fs.len());
@@ -5994,6 +5981,7 @@ impl Session {
             None => vec![(s0, Some(id))],
         };
         self.s1_rungs = rungs.iter().map(|r| r.0).collect();
+        self.s1_loaded = rungs.iter().map(|&(c, k)| (k, c)).collect();
         self.s1_fill_seg = None;
         self.s1_open = Some(id);
         self.s1_fill_due = true;
@@ -6009,25 +5997,98 @@ impl Session {
     /// after the start, that a full run provably reaches with what is on
     /// disk (see `host::s1`), with the pages before it. `s0_file` is the
     /// stored S₀ it extends. `Err` says why there is none.
+    /// With its page checkpoint and the font map table it names
+    /// (`host::s1::MapTable`, stored by the caller).
     pub fn prepare_s1(
         &mut self,
         viewport: usize,
         s0_file: &str,
-    ) -> Result<(usize, host::S0Image), String> {
+    ) -> Result<(usize, CheckpointId, host::S0Image, host::s1::MapTable), String> {
         self.prepare_s1_over(viewport, s0_file, None, false)
-            .map(|(k, _, img, _)| (k, img))
+            .map(|(k, id, img, _, map)| (k, id, img, map))
+    }
+
+    /// Lane REOPEN-2: the page count and checkpoint
+    /// [`prepare_s1`](Self::prepare_s1) would take for `viewport`, without
+    /// taking it (`Err`: why there is none), so that an idle save can keep
+    /// the S₁ it stored when that is the one.
+    pub fn s1_target(&mut self, viewport: usize) -> Result<(usize, CheckpointId), String> {
+        self.s1_candidate(viewport, None, false)
+            .map(|(k, id, _, _)| (k, id))
     }
 
     /// [`prepare_s1`](Self::prepare_s1), stored over the ladder's rung
     /// `base` (lane REOPEN: its checkpoint, pages and header as encoded)
     /// when given; with S₁'s checkpoint and header as encoded.
+    #[allow(clippy::type_complexity)]
     fn prepare_s1_over(
         &mut self,
         viewport: usize,
         s0_file: &str,
-        base: Option<(CheckpointId, usize, &[u8])>,
+        base: Option<(CheckpointId, usize, &[u8], bool)>,
         rung: bool,
-    ) -> Result<(usize, CheckpointId, host::S0Image, Vec<u8>), String> {
+    ) -> Result<
+        (
+            usize,
+            CheckpointId,
+            host::S0Image,
+            Vec<u8>,
+            host::s1::MapTable,
+        ),
+        String,
+    > {
+        let (k, id, reloc, lines) = self.s1_candidate(viewport, base.map(|b| b.0), rung)?;
+        let (s0_id, s0_key) = match self.s0.as_ref() {
+            Some(s) => (s.id, s.key.clone()),
+            None => return Err("no S0".into()),
+        };
+        let g = self.g.as_mut().ok_or("no engine")?;
+        let journal = self.journal.as_ref().ok_or("no journal")?;
+        let input = host::s1::Input {
+            s0_id,
+            s0_key: &s0_key,
+            s0_file,
+            id,
+            pages: k,
+            total: self.pages.len(),
+            frames: self.pages[..k]
+                .iter()
+                .map(|p| (p.frame, p.frame_len))
+                .collect(),
+            journal,
+            reloc,
+            clock: self.clock,
+            first_line: &self.first_line,
+            base: base.map(|(id, pages, head, side_over)| host::s1::RungBase {
+                id,
+                pages,
+                head,
+                side_over,
+            }),
+            lines,
+        };
+        // (a refusal holds for every earlier checkpoint too)
+        host::s1::prepare_with_head(g, input).map(|(img, hb, map)| (k, id, img, hb, map))
+    }
+
+    /// The page checkpoint [`prepare_s1_over`](Self::prepare_s1_over) takes
+    /// (over the rung whose checkpoint is `base`), with its corrections and,
+    /// for a rung, its interval's line journals.
+    #[allow(clippy::type_complexity)]
+    fn s1_candidate(
+        &mut self,
+        viewport: usize,
+        base: Option<CheckpointId>,
+        rung: bool,
+    ) -> Result<
+        (
+            usize,
+            CheckpointId,
+            host::s1::RelocParts,
+            Option<crate::lineshift::Rec>,
+        ),
+        String,
+    > {
         if self.paused.is_some() {
             return Err("a run is stopped".into());
         }
@@ -6049,8 +6110,8 @@ impl Session {
         if self.dirty().is_some() {
             return Err("the last run's inputs changed".into());
         }
-        let (s0_id, s0_key) = match self.s0.as_ref() {
-            Some(s) => (s.id, s.key.clone()),
+        let s0_id = match self.s0.as_ref() {
+            Some(s) => s.id,
             None => return Err("no S0".into()),
         };
         let g = self.g.as_mut().ok_or("no engine")?;
@@ -6123,7 +6184,7 @@ impl Session {
             // (a ladder's rung: its whole interval's line journals, from
             // the rung before or S₀, `host::s1::Input::lines`)
             let lines = match rung {
-                true => match g.lines_between(base.map_or(s0_id, |b| b.0), id) {
+                true => match g.lines_between(base.unwrap_or(s0_id), id) {
                     Some(l) => Some(l),
                     None => {
                         why = format!(
@@ -6134,27 +6195,7 @@ impl Session {
                 },
                 false => None,
             };
-            let journal = self.journal.as_ref().ok_or("no journal")?;
-            let input = host::s1::Input {
-                s0_id,
-                s0_key: &s0_key,
-                s0_file,
-                id,
-                pages: k,
-                total: self.pages.len(),
-                frames: self.pages[..k]
-                    .iter()
-                    .map(|p| (p.frame, p.frame_len))
-                    .collect(),
-                journal,
-                reloc,
-                clock: self.clock,
-                first_line: &self.first_line,
-                base: base.map(|(id, pages, head)| host::s1::RungBase { id, pages, head }),
-                lines,
-            };
-            // (a refusal holds for every earlier checkpoint too)
-            return host::s1::prepare_with_head(g, input).map(|(img, hb)| (k, id, img, hb));
+            return Ok((k, id, reloc, lines));
         }
         if kept == 0 {
             why = format!(
@@ -6190,6 +6231,24 @@ impl Session {
         std::mem::replace(&mut self.touched_from, usize::MAX)
     }
 
+    /// Lane REOPEN-2: the stored S₁ or ladder rungs the open loaded, each
+    /// as (pages before it, its checkpoint), in page order (empty: none).
+    /// Their files hold those states until a run reaches them
+    /// ([`take_touched_from`](Self::take_touched_from)).
+    pub fn loaded_s1(&self) -> Vec<(usize, CheckpointId)> {
+        if self.s1_fallback_used {
+            return vec![];
+        }
+        self.s1_loaded.clone()
+    }
+
+    /// Lane REOPEN-2: the page checkpoint after page `k` (`k` pages
+    /// shipped) in the run's history, if one is kept.
+    pub fn page_checkpoint(&self, k: usize) -> Option<CheckpointId> {
+        let id = self.pages.get(k.checked_sub(1)?)?.ckpt?;
+        (self.ck_pages.get(&id) == Some(&k) && self.is_live_checkpoint(id)).then_some(id)
+    }
+
     /// Lane REOPEN: whether checkpoint `id` is in the run's history (the
     /// live chain).
     pub fn is_live_checkpoint(&self, id: CheckpointId) -> bool {
@@ -6201,15 +6260,27 @@ impl Session {
     /// Lane REOPEN: a rung of the S₁ ladder (`host::s1::ladder_spacing`):
     /// [`prepare_s1`](Self::prepare_s1) for the newest page checkpoint at
     /// or before page `page`, stored over the rung `base` (its checkpoint,
-    /// pages and header as encoded: `None` for the first, stored over S₀);
-    /// with its checkpoint and header as encoded, for the next.
+    /// pages and header as encoded: `None` for the first, stored over S₀;
+    /// and whether its side table may be the base's
+    /// (`host::s1::RungBase::side_over`)); with its checkpoint and header
+    /// as encoded, for the next.
+    #[allow(clippy::type_complexity)]
     pub fn prepare_rung(
         &mut self,
         page: usize,
         s0_file: &str,
-        base: Option<(CheckpointId, usize, &[u8])>,
-    ) -> Result<(usize, CheckpointId, host::S0Image, Vec<u8>), String> {
-        if base.is_some_and(|(_, b, _)| page <= b) {
+        base: Option<(CheckpointId, usize, &[u8], bool)>,
+    ) -> Result<
+        (
+            usize,
+            CheckpointId,
+            host::S0Image,
+            Vec<u8>,
+            host::s1::MapTable,
+        ),
+        String,
+    > {
+        if base.is_some_and(|(_, b, _, _)| page <= b) {
             return Err(format!("page {page} is not after the rung before"));
         }
         self.prepare_s1_over(page + S1_MARGIN, s0_file, base, true)
@@ -7432,7 +7503,13 @@ impl Session {
         self.base_redo.clear();
         self.pass = rep.passes.max(1) + 1;
         self.pass_user = false;
+        // (lane REOPEN-2: a fill typesets again what the stored files say,
+        // no edit in it: it leaves every page's state as it was, the
+        // stored rungs' too, which a save then keeps; an edit's pass
+        // says where it restarted itself)
+        let touched = self.touched_from;
         let p = self.compile_pass(Instant::now(), None);
+        self.touched_from = touched;
         self.s1_filling = false;
         let p = p?;
         rep.passes += 1;
@@ -7952,8 +8029,7 @@ impl Session {
         // would fail -- at up to ~50 ms each, a second of a 1,000-page pass.
         self.no_tests =
             self.aux_appeared && Some(r) == self.s0.as_ref().map(|s| s.id) && patch.is_none();
-        self.hold_old =
-            self.no_tests && self.s1_open.is_none() && (self.pass == 1 || self.pass_user);
+        self.hold_old = self.no_tests && self.s1_open.is_none();
         // S₁ opened from disk (lane COLD-OPEN): the history between S₀ and S₁
         // is not this process's, and S₀ is the only checkpoint before S₁. A
         // restart at S₀ runs from it keeping nothing of the old run (as a
@@ -9840,8 +9916,9 @@ impl Session {
         system::record_reads_into(self.journal.clone());
         let busy_restore = crate::busy::enter(crate::busy::Part::Restore);
         // A pass that cannot converge (`no_tests`: an `.aux` appeared, a
-        // first compile's next pass) keeps nothing of the old run's future:
-        // holding it next to the new run's would hold two runs' undo logs
+        // first compile's next pass) does not keep the whole of the old
+        // run's future: holding it next to the new run's would hold two
+        // runs' undo logs
         // (on a 1,072-page book 2 x 807 MB, over the budget, and `thin`
         // merging the new run's: +4 % instructions, +320 MB peak RSS).
         // Without it the pass is a run with no complete run behind it, as
@@ -9849,9 +9926,10 @@ impl Session {
         // it, and what the files it truncates held is what the last complete
         // run left (`guard_every_output`).
         //
-        // The exception (DESIGN.md §5.4, the tools' follow-up after a first
-        // open): when the old run's future is small (`HOLD_SHARE`), the pass
-        // keeps it, so that a user's edit typed while it runs abandons it
+        // The exception (DESIGN.md §5.4, a first open's next pass and the
+        // tools' follow-up, `hold_old`): as much of the old run's future as a
+        // share of the budget holds (`HOLD_SHARE`, `hold_bounded`) stays, so
+        // that a user's edit typed while it runs abandons it
         // (`abandon_paused`: the complete run back whole, then a provisional
         // pass at the edit) instead of settling it, which left the edit's
         // compile only this pass's pages to restart from, and re-typesetting
@@ -9861,7 +9939,16 @@ impl Session {
         // settle (newer work the hold cannot serve).
         // (not where keeping it would fail the restore: an output of the old
         // run's that another program changed, `restore`'s check)
-        let hold = std::mem::take(&mut self.hold_old) && !g.later_outputs_changed(r);
+        let hold = std::mem::take(&mut self.hold_old)
+            && match g.later_outputs_changed(r) {
+                None => true,
+                Some(why) => {
+                    if self.opts.debug {
+                        eprintln!("[incr] hold the old run: no, {why}");
+                    }
+                    false
+                }
+            };
         let restored = if self.no_tests && hold {
             system::guard_every_output(true);
             // (not thinned behind the pass, `Obs::thin_pending`: its merges
