@@ -79,8 +79,10 @@ impl Session {
         self.pass_user = false;
         self.revalidated_to = None;
         self.attend_to = Some(to);
-        // Newer work stops it, and so does going past `to` without
-        // converging, which only a barrier there can cause.
+        // Newer work stops it while the complete run can come back, and so
+        // does going past `to` without converging: a barrier later in the
+        // document (a command, a clock read) keeps it from that
+        // (`Obs::keep_old`).
         let most = to - from + 1;
         let s2 = stop.clone();
         let callbacks = (
@@ -92,25 +94,30 @@ impl Session {
         );
         system::missfont_run_starts();
         crate::pdftex::take_garbage_read();
-        let rep = self.incremental(t0, r, vec![], vec![], None, 0.0, None, vec![], false, None);
+        let mut rep = self.incremental(t0, r, vec![], vec![], None, 0.0, None, vec![], false, None);
+        // The complete run cannot come back (another program wrote a file
+        // of this one's meanwhile): settled, as before a compile, this one
+        // would stand for the document with its later pages missing.
+        if rep.as_ref().is_ok_and(|r| r.paused) && !self.can_abandon() {
+            self.preempt = None;
+            rep = self.finish();
+        }
         (self.preempt, self.cancel, self.painted, self.progress) = callbacks;
         self.attend_to = None;
         let rep = rep?;
         if rep.paused {
-            let how = self.abandon_paused(false)?;
+            self.abandon_paused(false)?;
             // The complete run is back whole, and no client was sent
             // anything of the abandoned one: nothing to ship again.
-            if how == "abandoned" {
-                self.reemit_from = None;
-                self.reemit_pages = 0;
-                (
-                    self.last_restart,
-                    self.next_edits,
-                    self.revalidated_to,
-                    self.fixed_inputs,
-                    self.fixed_created,
-                ) = kept;
-            }
+            self.reemit_from = None;
+            self.reemit_pages = 0;
+            (
+                self.last_restart,
+                self.next_edits,
+                self.revalidated_to,
+                self.fixed_inputs,
+                self.fixed_created,
+            ) = kept;
             if !stop() {
                 self.attended = Some(r);
             }

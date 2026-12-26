@@ -13933,13 +13933,16 @@ fn attending_a_file_shorter_than_a_page_prepares_it() {
     attend_edit(&e, &mut h, &dir, &text, "the first key in the short file");
 }
 
-/// `attend` where RECONVERGE (#2834) meets it. `\pdfelapsedtime` on page 20
-/// is a barrier of every run before it, also of one that repeats page 9 with
-/// nothing changed: going on past it as a compile does would set page 20
-/// again with another time, in a document nobody edited. `attend` stops there
-/// and leaves the complete run as it was. Then a key at the place, one past
-/// the barrier, and edits that converge again after a barrier, each behind a
-/// notice of its place (also one stopped on the way): all equal scratch runs.
+/// `attend` leaves the document as it was wherever it is stopped, also with a
+/// barrier behind the place: a clock read or a command on page 20, which every
+/// run before it must do again, one that repeats page 9 with nothing changed
+/// too. It joined the old run up to the barrier, went on live from there and
+/// was stopped with the old run gone: 22 of 30 pages, and the next compile
+/// said "unchanged". Stopped while `\end{document}` ran again, after the last
+/// convergence, it left the PDF and the log cut short, barrier or not. Then a
+/// key at the place, one past the barrier, and edits that converge again after
+/// a barrier (RECONVERGE, #2834), each behind a notice of its place (also one
+/// stopped on the way): all equal scratch runs.
 #[test]
 fn attending_before_a_barrier_changes_nothing() {
     let Some(e) = env() else {
@@ -13990,34 +13993,59 @@ fn attending_before_a_barrier_changes_nothing() {
         r
     };
     let page = |p: usize| -> String { format!("Page {p} of the document") };
-    let timed = |shown: bool, key: usize| -> String {
+    let text = |late: &str, key: usize| -> String {
         let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
         for p in 1..=30 {
             let x = if p == key { "x" } else { "" };
             s += &format!("{}{x}, with a word or two more.\n\n", page(p));
-            if p == 20 && shown {
-                s += "Time \\the\\pdfelapsedtime.\n\n";
-            } else if p == 20 {
-                s += "\\ifnum\\pdfelapsedtime<0 Never.\\fi\n\n";
+            if p == 20 {
+                s += late;
             }
             s += "\\newpage\n";
         }
         s + "\\end{document}\n"
     };
-    for shown in [true, false] {
-        let doc = timed(shown, 0);
-        let (mut h, dir) = host(&format!("attend-barrier-{shown}"), &doc);
+    for (kind, late) in [
+        ("none", ""),
+        ("time", "Time \\the\\pdfelapsedtime.\n\n"),
+        ("clock", "\\ifnum\\pdfelapsedtime<0 Never.\\fi\n\n"),
+        ("command", "\\immediate\\write18{kpsewhich article.cls}\n\n"),
+    ] {
+        let doc = text(late, 0);
+        let (mut h, dir) = host(&format!("attend-barrier-{kind}"), &doc);
         let at = |p: usize| doc.find(&page(p)).unwrap() + page(p).len();
-        for k in [0, 2] {
-            let r = notice(&mut h, &dir, at(9), k, "the time later");
-            assert!(r.contains("Stopped"), "stop {k}: {r}");
-        }
-        if !shown {
-            for p in [9, 25, 9] {
-                notice(&mut h, &dir, at(p), 0, "the time, not shown");
-                let what = format!("a key on page {p}");
-                compile_and_check(&e, &mut h, &dir, &[("doc.tex", &timed(false, p))], &what);
+        // (stopped at each of its questions in turn, until it asks no more)
+        let (mut stops, mut k) = (0, 1);
+        loop {
+            // the cursor away from the place, or there is nothing to do
+            for key in [28, 0] {
+                std::fs::write(dir.join("doc.tex"), text(late, key)).unwrap();
+                h.cmd("compile");
             }
+            let what = format!("{kind}, stop {k}");
+            let r = notice(&mut h, &dir, at(9), k, &what);
+            let after = h.cmd("compile");
+            assert_eq!(field(&after, "mode"), "\"unchanged\"", "{what}: {after}");
+            if r.contains("Prepared") {
+                break;
+            }
+            assert!(r.contains("Stopped"), "{what}: {r}");
+            stops += 1;
+            // (past a barrier it always stops: at its own limit)
+            if k > 60 {
+                break;
+            }
+            k += 1;
+        }
+        assert_eq!(k > 60, late != "", "{kind}: {stops} stops");
+        assert!(stops > 5, "{kind}: {stops} stops");
+        if kind == "time" {
+            continue; // (another time in every run)
+        }
+        for p in [9, 25, 9] {
+            notice(&mut h, &dir, at(p), 0, kind);
+            let what = format!("{kind}: a key on page {p}");
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &text(late, p))], &what);
         }
     }
     for index in [true, false] {

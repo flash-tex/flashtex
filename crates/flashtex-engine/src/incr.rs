@@ -827,6 +827,9 @@ struct Obs {
     /// here on held segment checkpoints are taken near the cursor only
     /// (`take_held_segment`).
     edit_out: bool,
+    /// `Session::attend`'s run: it may give the old run up only for its
+    /// whole future, never up to a barrier (`test`).
+    keep_old: bool,
     /// `take_held_segment` took a held segment checkpoint because newer
     /// work stops the run there (`preempt_now`, which consumes the news):
     /// `on_checkpoint` stops at it.
@@ -1864,6 +1867,14 @@ impl Obs {
                 }
             }
             r => r,
+        };
+        // (going on live from the barrier, this run could be stopped with the
+        // old one gone: `attend` has no compile behind it to complete it)
+        let r = match rerun_from {
+            Some(m) if self.keep_old && r.is_ok() => {
+                Err(format!("a barrier after {m}: the old run is kept"))
+            }
+            _ => r,
         };
         // (the old run's pages from here to its end are kept, and its
         // states are this run's: lane REVIEW)
@@ -10076,6 +10087,7 @@ impl Session {
             protect_edit: false,
             first_incremental: false,
             edit_out: false,
+            keep_old: false,
             held_stop: false,
             ticks: 0,
             thin_at: 31,
@@ -10671,6 +10683,7 @@ impl Session {
             obs.edit_out = true;
             obs.skipped_unchanged = true;
             obs.next_test = to;
+            obs.keep_old = true;
         }
         g.checkpoint_every_shipout(true);
         g.layer().timed_s = self.opts.timed_s;
@@ -11077,8 +11090,6 @@ impl Session {
             || obs.test_only.is_some()
             || self.unfinished
             || !paged
-            // (`Session::attend` prepares a page or two, nothing past them)
-            || self.attend_to.is_some()
             // (an edit whose place is not known: `reconverge_from` places
             // the old run's positions past it)
             || obs.edits.iter().any(|e| e.old_mid >= u64::MAX / 4 || e.new_mid >= u64::MAX / 4)
@@ -11869,7 +11880,10 @@ impl Session {
             });
             // (after an unfinished old run -- a preempted one kept by
             // `settle_paused` -- this is the rest of the document)
-            o2.preempt = self.preempt.clone();
+            // (not `attend`'s: the old run is this one now, there is none to
+            // go back to and no compile behind it, so it goes to the end)
+            let stops = self.attend_to.is_none();
+            o2.preempt = self.preempt.clone().filter(|_| stops);
             o2.cancel = self.cancel.clone();
             let g = self.g.as_mut().unwrap();
             g.layer().timed_at_objects = o2.in_end;
