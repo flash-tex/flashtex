@@ -1780,6 +1780,11 @@ impl Engine {
                         "revalidated".to_string(),
                         rep.revalidated.map(Json::Bool).unwrap_or(Json::Null),
                     ),
+                    // ... compared after the run, the edited page sent before
+                    (
+                        "revalidated_after".to_string(),
+                        Json::Bool(rep.revalidated_after),
+                    ),
                     // ... in the middle of the main file's line (`crate::midline`)
                     (
                         "restart_midline".to_string(),

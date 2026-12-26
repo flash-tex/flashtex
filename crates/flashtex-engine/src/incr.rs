@@ -7481,7 +7481,7 @@ impl Session {
                 let mut pr = (*o).clone();
                 pr.alone = true;
                 // (as the run that is complete now left them)
-                if let (Some(j), Some(g)) = (self.journal.as_ref(), self.g.as_ref()) {
+                if let (Some(j), Some(g)) = (self.journal.as_ref(), self.g.as_mut()) {
                     pr.p0 = g.record_of(p0)?;
                     let (a, b) = (pr.p0.reads, g.record_of(o.p1)?.reads);
                     let cut = |x: usize, y: usize, n: usize| x.min(n)..y.min(n);
