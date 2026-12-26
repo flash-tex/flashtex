@@ -1224,10 +1224,20 @@ impl Engine {
                     .find(|f| f.path == p)
                     .and_then(|f| f.content.clone())
             });
+            // (`\filemoddate`'s read since S₀: the time changing alone changes
+            // it, as an edit after all of the file, which that whole read has
+            // consumed; the pdfTeX engine's `changes` likewise)
+            let moved = || {
+                j.files[s0.reads.0.min(j.files.len())..].iter().any(|f| {
+                    f.path == p
+                        && f.stamp
+                            .is_some_and(|t| flashtex_engine::system::mtime_secs(p) != Some(t))
+                })
+            };
             let change = match old {
                 // the user's file: where it changed
                 Some(old) => match now.get(p) {
-                    Some(new) if new[..] == old[..] => None,
+                    Some(new) if new[..] == old[..] => moved().then_some(Some(old.len() as u64)),
                     Some(new) => Some(Some(common_prefix(&old, new) as u64)),
                     None => Some(None),
                 },
@@ -1237,7 +1247,7 @@ impl Engine {
                     let f = j.files.iter().find(|f| f.path == p)?;
                     let same = StatSig::of(p).is_some_and(|s| s == f.stat)
                         || flashtex_engine::hashcache::hash_file(p).ok() == Some(f.hash);
-                    (!same).then_some(None)
+                    (!same || moved()).then_some(None)
                 }
             };
             if let Some(c) = change {

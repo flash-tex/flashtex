@@ -1208,3 +1208,25 @@ fn a_body_font_found_by_name_rewritten_in_place() {
     ];
     check("body-font", &steps);
 }
+
+/// `\filemoddate` of a file in the body (lane incr-audit-2): the file is
+/// saved again with the same bytes, so only its modification time changed.
+/// A run from scratch prints the new time; the restart point was the newest
+/// page checkpoint, as with nothing changed (the journal's reads compared
+/// by content only), and the page printed the old time.
+#[test]
+fn a_file_modification_date_read_in_the_body() {
+    let doc = format!(
+        "\\documentclass{{article}}\n\\begin{{document}}\n\\section{{One}}\n{}Dated \\filemoddate{{data.txt}}.\n{}\\section{{Two}}\n{}See this.\n\\end{{document}}\n",
+        filler("A", 4),
+        filler("B", 8),
+        filler("C", 8),
+    );
+    let steps = vec![
+        step(vec![w("main.tex", &doc), w("data.txt", "the same\n")]),
+        step(vec![w("data.txt", "the same\n")]),
+        step(vec![w("main.tex", doc.replace("See this", "See that"))]),
+        step(vec![w("data.txt", "the same\n")]),
+    ];
+    check("moddate", &steps);
+}
