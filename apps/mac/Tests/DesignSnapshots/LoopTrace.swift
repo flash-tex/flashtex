@@ -2,7 +2,8 @@
 import AppKit
 
 enum LoopTrace {
-    nonisolated(unsafe) static var asks: [(ObjectIdentifier, NSView)] = []
+    nonisolated(unsafe) static var asks = [ObjectIdentifier?](repeating: nil, count: 2000) // identifiers only: keeping a view here would keep one that is being freed
+    nonisolated(unsafe) static var askCount = 0
     nonisolated(unsafe) static var frames: [String] = []
     nonisolated(unsafe) static var dumping = false
 
@@ -20,7 +21,7 @@ enum LoopTrace {
             typealias F = @convention(c) (NSView, Selector, Bool) -> Void
             let old = unsafeBitCast(method_getImplementation(m), to: F.self)
             let block: @convention(block) (NSView, Bool) -> Void = { v, on in
-                if on, !dumping { asks.append((ObjectIdentifier(v), v)); if asks.count > 3000 { asks.removeFirst(1500) } }
+                if on, !dumping { asks[askCount % 2000] = ObjectIdentifier(v); askCount += 1 }
                 old(v, ask, on)
             }
             method_setImplementation(m, imp_implementationWithBlock(block))
@@ -43,10 +44,13 @@ enum LoopTrace {
     static func dump() {
         guard !dumping else { return }
         dumping = true
-        var n: [ObjectIdentifier: (Int, NSView)] = [:]
-        for (id, v) in asks.suffix(1500) { n[id, default: (0, v)].0 += 1 }
-        say("top askers of the last \(min(asks.count, 1500))")
-        for (_, e) in n.sorted(by: { $0.value.0 > $1.value.0 }).prefix(14) { say("  \(e.0)x \(chain(e.1))") }
+        var live: [ObjectIdentifier: NSView] = [:]
+        func walk(_ v: NSView) { live[ObjectIdentifier(v)] = v; v.subviews.forEach(walk) }
+        for w in NSApplication.shared.windows { if let c = w.contentView { walk(c.superview ?? c) } }
+        var n: [ObjectIdentifier: Int] = [:]
+        for id in asks { if let id { n[id, default: 0] += 1 } }
+        say("top askers of the last \(min(askCount, 2000)), \(askCount) in all")
+        for (id, c) in n.sorted(by: { $0.value > $1.value }).prefix(14) { say("  \(c)x \(live[id].map(chain) ?? "a view no longer in a window")") }
         say("last size changes"); for f in frames.suffix(90) { say("  " + f) }
     }
 }
