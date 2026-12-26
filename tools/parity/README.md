@@ -128,7 +128,12 @@ Expected data comes only from the oracle pdfTeX (`--oracle-pdftex`, default
 `/Library/TeX/texbin/pdftex`; the run warns if it isn't 1.40.29). It is never
 compared against the committed references, which include TeX Live 2025
 builds. The oracle run is cached under `<cache>/pt-oracle/`, keyed by the
-source-tree hash, the pdfTeX version and the capture settings. The
+source-tree hash, the pdfTeX version, the TeX Live installation (its root
+and the sha256 of its `texlive.tlpdb`: `tiers.oracle_installation`) and the
+capture settings. Every TeX Live 2026 tree prints the same version, and a
+traced log names each input by its tree's path, so without the installation
+in the key a run of another tree on the same host poisoned the board's
+entries (#2904: fixtures P-T1 0/88). The
 normalised log is stored gzipped. `--pt pt2` skips the traced pass;
 `--pt off` skips both tiers.
 
