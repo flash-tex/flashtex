@@ -79,11 +79,16 @@ extension ShellModel {
         navigationNote = "Selected \\begin{\(pair.name)}…\\end{\(pair.name)}" + (pair.end == nil ? " (unclosed)" : "") + " (lines \(lines)–\(end))."
     }
 
+    /// The Wrap sheets show the text they are about to change.
+    func presentWrapInEnvironment() { revealEditor(); editorNavigation.wrapShown = true }
+    func presentWrapInCommand() { revealEditor(); editorNavigation.wrapCommandShown = true }
+
     /// ⌘⇧W: wrap the selection in `env` — one undoable edit through the
     /// pending-edit path, then the caret at the body start.
     func wrapSelection(inEnvironment env: String) {
         let name = env.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty, name.allSatisfy({ $0.isLetter || $0 == "*" }) else { navigationNote = "“\(env)” is not an environment name."; return }
+        guard caretIsOnScreen() else { return }
         let text = activeText as NSString
         let sel = NSRange(location: min(caretUTF16, text.length), length: min(caretLengthUTF16, text.length - min(caretUTF16, text.length)))
         let wrap = EditorNavigation.wrap(selection: sel, in: text, environment: name, indentUnit: EditorPreferences.shared.indentString,
@@ -127,6 +132,7 @@ extension ShellModel {
         var name = command.trimmingCharacters(in: .whitespaces)
         if name.hasPrefix("\\") { name.removeFirst() }
         guard !name.isEmpty, name.allSatisfy({ $0.isLetter || $0 == "*" }) else { navigationNote = "“\(command)” is not a command name."; return }
+        guard caretIsOnScreen() else { return }
         let text = activeText as NSString
         let sel = NSRange(location: min(caretUTF16, text.length), length: min(caretLengthUTF16, text.length - min(caretUTF16, text.length)))
         let wrap = EditorNavigation.wrap(selection: sel, in: text, command: name)
@@ -144,6 +150,7 @@ extension ShellModel {
     /// On a citation key (a cite command's key, a `\bibitem` or a `.bib`
     /// entry) the citation rename sheet opens instead (ShellModel+ProjectEdits.swift).
     func presentRenameSymbol() {
+        revealEditor()
         if let cite = citationKeyAtCaret() { citationRename.present(key: cite.key); return }
         let text = activeText as NSString
         guard let symbol = EditorNavigation.symbol(at: min(caretUTF16, text.length), in: text) else {
@@ -474,7 +481,7 @@ extension ShellModel {
             caretUTF16 = saved.caret
             caretLengthUTF16 = saved.length
             if let sel = saved.selection {
-                selection = .init(path: sel.path, nsRange: sel.nsRange, token: (selection?.token ?? 0) + 1)
+                selection = .init(path: sel.path, nsRange: sel.nsRange, token: (selection?.token ?? 0) + 1, passive: true)
             }
         }
     }

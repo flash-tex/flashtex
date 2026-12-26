@@ -20,6 +20,10 @@ final class ShellModel {
         /// sync, a restored tab): with vim on it leaves a caret at its start
         /// in NORMAL mode, not a VISUAL selection that `u` would lowercase (#2718).
         var selects = false
+        /// The app put the caret there by itself (a restored tab, Esc back
+        /// from a sheet): a hidden editor stays hidden. Every other selection
+        /// is a jump the user asked for, and shows the text (EditorVisibility.swift).
+        var passive = false
     }
 
     var documents: [RuntimeV1.Document] = [] {
@@ -58,7 +62,9 @@ final class ShellModel {
     @ObservationIgnored var diagnosticAnnouncements: [String] = []
     var fixtureURL: URL?
     var loadError: String?
-    var selection: Selection?
+    var selection: Selection? {
+        didSet { if let selection, !selection.passive { revealEditor() } } // EditorVisibility.swift
+    }
     var navigationNote: String?
     /// Why the last mode switch (ProjectMode.swift) was not made: shown as an
     /// alert, so a refusal is never silent.
@@ -77,6 +83,8 @@ final class ShellModel {
     /// which column the narrow window shows.
     var narrowLayout = false
     var narrowPreviewShown = false
+    /// The window's editor and preview columns (WorkspaceSplitPane), for `revealEditor()`.
+    @ObservationIgnored weak var editorColumn: EditorPreviewSplitViewController?
     var problemsSeverityFilter: RuntimeV1.Severity?
     var commandPaletteShown = false
     /// Rename Symbol / Wrap in Environment / Go to Symbol / Go to Line sheets (ShellModel+EditorNavigation.swift).
@@ -201,7 +209,9 @@ final class ShellModel {
     var anchor: InsertionAnchor?
     var proposals: [RuntimeV1.CaptureProposal] = []
     var reviewing: RuntimeV1.CaptureProposal?
-    var pendingEdit: PendingEdit?
+    var pendingEdit: PendingEdit? {
+        didSet { if let pendingEdit, pendingEdit.showsEditor { revealEditor() } } // EditorVisibility.swift
+    }
     /// Tokens only ever grow: the editor remembers the last token it consumed,
     /// so a token that restarted at 1 after `pendingEdit` was cleared (an
     /// applied or refused edit) would never be applied.
