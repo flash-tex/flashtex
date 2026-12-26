@@ -827,8 +827,10 @@ pub type Preempt = std::rc::Rc<dyn Fn(usize, usize) -> bool>;
 pub type Painted = std::rc::Rc<dyn Fn() -> bool>;
 
 /// `Session::set_kept_pages`'s check: the pages before the last stored
-/// checkpoint loaded, and the hash of their frames.
-pub type KeptPages = Box<dyn FnMut(usize, [u64; 2]) -> bool>;
+/// checkpoint loaded, the hash of their frames, and the engine holding
+/// that checkpoint's state (whose writer makes the kept pages' font keys
+/// again, `Globals::dl_fonts_hold`).
+pub type KeptPages = Box<dyn FnMut(usize, [u64; 2], &mut Globals) -> bool>;
 
 /// A heartbeat: (pass, pages the run shipped, the engine's state to read
 /// the file it is in from), at every page and segment checkpoint (the
@@ -6098,8 +6100,8 @@ impl Session {
         // page checkpoint at every page, which the first keystroke restarts
         // at, `host::s1::LADDER_FILLS_BELOW`; a page they ship as it was
         // kept is not sent again)
-        if let Some(mut k) = self.kept_pages.take() {
-            self.s1_kept_shown = ladder && k(n, frames);
+        if let (Some(mut k), Some(g)) = (self.kept_pages.take(), self.g.as_deref_mut()) {
+            self.s1_kept_shown = ladder && k(n, frames, g);
             if self.s1_kept_shown && f.head.total as usize >= host::s1::ladder_fills_below() {
                 self.s1_segments.clear();
                 self.s1_fill_due = false;
@@ -7139,7 +7141,7 @@ impl Session {
         // directories outside the document as the watches vouch for them)
         // (and the display list's font keys kept from before, as they vouch
         // for what those were made from, for this compile only)
-        let _fonts = {
+        let fonts = {
             let _check = crate::fswatch::check();
             system::refresh_disk_dirs();
             crate::displaylist::compile_scope()
@@ -7164,6 +7166,16 @@ impl Session {
             self.day = crate::pdftex::utils::calendar_day(now.0);
             crate::pdftex::utils::pin_clock(Some(now));
             self.force_cold = Some("a new day: the clock moved on".into());
+        }
+        // A font program the shipped pages were drawn with changed (lane
+        // INCR-AUDIT-3): their font keys are stale, also before where this
+        // compile would restart, so it runs from the format.
+        if let Some(why) = fonts.font_changed() {
+            if self.paused.is_some() {
+                self.abandon_paused(false)?;
+                day_stop = true;
+            }
+            self.force_cold = Some(why.to_string());
         }
         let i0 = crate::os::thread_counts();
         let f0 = crate::os::events();

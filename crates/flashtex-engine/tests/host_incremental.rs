@@ -2810,6 +2810,66 @@ fn a_font_program_that_changes_gives_its_pages_their_new_key() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane INCR-AUDIT-3: a font program found anew (a `cmr10.pfb` put beside
+/// the document, which kpathsea finds before TeX Live's) changes the key of
+/// every page drawn in that font, also the pages before where the next
+/// compile restarts, which it does not ship again: those kept the old
+/// program's key, where a scratch compile gives them the new one.
+#[test]
+fn a_font_program_found_anew_gives_every_page_its_new_key() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let Some(cmr12) = Command::new("kpsewhich")
+        .arg("cmr12.pfb")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|p| !p.is_empty())
+    else {
+        common::no_texlive();
+        return;
+    };
+    let base = common::fresh_dir("flashtex-host-fontanew");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    for d in [&proj, &out] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let main = "main.tex";
+    std::fs::write(proj.join(main), article(6)).unwrap();
+    let host = start_host("fa");
+    let scratch = start_host("fas");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, main));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    assert!(view.count > 2, "too few pages: {}", view.count);
+    std::fs::copy(&cmr12, proj.join("cmr10.pfb")).unwrap();
+    id += 1;
+    compile(&mut c, &mut view, &req(id, &proj, &out, main));
+    let (p2, o2) = snapshot(&base, &proj, &out, "f0");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        main,
+        "after the font program was found anew",
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Lane FIND-PHASE: the document's own files, read relative to its
 /// directory (`\input{chap/sec/body}`), are watched like TeX Live's
 /// (`fswatch`), so that a keystroke does not `stat` and open each of them
@@ -7780,6 +7840,72 @@ fn a_reopen_sends_the_kept_pages_and_runs_no_fills() {
     let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
     assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
     assert!(log == log0, "the log differs from a scratch compile's");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Lane INCR-AUDIT-3: a kept page names its fonts by keys the display-list
+/// writer made from the font files when the page shipped, and no stored
+/// checkpoint's key covers those files (pdfTeX reads a Type 1 font's file
+/// only as the PDF ends). A reopen after another program for a font is
+/// found (here a `cmr10.pfb` put beside the document, which kpathsea finds
+/// before TeX Live's) showed the kept pages with the old program's key as
+/// current, where a scratch compile draws them with the new one.
+#[test]
+fn a_reopen_does_not_keep_pages_whose_font_file_changed() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let Some(cmr12) = Command::new("kpsewhich")
+        .arg("cmr12.pfb")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|p| !p.is_empty())
+    else {
+        common::no_texlive();
+        return;
+    };
+    let base = common::fresh_dir("flashtex-host-s1kfont");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store_env(&proj, &out, &cache, "s1kfa", &[("FLASHTEX_S1_LADDER", "3")]);
+    // another program for the body font, found first
+    std::fs::copy(&cmr12, proj.join("cmr10.pfb")).unwrap();
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+    ];
+    let host = start_host_env("s1kfb", &env);
+    let scratch = start_host("s1kfs");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut r = req(1, &proj, &out, "main.tex");
+    r.viewport = Some(S1_VIEW);
+    let o = compile(&mut c, &mut view, &r);
+    assert!(o.done.get("s1_error").is_none(), "{}", o.done);
+    assert!(
+        o.done.int_field("s1_pages").is_some(),
+        "no ladder loaded: {}",
+        o.done
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "f0");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the reopen after the font file changed",
+    );
+    let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }
 
