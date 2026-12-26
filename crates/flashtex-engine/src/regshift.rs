@@ -888,7 +888,6 @@ pub type DigitSpan = (usize, usize, Vec<(i32, i32)>);
 /// the shifts change, the records it lives in (the first and last of a run
 /// of records that hold it) and its digits' nodes with their tokens in the
 /// new numbering.
-
 pub fn digit_spans(recs: &[Rec], shifts: &[Shift]) -> Vec<DigitSpan> {
     let holds = |r: &Rec, t: &Taint| {
         r.taints
