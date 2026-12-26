@@ -7914,6 +7914,12 @@ impl Session {
         if let Some(why) = self.force_cold.take() {
             return self.cold(t0, stop_at, Some(why));
         }
+        // The disk refused an output of the last run (a full disk): what
+        // it left follows from no input, so no state of it is restored, and
+        // a compile with nothing changed runs again (#1612)
+        if let Some(why) = system::take_output_refused() {
+            return self.cold(t0, stop_at, Some(why));
+        }
         // #2291 (Commander ruling): with `-recorder` every pass runs from the
         // format, so its `.fls` lists every file a from-scratch run opens
         if system::run().recorder {
