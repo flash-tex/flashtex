@@ -1228,8 +1228,18 @@ pub fn ladder_head(s1: &std::path::Path, page: usize) -> Result<Vec<u8>, String>
         let mut n = [0u8; 8];
         f.read_exact(&mut n)
             .map_err(|e| format!("{}: {e}", p.display()))?;
-        let hlen = u64::from_le_bytes(n) as usize;
-        let mut buf = vec![0u8; hlen];
+        let hlen = u64::from_le_bytes(n);
+        // (a header longer than its file is no rung's: a damaged or foreign
+        // file's first word must not size the buffer, `read_over` checks
+        // the same against its mapping)
+        let flen = f
+            .metadata()
+            .map_err(|e| format!("{}: {e}", p.display()))?
+            .len();
+        if hlen > flen.saturating_sub(8) {
+            return Err(format!("{}: truncated", p.display()));
+        }
+        let mut buf = vec![0u8; hlen as usize];
         f.read_exact(&mut buf)
             .map_err(|e| format!("{}: {e}", p.display()))?;
         let mut r = Reader::new(&buf);
@@ -1859,5 +1869,24 @@ mod delta_tests {
         }
         assert_eq!(undelta(b"", &delta(b"", b"abc")).unwrap(), b"abc");
         assert_eq!(undelta(b"abc", &delta(b"abc", b"")).unwrap(), b"");
+    }
+
+    /// A rung file whose first word is not a header length its file can
+    /// hold is refused, not used to size a buffer (lane pr-review-3: a
+    /// damaged or foreign file at a rung's name made the host's idle save
+    /// panic with a capacity overflow, `ladder_head`).
+    #[test]
+    fn a_rung_file_with_a_huge_header_length_is_refused() {
+        let dir =
+            std::env::temp_dir().join(format!("flashtex-s1-ladder-head-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s1 = dir.join("doc.s1");
+        let mut bytes = u64::MAX.to_le_bytes().to_vec();
+        bytes.extend_from_slice(b"not a rung");
+        std::fs::write(super::rung_path(&s1, 5), &bytes).unwrap();
+        let r = super::ladder_head(&s1, 5);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(r.is_err(), "{r:?}");
     }
 }
