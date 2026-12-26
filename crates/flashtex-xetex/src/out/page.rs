@@ -703,6 +703,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             cur.tell_colors(Col(f), Col(s));
         }
         b.doc.pst.begin_page();
+        b.doc.tpic.begin_page();
         b.run(bytes)?;
         b.doc.pst.end_page();
         // An annotation still open at the end of the page breaks here and

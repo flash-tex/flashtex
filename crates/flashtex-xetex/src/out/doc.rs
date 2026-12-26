@@ -655,6 +655,8 @@ pub struct Doc {
     pub dev_fonts: std::collections::HashSet<DevFont>,
     /// spc_dvips.c's PSTricks state.
     pub pst: super::pst::State,
+    /// spc_tpic.c's state.
+    pub tpic: super::tpic::State,
     /// specials.c's `pt_fixee`: the points `x:` transformations fix, a
     /// stack `x:gsave` and `x:grestore` push and pop (empty: (0, 0)).
     pub fixed_points: Vec<(f64, f64)>,
@@ -737,6 +739,7 @@ impl Doc {
             dev_fonts,
             version_asked,
             pst,
+            tpic,
             fixed_points,
             mps_colors,
         } = self;
@@ -812,6 +815,7 @@ impl Doc {
             dev_fonts,
             version_asked,
             pst,
+            tpic,
             fixed_points,
             mps_colors
         );

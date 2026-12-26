@@ -50,6 +50,7 @@ pub mod pst;
 pub mod special;
 pub mod t1char;
 pub mod tounicode;
+pub mod tpic;
 pub mod ttsimple;
 pub mod ttsubset;
 pub mod type1c;
