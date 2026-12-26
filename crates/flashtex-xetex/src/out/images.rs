@@ -27,7 +27,7 @@ impl Kind {
 }
 
 /// An image resource.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Image {
     pub id: u32,
     pub key: [u8; 32],
@@ -83,6 +83,12 @@ fn pagebox_name(code: i32) -> &'static str {
 }
 
 impl Images {
+    /// The same images, under the same ids, found by the same names.
+    pub fn alike(&self, old: &Images) -> bool {
+        let Images { res, by } = self;
+        *res == old.res && *by == old.by
+    }
+
     pub fn get(&self, id: u32) -> Option<&Image> {
         self.res.get(id.checked_sub(1)? as usize)
     }

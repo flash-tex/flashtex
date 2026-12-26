@@ -309,6 +309,8 @@ fn run(
             ),
         ];
         if resident {
+            // (the convergence notes, which `check_noting` reads)
+            e.push(("FLASHTEX_UNICODE_CONV_DEBUG".into(), "1".into()));
             e.push((
                 "FLASHTEX_S0_CACHE".into(),
                 sub.join("s0").to_string_lossy().into_owned(),
@@ -436,6 +438,12 @@ fn run(
 /// compile leaves nothing behind). On a difference the outputs are kept
 /// under `dir/diff/`.
 fn check(name: &str, steps: &[Step]) {
+    check_noting(name, steps, &[]);
+}
+
+/// [`check`], and the resident host's convergence notes must say each of
+/// `notes` (what the case is about happened).
+fn check_noting(name: &str, steps: &[Step], notes: &[&str]) {
     if !texlive() {
         eprintln!("skipped: no TeX Live");
         return;
@@ -443,6 +451,13 @@ fn check(name: &str, steps: &[Step]) {
     let dir = std::env::temp_dir().join(format!("flashtex-edits-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (got, said) = run(&dir, true, steps, &vec![false; steps.len()]);
+    let log = std::fs::read_to_string(dir.join("run").join("host.err")).unwrap_or_default();
+    for n in notes {
+        assert!(
+            log.contains(n),
+            "{name}: the resident host's notes do not say {n:?}:\n{log}"
+        );
+    }
     let skip: Vec<bool> = got
         .iter()
         .zip(steps)
@@ -1228,6 +1243,43 @@ fn a_body_font_found_by_name_rewritten_in_place() {
         step(vec![w("main.tex", &doc)]),
     ];
     check("body-font", &steps);
+}
+
+/// Keystrokes on an early page of a document with links, destinations, an
+/// outline and footnotes: the run converges a page or two later with only
+/// its pages before that differing from the old run's document, so it takes
+/// over the old run's later documents (their pages as built, not built
+/// again) with its own pages put in, in the checkpoints it carries too. A
+/// later edit restarts from one of those checkpoints; an edit with a glyph
+/// the document had not drawn, a new font on the early page, and the undo.
+#[test]
+fn keystrokes_on_an_early_page_keep_the_later_pages() {
+    let sections: String = (1..=8)
+        .map(|k| {
+            format!(
+                "\\section{{Part {k}}}\\label{{p{k}}}See part~\\ref{{p{}}}\\footnote{{Note {k}.}}.\n\n{}",
+                k % 8 + 1,
+                filler(&format!("P{k}"), 6)
+            )
+        })
+        .collect();
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\usepackage{{hyperref}}\n\\begin{{document}}\n\\tableofcontents\n{sections}\\end{{document}}\n"
+    );
+    let early = |s: &str| doc.replacen("P1 2.", &format!("P1 2{s}."), 1);
+    let steps = vec![
+        step(vec![w("main.tex", &doc)]),
+        step(vec![w("main.tex", early("x"))]),
+        step(vec![w("main.tex", early("xy"))]),
+        step(vec![w(
+            "main.tex",
+            early("xy").replacen("P7 3.", "P7 3 late.", 1),
+        )]),
+        step(vec![w("main.tex", early("xy\u{0141}"))]),
+        step(vec![w("main.tex", early("xy \\textit{italic}"))]),
+        step(vec![w("main.tex", &doc)]),
+    ];
+    check_noting("early-pages", &steps, &["taken over (pages before alike)"]);
 }
 
 /// Output files another program removed or changed between two compiles
