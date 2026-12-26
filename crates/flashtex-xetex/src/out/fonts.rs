@@ -597,7 +597,8 @@ impl Fonts {
         }
         let locate = match &def {
             FontDef::Native(n) => self.native_locate(n),
-            FontDef::Tfm(_) => Locate::Ok,
+            // `load_tfm`'s own: a font with nothing to draw it stops
+            FontDef::Tfm(_) => loaded.locate.clone(),
         };
         let loaded = Loaded {
             def,
@@ -1644,6 +1645,21 @@ impl Fonts {
         }
     }
 
+    /// A TFM font with no virtual font, no font program and no PK file:
+    /// `pdf_font_findresource` gives -1 and dvi.c's `dvi_locate_font`
+    /// stops ("Cannot proceed without .vf or \"physical\" font for PDF
+    /// output...") when a page first selects it. Under FlashTeX's confined
+    /// reads (its own mode) the font is only noted and the PDF is made.
+    fn no_physical(&mut self, tfm: &str, problem: String) -> Loaded {
+        let mut l = self.missing(tfm, problem);
+        if !flashtex_engine::system::reads_are_confined() {
+            l.locate = Locate::Fatal(
+                "Cannot proceed without .vf or \"physical\" font for PDF output...".into(),
+            );
+        }
+        l
+    }
+
     /// pdffont.c's last resort for a simple font, `pdf_font_open_pkfont`:
     /// the PK file of `ident` (the map's font file, or the TFM name) at
     /// pkfont.c's `truedpi`, found as `kpse_find_glyph` finds it (mktexpk
@@ -1681,11 +1697,11 @@ impl Fonts {
         };
         flashtex_engine::system::pk_init(super::pkfont::BASE_DPI, None);
         let Some(g) = flashtex_engine::system::find_pk(name, dpi) else {
-            return self.missing(tfm, problem);
+            return self.no_physical(tfm, problem);
         };
         let path = g.path.to_string_lossy().into_owned();
         let Some((pk, sha)) = self.read_program(&path) else {
-            return self.missing(tfm, problem);
+            return self.no_physical(tfm, problem);
         };
         // the display list's Type 3 bitmap program (§5.1.1), as the pdfTeX
         // engine's resource has it
