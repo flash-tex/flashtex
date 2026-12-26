@@ -28,6 +28,11 @@ pub struct State {
     pub rangles: Vec<f64>,
     /// `gs_in`: a drawing waiting for the `pst:` after it.
     pub gs_in: Option<Vec<u8>>,
+    /// mpost.c's operand stack, which inline PostScript (`ps:`) leaves
+    /// to the next `ps:` special until the page ends.
+    pub ps_stack: Vec<super::mpost::Val>,
+    /// The point `ps::[begin]` fixes.
+    pub block: super::psinline::Block,
 }
 
 impl State {
@@ -39,6 +44,8 @@ impl State {
 
     /// `spc_dvips_at_end_page`.
     pub fn end_page(&mut self) {
+        // mps_eop_cleanup
+        self.ps_stack.clear();
         self.temp_defs = None;
     }
 
