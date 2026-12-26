@@ -1870,6 +1870,8 @@ impl Engine {
         if !start.in_body() {
             flashtex_engine::system::truncate_external_effects(0);
         }
+        // (a run of its own: what the last one noted in missfont.log stays)
+        flashtex_engine::system::missfont_run_starts();
         // (the result's type is spelled out: a closure ending in `!` is
         // otherwise inferred as returning `()` by the toolchain CI pins)
         let ran: std::thread::Result<std::convert::Infallible> = match resumed {

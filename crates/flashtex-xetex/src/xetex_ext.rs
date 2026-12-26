@@ -6,8 +6,8 @@
 //!
 //! Native fonts (phase S1) and OpenType math (S2) are in `crate::native`,
 //! pictures (S2) in `crate::pic`, Graphite's feature queries in
-//! `crate::native::graphite`. The AAT routines are never reached because no
-//! AAT engine is made (docs/design/xetex/PLAN.md §3.1).
+//! `crate::native::graphite`, the AAT routines (macOS only) in
+//! `crate::native::aat`.
 
 use crate::generated::types::{real_point, transform};
 use crate::generated::Globals;
@@ -161,24 +161,58 @@ impl Globals {
         }
     }
 
-    // ---- AAT: no such engine is made (PLAN.md §3.1) ------------------------
+    // ---- AAT (XeTeX_ext.c over crate::native::aat; macOS only) -------------
 
+    /// `aatfontget`. Off macOS no AAT font is made, so these are never
+    /// reached there.
     pub fn aat_font_get(&mut self, _what: i32, _engine: i32) -> i32 {
-        0
+        #[cfg(target_os = "macos")]
+        if let Some(e) = self.aat_engine(_engine) {
+            return e.get(_what);
+        }
+        -1
     }
+    /// `aatfontget1`.
     pub fn aat_font_get_1(&mut self, _what: i32, _engine: i32, _p: i32) -> i32 {
-        0
+        #[cfg(target_os = "macos")]
+        if let Some(e) = self.aat_engine(_engine) {
+            return e.get_1(_what, _p);
+        }
+        -1
     }
+    /// `aatfontget2`.
     pub fn aat_font_get_2(&mut self, _what: i32, _engine: i32, _p1: i32, _p2: i32) -> i32 {
-        0
+        #[cfg(target_os = "macos")]
+        if let Some(e) = self.aat_engine(_engine) {
+            return e.get_2(_what, _p1, _p2);
+        }
+        -1
     }
+    /// `aatfontgetnamed`: the name is the packed name.
     pub fn aat_font_get_named(&mut self, _what: i32, _engine: i32) -> i32 {
-        0
+        #[cfg(target_os = "macos")]
+        if let Some(e) = self.aat_engine(_engine) {
+            return e.get_named(_what, &self.packed_name());
+        }
+        -1
     }
+    /// `aatfontgetnamed1`.
     pub fn aat_font_get_named_1(&mut self, _what: i32, _engine: i32, _p: i32) -> i32 {
-        0
+        #[cfg(target_os = "macos")]
+        if let Some(e) = self.aat_engine(_engine) {
+            return e.get_named_1(_what, _p, &self.packed_name());
+        }
+        -1
     }
-    pub fn aat_print_font_name(&mut self, _what: i32, _engine: i32, _p1: i32, _p2: i32) {}
+    /// `aatprintfontname`: `printchars`, one UTF-16 unit at a time.
+    pub fn aat_print_font_name(&mut self, _what: i32, _engine: i32, _p1: i32, _p2: i32) {
+        #[cfg(target_os = "macos")]
+        if let Some(e) = self.aat_engine(_engine) {
+            for u in e.print_name(_what, _p1, _p2) {
+                self.print_char(u as i32);
+            }
+        }
+    }
 
     // ---- Graphite (XeTeX_ext.c over crate::native::graphite) --------------
 

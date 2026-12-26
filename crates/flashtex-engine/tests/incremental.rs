@@ -1466,6 +1466,88 @@ fn a_makeindex_run_whose_inputs_repeat_is_no_barrier() {
     assert!(ind().contains("Letter "), "{}", ind());
 }
 
+/// A `\write18` in the body reads what no journal lists (lane incr-audit):
+/// page 2 runs bibtex (the engine's own, restricted mode) on an `.aux` of
+/// the project's, page 4 inputs the `.bbl` it writes, and the `.bib` it
+/// reads is edited, and nothing the engine reads. A run from scratch runs
+/// bibtex again; a restore to a checkpoint after the command kept the old
+/// `.bbl`, and with no other change the compile was "unchanged". It goes on
+/// from a checkpoint before the command (`system::stale_command_before`),
+/// and an edit before the command is still incremental.
+#[test]
+fn a_write18_of_an_earlier_compile_runs_again() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("write18-again");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str, late: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        for i in 0..60 {
+            if i == 10 {
+                s.push_str("\\immediate\\write18{bibtex -terse refs-job}\n");
+            }
+            if i == 20 {
+                s.push_str("\\makeatletter\\input{refs-job.bbl}\\makeatother\n");
+            }
+            s.push_str(&para(
+                i,
+                match i {
+                    2 => word,
+                    50 => late,
+                    _ => "lorem",
+                },
+            ));
+        }
+        s + "\\end{document}\n"
+    };
+    let bib = |title: &str| {
+        format!("@book{{k, author={{A. Author}}, title={{{title}}}, publisher={{P}}, year=2000}}\n")
+    };
+    std::fs::write(
+        dir.join("refs-job.aux"),
+        "\\citation{k}\n\\bibstyle{plain}\n\\bibdata{refs}\n",
+    )
+    .unwrap();
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..3 {
+        let r = compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[
+                ("doc.tex", &doc("lorem", "lorem")),
+                ("refs.bib", &bib("First")),
+            ],
+            "settle",
+        );
+        assert_eq!(field(&r, "status"), "0", "{r}");
+    }
+    let bbl = || std::fs::read_to_string(dir.join("refs-job.bbl")).unwrap_or_default();
+    assert!(bbl().contains("First"), "bibtex did not run: {}", bbl());
+    // the .bib alone, then with an edit after the command
+    for (title, late) in [("Second", "lorem"), ("Third", "lorme")] {
+        compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc("lorem", late)), ("refs.bib", &bib(title))],
+            &format!("the .bib edited ({title})"),
+        );
+        assert!(bbl().contains(title), "{title}: {}", bbl());
+    }
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("lorme", "lorme"))],
+        "an edit before the command",
+    );
+    assert!(r.contains("\"mode\":\"incremental\""), "{r}");
+}
+
 /// `\pdfuniformdeviate`, `\pdfnormaldeviate`, `\pdfrandomseed` and
 /// `\pdfcreationdate` come from the pinned clock and the state the
 /// checkpoints hold: incremental compiles equal from-scratch runs.
@@ -4915,6 +4997,84 @@ fn the_kept_end_goes_on_after_the_objects_written_at_the_end() {
             assert_eq!(field(&r, "end_kept"), objects.to_string(), "{what}: {r}");
             let n = skipped();
             assert_eq!(n >= OBJECTS, objects, "{what}: {n} skipped: {r}");
+        }
+    }
+}
+
+/// Lane fuzz-4 (tagged-paper's xref, 3 in ~50k fuzz compiles): pdfTeX takes
+/// an object stream's number from `sys_obj_ptr` and leaves `obj_ptr` behind
+/// it until the next object is made. When every member of the stream had
+/// its number before the stream began (LaTeX's tagging writes the structure
+/// elements it numbered while typesetting), the stream is written with its
+/// row past `obj_ptr`. The kept end (`end_kept`) went on from a checkpoint
+/// taken there, and the position corrections, which walked the rows up to
+/// `obj_ptr`, left that stream's offset where the old run wrote it: the
+/// xref entry stood the edit's delta too early. The end here writes 100
+/// objects numbered in the preamble into a stream of their own (first
+/// filling the stream in progress with fresh objects, found by the number a
+/// stream start skips), then a stream object, whose timed checkpoint is
+/// taken with the row past `obj_ptr`. Every compile equals scratch runs.
+#[test]
+fn an_object_stream_numbered_past_obj_ptr_moves_with_the_kept_end() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("end-objstm-past-ptr");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str| -> String {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\pdfcompresslevel=0 \\pdfobjcompresslevel=2\n\
+             \\newcount\\n \\newcount\\prev \\newcount\\gap\n\
+             \\def\\res{\\advance\\n 1 \\pdfobj reserveobjnum\
+             \\expandafter\\xdef\\csname R\\the\\n\\endcsname{\\the\\pdflastobj}\
+             \\ifnum\\n<101 \\expandafter\\res\\fi}\n\\res\n\
+             \\def\\fresh{\\pdfobj reserveobjnum\\gap=\\pdflastobj\
+             \\advance\\gap-\\prev \\prev=\\pdflastobj\
+             \\immediate\\pdfobj useobjnum\\prev{<</F \\the\\prev>>}}\n\
+             \\def\\sync{\\fresh\\ifnum\\gap=2 \\n=1 \\expandafter\\fillup\\else\\expandafter\\sync\\fi}\n\
+             \\def\\fillup{\\advance\\n 1 \\fresh\\ifnum\\n<99 \\expandafter\\fillup\\fi}\n\
+             \\def\\mine{\\advance\\n 1 \\immediate\\pdfobj useobjnum\\csname R\\the\\n\\endcsname\
+             {<</R \\the\\n>>}\\ifnum\\n<100 \\expandafter\\mine\\fi}\n\
+             \\AddToHook{enddocument/end}{\\pdfobj reserveobjnum\\prev=\\pdflastobj\
+             \\immediate\\pdfobj useobjnum\\prev{<<>>}\\sync\\n=0 \\mine\
+             \\immediate\\pdfobj useobjnum\\csname R101\\endcsname stream{x}\\relax\\relax}\n\
+             \\begin{document}\n",
+        );
+        for k in 0..40 {
+            s.push_str(&para(k, if k == 5 { word } else { "alpha" }));
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    // (every command a timed checkpoint, the raw objects of the end too)
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[
+            ("FLASHTEX_TIMED_S", "0.0000001"),
+            ("FLASHTEX_DENSE", "1"),
+            ("FLASHTEX_SEGMENT_S", "off"),
+        ],
+    );
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("alpha"))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    for (word, kept, what) in [
+        // (the end re-runs after the cold run, and takes its checkpoints)
+        ("alphxa", None, "a letter"),
+        ("alpha", Some(true), "the letter deleted"),
+        ("alphxa", Some(true), "the letter again"),
+    ] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], what);
+        assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
+        if let Some(k) = kept {
+            assert_ne!(field(&r, "converged_at"), "null", "{what}: {r}");
+            assert_eq!(field(&r, "end_kept"), k.to_string(), "{what}: {r}");
         }
     }
 }
@@ -9302,6 +9462,65 @@ fn a_size_read_at_the_document_start_is_read_again() {
             &dir,
             &[("doc.tex", &first)],
             &format!("{case}: the revert"),
+        );
+    }
+}
+
+/// #2834: `\document`'s checkpoint before its `.aux` lookup (`Layer::arm_ck`,
+/// where `arm_window` restarts when the `.aux`'s size changed) is the first
+/// compile's `.aux` point when that compile found no `.aux`. A later pass
+/// takes the `.aux` point again, elsewhere, and retention, which pinned the
+/// `.aux` point and not the arm checkpoint, then dropped it once the cursor
+/// was far from page 0: every later pass after an `.aux` that changed size
+/// ran from the format ("its checkpoint is not kept"; on Infinite Descent x2
+/// a `\newpage` cost a second pass of all 1,152 pages). Every compile
+/// equals scratch runs.
+#[test]
+fn the_document_start_checkpoint_outlives_retention() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("arm-kept");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |extra: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        for k in 0..60 {
+            if k % 10 == 0 {
+                s.push_str(&format!("\\section{{Part {k}}}\\label{{sec:{k}}}\n"));
+            }
+            s.push_str(&para(k, "alpha"));
+            if k == 45 {
+                s.push_str(extra);
+            }
+        }
+        s.push_str("See section~\\ref{sec:10} on page~\\pageref{sec:10}.\n\\end{document}\n");
+        s
+    };
+    // (retention keeps the page checkpoints within one page of the cursor)
+    let mut h = Host::start_env(&e, &dir, &[("FLASHTEX_DENSE", "1")]);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(""))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    let modes = |r: &str| -> String {
+        let at = r.find("\"pass_modes\":[").map_or(r.len(), |i| i + 14);
+        r[at..].split(']').next().unwrap_or("").to_string()
+    };
+    for (extra, what) in [
+        // (a letter far from page 0: the cursor moves there)
+        ("A letter: x.\n", "a letter late in the body"),
+        // (a label: the next pass reads a longer `.aux`)
+        ("\\section{Late}\\label{late}\n", "a label late in the body"),
+        ("", "the label taken out"),
+    ] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(extra))], what);
+        assert!(
+            !modes(&r).contains("cold"),
+            "{what}: a pass ran from the format: {r}"
         );
     }
 }

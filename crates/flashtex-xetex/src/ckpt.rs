@@ -134,6 +134,7 @@ flashtex_engine::codec_struct!(Record {
     sites,
     run,
     effects,
+    missfont,
     engines
 });
 
@@ -158,6 +159,10 @@ pub struct Record {
     pub run: RunState,
     /// `flashtex_engine::system::external_effects_len()`.
     pub effects: usize,
+    /// What the run had noted in kpathsea's `missfont.log`
+    /// (`flashtex_engine::system::missfont_bytes`): a run that goes on from
+    /// here notes it again as it ends.
+    pub missfont: Vec<u8>,
     /// Each layout engine's shaping state (`LayoutEngine::shaping_state`),
     /// by handle: the engines are shared with the live run, which shapes
     /// on after the checkpoint.
@@ -391,6 +396,7 @@ impl Globals {
             sites: keep.then(|| self.host.diag.sites()),
             run: RunState::of(self),
             effects: flashtex_engine::system::external_effects_len(),
+            missfont: flashtex_engine::system::missfont_bytes(),
             engines,
         })
     }
@@ -445,6 +451,7 @@ impl Globals {
             }
         }
         flashtex_engine::system::truncate_external_effects(rec.effects);
+        flashtex_engine::system::set_missfont(&rec.missfont);
         Ok(())
     }
 
