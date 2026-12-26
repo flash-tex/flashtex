@@ -91,6 +91,8 @@ impl Session {
             self.cancel.take(),
             self.painted.take(),
             self.progress.take(),
+            // (no page is waited for: nothing was typed)
+            self.focus.take(),
         );
         system::missfont_run_starts();
         crate::pdftex::take_garbage_read();
@@ -103,7 +105,13 @@ impl Session {
             self.preempt = None;
             rep = self.finish();
         }
-        (self.preempt, self.cancel, self.painted, self.progress) = callbacks;
+        (
+            self.preempt,
+            self.cancel,
+            self.painted,
+            self.progress,
+            self.focus,
+        ) = callbacks;
         self.attend_to = None;
         let rep = rep?;
         if rep.paused {
