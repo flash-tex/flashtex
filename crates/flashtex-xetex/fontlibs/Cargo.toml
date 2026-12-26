@@ -6,10 +6,12 @@ edition = "2021"
 # 2.14.1, which FlashTeX uses under FreeType's GPL-2.0-or-later option
 # (third_party/freetype/README.md: LICENSE.TXT offers the FTL or "the GNU
 # General Public License version 2 ... (any later version can be used
-# also)"). This crate's own code is GPL-2.0-or-later, like the XeTeX port
-# that links it. No Apache-2.0-only code is vendored (both READMEs).
+# also)"), and Graphite2 1.3.14, used under its GPL-2.0-or-later option
+# (third_party/graphite2/README.md: COPYING offers the LGPL 2.1 or later,
+# the MPL or the GPL 2 or later). This crate's own code is GPL-2.0-or-later, like the XeTeX port
+# that links it. No Apache-2.0-only code is vendored (the READMEs).
 license = "GPL-2.0-or-later AND MIT"
-description = "TeX Live 2026's HarfBuzz and FreeType, vendored unmodified (third_party/harfbuzz, third_party/freetype), built as TeX Live builds them, with raw FFI for the XeTeX port."
+description = "TeX Live 2026's HarfBuzz, FreeType and Graphite2, vendored unmodified (third_party/harfbuzz, third_party/freetype, third_party/graphite2), built as TeX Live builds them, with raw FFI for the XeTeX port."
 publish = false
 build = "build.rs"
 links = "flashtex_xetex_fontlibs"

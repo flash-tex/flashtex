@@ -1,8 +1,9 @@
-//! TeX Live 2026's HarfBuzz 12.3.2 and FreeType 2.14.1 for the XeTeX port
-//! (docs/design/xetex/PLAN.md §3.1): the libraries vendored unmodified in
-//! `third_party/harfbuzz` and `third_party/freetype`, compiled by `build.rs`
-//! with TeX Live's configuration, and raw `extern "C"` declarations of what
-//! XeTeX's C/C++ layer calls ([`hb`], [`ft`]), under their C names.
+//! TeX Live 2026's HarfBuzz 12.3.2, FreeType 2.14.1 and Graphite2 1.3.14 for
+//! the XeTeX port (docs/design/xetex/PLAN.md §3.1): the libraries vendored
+//! unmodified in `third_party/harfbuzz`, `third_party/freetype` and
+//! `third_party/graphite2`, compiled by `build.rs` with TeX Live's
+//! configuration, and raw `extern "C"` declarations of what XeTeX's C/C++
+//! layer calls ([`hb`], [`ft`], [`gr`]), under their C names.
 //!
 //! XeTeX's output depends on these exact versions (shaping and glyph
 //! metrics), so they are pinned: `crates/flashtex-xetex/tests/pinned_libs.rs`
@@ -11,8 +12,9 @@
 //! the TeX Live that ships the new versions.
 //!
 //! Licences: HarfBuzz is MIT ("Old MIT"); FreeType is used under its
-//! GPL-2.0-or-later option; this crate is GPL-2.0-or-later. See the two
-//! READMEs under `third_party/`.
+//! GPL-2.0-or-later option, Graphite2 under its GPL-2.0-or-later option
+//! (it offers LGPL-2.1-or-later, MPL or GPL-2.0-or-later); this crate is
+//! GPL-2.0-or-later. See the READMEs under `third_party/`.
 
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_longlong};
@@ -36,6 +38,7 @@ macro_rules! ffi_functions {
 }
 
 pub mod ft;
+pub mod gr;
 pub mod hb;
 
 /// HarfBuzz's version as the library reports it (`hb_version_string`).
@@ -44,6 +47,14 @@ pub fn hb_version_string() -> String {
     unsafe { CStr::from_ptr(hb::hb_version_string()) }
         .to_string_lossy()
         .into_owned()
+}
+
+/// Graphite2's version as the library reports it (`gr_engine_version`).
+pub fn gr_engine_version() -> (i32, i32, i32) {
+    let (mut major, mut minor, mut bugfix) = (0, 0, 0);
+    // SAFETY: the three out-parameters are live.
+    unsafe { gr::gr_engine_version(&mut major, &mut minor, &mut bugfix) };
+    (major, minor, bugfix)
 }
 
 /// FreeType's version as `FT_Library_Version` reports it, from a library

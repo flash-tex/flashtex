@@ -2352,6 +2352,45 @@ fn a_reopen_from_a_persisted_s0_sends_the_preambles_forms() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A form a persisted S₀'s preamble wrote draws as it does in a
+/// from-scratch compile in a process that opens S₀. tikz's `\\tikzfading`
+/// writes its form at once, and a page that uses the fading draws it inside
+/// a soft mask's group, which asks what the forms it draws read. The
+/// process that opens S₀ never builds the preamble's form, and drew the
+/// mask as unsupported (`gs /SMask`) where a from-scratch compile draws it
+/// (edit fuzz, lane fuzz-3: a beamer theme's shadows after a reopen).
+#[test]
+fn a_reopen_from_a_persisted_s0_draws_the_preambles_fadings() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let src = common::fresh_dir("flashtex-s0-fading");
+    let body = "Some words of the page, enough for a line or two. ".repeat(8);
+    let mut t = String::from(
+        "\\documentclass{article}\n\\usepackage{tikz}\n\\usetikzlibrary{fadings}\n\
+         \\tikzfading[name=fade right, left color=transparent!0, right color=transparent!100]\n\
+         \\begin{document}\n",
+    );
+    for i in 0..3 {
+        t += &format!(
+            "Page {i}: \\tikz\\fill[red,path fading=fade right] (0,0) rectangle (2,1);\n\n{body}\n\\newpage\n"
+        );
+    }
+    t += "\\end{document}\n";
+    std::fs::write(src.join("main.tex"), &t).unwrap();
+    // (the reopen is compared before the first step: a letter typed)
+    let typed = t.rfind("Some words").unwrap() + 5;
+    let steps = format!(
+        "{{\"file\":\"main.tex\",\"at\":{typed},\"delete\":0,\"insert\":\"x\",\"wire\":true}}\n"
+    );
+    let r = edit_fuzz::replay(&PdftexReopenFuzz, &src, "main.tex", &steps);
+    let _ = std::fs::remove_dir_all(&src);
+    if let Err(e) = r {
+        panic!("{e}");
+    }
+}
+
 /// Racy signatures (git's racy-clean rule; review of #1549): a source
 /// changed to the same length within the modification-time tick in which
 /// the run took its signature keeps the same signature. Simulated here on
@@ -8676,6 +8715,52 @@ fn an_edit_after_a_fatal_compile_reads_the_toc_it_cut_short() {
     if let Err(e) = r {
         panic!("{e}");
     }
+}
+
+/// A compile with nothing changed reports the status the kept run ended
+/// with: a document with an error is still in error, as a run from scratch
+/// says (`status`, `exit_code`). It said `ok` (edit fuzz, lane fuzz-3: the
+/// third compile of a document whose `\\write18` files settle).
+#[test]
+fn an_unchanged_compile_of_a_document_with_an_error_says_error() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-unchanged-status");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(
+        proj.join("main.tex"),
+        "\\documentclass{article}\n\\begin{document}\nSome text \\undefinedmacro here.\n\\end{document}\n",
+    )
+    .unwrap();
+    let host = start_host("us");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut modes = vec![];
+    for id in 1..=3 {
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        modes.push(o.done.str_field("mode").unwrap_or("?").to_string());
+        assert_eq!(
+            o.done.str_field("status"),
+            Some("error"),
+            "compile {id}: {}",
+            o.done
+        );
+        assert_eq!(
+            o.done.int_field("exit_code"),
+            Some(1),
+            "compile {id}: {}",
+            o.done
+        );
+    }
+    assert_eq!(
+        modes.last().map(String::as_str),
+        Some("unchanged"),
+        "{modes:?}"
+    );
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// A compile stopped by the next one (typing), which is then continued

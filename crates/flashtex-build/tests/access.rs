@@ -195,6 +195,11 @@ fn a_paper_for_a_screen_reader() {
     std::fs::write(d.join("photo.png"), png(200)).unwrap();
     let (code, lines, err) = accessible(&h, &d, &["paper.tex"]);
     assert_eq!(code, Some(1), "{lines:#?}\n{err}");
+    // PDF/UA-1, the default: LaTeX must not find the PDF version changed under it.
+    assert!(
+        !lines.iter().any(|l| l.contains("PDF version has changed")),
+        "{lines:#?}"
+    );
     let starts = [
         "the PDF has no title",
         "paper.tex:9: photo.png has no description: \\includegraphics[alt={",
