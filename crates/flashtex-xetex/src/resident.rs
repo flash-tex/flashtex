@@ -572,6 +572,9 @@ pub struct Engine {
     /// A save of S₀ asked for and not made yet ([`Engine::save_s0`],
     /// [`Engine::save_pending`]).
     pending_save: Option<PendingSave>,
+    /// A fresh run's zero pages are still to be given back
+    /// ([`Engine::release_zero_pages`]).
+    zero_pages_due: bool,
     /// The state of the font directories ([`Fonts::dirs`]) that the
     /// catalog of the page checkpoints' lookups by name was made from,
     /// when a lookup was made after S₀ (S₀'s key watches the directories
@@ -705,6 +708,7 @@ impl Engine {
             writers: vec![],
             lean_save: false,
             pending_save: None,
+            zero_pages_due: false,
             named_dirs: None,
             named_catalog: None,
         }
@@ -936,6 +940,30 @@ impl Engine {
     /// A save of S₀ is asked for and not made yet.
     pub fn has_pending_save(&self) -> bool {
         self.pending_save.is_some()
+    }
+
+    /// Whether a fresh run's zero pages wait to be given back
+    /// ([`Engine::release_zero_pages`]).
+    pub fn zero_pages_due(&self) -> bool {
+        self.zero_pages_due
+    }
+
+    /// Give back the pages a fresh run left all zero (`initialize` cleared
+    /// them and the format left them empty; the pdfTeX engine's host gives
+    /// them back at its idle trim; 77 MB of 277 on a fontspec book, in
+    /// 14 ms). The host calls it when the engine is idle, after the S₀
+    /// save the run asked for: the save reads every chunk the run wrote,
+    /// and on macOS a read of a page given back maps a fresh zeroed page
+    /// into the process again (lane mem-1: the save of a 44-page xeCJK
+    /// report brought 80 MB back, 224 -> 301 MB, to the host's end).
+    pub fn release_zero_pages(&mut self) {
+        self.zero_pages_due = false;
+        if let Some(g) = self.g.as_mut() {
+            let n = g.arena.release_zero_pages();
+            if std::env::var_os("FLASHTEX_UNICODE_MEMSTAT").is_some() {
+                eprintln!("[memstat] zero pages given back: {n}");
+            }
+        }
     }
 
     /// Make the save [`Engine::save_s0`] asked for: the engine thread takes
@@ -2107,12 +2135,10 @@ impl Engine {
         }
         self.retain(retention);
         if start == Start::Fresh {
-            // the pages `initialize` cleared and the format left empty
-            // (the pdfTeX engine's host gives them back at its idle trim;
-            // 77 MB of 277 on a fontspec book, in 14 ms)
-            if let Some(g) = self.g.as_mut() {
-                g.arena.release_zero_pages();
-            }
+            // the pages `initialize` cleared and the format left empty go
+            // back when the engine is next idle, after the S₀ save that
+            // follows the run (`release_zero_pages`)
+            self.zero_pages_due = true;
         }
         // (`FLASHTEX_UNICODE_MEMSTAT=1`: what the engine holds after each
         // run, and each thinning pass, `ckpt::thin`, on standard error)

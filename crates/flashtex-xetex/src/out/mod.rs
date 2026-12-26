@@ -50,6 +50,7 @@ pub mod pst;
 pub mod special;
 pub mod t1char;
 pub mod tounicode;
+pub mod tpic;
 pub mod ttsimple;
 pub mod ttsubset;
 pub mod type1c;
@@ -992,6 +993,7 @@ mod tests {
                 digest: std::sync::OnceLock::new(),
                 forms_at: 0,
                 replay: None,
+                glyph_use: Default::default(),
             };
             send_page(&mut out, &b, |_, _, _| None);
             let bytes = sent.lock().unwrap().clone();

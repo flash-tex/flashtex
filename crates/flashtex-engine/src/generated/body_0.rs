@@ -682,7 +682,7 @@ impl Globals {
         self.bm_ign_stop = false;
         self.bm_span_cs = 0i32;
         self.bm_on = self.flashtex_bm_enabled();
-        // §1967
+        // §1968
         self.seg_ptr = 0i32;
         // §8
         if self.ini_version() {

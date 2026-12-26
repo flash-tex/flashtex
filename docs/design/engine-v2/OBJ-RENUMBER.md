@@ -544,3 +544,86 @@ reader of token nodes in the engine, generated and native. That inventory is the
 part and could not be done in this lane, so the rule stays unbuilt. Until it is built, every
 `\arrow` after the convergence point stays a barrier, and so do the digits left in
 `\tikzcd@savedpaths`.
+
+## 10. Lookups that observe only existence (built: changes/objexist.ch, lane incr-5)
+
+With REG-SHIFT ([REG-SHIFT.md](REG-SHIFT.md)) the vspace edit of #2834 converges at page 390,
+and the old run's pages were kept only up to page 421. Two barriers were left, and neither
+observed anything that differs between the two runs.
+
+### 10.1 A link to a renumbered destination by name
+
+The first touch of K was a lookup of `theorem.I.3.8`, a destination the edit renumbered, by a
+link on a later page (`\pdfstartlink ... goto name{theorem.I.3.8}`, hyperref's `\hyperlink`).
+`write_action` calls `get_obj(obj_type_dest, id, 1)` for it, but a named action is written by
+name (`/D (theorem.I.3.8)`): the object number is not used. The lookup's only effect is to
+create the object when the name is missing. So it observes whether the key exists, not what it
+maps to. The same holds for a named thread action.
+
+**The rule.** `objrows_exist(true)` before those two `get_obj` calls makes the `avl` lookup
+note `avl_exist_note(h)` instead of `avl_note(h)` (`crate::lineshift::note_avl_key`; the flag
+is taken by the one lookup, and cleared by `objrows_exist(false)`, a restore and a new job).
+The convergence test counts an exist note as a touch only for a key of K that is in one state
+alone (`KeyDiff::this == 0 || other == 0`): only there can the answer differ. An insertion
+(`pdf_create_obj` after a lookup that found nothing) is noted as before
+(`note_avl_put`).
+
+### 10.2 A destination placed twice
+
+The next touch, at old page 924, was `\pdfdest name{theorem.I.3.8}` again: *infdesc-x2* includes
+the book twice, so the second copy places every destination again. pdfTeX finds the
+duplicate as `\pdfdest` is scanned: `find_obj`, then `obj_dest_ptr(k) <> null`, and a duplicate
+is dropped with a warning that names it by its name or number, never by its object. That scan
+observes only whether the key exists and whether its row's `obj_dest_ptr` is null, whichever
+branch it takes. `do_dest` makes the same check at shipout, and observes the same when it
+finds a duplicate (a copied destination node).
+
+**The rule.** `objrows_mark` before the check and `objrows_dup` after it turn the notes made in
+between into duplicate notes: `avl_dup_note(h)` for the key, `row_dup_note(k)` for the row
+(`Globals::objrows_dup`). The convergence test counts them as touches only where the two
+states can answer differently (`objrows::dup_touches`):
+- a row of R whose `obj_dest_ptr` is null in one state and not in the other;
+- a key of K in one state alone, or whose two rows answer that differently.
+
+**Soundness.** Between the convergence point and the check, the old run neither wrote the row
+nor inserted the key (either would be an ordinary touch, and earlier), so the check reads in
+the old run what the old state held at the convergence point. The test compares that with what
+the new state holds there. Where both say the same, a fresh run from the new state takes the
+same branch, prints the same warning and drops the same node. A row of R that the key maps to
+in both states is covered by the row's note, and a key that maps to different rows by the
+key's note.
+
+### 10.3 A box report's line
+
+With 10.1 and 10.2 a third barrier showed: a box report ("Underfull \hbox ... in paragraph at
+lines 226--230") printed a line of no known file. `pack_begin_line` is a copy of a semantic
+level's `mode_line` that `line_break` and `fin_align` make for the box reports, so its file is
+that level's. changes/lineshift.ch now records it as the copy is made (`ls_pack_tag :=
+ls_nest_tag[nest_ptr]`), and `ls_box_lines` journals the line with its file. A box report of a
+file the edit did not touch is then no barrier. Checkpoints where `pack_begin_line` may hold a
+moved line stay dirty (`lineshift::marks`): nothing corrects the copy.
+
+### 10.4 Effect on #2834
+
+**Measured** (Mac, release builds, `flashtex-host iserve` on *infdesc-x2*, 1152 pages; pages
+typeset = pages run to the convergence + pages after `rerun_from`, which the run typesets live
+after the jump):
+
+| Edit | main | REG-SHIFT | + §10 |
+|---|---:|---:|---:|
+| `\vspace{1cm}` on a new line, series-sums.tex l.98 | 782 | 750 | 248 |
+| its undo | 782 | 764 | 262 |
+| `\vspace{1cm}` at the start of l.99 (no new line) | 782 | not measured | 238 |
+
+The PDFs equal main's. What is left:
+- **Old page 924**: the second copy of the book places `theorem.I.3.7` for the first time (the
+  first copy only links to it), and the destination's object is written with its number. That
+  is a real touch: the page's bytes differ between the runs (§2).
+- **An undo that converges before the edit's own convergence point** (the l.99 edit converges at
+  page 380, its undo at 379) meets the pool boundary the first jump left at page 380 (§3 item
+  4) and keeps no page: 781 pages. A translation per pool segment would remove that barrier
+  (not built).
+- **`\newpage`** converges at page 404 but keeps the old run only to page 788, where the first
+  copy reads its index: the `.idx` the run writes has other page numbers, so makeindex's output
+  differs (a real effect). Its second pass reads an `.aux` with other page numbers from the
+  start and runs cold (1152 pages).
