@@ -165,7 +165,7 @@ enum DS {
         static let textSecondary = dynamic(light: 0x505460, dark: 0xB0B3BA, increased: (0x2B2D33, 0xE4E6EB))
         /// Counts, source line numbers, revisions: quieter than secondary, but
         /// still information, so still readable.
-        static let textTertiary = dynamic(light: 0x5C606D, dark: 0x9DA0A8, increased: (0x3A3D45, 0xD3D6DC))
+        static let textTertiary = dynamic(light: 0x5C606D, dark: 0xA4A7AE, increased: (0x3A3D45, 0xD3D6DC))
 
         // Editor internals.
         static let editorCurrentLine = dynamic(light: 0xF5F8FE, dark: 0x1F2024)
@@ -176,7 +176,8 @@ enum DS {
         static let selectionFocused = Accent.band(light: 1.35, dark: 1.45, increased: (1.6, 1.8))
         static let selectionUnfocused = dynamic(light: 0xECEDF1, dark: 0x2D2F32, increased: (0xDFE1E5, 0x393B40))
         static let hover = dynamic(light: 0x000000, dark: 0xFFFFFF,
-                                   lightAlpha: 0.05, darkAlpha: 0.07)
+                                   lightAlpha: hoverAlpha.light, darkAlpha: hoverAlpha.dark)
+        static let hoverAlpha: (light: CGFloat, dark: CGFloat) = (0.05, 0.07)
 
         // Tabs.
         static let tabSelected = Accent.band(light: 1.2, dark: 1.35, increased: (1.45, 1.6))
@@ -193,7 +194,7 @@ enum DS {
         static let focus = Accent.color
 
         // State. These colour words as well as symbols, so they read as text.
-        static let severityError = dynamic(light: 0xB41200, dark: 0xFF7B72, increased: (0x8F0E00, 0xFFB1AB))
+        static let severityError = dynamic(light: 0xB41200, dark: 0xFF8279, increased: (0x8F0E00, 0xFFB1AB))
         static let severityWarning = dynamic(light: 0x7A5200, dark: 0xCCA700, increased: (0x5C3D00, 0xE8C33A))
         static let severityInfo = dynamic(light: 0x0055B8, dark: 0x6BAEFA, increased: (0x00408A, 0xA5CEFD))
         static let severitySuccess = dynamic(light: 0x166B2E, dark: 0x63B866, increased: (0x0F5022, 0x8FD391))
@@ -238,7 +239,8 @@ enum DS {
         static let text = dynamic { accent, dark, increased in
             let grounds = (dark ? [0x191A1C, 0x26282C, 0x2B2D30, 0x2D2F32] : [0xFFFFFF, 0xE9EAEE, 0xECEDF1]).map { RGB($0) }
             let band = tint(accent, over: grounds[0], contrastAtMost: increased ? (dark ? 1.8 : 1.6) : (dark ? 1.45 : 1.35))
-            return accent.readable(on: grounds.map { (color: $0, minimum: increased ? 7 : 4.5) } + [(color: band, minimum: 4.5)])
+            let hovered = grounds.map { $0.mixed(with: RGB(dark ? 0xFFFFFF : 0x000000), by: dark ? Palette.hoverAlpha.dark : Palette.hoverAlpha.light) }
+            return accent.readable(on: grounds.map { (color: $0, minimum: increased ? 7 : 4.5) } + (hovered + [band]).map { (color: $0, minimum: 4.5) })
         }
 
         /// The fill of a default button, and the label on it: white where the

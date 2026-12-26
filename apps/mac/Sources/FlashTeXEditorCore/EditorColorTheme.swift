@@ -261,14 +261,17 @@ public struct EditorColorTheme: Equatable, Sendable, Identifiable {
         public var bracketMatch: Double
 
         /// WCAG AA for text, in every built-in theme.
-        public static let standard = Legibility(text: 4.5, textOnBands: 4.5, selection: [.light: 1.35, .dark: 1.45], bracketMatch: 1.6)
+        public static let standard = Legibility(text: 4.5, textOnBands: 4.5, selection: [.light: 1.35, .dark: 1.42], bracketMatch: 1.6)
         /// With the system's Increase Contrast on.
         public static let increased = Legibility(text: 7, textOnBands: 4.5, selection: [.light: 1.6, .dark: 1.8], bracketMatch: 1.8)
     }
 
     /// `self` with its text colours darkened (light) or lightened (dark) until
     /// they read on every ground they are drawn on, and no further.
-    public func readable(_ l: Legibility = .standard) -> EditorColorTheme {
+    /// `accentSelection` names the appearances whose selection is drawn in the
+    /// system accent colour: any accent may come, so text there has to read on
+    /// the strongest band `l` allows, not on the theme's own one.
+    public func readable(_ l: Legibility = .standard, accentSelection: Set<Variant> = []) -> EditorColorTheme {
         var t = self
         for variant in Variant.allCases {
             var p = t.palette(variant)
@@ -280,8 +283,10 @@ public struct EditorColorTheme: Equatable, Sendable, Identifiable {
             if let band = p[.bracketMatch] {
                 p[.bracketMatch] = band.composited(over: ground).tint(over: ground, contrastAtMost: l.bracketMatch)
             }
-            let grounds = [(color: ground, minimum: l.text), (color: line, minimum: l.text),
-                           (color: p[.selection] ?? ground, minimum: l.textOnBands)]
+            let selected = accentSelection.contains(variant)
+                ? (color: ground, minimum: l.textOnBands * l.selection[variant]!)
+                : (color: p[.selection] ?? ground, minimum: l.textOnBands)
+            let grounds = [(color: ground, minimum: l.text), (color: line, minimum: l.text), selected]
             for role in Role.syntaxRoles + [.foreground, .conceal] {
                 let matched = Self.bracketRoles.contains(role) ? [(color: p[.bracketMatch] ?? ground, minimum: l.textOnBands)] : []
                 p[role] = p[role]?.readable(on: grounds + matched)
@@ -436,7 +441,7 @@ public struct EditorColorTheme: Equatable, Sendable, Identifiable {
                  (.background, 0x191A1C), (.foreground, 0xBCBEC4), (.gutterBackground, 0x191A1C), (.gutterText, 0x4B5059),
                  (.gutterActiveText, 0x9DA0A8), (.currentLine, 0x1F2024), (.selection, 0x2A4371), (.caret, 0xBCBEC4),
                  (.bracketMatch, 0x3B514D), (.invisibles, 0x3E4148), (.conceal, 0xC77DBB)]),
-        isBuiltIn: true).readable()
+        isBuiltIn: true).readable(accentSelection: [.light, .dark])
 
     /// Solarized (Ethan Schoonover, MIT): light on base3, dark on base03,
     /// the same eight accents in both.
