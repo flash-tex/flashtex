@@ -222,13 +222,15 @@ final class LiveShareEditorTests: XCTestCase {
         let plan = try XCTUnwrap(ProjectSearch.FileEdits.make(path: a.model.activePath, text: now, edits: [
             .init(location: 5, length: 3, text: "ONE"), .init(location: 13, length: 3, text: "ONE"),
         ]))
-        try await type("!", b)
+        b.tv.setSelectedRange(NSRange(location: 0, length: 0))
         let outcome = await a.model.applyProjectEdits([plan], actionName: "Replace All")
-        XCTAssertEqual(outcome.changed, [a.model.activePath])
+        XCTAssertEqual(outcome.changed, [a.model.activePath], "\(outcome.skipped)")
+        XCTAssertEqual(b.text, now, "not delivered yet")
+        key("!", b.tv) // typed before the replace arrives
         XCTAssertNil(a.model.pendingEdit)
-        try await waitUntil("the other editor has it") { self.converged(a, b, file) && b.text == "Bob: !ONE two ONE\n" }
+        try await waitUntil("the other editor has it") { self.converged(a, b, file) && b.text == "!Bob: ONE two ONE\n" }
         XCTAssertTrue(a.tv.tryToPerform(Selector(("undo:")), with: nil))
-        try await waitUntil("undo converges") { self.converged(a, b, file) && b.text == "Bob: !one two one\n" }
+        try await waitUntil("undo converges") { self.converged(a, b, file) && b.text == "!Bob: one two one\n" }
     }
 
     /// A remote edit above the viewport keeps the text the user is looking
