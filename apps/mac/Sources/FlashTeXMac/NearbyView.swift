@@ -426,7 +426,7 @@ struct NearbyFlowView: View {
             .accessibilityValue(nearby.isAdvertising ? "on" : "off")
             .accessibilityIdentifier("nearby.advertise")
             Text(Self.connectionText(on: nearby.isAdvertising, status: nearby.status, macName: nearby.macName))
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(DS.Colors.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("nearby.listener.status")
         }
@@ -453,7 +453,7 @@ struct NearbyFlowView: View {
             case .codeShown(let a), .verifying(let a):
                 codeRow(a, verifying: { if case .verifying = controller.phase { return true }; return false }())
                 Text("On the iPad or iPhone, choose “\(nearby.macName)”, then scan or type this code. It pairs one device.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(DS.Colors.textSecondary)
             case .interrupted(let a, _, _):
                 interruptedRow(a)
             case .failed:
@@ -488,7 +488,7 @@ struct NearbyFlowView: View {
                 .accessibilityIdentifier("nearby.pairing.receiving")
                 HStack {
                     Text("If you cancel, the device can send it again.")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(DS.Colors.textSecondary)
                     Spacer()
                     Button("Cancel") { controller.cancel() }
                         .keyboardShortcut(.cancelAction)
@@ -500,7 +500,7 @@ struct NearbyFlowView: View {
                 HStack {
                     showCodeButton(title: "Show Pairing Code")
                     Text("Lets nearby devices connect and shows a code to scan or type, valid for \(Int(Pairing.codeLifetime)) seconds.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(DS.Colors.textSecondary)
                 }
             }
         }
@@ -524,7 +524,7 @@ struct NearbyFlowView: View {
         return HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
             Text(phase.title).font(.subheadline.weight(.semibold))
                 .foregroundStyle(statusColor(phase))
-            Text(phase.detail(now: now)).font(.caption).foregroundStyle(.secondary)
+            Text(phase.detail(now: now)).font(.caption).foregroundStyle(DS.Colors.textSecondary)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Pairing state: \(phase.title)")
@@ -613,7 +613,7 @@ struct NearbyFlowView: View {
                 Text(a.canRoll
                      ? "Scan the QR code, or type the code on the companion. An unused code is replaced when it expires."
                      : "Scan the QR code, or type the code on the companion. This is the last code; the attempt ends when it expires.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(DS.Colors.textSecondary)
                     .accessibilityHidden(true)
             }
             Spacer()
@@ -632,7 +632,7 @@ struct NearbyFlowView: View {
                     .font(DS.Fonts.pairingCode)
                     .frame(maxWidth: DS.Size.pairingCodeWidth, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DS.Colors.textSecondary)
                     .accessibilityLabel("Interrupted pairing code")
                     .accessibilityValue(Pairing.spokenCode(a.code))
                     .accessibilityIdentifier("nearby.pairing.code")
@@ -663,7 +663,7 @@ struct NearbyFlowView: View {
         VStack(alignment: .leading, spacing: DS.Space.s) {
             Text("Paired devices").font(.headline)
             if nearby.pairs.isEmpty {
-                Text("None yet.").font(.callout).foregroundStyle(.secondary)
+                Text("None yet.").font(.callout).foregroundStyle(DS.Colors.textSecondary)
                     .accessibilityLabel("Paired devices: none yet")
             } else {
                 ForEach(nearby.pairs) { pair in
@@ -680,7 +680,7 @@ struct NearbyFlowView: View {
                             }
                             Text("Paired \(pair.createdAt.formatted(date: .abbreviated, time: .shortened))"
                                  + (pair.lastSeenAt.map { " · last seen \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""))
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(DS.Colors.textSecondary)
                         }
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(a11y.label)
@@ -714,7 +714,7 @@ struct NearbyFlowView: View {
     private var capturesSection: some View {
         HStack {
             Text("What your devices send appears in the Captures panel.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(DS.Colors.textSecondary)
             Spacer()
             Button("Show Captures") { model.captureInboxVisible = true }
                 .accessibilityIdentifier("nearby.captures.show")
@@ -735,7 +735,7 @@ struct NearbyFlowView: View {
                 .accessibilityIdentifier("nearby.refused.last")
             HStack {
                 if nearby.receiveErrors.count > 1 {
-                    Text("\(nearby.receiveErrors.count) refused in all").font(.caption).foregroundStyle(.secondary)
+                    Text("\(nearby.receiveErrors.count) refused in all").font(.caption).foregroundStyle(DS.Colors.textSecondary)
                 }
                 Spacer()
                 Button("Clear") { nearby.clearReceiveErrors() }
@@ -775,7 +775,7 @@ struct NearbyFlowView: View {
 
     private func detail(_ name: String, _ value: String) -> some View {
         GridRow {
-            Text(name).foregroundStyle(.secondary)
+            Text(name).foregroundStyle(DS.Colors.textSecondary)
             Text(value).textSelection(.enabled).lineLimit(2).truncationMode(.middle)
         }
         .accessibilityElement(children: .combine)
@@ -783,7 +783,7 @@ struct NearbyFlowView: View {
 
     private var logSection: some View {
         VStack(alignment: .leading, spacing: DS.Space.xs) {
-            Text("Activity").font(.caption).foregroundStyle(.secondary)
+            Text("Activity").font(.caption).foregroundStyle(DS.Colors.textSecondary)
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Size.hairline) {
                     ForEach(Array(nearby.log.suffix(30).enumerated()), id: \.offset) { _, line in
@@ -821,7 +821,7 @@ struct PairingStepIndicator: View {
                 .padding(.horizontal, DS.Space.s).padding(.vertical, DS.Space.xxs)
                 .background(status == .pending ? Color.clear : color(status).opacity(DS.State.badgeFillOpacity), in: Capsule())
                 if k < PairingFlow.Step.count {
-                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(DS.Colors.textTertiary)
                 }
             }
         }
@@ -873,7 +873,7 @@ struct CapturesSection: View {
     var body: some View {
         let rows = rows
         VStack(alignment: .leading, spacing: DS.Space.xs) {
-            Text("Received").font(.caption).foregroundStyle(.secondary)
+            Text("Received").font(.caption).foregroundStyle(DS.Colors.textSecondary)
             Text("Last capture id: \(lastId)")
                 .font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                 .accessibilityLabel("Last capture id")
@@ -881,11 +881,11 @@ struct CapturesSection: View {
                 .accessibilityIdentifier("nearby.captures.last")
             if rows.isEmpty {
                 Text(inbox.lastNote ?? "No captures received yet.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(DS.Colors.textSecondary)
             } else {
                 ForEach(rows.suffix(8)) { row in CaptureRowView(row: row) }
                 if let note = inbox.lastNote {
-                    Text(note).font(.caption).foregroundStyle(.secondary)
+                    Text(note).font(.caption).foregroundStyle(DS.Colors.textSecondary)
                 }
             }
         }
@@ -901,9 +901,9 @@ struct CaptureRowView: View {
             Image(systemName: inMemory ? "tray" : "checkmark.seal")
                 .foregroundStyle(inMemory ? Color.secondary : DS.Colors.severitySuccess)
             Text(row.captureId).font(.system(.callout, design: .monospaced))
-            Text("\(row.state) · \(row.durabilityText)").font(.caption).foregroundStyle(.secondary)
+            Text("\(row.state) · \(row.durabilityText)").font(.caption).foregroundStyle(DS.Colors.textSecondary)
             if !row.note.isEmpty {
-                Text(row.note).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                Text(row.note).font(.caption2).foregroundStyle(DS.Colors.textTertiary).lineLimit(1)
             }
         }
         .accessibilityElement(children: .ignore)

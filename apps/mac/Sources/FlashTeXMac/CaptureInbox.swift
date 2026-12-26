@@ -306,7 +306,7 @@ struct CaptureInboxPanel: View {
                 destinationLine
             }
             if let note = model.captureNote {
-                Text(note).font(.caption2).foregroundStyle(.secondary).lineLimit(2).help(note)
+                Text(note).font(.caption2).foregroundStyle(DS.Colors.textSecondary).lineLimit(2).help(note)
             }
         }
         .padding(DS.Space.m)
@@ -322,16 +322,16 @@ struct CaptureInboxPanel: View {
                     .help("The next capture goes where the caret is when it arrives. To choose another place, pin it (⌘⌥P).")
             }
         }
-        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        .font(.caption).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
     }
 
     private var emptyState: some View {
         VStack(spacing: DS.Space.m) {
-            Image(systemName: "ipad.and.iphone").font(.largeTitle).foregroundStyle(.secondary)
+            Image(systemName: "ipad.and.iphone").font(.largeTitle).foregroundStyle(DS.Colors.textSecondary)
             Text("No captures yet").font(.subheadline)
             Text(nearby.pairs.isEmpty ? "Pair your iPad or iPhone, then draw or photograph something on it and tap Send."
                                        : "Draw or photograph something on \(nearby.pairs.last?.companionName ?? "the iPad") and tap Send; it appears here and inserts at the caret after you approve it.")
-                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .font(.caption).foregroundStyle(DS.Colors.textSecondary).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(DS.Space.xl)
@@ -386,13 +386,13 @@ struct CaptureInboxRow: View {
                             .accessibilityIdentifier("captures.row.state")
                         if case .converting = state { ProgressView().controlSize(.mini) }
                         Spacer()
-                        Text(item.receivedAt, style: .time).font(.caption2).foregroundStyle(.tertiary)
+                        Text(item.receivedAt, style: .time).font(.caption2).foregroundStyle(DS.Colors.textTertiary)
                     }
                     Text(item.instructions.isEmpty ? "(no instruction)" : item.instructions)
                         .font(.caption).lineLimit(2).help(item.instructions)
-                    if let d = state.detail { Text(d).font(.caption2).foregroundStyle(.secondary).lineLimit(3).help(d) }
+                    if let d = state.detail { Text(d).font(.caption2).foregroundStyle(DS.Colors.textSecondary).lineLimit(3).help(d) }
                     Text(item.autoPinned ? "Goes to the caret" : "Goes to your pin")
-                        .font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                        .font(.caption2).foregroundStyle(DS.Colors.textTertiary).lineLimit(1)
                 }
             }
             if let text = displayedLaTeX {
@@ -446,7 +446,7 @@ struct CaptureInboxRow: View {
             switch preview.decision {
             case .wrap(let w):
                 Label(w.caption, systemImage: w.kind == .asIs ? "text.alignleft" : "function")
-                    .font(.caption2).foregroundStyle(.secondary)
+                    .font(.caption2).foregroundStyle(DS.Colors.textSecondary)
                     .help("What will be inserted at the caret: the proposal \(w.caption). Move the caret to change it.")
                     .accessibilityIdentifier("captures.row.wrap")
             case .unsafe(let why):
@@ -522,7 +522,7 @@ struct CaptureInboxRow: View {
             if let img = NSImage(data: item.image) {
                 Image(nsImage: img).resizable().aspectRatio(contentMode: .fit)
             } else {
-                Image(systemName: "photo").foregroundStyle(.secondary)
+                Image(systemName: "photo").foregroundStyle(DS.Colors.textSecondary)
             }
         }
         .frame(width: DS.Size.thumbnail, height: DS.Size.thumbnail)
