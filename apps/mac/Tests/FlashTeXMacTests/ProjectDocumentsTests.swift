@@ -141,7 +141,7 @@ final class ProjectDocumentsTests: XCTestCase {
         XCTAssertEqual(p.switchDocument(to: "main.tex"), .switched(to: "main.tex", restoredCaret: NSRange(location: 7, length: 4)))
         XCTAssertEqual(model.caretUTF16, 7)
         XCTAssertEqual(model.caretLengthUTF16, 4)
-        XCTAssertEqual(model.selection, .init(path: "main.tex", nsRange: NSRange(location: 7, length: 4), token: model.selection!.token))
+        XCTAssertEqual(model.selection, .init(path: "main.tex", nsRange: NSRange(location: 7, length: 4), token: model.selection!.token, restores: true))
         XCTAssertEqual(p.switchDocument(to: "main.tex"), .unchanged)
         XCTAssertEqual(p.switchDocument(to: "nope.tex"), .refused("nope.tex is not open"))
 

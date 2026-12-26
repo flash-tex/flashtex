@@ -39,7 +39,6 @@ struct EditorNavigationState: Equatable {
 struct GoToLineCaret: Equatable {
     var caret: Int
     var length: Int
-    var selection: ShellModel.Selection?
 }
 
 /// One entry of the Go to Symbol picker: an outline item of one document.
@@ -53,13 +52,13 @@ struct SymbolPickerEntry: Identifiable, Equatable {
 extension ShellModel {
     // MARK: environments
 
-    /// Selects `ns` in the active document (the same `Selection` token the
+    /// Goes to `ns` in the active document, or selects it (the same `Selection` token the
     /// preview click uses, so the editor scrolls to it and keeps the keyboard).
     func selectInEditor(_ ns: NSRange, path: String? = nil, selects: Bool = false) {
         if let path, path != activePath, case .refused(let why) = project.switchDocument(to: path) { navigationNote = why; return }
         selection = .init(path: activePath, nsRange: ns, token: (selection?.token ?? 0) + 1, selects: selects)
         caretUTF16 = ns.location
-        caretLengthUTF16 = ns.length
+        caretLengthUTF16 = selects ? ns.length : 0
     }
 
     /// ⌘⇧A: select the innermost environment around the caret; when the
@@ -271,7 +270,7 @@ extension ShellModel {
         return nil
     }
 
-    /// ⌃⌘J / ⌘-click on `\foo`: select its definition (switching documents
+    /// ⌃⌘J / ⌘-click on `\foo`: go to its definition (switching documents
     /// when it lives in another open one); labels, citations, files and
     /// environments keep their existing routes (`goToMatching`).
     func goToDefinition() {
@@ -345,7 +344,7 @@ extension ShellModel {
         return nil
     }
 
-    /// Opens the definition's file as a tab, then selects the definition in
+    /// Opens the definition's file as a tab, then goes to the definition in
     /// the text as opened (a buffer kept from an earlier session may differ
     /// from the disk).
     private func revealUnopened(_ hit: (path: String, definition: EditorNavigation.Definition), name: String, environment: Bool) {
@@ -430,7 +429,7 @@ extension ShellModel {
 
     /// ⌘L: open the Go to Line field, remembering the caret so Esc can restore it.
     func presentGoToLine() {
-        editorNavigation.goToLineRestore = GoToLineCaret(caret: caretUTF16, length: caretLengthUTF16, selection: selection)
+        editorNavigation.goToLineRestore = GoToLineCaret(caret: caretUTF16, length: caretLengthUTF16)
         editorNavigation.goToLineInput = ""
         editorNavigation.goToLineHint = EditorNavigation.emptyLineTargetHint
         editorNavigation.goToLineShown = true
@@ -477,9 +476,8 @@ extension ShellModel {
         if let saved {
             caretUTF16 = saved.caret
             caretLengthUTF16 = saved.length
-            if let sel = saved.selection {
-                selection = .init(path: sel.path, nsRange: sel.nsRange, token: (selection?.token ?? 0) + 1, passive: true)
-            }
+            selection = .init(path: activePath, nsRange: NSRange(location: saved.caret, length: saved.length),
+                              token: (selection?.token ?? 0) + 1, restores: true, passive: true)
         }
     }
 

@@ -1241,8 +1241,17 @@ impl<M: Metrics> Builder<'_, M> {
                 self.reset_color(false);
             }
             b"btrans" | b"begintransform" | b"begintrans" | b"bt" => {
-                // spc_handler_pdfm_btrans: about the current point
-                let ti = read_dims(&mut p).info();
+                // spc_handler_pdfm_btrans: about the current point; a
+                // transformation that does not read (spc_read_dimtrns_pdfm's
+                // error) saves nothing, so its `etrans` restores what was
+                // saved before it
+                let t = read_dims(&mut p);
+                let ti = t.info();
+                if t.bad || ti.error {
+                    self.doc
+                        .diag(format!("bad transformation in `pdf:{}'", lossy(r)));
+                    return;
+                }
                 let (_, (cx, cy)) = self.dpx_point();
                 let mut m = ti.matrix;
                 m[4] += (1.0 - m[0]) * cx - m[2] * cy;
@@ -3034,6 +3043,10 @@ pub struct Dims {
     /// The C's `xscale` and `yscale` after the keys in their order (`scale`
     /// sets both, `xscale`/`yscale` one), from 1.
     pub sxy: (f64, f64),
+    /// The C's key loop failed ("Unrecognized key or invalid value for
+    /// dimension/transformation"): a key without its value, or a word
+    /// that is not a key (simplecd's `rotate \c@sc@backsheetspinerot`).
+    pub bad: bool,
 }
 
 /// `transform_info` as `spc_util_read_blahblah` (and
@@ -3265,7 +3278,10 @@ pub fn read_dims(p: &mut Parser) -> Dims {
                     t.sxy.1 = v;
                 }
             }
-            b"rotate" => t.rotate = p.number(),
+            b"rotate" => {
+                t.rotate = p.number();
+                t.bad |= t.rotate.is_none();
+            }
             b"bbox" => {
                 let v: Option<Vec<f64>> = (0..4).map(|_| p.number()).collect();
                 t.bbox = v.map(|v| [v[0], v[1], v[2], v[3]]);
@@ -3283,11 +3299,26 @@ pub fn read_dims(p: &mut Parser) -> Dims {
                     .map(|w| super::images::pagebox_code(&w.to_ascii_lowercase()).unwrap_or(0))
             }
             b"hide" => t.hide = true,
-            _ => {
+            // (parse_c_ident: a word that does not start like an
+            // identifier ends the keys without an error)
+            w => {
+                t.bad |= w[0].is_ascii_alphabetic() || w[0] == b'_';
                 p.i = save;
                 break;
             }
         }
+        t.bad |= match w {
+            b"width" => t.width.is_none(),
+            b"height" => t.height.is_none(),
+            b"depth" => t.depth.is_none(),
+            b"scale" => t.scale.is_none(),
+            b"xscale" => t.xscale.is_none(),
+            b"yscale" => t.yscale.is_none(),
+            b"bbox" => t.bbox.is_none(),
+            b"matrix" => t.matrix.is_none(),
+            b"clip" => t.clip.is_none(),
+            _ => false,
+        };
     }
     t
 }

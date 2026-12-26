@@ -2810,6 +2810,66 @@ fn a_font_program_that_changes_gives_its_pages_their_new_key() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane INCR-AUDIT-3: a font program found anew (a `cmr10.pfb` put beside
+/// the document, which kpathsea finds before TeX Live's) changes the key of
+/// every page drawn in that font, also the pages before where the next
+/// compile restarts, which it does not ship again: those kept the old
+/// program's key, where a scratch compile gives them the new one.
+#[test]
+fn a_font_program_found_anew_gives_every_page_its_new_key() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let Some(cmr12) = Command::new("kpsewhich")
+        .arg("cmr12.pfb")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|p| !p.is_empty())
+    else {
+        common::no_texlive();
+        return;
+    };
+    let base = common::fresh_dir("flashtex-host-fontanew");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    for d in [&proj, &out] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let main = "main.tex";
+    std::fs::write(proj.join(main), article(6)).unwrap();
+    let host = start_host("fa");
+    let scratch = start_host("fas");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, main));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    assert!(view.count > 2, "too few pages: {}", view.count);
+    std::fs::copy(&cmr12, proj.join("cmr10.pfb")).unwrap();
+    id += 1;
+    compile(&mut c, &mut view, &req(id, &proj, &out, main));
+    let (p2, o2) = snapshot(&base, &proj, &out, "f0");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        main,
+        "after the font program was found anew",
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Lane FIND-PHASE: the document's own files, read relative to its
 /// directory (`\input{chap/sec/body}`), are watched like TeX Live's
 /// (`fswatch`), so that a keystroke does not `stat` and open each of them
@@ -7124,6 +7184,164 @@ fn an_s1_save_skips_a_checkpoint_with_an_image_read_and_not_written() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane REOPEN-3: a keystroke while a short document's fill runs after a
+/// reopen from its ladder. The fill stops for it; abandoned, the run it was
+/// replacing is the stored rungs', whose only checkpoint before the edit
+/// may be S₀, and the edit restarted there, the fill's pages lost. Now the
+/// fill is kept (`paused_how` `settled`) when it typeset pages before a
+/// change that comes before the first rung, and the edit restarts at its
+/// newest checkpoint. Rounds with the edit sent later and later after the
+/// reopen's first page (which fill it stops, if any, depends on the time:
+/// one from a rung before the edit is kept; one whose rung is after it
+/// abandoned, the edit restarting at that rung): the pages the client
+/// holds, the PDF and the log equal a scratch compile's in each, and in one
+/// round at least the fill was kept.
+#[test]
+fn a_keystroke_during_a_short_documents_fill_keeps_the_fills_pages() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1kf");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store_env(
+        &proj,
+        &out,
+        &cache,
+        "s1kfa",
+        &[("FLASHTEX_S1_LADDER", "auto")],
+    );
+    let bak = base.join("bak");
+    for d in ["proj", "out", "s0"] {
+        copy_dir(&base.join(d), &bak.join(d));
+    }
+    // (a paragraph about two thirds of the way in, page 15 or so: the
+    // first fill runs from the rung at S₁'s page, two before the viewport,
+    // and the next rung is near the end, so the run it replaced has only
+    // that rung before the edit)
+    let third = main.len() * 65 / 100;
+    let at = main[third..].find("\n\n").unwrap() + third + 2;
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "auto"),
+    ];
+    let scratch = start_host("s1kfs");
+    let mut kept = 0;
+    for (round, delay) in [20u64, 80, 200, 400].into_iter().enumerate() {
+        for d in ["proj", "out", "s0"] {
+            let _ = std::fs::remove_dir_all(base.join(d));
+            copy_dir(&bak.join(d), &base.join(d));
+        }
+        let host = start_host_env(&format!("s1kf{round}"), &env);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r1 = req(1, &proj, &out, "main.tex");
+        r1.viewport = Some(S1_VIEW);
+        let mut r2 = req(2, &proj, &out, "main.tex");
+        r2.viewport = Some(S1_VIEW);
+        r2.edits = vec![Edit {
+            path: "main.tex".into(),
+            offset: at as u64,
+            delete: 0,
+            insert: "Tiny words, typed. ".into(),
+        }];
+        c.compile(&r1).unwrap();
+        let mut sent = false;
+        let mut dones = vec![];
+        while dones.len() < 2 {
+            match c.next_event().unwrap().expect("host closed the connection") {
+                Event::Started(j) => {
+                    if j.get("keep").and_then(Json::as_bool) != Some(true) {
+                        view = View::default();
+                    }
+                }
+                Event::Font(f) => {
+                    view.fonts.insert(f.id, f.key);
+                }
+                Event::Sources(s) => {
+                    for (i, p) in s.files {
+                        view.files.insert(i, p);
+                    }
+                    for (i, f, l) in s.spans {
+                        view.spans.insert(i, (f, l));
+                    }
+                }
+                Event::Page(p) => {
+                    view.page_fonts.insert(p.index, view.fonts.clone());
+                    view.pages.insert(p.index, p);
+                    if !sent {
+                        // (the reopen's first page: the kept ones, then the
+                        // fill; the keystroke comes `delay` ms later)
+                        std::thread::sleep(Duration::from_millis(delay));
+                        c.compile(&r2).unwrap();
+                        sent = true;
+                    }
+                }
+                Event::Done(d) => dones.push(d),
+                Event::Error(e) => panic!("host error: {e}"),
+                _ => {}
+            }
+        }
+        assert_eq!(dones[1].int_field("id"), Some(2), "{}", dones[1]);
+        assert_eq!(dones[1].str_field("status"), Some("ok"), "{}", dones[1]);
+        assert!(dones[0].int_field("s1_pages").is_some(), "{}", dones[0]);
+        let how = dones[1]
+            .get("stages")
+            .and_then(|s| s.str_field("paused_how"))
+            .map(str::to_string);
+        eprintln!("round {round}, keystroke {delay} ms after the first page: {how:?}");
+        if how.as_deref() == Some("settled") {
+            kept += 1;
+        }
+        // (the passes after the edit's, in the background, then)
+        let mut id = 2;
+        loop {
+            id += 1;
+            let mut r = req(id, &proj, &out, "main.tex");
+            r.viewport = Some(S1_VIEW);
+            let o = compile(&mut c, &mut view, &r);
+            assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+            if o.done.str_field("mode") == Some("unchanged") || id > 8 {
+                break;
+            }
+        }
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("k{round}"));
+        compare_with_scratch(
+            &scratch.1,
+            &view,
+            &proj,
+            &out,
+            &p2,
+            &o2,
+            "main.tex",
+            &format!("a keystroke {delay} ms into the fill"),
+        );
+        let (pdf, log) = (
+            std::fs::read(out.join("main.pdf")).unwrap(),
+            std::fs::read(out.join("main.log")).unwrap(),
+        );
+        let _ = c.bye();
+        drop(host);
+        let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+        assert!(
+            pdf == pdf0,
+            "round {round}: the PDF differs from a scratch compile's"
+        );
+        assert!(
+            log == log0,
+            "round {round}: the log differs from a scratch compile's"
+        );
+    }
+    assert!(kept > 0, "no round kept the fill");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Review of #1899 (lane REVIEW): S₁ holds the chunks that differ from the
 /// S₀ file it was written over, and named that S₀ only by its key; an S₀
 /// file written again with the same key and other bytes (a preamble edit
@@ -7622,6 +7840,72 @@ fn a_reopen_sends_the_kept_pages_and_runs_no_fills() {
     let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
     assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
     assert!(log == log0, "the log differs from a scratch compile's");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Lane INCR-AUDIT-3: a kept page names its fonts by keys the display-list
+/// writer made from the font files when the page shipped, and no stored
+/// checkpoint's key covers those files (pdfTeX reads a Type 1 font's file
+/// only as the PDF ends). A reopen after another program for a font is
+/// found (here a `cmr10.pfb` put beside the document, which kpathsea finds
+/// before TeX Live's) showed the kept pages with the old program's key as
+/// current, where a scratch compile draws them with the new one.
+#[test]
+fn a_reopen_does_not_keep_pages_whose_font_file_changed() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let Some(cmr12) = Command::new("kpsewhich")
+        .arg("cmr12.pfb")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|p| !p.is_empty())
+    else {
+        common::no_texlive();
+        return;
+    };
+    let base = common::fresh_dir("flashtex-host-s1kfont");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store_env(&proj, &out, &cache, "s1kfa", &[("FLASHTEX_S1_LADDER", "3")]);
+    // another program for the body font, found first
+    std::fs::copy(&cmr12, proj.join("cmr10.pfb")).unwrap();
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+    ];
+    let host = start_host_env("s1kfb", &env);
+    let scratch = start_host("s1kfs");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut r = req(1, &proj, &out, "main.tex");
+    r.viewport = Some(S1_VIEW);
+    let o = compile(&mut c, &mut view, &r);
+    assert!(o.done.get("s1_error").is_none(), "{}", o.done);
+    assert!(
+        o.done.int_field("s1_pages").is_some(),
+        "no ladder loaded: {}",
+        o.done
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "f0");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the reopen after the font file changed",
+    );
+    let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }
 

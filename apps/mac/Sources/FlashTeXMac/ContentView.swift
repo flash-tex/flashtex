@@ -536,7 +536,7 @@ struct StatusBar: View {
             // click through to their section.
             StatusBreadcrumb()
             Divider().frame(height: DS.Size.inlineDividerHeight)
-            Text(chrome.note ?? "Click text in the preview to select its source range.")
+            Text(chrome.note ?? "Click text in the preview to go to it in the source.")
                 .foregroundStyle(.secondary).lineLimit(1)
             Spacer()
             LiveShareStatusItem() // who is co-editing (LiveShareViews.swift); absent outside a session
