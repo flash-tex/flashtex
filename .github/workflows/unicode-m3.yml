@@ -32,9 +32,9 @@ name: unicode-m3
 on:
   workflow_dispatch:
   # Push runs only on main and on the lanes that measure with this workflow;
-  # any other branch gets it through its pull request (same paths) or by
-  # `gh workflow run <file> --ref <branch>`. Push runs on every feature
-  # branch were most of a 396-run queue on 2026-11-08.
+  # any other branch gets it through its pull request (tool and workflow
+  # changes only) or by `gh workflow run <file> --ref <branch>`. Push runs
+  # on every feature branch were most of a 396-run queue on 2026-11-08.
   push:
     branches:
       - main
@@ -48,14 +48,18 @@ on:
       - "tools/xetex-pdfparity/**"
       - "crates/display-list-v3/**"
       - "crates/flashtex-xetex/**"
+  # Pull requests run it only for this workflow and its tools. A crate
+  # change is measured after it merges (the main push above) or by a manual
+  # run before queueing: on 2026-12-26 pull request runs held 8 of the
+  # GitHub-hosted runners for up to 300 min each while merge groups waited
+  # 40-60 min for one. Merge groups still build and test flashtex-xetex
+  # (ci.yml's gate, `scripts/gate.sh quick` on the touched crates).
   pull_request:
     paths:
       - ".github/workflows/unicode-m3.yml"
       - "tools/unicode-m3/**"
       - "tools/xetex-lockstep/**"
       - "tools/xetex-pdfparity/**"
-      - "crates/display-list-v3/**"
-      - "crates/flashtex-xetex/**"
 
 permissions:
   contents: read

@@ -74,23 +74,26 @@ const MAX_LIST: usize = 1 << 16;
 /// (A page of *Infinite Descent* measures a dozen frames, each with its
 /// own key, and a typed letter alternates two states of each: 8 thrashed.)
 const MAX_VARIANTS: usize = 1024;
-/// Bytes of recordings kept in all, roughly.
-const MAX_BYTES: usize = 32 << 20;
-/// The most one span's entry may take of it (§19.5).
-const MAX_SPAN_BYTES: usize = MAX_BYTES / 4;
+/// Bytes of recordings kept in all, roughly. A store smaller than one
+/// page's entries thrashes: each key records them all again and replays
+/// none (a table of tikz trees in tikz-paper takes 34-49 MB per key, and
+/// at 32 MB its middle page cost ten times main's, §19.24).
+const MAX_BYTES: usize = 64 << 20;
+/// The most one span's entry may take of it (§19.5): 8 MB, a quarter of
+/// the store's first budget, so that one plot cannot evict the store.
+const MAX_SPAN_BYTES: usize = 8 << 20;
 /// In verification mode, the most the store may take with the span logs
 /// that only verification keeps (§19.18): within it, the store keeps the
 /// entries it would keep without verification.
-const MAX_VERIFY_BYTES: usize = 16 * MAX_BYTES;
+const MAX_VERIFY_BYTES: usize = 512 << 20;
 /// The most a recording's log may hold while it is made: the room of its
 /// operations and the lists they made; past it the recording is given up
 /// (`Log`, §19.18). On the DSP lecture the largest log that compresses to
 /// an entry holds 40 MB (5·10^5 assignments, 2 MB once compressed); two
 /// pictures whose global box ends up refused (`GlobalBoxHole`) had grown
 /// to 0.8·10^6 and 1.8·10^6 operations, some 170 MB, before the refusal at
-/// their end. Half of it, as the store's budget, costs 87 of 239 replays
-/// there.
-const MAX_LOG_BYTES: usize = 2 * MAX_BYTES;
+/// their end. Half of it (32 MB) costs 87 of 239 replays there.
+const MAX_LOG_BYTES: usize = 64 << 20;
 
 /// What `o` holds outside the log (its lists), roughly.
 fn op_heap_bytes(o: &Op) -> usize {
@@ -737,6 +740,12 @@ fn token_matters(t: i32) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Context {
+    /// The call is fed inside `\\ignorespaces`'s look-ahead (tex.web
+    /// §1045, `bm_in_ign`), not by `big_switch`'s `get_x_token`. There the
+    /// spaces the body gives before its first command are skipped, not
+    /// run, and if the body gives no command the look-ahead reads on past
+    /// it: a recording made in one place is replayed only in the same.
+    ign: bool,
     mode: i32,
     interaction: i32,
     align_state: i32,
@@ -880,6 +889,7 @@ fn key_hash(k1: &[i32], ctx: &Context, k2: &[i32], k4: &[i32]) -> u64 {
         (ctx.aux >> 32) as i32,
         ctx.save_tail_null as i32,
         ctx.color_stacks,
+        ctx.ign as i32,
         k1.len() as i32,
         k2.len() as i32,
         k4.len() as i32,
@@ -968,6 +978,11 @@ struct Entry {
     clear_save_tail: bool,
     /// A last `\\ignorespaces` (its token), run after the replay.
     trailer: Option<i32>,
+    /// The normal path ran a command ([`Rec::commanded`]). Fed inside
+    /// `\\ignorespaces`'s look-ahead ([`Context::ign`]), its first command
+    /// ended that look-ahead, and a replay ends it too (`bm_ign_stop`);
+    /// with none, the look-ahead reads on past the call either way.
+    commanded: bool,
     ops: Vec<Op>,
     /// What a replay makes: `ops` without the groups that leave nothing
     /// behind or are known by their effect ([`compress_groups`]).
@@ -1191,6 +1206,10 @@ struct SpanEntry {
     copies: Vec<i32>,
     /// A token list's F (§19.10): the tokens the span read from it.
     toks: Option<Vec<i32>>,
+    /// F a macro's body: the arguments its `out_param` tokens among
+    /// `toks` name (the parameter's number, 1-9, and its tokens), each
+    /// once, in number order (§19.10).
+    params: Vec<(i32, Vec<i32>)>,
 }
 
 /// A paragraph skip a span's `new_graf` appended to the main vertical
@@ -1254,6 +1273,11 @@ struct SpanRec {
 }
 
 struct Rec {
+    /// A command ran during the recording (`flashtex_bm_command`).
+    commanded: bool,
+    /// A span's place ([`span_place`]), where its abandon is noted
+    /// ([`Fruit::abandoned`]).
+    place: Option<u64>,
     cs: i32,
     /// The macro called: `cs` itself, or for a span `\begin` (`cs` is then
     /// the environment's control sequence, the store's key).
@@ -1477,6 +1501,14 @@ struct Fruit {
     seen_recorded: Option<u64>,
     /// A recording made because the lines settled, since the last hit.
     settled: bool,
+    /// What a recording abandoned there read (`seen_recorded` then): an
+    /// offer that reads the same is not recorded again, as a doomed entry
+    /// (`Entry::doomed`) would make it. That entry holds the whole key up
+    /// to the refusal; a picture refused for what it does (it writes to the
+    /// log, `Output`; its log outgrows `MAX_LOG_BYTES`, `Log`) read
+    /// hundreds of thousands of operations first, and a key that differs
+    /// in any of them cost that again at every keystroke (§19.23).
+    abandoned: Option<u64>,
 }
 
 /// The recording's hot state, outside `ST`'s `RefCell` borrow: the body's
@@ -1937,6 +1969,11 @@ struct Scratch {
     // `big_switch`'s flags, set before each `get_x_token`
     intr_at_switch: bool,
     bm_at_switch: bool,
+    // `\\ignorespaces`'s look-ahead's flags (changes/boxmemo.ch, §1045):
+    // the run goes on where the normal path ended, inside the look-ahead
+    // or after it; the admission point C was inside it
+    bm_in_ign: bool,
+    bm_ign_stop: bool,
     // `mlist_penalties`: every caller of `mlist_to_hlist` (`clean_box`, its
     // own sub-list case, `after_math`'s three) sets it just before the
     // call, which reads it on entry and nowhere else (pdftex.web; found by
@@ -1993,6 +2030,8 @@ impl Scratch {
             base_ptr: g.base_ptr,
             intr_at_switch: g.intr_at_switch,
             bm_at_switch: g.bm_at_switch,
+            bm_in_ign: g.bm_in_ign,
+            bm_ign_stop: g.bm_ign_stop,
             mlist_penalties: g.mlist_penalties,
             cur_style: g.cur_style,
             cur_size: g.cur_size,
@@ -2050,6 +2089,8 @@ impl Scratch {
         g.base_ptr = self.base_ptr;
         g.intr_at_switch = self.intr_at_switch;
         g.bm_at_switch = self.bm_at_switch;
+        g.bm_in_ign = self.bm_in_ign;
+        g.bm_ign_stop = self.bm_ign_stop;
         g.mlist_penalties = self.mlist_penalties;
         g.cur_style = self.cur_style;
         g.cur_size = self.cur_size;
@@ -3707,6 +3748,10 @@ impl Globals {
 
     fn bm_ctx(&self, scanner: i32) -> Context {
         Context {
+            // (once a replay ended the look-ahead, the rest of its
+            // `get_x_token` is `big_switch`'s: the next token it gives is
+            // run, a space too)
+            ign: self.bm_in_ign && !self.bm_ign_stop,
             mode: self.cur_list.mode_field,
             interaction: self.interaction,
             align_state: self.align_state,
@@ -4700,6 +4745,11 @@ impl Globals {
                 return self.bm_miss("Stack");
             }
             crate::capacity::note_replay();
+            // (in `\\ignorespaces`'s look-ahead: it ends where the normal
+            // path's first command ended it, `Entry::commanded`)
+            if ctx.ign && ST.with(|s| s.borrow().store[&cs][i].commanded) {
+                self.bm_ign_stop = true;
+            }
             if let Some(t) = self.bm_replay(cs, i) {
                 self.cur_tok = t;
                 self.back_input();
@@ -4787,13 +4837,17 @@ impl Globals {
         if refused {
             return;
         }
-        if let Some(place) = span_key.as_deref().map(|k| span_place(k, ctx.mode)) {
+        let place = span_key.as_deref().map(|k| span_place(k, ctx.mode));
+        if let Some(place) = place {
             if !Self::bm_span_fruitful(cs, place, hash) {
                 return;
             }
         }
         let (k2, k4) = (self.bm_k2(), k4_now);
         self.bm_start(cs, call, spanning, scanner, k1, ctx, k2, k4, None);
+        if place.is_some() {
+            self.bm_with_rec(|r| r.place = place);
+        }
     }
 
     /// Whether a span that missed at its place (environment `cs`, `place`:
@@ -4814,6 +4868,12 @@ impl Globals {
                 s.fruit.clear();
             }
             let f = s.fruit.entry((cs, place)).or_default();
+            if f.abandoned == Some(read) {
+                f.seen = Some(read);
+                f.skipped += 1;
+                s.stats.fruitless += 1;
+                return false;
+            }
             let settled = !f.settled && Some(read) == f.seen && Some(read) != f.seen_recorded;
             f.seen = Some(read);
             let gap = if f.recorded < FRUITLESS_FREE {
@@ -4902,6 +4962,8 @@ impl Globals {
         let pk_base = self.stack_levels();
         let pk_saved = self.peaks_begin();
         let rec = Rec {
+            commanded: false,
+            place: None,
             pk_saved,
             pk_base,
             pk_rel: None,
@@ -5039,6 +5101,9 @@ impl Globals {
                 }
             } else {
                 *s.aborts.entry(rec.cs).or_default() += 1;
+                if let Some(f) = rec.place.and_then(|p| s.fruit.get_mut(&(rec.cs, p))) {
+                    f.abandoned = f.seen_recorded;
+                }
                 // (what the call read up to the refusal is its key: the same
                 // reads take it to the same refusal)
                 s.clock += 1;
@@ -5073,6 +5138,7 @@ impl Globals {
                     aux: 0,
                     clear_save_tail: false,
                     trailer: None,
+                    commanded: rec.commanded,
                     voids: rec.voids,
                     line: (rec.line_read && rec.span.is_none()).then_some(self.line),
                     job: rec.job_read.then(|| self.bm_job_name()),
@@ -5112,6 +5178,7 @@ impl Globals {
                             pos: vec![],
                             copies: vec![],
                             toks: None,
+                            params: vec![],
                         })
                     }),
                     // (expanded for real: needs no room)
@@ -5321,6 +5388,23 @@ impl Globals {
             } else {
                 self.bm_abort("Level");
             }
+        }
+    }
+
+    /// `back_input` or `macro_call` is about to end the used-up token
+    /// list `cur_input` (tex.web §325, §390: "conserve stack space"),
+    /// during a recording. A span's token-list level F ended so is gone
+    /// for good: the level a later `begin_token_list` makes at its place
+    /// may be another call of the same macro, with the same body and
+    /// `param_start` but other arguments, which `bm_finish` could not tell
+    /// from F (§19.10). (`get_next`'s own pop is `flashtex_bm_popped`'s,
+    /// and `bm_finish` finds F gone.)
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_list_ended(&mut self) {
+        let f = self.bm_with_rec(|r| r.span.as_ref().map(|s| s.f)).flatten();
+        if f.is_some_and(|f| self.input_ptr <= f) {
+            self.bm_abort("SpanFile");
         }
     }
 
@@ -6340,6 +6424,7 @@ impl Globals {
     #[inline(never)]
     pub fn flashtex_bm_command(&mut self) {
         let (c, chr) = (self.cur_cmd, self.cur_chr);
+        self.bm_with_rec(|r| r.commanded = true);
         // `\\ignorespaces` as the body's last command reads the tokens after
         // the call: the recording ends before it runs (`bm_finish`'s
         // trailer), and a replay runs it again
@@ -7041,12 +7126,12 @@ impl Globals {
         }
         let aux = self.cur_list.aux_field.0;
         let last_badness = rec.packed.then_some(self.last_badness);
-        let span_read = match rec.span.as_ref() {
+        let (span_read, span_params) = match rec.span.as_ref() {
             Some(s) => match self.bm_span_toks(s) {
                 Ok(t) => t,
                 Err(w) => return self.bm_abort_taken(rec, w),
             },
-            None => None,
+            None => (None, vec![]),
         };
         let span = rec.span.as_ref().map(|s| {
             Box::new(SpanEntry {
@@ -7056,6 +7141,7 @@ impl Globals {
                 pos,
                 copies: rec.copies.iter().map(|c| c.0).collect(),
                 toks: span_read,
+                params: span_params,
             })
         });
         if let Some(i) = rec.verify {
@@ -7448,6 +7534,7 @@ impl Globals {
                 // (`bm_finish` let it through: null, or as it was)
                 clear_save_tail: self.save_tail == 0 && rec.start.save_tail != 0,
                 trailer,
+                commanded: rec.commanded,
                 voids: rec.voids,
                 line: line_read.then_some(line),
                 job: rec.job_read.then(|| self.bm_job_name()),
@@ -7624,7 +7711,11 @@ impl Globals {
             match (&e.span, span) {
                 (None, None) => {}
                 (Some(a), Some(b)) => {
-                    if a.file != b.file || a.toks != b.toks || a.copies != b.copies {
+                    if a.file != b.file
+                        || a.toks != b.toks
+                        || a.params != b.params
+                        || a.copies != b.copies
+                    {
                         diffs.push("the span's lines differ".to_string());
                     }
                     if !a.end.same(&b.end) {
@@ -7939,6 +8030,7 @@ impl Globals {
                         q = self.bm_link(q);
                     }
                     ((sp.end.max_buf.is_some() || sp.end.max_buf0 <= high)
+                        && self.bm_span_params_hold(&fl, &sp.params)
                         && sp
                             .graf
                             .as_ref()
@@ -8278,12 +8370,18 @@ impl Globals {
     }
 
     /// A token list's F (§19.10): the tokens the span read from it, from
-    /// `loc` at the call to `loc` now; refused if one is a macro
-    /// parameter (`out_param`: the macro's argument, which the key does not
-    /// hold).
-    fn bm_span_toks(&self, s: &SpanRec) -> Result<Option<Vec<i32>>, &'static str> {
+    /// `loc` at the call to `loc` now, and the arguments its macro
+    /// parameters (`out_param`) name: get_next pushes `param_stack[limit +
+    /// n - 1]` (tex.web §359), a list the span reads as its own, so its
+    /// tokens are part of the key ([`SpanEntry::params`]). A parameter of
+    /// any other kind of list, or an argument too long to keep, is refused.
+    #[allow(clippy::type_complexity)]
+    fn bm_span_toks(
+        &self,
+        s: &SpanRec,
+    ) -> Result<(Option<Vec<i32>>, Vec<(i32, Vec<i32>)>), &'static str> {
         let Some((_, loc0)) = s.toks else {
-            return Ok(None);
+            return Ok((None, vec![]));
         };
         let l = if self.input_ptr == s.f {
             self.cur_input
@@ -8291,6 +8389,7 @@ impl Globals {
             self.input_stack[s.f as usize]
         };
         let mut v = vec![];
+        let mut params: Vec<(i32, Vec<i32>)> = vec![];
         let mut q = loc0;
         while q != l.loc_field {
             if q == 0 || v.len() >= 1 << 20 {
@@ -8298,12 +8397,48 @@ impl Globals {
             }
             let t = self.bm_info(q);
             if t < k::cs_token_flag && t / 256 == k::out_param {
-                return Err("SpanParam");
+                let n = t % 256;
+                if !params.iter().any(|(m, _)| *m == n) {
+                    let mut arg = vec![];
+                    if l.index_field != k::macro_
+                        || !(1..=9).contains(&n)
+                        || l.limit_field + n > self.param_ptr
+                        || !self
+                            .bm_tokens(self.param_stack[(l.limit_field + n - 1) as usize], &mut arg)
+                    {
+                        return Err("SpanParam");
+                    }
+                    params.push((n, arg));
+                }
             }
             v.push(t);
             q = self.bm_link(q);
         }
-        Ok(Some(v))
+        params.sort_unstable_by_key(|(n, _)| *n);
+        Ok((Some(v), params))
+    }
+
+    /// Whether the arguments a span's `out_param` tokens name
+    /// ([`SpanEntry::params`]) are those of the macro level `fl` now.
+    fn bm_span_params_hold(
+        &self,
+        fl: &crate::generated::types::in_state_record,
+        params: &[(i32, Vec<i32>)],
+    ) -> bool {
+        params.iter().all(|(n, want)| {
+            let i = fl.limit_field + n - 1;
+            if fl.index_field != k::macro_ || i < 0 || i >= self.param_ptr {
+                return false;
+            }
+            let mut p = self.param_stack[i as usize];
+            for &x in want {
+                if p == 0 || self.bm_info(p) != x {
+                    return false;
+                }
+                p = self.bm_link(p);
+            }
+            p == 0
+        })
     }
 
     /// Where a span's recording leaves its file level (§19).

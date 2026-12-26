@@ -405,7 +405,7 @@ final class DiagnosticsPanelTests: XCTestCase {
         m.caretUTF16 = 12; m.caretLengthUTF16 = 0
         XCTAssertNil(m.selection)
         m.returnKeyboardToEditor()
-        XCTAssertEqual(m.selection, .init(path: "main.tex", nsRange: NSRange(location: 12, length: 0), token: 1))
+        XCTAssertEqual(m.selection, .init(path: "main.tex", nsRange: NSRange(location: 12, length: 0), token: 1, passive: true))
         m.returnKeyboardToEditor()
         XCTAssertEqual(m.selection?.token, 2, "a new token re-applies the same range (the editor takes first responder again)")
         m.caretUTF16 = 10_000; m.caretLengthUTF16 = 5

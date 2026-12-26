@@ -8,7 +8,15 @@ import FlashTeXProtocol
 struct EditorNavigationState: Equatable {
     var renameShown = false
     var renameSymbol: EditorNavigation.Symbol?
-    var renameNewName = ""
+    /// The name in the field. A plan is for one name only: changing the name
+    /// drops it, so Apply (and Return) can never write the earlier name.
+    var renameNewName = "" {
+        didSet {
+            guard renameNewName != oldValue, renamePlan != nil else { return }
+            renamePlan = nil
+            renameStatus = "The name changed: plan again."
+        }
+    }
     var renamePlan: EditorNavigation.RenamePlan?
     var renameStatus = ""
     var wrapShown = false
@@ -71,11 +79,16 @@ extension ShellModel {
         navigationNote = "Selected \\begin{\(pair.name)}…\\end{\(pair.name)}" + (pair.end == nil ? " (unclosed)" : "") + " (lines \(lines)–\(end))."
     }
 
+    /// The Wrap sheets show the text they are about to change.
+    func presentWrapInEnvironment() { revealEditor(); editorNavigation.wrapShown = true }
+    func presentWrapInCommand() { revealEditor(); editorNavigation.wrapCommandShown = true }
+
     /// ⌘⇧W: wrap the selection in `env` — one undoable edit through the
     /// pending-edit path, then the caret at the body start.
     func wrapSelection(inEnvironment env: String) {
         let name = env.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty, name.allSatisfy({ $0.isLetter || $0 == "*" }) else { navigationNote = "“\(env)” is not an environment name."; return }
+        guard caretIsOnScreen() else { return }
         let text = activeText as NSString
         let sel = NSRange(location: min(caretUTF16, text.length), length: min(caretLengthUTF16, text.length - min(caretUTF16, text.length)))
         let wrap = EditorNavigation.wrap(selection: sel, in: text, environment: name, indentUnit: EditorPreferences.shared.indentString,
@@ -119,6 +132,7 @@ extension ShellModel {
         var name = command.trimmingCharacters(in: .whitespaces)
         if name.hasPrefix("\\") { name.removeFirst() }
         guard !name.isEmpty, name.allSatisfy({ $0.isLetter || $0 == "*" }) else { navigationNote = "“\(command)” is not a command name."; return }
+        guard caretIsOnScreen() else { return }
         let text = activeText as NSString
         let sel = NSRange(location: min(caretUTF16, text.length), length: min(caretLengthUTF16, text.length - min(caretUTF16, text.length)))
         let wrap = EditorNavigation.wrap(selection: sel, in: text, command: name)
@@ -136,6 +150,7 @@ extension ShellModel {
     /// On a citation key (a cite command's key, a `\bibitem` or a `.bib`
     /// entry) the citation rename sheet opens instead (ShellModel+ProjectEdits.swift).
     func presentRenameSymbol() {
+        revealEditor()
         if let cite = citationKeyAtCaret() { citationRename.present(key: cite.key); return }
         let text = activeText as NSString
         guard let symbol = EditorNavigation.symbol(at: min(caretUTF16, text.length), in: text) else {
@@ -195,29 +210,38 @@ extension ShellModel {
             editorNavigation.renameStatus = "No occurrence of \(symbol.displayName) in the project."; editorNavigation.renamePlan = nil; return
         }
         plan.unopened = plan.documents.compactMap { scope.unopened.contains($0.path) ? $0.path : nil }
-        plan.diskTexts = Dictionary(uniqueKeysWithValues: scope.documents.filter { plan.unopened.contains($0.path) }.map { ($0.path, $0.text) })
+        let planned = Set(plan.documents.map(\.path))
+        plan.texts = Dictionary(scope.documents.filter { planned.contains($0.path) }.map { ($0.path, $0.text) }, uniquingKeysWith: { first, _ in first })
         editorNavigation.renamePlan = plan
         let opens = plan.unopened.isEmpty ? "" : "; \(plan.unopened.count) of the files \(plan.unopened.count == 1 ? "is" : "are") not open and will open as tabs (\(plan.unopened.joined(separator: ", ")))"
         editorNavigation.renameStatus = "Proposal: \(plan.summary) — one undoable edit per open document\(opens). Nothing is changed until you click Apply."
     }
 
     /// Apply after review: one grouped undoable edit in the active buffer
-    /// and a direct replacement in the other open buffers.
+    /// and a direct replacement in the other open buffers. The rename is
+    /// planned again first: when the project no longer gives the plan on
+    /// screen, the new one is shown and nothing is changed.
     func applyRenameSymbol() async {
-        guard let plan = editorNavigation.renamePlan else { return }
+        guard let reviewed = editorNavigation.renamePlan else { return }
+        planRenameSymbol()
+        guard let plan = editorNavigation.renamePlan else { return } // refused now; the status says why
+        guard plan == reviewed else {
+            editorNavigation.renameStatus = "The project changed since the plan, so nothing was renamed. Check the new plan. " + editorNavigation.renameStatus
+            return
+        }
         let label = "Rename \(plan.symbol.displayName) to \(plan.newName)"
         var applied = 0
-        var changedOnDisk: [String] = []
+        var changed: [String] = []
         for doc in plan.documents {
-            if let planned = plan.diskTexts[doc.path], !documents.contains(where: { $0.path == doc.path }) {
+            if !documents.contains(where: { $0.path == doc.path }) {
                 // A file of the include tree that was not open: it opens as
                 // a tab, and the rename goes into its buffer (saved like any
                 // edit) only if the file still holds the text planned on.
                 _ = await project.openDocument(doc.path, role: .included(from: project.entryPath))
-                guard let i = documents.firstIndex(where: { $0.path == doc.path }) else { continue }
-                if documents[i].text != planned { changedOnDisk.append(doc.path); continue }
             }
             guard let i = documents.firstIndex(where: { $0.path == doc.path }) else { continue }
+            // Opening a file suspends: any buffer may have changed meanwhile.
+            guard let planned = plan.texts[doc.path], documents[i].text.sameBytes(as: planned) else { changed.append(doc.path); continue }
             let text = documents[i].text as NSString
             if doc.path == activePath {
                 guard let g = doc.grouped(in: text), pendingEdit == nil else { continue }
@@ -232,7 +256,7 @@ extension ShellModel {
                 applied += 1
             }
         }
-        let skipped = changedOnDisk.isEmpty ? "" : " Not renamed in \(changedOnDisk.joined(separator: ", ")): changed on disk since the plan; plan again."
+        let skipped = changed.isEmpty ? "" : " Not renamed in \(changed.joined(separator: ", ")): changed since the plan; plan again."
         editorNavigation.renameStatus = "\(label): \(applied) of \(plan.documents.count) buffer\(plan.documents.count == 1 ? "" : "s") applied (⌘Z undoes the active document's edit).\(skipped)"
         editorNavigation.renamesApplied.append("\(label): \(plan.count)")
         editorNavigation.renamePlan = nil
@@ -457,7 +481,7 @@ extension ShellModel {
             caretUTF16 = saved.caret
             caretLengthUTF16 = saved.length
             if let sel = saved.selection {
-                selection = .init(path: sel.path, nsRange: sel.nsRange, token: (selection?.token ?? 0) + 1)
+                selection = .init(path: sel.path, nsRange: sel.nsRange, token: (selection?.token ?? 0) + 1, passive: true)
             }
         }
     }
