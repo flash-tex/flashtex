@@ -2624,7 +2624,11 @@ loop, not by `big_switch`'s `get_x_token`, so it was never offered (`bm_at_switc
 `\begin` is `\protected`, which does not stop `get_x_token`. A table of tikz pictures (the tikz
 paper's figures put `\begin{tikzpicture}` in `tabular` cells) was typeset in full at every key.
 
-The loop now runs with `bm_at_switch` set and `bm_in_ign` on (changes/boxmemo.ch). There two things
+The loop now runs with `bm_at_switch` set and `bm_in_ign` on (changes/boxmemo.ch), unless a
+recording is already in progress: a body that runs `\ignorespaces` before its last command (an
+`\else..\fi` still to come) is popped by that look-ahead, which then reads past the call, and must
+be abandoned there (`Level`), not ended without the `\ignorespaces` (review; test
+`a_call_whose_own_ignorespaces_reads_past_it_is_not_cut_short`). There two things
 differ from `big_switch`, so such a call is keyed apart (`Context::ign`):
 
 - the body's spaces before its first command are skipped, not run;

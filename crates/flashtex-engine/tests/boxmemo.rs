@@ -1243,6 +1243,32 @@ fn calls_after_ignorespaces_replay_there() {
     assert!(stat(&s, "hits") >= 9, "{s}");
 }
 
+#[test]
+fn a_call_whose_own_ignorespaces_reads_past_it_is_not_cut_short() {
+    // (review) a body that runs `\ignorespaces` before its end, which is
+    // not its last command (`\else..\fi` still to come), whose look-ahead
+    // then pops the body and swallows the spaces after the call: called
+    // where `big_switch` reads it, and after another `\ignorespaces` whose
+    // look-ahead its `\relax` ends. Neither may end the recording without
+    // that `\ignorespaces`
+    let s = check_files(
+        "ign-inner",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                "\\def\\measure#1{\\iftrue#1\\ignorespaces\\else\\relax\\fi}\n\
+                 \\def\\row{\\n=0 a\\measure{}   b\\ignorespaces\\measure{\\relax}   c\
+                 \\message{[\\the\\lastskip]}}\n\
+                 \\row\\row\\row\\row\\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    let _ = s;
+}
+
 /// The calls below define `\reserved@a` before they read it, as LaTeX's
 /// `\@ifnextchar` and expl3's `\tl_set:Nn` do; between the calls the
 /// document gives it other meanings (BOX-MEMO.md §17).

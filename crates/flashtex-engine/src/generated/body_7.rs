@@ -8068,7 +8068,7 @@ impl Globals {
                         {
                             if (self.cur_chr == 0i32) {
                                 {
-                                    if self.bm_on {
+                                    if (self.bm_on && (!self.bm_rec_on)) {
                                         {
                                             self.bm_ign_stop = false;
                                             self.bm_in_ign = true;

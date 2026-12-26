@@ -521,7 +521,9 @@ any_mode(ignore_spaces): begin
 @y
 any_mode(ignore_spaces): begin
   if cur_chr = 0 then begin
-    if bm_on then
+    {(not inside a recording: a body that runs \.{\ignorespaces} and whose
+    level this look-ahead pops is abandoned, |flashtex_bm_popped|)}
+    if bm_on and not bm_rec_on then
       begin bm_ign_stop:=false; bm_in_ign:=true;
       repeat bm_at_switch:=true; get_x_token; bm_at_switch:=false;
       until (cur_cmd<>spacer)or bm_ign_stop;
