@@ -99,7 +99,7 @@ extension ShellModel {
 
     /// Rewrites a file that is not open, only if it still holds `plan.text`
     /// byte for byte. Nil when written, else why not.
-    private func rewriteOnDisk(_ plan: ProjectSearch.FileEdits) -> String? {
+    func rewriteOnDisk(_ plan: ProjectSearch.FileEdits) -> String? {
         guard let root = project.projectRoot else { return "the entry document is not saved, so there is no project root" }
         guard case .file(let url) = ProjectDocuments.rootedFile(plan.path, under: root) else { return "not a file under the project root" }
         guard let data = try? Data(contentsOf: url), let text = String(exactUTF8: data) else { return "no longer readable as UTF-8" }
