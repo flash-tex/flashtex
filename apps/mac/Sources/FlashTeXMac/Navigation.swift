@@ -322,11 +322,11 @@ extension ShellModel {
         }
         selection = .init(path: source.path, nsRange: ns, token: (selection?.token ?? 0) + 1)
         caretUTF16 = ns.location
-        caretLengthUTF16 = ns.length
+        caretLengthUTF16 = 0
         // The status bar says where, as an author counts: a line, not
         // "bytes 6947..<6960 → UTF-16 6941..<6954".
         let line = (doc.text as NSString).substring(to: ns.location).utf8.reduce(1) { $0 + ($1 == 0x0A ? 1 : 0) }
-        navigationNote = "Selected \(source.path) line \(line)"
+        navigationNote = "Went to \(source.path) line \(line)"
             + (notes.isEmpty ? "" : " (" + notes.joined(separator: "; ") + ")")
     }
 
@@ -334,7 +334,7 @@ extension ShellModel {
     /// completed compile (`compiledDocuments`), if it read that file.
     func compiledText(for path: String) -> String? { compiledDocuments[path] }
 
-    /// ⌘⇧D: select the counterpart of the `\begin`/`\end`/`\label`/`\ref`
+    /// ⌘⇧D: go to the counterpart of the `\begin`/`\end`/`\label`/`\ref`
     /// under the caret; a label or reference in another open document
     /// switches to it.
     func goToMatching() {
@@ -362,13 +362,13 @@ extension ShellModel {
             activePath = path
             selection = .init(path: path, nsRange: ns, token: (selection?.token ?? 0) + 1)
             caretUTF16 = ns.location
-            caretLengthUTF16 = ns.length
+            caretLengthUTF16 = 0
             navigationNote = note
         }
     }
 
     /// Opens the include tree's unopened file that holds `\label{key}` and
-    /// selects the label in the text as opened. false: no such file.
+    /// goes to the label in the text as opened. false: no such file.
     func revealUnopenedLabel(_ key: String) -> Bool {
         func label(in text: String) -> Navigation.CommandUse? {
             Navigation.commandUses(in: text).first { $0.name == "label" && $0.arg == key }
@@ -382,7 +382,7 @@ extension ShellModel {
                   case .selected(let ns, _) = Navigation.editorRange(start: use.range.start, end: use.range.end, in: self.activeText, path: doc.path) else { return }
             self.selection = .init(path: doc.path, nsRange: ns, token: (self.selection?.token ?? 0) + 1)
             self.caretUTF16 = ns.location
-            self.caretLengthUTF16 = ns.length
+            self.caretLengthUTF16 = 0
             self.navigationNote = "Definition of \(key): \\label at byte \(use.range.start) in \(doc.path)."
         }
         return true
@@ -430,7 +430,7 @@ extension ShellModel {
         currentDiagnosticID = chosen.step.item.id
         selection = .init(path: chosen.path, nsRange: chosen.step.item.nsRange, token: (selection?.token ?? 0) + 1)
         caretUTF16 = chosen.step.item.nsRange.location
-        caretLengthUTF16 = chosen.step.item.nsRange.length
+        caretLengthUTF16 = 0
         navigationNote = chosen.step.announcement
             + (switched ? " (in \(chosen.path))" : "")
             + (chosen.report.staleNote.map { "; " + $0 } ?? "")
@@ -475,7 +475,7 @@ struct NavigationCommands: Commands {
             Divider()
             Button("Select Environment") { model.selectEnvironment() }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
-            Button("Wrap Selection in Environment…") { model.editorNavigation.wrapShown = true }
+            Button("Wrap Selection in Environment…") { model.presentWrapInEnvironment() }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
             // ⌘⇧R: a chord without ⌘ is no key equivalent, so ⌥⇧R typed
             // `‰` into the file instead (#2724).
