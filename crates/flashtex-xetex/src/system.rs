@@ -1115,6 +1115,7 @@ pub fn exit_process(g: &mut Globals, code: i32) -> ! {
         f.flush();
     }
     g.dvi_file.flush();
+    flashtex_engine::system::settle_missfont();
     if g.host.resident.is_some() {
         std::panic::resume_unwind(Box::new(crate::resident::EngineExit(code)));
     }

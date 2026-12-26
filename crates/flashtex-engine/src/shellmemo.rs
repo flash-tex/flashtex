@@ -116,6 +116,11 @@ fn enabled() -> bool {
     *ON.get_or_init(|| std::env::var("FLASHTEX_SHELL_REPLAY").as_deref() != Ok("off"))
 }
 
+/// Whether `cmd` is a kept `latexminted` command line ([`KEPT`]).
+pub fn kept(cmd: &[u8]) -> bool {
+    parse(cmd).is_some()
+}
+
 /// The `md5` argument of a kept `latexminted` command line, as minted 3
 /// writes it (`latexminted <sub> --timestamp <t> <md5>`), plain or with
 /// each word quoted by the restricted shell (`'...'`); `None` for anything

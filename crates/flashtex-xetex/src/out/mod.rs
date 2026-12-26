@@ -101,6 +101,10 @@ struct DlSink {
     fonts: HashSet<u16>,
     images: HashSet<u32>,
     forms: usize,
+    /// Forms sent while still reserved (`pdf:uxobj` before `pdf:bxobj`,
+    /// `page::Builder::reserve_form`: empty), to be sent again once they
+    /// are made ([`send_page`]).
+    reserved_sent: Vec<u32>,
     /// The source map's spans and files sent (spec §5.3).
     spans: HashSet<u32>,
     files: HashSet<u32>,
@@ -127,6 +131,7 @@ impl Output {
                     fonts: HashSet::new(),
                     images: HashSet::new(),
                     forms: 0,
+                    reserved_sent: Vec::new(),
                     spans: HashSet::new(),
                     files: HashSet::new(),
                     formats: std::env::var("FLASHTEX_DISPLAY_LIST_FONT_FORMATS")
@@ -165,6 +170,7 @@ impl Output {
             fonts: HashSet::new(),
             images: HashSet::new(),
             forms: 0,
+            reserved_sent: Vec::new(),
             spans: HashSet::new(),
             files: HashSet::new(),
             formats,
@@ -235,6 +241,10 @@ impl page::Metrics for EngineMetrics<'_> {
         let f = k + font_base + 1;
         if f < 0 || f > self.0.font_ptr {
             return None;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(a) = self.0.aat_font(f) {
+            return Some(a.file_path());
         }
         self.0.font_engine(f).map(|e| e.font.filename.clone())
     }
@@ -455,7 +465,8 @@ pub fn same_doc(new: &doc::Doc, old: &doc::Doc) -> bool {
 }
 
 /// The convergence jump (`crate::conv`) where this run's document at page
-/// `k`, the convergence point, is the old run's there ([`same_doc`]): the
+/// `k`, the convergence point, is the old run's there ([`same_doc`]), or is
+/// but for its pages ([`doc::Doc::alike`]): the
 /// old run's document at its later checkpoint, `at_l`, is what building its
 /// pages after `k` again would make. It is taken over, with this run's
 /// pages up to `k` and its font cache, and the pages after `k` are sent
@@ -645,10 +656,14 @@ fn send_page(
     if let Some(src) = src {
         send(kind::SOURCES, &src, &mut dl.w);
     }
+    let reserved = |id: u32| doc.reserved_forms.values().any(|&(r, _)| r == id);
     // Forms made since the last page.
     while dl.forms < b.forms_at.min(doc.forms.len()) {
         let form = &doc.forms[dl.forms];
         dl.forms += 1;
+        if reserved(dl.forms as u32) {
+            dl.reserved_sent.push(dl.forms as u32);
+        }
         send_resources(dl, doc, form, &mut send);
         let body = frame(doc, form);
         if !dl
@@ -657,6 +672,26 @@ fn send_page(
             .is_some_and(|h| h.lock().unwrap().holds_form(form, body))
         {
             send(kind::FORM, body, &mut dl.w);
+        }
+    }
+    // Forms sent empty, reserved, and made since (lane fuzz-4: tkz-tab's
+    // shadings, a `pdf:uxobj` on page 1 and the `pdf:bxobj` later): their
+    // pages showed them empty in the compile that made them, where a run
+    // resumed after the form was made sent it whole.
+    let made: Vec<u32> = dl
+        .reserved_sent
+        .iter()
+        .copied()
+        .filter(|&id| !reserved(id))
+        .collect();
+    if !made.is_empty() {
+        dl.reserved_sent.retain(|id| !made.contains(id));
+        for id in made {
+            let Some(form) = doc.forms.get(id as usize - 1) else {
+                continue;
+            };
+            send_resources(dl, doc, form, &mut send);
+            send(kind::FORM, frame(doc, form), &mut dl.w);
         }
     }
     send_resources(dl, doc, b, &mut send);
