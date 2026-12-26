@@ -6,7 +6,7 @@ import Foundation
 /// "Accessibility help" list; the test target checks it against the README.
 public enum AccessibilityCommand: String, CaseIterable, Equatable {
     case editorPreferences, checkForUpdates
-    case openLaTeXFile, newProject, newWindow, newFile, moveFile, projectFonts, save, saveAs, showInFinder
+    case openLaTeXFile, newProject, newWindow, newFile, moveFile, projectFonts, save, saveAs, close, showInFinder
     case compile, stopCompile
     case exportPDF, exportAccessiblePDF, exportWebPage, printDocument, printSource, compareWith, versionHistory, checkBeforeSubmitting, packageForSubmission
     case pinInsertionPoint, openCaptureProposal, submitSampleCapture, convertCapture, nearbyCompanion
@@ -89,6 +89,10 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
             return Entry(command: self, title: "Save As", shortcuts: ["⌘⇧S"], menu: "File",
                          description: "Saves the entry document under a new name.",
                          menuItem: "Save As…")
+        case .close:
+            return Entry(command: self, title: "Close", shortcuts: ["⌘W"], menu: "File",
+                         description: "Closes the active tab; with only the entry document open, closes the window (asking about unsaved edits). File › Close Window closes the window whatever tabs are open.",
+                         menuItem: "Close")
         case .showInFinder:
             return Entry(command: self, title: "Show in Finder", shortcuts: ["⌘⌥R"], menu: "File",
                          description: "Reveals the active document's file in Finder, selected (also “Reveal in Finder” in a sidebar row's context menu; right-click the project tree's empty space for the project folder itself). Nothing happens for a file that is not on disk.",
