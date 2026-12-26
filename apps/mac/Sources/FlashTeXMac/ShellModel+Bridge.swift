@@ -343,7 +343,7 @@ extension ShellModel {
             bridge.postedInsertions = nil
             appliedCaptureIDs.subtract(posted.owed.map(\.edit.captureId))
             bridge.keptInsertions = (posted.owed, posted.ledgerText)
-            if edit.revision != editorRevision { // typed in meanwhile: worked out again on that text
+            if edit.revision != editorRevision || pendingEdit != nil { // typed in meanwhile, or another edit took its turn: worked out again after that
                 insertKeptCaptures(bridge)
             } else {
                 captureNote = "\(posted.owed.map(\.edit.captureId).joined(separator: ", ")) could not be inserted in \(edit.path): \(reason). To paste it yourself: "

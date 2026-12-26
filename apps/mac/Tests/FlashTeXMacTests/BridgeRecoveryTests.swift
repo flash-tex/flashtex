@@ -390,9 +390,19 @@ final class BridgeRecoveryTests: XCTestCase {
         let stale = try XCTUnwrap(model.pendingEdit)
         model.updateActiveText("Oh, Hello FlashTeX.\n")
         model.editRefused(stale, reason: "the document changed")
-        let edit = try XCTUnwrap(model.pendingEdit, model.captureNote ?? "")
+        var edit = try XCTUnwrap(model.pendingEdit, model.captureNote ?? "")
         XCTAssertEqual((model.activeText as NSString).replacingCharacters(in: edit.nsRange, with: edit.text),
                        "Oh, Hello\\fakecapture{fixture-capture-1} FlashTeX.\n")
+        // Another edit takes its turn: it goes in after that one.
+        let other = ShellModel.PendingEdit(path: "main.tex", nsRange: NSRange(location: 0, length: 4), text: "", token: model.nextEditToken())
+        model.pendingEdit = other
+        model.editRefused(edit, reason: "another edit replaced it")
+        XCTAssertEqual(model.pendingEdit?.token, other.token, "never over an edit that is waiting")
+        model.editApplied(try XCTUnwrap(model.pendingEdit), newText: "Hello FlashTeX.\n")
+        do { try await T.waitUntil { model.pendingEdit != nil } } catch { return XCTFail("not posted again: \(model.captureNote ?? "")") }
+        edit = try XCTUnwrap(model.pendingEdit)
+        XCTAssertEqual((model.activeText as NSString).replacingCharacters(in: edit.nsRange, with: edit.text),
+                       "Hello\\fakecapture{fixture-capture-1} FlashTeX.\n")
         // Refused with nothing typed: not tried for ever; the text to paste is given.
         model.editRefused(edit, reason: "the text view declined the change")
         XCTAssertNil(model.pendingEdit)
