@@ -1161,6 +1161,58 @@ pub fn remove_ladder_after(s1: &std::path::Path, page: usize) {
     }
 }
 
+/// The header as encoded (`RungBase::head`) of the stored ladder's rung
+/// after `page` pages, beside S₁'s at `s1`, made up from the rung files'
+/// headers alone: the first rung's whole, each later one's difference from
+/// the rung before's, checked against its hash (lane mem-1: a host keeps
+/// none of them, 8-12 MB each on a 1,152-page book, and reads the one a
+/// save writes over).
+pub fn ladder_head(s1: &std::path::Path, page: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let mut prev: Option<(usize, Vec<u8>)> = None;
+    for (k, p) in ladder_files(s1) {
+        if k > page {
+            break;
+        }
+        let mut f = std::fs::File::open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let mut n = [0u8; 8];
+        f.read_exact(&mut n)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        let hlen = u64::from_le_bytes(n) as usize;
+        let mut buf = vec![0u8; hlen];
+        f.read_exact(&mut buf)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        let mut r = Reader::new(&buf);
+        let magic = Vec::<u8>::dec(&mut r)?;
+        let hb = if magic == MAGIC {
+            <[u64; 2]>::dec(&mut r)?;
+            let start = r.pos;
+            Head::dec(&mut r)?;
+            r.buf[start..r.pos].to_vec()
+        } else if magic == RUNG_MAGIC {
+            let b = u64::dec(&mut r)? as usize;
+            <[u64; 2]>::dec(&mut r)?;
+            let hash = <[u64; 2]>::dec(&mut r)?;
+            let ops = Vec::<DeltaOp>::dec(&mut r)?;
+            let Some((_, bh)) = prev.as_ref().filter(|(bp, _)| *bp == b) else {
+                return Err(format!("{}: not over the rung before", p.display()));
+            };
+            let hb = undelta(bh, &ops)?;
+            if crate::persist::hash128(&hb) != hash {
+                return Err(format!("{}: its header does not make up", p.display()));
+            }
+            hb
+        } else {
+            return Err(format!("{}: not an S1 rung", p.display()));
+        };
+        prev = Some((k, hb));
+    }
+    match prev {
+        Some((k, hb)) if k == page => Ok(hb),
+        _ => Err(format!("no stored rung after {page} pages")),
+    }
+}
+
 /// The ladder stored beside S₁'s at `s1`, read (`None`: there is none).
 /// A rung whose rung before is not read ends the ladder (it and those
 /// after: each is stored over the one before).

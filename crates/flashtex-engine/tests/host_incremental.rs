@@ -7302,7 +7302,9 @@ fn a_reopen_whose_rungs_all_fail_goes_on_from_s1() {
 /// Lane REOPEN: after an edit, the host's next idle save keeps the ladder's
 /// rungs before the edited page (their checkpoints are still the run's) and
 /// writes only those after, over the last that stays; a reopen from that
-/// ladder, and an edit after it, equal scratch compiles.
+/// ladder, and an edit after it, equal scratch compiles. Between the saves
+/// the host holds no rung's header (lane mem-1): the second save reads the
+/// header of the rung it writes over from the files.
 #[test]
 fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
     if find_texlive_bin().is_none() {
@@ -7348,6 +7350,7 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
     let env = [
         ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
         ("FLASHTEX_S1_LADDER", "3"),
+        ("FLASHTEX_MEMSTAT", "1"),
     ];
     // (the ladder's line, then S₁'s)
     let wait_saved_both = |notes: &std::sync::mpsc::Receiver<String>| -> (String, String) {
@@ -7380,6 +7383,14 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
     id += 1;
     let o = compile(&mut c, &mut view, &edit_in(id, &main, "Part 6", "Late "));
     assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    // (lane mem-1: between saves the host holds no rung's header; the save
+    // below reads the one it writes over from the files)
+    assert_eq!(
+        o.done.get("mem").and_then(|m| m.int_field("ladder_heads")),
+        Some(0),
+        "{}",
+        o.done
+    );
     // (a run with no restart page would pass the check below trivially)
     let rp = o
         .done
