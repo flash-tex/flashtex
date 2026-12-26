@@ -81,6 +81,19 @@
     {"name": "f03-document-unicode-math", "fonts": "tools/unicode-m3/fonts-cases/f03-document-unicode-math", "family": "[fonts]"},
     {"name": "f04-local-fontspec", "fonts": "tools/unicode-m3/fonts-cases/f04-local-fontspec", "family": "[fonts]"},
     {"name": "f05-document-setmathfont", "fonts": "tools/unicode-m3/fonts-cases/f05-document-setmathfont", "family": "[fonts]"},
-    {"name": "f06-refused-name", "fonts": "tools/unicode-m3/fonts-cases/f06-refused-name", "family": "[fonts]"}
+    {"name": "f06-refused-name", "fonts": "tools/unicode-m3/fonts-cases/f06-refused-name", "family": "[fonts]"},
+    {"name": "tl-alterqcm-examples-latex-lang-chinese", "path": "tools/unicode-m3/cases/tl-alterqcm-examples-latex-lang-chinese.tex", "family": "tl-doc", "source": "TeX Live 2026 doc/latex/alterqcm/examples/latex/lang_chinese.tex (lppl1.3)", "trace": "boxes", "reference_clean": true},
+    {"name": "tl-beamerappendixnote-example-basic", "path": "tools/unicode-m3/cases/tl-beamerappendixnote-example-basic.tex", "family": "tl-doc", "source": "TeX Live 2026 doc/latex/beamerappendixnote/example-basic.tex (lppl1.3c)", "trace": "boxes", "reference_clean": true},
+    {"name": "tl-bidi-test-bidi", "path": "tools/unicode-m3/cases/tl-bidi-test-bidi.tex", "family": "tl-doc", "source": "TeX Live 2026 doc/latex/bidi/test-bidi.tex (lppl1.3c)", "trace": "boxes", "reference_clean": true},
+    {"name": "tl-bidi-test1-wrapfig", "path": "tools/unicode-m3/cases/tl-bidi-test1-wrapfig.tex", "family": "tl-doc", "source": "TeX Live 2026 doc/latex/bidi/test1-wrapfig.tex (lppl1.3c)", "trace": "boxes", "reference_clean": true},
+    {"name": "tl-bidi-atbegshi-test-foreground-LTR", "path": "tools/unicode-m3/cases/tl-bidi-atbegshi-test-foreground-LTR.tex", "family": "tl-doc", "source": "TeX Live 2026 doc/xelatex/bidi-atbegshi/test-foreground-LTR.tex (lppl1.3)", "trace": "boxes", "reference_clean": true},
+    {"name": "tl-eledform-example", "path": "tools/unicode-m3/cases/tl-eledform-example.tex", "family": "tl-doc", "source": "TeX Live 2026 doc/latex/eledform/example.tex (lppl1.3)", "trace": "boxes", "reference_clean": true},
+    {"name": "tl-eledmac-2-one-series-per-pstart", "path": "tools/unicode-m3/cases/tl-eledmac-2-one-series-per-pstart.tex", "family": "tl-doc", "source": "TeX Live 2026 doc/latex/eledmac/examples/2-one_series_per_pstart.tex (lppl1.3)", "trace": "boxes", "reference_clean": true},
+    {"name": "tl-formation-latex-ul-exemple-renvoi-autoref", "path": "tools/unicode-m3/cases/tl-formation-latex-ul-exemple-renvoi-autoref.tex", "family": "tl-doc", "source": "TeX Live 2026 source/latex/formation-latex-ul/auxdoc/exemple-renvoi-autoref.tex (cc-by-4)", "trace": "boxes", "reference_clean": true},
+    {"name": "tl-litetable-litetable-demo", "path": "tools/unicode-m3/cases/tl-litetable-litetable-demo.tex", "family": "tl-doc", "source": "TeX Live 2026 doc/latex/litetable/litetable-demo.tex (lppl1.3c)", "trace": "boxes", "reference_clean": true},
+    {"name": "tl-pgfornament-han-xiaoshan-beamer-sample", "path": "tools/unicode-m3/cases/tl-pgfornament-han-xiaoshan-beamer-sample.tex", "family": "tl-doc", "source": "TeX Live 2026 doc/latex/pgfornament-han/samples/xiaoshan-beamer-sample.tex (lppl1.3c)", "trace": "boxes", "reference_clean": true},
+    {"name": "tl-reledmac-2-linespacing", "path": "tools/unicode-m3/cases/tl-reledmac-2-linespacing.tex", "family": "tl-doc", "source": "TeX Live 2026 doc/latex/reledmac/examples/2-linespacing.tex (lppl1.3)", "trace": "boxes", "reference_clean": true},
+    {"name": "tl-sunpath-sunpath-track", "path": "tools/unicode-m3/cases/tl-sunpath-sunpath-track.tex", "family": "tl-doc", "source": "TeX Live 2026 doc/latex/sunpath/sunpath.track.tex (lppl1.3c)", "trace": "boxes", "reference_clean": true},
+    {"name": "tl-thucoursework-ithw", "path": "tools/unicode-m3/cases/tl-thucoursework-ithw.tex", "family": "tl-doc", "source": "TeX Live 2026 doc/latex/thucoursework/ithw.tex (lppl1.3)", "trace": "boxes", "reference_clean": true}
   ]
 }
