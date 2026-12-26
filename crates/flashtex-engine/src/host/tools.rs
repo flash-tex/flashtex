@@ -230,11 +230,7 @@ fn iserve(o: crate::system::RunOptions, ho: &HostOpts) -> i32 {
 
 /// `iserve`'s `attend` commands: `at` is `FILE OFFSET` or a page; stopped
 /// at the `stop`th question.
-fn attend(
-    s: &mut crate::incr::Session,
-    at: &str,
-    stop: Option<usize>,
-) -> Result<String, String> {
+fn attend(s: &mut crate::incr::Session, at: &str, stop: Option<usize>) -> Result<String, String> {
     use crate::incr::Place;
     let place = match at.rsplit_once(' ') {
         Some((path, o)) => Place::Caret {
