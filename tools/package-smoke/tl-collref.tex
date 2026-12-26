@@ -1,0 +1,52 @@
+%%
+%% This is file `collsamp.tex',
+%% generated with the docstrip utility.
+%%
+%% The original source files were:
+%%
+%% collref.dtx  (with options: `sample')
+%% 
+%% Copyright (C) 2003-2025 Niklas Beisert
+%% 
+%% This work may be distributed and/or modified under the
+%% conditions of the LaTeX Project Public License, either version 1.3
+%% of this license or (at your option) any later version.
+%% The latest version of this license is in
+%%   https://www.latex-project.org/lppl.txt
+%% and version 1.3c or later is part of all distributions of LaTeX
+%% version 2008 or later.
+%% 
+\NeedsTeXFormat{LaTeX2e}[1996/12/01]
+\ProvidesFile{collsamp.tex}[2025/03/25 v2.0.4 Sample for Collect References]
+\documentclass{article}
+
+%%\usepackage{cite}
+\usepackage[punctsep]{collref}
+%%\usepackage{hyperref}
+
+\begin{document}
+
+\def\tworef{c8,c9}
+
+\cite{c1,c2,c3,c4}
+\nocollect{c3}
+\cite{c5,c6,c7,\tworef}
+\cite{c5,c6,c7}
+\cite{c7,\tworef}
+
+\begin{thebibliography}{11}
+\bibitem{c1} reference 1%
+\bibitem{c2} reference 2%
+\bibitem{c3} reference 3%
+\bibitem{c4} reference 4%
+\bibitem{c5} reference 5
+\bibitem{c6} reference 6
+\bibitem{c7} reference 7 %
+\bibitem{c8} reference 8\ignorespaces
+\bibitem{c9} reference 9\ignorespaces
+\end{thebibliography}
+
+\end{document}
+\endinput
+%%
+%% End of file `collsamp.tex'.

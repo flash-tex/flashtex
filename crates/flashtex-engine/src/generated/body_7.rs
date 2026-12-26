@@ -6220,6 +6220,7 @@ impl Globals {
             }
         }
         self.print(1209i32);
+        self.dg_pdf_warning();
         self.print_ln();
         self.print_ln();
         self.pdf_new_dict(obj_type_others, 0i32, 0i32);
@@ -10693,6 +10694,7 @@ impl Globals {
                                                         self.pdf_warning(1206i32, 1213i32, true, false);
                                                         self.print_int(((self.obj_tab[crate::ix::U((k) as usize)].int0) as i64));
                                                         self.print(1214i32);
+                                                        self.dg_pdf_warning();
                                                         self.print_ln();
                                                         self.print_ln();
                                                         k = self.obj_tab[crate::ix::U((k) as usize)].int1;
@@ -10770,6 +10772,7 @@ impl Globals {
                                                                                 self.print_font_identifier(k);
                                                                                 self.print(1218i32);
                                                                                 self.print_font_identifier(i);
+                                                                                self.dg_pdf_warning();
                                                                                 self.print_ln();
                                                                                 self.print_ln();
                                                                             }

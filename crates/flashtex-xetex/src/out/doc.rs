@@ -463,6 +463,9 @@ pub enum Phantom {
     Box { height: i32, depth: i32 },
 }
 
+/// A `pdf:majorversion` and a `pdf:minorversion`, each if given.
+pub type AskedVersion = (Option<u32>, Option<u32>);
+
 /// The document. A resident engine's page checkpoint keeps a copy
 /// (`crate::ckpt`): the pages and forms are shared, so a copy costs a
 /// pointer a page.
@@ -505,6 +508,9 @@ pub struct Doc {
     /// `pdf:majorversion`, `pdf:minorversion` (dvipdfmx's default 1.7 is
     /// TeX Live's `dvipdfmx.cfg`'s `V 7`).
     pub version: (u32, u32),
+    /// The first page's `pdf:majorversion` and `pdf:minorversion` as
+    /// dvipdfmx reads them (dvi.c's `dvi_scan_specials` of page 0).
+    pub version_asked: AskedVersion,
     /// dvipdfmx's colour stack: (fill, stroke). It lasts across pages.
     pub colors: Vec<(Col, Col)>,
     /// The page background (pdfdoc.c's static `bgcolor`): set by
@@ -581,6 +587,11 @@ pub struct Doc {
     pub selected: std::collections::HashSet<i32>,
     /// pdfdev.c's device fonts: one per font name and size located.
     pub dev_fonts: std::collections::HashSet<DevFont>,
+    /// spc_dvips.c's PSTricks state.
+    pub pst: super::pst::State,
+    /// specials.c's `pt_fixee`: the points `x:` transformations fix, a
+    /// stack `x:gsave` and `x:grestore` push and pop (empty: (0, 0)).
+    pub fixed_points: Vec<(f64, f64)>,
 }
 
 /// A pdfdev.c device font: `pdf_dev_locate_font`'s name (a native font's
@@ -605,6 +616,40 @@ impl Doc {
             version: (1, 7),
             check_gotos: true,
             ..Doc::default()
+        }
+    }
+
+    /// The first page's `pdf:majorversion` and `pdf:minorversion`, read
+    /// before the page (dvipdfmx.c's `dvi_scan_specials(0, ...)`): the
+    /// version for the whole document, writer and filters alike, as no
+    /// other page's and no later reading changes it (spc_pdfm.c's handlers
+    /// do nothing). PDF 1.4 to 1.7 is written (dvipdfmx's own range is 1.3
+    /// to 2.0); another minor version is reported and clamped, and a major
+    /// version other than 1 is reported.
+    pub fn ask_version(&mut self, asked: AskedVersion) {
+        self.version_asked = asked;
+        if let Some(v) = asked.0 {
+            if v != 1 {
+                self.diag(format!("pdf:majorversion {v}: PDF 1.x is written"));
+            }
+        }
+        if let Some(v) = asked.1 {
+            let m = v.clamp(4, 7);
+            if m != v {
+                self.diag(format!("pdf:minorversion {v}: PDF 1.{m} is written"));
+            }
+            self.version.1 = m;
+        }
+    }
+
+    /// The version dvipdfmx has (`pdf_get_version`), which its `D`
+    /// command's `%v` gives Ghostscript: PDF 2.0 where the first page asks
+    /// for it (the writer writes [`Doc::version`], a 1.x), else the
+    /// writer's.
+    pub fn filter_version(&self) -> (u32, u32) {
+        match self.version_asked {
+            (Some(2), Some(0)) => (2, 0),
+            _ => self.version,
         }
     }
 

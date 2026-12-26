@@ -139,8 +139,14 @@ fn unrestorable(rec: &ExtRecord) -> Result<system::PutBack, String> {
     if let Some(why) = system::changed_by_command_since(rec.effects_len, rec.opens) {
         return Err(why);
     }
-    match system::stale_command_before(rec.effects_len) {
-        Some(why) => Err(format!("{why} before it")),
+    if let Some(why) = system::stale_command_before(rec.effects_len) {
+        return Err(format!("{why} before it"));
+    }
+    // (a file written and closed by `rec`, not opened again after it, that
+    // another program changed or removed since: a run from `rec` leaves it
+    // so, where a run from scratch writes it)
+    match system::closed_output_changed(rec.opens, &open_outputs(rec)) {
+        Some(why) => Err(format!("{why} since the run closed it")),
         None => Ok(put),
     }
 }

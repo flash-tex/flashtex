@@ -15,6 +15,9 @@ final class ProblemsModel: @unchecked Sendable {
     let diagnostics: [RuntimeV1.Diagnostic]
     /// The texts the rows' byte offsets are in (the compile's).
     let texts: [String: String]
+    /// The texts of the files rows are in that no tab has open, as the
+    /// compile read them (the project copy): their rows' line labels.
+    let unopenedTexts: [String: String]
     /// The rows' line labels: an index of each text a row is in.
     let lines: EditorDiagnostics.Lines
     /// The listing order the groups were sorted by (`EditorDiagnostics.groups`).
@@ -39,13 +42,15 @@ final class ProblemsModel: @unchecked Sendable {
     /// A group's place in `groups` by its id.
     private let positions: [String: Int]
 
-    init(diagnostics: [RuntimeV1.Diagnostic], texts: [String: String], documentOrder: [String]) {
+    init(diagnostics: [RuntimeV1.Diagnostic], texts: [String: String], documentOrder: [String],
+         unopenedTexts: [String: String] = [:]) {
         self.diagnostics = diagnostics
         self.texts = texts
+        self.unopenedTexts = unopenedTexts
         self.documentOrder = documentOrder
         let paths = Set(diagnostics.compactMap { $0.source?.path })
         self.paths = paths
-        lines = EditorDiagnostics.Lines(indexing: texts, paths: paths)
+        lines = EditorDiagnostics.Lines(indexing: texts.merging(unopenedTexts) { open, _ in open }, paths: paths)
         let groups = EditorDiagnostics.groups(of: diagnostics, documentOrder: documentOrder)
         self.groups = groups
         errorGroups = groups.filter { $0.severity == .error }
@@ -80,6 +85,6 @@ final class ProblemsModel: @unchecked Sendable {
     /// texts (a compile's rows and texts arrive together), else an index made
     /// here (the texts came after the rows: a fixture, a document opened).
     func lines(over texts: [String: String]) -> EditorDiagnostics.Lines {
-        texts == self.texts ? lines : EditorDiagnostics.Lines(indexing: texts, paths: paths)
+        texts == self.texts ? lines : EditorDiagnostics.Lines(indexing: texts.merging(unopenedTexts) { open, _ in open }, paths: paths)
     }
 }

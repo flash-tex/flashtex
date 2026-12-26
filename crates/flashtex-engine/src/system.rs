@@ -2211,7 +2211,7 @@ pub const MAX_REFUSED_LINE: usize = 4096;
 pub const MAX_REFUSED_BYTES: u64 = 64 * 1024;
 
 /// Whether this process's reads are confined (`FLASHTEX_CONFINE_READS=1`).
-pub(crate) fn reads_are_confined() -> bool {
+pub fn reads_are_confined() -> bool {
     reads_confined()
 }
 
@@ -4878,6 +4878,47 @@ pub fn rewritten_at(n: usize) -> Option<String> {
     })
 }
 
+/// An output file whose last open for output is among the first `n` and
+/// that is not one of `open` (those open then, by `out_key`), which
+/// another program changed or removed since the run wrote it
+/// ([`left_otherwise`]); `None`: there is none. A restore to a checkpoint
+/// taken after `n` opens, with the file closed there, writes nothing of it
+/// again, nor does any later part of the run: the run would end with the
+/// file as the other program left it, where a run from scratch writes it
+/// (a file a page writes and closes, never read back, deleted between two
+/// compiles).
+pub fn closed_output_changed(n: usize, open: &[String]) -> Option<String> {
+    let gen = OPENS_GEN.with(|g| g.get());
+    LAST_OPENS.with(|l| {
+        let mut l = l.borrow_mut();
+        if l.0 != gen {
+            let mut last: std::collections::HashMap<String, usize> = Default::default();
+            OPENS.with(|o| {
+                for (i, p) in o.borrow().iter().enumerate() {
+                    // (a persisted checkpoint's placeholders: no file)
+                    if !p.is_empty() {
+                        last.insert(p.clone(), i);
+                    }
+                }
+            });
+            let mut v: Vec<(usize, String)> = last.into_iter().map(|(p, i)| (i, p)).collect();
+            v.sort_unstable();
+            *l = (gen, v);
+        }
+        l.1.iter()
+            .take_while(|(i, _)| *i < n)
+            .filter(|(_, p)| !open.contains(p))
+            .find_map(|(_, p)| left_otherwise(p))
+    })
+}
+
+thread_local! {
+    /// `closed_output_changed`'s index of `OPENS` at generation `.0`: each
+    /// file's last open position, in order.
+    static LAST_OPENS: std::cell::RefCell<(u64, Vec<(usize, String)>)> =
+        const { std::cell::RefCell::new((u64::MAX, Vec::new())) };
+}
+
 fn rewritten_ranges() -> Vec<RewrittenRange> {
     OPENS.with(|o| {
         let o = o.borrow();
@@ -5571,6 +5612,31 @@ pub fn out_key(path: &str) -> String {
 /// that fails removes its PDF).
 pub fn outside_change(path: &str) -> Option<String> {
     why_changed(path, true)
+}
+
+/// [`outside_change`] of an output file the run is done with, where how
+/// the run itself left the file is no change: set aside after a fatal
+/// error ([`remove_output`]), or removed or rewritten by one of its own
+/// commands ([`removed_by_command`], `CHANGED_BY_COMMAND`).
+pub fn left_otherwise(path: &str) -> Option<String> {
+    let k = out_key(path);
+    // (set aside, and not written again since: the aside copy is the
+    // engine's last write, `remove_output`'s rename keeps its stamp)
+    let last = STAMPS.with(|m| m.borrow().get(&k).copied());
+    let set_aside = REMOVED.with(|r| {
+        r.borrow()
+            .iter()
+            .any(|p| out_key(p) == k && last.is_some() && disk_stamp(&aside_path(p)) == last)
+    });
+    if set_aside || removed_by_command(path) {
+        return None;
+    }
+    let why = outside_change(path)?;
+    let by_command = CHANGED_BY_COMMAND.with(|g| g.borrow().get(&k).copied());
+    if by_command.is_some() && by_command == disk_stamp(path) {
+        return None;
+    }
+    Some(why)
 }
 
 /// Why the engine may not write over output file `path` (`None`: it may):

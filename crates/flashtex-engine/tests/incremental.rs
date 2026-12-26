@@ -2628,6 +2628,65 @@ fn a_toc_written_by_hand_between_compiles_is_read_as_it_is() {
     }
 }
 
+/// Output files another program removed or changed between two compiles
+/// (lane incr-audit): `notes.txt`, which page 2 writes and closes and no
+/// run reads, and the PDF and the log. A run from scratch writes each
+/// again. An edit on a later page restored a checkpoint after the
+/// `\closeout`, so no part of the run wrote `notes.txt` again; with no
+/// edit the compile was "unchanged" and left all three as the other
+/// program had.
+#[test]
+fn an_output_removed_or_changed_between_compiles_is_written_again() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |word: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\newwrite\\nw\n\\begin{document}\n");
+        for i in 0..40 {
+            if i == 8 {
+                s.push_str(
+                    "\\immediate\\openout\\nw=notes.txt \\immediate\\write\\nw{notes of page \
+                     \\thepage}\\immediate\\closeout\\nw\n",
+                );
+            }
+            s.push_str(&para(i, if i == 30 { word } else { "lorem" }));
+        }
+        s + "\\end{document}\n"
+    };
+    let dir = e.dir.join("output-removed");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..3 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("alpha"))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    let steps: [(&str, Option<&str>, &str); 5] = [
+        ("notes.txt", None, "beta"),
+        ("notes.txt", Some("changed by hand\n"), "alpha"),
+        ("notes.txt", None, "alpha"),
+        ("doc.pdf", None, "alpha"),
+        ("doc.log", None, "alpha"),
+    ];
+    for (file, now, word) in steps {
+        let what = format!("{file} {now:?}, then {word}");
+        match now {
+            Some(t) => std::fs::write(dir.join(file), t).unwrap(),
+            None => std::fs::remove_file(dir.join(file)).unwrap(),
+        }
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], &what);
+        let reference = dir.with_extension("ref");
+        assert!(
+            std::fs::read(dir.join("notes.txt")).ok()
+                == std::fs::read(reference.join("notes.txt")).ok(),
+            "{what}: notes.txt differs from a scratch run's\n{r}"
+        );
+    }
+}
+
 /// genvol.py's vol-closed, shorter: three blocks, each writes a file with
 /// `\immediate\write`, closes it, ships a page or two and `\input`s it.
 fn vol_closed_doc() -> String {

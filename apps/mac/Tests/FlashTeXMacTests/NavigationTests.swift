@@ -452,7 +452,10 @@ final class NavigationExactnessTests: XCTestCase {
             XCTAssertEqual(model.caretUTF16, sel.nsRange.location)
             XCTAssertEqual(model.caretLengthUTF16, sel.nsRange.length)
             let note = try XCTUnwrap(model.navigationNote)
-            XCTAssertTrue(note.hasPrefix("Selected \(source.path) bytes \(source.startByte)..<\(source.endByte) → UTF-16 \(sel.nsRange.location)..<\(NSMaxRange(sel.nsRange))"), note)
+            // The status bar names the line, never bytes or UTF-16 offsets.
+            let line = MultiFileFixture.slice(source.path, 0, source.startByte).utf8.filter { $0 == 0x0A }.count + 1
+            XCTAssertTrue(note.hasPrefix("Selected \(source.path) line \(line)"), note)
+            XCTAssertFalse(note.contains("bytes") || note.contains("UTF-16"), note)
             XCTAssertFalse(note.contains("widened"), note)
             if wasActive != source.path { switches += 1; XCTAssertTrue(note.contains("switched to \(source.path)"), note) }
             if item.text != selectedText { generated += 1; XCTAssertTrue(note.contains("“\(item.text)” is generated from this source"), note) }
