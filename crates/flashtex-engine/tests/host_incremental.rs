@@ -7624,6 +7624,9 @@ fn a_document_never_scrolled_still_saves_its_ladder_for_the_reopen() {
     let env = [
         ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
         ("FLASHTEX_S1_LADDER", "3"),
+        // (as a long document: a short one's fills run after the open, each
+        // counted as a pass, `host::s1::LADDER_FILLS_BELOW`)
+        ("FLASHTEX_S1_LADDER_FILLS_BELOW", "0"),
     ];
     // open at the first page (no viewport) until nothing changes, then idle
     {
@@ -7677,6 +7680,300 @@ fn a_document_never_scrolled_still_saves_its_ladder_for_the_reopen() {
     let _ = c.bye();
     drop(host);
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Lane reopen-fix (#3145): a document opened as the app opens it (no
+/// `viewport` until its view leaves the first page), closed after `session`,
+/// changed on disk by `away`, and reopened at `viewport`. Whatever the idle
+/// save had stored by then, the pages after the reopen, the PDF and the log
+/// equal a from-scratch compile's, and so do the pages after an edit there.
+/// With `long`, the ladder's fills are left out, as for a document of 200
+/// pages or more. The reopen's DONE.
+fn reopen_after(
+    name: &str,
+    long: bool,
+    viewport: Option<u32>,
+    session: impl FnOnce(&mut Client, &mut View, &std::sync::mpsc::Receiver<String>, &Path, &Path),
+    away: impl FnOnce(&Path, &Path),
+) -> Json {
+    let base = common::fresh_dir(&format!("flashtex-host-reopen-{name}"));
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    // (a bibliography as bibtex leaves it, no tool to run)
+    let main = main
+        .replacen(
+            "\\section{Part 3}\n\n",
+            "\\section{Part 3}\n\nFrom \\cite{one}. ",
+            1,
+        )
+        .replacen(
+            "\\section{Last}",
+            "\\makeatletter\\@input{main.bbl}\\makeatother\n\\section{Last}",
+            1,
+        );
+    assert!(main.contains("\\cite{one}") && main.contains("main.bbl"));
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    std::fs::write(proj.join("main.bbl"), REOPEN_BBL).unwrap();
+    let mut env = vec![
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+    ];
+    if long {
+        env.push(("FLASHTEX_S1_LADDER_FILLS_BELOW", "0"));
+    }
+    {
+        let (tx, notes) = std::sync::mpsc::channel();
+        let host = start_host_lines("roa", &env, Some(tx));
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        session(&mut c, &mut view, &notes, &proj, &out);
+        // (closed as it is: the host is killed, a run or a save in it lost)
+        drop(host);
+    }
+    away(&proj, &out);
+    let scratch = start_host("ros");
+    let host = start_host_lines("rob", &env, None);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut r = req(1, &proj, &out, "main.tex");
+    r.viewport = viewport;
+    let done = compile(&mut c, &mut view, &r).done;
+    eprintln!("{name}: the reopen: {done}");
+    assert_eq!(done.str_field("status"), Some("ok"), "{name}: {done}");
+    let pdf_log = (
+        std::fs::read(out.join("main.pdf")).unwrap(),
+        std::fs::read(out.join("main.log")).unwrap(),
+    );
+    let check = |view: &View, tag: &str| {
+        let (p2, o2) = snapshot(&base, &proj, &out, tag);
+        compare_with_scratch(
+            &scratch.1,
+            view,
+            &proj,
+            &out,
+            &p2,
+            &o2,
+            "main.tex",
+            &format!("{name}, {tag}"),
+        );
+    };
+    check(&view, "reopened");
+    // the same in the same directories: the PDF and the log
+    let kept = base.join("kept");
+    copy_dir(&out, &kept);
+    let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+    assert!(
+        pdf_log.0 == pdf0,
+        "{name}: the PDF differs from a scratch compile's"
+    );
+    assert!(
+        pdf_log.1 == log0,
+        "{name}: the log differs from a scratch compile's"
+    );
+    std::fs::remove_dir_all(&out).unwrap();
+    copy_dir(&kept, &out);
+    // and an edit in what was reopened
+    let text = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    let mark = "\\section{Part 5}";
+    let mut r = req(2, &proj, &out, "main.tex");
+    r.viewport = viewport;
+    r.edits = vec![Edit {
+        path: "main.tex".into(),
+        offset: (text.find(mark).unwrap() + mark.len() + 2) as u64,
+        delete: 0,
+        insert: "Tiny ".into(),
+    }];
+    let o = compile(&mut c, &mut view, &r);
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{name}: {}", o.done);
+    check(&view, "edited");
+    let _ = c.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+    done
+}
+
+const REOPEN_BBL: &str = "\\begin{thebibliography}{1}\n\\bibitem{one} A. Author. \
+     A first entry. 1999.\n\\end{thebibliography}\n";
+
+/// Open without a viewport until nothing changes, then wait for the idle
+/// save to have kept the pages.
+fn reopen_settle(
+    c: &mut Client,
+    view: &mut View,
+    notes: &std::sync::mpsc::Receiver<String>,
+    proj: &Path,
+    out: &Path,
+) {
+    for id in 1..=6 {
+        let o = compile(c, view, &req(id, proj, out, "main.tex"));
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    reopen_wait(notes, "\"saved_pages\"");
+}
+
+fn reopen_wait(notes: &std::sync::mpsc::Receiver<String>, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(600);
+    while Instant::now() < deadline {
+        match notes.recv_timeout(Duration::from_millis(200)) {
+            Ok(l) if l.contains(what) => return,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            _ => {}
+        }
+    }
+    panic!("the idle save never said {what}");
+}
+
+/// The reopen took the ladder and its kept pages, in the open's run alone.
+fn assert_fast_reopen(done: &Json) {
+    let n = done.int_field("s1_pages").expect("a ladder loaded");
+    assert_eq!(done.int_field("s1_kept_pages"), Some(n), "{done}");
+    assert_eq!(done.int_field("passes"), Some(1), "{done}");
+}
+
+/// Never scrolled, or scrolled and closed at a late page: nothing changed
+/// since the save, so the reopen is the ladder's, wherever it opens.
+#[test]
+fn a_reopen_of_a_settled_document_is_fast_scrolled_or_not() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let settle = |c: &mut Client, v: &mut View, n: &_, p: &Path, o: &Path| {
+        reopen_settle(c, v, n, p, o);
+    };
+    assert_fast_reopen(&reopen_after("top", true, None, settle, |_, _| {}));
+    // (a short document's fills run after the kept pages are shown)
+    let short = reopen_after("top-short", false, None, settle, |_, _| {});
+    let n = short.int_field("s1_pages").expect("a ladder loaded");
+    assert_eq!(short.int_field("s1_kept_pages"), Some(n), "{short}");
+    let modes = short.get("pass_modes").and_then(Json::as_array).unwrap();
+    assert!(
+        modes.len() > 1
+            && modes[1..]
+                .iter()
+                .all(|m| m.as_str().is_some_and(|m| m.starts_with("fill-"))),
+        "a pass that is no fill: {short}"
+    );
+    for (name, at_top) in [("late", false), ("late-top", true)] {
+        let done = reopen_after(
+            name,
+            true,
+            (!at_top).then_some(S1_VIEW),
+            |c, v, notes, p, o| {
+                reopen_settle(c, v, notes, p, o);
+                let mut r = req(9, p, o, "main.tex");
+                r.viewport = Some(S1_VIEW);
+                compile(c, v, &r);
+                reopen_wait(notes, "\"saved_s1\"");
+            },
+            |_, _| {},
+        );
+        assert_fast_reopen(&done);
+    }
+}
+
+/// Closed before the idle save saw the last edit, or before the first
+/// compile was done.
+#[test]
+fn a_reopen_after_closing_early_equals_a_scratch_compile() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    for (name, wait) in [("edited-done", true), ("edited-running", false)] {
+        reopen_after(
+            name,
+            true,
+            None,
+            |c, v, notes, p, o| {
+                reopen_settle(c, v, notes, p, o);
+                let text = std::fs::read_to_string(p.join("main.tex")).unwrap();
+                let mark = "\\section{Part 8}";
+                let mut r = req(9, p, o, "main.tex");
+                r.edits = vec![Edit {
+                    path: "main.tex".into(),
+                    offset: (text.find(mark).unwrap() + mark.len() + 2) as u64,
+                    delete: 0,
+                    insert: "Enough new words to move the pages after them along. ".repeat(80),
+                }];
+                c.compile(&r).unwrap();
+                edit_fuzz::receive_until(c, v, None, (!wait).then_some(1));
+            },
+            |p, _| {
+                let text = std::fs::read_to_string(p.join("main.tex")).unwrap();
+                assert!(text.contains("Enough new words"), "the edit is not on disk");
+            },
+        );
+    }
+    // (in the first pass, and in one after it)
+    for (name, pages) in [("first-pass", 8), ("later-pass", 30)] {
+        reopen_after(
+            name,
+            true,
+            None,
+            |c, v, _, p, o| {
+                c.compile(&req(1, p, o, "main.tex")).unwrap();
+                let done = edit_fuzz::receive_until(c, v, None, Some(pages));
+                assert!(done.is_none(), "{name}: the compile was done");
+            },
+            |_, _| {},
+        );
+    }
+}
+
+/// The `.aux` or the `.bbl` rewritten, or the `.aux` removed, while the
+/// document was closed: the stored pages that read the old one are not kept.
+#[test]
+fn a_reopen_reads_an_aux_or_bbl_changed_while_closed() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let settle = |c: &mut Client, v: &mut View, n: &_, p: &Path, o: &Path| {
+        reopen_settle(c, v, n, p, o);
+    };
+    for long in [true, false] {
+        reopen_after(&format!("aux-{long}"), long, None, settle, |_, o| {
+            let aux = std::fs::read_to_string(o.join("main.aux")).unwrap();
+            let new: String = aux
+                .lines()
+                .map(|l| match l.starts_with("\\newlabel{last}") {
+                    true => "\\newlabel{last}{{99}{77}{}{}{}}\n".to_string(),
+                    false => format!("{l}\n"),
+                })
+                .collect();
+            assert_ne!(aux, new, "no label to change");
+            std::fs::write(o.join("main.aux"), new).unwrap();
+        });
+        reopen_after(&format!("bbl-{long}"), long, None, settle, |p, _| {
+            let new = REOPEN_BBL
+                .replace(
+                    "\\bibitem{one}",
+                    "\\bibitem{zero} B. Before. Another.\n\\bibitem{one}",
+                )
+                .replace("1999", "2026");
+            std::fs::write(p.join("main.bbl"), new).unwrap();
+        });
+    }
+    // (a run stopped in its end leaves a `.toc` cut short beside the `.aux`
+    // it read: the ladder is refused, S₀ holds, and the open's run needs a
+    // pass after it)
+    let toc = reopen_after("toc-cut", true, None, settle, |_, o| {
+        std::fs::write(o.join("main.toc"), "").unwrap();
+    });
+    assert_eq!(toc.str_field("mode"), Some("open"), "{toc}");
+    assert!(toc.get("s1_error").is_some(), "{toc}");
+    assert!(toc.int_field("passes") > Some(1), "{toc}");
+    reopen_after("aux-gone", true, None, settle, |_, o| {
+        std::fs::remove_file(o.join("main.aux")).unwrap();
+    });
 }
 
 /// Lane REOPEN-2 (review of #3064): kept pages a reopen did not confirm
