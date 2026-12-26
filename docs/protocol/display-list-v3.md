@@ -1796,7 +1796,7 @@ document's.
 An additive, capability-gated feature like `profile-v1` (§6.9). DESIGN.md
 §1.2's edit row holds for the first key at a new place too, and until a
 `COMPILE` the host does not know which place that is: a user clicks or
-scrolls somewhere and types a moment later.
+jumps somewhere and types a moment later.
 
 **Message** (`0x09`, client → host, JSON), no reply:
 
@@ -1811,14 +1811,15 @@ scrolls somewhere and types a moment later.
   caret is in no file the host has, or in text it has not sent.
 
 The latest `ATTEND` or `COMPILE` says where the user is. A client sends one
-once the caret or the visible page has settled somewhere else, never per
-key: a keystroke's `COMPILE` carries its own place. Only to a host that
-lists `"attend-v1"` in `HELLO.capabilities`.
+once the caret has settled where a click, a jump, an opened file or arrow
+keys put it, never per key: a keystroke's `COMPILE` carries its own place.
+Only to a host that lists `"attend-v1"` in `HELLO.capabilities`.
 
 It is **a hint**: it never changes what a compile produces and it starts no
 compile. An idle host may use it to make the restart that a key at the
-caret (first) or on the visible page needs, and it leaves that work at once
-for a `COMPILE`. A place the host cannot use (an unknown file, an offset or a
+caret (first) or on the visible page needs, once per `ATTEND`; it leaves
+that work at once for a `COMPILE` and is idle again when it is done. A
+client that never sends one loses only that head start. A place the host cannot use (an unknown file, an offset or a
 page out of range) is ignored.
 
 ## 7. Errors
