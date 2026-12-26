@@ -390,13 +390,15 @@ extension ShellModel {
     /// Esc in the panel: the editor takes the keyboard back at its caret.
     /// Re-applying the caret selection with a new token makes
     /// `SourceEditorView` call `makeFirstResponder` on the text view (and
-    /// announce "Line L, column C"); no other view is touched.
+    /// announce "Line L, column C"); no other view is touched. While the page
+    /// covers the editor, the page takes the keyboard instead.
     func returnKeyboardToEditor() {
+        if editorIsHidden { editorColumn?.focusPreview() }
         let text = activeText as NSString
         let location = min(max(caretUTF16, 0), text.length)
         let length = min(max(caretLengthUTF16, 0), text.length - location)
         selection = .init(path: activePath, nsRange: NSRange(location: location, length: length),
-                          token: (selection?.token ?? 0) + 1)
+                          token: (selection?.token ?? 0) + 1, passive: true)
     }
 
     /// The clipboard text the panel copies (see `EditorDiagnostics.copyText`).

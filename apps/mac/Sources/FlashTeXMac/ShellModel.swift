@@ -20,6 +20,10 @@ final class ShellModel {
         /// sync, a restored tab): with vim on it leaves a caret at its start
         /// in NORMAL mode, not a VISUAL selection that `u` would lowercase (#2718).
         var selects = false
+        /// The app put the caret there by itself (a restored tab, Esc back
+        /// from a sheet): a hidden editor stays hidden. Every other selection
+        /// is a jump the user asked for, and shows the text (EditorVisibility.swift).
+        var passive = false
     }
 
     var documents: [RuntimeV1.Document] = [] {
@@ -38,6 +42,8 @@ final class ShellModel {
             projectPackages.caretMoved()
         }
     }
+    /// Which open document is which, for the editor's undo history (EditorDocuments.swift).
+    @ObservationIgnored var editorDocumentIDs = EditorDocumentIDs()
     /// Bumped by every document switch and every `openAndSwitch` request, so a
     /// slow open only switches if nothing navigated after it was requested.
     @ObservationIgnored var navigationToken = 0
@@ -56,7 +62,9 @@ final class ShellModel {
     @ObservationIgnored var diagnosticAnnouncements: [String] = []
     var fixtureURL: URL?
     var loadError: String?
-    var selection: Selection?
+    var selection: Selection? {
+        didSet { if let selection, !selection.passive { revealEditor() } } // EditorVisibility.swift
+    }
     var navigationNote: String?
     /// Why the last mode switch (ProjectMode.swift) was not made: shown as an
     /// alert, so a refusal is never silent.
@@ -75,6 +83,8 @@ final class ShellModel {
     /// which column the narrow window shows.
     var narrowLayout = false
     var narrowPreviewShown = false
+    /// The window's editor and preview columns (WorkspaceSplitPane), for `revealEditor()`.
+    @ObservationIgnored weak var editorColumn: EditorPreviewSplitViewController?
     var problemsSeverityFilter: RuntimeV1.Severity?
     var commandPaletteShown = false
     /// Rename Symbol / Wrap in Environment / Go to Symbol / Go to Line sheets (ShellModel+EditorNavigation.swift).
@@ -199,7 +209,9 @@ final class ShellModel {
     var anchor: InsertionAnchor?
     var proposals: [RuntimeV1.CaptureProposal] = []
     var reviewing: RuntimeV1.CaptureProposal?
-    var pendingEdit: PendingEdit?
+    var pendingEdit: PendingEdit? {
+        didSet { if let pendingEdit, pendingEdit.showsEditor { revealEditor() } } // EditorVisibility.swift
+    }
     /// Tokens only ever grow: the editor remembers the last token it consumed,
     /// so a token that restarted at 1 after `pendingEdit` was cleared (an
     /// applied or refused edit) would never be applied.
@@ -787,16 +799,6 @@ final class ShellModel {
         return UntitledDocument.caretUTF16
     }
 
-    /// Which document the editor shows: the entry file and the active tab.
-    /// A reload from disk keeps it (the editor keeps its caret, and the reset
-    /// is an undo step); opening another file into the window or switching
-    /// tabs changes it (SourceEditorView, #2660; #2744 review: an Open into the
-    /// untitled window kept `main.tex` as the key, so the template came back
-    /// with one ⌘Z too many).
-    var editorDocumentIdentity: String {
-        (documentURL?.standardizedFileURL.path ?? "") + "\u{0}" + activePath
-    }
-
     private func loadUntitledDocument() {
         documents = [.init(path: UntitledDocument.path, text: UntitledDocument.text)]
         activePath = UntitledDocument.path
@@ -833,6 +835,7 @@ final class ShellModel {
             resetDiagnosticsAnnouncer() // DiagnosticsPanel.swift: the old project's spoken counts and timer do not carry over
             self.fixtureURL = result
             if let req {
+                editorDocumentIDs.replaceAll(keeping: nil, as: req.payload.entryPath)
                 documents = req.payload.documents
                 activePath = req.payload.entryPath
                 editorRevision = req.payload.revision
@@ -862,9 +865,12 @@ final class ShellModel {
     /// `entry_path`, every tab/diagnostic/caret path, and the helper's rooted
     /// project all key off it, so opening `paper.tex` must not read as
     /// `main.tex`. The default covers unsaved buffers with no file behind them.
-    func replaceProject(entryText text: String, named entryName: String = "main.tex") {
+    /// `sameFile`: the open entry file read again (a reload), so it keeps its
+    /// undo history and caret; anything else is another document.
+    func replaceProject(entryText text: String, named entryName: String = "main.tex", sameFile: Bool = false) {
         projectGeneration &+= 1
         let entryName = entryName.isEmpty ? "main.tex" : entryName
+        editorDocumentIDs.replaceAll(keeping: sameFile ? documents.first?.path : nil, as: entryName)
         documents = [.init(path: entryName, text: text)]
         activePath = entryName
         compiledDocuments = [:]
@@ -1370,7 +1376,7 @@ final class ShellModel {
     /// Called by the editor once it has applied a pending edit (with undo registered).
     func editApplied(_ edit: PendingEdit, newText: String) {
         if pendingEdit == edit { pendingEdit = nil }
-        updateActiveText(newText)
+        updateEditorText(newText, of: editorDocumentIDs.id(for: edit.path)) // the edit's document, active still or not
         reviewHistory.recordApplied(edit, editorRevision: editorRevision)
         // The insertion is the edit that bumped the revision; the anchor is exact for it.
         if let a = anchor, a.path == edit.path {
