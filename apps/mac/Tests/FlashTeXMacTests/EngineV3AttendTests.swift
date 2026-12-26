@@ -22,27 +22,50 @@ final class EngineV3AttendTests: XCTestCase {
         }
     }
 
-    func testTheHostHearsWhereTheCaretAndThePageSettledOnce() async throws {
+    /// A click, arrow keys that stop, a jump and a file opened: one each, where the caret ended.
+    func testTheHostHearsWhereTheCaretWasPutOnce() async throws {
         let model = ShellModel()
         let s = model.engineV3, path = model.activePath
-        let host = try ready(model, [DL3.attendCapability], text: "déjà vu\nand so on")
+        let line = String(repeating: "é", count: 100) + "\n" // 101 UTF-16, 201 bytes
+        let host = try ready(model, [DL3.attendCapability], text: String(repeating: line, count: 9))
         defer { s.stop() }
-        // A drag through the text: only where it ended, in UTF-8 bytes (two letters of two).
-        for at in 1 ... 9 { model.caretUTF16 = at }
-        let got1 = try await places(host, 1)
-        XCTAssertEqual(got1, ["0 \(path) 11"])
-        // The page scrolled to.
+        model.caretUTF16 = 101
+        let click = try await places(host, 1)
+        XCTAssertEqual(click, ["0 \(path) 201"])
+        // Arrow keys held down: only where they stopped.
+        for at in 1 ... 5 { model.caretUTF16 = 101 + 40 * at }
+        let arrows = try await places(host, 2)
+        XCTAssertEqual(arrows.last, "0 \(path) 600") // UTF-16 301 is line 3, letter 99
+        // The page scrolled away: the caret stayed, nothing to say. A jump back to line 1: the page on screen goes along.
         s.visiblePage = 2
-        let got2 = try await places(host, 2)
-        XCTAssertEqual(got2, ["0 \(path) 11", "2 \(path) 11"])
-        // A key's COMPILE said it: nothing for the caret it left, one for the next click.
-        s.attend.typed(.init(viewport: 2, path: path, utf16: 10))
-        model.caretUTF16 = 10
-        try await Task.sleep(nanoseconds: 200_000_000)
+        try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(s.attend.sentCount, 2)
-        model.caretUTF16 = 4
-        let got3 = try await places(host, 3)
-        XCTAssertEqual(got3.last, "2 \(path) 6")
+        model.caretUTF16 = 0
+        let jump = try await places(host, 3)
+        XCTAssertEqual(jump.last, "2 \(path) 0")
+        // A file opened that no COMPILE carried: the host has the disk's text, which the editor shows.
+        model.documents.append(.init(path: "ch.tex", text: "déjà vu"))
+        model.caretUTF16 = 3
+        model.activePath = "ch.tex"
+        let opened = try await places(host, 4)
+        XCTAssertEqual(opened.last, "2 ch.tex 4")
+    }
+
+    /// Typing says its own place in each COMPILE: however long it goes on, no ATTEND.
+    func testAKeySendsNone() async throws {
+        let model = ShellModel()
+        let s = model.engineV3, path = model.activePath
+        let host = try ready(model, [DL3.attendCapability], text: String(repeating: "a", count: 2000))
+        defer { s.stop() }
+        for at in 1 ... 300 { // NSTextView moves the selection before it reports the text change
+            model.caretUTF16 = at
+            s.attend.typed(.init(path: path, utf16: at))
+            if at % 50 == 0 { try await Task.sleep(nanoseconds: 60_000_000) } // pauses between words
+        }
+        XCTAssertEqual(s.attend.sentCount, 0)
+        model.caretUTF16 = 1500
+        let click = try await places(host, 1)
+        XCTAssertEqual(click, ["0 \(path) 1500"])
     }
 
     func testAHostWithoutTheCapabilityGetsNone() async throws {

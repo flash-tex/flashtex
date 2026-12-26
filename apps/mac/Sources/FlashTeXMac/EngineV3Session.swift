@@ -417,7 +417,7 @@ final class EngineV3Session {
     /// The project copy the host compiles in (tests).
     var projectCopyRoot: URL? { project?.root }
     /// The page the view shows (sent as `viewport`).
-    @ObservationIgnored var visiblePage = 0 { didSet { if visiblePage != oldValue { attend.moved(self) } } }
+    @ObservationIgnored var visiblePage = 0
     /// A reopen's stored page to scroll to (`EngineV3Snapshot.visiblePage`),
     /// until the view has laid out with a width and scrolled there
     /// (`EngineV3PagesView.relayout`). Until then the compile sends it as
@@ -1206,7 +1206,7 @@ final class EngineV3Session {
         hostBytes[path] = total
         fastPending.insert(path)
         send(req, keystrokeNs: key, editNs: now, path: path)
-        attend.typed(.init(viewport: req.viewport ?? 0, path: path, utf16: NSMaxRange(r)))
+        attend.typed(.init(path: path, utf16: NSMaxRange(r)))
         fastSentID[path] = req.id
         fastEditsSent &+= 1
     }
@@ -1786,13 +1786,11 @@ final class EngineV3Session {
         }
     }
 
-    /// Where the user is now, for `ATTEND`: the visible page, and the caret
-    /// when the host has the active document's text (nil: not known yet).
+    /// The caret, for `ATTEND`: nil while no compile would follow a key here, or edits are held back.
     func attendPlace() -> EngineV3Attend.Place? {
-        guard phase == .ready, connection != nil, let model, model.engineV3Enabled, pageCount > 0 else { return nil }
-        let path = model.activePath
-        let held = sentTexts[path] != nil && !attendWaits && !editsWaiting
-        return .init(viewport: restoreScrollPage ?? visiblePage, path: held ? path : nil, utf16: held ? model.caretUTF16 : 0)
+        guard phase == .ready, connection != nil, let model, model.engineV3Enabled, model.autoCompile, pageCount > 0,
+              !editsWaiting else { return nil }
+        return .init(path: model.activePath, utf16: model.caretUTF16)
     }
 
     /// A key went out ahead of the model's text (the fast path): `sentTexts`
@@ -1800,14 +1798,16 @@ final class EngineV3Session {
     var attendWaits: Bool { (model?.activePath).map(fastPending.contains) ?? false }
 
     /// Sends `ATTEND` on the send queue, after every COMPILE sent before it:
-    /// the caret's byte is counted there, in the text the host holds.
+    /// the caret's byte is counted there, in the text the host holds. (A
+    /// file just opened was in no COMPILE yet: the host has the disk's, and
+    /// so has the editor.)
     func sendAttend(_ place: EngineV3Attend.Place) {
-        guard let c = connection else { return }
-        let text = place.path.flatMap { sentTexts[$0] }
+        guard let c = connection,
+              let text = sentTexts[place.path] ?? model?.documents.first(where: { $0.path == place.path })?.text else { return }
+        let viewport = restoreScrollPage ?? visiblePage
         Self.sendQueue.async {
-            var caret: (path: String, offset: Int)?
-            if let path = place.path, let text, let at = CaretSync.byteOffset(ofCaretUTF16: place.utf16, in: text) { caret = (path, at) }
-            try? c.attend(viewport: place.viewport, caret: caret) // a dead socket: the reader reports it
+            guard let offset = CaretSync.byteOffset(ofCaretUTF16: place.utf16, in: text) else { return }
+            try? c.attend(viewport: viewport, caret: (place.path, offset)) // a dead socket: the reader reports it
         }
     }
 
