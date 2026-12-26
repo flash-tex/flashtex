@@ -92,9 +92,16 @@ enum DocumentOutline {
 
     private static let pattern: NSRegularExpression = {
         // 1: sectioning name, 2: its argument; 3: begin env; 4: label key.
+        // The argument may hold braced groups two deep: a title that
+        // starts with a macro (`\subsection*{\optmark{Title}}`) is still a
+        // heading, or the previous section's fold swallowed it (#2766).
         let sections = sectionLevels.keys.sorted().joined(separator: "|")
+        let plain = "[^{}\\n]"
+        let group1 = "\\{\(plain)*\\}"
+        let group2 = "\\{(?:\(plain)|\(group1))*\\}"
+        let argument = "(?:\(plain)|\(group2))*"
         return try! NSRegularExpression(pattern:
-            "\\\\(\(sections))\\*?(?:\\[[^\\]\\n]*\\])?\\{([^{}\\n]*)\\}"
+            "\\\\(\(sections))\\*?(?:\\[[^\\]\\n]*\\])?\\{(\(argument))\\}"
             + "|\\\\begin\\{([A-Za-z*]+)\\}"
             + "|\\\\label\\{([^{}\\n]*)\\}"
             + "|\\\\end\\{([A-Za-z*]+)\\}")
