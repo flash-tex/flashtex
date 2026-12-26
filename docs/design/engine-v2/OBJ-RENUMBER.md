@@ -604,3 +604,26 @@ file the edit did not touch is then no barrier. Checkpoints where `pack_begin_li
 moved line stay dirty (`lineshift::marks`): nothing corrects the copy.
 
 ### 10.4 Effect on #2834
+
+**Measured** (Mac, release builds, `flashtex-host iserve` on *infdesc-x2*, 1152 pages; pages
+typeset = pages run to the convergence + pages after `rerun_from`, which the run typesets live
+after the jump):
+
+| Edit | main | REG-SHIFT | + §10 |
+|---|---:|---:|---:|
+| `\vspace{1cm}` on a new line, series-sums.tex l.98 | 782 | 750 | 248 |
+| its undo | 782 | 764 | 262 |
+| `\vspace{1cm}` at the start of l.99 (no new line) | 782 | | 238 |
+
+The PDFs equal main's. What is left:
+- **Old page 924**: the second copy of the book places `theorem.I.3.7` for the first time (the
+  first copy only links to it), and the destination's object is written with its number. That
+  is a real touch: the page's bytes differ between the runs (§2).
+- **An undo that converges before the edit's own convergence point** (the l.99 edit converges at
+  page 380, its undo at 379) meets the pool boundary the first jump left at page 380 (§3 item
+  4) and keeps no page: 781 pages. A translation per pool segment would remove that barrier
+  (not built).
+- **`\newpage`** converges at page 404 but keeps the old run only to page 788, where the first
+  copy reads its index: the `.idx` the run writes has other page numbers, so makeindex's output
+  differs (a real effect). Its second pass reads an `.aux` with other page numbers from the
+  start and runs cold (1152 pages).
