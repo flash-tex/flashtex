@@ -1,0 +1,21 @@
+% u18-nested-groups: a transparency group in another, both naming their opacity /half, each given its own after its use; the page has a third /half
+\documentclass{article}
+\begin{document}
+\noindent
+\special{pdf:bxobj @outer bbox 0 0 200 100}%
+\special{pdf:code q 1 0 0 rg /half gs 0 0 90 100 re f Q}%
+\special{pdf:bxobj @inner bbox 0 0 80 80}%
+\special{pdf:code q 0 0 1 rg /half gs 0 0 50 50 re f 30 30 50 50 re f Q}%
+\special{pdf:put @resources << /ExtGState << /half << /ca 0.2 >> >> >>}%
+\special{pdf:exobj << /Group << /S /Transparency /I false /K false >> >>}%
+\special{pdf:uxobj @inner}%
+\special{pdf:code q 0 0.5 0 rg /half gs 60 20 90 60 re f Q}%
+\special{pdf:put @resources << /ExtGState << /half << /ca 0.6 >> >> >>}%
+\special{pdf:exobj << /Group << /S /Transparency /I false /K false >> >>}%
+\vrule height 110pt width 0pt
+\special{pdf:uxobj @outer}%
+\special{pdf:content q 1 0.5 0 rg /half gs 160 0 60 60 re f Q}%
+\special{pdf:put @resources << /ExtGState << /half << /ca 0.9 >> >> >>}%
+
+Text after the groups: Ünïcödé.
+\end{document}

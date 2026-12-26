@@ -697,20 +697,33 @@ mod tests {
             let page = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
             (doc, page)
         };
+        // each stream has a `/half` of its own, given at its end
         let (doc, page) = build(&[
             "pdf:obj @gs << /half << /ca 0.5 >> >>",
-            "pdf:bxobj @f width 10pt height 10pt",
-            "pdf:code /half gs 0 0 5 5 re f",
+            "pdf:bxobj @outer width 10pt height 10pt",
+            "pdf:code q /half gs 0 0 5 5 re f Q",
             "pdf:bxobj @inner width 10pt height 10pt",
+            "pdf:code q /half gs 0 0 5 5 re f Q",
             "pdf:put @resources << /ExtGState << /half << /ca 0.25 >> >> >>",
             "pdf:exobj",
+            "pdf:code q /half gs 0 0 5 5 re f Q",
             "pdf:put @resources << /ExtGState @gs >>",
             "pdf:exobj",
+            "pdf:code q /half gs 0 0 5 5 re f Q",
+            "pdf:put @resources << /ExtGState << /half << /ca 0.75 >> >> >>",
         ]);
-        let f = doc.forms.iter().find(|f| !f.dl.paths.is_empty()).unwrap();
-        assert_eq!(f.dl.unsupported, Vec::<String>::new());
-        assert!(f.dl.items.contains(&Item::FillAlpha(0.5)));
-        assert_eq!(page.dl.unsupported, Vec::<String>::new());
+        let alphas = |b: &super::super::doc::Built| -> Vec<f64> {
+            assert_eq!(b.dl.unsupported, Vec::<String>::new());
+            let of = |i: &Item| match i {
+                Item::FillAlpha(a) => Some(*a),
+                _ => None,
+            };
+            b.dl.items.iter().filter_map(of).collect()
+        };
+        let mut forms: Vec<_> = doc.forms.iter().map(|f| alphas(f)).collect();
+        forms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(forms, [vec![0.25], vec![0.5, 0.5]]);
+        assert_eq!(alphas(&page), [0.75]);
 
         let (_, page) = build(&["pdf:code /half gs 0 0 5 5 re f"]);
         assert_eq!(page.dl.unsupported, Vec::<String>::new());
