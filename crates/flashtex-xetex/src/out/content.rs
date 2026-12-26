@@ -728,6 +728,34 @@ mod tests {
         assert_eq!(page.dl.unsupported, ["ExtGState /half not found"]);
     }
 
+    /// A form made only of specials is previewed where the PDF draws it:
+    /// about its reference point, in numbers of three decimals.
+    #[test]
+    fn a_form_of_specials_is_drawn_where_the_pdf_draws_it() {
+        let mut doc = Doc::new();
+        // (100000 sp: 1.52017... bp)
+        let right = [146, 0, 1, 0x86, 0xA0];
+        let mut body = right.to_vec();
+        body.extend(special("pdf:bxobj @f width 10pt height 10pt"));
+        body.extend(right);
+        for s in [
+            "pdf:bcontent",
+            "pdf:code 0 0 5 5 re f",
+            "pdf:econtent",
+            "pdf:exobj",
+        ] {
+            body.extend(special(s));
+        }
+        Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        let form = &doc.forms[0];
+        assert!(form.sup.dpx_form.is_some());
+        let x = |p: &flashtex_display_list::page::Page| p.matrix(p.paths[0].matrix)[4];
+        assert!((x(&form.dl) - 1.520178).abs() < 1e-6);
+        let mut placed = form.dl.clone();
+        place(&mut placed, &geometry(&doc, form));
+        assert_eq!(x(&placed), 1.52);
+    }
+
     /// A form is drawn under the alphas in effect (spec §4.9): one it sets
     /// is told, even 1; pgf's `transparency group` is a GROUP.
     #[test]

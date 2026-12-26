@@ -1118,33 +1118,9 @@ impl<'a> Writer<'a> {
         let [x0, y0, x1, y1] = b.dl.pdf_box;
         let mut d = Vec::new();
         if let Some(f) = &b.sup.dpx_form {
-            // dvipdfmx's: `pdf_dev_reset_color(1)`, the specials' bytes,
-            // its `q`s left open closed (`pdf_dev_grestore_to`); the box
-            // about the reference point, which `/Matrix` moves to the
-            // origin (`pdf_doc_make_xform`)
-            content.clear();
-            dpx_color(&mut content, &f.stroke, true);
-            dpx_color(&mut content, &f.fill, false);
-            // the colour stack's top where a colour special or dvipdfmx's
-            // own `Q` writes it (`pdf_dev_reset_color`), stroke then fill
-            let mut writes = b.sup.color_writes.iter().enumerate().peekable();
-            for o in &b.sup.dpx {
-                while let Some((_, w)) = writes.next_if(|&(k, _)| k < o.cw) {
-                    dpx_write(&mut content, w);
-                }
-                content.extend_from_slice(&o.bytes);
-            }
-            for (_, w) in writes {
-                dpx_write(&mut content, w);
-            }
-            let open = b
-                .sup
-                .dpx_saves
-                .len()
-                .saturating_sub(b.sup.dpx_restores.len());
-            for _ in 0..open {
-                content.extend_from_slice(b" Q");
-            }
+            // dvipdfmx's: the box about the reference point, which
+            // `/Matrix` moves to the origin (`pdf_doc_make_xform`)
+            content = dpx_form_content(b, f, None);
             let (ox, oy) = f.origin;
             let _ = write!(
                 Bytes(&mut d),
@@ -5066,6 +5042,41 @@ pub fn rule_geometry(p: &Page) -> Vec<[f64; 7]> {
         .collect()
 }
 
+/// The content of form `b`, made only of specials' operators (`f`), as
+/// dvipdfmx writes it: `pdf_dev_reset_color(1)`, the specials' bytes, its
+/// `q`s left open closed (`pdf_dev_grestore_to`). Where it writes each
+/// item is noted in `marks`.
+fn dpx_form_content(
+    b: &Built,
+    f: &super::doc::DpxForm,
+    mut marks: Option<&mut Vec<Mark>>,
+) -> Vec<u8> {
+    let mut c = Vec::new();
+    dpx_color(&mut c, &f.stroke, true);
+    dpx_color(&mut c, &f.fill, false);
+    // the colour stack's top where a colour special or dvipdfmx's own `Q`
+    // writes it (`pdf_dev_reset_color`), stroke then fill
+    let mut writes = b.sup.color_writes.iter().enumerate().peekable();
+    let mut clip = false;
+    for o in &b.sup.dpx {
+        while let Some((_, w)) = writes.next_if(|&(k, _)| k < o.cw) {
+            dpx_write(&mut c, w);
+        }
+        if let Some(m) = marks.as_deref_mut() {
+            special_marks(&o.bytes, c.len(), &b.dl.items, o.start..o.end, &mut clip, m);
+        }
+        c.extend_from_slice(&o.bytes);
+    }
+    for (_, w) in writes {
+        dpx_write(&mut c, w);
+    }
+    let saves = b.sup.dpx_saves.len();
+    for _ in 0..saves.saturating_sub(b.sup.dpx_restores.len()) {
+        c.extend_from_slice(b" Q");
+    }
+    c
+}
+
 /// The marks of a special's bytes `bytes`, written at offset `base`, for
 /// the display-list items `range` it made: each path's and clip's
 /// painting operator, each image's and form's `Do`, matched in order
@@ -5133,12 +5144,16 @@ fn special_marks(
 /// with each glyph's advance from the widths its PDF font is written
 /// with. Made when the page's frame is ([`place`]); a function of the page
 /// as built and of the document's fonts (about a millisecond for a page
-/// of 2,000 glyphs). A `pdf:bxobj` form written as the specials' bytes
-/// alone has none. (This writer has no CIDs of its own: a native glyph's
+/// of 2,000 glyphs). (This writer has no CIDs of its own: a native glyph's
 /// code in the stream is its glyph id, the width's index.)
 pub fn geometry(doc: &Doc, b: &Built) -> Seen {
-    if b.sup.dpx_form.is_some() {
-        return Seen::default();
+    if let Some(f) = &b.sup.dpx_form {
+        // (no glyphs; `/Matrix` moves its reference point to the origin)
+        let mut marks = Vec::new();
+        let c = dpx_form_content(b, f, Some(&mut marks));
+        let at = |v: f64| Fx::parse(n(-v, 3).as_bytes()).unwrap_or(Fx::ZERO);
+        let m = Mat::translate(at(f.origin.0), at(f.origin.1));
+        return super::viewer::read(&c, &marks, m, |_| Default::default());
     }
     let opts = Options {
         producer: String::new(),
