@@ -466,15 +466,27 @@ impl DocKeys {
 }
 
 /// What a page was built from ([`Built::replay`]): its XDV bytes, the
-/// source map's markers in them, `\mag`, and the pictures the engine's
-/// lookup found for it.
+/// source map's markers in them, `\mag`, the pictures the engine's
+/// lookup found for it, and what the builder read for it.
 #[derive(Debug)]
 pub struct Replay {
     pub xdv: Vec<u8>,
     pub marks: Vec<(u32, u32, u16)>,
     pub mag: i32,
     pub pictures: Vec<String>,
+    pub inputs: Inputs,
 }
+
+/// What building a page read beyond its XDV and the document: the files
+/// (each path with its content's hash) and the lookups, as the read journal
+/// lists them (`reads_since`): a `pdf:fstream`'s file, a font program, its
+/// encoding, the font map, a VF, a CMap, a picture. Two builds of the same
+/// XDV into the same document that read different bytes make different
+/// documents (the old profile of an output intent, the old font program).
+pub type Inputs = (
+    Vec<(String, [u64; 2])>,
+    Vec<flashtex_engine::system::Lookup>,
+);
 
 /// A link annotation being tracked between `pdf:bann` and `pdf:eann`.
 #[derive(Clone, Debug, PartialEq)]
