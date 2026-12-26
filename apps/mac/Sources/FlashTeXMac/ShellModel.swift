@@ -38,6 +38,8 @@ final class ShellModel {
             projectPackages.caretMoved()
         }
     }
+    /// Which open document is which, for the editor's undo history (EditorDocuments.swift).
+    @ObservationIgnored var editorDocumentIDs = EditorDocumentIDs()
     /// Bumped by every document switch and every `openAndSwitch` request, so a
     /// slow open only switches if nothing navigated after it was requested.
     @ObservationIgnored var navigationToken = 0
@@ -771,16 +773,6 @@ final class ShellModel {
         return UntitledDocument.caretUTF16
     }
 
-    /// Which document the editor shows: the entry file and the active tab.
-    /// A reload from disk keeps it (the editor keeps its caret, and the reset
-    /// is an undo step); opening another file into the window or switching
-    /// tabs changes it (SourceEditorView, #2660; #2744 review: an Open into the
-    /// untitled window kept `main.tex` as the key, so the template came back
-    /// with one ⌘Z too many).
-    var editorDocumentIdentity: String {
-        (documentURL?.standardizedFileURL.path ?? "") + "\u{0}" + activePath
-    }
-
     private func loadUntitledDocument() {
         documents = [.init(path: UntitledDocument.path, text: UntitledDocument.text)]
         activePath = UntitledDocument.path
@@ -817,6 +809,7 @@ final class ShellModel {
             resetDiagnosticsAnnouncer() // DiagnosticsPanel.swift: the old project's spoken counts and timer do not carry over
             self.fixtureURL = result
             if let req {
+                editorDocumentIDs.replaceAll(keeping: nil, as: req.payload.entryPath)
                 documents = req.payload.documents
                 activePath = req.payload.entryPath
                 editorRevision = req.payload.revision
@@ -846,9 +839,12 @@ final class ShellModel {
     /// `entry_path`, every tab/diagnostic/caret path, and the helper's rooted
     /// project all key off it, so opening `paper.tex` must not read as
     /// `main.tex`. The default covers unsaved buffers with no file behind them.
-    func replaceProject(entryText text: String, named entryName: String = "main.tex") {
+    /// `sameFile`: the open entry file read again (a reload), so it keeps its
+    /// undo history and caret; anything else is another document.
+    func replaceProject(entryText text: String, named entryName: String = "main.tex", sameFile: Bool = false) {
         projectGeneration &+= 1
         let entryName = entryName.isEmpty ? "main.tex" : entryName
+        editorDocumentIDs.replaceAll(keeping: sameFile ? documents.first?.path : nil, as: entryName)
         documents = [.init(path: entryName, text: text)]
         activePath = entryName
         compiledDocuments = [:]
@@ -1365,7 +1361,7 @@ final class ShellModel {
     /// Called by the editor once it has applied a pending edit (with undo registered).
     func editApplied(_ edit: PendingEdit, newText: String) {
         if pendingEdit == edit { pendingEdit = nil }
-        updateActiveText(newText)
+        updateEditorText(newText, of: editorDocumentIDs.id(for: edit.path)) // the edit's document, active still or not
         reviewHistory.recordApplied(edit, editorRevision: editorRevision)
         // The insertion is the edit that bumped the revision; the anchor is exact for it.
         if let a = anchor, a.path == edit.path {
