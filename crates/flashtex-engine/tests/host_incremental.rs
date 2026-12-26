@@ -1888,6 +1888,224 @@ fn type_in_a_book(revalidate: &str) {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Text typed on over a page's end, no compile ending: each key stops the
+/// one before it, three out of four a page after the edit and the fourth
+/// once it has converged, inside `\end{document}`. That one is kept, and the
+/// pages the others had sent then held every later run's jump back to the
+/// first of these: each went the whole way from the chapter's start (the
+/// owner's *Infinite Descent*, page 445: 30 pages, 1.2 to 2.4 s a key).
+#[test]
+fn typing_on_to_the_next_page_keeps_the_near_restart() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-near-restart");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    write_book(&proj, 4);
+    // (an end that takes a while and runs again after every convergence: it
+    // reads the date of a file the run writes)
+    let main = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    let end = "\\newcount\\waste\n\
+               \\AddToHook{enddocument/end}{\\edef\\when{\\pdffilemoddate{main.aux}}%\n\
+               \\loop\\advance\\waste1 \\ifnum\\waste<1000000 \\repeat}\n\\begin{document}";
+    std::fs::write(
+        proj.join("main.tex"),
+        main.replace("\\begin{document}", end),
+    )
+    .unwrap();
+    let (host, scratch) = (start_host("nr"), start_host("nrs"));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
+    let file = "ch3.tex";
+    let text = std::fs::read_to_string(proj.join(file)).unwrap();
+    let place = |p: usize| {
+        let at = text.find(&format!("end of paragraph {p}.")).unwrap();
+        let line = text[..at].matches('\n').count() as u32 + 1;
+        (at, page_of_line(&view, line, file))
+    };
+    // (late in its chapter, the last paragraph on its page)
+    let (at, page) = (0..58)
+        .rev()
+        .find_map(|p| match (place(p), place(p + 1).1) {
+            ((at, Some(page)), next) if next != Some(page) => Some((at, page)),
+            _ => None,
+        })
+        .expect("a paragraph at a page's end");
+    let start = pages_of(&view, file)[0].0 as u32;
+    assert!(page >= start + 6, "{file}: pages {start} to {page}");
+    const KEYS: i64 = 80;
+    // (paragraphs, as a restart stands before the paragraph typed in)
+    let word = |k: i64| match k % 8 {
+        7 => "marks.\n\n",
+        _ => "kernel glue penalty boxes rules marks alpha beta gamma delta ",
+    };
+    let key = |k: i64| {
+        let mut r = req(2 + k, &proj, &out, "main.tex");
+        r.viewport = Some(page);
+        r.edits = vec![Edit {
+            path: file.into(),
+            offset: at as u64 + (0..k).map(|k| word(k).len() as u64).sum::<u64>(),
+            delete: 0,
+            insert: word(k).into(),
+        }];
+        r
+    };
+    c.compile(&key(0)).unwrap();
+    let (mut cur, mut sent, mut pages, mut far) = (0, 1, 0, vec![]);
+    let done = loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Started(j) => {
+                cur = j.int_field("id").unwrap() - 2;
+                pages = 0;
+            }
+            Event::Font(f) => {
+                view.fonts.insert(f.id, f.key);
+            }
+            Event::Sources(s) => {
+                view.files.extend(s.files);
+                view.spans
+                    .extend(s.spans.into_iter().map(|(i, f, l)| (i, (f, l))));
+            }
+            Event::Page(p) => {
+                pages += 1;
+                view.page_fonts.insert(p.index, view.fonts.clone());
+                view.pages.insert(p.index, p);
+                if sent == cur + 1 && sent < KEYS && pages > 1 {
+                    if cur % 4 == 3 {
+                        std::thread::sleep(std::time::Duration::from_millis(60));
+                    }
+                    c.compile(&key(sent)).unwrap();
+                    sent += 1;
+                }
+            }
+            Event::Done(d) => {
+                let k = d.int_field("id").unwrap() - 2;
+                // (the first key's way is what the cold run left it)
+                if k > 0 && d.int_field("rerun_pages").unwrap_or(0) > 0 {
+                    let from = d.int_field("restart_page").unwrap();
+                    if from + 3 < page as i64 {
+                        far.push((k, from));
+                    }
+                }
+                if k == KEYS - 1 {
+                    break d;
+                }
+                if sent == k + 1 {
+                    c.compile(&key(sent)).unwrap();
+                    sent += 1;
+                }
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    };
+    assert_eq!(done.str_field("status"), Some("ok"), "{done}");
+    assert!(
+        far.is_empty(),
+        "restarted far from page {page} (key, page): {far:?}"
+    );
+    view.count = done.int_field("pages").unwrap() as usize;
+    let count = view.count;
+    view.pages.retain(|&i, _| (i as usize) < count);
+    let (p2, o2) = snapshot(&base, &proj, &out, "on");
+    let what = "words typed on over a page's end";
+    compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", what);
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A key at the end of the document, typed while a later pass sends the
+/// pages before it (a label shown in every page's head changed), is typeset
+/// at its page: that pass is given up, not gone on with to the edit.
+#[test]
+fn a_key_during_a_later_pass_starts_at_its_page() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-key-later-pass");
+    let _ = std::fs::remove_dir_all(&base);
+    // (the output beside the source, both by their real paths: with it
+    // outside the project such a pass cannot be given up, "a stream has read
+    // a change")
+    std::fs::create_dir_all(&base).unwrap();
+    let base = std::fs::canonicalize(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join("proj/out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let mut text = String::from(
+        "\\documentclass{article}\n\\pagestyle{myheadings}\n\\markright{\\ref{last}}\n\\begin{document}\n",
+    );
+    for p in 0..240 {
+        text += &format!("Paragraph {p}: {}\n\n", "some words of prose. ".repeat(45));
+    }
+    text +=
+        "\\makeatletter\\def\\@currentlabel{first}\\makeatother\\label{last}\n\\end{document}\n";
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let label = text.find("{first}").unwrap() as u64 + 1;
+    let host = start_host("kl");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 1;
+    compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+    let end = view.count as u32 - 1;
+    assert!(end > 50, "{end} pages");
+    let key = |id: i64| {
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.edits = vec![Edit {
+            path: "main.tex".into(),
+            offset: label,
+            delete: 0,
+            insert: "x".into(),
+        }];
+        r
+    };
+    // (the second key can come when the later pass is over already)
+    let mut came = 0;
+    for _ in 0..12 {
+        c.compile(&key(id + 1)).unwrap();
+        let (mut cur, mut sent, mut stopped) = (0, false, false);
+        loop {
+            match c.next_event().unwrap().expect("host closed the connection") {
+                Event::Started(j) => cur = j.int_field("id").unwrap(),
+                Event::Page(p) if cur == id + 1 && p.index == 20 && !sent => {
+                    c.compile(&key(id + 2)).unwrap();
+                    sent = true;
+                }
+                Event::Done(d) if d.int_field("id") == Some(id + 1) => {
+                    stopped = d.str_field("status") == Some("cancelled");
+                }
+                Event::Done(d) if d.int_field("id") == Some(id + 2) => {
+                    assert_eq!(d.str_field("status"), Some("ok"), "{d}");
+                    // (its page, then every page with the new head)
+                    let n = d.int_field("rerun_pages").unwrap();
+                    assert!(
+                        !stopped || n <= view.count as i64 + 3,
+                        "{n} pages typeset for a key on the last of {}: {d}",
+                        view.count
+                    );
+                    break;
+                }
+                Event::Error(e) => panic!("host error: {e}"),
+                _ => {}
+            }
+        }
+        id += 2;
+        came += usize::from(stopped);
+        if came == 3 {
+            break;
+        }
+    }
+    assert!(came > 0, "no key came during the later pass");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Issue #2808: an undo while the edit's long run is still shipping pages.
 /// The edit (a word replaced on every page) runs, ships several pages, and
 /// is stopped by the undo, which puts the text back as the complete run

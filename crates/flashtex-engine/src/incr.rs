@@ -5399,7 +5399,7 @@ pub struct Session {
     reemit_pages: usize,
     /// The pages before the first one an abandoned run shipped, while
     /// `reemit_pages` is set: a READ-REVALIDATE jump to there or earlier
-    /// ships them all again, one past it would leave some (`reships`).
+    /// ships them all again, one past it would leave some.
     reemit_after: usize,
     /// `arm_window`'s run from `\document`'s start: S₀, the key's cover,
     /// the pass's flag and the anchor's bookkeeping, put back when its
@@ -6964,6 +6964,16 @@ impl Session {
                 }
             }
         }
+        // The pages of abandoned runs that this one, kept, has shipped again
+        // are owed no more. (While they were, no jump went past the first
+        // one: typing on to the next page, each key's run was stopped and
+        // kept, none ended, and every one went the whole way to the edit.)
+        if obs.base <= self.reemit_after {
+            self.reemit_after = obs.pages_so_far();
+            if self.reemit_after >= self.reemit_pages {
+                self.reemit_pages = 0;
+            }
+        }
         let g = self.g.as_mut().unwrap();
         g.abandon_pending();
         self.s1_complete_if_from_s0();
@@ -7049,6 +7059,11 @@ impl Session {
                 if changed.is_empty() && bad.is_none() {
                     Some(false)
                 } else {
+                    // (the last two reasons to keep a run are for a key's: a
+                    // later pass, which goes from near the start to the end,
+                    // is given up for one that starts at the edit,
+                    // `set_on_provisional`)
+                    let keyed = self.pass_user;
                     // the paused run's own restart point
                     let mut long = false;
                     let mut ahead = false;
@@ -7056,8 +7071,8 @@ impl Session {
                         let o = g.layer().observer.take()?;
                         let o = o.into_any().downcast::<Obs>().ok()?;
                         let k = o.keep_r;
-                        long = o.long_way();
-                        ahead = o.new_pages.len() >= PROTECT_PAGES;
+                        long = keyed && o.long_way();
+                        ahead = keyed && o.new_pages.len() >= PROTECT_PAGES;
                         g.layer().observer = Some(o);
                         k
                     });
@@ -7578,18 +7593,6 @@ impl Session {
         if self.compile_base.is_none() {
             self.compile_base = self.journal.as_ref().map(CompileBase::of);
         }
-    }
-
-    /// A run from `p` ships every page that abandoned runs shipped again
-    /// (`reemit_after`). Keys that each stop the run before them would
-    /// otherwise lose the jump (`revalidation`) with the first such run, and
-    /// every later one would typeset the whole way to the edit.
-    fn reships(&self, p: CheckpointId) -> bool {
-        self.reemit_pages == 0
-            || self
-                .ck_pages
-                .get(&p)
-                .is_some_and(|&n| n <= self.reemit_after)
     }
 
     /// A compile whose runs ended (none paused) has shipped again what
@@ -8457,7 +8460,6 @@ impl Session {
         let probe =
             if ordinary == Some(r) && patch.is_none() && !forced && !self.no_tests && !s1_open {
                 self.revalidation(r, &edits, &changed, bad_lookup, &[])
-                    .filter(|p| self.reships(p.p2))
             } else {
                 None
             };
@@ -9817,7 +9819,12 @@ impl Session {
                     b = m;
                 }
             }
-            while a > i1 && !g.restorable(ids[a]) {
+            // (nor past the first page an abandoned run shipped, which a run
+            // from there would not ship again: `reemit_after`)
+            let ck_pages = &self.ck_pages;
+            let owed = (self.reemit_pages > 0).then_some(self.reemit_after);
+            let skips = |id| owed.is_some_and(|n| ck_pages.get(&id).is_none_or(|&p| p > n));
+            while a > i1 && (skips(ids[a]) || !g.restorable(ids[a])) {
                 a -= 1;
             }
             let p2 = ids[a];
@@ -10852,7 +10859,6 @@ impl Session {
                         // (the next window, from `p2`: `revalidate::MAX_CHAIN`)
                         let next = chain.and_then(|(windows, bad)| {
                             self.revalidation(p2, &edits, &changed, bad, &windows)
-                                .filter(|p| self.reships(p.p2))
                         });
                         let rep = self.incremental(
                             t0,
