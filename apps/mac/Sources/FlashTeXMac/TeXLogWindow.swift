@@ -75,7 +75,7 @@ final class TeXLogWindow: NSObject, NSWindowDelegate {
     }
 
     /// The log's text; bytes that are not UTF-8 (TeX writes the input's own) show as "\u{FFFD}".
-    nonisolated static func contents(of url: URL, maxBytes: Int = maxBytes) -> String {
+    nonisolated static func contents(of url: URL, maxBytes: Int = TeXLogWindow.maxBytes) -> String {
         guard let handle = try? FileHandle(forReadingFrom: url) else {
             return "The log is gone. Compile (⌘B) to make a new one."
         }
