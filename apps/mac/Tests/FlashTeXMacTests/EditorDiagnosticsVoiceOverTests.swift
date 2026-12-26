@@ -184,19 +184,19 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
         XCTAssertEqual(tv.accessibilityCustomContent.map(\.label), ["Error", "Recovery"])
 
         // Navigation to a diagnostic ("Go to source", a panel row, the rotor)
-        // is a programmatic selection of its span: the message is spoken on arrival.
+        // puts the caret at its start: the message is spoken on arrival.
         tv.setSelectedRange(NSRange(location: 0, length: 0))
         try await turn()
         spoken = []
         model.navigate(to: .init(path: "main.tex", startByte: 30, endByte: 37))
         let navigated = Date().addingTimeInterval(10)
-        while Date() < navigated, tv.selectedRange() != NSRange(location: 30, length: 7) { try await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertEqual(tv.selectedRange(), NSRange(location: 30, length: 7))
-        XCTAssertEqual(spoken, ["Selected 7 characters, line 4 column 1 to 8; Not implemented: \\mathbb is not supported in math mode"])
-        // Navigating somewhere without a mark stays the plain extent.
+        while Date() < navigated, tv.selectedRange() != NSRange(location: 30, length: 0) { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 30, length: 0))
+        XCTAssertEqual(spoken, ["Line 4, column 1; Not implemented: \\mathbb is not supported in math mode"])
+        // Navigating somewhere without a mark stays the plain place.
         model.navigate(to: .init(path: "main.tex", startByte: 0, endByte: 4))
-        while Date() < navigated, tv.selectedRange() != NSRange(location: 0, length: 4) { try await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertEqual(spoken.last, "Selected 4 characters, line 1 column 1 to 5")
+        while Date() < navigated, tv.selectedRange() != NSRange(location: 0, length: 0) { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(spoken.last, "Line 1, column 1")
 
         // The Diagnostics rotor of the hosted view reads the same marks.
         let rotors = tv.accessibilityCustomRotors()

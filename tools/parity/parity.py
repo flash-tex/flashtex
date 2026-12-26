@@ -323,7 +323,9 @@ def oracle_reference(doc, texbin, cache, log):
     stem = os.path.splitext(doc["entry"])[0]
     argv = [exe] + ptiers.pcapture.interaction_args() + [f"-jobname={os.path.basename(stem)}",
             ptiers.pcapture.first_line(doc["entry"])]  # the pinned seed (capture.SEED), as every pass
+    # the installation too (tiers.oracle_installation): every TeX Live 2026 tree has this version string
     key = hashlib.sha256(json.dumps({"tree": tree_hash(doc["dir"]), "entry": doc["entry"], "pdflatex": version,
+                                     "texlive": ptiers.oracle_installation(exe),
                                      "argv": argv[1:], "passes": ORACLE_PASSES, "v": 1,
                                      **({} if ptiers.pcapture.HALT_ON_ERROR else
                                         {"no_halt_v": ptiers.pcapture.NO_HALT_V})}).encode()).hexdigest()

@@ -35,7 +35,15 @@ import SwiftUI
 /// with the find bar's own highlight — a cosmetic, self-healing overlap
 /// (`refreshBraceHighlight` recomputes it on the next caret move) rather than
 /// one that can strip syntax colour or diagnostics.
+@MainActor
 enum EditorFindAction {
+    /// Finding is a request for the text: a hidden editor comes back, with
+    /// the keyboard, before the action goes to it.
+    static func send(_ action: NSTextFinder.Action, showing model: ShellModel) {
+        model.revealEditor()
+        send(action)
+    }
+
     static func send(_ action: NSTextFinder.Action) {
         let sender = NSMenuItem()
         sender.tag = action.rawValue
@@ -68,6 +76,11 @@ enum EditorFindAction {
     /// "Jump to Selection": scrolls the current selection into view and
     /// centers it. Not an `NSTextFinder.Action` — Cocoa's own Find submenu
     /// binds this item straight to `NSTextView.centerSelectionInVisibleArea(_:)`.
+    static func centerSelection(showing model: ShellModel) {
+        model.revealEditor()
+        centerSelection()
+    }
+
     static func centerSelection() {
         NSApp.sendAction(#selector(NSTextView.centerSelectionInVisibleArea(_:)), to: nil, from: nil)
     }
@@ -87,22 +100,22 @@ struct FindCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .textEditing) {
             Menu("Find") {
-                Button("Find…") { EditorFindAction.send(.showFindInterface) }
+                Button("Find…") { EditorFindAction.send(.showFindInterface, showing: model) }
                     .keyboardShortcut("f", modifiers: [.command])
-                Button("Find and Replace…") { EditorFindAction.send(.showReplaceInterface) }
+                Button("Find and Replace…") { EditorFindAction.send(.showReplaceInterface, showing: model) }
                     .keyboardShortcut("f", modifiers: [.command, .option])
                 // Across the project's files (ProjectSearchPanel.swift).
                 Button("Find in Project…") { model.projectSearch.present() }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
                 Divider()
-                Button("Find Next") { EditorFindAction.send(.nextMatch) }
+                Button("Find Next") { EditorFindAction.send(.nextMatch, showing: model) }
                     .keyboardShortcut("g", modifiers: [.command])
-                Button("Find Previous") { EditorFindAction.send(.previousMatch) }
+                Button("Find Previous") { EditorFindAction.send(.previousMatch, showing: model) }
                     .keyboardShortcut("g", modifiers: [.command, .shift])
                 Divider()
                 Button("Use Selection for Find") { EditorFindAction.send(.setSearchString) }
                     .keyboardShortcut("e", modifiers: [.command])
-                Button("Jump to Selection") { EditorFindAction.centerSelection() }
+                Button("Jump to Selection") { EditorFindAction.centerSelection(showing: model) }
                     .keyboardShortcut("j", modifiers: [.command])
             }
         }

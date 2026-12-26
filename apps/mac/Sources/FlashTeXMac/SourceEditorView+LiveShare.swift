@@ -265,7 +265,7 @@ extension SourceEditorView.Coordinator: CollabTextHost {
         st.overlay?.needsDisplay = true
         let s = SourceEditorView.nativeText(of: tv)
         lastKnownText = s
-        parent.text = s // the model, the engine and autosave follow as for typing
+        shownText.wrappedValue = s // the model, the engine and autosave follow as for typing
         refreshBraceHighlight(tv)
     }
 

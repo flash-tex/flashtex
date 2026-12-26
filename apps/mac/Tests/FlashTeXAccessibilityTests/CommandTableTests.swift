@@ -219,7 +219,7 @@ final class CommandTableTests: XCTestCase {
         }
         XCTAssertEqual(AccessibilityCommand.helpLines.count, AccessibilityCommand.allCases.count)
         XCTAssertEqual(AccessibilityCommand.nextDiagnostic.entry.helpLine,
-                       "Next diagnostic — ⌘⇧] (Navigate): Selects the next diagnostic with a source in the active document (wrapping); refused if its span was edited since the compile. Requires a compile result.")
+                       "Next diagnostic — ⌘⇧] (Navigate): Goes to the next diagnostic with a source in the active document (wrapping); refused if its span was edited since the compile. Requires a compile result.")
         XCTAssertEqual(AccessibilityCommand.completion.entry.shortcuts, ["Esc", "⌃Space"])
         XCTAssertEqual(AccessibilityCommand.helpLines, AccessibilityCommand.helpLines, "deterministic")
     }
