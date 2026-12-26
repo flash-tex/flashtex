@@ -3170,12 +3170,27 @@ thread_local! {
 /// was the run's own, which a restore to a checkpoint after the command,
 /// with nothing changed before it, gives as the run gave it.
 fn file_opened_before(path: &str, opens: usize) -> bool {
+    if opened_by_name(path, opens) {
+        return true;
+    }
     let key = place_key(path);
     OPENS.with(|o| {
         o.borrow()
             .iter()
             .take(opens)
             .any(|q| !q.is_empty() && place_key(q) == key)
+    })
+}
+
+/// [`file_opened_before`] where the run opened the file under this very
+/// name: no path to resolve.
+fn opened_by_name(path: &str, opens: usize) -> bool {
+    let key = out_key(path);
+    OPENS.with(|o| {
+        o.borrow()
+            .iter()
+            .take(opens)
+            .any(|q| !q.is_empty() && *q == key)
     })
 }
 
@@ -3276,12 +3291,16 @@ fn tool_inputs_changed(m: &ToolMemo, opens: usize) -> Option<String> {
         }
     }
     for (p, h) in &m.reads {
-        if !file_opened_before(p, opens) && tool_read_hash(p) != Ok(*h) {
+        // (the cheap answers first: `file_opened_before` resolves the real
+        // path of every file the run opened, 1 ms of each keystroke's
+        // restart point on a book with four indexes)
+        if !opened_by_name(p, opens) && tool_read_hash(p) != Ok(*h) && !file_opened_before(p, opens)
+        {
             return Some(format!("{p} changed"));
         }
     }
     for (p, ok) in &m.access {
-        if !file_opened_before(p, opens) && readable(p) != *ok {
+        if !opened_by_name(p, opens) && readable(p) != *ok && !file_opened_before(p, opens) {
             return Some(format!("whether {p} is readable changed"));
         }
     }

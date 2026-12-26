@@ -305,6 +305,9 @@ pub struct Report {
     pub revalidated: Option<bool>,
     /// ... and it compared at a `Point::FileRead`, not at a page's end.
     pub revalidated_at_read: bool,
+    /// ... and it was compared after the run that went on from the later
+    /// restart point, not before it (`Session::owed`).
+    pub revalidated_after: bool,
     /// Review of #1724 (`Session::arm_window`): the reads at `\document`'s
     /// start had changed and were compared at the anchor; whether that held.
     pub arm_revalidated: Option<bool>,
@@ -449,7 +452,7 @@ pub const GARBAGE_REDO: &str =
 impl Report {
     pub fn json(&self) -> String {
         format!(
-            "{{\"mode\":\"{}\",\"cold_reason\":{},\"status\":{},\"paused\":{},\"restart_pages\":{},\"cursor\":{},\"restart_mid_page\":{},\"restart_preamble\":{},\"restart_midline\":{},\"revalidated\":{},\"revalidated_at_read\":{},\"arm_revalidated\":{},\"preamble_patched\":{},\"restart_gap\":{},\"converged_at\":{},\"rerun_from\":{},\"dormant\":{},\"rerun_pages\":{},\"pages\":{},\"find_s\":{:.6},\"key_s\":{:.6},\"changes_s\":{:.6},\"restore_s\":{:.6},\"page_s\":{:.6},\"total_s\":{:.6},\"tests\":{},\"test_s\":{:.6},\"log_bytes\":{},\"checkpoints\":{},\"diffs\":{:?},\"page_times\":[{}],\"edited\":{},\"passes\":{},\"pass_modes\":{:?},\"pass_s\":[{}],\"oscillation\":{},\"ck_stats\":{},\"l5\":{:?},\"rs_events\":{},\"preempted\":{},\"deferred\":{},\"dead_cells\":{},\"s1_pages\":{},\"s1_error\":{},\"s1_fill_converged\":{},\"provisional\":{},\"end_kept\":{},\"fatal\":{}}}",
+            "{{\"mode\":\"{}\",\"cold_reason\":{},\"status\":{},\"paused\":{},\"restart_pages\":{},\"cursor\":{},\"restart_mid_page\":{},\"restart_preamble\":{},\"restart_midline\":{},\"revalidated\":{},\"revalidated_at_read\":{},\"revalidated_after\":{},\"arm_revalidated\":{},\"preamble_patched\":{},\"restart_gap\":{},\"converged_at\":{},\"rerun_from\":{},\"dormant\":{},\"rerun_pages\":{},\"pages\":{},\"find_s\":{:.6},\"key_s\":{:.6},\"changes_s\":{:.6},\"restore_s\":{:.6},\"page_s\":{:.6},\"total_s\":{:.6},\"tests\":{},\"test_s\":{:.6},\"log_bytes\":{},\"checkpoints\":{},\"diffs\":{:?},\"page_times\":[{}],\"edited\":{},\"passes\":{},\"pass_modes\":{:?},\"pass_s\":[{}],\"oscillation\":{},\"ck_stats\":{},\"l5\":{:?},\"rs_events\":{},\"preempted\":{},\"deferred\":{},\"dead_cells\":{},\"s1_pages\":{},\"s1_error\":{},\"s1_fill_converged\":{},\"provisional\":{},\"end_kept\":{},\"fatal\":{}}}",
             self.mode,
             self.cold_reason
                 .as_ref()
@@ -466,6 +469,7 @@ impl Report {
                 .map(|b| b.to_string())
                 .unwrap_or_else(|| "null".into()),
             self.revalidated_at_read,
+            self.revalidated_after,
             self.arm_revalidated
                 .map(|b| b.to_string())
                 .unwrap_or_else(|| "null".into()),
@@ -4763,9 +4767,9 @@ impl Observer for Obs {
                             if self.debug {
                                 eprintln!("[incr] revalidation at the read point {id}: {r:?}");
                             }
-                            let ok = r.is_ok();
+                            let stop = r.is_ok() || pr.alone;
                             self.probe_result = Some(r);
-                            if ok {
+                            if stop {
                                 return Action::Stop;
                             }
                         }
@@ -4871,9 +4875,9 @@ impl Observer for Obs {
                 if self.debug {
                     eprintln!("[incr] revalidation at page {j}: {r:?}");
                 }
-                let ok = r.is_ok();
+                let stop = r.is_ok() || pr.alone;
                 self.probe_result = Some(r);
-                if ok {
+                if stop {
                     return Action::Stop;
                 }
             }
@@ -5159,6 +5163,17 @@ pub struct Session {
     /// in the same place restores to both, and `prepare_next` prepares the
     /// second as well (`Arena::prepare_also`).
     revalidated_to: Option<(CheckpointId, CheckpointId)>,
+    /// READ-REVALIDATE's comparison held last for this `P0` and `P1`, at a
+    /// read point: the next keystroke there goes on from `P2` on trust and
+    /// compares once its run is complete (`owed`).
+    window_held: Option<(CheckpointId, CheckpointId)>,
+    /// The comparison a run that went on from `P2` on trust still owes
+    /// (REVALIDATE.md §9): made when the compile's first pass is complete,
+    /// before anything says so (`compare_owed`). It outlives a stopped run
+    /// that is kept (`settle_paused`), and goes with one that is not.
+    owed: Option<std::rc::Rc<crate::revalidate::Probe>>,
+    /// The last run restarted at or before the window of `owed`.
+    window_rerun: bool,
     /// External tools are due: no further pass before them (`set_defer`).
     defer: Option<Defer>,
     /// The pass being run (1 for the compile's first).
@@ -5386,6 +5401,8 @@ struct Before {
     aux_point: (Option<CheckpointId>, Option<String>, bool, bool),
     /// `Session::s1_open` as the pass found it.
     s1_open: Option<CheckpointId>,
+    /// `Session::owed` as the pass found it.
+    owed: Option<std::rc::Rc<crate::revalidate::Probe>>,
 }
 
 impl Session {
@@ -5434,6 +5451,9 @@ impl Session {
             last_restart: None,
             next_edits: vec![],
             revalidated_to: None,
+            window_held: None,
+            owed: None,
+            window_rerun: false,
             defer: None,
             pass: 1,
             fixed_inputs: vec![],
@@ -5779,6 +5799,8 @@ impl Session {
         self.ck_pages.clear();
         self.reloc.clear();
         self.seen_memo = SeenMemo::default();
+        self.window_held = None;
+        self.owed = None;
         // (an abandoned run's restart point is the old engine's id)
         self.reemit_from = None;
         let id = s0.id;
@@ -6544,6 +6566,12 @@ impl Session {
             Some((p0, p2)) if p0 == r => Some(p2),
             _ => None,
         };
+        // (unless it goes on from `P2` on trust: that restore alone, and the
+        // one for the comparison waits for no page, `owed`)
+        let (r, second) = match second {
+            Some(p2) if self.window_held.is_some_and(|(p0, _)| p0 == r) => (p2, None),
+            _ => (r, second),
+        };
         let (ok, also) = match second {
             Some(p2) => g.arena.prepare_restores(r, p2, stop),
             None => {
@@ -6698,6 +6726,7 @@ impl Session {
         if self.paused.take().is_none() {
             return Ok(());
         }
+        self.drop_owed_if_rerun();
         self.unfinished = true;
         let g = self.g.as_mut().ok_or("no engine")?;
         let obs: Box<Obs> = g
@@ -6932,6 +6961,7 @@ impl Session {
         // nothing changed, or the restart is at S₀ anyway): not shipped again
         // from S₀
         self.s1_open = b.s1_open;
+        self.owed = b.owed;
         if self.s1_open.is_some() {
             self.s1_fill_due = true;
             if let Some(seg) = self.s1_fill_seg.take() {
@@ -7293,6 +7323,7 @@ impl Session {
             pp.report.provisional = rep.provisional;
             pp.report.pass_modes = rep.pass_modes.clone();
         }
+        self.compare_owed(t0, &mut rep)?;
         if !rep.paused {
             rep.pass_s.push(rep.total_s);
             self.more_passes(t0, &mut rep)?;
@@ -7395,6 +7426,137 @@ impl Session {
         }
         self.force_cold = Some(format!("{why}: again without replays (#2309)"));
         Some(self.compile(stop_at))
+    }
+
+    /// Whether a run may go on from `pr`'s `P2` before the comparison at
+    /// `P1` is made (`owed`): it held for the last keystroke with the same
+    /// `P0` and `P1`, a read point with no page between them; the edit
+    /// moves no lines (`held_shifts` puts those of the window right from
+    /// what the comparison found); the window read no file the pass takes
+    /// as an earlier run read it (`fixed_inputs`, which the disk no longer
+    /// holds when the comparison is made); no other window's is owed.
+    fn trusts(&self, pr: &crate::revalidate::Probe, fixed: &[String]) -> bool {
+        self.pass == 1
+            && self.window_held == Some((pr.from, pr.p1))
+            && pr.at.is_some()
+            && self.ck_pages.get(&pr.from) == self.ck_pages.get(&pr.p1)
+            && self.line_shifts.is_empty()
+            && self.owed.as_ref().is_none_or(|o| o.p1 == pr.p1)
+            && !pr.old_files.iter().any(|f| fixed.contains(&f.path))
+    }
+
+    /// The run that just ended (or stopped, and is kept) ran the window of
+    /// `owed` itself, having restarted at or before it (`window_rerun`)
+    /// without converging before it (the old `P1` is gone): nothing is
+    /// owed.
+    fn drop_owed_if_rerun(&mut self) {
+        let kept = |id| {
+            self.g
+                .as_ref()
+                .is_some_and(|g| g.checkpoints().contains(&id))
+        };
+        if self.window_rerun && self.owed.as_ref().is_some_and(|o| !kept(o.p1)) {
+            self.owed = None;
+        }
+    }
+
+    /// The comparison a run that went on from `P2` on trust owes (`owed`),
+    /// now that a pass is complete: the window run again on the files as
+    /// they are, the state at `P1` compared as READ-REVALIDATE compares it,
+    /// and the complete run back. Not equal (a size or a date the document
+    /// shows after all): the pages from `P0` on are made again, by a pass
+    /// that restarts there (`reemit_from`), before the compile ends.
+    fn compare_owed(&mut self, t0: Instant, rep: &mut Report) -> Result<(), String> {
+        if rep.paused {
+            return Ok(());
+        }
+        self.drop_owed_if_rerun();
+        let Some(o) = self.owed.clone() else {
+            return Ok(());
+        };
+        let ids = self.g.as_ref().map(|g| g.checkpoints()).unwrap_or_default();
+        let comparable = ids.contains(&o.from) && ids.contains(&o.p1);
+        let held = match comparable.then_some(o.from) {
+            Some(p0) => {
+                let mut pr = (*o).clone();
+                pr.alone = true;
+                // (as the run that is complete now left them)
+                if let (Some(j), Some(g)) = (self.journal.as_ref(), self.g.as_ref()) {
+                    pr.p0 = g.record_of(p0)?;
+                    let (a, b) = (pr.p0.reads, g.record_of(o.p1)?.reads);
+                    let cut = |x: usize, y: usize, n: usize| x.min(n)..y.min(n);
+                    pr.old_files = j.files[cut(a.0, b.0, j.files.len())].to_vec();
+                    pr.old_lookups = j.lookups[cut(a.1, b.1, j.lookups.len())].to_vec();
+                    pr.old_outputs = j.outputs[cut(a.2, b.2, j.outputs.len())].to_vec();
+                    pr.later_outputs = j.outputs[b.2.min(j.outputs.len())..].to_vec();
+                }
+                let edits = self.next_edits.clone();
+                let changed = edits.iter().map(|e| e.path.clone()).collect();
+                let c = self.incremental(
+                    t0,
+                    p0,
+                    edits,
+                    changed,
+                    None,
+                    0.0,
+                    None,
+                    vec![],
+                    false,
+                    Some(pr),
+                )?;
+                if c.mode == "cold" {
+                    // (the old run could not come back: a complete run from
+                    // the format, `cold`)
+                    let (passes, modes) = (rep.passes, std::mem::take(&mut rep.pass_modes));
+                    let edited = (rep.edited, rep.edited_instr, rep.edited_mark);
+                    *rep = c;
+                    (rep.edited, rep.edited_instr, rep.edited_mark) = edited;
+                    (rep.passes, rep.pass_modes) = (passes, modes);
+                    return Ok(());
+                }
+                c.revalidated == Some(true)
+            }
+            None => false,
+        };
+        rep.revalidated = Some(held);
+        rep.revalidated_at_read = true;
+        if held {
+            self.owed = None;
+            rep.total_s = t0.elapsed().as_secs_f64();
+            return Ok(());
+        }
+        // (`P0`, or, that one thinned away, the last of an earlier page)
+        let again = ids
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| *id == o.from || self.ck_pages.get(id).is_some_and(|&n| n < o.page));
+        if self.opts.debug {
+            eprintln!("[incr] the comparison after the run failed: again from {again:?}");
+        }
+        self.window_held = None;
+        match again {
+            Some(p) => self.reemit_from = self.earlier_ck(self.reemit_from, Some(p)),
+            None => self.force_cold = Some("a window's checkpoint is not kept".into()),
+        }
+        self.pass = 2;
+        self.pass_user = false;
+        let p = self.compile_pass(Instant::now(), None)?;
+        self.drop_owed_if_rerun();
+        rep.pass_modes.push(p.mode.clone());
+        rep.rerun_pages += p.rerun_pages;
+        rep.tests += p.tests;
+        rep.test_s += p.test_s;
+        (rep.status, rep.pages) = (p.status, p.pages);
+        (rep.log_bytes, rep.checkpoints) = (p.log_bytes, p.checkpoints);
+        rep.total_s = t0.elapsed().as_secs_f64();
+        if p.paused {
+            (rep.paused, rep.preempted) = (true, p.preempted);
+            if let Some(pp) = self.paused.as_mut() {
+                pp.report = rep.clone();
+            }
+        }
+        Ok(())
     }
 
     /// DESIGN.md §5.5: while the last pass changed a file it read (its
@@ -7870,6 +8032,7 @@ impl Session {
                 aux_close_rs,
                 aux_point,
                 s1_open: self.s1_open,
+                owed: self.owed.clone(),
             });
         // No run is paused here: `compile` continues, settles or abandons a
         // paused run before its first pass (each clears `paused`, or
@@ -8251,6 +8414,27 @@ impl Session {
         } else {
             None
         };
+        // What held the last keystroke here back left nothing behind: this
+        // one goes on from `P2` at once and compares when its run is
+        // complete (`compare_owed`), after the edited page instead of
+        // before it (REVALIDATE.md §9).
+        let (r, probe, trusted) = match probe {
+            Some(pr) if arm.is_none() && self.trusts(&pr, &fixed) => {
+                let p2 = pr.p2;
+                if self.opts.debug {
+                    eprintln!(
+                        "[incr] restart at {p2} instead of {r}, the comparison after the run"
+                    );
+                }
+                if self.pass == 1 && self.revalidated_to.is_none() {
+                    self.revalidated_to = Some((r, p2));
+                }
+                let next = self.revalidation(p2, &edits, &changed, bad_lookup, &pr.windows);
+                self.owed = Some(std::rc::Rc::new(pr));
+                (p2, next, true)
+            }
+            probe => (r, probe, false),
+        };
         let rep = match arm {
             Some((a, mut pr)) => {
                 pr.p2 = r;
@@ -8300,6 +8484,7 @@ impl Session {
         self.stopped_base = false;
         self.base_redo.retain(|(p, _)| !resolved.contains(p));
         let mut rep = rep?;
+        rep.revalidated_after = trusted;
         rep.key_s = key_s;
         rep.changes_s = changes_s;
         rep.l5 = l5;
@@ -9626,6 +9811,8 @@ impl Session {
             anchor: None,
             then_patch: None,
             then_probe: None,
+            alone: false,
+            from: p0,
             p1,
             p2,
             old_files: j.files[r0.reads.0.min(j.files.len())..r1.reads.0.min(j.files.len())]
@@ -9731,6 +9918,8 @@ impl Session {
                 anchor: Some(anchor),
                 then_patch: None,
                 then_probe: None,
+                alone: false,
+                from: a,
                 p1: s0,
                 p2: s0,
                 old_files: j.files[cut(r0.reads.0, ra.reads.0, j.files.len())].to_vec(),
@@ -9876,6 +10065,8 @@ impl Session {
             eprintln!("[incr] pass {} runs cold: {reason:?}", self.pass);
         }
         self.touched_from = 0;
+        self.window_held = None;
+        self.owed = None;
         // (a run from the format: its memory is a scratch run's)
         crate::pdftex::set_garbage(false);
         crate::pdftex::set_unset_reads(0);
@@ -10043,6 +10234,10 @@ impl Session {
     ) -> Result<Report, String> {
         // (what a restart at the revalidated point needs again)
         let chain = probe.as_ref().map(|p| (p.windows.clone(), p.bad_lookup));
+        // (`Probe::alone`: this run only compares, and the complete run it
+        // leaves comes back)
+        let alone = probe.as_ref().is_some_and(|p| p.alone);
+        let p1_at_read = probe.as_ref().filter(|p| p.at.is_some()).map(|p| p.p1);
         // (an anchor comparison's continuation: `arm_window`)
         let cont_was_anchor = probe.as_ref().is_some_and(|p| p.anchor.is_some());
         let cont = probe.as_ref().and_then(|p| {
@@ -10061,21 +10256,34 @@ impl Session {
             .ck_pages
             .get(&r)
             .ok_or("restart point without a page count")?;
-        self.pass_restart = Some(r);
+        let first_pass = self.pass == 1 && !alone;
+        if !alone {
+            self.pass_restart = Some(r);
+            self.window_rerun = self.owed.as_ref().is_some_and(|o| {
+                let ids = self.g.as_ref().map(|g| g.checkpoints()).unwrap_or_default();
+                let pos = |id: CheckpointId| ids.iter().position(|&i| i == id);
+                match pos(o.from) {
+                    Some(p0) => pos(r).is_some_and(|r| r <= p0),
+                    None => base < o.page,
+                }
+            });
+        }
         // The retention cursor (DESIGN.md §5.2: dense near it) is where the
         // user edits: the first pass's restart. A later pass restarts at
         // the `.aux` point or the first read of a changed entry, which is
         // not where the next keystroke comes (#1573's review: an `.aux`
         // pass moved it to page 0, and the edited page lost its segment
         // checkpoints).
-        if self.pass == 1 {
+        if first_pass {
             self.cursor = base;
         }
         // (a restart before S₀ may patch the preamble's state in every
         // checkpoint after it: `pre_patch_jump`)
-        self.touched_from = self.touched_from.min(if before_s0 { 0 } else { base });
-        self.last_restart = Some(r);
-        if self.pass == 1 {
+        if !alone {
+            self.touched_from = self.touched_from.min(if before_s0 { 0 } else { base });
+            self.last_restart = Some(r);
+        }
+        if first_pass {
             self.next_edits = edits.clone();
         }
         let journal = self.journal.as_ref().ok_or("no journal")?;
@@ -10197,7 +10405,7 @@ impl Session {
         } else {
             // (a READ-REVALIDATE: the restore to `p2` follows, if the
             // comparison holds)
-            if let Some(p) = &probe {
+            if let Some(p) = probe.as_ref().filter(|p| !p.alone) {
                 g.arena.restore_via(p.p2);
             }
             g.restore(r)
@@ -10405,7 +10613,7 @@ impl Session {
             .map(|p| p.strip_prefix("./").unwrap_or(p).to_string())
             .collect();
         obs.old_reads_end = old_reads_end;
-        obs.converge = self.opts.converge && !std::mem::take(&mut self.no_tests);
+        obs.converge = self.opts.converge && !std::mem::take(&mut self.no_tests) && !alone;
         // (the pages abandoned runs shipped are shipped again first, #2808)
         obs.next_test = obs.next_test.max(self.reemit_pages);
         obs.pdf = rec.files.iter().find_map(|f| match &f.stream {
@@ -10414,11 +10622,15 @@ impl Session {
         });
         obs.pdf_len_r = pdf_len(&rec);
         obs.keep_r = Some(r);
-        obs.preempt = self.preempt.clone();
-        obs.cancel = self.cancel.clone();
-        obs.painted = self.painted.clone();
-        obs.first_incremental = self.pass == 1;
-        obs.protect_edit = self.pass == 1 && self.protect_edit;
+        // (a comparison alone is over in a few ms, and is not a run that
+        // could be kept: nothing stops it)
+        if !alone {
+            obs.preempt = self.preempt.clone();
+            obs.cancel = self.cancel.clone();
+            obs.painted = self.painted.clone();
+        }
+        obs.first_incremental = first_pass;
+        obs.protect_edit = first_pass && self.protect_edit;
         g.checkpoint_every_shipout(true);
         g.layer().timed_s = self.opts.timed_s;
         g.layer().timed_at_objects = false;
@@ -10555,6 +10767,19 @@ impl Session {
                 let outcome = o.probe_result.take();
                 // (a run stopped before its page: no revalidation later)
                 o.probe = None;
+                if alone {
+                    drop(o);
+                    if let Err(e) = g.reattach_pending() {
+                        return self.cold(t0, stop_at, Some(format!("revalidation: {e}")));
+                    }
+                    system::record_reads_into(None);
+                    let held = matches!((status == STOPPED, &outcome), (true, Some(Ok(_))));
+                    return Ok(Report {
+                        mode: "compared".into(),
+                        revalidated: Some(held),
+                        ..Report::default()
+                    });
+                }
                 match (status == STOPPED, outcome) {
                     (true, Some(Ok(p2))) => {
                         // what the window read left nothing behind: the old
@@ -10612,6 +10837,11 @@ impl Session {
                         }
                         if self.pass == 1 && self.revalidated_to.is_none() {
                             self.revalidated_to = Some((r, p2));
+                            self.window_held = p1_at_read.map(|p1| (r, p1));
+                        }
+                        // (what a stopped run owed for it: just made)
+                        if self.owed.as_ref().is_some_and(|o| Some(o.p1) == p1_at_read) {
+                            self.owed = None;
                         }
                         // (the next window, from `p2`: `revalidate::MAX_CHAIN`)
                         let next = chain.and_then(|(windows, bad)| {
@@ -10924,6 +11154,10 @@ impl Session {
             }
             rep.passes = passes.max(1);
             rep.pass_modes = modes;
+        }
+        self.compare_owed(p.t0, &mut rep)?;
+        if rep.paused {
+            return Ok(rep);
         }
         rep.pass_s.push(rep.total_s);
         self.more_passes(p.t0, &mut rep)?;
@@ -11704,6 +11938,8 @@ fn pre_patch_arm(
             anchor: None,
             then_patch: None,
             then_probe: None,
+            alone: false,
+            from: q,
             p1: q,
             p2: q,
             old_files: j.files[cut(rec.reads.0, o.reads.0, j.files.len())].to_vec(),

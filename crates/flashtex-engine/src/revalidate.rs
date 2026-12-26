@@ -67,6 +67,12 @@ pub struct Probe {
     pub anchor: Option<crate::checkpoint::Point>,
     pub then_patch: Option<Arc<crate::readset::Patch>>,
     pub then_probe: Option<Box<Probe>>,
+    /// The comparison alone, once a run that went on from `p2` on trust is
+    /// complete (`incr::Session::owed`): the run stops at `P1` whatever it
+    /// finds, and the complete run comes back.
+    pub alone: bool,
+    /// `P0`, `P1` and `P2`.
+    pub from: CheckpointId,
     pub p1: CheckpointId,
     pub p2: CheckpointId,
     /// The restart point's record (`P0`).

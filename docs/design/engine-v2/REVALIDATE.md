@@ -304,3 +304,30 @@ revalidated).
 
 **Outside a host session** (`FLASHTEX_BOXMEMO=on` on the command line, a developer mode) nothing
 redoes the run. Such a read after a replay still differs from a run with BOX-MEMO off.
+
+## 9. The comparison after the run (lane INF-STEADY, 2026-12-26)
+
+On a book whose chapters are read with `\include`, every keystroke made the comparison of §2
+before it restarted near the edit: a restore to P0, the window to P1, the comparison and the old
+run back, all before the edited page. Typing in one place makes the same comparison with the same
+answer each time.
+
+**The rule.** When the last keystroke's comparison held for the same P0 and P1, the next one
+restarts at P2 at once, sends the edited page, and makes the comparison when its first pass is
+complete, before the compile is reported done (`Session::owed`, `compare_owed`). It does so only
+where all of these hold (`Session::trusts`); otherwise the comparison comes first, as before:
+
+- P1 is a read point (§6.2) with no page between P0 and P1, so no shipped page is in question;
+- the edit changes no file's line count (§7 takes the window's lines from the comparison);
+- the window read no file that this pass takes as an earlier run read it;
+- no other window's comparison is still owed.
+
+**When it fails.** The size or the date shows after all. The pages from P0 on are made again by a
+pass that restarts there, before the compile is done, so the finished compile is still a scratch
+run's. The edited page may have been sent once from the old state by then, and is sent again. The
+next keystroke compares first.
+
+**A stopped run.** What it owes stays owed while the run is kept, and is dropped with a run that
+is abandoned.
+
+Test: `a_comparison_after_the_run_finds_a_size_that_shows_after_all`.

@@ -9173,6 +9173,95 @@ fn a_size_read_that_left_nothing_does_not_hold_the_restart_back() {
     }
 }
 
+/// READ-REVALIDATE's comparison made after the run (REVALIDATE.md §9): once
+/// it held for a window, the next keystroke there restarts near the edit at
+/// once and compares when its run is complete. Here the chapter's size
+/// leaves nothing behind while it is below a bound, and a macro the last
+/// page prints once it is over it: the keystroke that crosses the bound,
+/// and the one that crosses it back, go on from the old state on trust,
+/// and the comparison after the run must find it and make the pages from
+/// the window on again. Every compile equals scratch runs.
+#[test]
+fn a_comparison_after_the_run_finds_a_size_that_shows_after_all() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let chapter = |c: usize| -> String {
+        format!("\\chapter{{Chapter {c}}}\n")
+            + &(0..40)
+                .map(|i| {
+                    format!(
+                        "Chapter {c} paragraph {i} with the word theta, and enough text to fill \
+                         a few lines of the page so that the chapter ships several pages; math \
+                         $a^{i}+b$ and more words to make it long enough.\n\n"
+                    )
+                })
+                .collect::<String>()
+    };
+    let typed = |n: usize| {
+        chapter(3).replacen(
+            "paragraph 30 with",
+            &format!("paragraph 30 with{}", "x".repeat(n)),
+            1,
+        )
+    };
+    let dir = e.dir.join("revalidate-after");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // (one whole read of `ch3.tex`: the size's; the chapter is read by the
+    // primitive, without a lookup of LaTeX's)
+    let doc = format!(
+        "\\documentclass[openany]{{book}}\n\\begin{{document}}\n\\def\\late{{small}}\n\
+         \\input{{ch1}}\n\\input{{ch2}}\n\
+         \\ifnum\\pdffilesize{{ch3.tex}}>{} \\gdef\\late{{large}}\\fi\n\
+         \\csname @@input\\endcsname ch3.tex\n\
+         \\input{{ch4}}\nThe third chapter is \\late.\n\\end{{document}}\n",
+        chapter(3).len() + 4
+    );
+    let mut files: Vec<(String, String)> = (1..=4)
+        .map(|c| (format!("ch{c}.tex"), chapter(c)))
+        .collect();
+    files.push(("doc.tex".into(), doc));
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let mut h = Host::start_env(&e, &dir, UNTIMED);
+    let mut step = |files: &[(&str, &str)], what: &str| {
+        for (name, text) in files {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let reference = dir.with_extension("ref");
+        copy_dir(&dir, &reference);
+        let r = h.cmd("compile");
+        check_against(&e, &dir, &reference, &r, what);
+        r
+    };
+    for k in 0..4 {
+        let r = step(&refs, "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    // (letters typed: 5 is over the bound, and back under it at 4)
+    let (mut trusted, mut failed) = (0, 0);
+    for (k, n) in [1, 2, 3, 4, 5, 6, 7, 6, 5, 4, 3, 2].into_iter().enumerate() {
+        let what = format!("key {k}, {n} letters");
+        let r = step(&[("ch3.tex", &typed(n))], &what);
+        let after = field(&r, "revalidated_after") == "true";
+        let held = field(&r, "revalidated") == "true";
+        eprintln!("{what}: after {after}, held {held}");
+        trusted += usize::from(after && held);
+        failed += usize::from(after && !held);
+        if k == 4 || k == 9 {
+            assert!(!held, "{what} crossed the bound: {r}");
+        }
+    }
+    assert!(trusted > 0, "no keystroke compared after its run");
+    assert!(failed > 0, "no comparison after a run failed");
+}
+
 /// Lane LATE-EDIT (Infinite Descent x2, the late page): a destination
 /// `\pdfdest` makes (hyperref's anchors) has three words it sets only at
 /// the shipout, holding whatever the memory held. Two runs that allocated
