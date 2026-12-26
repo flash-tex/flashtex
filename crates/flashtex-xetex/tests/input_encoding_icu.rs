@@ -96,12 +96,19 @@ fn single_byte_converters_read_as_tex_live() {
 
 #[test]
 fn multi_byte_converters_read_as_tex_live() {
-    check(&["mbcs", "hz"]);
+    check(&["mbcs", "hz", "lmbcs", "iscii", "ctext"]);
 }
 
 #[test]
 fn unicode_converters_read_as_tex_live() {
-    check(&["unicode", "cesu-real", "utf8-bad", "utf7-imap"]);
+    check(&[
+        "unicode",
+        "cesu-real",
+        "utf8-bad",
+        "utf7-imap",
+        "scsu",
+        "bocu1",
+    ]);
 }
 
 #[test]

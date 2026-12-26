@@ -600,6 +600,34 @@ fn regshift_on() -> bool {
     REGSHIFT_ON.with(|c| c.get())
 }
 
+/// REG-SHIFT: forget what a walk found, before another walk of the same
+/// states (`toks_first`'s full walk after the one without the bodies: the
+/// second walk finds every register and mark again, and a register found
+/// twice is refused, `regshift::analyze`).
+fn regshift_forget() {
+    REGSHIFT.with(|c| {
+        if let Some(c) = c.borrow_mut().as_mut() {
+            c.found = Default::default();
+        }
+    });
+}
+
+/// REG-SHIFT: whether the token list at `p` is marked in either state.
+/// `toks_first`'s walk does not leave such a body out: a jump that put a
+/// shift into the old run's states up to a barrier and no further
+/// (RECONVERGE, `incr::Session::reconverge_from`) leaves a list made before
+/// it with other digits in the new run's state than in the old run's later
+/// ones, in cells after its first, which only the full walk of the body
+/// compares (and pairs, for `regshift::analyze`).
+fn marked_head(p: i32) -> bool {
+    regshift_on()
+        && REGSHIFT.with(|c| {
+            c.borrow()
+                .as_ref()
+                .is_some_and(|c| c.o.contains_key(&p) || c.n.contains_key(&p))
+        })
+}
+
 /// Whether token `t` is a decimal digit (`other_char`).
 fn digit_tok(t: i32) -> bool {
     (0x0c30..=0x0c39).contains(&t)
@@ -754,6 +782,7 @@ pub(crate) fn toks_first(mut walk: impl FnMut() -> Result<usize, String>) -> Res
                 eprintln!("[incr] the walk without the macro bodies: {e}; the full walk");
             }
             RENAMED.with(|c| *c.borrow_mut() = renamed);
+            regshift_forget();
             walk()
         }
         // (`check`: after every walk, the walk without the bodies or not)
@@ -761,6 +790,9 @@ pub(crate) fn toks_first(mut walk: impl FnMut() -> Result<usize, String>) -> Res
             let kept = RENAMED.with(|c| c.borrow().clone());
             let dead = DEAD_CELLS.with(|c| c.get());
             RENAMED.with(|c| *c.borrow_mut() = renamed);
+            // (the full walk finds what this one found, and more: what the
+            // test decides on is the full walk's)
+            regshift_forget();
             match walk() {
                 Err(e) if e != STOPPED => {
                     eprintln!(
@@ -777,6 +809,7 @@ pub(crate) fn toks_first(mut walk: impl FnMut() -> Result<usize, String>) -> Res
         // (`check`: a difference the full walk must meet too)
         Err(e) if e != STOPPED && mode == ToksWalk::Check => {
             RENAMED.with(|c| *c.borrow_mut() = renamed);
+            regshift_forget();
             if walk().is_ok() {
                 eprintln!(
                     "FLASHTEX_TOKS_WALK=check: the walk without the macro bodies met a difference the full one does not: {e}"
@@ -3406,7 +3439,7 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
         ];
         let mut q = vec![];
         for (h, k) in heads {
-            // Two scratch heads' links are dead between two commands, where
+            // Three scratch heads' links are dead between two commands, where
             // every checkpoint is taken (`big_switch`, changes/checkpoint.ch;
             // no procedure that uses them is on the stack there), so the
             // convergence test does not follow them. pdftex.web reads each
@@ -3425,13 +3458,24 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             //   it stores the tokens it matched there, and backs them up or
             //   flushes them before it returns; `expand` saves and restores
             //   it around a nested expansion (§366).
+            // * `link(hold_head)`: the scan of an alignment's templates sets
+            //   it to null before each (§783, §784), `init_span`'s periodic
+            //   preamble makes a list there and takes it (§794), `fin_align`
+            //   reads it only where it appended to it (§808), `reconstitute`
+            //   sets it to null first (§906) and `fire_up` too (§1014, read
+            //   in §1017 before the output routine starts); `runaway` prints
+            //   it only inside a template's scan.
             // Each is left pointing at the list it last held, freed or
             // reused since (a paragraph's line, the matched keyword's
             // tokens): after an edit the runs had different nodes there,
             // and every later test failed until the allocations met again
             // (plain-100: 33 pages re-typeset per keystroke instead of 2;
-            // P6-HYPEROPT).
-            if (h == TEMP_HEAD || h == BACKUP_HEAD) && self.scratch_heads_dead {
+            // P6-HYPEROPT). `hold_head`'s is most often an alignment's last
+            // template: tokens, walked here as nodes, whose cells' source
+            // positions are what the memory held before, so a read point's
+            // comparison failed on equal states and *Infinite Descent*'s
+            // first key typeset up to 13 pages before its own (INF-FIRST).
+            if matches!(h, TEMP_HEAD | BACKUP_HEAD | HOLD_HEAD) && self.scratch_heads_dead {
                 continue;
             }
             // The migration heads' links are dead the same way while their
@@ -3756,7 +3800,7 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                         let written = w.get(c >> 6).is_some_and(|x| x >> (c & 63) & 1 == 1);
                         written || {
                             let (x, y) = (self.o.eqtb(p), self.n.eqtb(p));
-                            x != y || !matches!(b0(x), CALL..=LONG_OUTER_CALL)
+                            x != y || !matches!(b0(x), CALL..=LONG_OUTER_CALL) || marked_head(rh(x))
                         }
                     })
                     .collect()
@@ -3866,7 +3910,11 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                 continue;
             }
             let (x, y) = (self.o.eqtb(p), self.n.eqtb(p));
-            if x == y && matches!(b0(x), CALL..=LONG_OUTER_CALL) && Self::in_mem(rh(x)) {
+            if x == y
+                && matches!(b0(x), CALL..=LONG_OUTER_CALL)
+                && Self::in_mem(rh(x))
+                && !marked_head(rh(x))
+            {
                 set(&mut h, rh(x));
             }
         }

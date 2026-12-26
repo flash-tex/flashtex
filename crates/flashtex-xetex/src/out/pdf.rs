@@ -2758,12 +2758,16 @@ impl<'a> Writer<'a> {
             .map_err(|e| format!("{ps_name}: {e}"))?;
         let ff = self.alloc();
         self.stream(ff, b" /Subtype /Type1C", &conv.program, true);
+        // (type1.c: no `/CharSet` from PDF 2.0)
         let mut charset = Vec::new();
-        super::pdfobj::write_string(&conv.charset, &mut charset);
+        if self.doc.version < (2, 0) {
+            charset.extend_from_slice(b" /CharSet ");
+            super::pdfobj::write_string(&conv.charset, &mut charset);
+        }
         let fd = self.alloc();
         let p = |v: f64| super::num::p_dtoa(v, 8);
         let d = format!(
-            "<</Type /FontDescriptor /FontName /{base} /Flags {flags} /FontBBox [{} {} {} {}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV {} /FontFile3 {ff} 0 R /CharSet {}>>",
+            "<</Type /FontDescriptor /FontName /{base} /Flags {flags} /FontBBox [{} {} {} {}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV {} /FontFile3 {ff} 0 R{}>>",
             p(bbox[0]),
             p(bbox[1]),
             p(bbox[2]),
@@ -2975,11 +2979,15 @@ impl<'a> Writer<'a> {
         let info = FaceInfo::read(&r.program, 0);
         let ff = self.alloc();
         self.stream(ff, b" /Subtype /Type1C", &program, true);
+        // (type1c.c: no `/CharSet` from PDF 2.0)
         let mut cs = Vec::new();
-        super::pdfobj::write_string(&charset, &mut cs);
+        if self.doc.version < (2, 0) {
+            cs.extend_from_slice(b" /CharSet ");
+            super::pdfobj::write_string(&charset, &mut cs);
+        }
         let fd = self.alloc();
         let d = format!(
-            "<</Type /FontDescriptor /FontName /{base}{} /CharSet {} /FontFile3 {ff} 0 R>>",
+            "<</Type /FontDescriptor /FontName /{base}{}{} /FontFile3 {ff} 0 R>>",
             info.descriptor_entries(std_vw, false),
             String::from_utf8_lossy(&cs)
         );
@@ -3565,8 +3573,16 @@ fn outline_items(entries: &[Outline]) -> Vec<OlItem> {
 
 /// The file's first two lines: the version, and a comment of non-ASCII
 /// characters (in UTF-8).
-fn header((maj, min): (u32, u32)) -> Vec<u8> {
-    format!("%PDF-{maj}.{min}\n%\u{00d0}\u{00d4}\u{00c5}\u{00d8}\n").into_bytes()
+pub(crate) fn header((maj, min): (u32, u32)) -> Vec<u8> {
+    // (pdf_out_init: each as `'0' + n`, one byte: a minor version of 15
+    // is `?`)
+    let digit = |n: u32| b'0'.wrapping_add(n as u8) as char;
+    format!(
+        "%PDF-{}.{}\n%\u{00d0}\u{00d4}\u{00c5}\u{00d8}\n",
+        digit(maj),
+        digit(min)
+    )
+    .into_bytes()
 }
 
 /// The SHA-256 of the file up to its trailer, which the trailer's `/ID`
