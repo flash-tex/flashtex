@@ -513,6 +513,11 @@ pub struct Doc {
     pub version_asked: AskedVersion,
     /// dvipdfmx's colour stack: (fill, stroke). It lasts across pages.
     pub colors: Vec<(Col, Col)>,
+    /// `pdf:bcontent`'s coordinate stack (specials.c's `coords`, user
+    /// space, bp) as a page left it: it lasts across pages, so a
+    /// `pdf:bcontent` a page does not end puts the next pages' glyphs
+    /// and rules less its point.
+    pub coords: Vec<(Fx, Fx)>,
     /// The page background (pdfdoc.c's static `bgcolor`): set by
     /// `background`, `pdf:bgcolor`, `x:backgroundcolor`, kept for the
     /// following pages, filled at the end of each page; `None` is white
@@ -633,6 +638,7 @@ impl Doc {
             forms,
             version,
             colors,
+            coords,
             bgcolor,
             color_base,
             color_spots,
@@ -707,6 +713,7 @@ impl Doc {
             name_trees,
             version,
             colors,
+            coords,
             bgcolor,
             color_base,
             color_spots,

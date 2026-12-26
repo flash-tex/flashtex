@@ -648,6 +648,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         // with `q 1 0 0 1 72 H-72 cm`, H the size itself (measured).
         let (bw, bh) = (round_to(w, 2), round_to(h, 2));
         let mut page = Stream::new(StreamKind::Page, page_no - 1, bh, Mat::IDENTITY);
+        page.coords = b.doc.coords.clone();
         page.save();
         let m = fx(mag as f64 / 1000.0);
         page.gs.ctm = Mat([m, Fx::ZERO, Fx::ZERO, m, Fx(ORIGIN), h - Fx(ORIGIN)]);
@@ -690,6 +691,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             b.end_form(None);
         }
         let mut page = b.streams.pop().expect("the page");
+        b.doc.coords = std::mem::take(&mut page.coords);
         // pdf_doc_end_page: the background in effect, under the page
         page.fill_background(b.doc.bgcolor.clone());
         let open_saves = page.stack.len();
