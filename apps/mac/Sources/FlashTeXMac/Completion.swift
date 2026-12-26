@@ -2507,7 +2507,10 @@ struct CompletionSession: Equatable {
 /// typed: on opposite sides of it when both fit, so neither covers the line or
 /// the other. Screen coordinates, y up.
 struct PopupPlacement {
-    enum Side { case above, below }
+    enum Side {
+        case above, below
+        var opposite: Side { self == .above ? .below : .above }
+    }
     /// The caret's line.
     var line: NSRect
     /// The part of the caret's display the panels may use.
@@ -2549,7 +2552,7 @@ struct PopupPlacement {
     func list(rows: Int, rowHeight: CGFloat, extra: CGFloat, width: CGFloat, keeping: Side?) -> (frame: NSRect, side: Side) {
         var height = CGFloat(rows) * rowHeight + extra
         let first = keeping ?? .below
-        let sides: [Side] = [first, first == .below ? .above : .below]
+        let sides: [Side] = [first, first.opposite]
         let side = sides.first { room($0) >= height + Self.listGap } ?? (room(.above) > room(.below) ? .above : .below)
         height = min(height, max(1, ((room(side) - Self.listGap - extra) / rowHeight).rounded(.down)) * rowHeight + extra)
         return (frame(NSSize(width: width, height: height), x: line.minX, side, of: line, gap: Self.listGap), side)
@@ -2560,8 +2563,8 @@ struct PopupPlacement {
     /// `keeping` names, above the line at first. Nil when it fits nowhere.
     func help(size: NSSize, x: CGFloat, avoiding list: NSRect?, keeping: Side?) -> (frame: NSRect, side: Side, beyondList: Bool)? {
         let listSide: Side? = list.map { $0.minY >= line.maxY ? .above : .below }
-        let first = listSide.map { $0 == .above ? .below : .above } ?? keeping ?? .above
-        for side in [first, first == .above ? .below : .above] {
+        let first = listSide?.opposite ?? keeping ?? .above
+        for side in [first, first.opposite] {
             let beyond = side == listSide
             let spot = frame(size, x: x, side, of: beyond ? list ?? line : line, gap: Self.helpGap)
             if spot.minY >= visible.minY, spot.maxY <= visible.maxY { return (spot, side, beyond) }

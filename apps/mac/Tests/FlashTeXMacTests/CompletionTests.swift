@@ -1243,6 +1243,7 @@ final class CompletionTests: XCTestCase {
 
     /// Citation rows say who, when and what, whatever the record leaves out
     /// and however its names and accents are written.
+    @MainActor
     func testCitationRowsShowAuthorYearAndTitle() {
         func line(_ fields: String) -> String? {
             BibScanner.records(in: "@book{k, \(fields)}").first.flatMap { BibScanner.Entry(record: $0, path: "r.bib").documentation }
