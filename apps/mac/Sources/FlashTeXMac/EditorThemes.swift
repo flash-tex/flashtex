@@ -18,17 +18,51 @@ import UniformTypeIdentifiers
 enum EditorThemeRuntime {
     typealias Role = EditorColorTheme.Role
 
-    /// Resolved sRGB colours of one theme, per role, both appearances.
+    /// Resolved sRGB colours of one theme, per role, both appearances, with and
+    /// without the system's Increase Contrast.
     private struct Table {
-        var light: [NSColor?]
-        var dark: [NSColor?]
-        init(_ theme: EditorColorTheme) {
-            let t = theme.resolved()
-            func colors(_ p: EditorColorTheme.Palette) -> [NSColor?] {
-                Role.allCases.map { role in p[role].map(EditorThemeRuntime.nsColor) }
-            }
-            light = colors(t.light); dark = colors(t.dark)
+        struct Column {
+            var colors: [NSColor?]
+            var dimmedComment: NSColor?
+            /// The theme leaves the selection to the system accent colour.
+            var accentSelection: Bool
+            var background: EditorColorTheme.Color
+            var selectionContrast: Double
         }
+        private var columns: [Column] = []
+        subscript(dark dark: Bool, increased increased: Bool) -> Column { columns[(increased ? 2 : 0) + (dark ? 1 : 0)] }
+
+        init(_ theme: EditorColorTheme) {
+            let normal = theme.resolved()
+            for (t, legibility) in [(normal, EditorColorTheme.Legibility.standard), (normal.readable(.increased), .increased)] {
+                for variant in EditorColorTheme.Variant.allCases { // light, dark
+                    let p = t.palette(variant)
+                    let ground = p[.background]!
+                    columns.append(Column(
+                        colors: Role.allCases.map { p[$0].map(EditorThemeRuntime.nsColor) },
+                        dimmedComment: p[.comment].map { EditorThemeRuntime.nsColor(EditorThemeRuntime.fadedComment($0, on: ground, minimum: legibility.text)) },
+                        accentSelection: EditorThemeRuntime.usesAccentSelection(normal, variant),
+                        background: ground,
+                        selectionContrast: legibility.selection[variant]!))
+                }
+            }
+        }
+    }
+
+    /// Whether `theme`'s selection is the system accent colour: it is the
+    /// default theme's own band, which only stands in for the accent. Themes
+    /// with a selection colour of their own, and the user's choice, keep it.
+    static func usesAccentSelection(_ theme: EditorColorTheme, _ variant: EditorColorTheme.Variant) -> Bool {
+        theme.color(.selection, variant) == EditorColorTheme.flashtex.color(.selection, variant)
+    }
+
+    /// `comment` faded into the ground, but never below `minimum`:1.
+    static func fadedComment(_ comment: EditorColorTheme.Color, on ground: EditorColorTheme.Color, minimum: Double) -> EditorColorTheme.Color {
+        for step in 0...50 {
+            let faded = comment.mixed(with: ground, by: Double(50 - step) / 100)
+            if faded.contrast(with: ground) >= minimum { return faded }
+        }
+        return comment
     }
 
     private static let lock = NSLock()
@@ -63,9 +97,16 @@ enum EditorThemeRuntime {
 
     /// The resolved colour of `role` for an appearance (nil: a syntax role the
     /// theme leaves to the plain text colour).
-    static func resolved(_ role: Role, dark: Bool) -> NSColor? {
-        lock.lock(); defer { lock.unlock() }
-        return (dark ? table.dark : table.light)[role.index]
+    static func resolved(_ role: Role, dark: Bool, increased: Bool = false) -> NSColor? {
+        lock.lock()
+        let column = table[dark: dark, increased: increased]
+        let isDimmed = dimmed
+        lock.unlock()
+        if role == .selection, column.accentSelection {
+            return nsColor(DS.Accent.tint(over: column.background, contrastAtMost: column.selectionContrast, dark: dark))
+        }
+        if role == .comment, isDimmed { return column.dimmedComment }
+        return column.colors[role.index]
     }
 
     static func isDark(_ appearance: NSAppearance) -> Bool {
@@ -78,24 +119,17 @@ enum EditorThemeRuntime {
     }
 
     /// One stable dynamic colour per role. A syntax role the theme leaves
-    /// out resolves to the theme's text colour; comments are drawn at
-    /// `commentAlpha` while hybrid conceal dims them.
+    /// out resolves to the theme's text colour; comments are faded, but stay
+    /// readable, while hybrid conceal dims them.
     private static let dynamicColors: [NSColor] = Role.allCases.map { role in
         NSColor(name: NSColor.Name("FlashTeX.theme.\(role.rawValue)")) { appearance in
             let dark = isDark(appearance)
-            let color = resolved(role, dark: dark) ?? resolved(.foreground, dark: dark) ?? .textColor
-            if role == .comment, commentsDimmed { return color.withAlphaComponent(color.alphaComponent * commentAlpha) }
-            return color
+            let increased = DS.IncreaseContrast.applies(to: appearance)
+            return resolved(role, dark: dark, increased: increased) ?? resolved(.foreground, dark: dark, increased: increased) ?? .textColor
         }
     }
 
-    /// Alpha comments are drawn at while dimmed (HybridConcealDisplay.swift).
-    static let commentAlpha: CGFloat = 0.5
     nonisolated(unsafe) private static var dimmed = false
-    static var commentsDimmed: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return dimmed
-    }
 
     /// Hybrid conceal's "dim comments": a redraw, like a theme change.
     @MainActor

@@ -1,3 +1,4 @@
+import FlashTeXEditorCore
 import SwiftUI
 
 /// The design system (`context/style-guide.md`): every visual constant a view
@@ -122,17 +123,23 @@ enum DS {
     // (platform-resources/themes/islands in JetBrains/intellij-community),
     // resolved per drawing appearance, so the app carries an IDE identity
     // instead of the system's utility-app surfaces. The severity colours are
-    // VS Code's registry values. The one native concession the brief permits:
-    // `accentSelection` stays the system accent colour.
+    // VS Code's registry values, moved where needed to read as small text.
+    // Selection, focus and links follow the user's accent colour (`Accent`).
+    //
+    // Every text colour reaches 4.5:1 on every surface it is drawn on, and 7:1
+    // with Increase Contrast (ContrastTests.swift checks all the pairs).
 
     /// Dynamic appearance-resolved AppKit colours, the single source of truth;
     /// `Colors` wraps them for SwiftUI. Hex is 0xRRGGBB.
     enum Palette {
+        /// `increased` is the pair used with the system's Increase Contrast on.
         static func dynamic(light: UInt32, dark: UInt32,
-                            lightAlpha: CGFloat = 1, darkAlpha: CGFloat = 1) -> NSColor {
+                            lightAlpha: CGFloat = 1, darkAlpha: CGFloat = 1,
+                            increased: (light: UInt32, dark: UInt32)? = nil) -> NSColor {
             NSColor(name: nil) { appearance in
                 let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                let hex = isDark ? dark : light
+                var hex = isDark ? dark : light
+                if let increased, IncreaseContrast.applies(to: appearance) { hex = isDark ? increased.dark : increased.light }
                 return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
                                green: CGFloat((hex >> 8) & 0xFF) / 255,
                                blue: CGFloat(hex & 0xFF) / 255,
@@ -154,42 +161,46 @@ enum DS {
 
         // Text.
         static let editorForeground = dynamic(light: 0x080808, dark: 0xBCBEC4)
-        static let textPrimary = editorForeground
-        static let textSecondary = dynamic(light: 0x6C707E, dark: 0x9DA0A8)
-        static let textTertiary = dynamic(light: 0xA8ADBD, dark: 0x6F737A)
+        static let textPrimary = dynamic(light: 0x080808, dark: 0xCED0D6, increased: (0x000000, 0xFFFFFF))
+        static let textSecondary = dynamic(light: 0x505460, dark: 0xB0B3BA, increased: (0x2B2D33, 0xE4E6EB))
+        /// Counts, source line numbers, revisions: quieter than secondary, but
+        /// still information, so still readable.
+        static let textTertiary = dynamic(light: 0x5C606D, dark: 0x9DA0A8, increased: (0x3A3D45, 0xD3D6DC))
 
         // Editor internals.
         static let editorCurrentLine = dynamic(light: 0xF5F8FE, dark: 0x1F2024)
-        static let editorSelection = dynamic(light: 0xD0DFFE, dark: 0x2A4371)
-        static let editorLineNumber = dynamic(light: 0xAEB3C2, dark: 0x4B5059)
-        static let editorLineNumberActive = dynamic(light: 0x6C707E, dark: 0x9DA0A8)
 
-        // Lists and trees. JetBrains keeps the row's own text colour on the
-        // muted blue selection band — no white-on-accent macOS band.
-        static let selectionFocused = dynamic(light: 0xD0DFFE, dark: 0x2A4371)
-        static let selectionUnfocused = dynamic(light: 0xDFE1E5, dark: 0x393B40)
+        // Lists and trees. JetBrains keeps the row's own text colour on a muted
+        // selection band — no white-on-accent macOS band. The band is a tint of
+        // the user's accent colour; unfocused it is a fainter neutral grey.
+        static let selectionFocused = Accent.band(light: 1.35, dark: 1.45, increased: (1.6, 1.8))
+        static let selectionUnfocused = dynamic(light: 0xECEDF1, dark: 0x2D2F32, increased: (0xDFE1E5, 0x393B40))
         static let hover = dynamic(light: 0x000000, dark: 0xFFFFFF,
-                                   lightAlpha: 0.07, darkAlpha: 0.09)
+                                   lightAlpha: 0.05, darkAlpha: 0.07)
 
         // Tabs.
-        static let tabSelected = dynamic(light: 0xE3EBFE, dark: 0x233558)
+        static let tabSelected = Accent.band(light: 1.2, dark: 1.35, increased: (1.45, 1.6))
         static let tabSelectedInactive = dynamic(light: 0xE9EAEE, dark: 0x26282C)
-        static let tabUnderline = dynamic(light: 0xA7C5FF, dark: 0x2E4D89)
+        static let tabUnderline = Accent.band(light: 1.8, dark: 2.2, increased: (4.5, 4.5))
 
         // Lines.
         /// Panel-to-panel boundary: the chrome tone, so regions separate by
         /// tone rather than by drawn lines (the flat Islands look).
-        static let border = dynamic(light: 0xE9EAEE, dark: 0x26282C)
+        static let border = dynamic(light: 0xE9EAEE, dark: 0x26282C, increased: (0x818594, 0x7A7E87))
         /// Border of an actual control (fields, popups) — visible on purpose.
-        static let componentBorder = dynamic(light: 0xD1D3D9, dark: 0x40434A)
+        static let componentBorder = dynamic(light: 0xD1D3D9, dark: 0x40434A, increased: (0x5F6370, 0x9DA0A8))
         /// Keyboard-focus ring on custom controls; also the fix-available ring.
-        static let focus = dynamic(light: 0x3871E1, dark: 0x3871E1)
+        static let focus = Accent.color
 
-        // State (VS Code registry severities; both themes).
-        static let severityError = dynamic(light: 0xE51400, dark: 0xF14C4C)
-        static let severityWarning = dynamic(light: 0xBF8803, dark: 0xCCA700)
-        static let severityInfo = dynamic(light: 0x0063D3, dark: 0x59A4F9)
-        static let severitySuccess = dynamic(light: 0x1A7F37, dark: 0x57AB5A)
+        // State. These colour words as well as symbols, so they read as text.
+        static let severityError = dynamic(light: 0xB41200, dark: 0xFF7B72, increased: (0x8F0E00, 0xFFB1AB))
+        static let severityWarning = dynamic(light: 0x7A5200, dark: 0xCCA700, increased: (0x5C3D00, 0xE8C33A))
+        static let severityInfo = dynamic(light: 0x0055B8, dark: 0x6BAEFA, increased: (0x00408A, 0xA5CEFD))
+        static let severitySuccess = dynamic(light: 0x166B2E, dark: 0x63B866, increased: (0x0F5022, 0x8FD391))
+        /// The same two states as marks in the gutter, which need no more than
+        /// 3:1 and are easier to tell apart in VS Code's brighter colours.
+        static let errorMark = dynamic(light: 0xE51400, dark: 0xF14C4C)
+        static let warningMark = dynamic(light: 0xBF8803, dark: 0xCCA700)
         /// The modified (unsaved) dot on tabs and tree rows — JetBrains blue,
         /// not a warning colour: an unsaved edit is a state, not a problem.
         static let statusModified = dynamic(light: 0x3574F0, dark: 0x548AF7)
@@ -208,6 +219,95 @@ enum DS {
         static let typeTeal = dynamic(light: 0x0E7C8E, dark: 0x24A394)
         static let typeRed = dynamic(light: 0xDB3B4B, dark: 0xE55765)
         static let typeGray = dynamic(light: 0x818594, dark: 0x6F737A)
+    }
+
+    /// Colours derived from the user's accent colour (System Settings >
+    /// Appearance). Tints are capped by contrast, not by opacity, so text reads
+    /// the same on a yellow accent's band as on a blue one's.
+    enum Accent {
+        typealias RGB = EditorColorTheme.Color
+
+        /// A fixed accent for tests; nil reads the system's.
+        nonisolated(unsafe) static var override: RGB?
+
+        /// The accent itself: focus rings and glyphs.
+        static let color = dynamic { accent, _, _ in accent }
+
+        /// The accent as text (links, inline actions): darker or lighter where
+        /// the accent alone is too faint to read.
+        static let text = dynamic { accent, dark, increased in
+            let grounds = (dark ? [0x191A1C, 0x26282C, 0x2B2D30, 0x2D2F32] : [0xFFFFFF, 0xE9EAEE, 0xECEDF1]).map { RGB($0) }
+            let band = tint(accent, over: grounds[0], contrastAtMost: increased ? (dark ? 1.8 : 1.6) : (dark ? 1.45 : 1.35))
+            return accent.readable(on: grounds.map { (color: $0, minimum: increased ? 7 : 4.5) } + [(color: band, minimum: 4.5)])
+        }
+
+        /// The fill of a default button, and the label on it: white where the
+        /// accent can carry it, black on the light accents.
+        static let buttonFill = dynamic { accent, _, increased in
+            carriesWhite(accent) ? accent.readable(on: [(color: RGB(0xFFFFFF), minimum: increased ? 7 : 4.5)]) : accent
+        }
+        static let buttonLabel = dynamic { accent, _, _ in carriesWhite(accent) ? RGB(0xFFFFFF) : RGB(0x000000) }
+        private static func carriesWhite(_ accent: RGB) -> Bool { accent.contrast(with: RGB(0xFFFFFF)) >= 3 }
+
+        /// A tint over the panels that stands out from them by at most these ratios.
+        static func band(light: Double, dark: Double, increased: (light: Double, dark: Double)) -> NSColor {
+            dynamic { accent, isDark, isIncreased in
+                let ratio = isIncreased ? (isDark ? increased.dark : increased.light) : (isDark ? dark : light)
+                return tint(accent, over: RGB(isDark ? 0x191A1C : 0xFFFFFF), contrastAtMost: ratio)
+            }
+        }
+
+        /// The user's accent as a tint over `ground` (the editor's selection).
+        static func tint(over ground: RGB, contrastAtMost ratio: Double, dark: Bool) -> RGB {
+            tint(system(dark: dark), over: ground, contrastAtMost: ratio)
+        }
+
+        private struct TintKey: Hashable { let accent: RGB, ground: RGB, ratio: Double }
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var tints: [TintKey: RGB] = [:]
+        /// Looked up on every selection draw, so each tint is computed once.
+        private static func tint(_ accent: RGB, over ground: RGB, contrastAtMost ratio: Double) -> RGB {
+            let key = TintKey(accent: accent, ground: ground, ratio: ratio)
+            lock.lock(); defer { lock.unlock() }
+            if let known = tints[key] { return known }
+            let color = accent.tint(over: ground, contrastAtMost: ratio)
+            tints[key] = color
+            return color
+        }
+
+        private static func system(dark: Bool) -> RGB {
+            if let override { return override }
+            var rgb = RGB(0x007AFF)
+            NSAppearance(named: dark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
+                guard let c = NSColor.controlAccentColor.usingColorSpace(.sRGB) else { return }
+                func byte(_ v: CGFloat) -> UInt8 { UInt8(max(0, min(255, (v * 255).rounded()))) }
+                rgb = RGB(red: byte(c.redComponent), green: byte(c.greenComponent), blue: byte(c.blueComponent))
+            }
+            return rgb
+        }
+
+        private static func dynamic(_ derive: @escaping @Sendable (_ accent: RGB, _ dark: Bool, _ increased: Bool) -> RGB) -> NSColor {
+            NSColor(name: nil) { appearance in
+                let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                return EditorThemeRuntime.nsColor(derive(system(dark: dark), dark, IncreaseContrast.applies(to: appearance)))
+            }
+        }
+    }
+
+    /// Increase Contrast (System Settings > Accessibility > Display), as the
+    /// tokens see it: a view that uses them needs no check of its own. Reduce
+    /// Transparency needs none either: every surface token is opaque, and the
+    /// system makes its own materials opaque.
+    enum IncreaseContrast {
+        /// Forces the setting in tests; nil reads the system's.
+        nonisolated(unsafe) static var override: Bool?
+
+        static func applies(to appearance: NSAppearance) -> Bool {
+            if let override { return override }
+            let name = appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua])
+            return name == .accessibilityHighContrastAqua || name == .accessibilityHighContrastDarkAqua
+                || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        }
     }
 
     enum Colors {
@@ -233,7 +333,13 @@ enum DS {
         /// The system accent; honours the user's accent-colour setting (the
         /// one permitted native concession in the Islands palette).
         static let accentSelection = Color(nsColor: .controlAccentColor)
-        /// Focused selection band in lists and trees: JetBrains' muted blue,
+        /// Words in the accent colour (links, inline actions). Use this, not
+        /// `accentSelection`, for text: a yellow accent is unreadable on white.
+        static let accentText = Color(nsColor: Accent.text)
+        /// The default button's fill, and the label on it.
+        static let accentButtonFill = Color(nsColor: Accent.buttonFill)
+        static let accentButtonLabel = Color(nsColor: Accent.buttonLabel)
+        /// Focused selection band in lists and trees: a tint of the accent,
         /// which keeps the row's own text colour.
         static let selectionFocused = Color(nsColor: Palette.selectionFocused)
         /// Selected-but-unfocused: visibly weaker than focused (macOS convention).
@@ -302,8 +408,8 @@ enum DS {
     /// `NSColor` directly; same semantic mapping as `Colors`, one source of
     /// truth per meaning.
     enum NSColors {
-        static let severityError = Palette.severityError
-        static let severityWarning = Palette.severityWarning
+        static let severityError = Palette.errorMark
+        static let severityWarning = Palette.warningMark
         static let gapDot = Palette.textTertiary
         static let gutterGlyph = Palette.textSecondary
         static let gutterHairline = Palette.border
@@ -312,10 +418,7 @@ enum DS {
         /// The editor surface (also painted behind the gutter).
         static let editorBackground = Palette.editorBackground
         static let editorForeground = Palette.editorForeground
-        static let editorSelection = Palette.editorSelection
         static let editorCurrentLine = Palette.editorCurrentLine
-        static let editorLineNumber = Palette.editorLineNumber
-        static let editorLineNumberActive = Palette.editorLineNumberActive
         static let raised = Palette.raised
         static let componentBorder = Palette.componentBorder
         static let windowChrome = Palette.windowChrome
@@ -479,8 +582,13 @@ enum DS {
         static let citationWindowMinHeight: CGFloat = 300
         static let sheetListMaxHeight: CGFloat = 200
         static let nearbyEventsMaxHeight: CGFloat = 120
-        /// The Settings window's fixed content width.
+        /// Small prompts and progress sheets.
         static let settingsWidth: CGFloat = 460
+        /// The Settings window: resizable, with a sidebar of panes.
+        static let settingsMinSize = CGSize(width: 680, height: 440)
+        static let settingsIdealSize = CGSize(width: 780, height: 600)
+        static let settingsSidebarWidth: CGFloat = 200
+        static let settingsSidebarMaxWidth: CGFloat = 280
         /// The release-notes scroller inside the Check for Updates alert (UpdateChecker.swift).
         static let updateNotesWidth: CGFloat = 440
         static let updateNotesHeight: CGFloat = 180
@@ -575,7 +683,7 @@ enum DS {
 /// Text buttons in the JetBrains / Android Studio manner (owner on #653:
 /// reproduce that design, not Apple's Liquid Glass capsules): a 4pt rounded
 /// rectangle with a 1px component border and a barely-there fill, the
-/// default action filled in the accent with white text, hover lightening
+/// default action filled in the accent, hover lightening
 /// the fill and press darkening it. No bezel, no gloss, no capsule.
 ///
 /// Apply with `.buttonStyle(IDEButtonStyle())`, or `.ideDefault()` /
@@ -593,14 +701,14 @@ struct IDEButtonStyle: ButtonStyle {
         let pressed = configuration.isPressed
         configuration.label
             .font(DS.Fonts.base)
-            .foregroundStyle(prominent ? Color.white
+            .foregroundStyle(prominent ? DS.Colors.accentButtonLabel
                              : destructive ? DS.Colors.severityError : DS.Colors.textPrimary)
             .padding(.horizontal, DS.Size.buttonHorizontalPadding)
             .frame(minWidth: DS.Size.buttonMinWidth, minHeight: DS.Size.buttonHeight)
             .background {
                 let shape = RoundedRectangle(cornerRadius: DS.Radius.tab)
                 if prominent {
-                    shape.fill(DS.Colors.accentSelection)
+                    shape.fill(DS.Colors.accentButtonFill)
                         .overlay { if pressed || hovering { shape.fill(.black.opacity(pressed ? DS.State.pressedOpacity : DS.State.hoverOpacity)) } }
                 } else {
                     shape.fill(DS.Colors.textPrimary.opacity(
@@ -700,7 +808,7 @@ struct InlineActionLabel: View {
     var body: some View {
         Text(title)
             .font(DS.Fonts.secondary)
-            .foregroundStyle(DS.Colors.accentSelection)
+            .foregroundStyle(DS.Colors.accentText)
             .padding(.horizontal, DS.Space.s)
             .padding(.vertical, DS.Space.xxs)
             .background(hovering ? DS.Colors.hover : .clear,

@@ -7,7 +7,7 @@ import HostedWindows
 @testable import FlashTeXMac
 
 /// Keyboard-only traversal of the secondary panels: the Settings scene
-/// (`EditorPreferencesView`, ⌘,). (The Durable History and Find in Project
+/// (`SettingsPaneView`, ⌘,). (The Durable History and Find in Project
 /// windows were the old engine's helper features and retired with it,
 /// #1236 S6.) Each panel is hosted off-screen through `NSHostingView` in a window
 /// that is never made key (the tests must not steal focus).
@@ -184,54 +184,23 @@ final class PanelAccessibilityTests: XCTestCase {
 
     // MARK: Settings (⌘,)
 
-    /// Switches EditorPreferencesView puts in the focus ring, in one place so a
-    /// new toggle is updated once rather than in each Settings test: wrap long
-    /// lines, auto-close brackets, show completion list, check spelling,
-    /// relative line numbers, Vim keybindings, preview follows the caret,
-    /// autosave, the two error-lens rows, smooth fonts in preview, dim pages
-    /// that are being updated, project
-    /// files as a folder tree, and check for updates automatically.
-    /// Both assertions below print the control list when this drifts.
-    static let preferencesSwitchCount = 15
-
-    /// The Capture conversion section (ConversionPreferencesView.swift, shown
-    /// in the app's Settings after the editor sections): its AppKit-backed
-    /// controls — provider picker, secure key field, model picker — take
-    /// keyboard focus in reading order; the window is taller, so it is hosted
-    /// at its own size. The key field is never given a value here.
-    func testConversionPreferencesSectionControlsTakeKeyboardFocus() async throws {
-        let defaults = UserDefaults(suiteName: "PanelAccessibilityTests.conversion.\(UUID().uuidString)")!
-        let prefs = EditorPreferences(defaults: defaults)
-        let window = try await host(EditorPreferencesView(preferences: prefs, showConversion: true), title: "Editor Preferences", size: NSSize(width: 480, height: 900))
-        let controls = assertControlsTakeKeyboardFocus(in: window, panel: "Settings+Conversion", atLeast: 10)
-        let kinds = controls.map { String(describing: type(of: $0)) }
-        XCTAssertEqual(kinds.filter { $0.contains("Switch") }.count, Self.preferencesSwitchCount, kinds.description)
-        XCTAssertGreaterThanOrEqual(kinds.filter { $0.contains("PopupButton") }.count, 2, "provider + model pickers: \(kinds)")
-        window.close()
-    }
-
-    func testPreferencesPanelControlsTakeKeyboardFocusAndTheEditorKeepsIt() async throws {
+    /// Every pane's AppKit-backed controls take keyboard focus.
+    func testSettingsPanesTakeKeyboardFocusAndTheEditorKeepsIt() async throws {
         let defaults = UserDefaults(suiteName: "PanelAccessibilityTests.prefs.\(UUID().uuidString)")!
         let prefs = EditorPreferences(defaults: defaults)
         let model = ShellModel()
         let editor = try await hostEditor(model)
-        let window = try await host(EditorPreferencesView(preferences: prefs), title: "Editor Preferences", size: NSSize(width: 480, height: 640))
-        // Pop-up, slider, size stepper, wrap switch, tab-width stepper, segmented
-        // control, then the Typing switches: auto-close, completion list, spelling,
-        // relative line numbers, Vim keybindings, preview-follows-the-caret,
-        // highlight-the-caret's-line and
-        // the two error-lens rows; then smooth fonts in preview and dim pages
-        // that are being updated.
-        let controls = assertControlsTakeKeyboardFocus(in: window, panel: "Settings", atLeast: 8)
-        let kinds = controls.map { String(describing: type(of: $0)) }
-        XCTAssertTrue(kinds.contains { $0.contains("PopupButton") || $0.contains("PopUpButton") }, kinds.description)
-        XCTAssertTrue(kinds.contains { $0.contains("Slider") }, kinds.description)
-        XCTAssertEqual(kinds.filter { $0.contains("Stepper") }.count, 2, kinds.description)
-        XCTAssertEqual(kinds.filter { $0.contains("Switch") }.count, Self.preferencesSwitchCount, kinds.description)
-        XCTAssertTrue(kinds.contains { $0.contains("SegmentedControl") }, kinds.description)
-        // Reading order agrees with the table: pop-up first, the typing switches last.
+        for (pane, switches) in [(SettingsPane.general, 3), (.typing, 5), (.preview, 4), (.images, 2)] {
+            let window = try await host(SettingsPaneView(pane: pane, preferences: prefs).environment(model), title: "Settings", size: NSSize(width: 560, height: 1200))
+            let kinds = assertControlsTakeKeyboardFocus(in: window, panel: pane.title, atLeast: switches).map { String(describing: type(of: $0)) }
+            XCTAssertGreaterThanOrEqual(kinds.filter { $0.contains("Switch") }.count, switches, "\(pane): \(kinds)")
+            window.close()
+        }
+        let window = try await host(SettingsPaneView(pane: .editor, preferences: prefs), title: "Settings", size: NSSize(width: 560, height: 1200))
+        let kinds = assertControlsTakeKeyboardFocus(in: window, panel: "Editor", atLeast: 12).map { String(describing: type(of: $0)) }
         XCTAssertTrue(kinds.first?.contains("Popup") == true || kinds.first?.contains("PopUp") == true, kinds.description)
-        XCTAssertTrue(kinds.last?.contains("Switch") == true, kinds.description)
+        XCTAssertEqual(kinds.filter { $0.contains("Slider") }.count, 2, "size and line height: \(kinds)")
+        XCTAssertEqual(kinds.filter { $0.contains("Stepper") }.count, 2, "size and tab width: \(kinds)")
         // The table's shortcut is the system Settings item.
         XCTAssertEqual(PanelFocusOrder.panels[0].command.entry.shortcuts, ["⌘,"])
         assertFocusRestoration(panel: window, editor: editor, name: "Settings")

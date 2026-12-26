@@ -1,11 +1,10 @@
 # Editor themes
 
 Settings ▸ Themes picks the **code theme** (the colours of the LaTeX source and
-of the editor itself), overrides individual **editor colours** on top of it,
-and holds the **display** switches: line height, font ligatures, line numbers,
-current-line highlight and invisible characters. Font family, size, tab width
-and soft wrap stay in Settings ▸ Editor. Everything applies at once to every
-open editor.
+of the editor itself) and overrides individual **editor colours** on top of it.
+Font, line height, ligatures, line numbers, current-line highlight, invisible
+characters, tab width and soft wrap are in Settings ▸ Editor. Everything applies
+at once to every open editor.
 
 ## Built-in themes
 
@@ -18,12 +17,19 @@ open editor.
 | Dracula / Alucard | Alucard | Dracula | MIT |
 | Nord | derived from Snow Storm | Nord | Arctic Ice Studio, MIT |
 
-Every theme has a light and a dark palette. Settings ▸ Editor ▸ Editor
-appearance (System, Light, Dark) decides which one the editor shows; the
+Every theme has a light and a dark palette. Settings ▸ General ▸ Appearance
+(System, Light, Dark) decides which one the app shows; the
 Themes pane's Light/Dark switch only chooses which palette the preview shows
 and the colour wells edit. Nord ships no light editor theme, so its light
 palette is derived from the same colours (darker Frost and Aurora hues on
 Snow Storm) and is marked as derived in the source.
+
+The built-in themes start from their published colours. Those too faint to read
+(comments, line numbers and much of Solarized) are darkened or lightened just
+enough to reach 4.5:1 on the background, the current line and the selection.
+With the system's Increase Contrast on, text in every theme, yours included,
+reaches 7:1. Otherwise your own themes and colour overrides are drawn as you
+set them. The FlashTeX theme's selection is a tint of the Mac's accent colour.
 
 The definitions live in `Sources/FlashTeXEditorCore/EditorColorTheme.swift`,
 which the iPad app shares: its editor draws the same token colours.
