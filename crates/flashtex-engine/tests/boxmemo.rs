@@ -2830,8 +2830,8 @@ fn spans_change_a_foreign_boxs_dimension() {
 fn spans_in_a_macros_argument() {
     // `\scalebox{..}{\begin{pic}..\end{pic}}` in miniature: the picture is
     // read token by token from the argument (a token list), then the
-    // argument goes on; and from a macro's body. Another argument, or a
-    // body whose picture reads a parameter (`#1`), is not replayed
+    // argument goes on; and from a macro's body, whose picture may read a
+    // parameter (`#1`, keyed). Another argument is not replayed
     let s = check_files(
         "span-toks",
         &[(
@@ -2850,6 +2850,30 @@ fn spans_in_a_macros_argument() {
         "pic",
     );
     assert!(stat(&s, "hits") >= 4, "{s}");
+}
+
+#[test]
+fn spans_read_a_macros_parameters() {
+    // a picture in a macro's body that reads the macro's parameters
+    // (`#1`, twice, and `#2`), as a tikz picture drawn by a document's
+    // own `\newcommand` does: the arguments are part of the key. The
+    // same arguments replay; another first or second argument does not
+    let s = check_files(
+        "span-params",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                "\\def\\body#1#2{\\begin{pic}\\vrule width #1 height #2\\kern#1\\global\\advance\\n1 \\end{pic} }\n\
+                 \\def\\two#1#2{\\n=0 x\\body{#1}{#2}y\\message{[\\the\\n|\\the\\dimen1]}}\n\
+                 \\two{1pt}{2pt}\\two{1pt}{2pt}\\two{1pt}{2pt}\\two{1pt}{3pt}\\two{2pt}{2pt}\\two{1pt}{2pt}\n\
+                 \\two{1pt}{3pt}\\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    assert!(stat(&s, "span_hits") >= 3, "{s}");
 }
 
 /// A paragraph of four inputs of `p.tex`; `pre` runs before the fourth.

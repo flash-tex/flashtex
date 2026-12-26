@@ -1191,6 +1191,10 @@ struct SpanEntry {
     copies: Vec<i32>,
     /// A token list's F (§19.10): the tokens the span read from it.
     toks: Option<Vec<i32>>,
+    /// F a macro's body: the arguments its `out_param` tokens among
+    /// `toks` name (the parameter's number, 1-9, and its tokens), each
+    /// once, in number order (§19.10).
+    params: Vec<(i32, Vec<i32>)>,
 }
 
 /// A paragraph skip a span's `new_graf` appended to the main vertical
@@ -5112,6 +5116,7 @@ impl Globals {
                             pos: vec![],
                             copies: vec![],
                             toks: None,
+                            params: vec![],
                         })
                     }),
                     // (expanded for real: needs no room)
@@ -7037,12 +7042,12 @@ impl Globals {
         }
         let aux = self.cur_list.aux_field.0;
         let last_badness = rec.packed.then_some(self.last_badness);
-        let span_read = match rec.span.as_ref() {
+        let (span_read, span_params) = match rec.span.as_ref() {
             Some(s) => match self.bm_span_toks(s) {
                 Ok(t) => t,
                 Err(w) => return self.bm_abort_taken(rec, w),
             },
-            None => None,
+            None => (None, vec![]),
         };
         let span = rec.span.as_ref().map(|s| {
             Box::new(SpanEntry {
@@ -7052,6 +7057,7 @@ impl Globals {
                 pos,
                 copies: rec.copies.iter().map(|c| c.0).collect(),
                 toks: span_read,
+                params: span_params,
             })
         });
         if let Some(i) = rec.verify {
@@ -7620,7 +7626,11 @@ impl Globals {
             match (&e.span, span) {
                 (None, None) => {}
                 (Some(a), Some(b)) => {
-                    if a.file != b.file || a.toks != b.toks || a.copies != b.copies {
+                    if a.file != b.file
+                        || a.toks != b.toks
+                        || a.params != b.params
+                        || a.copies != b.copies
+                    {
                         diffs.push("the span's lines differ".to_string());
                     }
                     if !a.end.same(&b.end) {
@@ -7935,6 +7945,7 @@ impl Globals {
                         q = self.bm_link(q);
                     }
                     ((sp.end.max_buf.is_some() || sp.end.max_buf0 <= high)
+                        && self.bm_span_params_hold(&fl, &sp.params)
                         && sp
                             .graf
                             .as_ref()
@@ -8274,12 +8285,18 @@ impl Globals {
     }
 
     /// A token list's F (§19.10): the tokens the span read from it, from
-    /// `loc` at the call to `loc` now; refused if one is a macro
-    /// parameter (`out_param`: the macro's argument, which the key does not
-    /// hold).
-    fn bm_span_toks(&self, s: &SpanRec) -> Result<Option<Vec<i32>>, &'static str> {
+    /// `loc` at the call to `loc` now, and the arguments its macro
+    /// parameters (`out_param`) name: get_next pushes `param_stack[limit +
+    /// n - 1]` (tex.web §359), a list the span reads as its own, so its
+    /// tokens are part of the key ([`SpanEntry::params`]). A parameter of
+    /// any other kind of list, or an argument too long to keep, is refused.
+    #[allow(clippy::type_complexity)]
+    fn bm_span_toks(
+        &self,
+        s: &SpanRec,
+    ) -> Result<(Option<Vec<i32>>, Vec<(i32, Vec<i32>)>), &'static str> {
         let Some((_, loc0)) = s.toks else {
-            return Ok(None);
+            return Ok((None, vec![]));
         };
         let l = if self.input_ptr == s.f {
             self.cur_input
@@ -8287,6 +8304,7 @@ impl Globals {
             self.input_stack[s.f as usize]
         };
         let mut v = vec![];
+        let mut params: Vec<(i32, Vec<i32>)> = vec![];
         let mut q = loc0;
         while q != l.loc_field {
             if q == 0 || v.len() >= 1 << 20 {
@@ -8294,12 +8312,48 @@ impl Globals {
             }
             let t = self.bm_info(q);
             if t < k::cs_token_flag && t / 256 == k::out_param {
-                return Err("SpanParam");
+                let n = t % 256;
+                if !params.iter().any(|(m, _)| *m == n) {
+                    let mut arg = vec![];
+                    if l.index_field != k::macro_
+                        || !(1..=9).contains(&n)
+                        || l.limit_field + n - 1 >= self.param_ptr
+                        || !self
+                            .bm_tokens(self.param_stack[(l.limit_field + n - 1) as usize], &mut arg)
+                    {
+                        return Err("SpanParam");
+                    }
+                    params.push((n, arg));
+                }
             }
             v.push(t);
             q = self.bm_link(q);
         }
-        Ok(Some(v))
+        params.sort_unstable_by_key(|(n, _)| *n);
+        Ok((Some(v), params))
+    }
+
+    /// Whether the arguments a span's `out_param` tokens name
+    /// ([`SpanEntry::params`]) are those of the macro level `fl` now.
+    fn bm_span_params_hold(
+        &self,
+        fl: &crate::generated::types::in_state_record,
+        params: &[(i32, Vec<i32>)],
+    ) -> bool {
+        params.iter().all(|(n, want)| {
+            let i = fl.limit_field + n - 1;
+            if fl.index_field != k::macro_ || i < 0 || i >= self.param_ptr {
+                return false;
+            }
+            let mut p = self.param_stack[i as usize];
+            for &x in want {
+                if p == 0 || self.bm_info(p) != x {
+                    return false;
+                }
+                p = self.bm_link(p);
+            }
+            p == 0
+        })
     }
 
     /// Where a span's recording leaves its file level (§19).
