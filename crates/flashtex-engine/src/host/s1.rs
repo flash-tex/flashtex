@@ -48,15 +48,17 @@ use std::collections::HashMap;
 /// (`S0Image::dense`), and the font map's parsed table out of the header,
 /// in a file of its own named by its hash ([`map_path`]), which the magic
 /// is followed by; v7: the side table's entries the same as at S₀ by place
-/// too (S₀ v16 holds them, `displaylist::SidePlaces`).
-pub const MAGIC: &[u8] = b"flashtex S1 v7";
+/// too (S₀ v16 holds them, `displaylist::SidePlaces`); v8 (lane fuzz-4): the
+/// forms its writer had emitted (`Head::forms`).
+pub const MAGIC: &[u8] = b"flashtex S1 v8";
 
 /// Lane REOPEN: a ladder's rung stored over the rung before it: the chunks
 /// that differ from that rung's, and its header as a difference from that
 /// rung's header ([`delta`]). After the magic: the rung before's page count
 /// (`File::base`), the font map's hash (as [`MAGIC`]'s), the header's hash,
-/// the difference; then the chunk lists, as an S₁ file's (v2: dense).
-pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v2";
+/// the difference; then the chunk lists, as an S₁ file's (v2: dense; v3:
+/// the header as S₁ v8's).
+pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v3";
 
 /// One step of a header stored as a difference ([`delta`]): copy `len`
 /// bytes from `off` in the header before (`lit` empty), or put `lit`.
@@ -370,6 +372,11 @@ pub struct Head {
     /// overrides), applied after it is loaded.
     pub reloc: RelocParts,
     pub sizes: (u64, u64),
+    /// Lane fuzz-4: the forms its writer's display list had emitted when it
+    /// stored it, as it last emitted them (`displaylist::emitted_forms`); a
+    /// reopen keeps those written by S₁ (`Globals::dl_keep_s1_forms`), as
+    /// S₀'s file keeps its preamble's.
+    pub forms: Vec<crate::displaylist::KeptForm>,
 }
 
 crate::codec_struct!(Head {
@@ -392,7 +399,8 @@ crate::codec_struct!(Head {
     sizes,
     s0_data,
     side_hash,
-    side_over
+    side_over,
+    forms
 });
 
 /// [`Head::side`]: an entry of the rung before that this rung has not.
@@ -1023,6 +1031,7 @@ pub fn prepare_with_head(
         side_over,
         reloc: i.reloc,
         sizes: (g.arena.len_bytes() as u64, g.arena.scalar_bytes() as u64),
+        forms: crate::displaylist::emitted_forms(),
     };
     let mut hb = vec![];
     head.enc(&mut hb);
