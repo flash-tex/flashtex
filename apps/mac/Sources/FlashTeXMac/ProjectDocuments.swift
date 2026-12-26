@@ -1064,9 +1064,9 @@ final class ProjectDocuments {
     /// `path`'s file was renamed outside the app (`mv c.tex c2.tex`) to
     /// `to`, still under the project root: the tab follows it, as the entry
     /// does (#2772: it was reported deleted and autosave paused), unsaved
-    /// edits and all. The active document's `\input`/`\include` of it is
-    /// rewritten (one undoable edit); another document's is named in the
-    /// note as now including a missing file (no tab switch under typing).
+    /// edits and all. Every open document's `\input`/`\include` of it is
+    /// rewritten (one undoable edit each, no tab switch); one that cannot be
+    /// is named in the note as including a missing file.
     @discardableResult
     func memberRenamedOnDisk(_ path: String, to: URL) -> Bool {
         guard path != entryPath, let root = projectRoot, isOpen(path) else { return false }
@@ -1076,15 +1076,14 @@ final class ProjectDocuments {
         let newPath = String(target.dropFirst(prefix.count))
         guard newPath != path, !isOpen(newPath), case .file = Self.rootedFile(newPath, under: root) else { return false }
         followRename(path, to: newPath)
-        // The active document's references are rewritten (one undoable edit);
-        // another tab is not switched to under the user's typing, so its
-        // reference is named instead.
         let edits = ReferenceRewrite.plan(oldPath: path, newPath: newPath, documents: model.documents)
-        let here = edits.filter { $0.path == model.activePath && !isDirty($0.path) }
-        let elsewhere = Set(edits.map(\.path)).subtracting(here.map(\.path)).sorted()
-        if !here.isEmpty { applyReferenceEdits(here) }
+        let here = edits.filter { edit in
+            guard let plan = edit.fileEdits(in: model.documents, at: edit.path) else { return false }
+            return model.editOpenDocument(plan, actionName: "Update References") == nil
+        }.map(\.path)
+        let elsewhere = Set(edits.map(\.path)).subtracting(here).sorted()
         status = "\(path) was renamed to \(newPath) on disk; its tab follows it"
-            + (here.isEmpty ? "" : "; the reference in \(model.activePath) is updated")
+            + (here.isEmpty ? "" : "; the reference in \(here.joined(separator: ", ")) is updated")
             + (elsewhere.isEmpty ? "" : "; \(elsewhere.joined(separator: ", ")) still include\(elsewhere.count == 1 ? "s" : "") \(path), now a missing file")
         model.captureNote = status.prefix(1).uppercased() + status.dropFirst() + "."
         FlashTeXLog.write("project: " + status)
@@ -1097,6 +1096,10 @@ final class ProjectDocuments {
     /// conflict). True when the buffer was replaced.
     @discardableResult
     func memberChangedOnDisk(_ path: String) -> Bool {
+        if model.isComposing(path) { // edited, if it is not cancelled
+            model.afterComposition(in: path) { [weak self] in self?.memberChangedOnDisk(path) }
+            return false
+        }
         guard path != entryPath, !isDirty(path), readOnlyNote(for: path) == nil, let root = projectRoot,
               let i = model.documents.firstIndex(where: { $0.path == path }),
               case .file(let url) = Self.rootedFile(path, under: root),

@@ -196,7 +196,7 @@ final class VersionHistoryState {
                                                       edits: [.init(location: e.range.location, length: e.range.length, text: e.text)])
         else { return }
         if let url = model.historyURL, model.activePath == path { VersionHistoryRecorder.shared.note(url, current) }
-        let outcome = await model.applyProjectEdits([plan])
+        let outcome = await model.applyProjectEdits([plan], actionName: "Restore Version")
         if let why = outcome.skipped.first {
             note = "Not restored: \(why)."
         } else {

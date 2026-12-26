@@ -39,6 +39,9 @@ struct SourceEditorView: NSViewRepresentable {
     /// The model's active document now, which an update made before a switch
     /// does not know in `documentID`. nil: not known.
     var activeDocument: () -> String? = { nil }
+    /// Lets the model edit the text in this view, and tells the view what was
+    /// edited while it showed another document (EditorDocuments.swift).
+    var editorLink: EditorLink?
     /// The document `text` is (ShellModel.editorDocumentIdentity: an ID of its
     /// own for every open document, kept by a reload, a rename and Save As).
     /// Each document has its own undo stack (#2745), and a whole-buffer reset
@@ -206,6 +209,7 @@ struct SourceEditorView: NSViewRepresentable {
         context.coordinator.syntax.attach(tv) // follows the storage from here on; paints the visible window
         context.coordinator.rebuildLexHazards(tv)
         context.coordinator.attach(scroll)
+        editorLink?.editor = context.coordinator
         context.coordinator.spelling.attach(tv) // LaTeX-aware spell checking (LaTeXSpellCheck.swift)
         context.coordinator.installIntelligence(on: scroll, lineNumbers: showLineNumbers)
         (tv as? CompletingTextView)?.installFolding() // EditorFolding.swift: TextKit-1 glyph hiding
@@ -291,6 +295,8 @@ struct SourceEditorView: NSViewRepresentable {
             // own stack current (`undoManager(for:)`; #2745: one stack for
             // every tab replayed one file's edit in another).
             let before = co.textBeforeReset(to: documentID)
+            let hiddenEdits = editorLink?.takeHiddenEdits(of: documentID) ?? []
+            if documentID != co.lastDocumentID, let completing = tv as? CompletingTextView, completing.isVimActive { completing.vim.documentWillChange() }
             co.show(documentID, text: $text)
             tv.breakUndoCoalescing() // typing coalesced so far stays a step of the text it was typed in
             co.programmaticChanges += 1
@@ -315,7 +321,7 @@ struct SourceEditorView: NSViewRepresentable {
             co.textWasReset()
             co.rebuildLexHazards(tv)
             textReset = true
-            if tv.allowsUndo, let before, before != text { co.registerResetUndo(restoring: before, in: tv) }
+            if tv.allowsUndo { co.registerUndo(from: before, through: hiddenEdits, to: text, in: tv) }
         } else {
             co.show(documentID, text: $text)
         }
@@ -757,7 +763,12 @@ struct SourceEditorView: NSViewRepresentable {
 
         /// The view shows `document` from here on.
         func show(_ document: String?, text: Binding<String>) {
-            if document != lastDocumentID { histories = histories.filter { parent.isOpenDocument($0.key) } }
+            if document != lastDocumentID {
+                histories = histories.filter { parent.isOpenDocument($0.key) }
+                parent.editorLink?.prune(keeping: parent.isOpenDocument)
+                deferredSelection = nil // a jump still waiting was in the other document's text
+                deferredTimer?.invalidate()
+            }
             lastDocumentID = document
             shownText = text
         }
@@ -790,13 +801,32 @@ struct SourceEditorView: NSViewRepresentable {
             return h.undo
         }
 
+        /// The undo steps for a text that replaces the shown document's:
+        /// `edits` were made while it was hidden, one step each. Any other
+        /// difference between `before` (nil: never shown) and `text` came from
+        /// the disk, or from a Live Share peer.
+        func registerUndo(from before: String?, through edits: [EditorLink.HiddenEdit], to text: String, in tv: NSTextView) {
+            var at = before ?? edits.first?.before ?? text
+            for edit in edits {
+                if !at.sameBytes(as: edit.before) { registerResetUndo(restoring: at, in: tv) }
+                registerResetUndo(restoring: edit.before, name: edit.name, in: tv)
+                at = edit.after
+            }
+            if !at.sameBytes(as: text) { registerResetUndo(restoring: at, in: tv) }
+        }
+
         /// Undo of a reset of the shown document's text: the text before it
         /// comes back as an ordinary edit (the model and autosave follow), the
         /// caret kept where it is; the steps below it on the stack were
         /// recorded against that text. Both directions are this step (the
         /// replacement itself registers nothing), so redo goes forward again.
-        func registerResetUndo(restoring old: String, in tv: NSTextView) {
+        private func registerResetUndo(restoring old: String, name: String = "Reload from Disk", in tv: NSTextView) {
             guard let undo = tv.undoManager else { return }
+            // A group of its own: several steps registered in one event would
+            // otherwise be one. (While undoing, the manager groups the redo.)
+            let ownGroup = undo.groupsByEvent && undo.groupingLevel == 0 && !undo.isUndoing && !undo.isRedoing
+            if ownGroup { undo.groupsByEvent = false; undo.beginUndoGrouping() }
+            defer { if ownGroup { undo.endUndoGrouping(); undo.groupsByEvent = true } }
             let document = lastDocumentID
             undo.registerUndo(withTarget: tv) { [weak self] tv in
                 guard let self, self.lastDocumentID == document else { return } // `old` is this document's text only
@@ -809,9 +839,9 @@ struct SourceEditorView: NSViewRepresentable {
                 tv.undoManager?.enableUndoRegistration()
                 tv.breakUndoCoalescing()
                 tv.setSelectedRange(NSRange(location: min(caret, (tv.string as NSString).length), length: 0))
-                self.registerResetUndo(restoring: now, in: tv) // the way back (redo while undoing)
+                self.registerResetUndo(restoring: now, name: name, in: tv) // the way back (redo while undoing)
             }
-            undo.setActionName("Reload from Disk")
+            undo.setActionName(name)
         }
 
         /// The String instance last set on, or read from, the text view.
@@ -1417,6 +1447,21 @@ struct SourceEditorView: NSViewRepresentable {
         /// `editApplied` bumps the revision and reaches the bridge/ledger
         /// through `updateActiveText` exactly once. `base` is the text the
         /// edit was made in.
+        /// Applies `plan`, which was made on the text in the view, now, as one
+        /// undo step. The view neither scrolls nor takes the keyboard. Nil when
+        /// done, else why not (`ShellModel.editOpenDocument`).
+        func apply(_ plan: ProjectSearch.FileEdits, actionName: String) -> String? {
+            guard let tv = textView, let change = plan.grouped() else { return "there is nothing to change" }
+            let selection = tv.selectedRange()
+            let start = plan.caretAfter(selection.location), end = max(start, plan.caretAfter(NSMaxRange(selection)))
+            // Not part of what is being typed in Vim's insert mode.
+            if let completing = tv as? CompletingTextView, completing.isVimActive { completing.vim.closeInsertUndoGroup() }
+            pendingClosers = []
+            applyLineEdits([.init(range: change.range, replacement: change.text)], to: tv, actionName: actionName,
+                           selection: NSRange(location: start, length: end - start))
+            return lastKnownText.sameBytes(as: plan.applied()) ? nil : "the editor did not take the change"
+        }
+
         private func deliver(_ edit: ShellModel.PendingEdit, over base: String) {
             awaitingEditDelivery = true
             let onEditApplied = parent.onEditApplied, onEditRefused = parent.onEditRefused, model = shownText

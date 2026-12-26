@@ -45,6 +45,7 @@ final class ShellModel {
     }
     /// Which open document is which, for the editor's undo history (EditorDocuments.swift).
     @ObservationIgnored var editorDocumentIDs = EditorDocumentIDs()
+    @ObservationIgnored let editorLink = EditorLink() // EditorDocuments.swift
     /// Bumped by every document switch and every `openAndSwitch` request, so a
     /// slow open only switches if nothing navigated after it was requested.
     @ObservationIgnored var navigationToken = 0
@@ -1343,8 +1344,8 @@ final class ShellModel {
             // is the path a refused capture insertion takes. navigationNote
             // alone only reaches the status bar, which is behind the modal
             // review sheet — the refusal looked like a dead Insert button.
-            navigationNote = "Edit not applied: \(reason)."
-            captureNote = "Nothing was inserted: \(reason)."
+            navigationNote = "Edit not applied to \(edit.path): \(reason)."
+            captureNote = "Nothing was inserted in \(edit.path): \(reason)."
             return
         }
         let id = refund.proposal.captureId

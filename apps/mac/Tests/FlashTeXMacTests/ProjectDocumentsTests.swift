@@ -506,7 +506,7 @@ final class ProjectDocumentsTests: XCTestCase {
 
     /// #2772: a member renamed outside the app (`mv chapter.tex part.tex`)
     /// is followed, unsaved edits and all, not reported deleted; the entry
-    /// that still includes the old name is named in the note.
+    /// that includes it gets the new name.
     func testAMemberRenamedOnDiskIsFollowedAndItsReferenceRewritten() async throws {
         let project = try TempProject()
         defer { project.remove() }
@@ -527,9 +527,11 @@ final class ProjectDocumentsTests: XCTestCase {
         XCTAssertTrue(p.isDirty("part.tex"))
         XCTAssertNil(p.saveConflict(for: "part.tex"), "not a deleted file")
         XCTAssertTrue(p.memberWatchedPaths.contains("part.tex"))
-        // main.tex is not the active tab: its `\\input{chapter}` is named, not edited under the typing.
-        XCTAssertNil(model.pendingEdit)
-        XCTAssertTrue(p.status.contains("main.tex still includes chapter.tex, now a missing file"), p.status)
+        // main.tex is not the active tab: its `\\input{chapter}` is updated there, no tab switch.
+        XCTAssertTrue(p.status.contains("the reference in main.tex is updated"), p.status)
+        let main = try XCTUnwrap(model.documents.first { $0.path == p.entryPath }?.text)
+        XCTAssertTrue(main.contains("{part}"), main)
+        XCTAssertFalse(main.contains("{chapter}"), main)
         guard case .saved = p.saveDocumentNow("part.tex") else { return XCTFail("save: \(p.status)") }
         XCTAssertEqual(try String(contentsOf: to, encoding: .utf8), "Chapter one, edited.\n")
         XCTAssertFalse(FileManager.default.fileExists(atPath: from.path), "the old name is not recreated")

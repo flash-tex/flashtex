@@ -1761,6 +1761,10 @@ extension ShellModel {
             // and Xcode do; nothing is lost (the buffer is the last save).
             // Before, a clean buffer got the conflict too, autosave stopped
             // behind it, and later typing never reached the disk (#2597).
+            if url == documentURL, isComposing(project.entryPath) { // edited, if it is not cancelled
+                afterComposition(in: project.entryPath) { [weak self] in Task { await self?.refreshDiskStatus() } }
+                return
+            }
             if url == documentURL, reloadCleanEntry(url) { return }
             files.conflict = DocumentConflict(url: url, kind: .modifiedExternally, ours: baselineSha256, theirs: sha256,
                                               size: bytes, mtimeUnixMs: mtimeUnixMs, viaHelper: viaHelper)
