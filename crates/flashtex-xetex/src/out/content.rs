@@ -328,7 +328,7 @@ impl<M: Metrics> Builder<'_, M> {
                     s.sync_alpha(false);
                     let matrix = s.matrix(ctm);
                     let at = s.dl.items.len();
-                    s.sup.shadings.insert(
+                    s.sup.item_ops.insert(
                         at,
                         Raw {
                             ops: text.to_vec(),
@@ -722,7 +722,7 @@ mod tests {
         assert!(d.contains("/Function <</FunctionType 2"), "{d}");
         assert_eq!(built.dl.matrix(*matrix), [2.0, 0.0, 0.0, 2.0, 72.0, 720.0]);
         assert_eq!(items[sh[0] - 1], Item::FillAlpha(0.5));
-        assert_eq!(built.sup.shadings[&sh[0]].ops, b"/pgfsh1 sh");
+        assert_eq!(built.sup.item_ops[&sh[0]].ops, b"/pgfsh1 sh");
         // a type 1 (function-based) shading is not carried
         assert_eq!(built.dl.unsupported, vec!["a shading (sh)".to_string()]);
     }
@@ -744,7 +744,7 @@ mod tests {
             ],
         );
         assert!(built.sup.background.is_some());
-        let k = *built.sup.shadings.keys().next().unwrap();
+        let k = *built.sup.item_ops.keys().next().unwrap();
         assert!(
             matches!(built.dl.items[k], Item::Shading { .. }),
             "{:?}",

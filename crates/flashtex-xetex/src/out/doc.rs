@@ -120,9 +120,9 @@ pub struct Supplement {
     /// By `UNSUPPORTED` entry: the operators, or `None` for an entry that
     /// has nothing to write (a feature that was dropped).
     pub raw: Vec<Option<Raw>>,
-    /// By the index of a SHADING item: the `sh` it reads, which the PDF
-    /// writer writes as it writes an UNSUPPORTED entry's operators.
-    pub shadings: std::collections::BTreeMap<usize, Raw>,
+    /// By the index of an item made of PDF operators the writer copies (a
+    /// SHADING's `sh`), as it copies an UNSUPPORTED entry's: those.
+    pub item_ops: std::collections::BTreeMap<usize, Raw>,
     /// `pdf:put @resources <<...>>`.
     pub resources: Dict,
     /// `pdf:put @thispage <<...>>` (pages only).
@@ -276,7 +276,7 @@ impl Supplement {
             .into_iter()
             .map(|(i, r)| (mv(i), r))
             .collect();
-        self.shadings = std::mem::take(&mut self.shadings)
+        self.item_ops = std::mem::take(&mut self.item_ops)
             .into_iter()
             .map(|(i, r)| (mv(i), r))
             .collect();

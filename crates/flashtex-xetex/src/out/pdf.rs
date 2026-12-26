@@ -2155,7 +2155,7 @@ impl<'a> Writer<'a> {
                 Item::Unsupported(_) | Item::Shading { .. } => {
                     let raw = match it {
                         Item::Unsupported(k) => sup.raw.get(*k as usize).and_then(Option::as_ref),
-                        _ => sup.shadings.get(&idx),
+                        _ => sup.item_ops.get(&idx),
                     };
                     let Some(raw) = raw else {
                         continue;
