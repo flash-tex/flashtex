@@ -48,15 +48,17 @@ use std::collections::HashMap;
 /// (`S0Image::dense`), and the font map's parsed table out of the header,
 /// in a file of its own named by its hash ([`map_path`]), which the magic
 /// is followed by; v7: the side table's entries the same as at S₀ by place
-/// too (S₀ v16 holds them, `displaylist::SidePlaces`).
-pub const MAGIC: &[u8] = b"flashtex S1 v7";
+/// too (S₀ v16 holds them, `displaylist::SidePlaces`); v8 (lane fuzz-4): the
+/// forms its writer had emitted (`Head::forms`).
+pub const MAGIC: &[u8] = b"flashtex S1 v8";
 
 /// Lane REOPEN: a ladder's rung stored over the rung before it: the chunks
 /// that differ from that rung's, and its header as a difference from that
 /// rung's header ([`delta`]). After the magic: the rung before's page count
 /// (`File::base`), the font map's hash (as [`MAGIC`]'s), the header's hash,
-/// the difference; then the chunk lists, as an S₁ file's (v2: dense).
-pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v2";
+/// the difference; then the chunk lists, as an S₁ file's (v2: dense; v3:
+/// the header as S₁ v8's).
+pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v3";
 
 /// One step of a header stored as a difference ([`delta`]): copy `len`
 /// bytes from `off` in the header before (`lit` empty), or put `lit`.
@@ -370,6 +372,11 @@ pub struct Head {
     /// overrides), applied after it is loaded.
     pub reloc: RelocParts,
     pub sizes: (u64, u64),
+    /// Lane fuzz-4: the forms its writer's display list had emitted when it
+    /// stored it, as it last emitted them (`displaylist::emitted_forms`); a
+    /// reopen keeps those written by S₁ (`Globals::dl_keep_s1_forms`), as
+    /// S₀'s file keeps its preamble's.
+    pub forms: Vec<crate::displaylist::KeptForm>,
 }
 
 crate::codec_struct!(Head {
@@ -392,7 +399,8 @@ crate::codec_struct!(Head {
     sizes,
     s0_data,
     side_hash,
-    side_over
+    side_over,
+    forms
 });
 
 /// [`Head::side`]: an entry of the rung before that this rung has not.
@@ -913,8 +921,14 @@ pub fn prepare_with_head(
             // the state over that file. Another save of S₀ under the same
             // key, written after this process opened or saved its own, can
             // hold bytes here that this run's state does not
-            // (daniel-parent's review of #2031).
-            if !s0.same(c, view.chunk(c)) {
+            // (daniel-parent's review of #2031). It reads as zero (the
+            // space is mapped zeroed and a chunk loaded or written is
+            // touched, as `Arena::hash_nonzero` holds), so it is compared
+            // as zero without reading it: on macOS reading a page of the
+            // space never written maps a fresh zeroed page into the
+            // process's footprint (lane mem-1: +450 MB at the first idle
+            // save of a 51-page paper, the whole 508 MB space read).
+            if !s0.same(c, &[0u8; CHUNK_BYTES]) {
                 chunks.push(c as u32);
             }
             continue;
@@ -1017,6 +1031,7 @@ pub fn prepare_with_head(
         side_over,
         reloc: i.reloc,
         sizes: (g.arena.len_bytes() as u64, g.arena.scalar_bytes() as u64),
+        forms: crate::displaylist::emitted_forms(),
     };
     let mut hb = vec![];
     head.enc(&mut hb);
@@ -1158,6 +1173,58 @@ pub fn remove_ladder_after(s1: &std::path::Path, page: usize) {
         if k > page {
             let _ = std::fs::remove_file(p);
         }
+    }
+}
+
+/// The header as encoded (`RungBase::head`) of the stored ladder's rung
+/// after `page` pages, beside S₁'s at `s1`, made up from the rung files'
+/// headers alone: the first rung's whole, each later one's difference from
+/// the rung before's, checked against its hash (lane mem-1: a host keeps
+/// none of them, 8-12 MB each on a 1,152-page book, and reads the one a
+/// save writes over).
+pub fn ladder_head(s1: &std::path::Path, page: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let mut prev: Option<(usize, Vec<u8>)> = None;
+    for (k, p) in ladder_files(s1) {
+        if k > page {
+            break;
+        }
+        let mut f = std::fs::File::open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let mut n = [0u8; 8];
+        f.read_exact(&mut n)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        let hlen = u64::from_le_bytes(n) as usize;
+        let mut buf = vec![0u8; hlen];
+        f.read_exact(&mut buf)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        let mut r = Reader::new(&buf);
+        let magic = Vec::<u8>::dec(&mut r)?;
+        let hb = if magic == MAGIC {
+            <[u64; 2]>::dec(&mut r)?;
+            let start = r.pos;
+            Head::dec(&mut r)?;
+            r.buf[start..r.pos].to_vec()
+        } else if magic == RUNG_MAGIC {
+            let b = u64::dec(&mut r)? as usize;
+            <[u64; 2]>::dec(&mut r)?;
+            let hash = <[u64; 2]>::dec(&mut r)?;
+            let ops = Vec::<DeltaOp>::dec(&mut r)?;
+            let Some((_, bh)) = prev.as_ref().filter(|(bp, _)| *bp == b) else {
+                return Err(format!("{}: not over the rung before", p.display()));
+            };
+            let hb = undelta(bh, &ops)?;
+            if crate::persist::hash128(&hb) != hash {
+                return Err(format!("{}: its header does not make up", p.display()));
+            }
+            hb
+        } else {
+            return Err(format!("{}: not an S1 rung", p.display()));
+        };
+        prev = Some((k, hb));
+    }
+    match prev {
+        Some((k, hb)) if k == page => Ok(hb),
+        _ => Err(format!("no stored rung after {page} pages")),
     }
 }
 

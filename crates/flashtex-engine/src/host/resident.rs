@@ -625,8 +625,10 @@ fn adopt_s1(
             .iter()
             .map_while(|&(k, id)| {
                 let i = stored.iter().position(|s| s.0 == k)?;
-                let (_, map, hb, _) = stored.swap_remove(i);
-                Some((k, id, hb, map, false))
+                let (_, map, _, _) = stored.swap_remove(i);
+                // (its header as encoded is read again when a save writes
+                // over it, `save_s1`)
+                Some((k, id, Vec::new(), map, false))
             })
             .collect();
         doc.s1_last_s0 = Some(s0_data);
@@ -864,7 +866,8 @@ fn save_pages(
     }
 }
 
-/// [`Doc::ladder`]'s rung: page, checkpoint, header as encoded, font map
+/// [`Doc::ladder`]'s rung: page, checkpoint, header as encoded (empty
+/// between saves: `save_s1` reads it from the files), font map
 /// hash, and whether this process stored it (a rung stored over it holds
 /// its side table's differences: `s1::RungBase::side_over`).
 type Rung = (usize, crate::arena::CheckpointId, Vec<u8>, [u64; 2], bool);
@@ -2196,6 +2199,11 @@ impl Engine {
                 "written".into(),
                 Json::Int(self.written.values().map(|(_, t)| t.len() as i64).sum()),
             ));
+            // (the S₁ ladder's rung headers held between saves)
+            m.push((
+                "ladder_heads".into(),
+                Json::Int(doc.ladder.iter().map(|r| r.2.len() as i64).sum()),
+            ));
             kv.push(("mem".into(), Json::Obj(m)));
         }
         if let Some(c) = cause {
@@ -2428,6 +2436,34 @@ impl Engine {
             stay += 1;
         }
         kept.truncate(stay);
+        // (lane mem-1: the rungs are kept without their headers, 8-12 MB
+        // each on a 1,152-page book; the one this save writes over comes
+        // back from the files, `s1::ladder_head`. If it does not, a file
+        // changed under the host: the ladder is written whole again.)
+        let t_head = Instant::now();
+        match kept
+            .last()
+            .filter(|r| r.2.is_empty())
+            .map(|r| super::s1::ladder_head(&p1, r.0))
+        {
+            Some(Ok(h)) => {
+                if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
+                    eprintln!(
+                        "flashtex-host: the header of the rung at page {} read in {:.1} ms",
+                        kept.last().unwrap().0,
+                        t_head.elapsed().as_secs_f64() * 1e3
+                    );
+                }
+                kept.last_mut().unwrap().2 = h;
+            }
+            Some(Err(e)) => {
+                if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
+                    eprintln!("flashtex-host: the ladder is not kept: {e}");
+                }
+                kept.clear();
+            }
+            None => {}
+        }
         for r in &kept {
             maps_used.push(r.3);
         }
@@ -2500,7 +2536,10 @@ impl Engine {
                             } else {
                                 super::s0write::submit(&at.to_string_lossy(), image, done);
                             }
-                            if let Some(b) = base.take() {
+                            if let Some(mut b) = base.take() {
+                                // (no rung is written over it now: its
+                                // header goes at once, not after the save)
+                                b.2 = Vec::new();
                                 kept.push(b);
                             }
                             base = Some((k, id, head, map.hash, true));
@@ -2523,6 +2562,9 @@ impl Engine {
                 "flashtex-host: {{\"saved_ladder\":{},\"kept\":{stay},\"written\":{written},\"bytes\":{bytes}}}",
                 kept.len()
             ));
+            for r in &mut kept {
+                r.2 = Vec::new();
+            }
             doc.ladder = kept;
             // Lane REOPEN-2: the pages before the last rung, as the host
             // has them, for a reopen to send at once
