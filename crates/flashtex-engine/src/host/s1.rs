@@ -1489,11 +1489,16 @@ impl File {
             match d {
                 Some(d) => std::fs::write(p, d).map_err(|e| format!("{p}: {e}"))?,
                 None if !pdf => continue,
-                None => std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(p)
-                    .and_then(|f| f.set_len(*len))
-                    .map_err(|e| format!("{p}: {e}"))?,
+                None => {
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(p)
+                        .and_then(|f| f.set_len(*len))
+                        .map_err(|e| format!("{p}: {e}"))?;
+                    // (cut to S₁'s length: no tail past it, which S₀'s
+                    // restore may have marked, `host::read_s0_keeping`)
+                    system::logical_settled(p);
+                }
             }
             system::stamp_output(p);
         }

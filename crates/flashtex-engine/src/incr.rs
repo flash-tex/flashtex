@@ -5476,7 +5476,7 @@ impl Session {
         let mut day = self.day;
         // (whether the run that left S₀ or S₁ replayed is not known)
         crate::capacity::unknown_history();
-        let (g, s0, orep) = host::read_s0(path, &mut |key| {
+        let (g, s0, orep) = host::read_s0_keeping(path, s1.is_some(), &mut |key| {
             // (a state of another day holds another `\today`: checked
             // before the clock is pinned, so a refusal leaves it as it was)
             host::same_day(key.day, host::clock_now())?;
@@ -5525,7 +5525,8 @@ impl Session {
                 let f = g.record_of(s0.id).and_then(|r0| {
                     let t = Instant::now();
                     let data = host::s1::s0_data_hash(path)?;
-                    let pick = |f: Result<Vec<host::s1::File>, String>| {
+                    // (`ladder`: `f` is a stored ladder, not one S₁)
+                    let pick = |f: Result<Vec<host::s1::File>, String>, ladder: bool| {
                         let fs = f?;
                         if fs.is_empty() {
                             return Err("no S1".to_string());
@@ -5533,8 +5534,11 @@ impl Session {
                         // (a ladder's run goes on from its last rung, wherever
                         // the viewport is: its fills ship the pages before. A
                         // rung that does not hold is left out: each holds or
-                        // not by itself, and those kept are still one run's.)
-                        let fs = if fs.len() > 1 {
+                        // not by itself, and those kept are still one run's.
+                        // Lane REOPEN-3: a ladder of one rung too, a short
+                        // document's, whose pages kept with it are shown at
+                        // once.)
+                        let fs = if ladder {
                             let mut kept: Vec<host::s1::File> = Vec::with_capacity(fs.len());
                             let mut first_why = None;
                             for f in fs {
@@ -5571,17 +5575,17 @@ impl Session {
                         } else {
                             fs
                         };
-                        if fs.len() == 1 {
+                        if !ladder {
                             fs[0].check(&s0.key, data, &r0, clock, &first_line, stop_at)?;
                         }
                         Ok(fs)
                     };
-                    let fs = match (pick(f), fallback) {
+                    let fs = match (pick(f, fallback.is_some()), fallback) {
                         (Ok(fs), _) => fs,
                         (Err(e), Some(p)) if p.is_file() => {
                             self.s1_fallback_used = true;
                             let one = host::s1::File::read(&p.to_string_lossy()).map(|f| vec![f]);
-                            pick(one).map_err(|e1| format!("{e}; the S1 beside it: {e1}"))?
+                            pick(one, false).map_err(|e1| format!("{e}; the S1 beside it: {e1}"))?
                         }
                         (Err(e), _) => return Err(e),
                     };
@@ -5597,7 +5601,7 @@ impl Session {
                         had = n;
                     }
                     s1_ms.push(("reads", ms(t)));
-                    Ok((fs, reads))
+                    Ok((fs, reads, fallback.is_some() && !self.s1_fallback_used))
                 });
                 f.map_err(|e| s1_error = Some(e)).ok()
             }
@@ -5728,10 +5732,10 @@ impl Session {
         self.pass_restart = Some(id);
         let mut base = 0;
         let mut s1 = s1;
-        let ladder = s1.as_ref().is_some_and(|(fs, _)| fs.len() > 1);
-        if let Some((fs, reads)) = s1.as_mut() {
+        let ladder = s1.as_ref().is_some_and(|s| s.2);
+        if let Some((fs, reads, _)) = s1.as_mut() {
             let t = Instant::now();
-            base = self.load_s1(fs, std::mem::take(reads), stop_at)?;
+            base = self.load_s1(fs, std::mem::take(reads), ladder, stop_at)?;
             s1_ms.push(("load", ms(t)));
         }
         // (a ladder: the viewport is shipped by its fill, `s1_segments`)
@@ -5786,6 +5790,7 @@ impl Session {
         &mut self,
         fs: &[host::s1::File],
         reads: Vec<Vec<FileRead>>,
+        ladder: bool,
         stop_at: Option<usize>,
     ) -> Result<usize, String> {
         // (lane REOPEN-2: the stored files hold the states loaded, which
@@ -5798,7 +5803,7 @@ impl Session {
             let g = self.g.as_mut().ok_or("no engine")?;
             // (the PDF cut at the last rung's length only: the old run's
             // bytes after an earlier rung's are the later rungs')
-            if fs.len() == 1 {
+            if !ladder {
                 f.load_into_with(g, s0, true)?;
             } else {
                 host::s1::File::load_chain(&fs[..=i], g, s0, i == last)?;
@@ -5821,7 +5826,7 @@ impl Session {
             // convergence rules read what the old run read and touched
             // after a convergence point there, `host::s1::Input::lines`.
             // Loading put none in: `restore_ext` cleared them)
-            if fs.len() > 1 {
+            if ladder {
                 let l = &f.head.rec.lines;
                 for r in &l.here {
                     crate::lineshift::journal_push(r.clone());
@@ -5885,7 +5890,7 @@ impl Session {
                 .collect::<Vec<_>>(),
         );
         if let Some(mut k) = self.kept_pages.take() {
-            if fs.len() > 1 && k(n, frames) {
+            if ladder && k(n, frames) {
                 self.s1_segments.clear();
                 self.s1_fill_due = false;
                 self.s1_fills_skipped = true;

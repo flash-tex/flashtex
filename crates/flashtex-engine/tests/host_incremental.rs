@@ -6500,6 +6500,78 @@ fn a_reopen_from_s1_puts_back_a_file_rewritten_after_it() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane REOPEN-3: a preamble that opens the PDF (an immediate `\pdfobj`,
+/// as beamer's and TikZ's do) leaves it among S₀'s output files, whose
+/// bytes the open of S₀ wrote back, cutting the PDF to S₀'s length before
+/// S₁ verified its prefix: every reopen refused S₁ ("main.pdf is not the
+/// one S1 was taken with"). The open now leaves a PDF that starts with S₀'s
+/// bytes as it is when S₁ is to be checked; the reopen goes on from S₁ and
+/// the pages, the PDF and the log equal a scratch compile's.
+#[test]
+fn a_reopen_from_s1_holds_when_the_preamble_opens_the_pdf() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1pdf");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    let main = main.replacen(
+        "\\begin{document}\n",
+        "\\immediate\\pdfobj{<< /FlashTeX (preamble) >>}\n\\begin{document}\n",
+        1,
+    );
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store_env(
+        &proj,
+        &out,
+        &cache,
+        "s1fa",
+        &[("FLASHTEX_S1_LADDER", "off")],
+    );
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "off"),
+    ];
+    let host = start_host_env("s1fb", &env);
+    let scratch = start_host("s1fs");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    let o = s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+    assert_eq!(o.done.str_field("mode"), Some("open"), "{}", o.done);
+    assert!(
+        o.done.int_field("s1_pages").is_some(),
+        "S1 not used: {}",
+        o.done
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "f1");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the reopen",
+    );
+    let (pdf, log) = (
+        std::fs::read(out.join("main.pdf")).unwrap(),
+        std::fs::read(out.join("main.log")).unwrap(),
+    );
+    let _ = c.bye();
+    drop(host);
+    let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+    assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
+    assert!(log == log0, "the log differs from a scratch compile's");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Review of #1899 (lane REVIEW): S₁ holds the chunks that differ from the
 /// S₀ file it was written over, and named that S₀ only by its key; an S₀
 /// file written again with the same key and other bytes (a preamble edit
@@ -8639,10 +8711,14 @@ impl edit_fuzz::FuzzHost for PdftexFuzz {
 }
 
 /// Lane REOPEN: the pdfTeX host under the edit fuzz with a reopen: its
-/// hosts store S₀, S₁ and an S₁ ladder (`FLASHTEX_S1_LADDER`, a rung every
-/// 2 pages), and the fuzz reopens the document in a new host before its
-/// edits (`edit_fuzz::FuzzHost::start_cached`).
-struct PdftexReopenFuzz;
+/// hosts store S₀, S₁ and an S₁ ladder (`FLASHTEX_S1_LADDER`: `ladder`, or
+/// the host's default), every compile at page `viewport`, and the fuzz
+/// reopens the document in a new host before its edits
+/// (`edit_fuzz::FuzzHost::start_cached`).
+struct PdftexReopenFuzz {
+    ladder: Option<&'static str>,
+    viewport: u32,
+}
 
 impl edit_fuzz::FuzzHost for PdftexReopenFuzz {
     fn start(&self, tag: &str, scratch: bool) -> (Box<dyn std::any::Any>, PathBuf) {
@@ -8650,21 +8726,23 @@ impl edit_fuzz::FuzzHost for PdftexReopenFuzz {
     }
     fn request(&self, id: i64, proj: &Path, out: &Path, main: &str) -> CompileRequest {
         let mut r = req(id, proj, out, main);
-        // (S₁ and the ladder are stored for a document with a viewport)
-        r.viewport = Some(0);
+        // (S₁ and the ladder are stored for a document with a viewport,
+        // S₁ only a page or two before one past `incr::S1_MIN_PAGES`)
+        r.viewport = Some(self.viewport);
         r
     }
     fn scratch(&self, proj: &Path, out: &Path, main: &str, tools: bool) -> CompileRequest {
         PdftexFuzz.scratch(proj, out, main, tools)
     }
     fn start_cached(&self, tag: &str, cache: &Path) -> Option<(Box<dyn std::any::Any>, PathBuf)> {
-        let env = [
-            ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
-            ("FLASHTEX_S1_LADDER", "2"),
-        ];
+        let mut env = vec![("FLASHTEX_S0_CACHE", cache.to_str().unwrap())];
+        env.extend(self.ladder.map(|l| ("FLASHTEX_S1_LADDER", l)));
         let h = start_host_env(tag, &env);
         let sock = h.1.clone();
         Some((Box::new(h), sock))
+    }
+    fn wants_s1(&self) -> bool {
+        true
     }
 }
 
@@ -8686,9 +8764,43 @@ fn random_edits_after_a_reopen_from_an_s1_ladder_equal_scratch_compiles() {
     std::fs::write(doc.join("side.tex"), &side).unwrap();
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     edit_fuzz::run(
-        &PdftexReopenFuzz,
+        &PdftexReopenFuzz {
+            ladder: Some("2"),
+            viewport: 0,
+        },
         &[root.clone(), manifest.join("../../fixtures/real-world")],
         &["s1-ladder", "hyperref-toc", "lecture-notes"],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Lane REOPEN-3: [`random_edits_after_a_reopen_from_an_s1_ladder_equal_scratch_compiles`]
+/// as the app reopens a short document: the host's own ladder setting
+/// (`auto`), every compile at page 8, so that S₁ is stored (the other's
+/// viewport 0 stores none) and, with it, the ladder `auto` stores for a
+/// short document and its kept pages. On the 22-page article and on
+/// fixtures whose preambles open the PDF (beamer, TikZ), which every reopen
+/// refused S₁ for.
+#[test]
+fn random_edits_after_a_reopen_of_a_short_document_equal_scratch_compiles() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let root = common::fresh_dir("flashtex-fuzz-s1s-docs");
+    let doc = root.join("s1-ladder");
+    std::fs::create_dir_all(&doc).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(doc.join("main.tex"), &main).unwrap();
+    std::fs::write(doc.join("side.tex"), &side).unwrap();
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    edit_fuzz::run(
+        &PdftexReopenFuzz {
+            ladder: None,
+            viewport: 8,
+        },
+        &[root.clone(), manifest.join("tests/fuzz-fixtures")],
+        &["s1-ladder", "beamer-tikz"],
     );
     let _ = std::fs::remove_dir_all(&root);
 }
