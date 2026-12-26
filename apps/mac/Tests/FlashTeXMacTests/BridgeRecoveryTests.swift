@@ -226,8 +226,8 @@ final class BridgeRecoveryTests: XCTestCase {
         XCTAssertEqual(pending.path, "copy.tex")
         XCTAssertEqual(model.activePath, "copy.tex")
         // Jumping away before the editor applied it does not lose it, or put it in the other file.
-        model.project.switchDocument(to: "main.tex")
-        try await T.waitUntil { model.pendingEdit.map { $0.token != pending.token } ?? false }
+        model.activePath = "main.tex" // as a jump does (`switchDocument` waits for a pending edit)
+        do { try await T.waitUntil { model.pendingEdit.map { $0.token != pending.token } ?? false } } catch { return XCTFail("not posted again: \(model.captureNote ?? "")") }
         XCTAssertEqual(model.activePath, "copy.tex")
         XCTAssertEqual(model.pendingEdit?.document, pending.document)
         XCTAssertEqual(model.pendingEdit?.nsRange, pending.nsRange)

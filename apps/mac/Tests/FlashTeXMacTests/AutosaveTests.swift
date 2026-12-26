@@ -457,7 +457,7 @@ final class AutosaveTests: XCTestCase {
         model.manifest.reader = { _, _ in .success(manifest) }
         XCTAssertEqual(model.openTex(at: dir.appendingPathComponent("main.tex")), .opened)
         XCTAssertTrue(model.saveTexAs(to: dir.appendingPathComponent("paper.tex")), model.captureNote ?? "")
-        try await ShellModelBridgeTests.waitUntil { model.captureNote?.contains("still use") == true }
+        do { try await ShellModelBridgeTests.waitUntil { model.captureNote?.contains("still use") == true } } catch { return XCTFail(model.captureNote ?? "no note") }
         XCTAssertEqual(model.captureNote, "Saved paper.tex. 2 chapters and flashtex.toml still use main.tex as their main file.")
         for (name, text) in files { XCTAssertEqual(try disk(dir.appendingPathComponent(name)), text) }
     }
