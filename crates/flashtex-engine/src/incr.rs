@@ -6432,6 +6432,9 @@ pub struct Session {
     /// The running compile's first pass left changes to the pass after it
     /// (`hold_back`), which is therefore due whatever the first one wrote.
     held_back: bool,
+    /// The checkpoint such a pass goes on from (`near_edit`): from one before
+    /// it, it could read what it is to leave out.
+    held_from: Option<CheckpointId>,
     /// The compile's first pass is to take the last run's own outputs as
     /// fixed inputs and is provisional if they changed (`compile`).
     provisional_due: bool,
@@ -6563,6 +6566,7 @@ impl Session {
             on_provisional: None,
             provisional_due: false,
             held_back: false,
+            held_from: None,
             provisional: false,
             fixed_changed: false,
             reemit_later: None,
@@ -7961,6 +7965,7 @@ impl Session {
         edits: &mut Vec<Edit>,
         changed: &mut Vec<String>,
         reemit: Option<CheckpointId>,
+        owed: (usize, usize),
     ) -> Result<(), String> {
         let (Some(on), Some((path, _))) = (self.on_provisional.clone(), self.focus.clone()) else {
             return Ok(());
@@ -8001,8 +8006,18 @@ impl Session {
             }
             e_here = vec![l.edit.clone()];
         }
-        let near = self.near_edit(&e_here, &here, &rest, later.as_ref(), first)?;
-        let (Some((a, b)), Some(j)) = (near, self.journal.as_mut()) else {
+        // (the lines the pass has moved, and the pages owed to it)
+        let mut shifts = self.line_shifts.clone();
+        shifts.retain(|s| !rest.contains(&s.path) && (later.is_none() || s.path != here[0]));
+        shifts.extend(later.as_ref().and_then(Later::line_shift));
+        let shifts = std::mem::replace(&mut self.line_shifts, shifts);
+        let all = (self.reemit_after, self.reemit_pages);
+        (self.reemit_after, self.reemit_pages) = owed;
+        let near = self.near_edit(&e_here, &here, &rest, later.as_ref(), first);
+        (self.reemit_after, self.reemit_pages) = all;
+        let near = near?;
+        let (Some((a, b, from)), Some(j)) = (near, self.journal.as_mut()) else {
+            self.line_shifts = shifts;
             if let (Some(files), Some(j)) = (noted, self.journal.as_mut()) {
                 j.files = files;
             }
@@ -8019,15 +8034,13 @@ impl Session {
                 *f = old.clone();
             }
         }
-        self.line_shifts.retain(|s| !rest.contains(&s.path));
         if let Some(l) = later {
-            self.line_shifts.retain(|s| s.path != here[0]);
-            self.line_shifts.extend(l.line_shift());
             l.read_as();
         }
         *edits = e_here;
         *changed = here;
         self.held_back = true;
+        self.held_from = Some(from);
         self.provisional = true;
         on(Some(a));
         if self.opts.debug {
@@ -8042,6 +8055,13 @@ impl Session {
     /// changes and before the one of `edits` (of the files `here`) alone,
     /// where that is `FAR_PAGES` or more on, and a run from there reads none
     /// of `rest`, nor of the text before `later`'s.
+    ///
+    /// A read of the whole file before it (LaTeX's `\include` takes its size,
+    /// *Infinite Descent*'s sections) holds both restart points back to the
+    /// file's start: the pass then goes on from the later one a
+    /// READ-REVALIDATE finds, but only where it does so before the comparison
+    /// (`trusts`), as every key typed at one place after the first does. Run
+    /// from the file's start, it would read the earlier edit.
     fn near_edit(
         &mut self,
         edits: &[Edit],
@@ -8049,22 +8069,33 @@ impl Session {
         rest: &[String],
         later: Option<&Later>,
         first: CheckpointId,
-    ) -> Result<Option<(usize, usize)>, String> {
-        let Some(near) = self.restart_point(edits, here, None) else {
+    ) -> Result<Option<(usize, usize, CheckpointId)>, String> {
+        let Some(mut near) = self.restart_point(edits, here, None) else {
             return Ok(None);
         };
-        let page = |id| self.ck_pages.get(&id).copied();
-        let (Some(a), Some(b)) = (page(first), page(near)) else {
-            return Ok(None);
+        let far = |s: &Self, near| {
+            let page = |id| s.ck_pages.get(&id).copied();
+            let (a, b) = (page(first)?, page(near)?);
+            (b >= a + FAR_PAGES).then_some((a, b))
         };
-        if b < a + FAR_PAGES {
-            return Ok(None);
+        if far(self, near).is_none() {
+            let fixed = self.fixed_inputs.clone();
+            // (as the pass finds it, `compile_pass_once`)
+            let after_s0 = self.s1_open.is_none() && self.s0.as_ref().is_some_and(|s| s.id != near);
+            let alone = after_s0 && matches!(self.arm_window(edits, here, None), Ok(None));
+            match self.revalidation(near, edits, here, None, &[]) {
+                Some(pr) if alone && self.trusts(&pr, &fixed) => near = pr.p2,
+                _ => return Ok(None),
+            }
         }
+        let Some((a, b)) = far(self, near) else {
+            return Ok(None);
+        };
         let rec = self.g.as_mut().ok_or("no engine")?.record_of(near)?;
         let before = self.before_pass.as_ref().and_then(|b| b.journal.as_ref());
         let ok = before.is_some_and(|j| rest.iter().all(|p| unread_after(j, &rec, p)))
             && later.is_none_or(|l| l.covers(&rec));
-        Ok(ok.then_some((a, b)))
+        Ok(ok.then_some((a, b, near)))
     }
 
     /// `hold_back`: the edit typed now, where the file `here` has an earlier
@@ -9748,6 +9779,7 @@ impl Session {
         system::file_trace(|| format!("pass {}", self.pass));
         let owed = (self.reemit_after, self.reemit_pages);
         self.read_files_as_they_are();
+        self.held_from = None;
         let (near, rest) = match std::mem::take(&mut self.held_back) {
             true => (owed, std::mem::take(&mut self.reemit_waits)),
             false => ((0, 0), owed),
@@ -9910,7 +9942,7 @@ impl Session {
             .or_else(|| ids.iter().rev().copied().find(|id| owes && early(id)))
             .or(owes.then_some(s0_id));
         if self.pass == 1 && self.pass_user && pre_r.is_none() && !forced && bad_lookup.is_none() {
-            self.hold_back(&mut edits, &mut changed, reemit)?;
+            self.hold_back(&mut edits, &mut changed, reemit, near)?;
             if self.held_back {
                 self.reemit_waits = rest;
                 (self.reemit_after, self.reemit_pages) = near;
@@ -10162,6 +10194,7 @@ impl Session {
         // one goes on from `P2` at once and compares when its run is
         // complete (`compare_owed`), after the edited page instead of
         // before it (REVALIDATE.md §10).
+        let p0 = r;
         let (r, probe, trusted) = match probe {
             Some(pr) if arm.is_none() && self.trusts(&pr, &fixed) => {
                 let p2 = pr.p2;
@@ -10179,6 +10212,18 @@ impl Session {
             }
             probe => (r, probe, false),
         };
+        if let Some(from) = self.held_from.take() {
+            // (from `P0`, it may well go on from a later `P2`)
+            if from != r && from != p0 {
+                let why = format!("the typed edit's pass at {r}, not {from}");
+                return self.cold(t0, stop_at, Some(why));
+            }
+            // (pages an abandoned run shipped before `P2` wait too)
+            if trusted && reemit.is_some() {
+                let later = self.reemit_later.take();
+                self.reemit_later = self.earlier_ck(later, reemit);
+            }
+        }
         let rep = match arm {
             Some((a, mut pr)) => {
                 pr.p2 = r;

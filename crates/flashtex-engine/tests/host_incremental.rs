@@ -2907,6 +2907,44 @@ fn a_jump_after_typing_in_a_paper_starts_beside_the_letter_typed() {
     });
 }
 
+/// A paper that looks at its own file's size near its start, as LaTeX's
+/// `\\include` does at a chapter's (*Infinite Descent*'s sections): a new
+/// paragraph, then a letter far on while the paragraph's pages are still
+/// made. The size holds every restart point back to its read, the letter's
+/// too, which hid that the letter is far from the paragraph: its page came
+/// after every page between the two (1.0 s in the book).
+#[test]
+fn a_jump_in_a_file_whose_size_was_read_starts_beside_the_letter_typed() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let mut paper = String::from("\\documentclass{article}\n\\begin{document}\n");
+    for n in 1..=70 {
+        paper += &format!("\\section{{Section {n}}}\n");
+        for k in 0..6 {
+            let words = "some words of a paragraph with $a_1+b^2$ in it, ".repeat(8);
+            paper += &format!("Paragraph {k} of section {n}: {words}\n\n");
+        }
+        if n == 3 {
+            paper += "\\ifnum\\pdffilesize{main.tex}>0 \\fi\n";
+        }
+        paper += &format!("What place {n} says is short.\n\\newpage\n");
+    }
+    paper += "\\end{document}\n";
+    let keys = [
+        (20, "x"),
+        (20, "\n\nHere is"),
+        (20, "y"),
+        (60, "x"),
+        (60, "y"),
+        (45, "z"),
+    ];
+    typed_as_the_last_one_shows("size", &paper, &keys, |view, _, line| {
+        page_of_line(view, line, "main.tex").expect("a line on one page")
+    });
+}
+
 /// While a paragraph typed in the first chapter waits for the pass after the
 /// one for letters typed in the seventh, an export has both, and a host that
 /// ends then leaves nothing that a reopen would take for the document.
