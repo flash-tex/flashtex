@@ -2779,8 +2779,8 @@ impl<M: Metrics> Builder<'_, M> {
         // form, whose strokes have the stroke alpha too
         let pdf_page = img.kind == super::images::Kind::Pdf;
         s.sync_alpha(pdf_page);
-        if pdf_page && s.gs.has_alpha() {
-            s.unsupported(super::page::PDF_PAGE_ALPHA.into(), None);
+        if pdf_page {
+            s.sync_image_state();
         }
         s.push(Item::Image { id, matrix: n });
         if clip {

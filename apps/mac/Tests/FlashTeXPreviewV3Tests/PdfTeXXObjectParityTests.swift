@@ -239,6 +239,38 @@ final class PdfTeXXObjectParityTests: XCTestCase {
         XCTAssertTrue(apart.allSatisfy { $0.pixels > 0 }, "\(apart)")
     }
 
+    /// XeTeX's PDF writer (xdvipdfmx) gives an included page no /Group: PDF
+    /// paints each of its objects under the alpha it is drawn in, and Core
+    /// Graphics maps its patterns from the form's own space.
+    func testAnIncludedPageWithoutAGroupUnderAnAlphaAndWithAPattern() throws {
+        let plain = "0 0 1 rg 10 10 60 20 re f 1 0 0 rg 10 20 20 40 re f 6 w 40 45 m 70 70 l S 70 45 m 40 70 l S\n"
+        for (content, resources, alphas) in [(plain, "<< >>", (0.4, 0.7)), (Self.patternContent, Self.patternResources, (1, 1)),
+                                             (Self.patternContent + "\n" + plain, Self.patternResources, (0.5, 0.5))] {
+            var included = "%PDF-1.4\n", offsets: [Int] = []
+            let objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 80] /Contents 4 0 R /Resources \(resources) >>",
+                        "<< /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream"]
+            for (i, o) in objs.enumerated() { offsets.append(included.utf8.count); included += "\(i + 1) 0 obj\n\(o)\nendobj\n" }
+            let xref = included.utf8.count
+            included += "xref\n0 \(objs.count + 1)\n0000000000 65535 f \n" + offsets.map { String(format: "%010d 00000 n \n", $0) }.joined()
+            included += "trailer\n<< /Size \(objs.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+            let url = try Self.write(Data(included.utf8), "pdf")
+            defer { try? FileManager.default.removeItem(at: url) }
+            // the PDF: the alphas set in the form itself, as it would inherit them
+            let named = resources.dropLast(2) + "/ExtGState << /A << /ca \(alphas.0) /CA \(alphas.1) >> >> >>"
+            let form = "/Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 80 80] /Matrix [1 0 0 1 0 0] /Resources \(named)"
+            let reference = Self.pdf(content: Self.ops(Self.pagePlacements), xobject: (form, Data(("/A gs\n" + content).utf8)))
+            let info: DL3JSON = .object(["id": .int(1), "key": .string(url.lastPathComponent), "type": .string("pdf"), "file": .string(url.path),
+                                         "page": .int(1), "page_box": .string("crop"), "rotate": .int(0), "width": .double(80),
+                                         "height": .double(80), "orig_x": .double(0), "orig_y": .double(0)])
+            var mine = Self.prepared(try DL3RenderImage.load(info).get(), Self.pagePlacements)
+            mine.page.items = [.fillAlpha(alphas.0), .strokeAlpha(alphas.1)] + mine.page.items
+            let d = Self.diffs(mine, reference)
+            XCTAssertEqual(d.count, 3)
+            for d in d { XCTAssertEqual(d.pixels, 0, "\(alphas) at \(d.scale)x: \(d.pixels) px differ (max Δ \(d.maxDelta))") }
+        }
+    }
+
     static func probe(_ name: String) -> URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("fixtures/preview-probes/pv-images/\(name)")
