@@ -12,6 +12,7 @@ import FlashTeXProtocol
 /// indicators sit at the trailing end, where the old header put them.
 struct DocumentTabBar: View {
     @Environment(ShellModel.self) var model
+    @Environment(\.controlActiveState) private var activeState
 
     static let identifier = "document.tabs"
 
@@ -63,7 +64,14 @@ struct DocumentTabBar: View {
         }
         .frame(height: DS.Row.tab)
         .background(DS.Colors.surfacePrimary) // Islands: strip and editor share one surface
+        .task(id: LockCheck(urls: model.chrome.listing.compactMap(model.fileURL(of:)), failed: model.files.saveFailures.keys.sorted(), inFront: activeState == .key)) {
+            await model.files.refreshLocks(of: model.chrome.listing.compactMap(model.fileURL(of:)))
+        }
     }
+
+    /// When the files' locks are looked at again: other files open, a save
+    /// failed or went through, or the window came back to the front.
+    private struct LockCheck: Equatable { var urls: [URL]; var failed: [String]; var inFront: Bool }
 }
 
 private struct DocumentTab: View {
@@ -76,6 +84,8 @@ private struct DocumentTab: View {
 
     var body: some View {
         let style = FileTypeStyle.of(path: doc.path, entry: doc.role == .entry, bibliography: kind == .bibliography)
+        // A file FlashTeX cannot save to now, or one only shown here.
+        let locked = model.fileURL(of: doc).flatMap { model.files.locks[$0] } ?? model.project.readOnlyNote(for: doc.path)
         Button { model.switchOrNote(doc.path) } label: {
         HStack(spacing: DS.Space.xs) {
             // Colour-coded file identity, same vocabulary as the tree (§6).
@@ -83,6 +93,9 @@ private struct DocumentTab: View {
                 .font(DS.Fonts.secondary).foregroundStyle(style.color)
             Text(doc.path).font(DS.Fonts.base).lineLimit(1)
                 .foregroundStyle(active ? DS.Colors.textPrimary : DS.Colors.textSecondary)
+            if locked != nil {
+                Image(systemName: "lock.fill").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary).accessibilityHidden(true)
+            }
             if doc.isDirty {
                 Circle().fill(DS.Colors.statusModified).frame(width: DS.Size.modifiedDot, height: DS.Size.modifiedDot).accessibilityHidden(true)
             }
@@ -153,10 +166,10 @@ private struct DocumentTab: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(doc.path)\(doc.role == .entry ? ", entry" : "")\(doc.isDirty ? ", edited" : "")")
+        .accessibilityLabel("\(doc.path)\(doc.role == .entry ? ", entry" : "")\(doc.isDirty ? ", edited" : "")\(locked == nil ? "" : ", locked")")
         .accessibilityAddTraits(active ? [.isSelected, .isButton] : .isButton)
         .accessibilityAction { model.switchOrNote(doc.path) }
-        .help(Self.tooltip(doc))
+        .help(Self.tooltip(doc) + (locked.map { " · can't be changed: \($0)" } ?? ""))
     }
 
     static func tooltip(_ doc: ProjectDocument) -> String {

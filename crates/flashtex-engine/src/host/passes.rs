@@ -195,7 +195,10 @@ pub(crate) fn start(
     };
     let thread = std::thread::Builder::new()
         .name("settled-export".into())
-        .spawn(move || b.run())
+        .spawn(move || {
+            crate::sched::set(crate::sched::Work::Fill);
+            b.run()
+        })
         .map_err(|e| format!("cannot start a thread: {e}"))?;
     Ok(Running {
         id,
@@ -335,6 +338,7 @@ impl Build {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        crate::sched::fill_command(&mut cmd);
         // (an output directory from earlier may be settled already)
         let aux = self.made("aux").is_some();
         let kept = self.wants() && (n > 1 || aux);
