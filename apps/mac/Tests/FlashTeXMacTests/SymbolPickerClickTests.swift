@@ -36,7 +36,8 @@ final class SymbolPickerClickTests: XCTestCase {
                                              windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         }
         window.postEvent(try event(.leftMouseUp), atStart: false) // the table tracks the press until it
-        window.sendEvent(try event(.leftMouseDown))
+        // (Not through the window: one that is not key keeps the first click to itself.)
+        try XCTUnwrap(window.contentView?.hitTest(at)).mouseDown(with: try event(.leftMouseDown))
         XCTAssertEqual(model.selection?.nsRange.location, (text as NSString).range(of: "\\section{Two}").location)
     }
 }
