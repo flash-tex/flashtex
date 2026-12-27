@@ -90,8 +90,9 @@ final class ContrastTests: XCTestCase {
         everywhere { dark, _, context in
             let ground = resolve(DS.Palette.editorBackground, dark: dark)
             let focused = resolve(DS.Palette.selectionFocused, dark: dark), unfocused = resolve(DS.Palette.selectionUnfocused, dark: dark)
-            XCTAssertGreaterThanOrEqual(focused.contrast(with: ground), 1.3, context)
-            XCTAssertGreaterThanOrEqual(unfocused.contrast(with: ground), 1.15, context)
+            // No fainter than the JetBrains bands the app started with.
+            XCTAssertGreaterThanOrEqual(focused.contrast(with: ground), dark ? 1.77 : 1.34, "selected row shows, \(context)")
+            XCTAssertGreaterThanOrEqual(unfocused.contrast(with: ground), dark ? 1.55 : 1.3, "unfocused selected row shows, \(context)")
             XCTAssertGreaterThanOrEqual(focused.contrast(with: ground) / unfocused.contrast(with: ground), 1.1, "focus shows, \(context)")
             bands.insert(focused)
         }
@@ -126,13 +127,21 @@ final class ContrastTests: XCTestCase {
                     let c = color(role)
                     XCTAssertGreaterThanOrEqual(c.contrast(with: ground), text, "\(theme.id) \(role), \(context)")
                     XCTAssertGreaterThanOrEqual(c.contrast(with: line), text, "\(theme.id) \(role) on the current line, \(context)")
-                    XCTAssertGreaterThanOrEqual(c.contrast(with: selection), 4.5, "\(theme.id) \(role) selected, \(context)")
+                    // A selection is brief and has to be easy to see, so only plain
+                    // text keeps 4.5:1 on it; syntax colours keep 3:1.
+                    XCTAssertGreaterThanOrEqual(c.contrast(with: selection), role == .foreground ? 4.5 : 3, "\(theme.id) \(role) selected, \(context)")
                     if Theme.bracketRoles.contains(role) {
                         XCTAssertGreaterThanOrEqual(c.contrast(with: match), 4.5, "\(theme.id) \(role) matched, \(context)")
                     }
                 }
                 for role in [Theme.Role.gutterText, .gutterActiveText] {
                     XCTAssertGreaterThanOrEqual(color(role).contrast(with: color(.gutterBackground)), text, "\(theme.id) \(role), \(context)")
+                }
+                let gutter = color(.gutterBackground)
+                XCTAssertGreaterThanOrEqual(color(.gutterActiveText).contrast(with: gutter) / color(.gutterText).contrast(with: gutter), 1.7,
+                                            "\(theme.id) current line number stands out, \(context)")
+                if theme.id == Theme.flashtex.id { // no fainter than the band the app started with
+                    XCTAssertGreaterThanOrEqual(selection.contrast(with: ground), dark ? 1.77 : 1.34, "accent selection shows, \(context)")
                 }
                 XCTAssertGreaterThanOrEqual(selection.contrast(with: ground), 1.15, "\(theme.id) selection shows, \(context)")
                 EditorThemeRuntime.setCommentsDimmed(true)

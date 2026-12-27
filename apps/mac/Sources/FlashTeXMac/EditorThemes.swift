@@ -34,14 +34,16 @@ enum EditorThemeRuntime {
 
         init(_ theme: EditorColorTheme) {
             let normal = theme.resolved()
-            for (t, legibility) in [(normal, EditorColorTheme.Legibility.standard), (normal.readable(.increased), .increased)] {
+            let accented = Set(EditorColorTheme.Variant.allCases.filter { EditorThemeRuntime.usesAccentSelection(normal, $0) })
+            let increased = normal.readable(.increased, accentSelection: accented)
+            for (t, legibility) in [(normal, EditorColorTheme.Legibility.standard), (increased, .increased)] {
                 for variant in EditorColorTheme.Variant.allCases { // light, dark
                     let p = t.palette(variant)
                     let ground = p[.background]!
                     columns.append(Column(
                         colors: Role.allCases.map { p[$0].map(EditorThemeRuntime.nsColor) },
                         dimmedComment: p[.comment].map { EditorThemeRuntime.nsColor(EditorThemeRuntime.fadedComment($0, on: ground, minimum: legibility.text)) },
-                        accentSelection: EditorThemeRuntime.usesAccentSelection(normal, variant),
+                        accentSelection: accented.contains(variant),
                         background: ground,
                         selectionContrast: legibility.selection[variant]!))
                 }
