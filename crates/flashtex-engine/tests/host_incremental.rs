@@ -3647,6 +3647,61 @@ fn a_file_under_the_documents_directory_that_changes_is_seen() {
     }
 }
 
+/// The project's folder is removed and made again while the host runs (a
+/// `git checkout` under `flashtex watch`): the next compile reads the new
+/// folder, with the same text or another, and its pages are a scratch
+/// compile's. While there is no folder the compile is refused, and the one
+/// after it is made again works. The host stayed in the removed folder, and
+/// every later compile gave no page (`main.tex` not found).
+#[test]
+fn a_project_folder_made_again_is_compiled() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-recreated");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    let main = "main.tex";
+    let make = |text: &str| {
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join(main), text).unwrap();
+    };
+    let text = article(4);
+    let other = text.replace("\\section{Start}", "\\section{Another start}");
+    assert_ne!(text, other);
+    make(&text);
+    std::fs::create_dir_all(&out).unwrap();
+    let (host, scratch) = (start_host("rec"), start_host("recs"));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert!(view.count >= 3, "{} pages", view.count);
+    for (id, what, text, refused) in [
+        (2, "the same text", &text, false),
+        (4, "another text", &other, false),
+        (6, "after a compile without the folder", &text, true),
+    ] {
+        std::fs::remove_dir_all(&proj).unwrap();
+        if refused {
+            c.compile(&req(id, &proj, &out, main)).unwrap();
+            loop {
+                match c.next_event().unwrap().expect("host closed the connection") {
+                    Event::Error(_) => break,
+                    Event::Done(d) => panic!("{what}: compiled: {d}"),
+                    _ => {}
+                }
+            }
+        }
+        make(text);
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("r{id}"));
+        let o = compile(&mut c, &mut view, &req(id + 1, &proj, &out, main));
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{what}: {}", o.done);
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, what);
+    }
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A file whose name is not UTF-8 (`caf\xE9.tex`, which pdfTeX opens by
 /// its bytes on Linux, #2524) is read, and watched like any other: a
 /// compile with nothing changed is `unchanged`, and one after the file is
