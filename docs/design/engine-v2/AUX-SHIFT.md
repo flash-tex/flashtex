@@ -159,6 +159,17 @@ Every compile's PDF, log and `.aux` equal a cold compile's of the same files.
 | infdesc ×2 (1,152 pages), add 2 pages | 17.8, 41.4 | 17.7, 37.5 |
 | infdesc ×2, undo | 24.3, 43.3 | 19.7, 35.7 |
 
+The same edits with the output folder outside the project, as the app has it, counted in pages
+typeset by all passes together (2026-12-27; "before" is main with #3226):
+
+| infdesc, two pages added, taken out, added, taken out | before | after |
+|---|---|---|
+| near the end (`book/latex/latex.tex`) | 618, 614, 618, 614 | 46, 52, 56, 52 |
+| in the middle (`book/number-theory/divisibility.tex`) | 944, 940, 944, 940 | 772, 772, 777, 772 |
+
+The first key after such an edit typesets 4 to 13 pages, before, just after and far after it. An
+ordinary key costs 1.0% to 1.8% more instructions.
+
 On ×2 the second pass still typesets most of the second copy: its labels' pages move, and the
 `\ref`s on nearly every page see them (§10). A first open of ×2 is unchanged for the same
 reason: its third pass restarts at page 0 for 2,880 label entries, keeps the first 20 pages, and
