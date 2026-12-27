@@ -14319,6 +14319,55 @@ fn a_picture_that_reads_data_is_put_back_while_the_data_stays() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A picture in a macro's argument that has a character no font holds, as a
+/// `;` too many in tikz, says so in the log at every compile and is put
+/// back (BOX-MEMO.md §32).
+#[test]
+fn a_macros_picture_put_back_reports_its_missing_character_again() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-missingchar");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let text = "\\documentclass{article}\n\\newcommand\\wrap[1]{#1}\n\
+                \\newenvironment{pic}{\\setbox0\\hbox\\bgroup}{\\egroup\\leavevmode\\box0 }\n\
+                \\begin{document}\nTyped here.\n\n\\wrap{%\n\\begin{pic}\n\
+                \\tracinglostchars1 \\nullfont ;\\vrule width9pt\n\\end{pic}\n}\n\\end{document}\n";
+    std::fs::write(proj.join(main), text).unwrap();
+    let env = [
+        ("FLASHTEX_BOXMEMO_NAMES", "none"),
+        ("FLASHTEX_BOXMEMO_SPANS", "pic"),
+    ];
+    let host = start_host_env("missingchar", &env);
+    let scratch = start_host("missingchars");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    let mut hits = 0;
+    for key in 0..4 {
+        let mut r = req(key + 2, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: main.into(),
+            offset: text.find("yped").unwrap() as u64,
+            delete: 0,
+            insert: "q".into(),
+        }];
+        hits = boxmemo_hits(&compile(&mut c, &mut view, &r).done).max(hits);
+        let what = format!("key {key}");
+        let (p2, o2) = snapshot(&base, &proj, &out, &what);
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+        let log = std::fs::read_to_string(out.join("main.log")).unwrap();
+        assert_eq!(log.matches("in font nullfont!").count(), 1, "{what}: {log}");
+    }
+    assert!(hits > 0, "the picture was drawn again at every key");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A figure around a picture that prints to a stream with no file open is
 /// not put back once a file is open there, also where the picture was put
 /// back while the figure was recorded (BOX-MEMO.md §34).

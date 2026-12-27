@@ -95,6 +95,14 @@ impl At {
     }
 }
 
+/// What named the files' lines before a run followed them
+/// ([`Globals::follow_lines`]).
+pub struct Followed {
+    numbered: Texts,
+    /// The source map's spans and the definition sites, if any line moved.
+    tables: Option<(crate::dlsource::SpanLines, crate::diag::Defs)>,
+}
+
 /// The input level's record's line is a file's: its SyncTeX tag.
 fn level_tag(g: &Globals, j: i32) -> Option<i32> {
     let named = g.full_source_filename_stack.get(j as usize);
@@ -191,23 +199,39 @@ pub fn shifted_word(g: &Globals, w: &WordDiff, layout: &[ScalarSlot], a: &Active
 
 impl Globals {
     /// The run reads the files `texts`: what names their lines from before
-    /// goes with them.
-    pub fn follow_lines(&mut self, texts: &Texts) {
-        let moved = between(&self.host.numbered, texts);
+    /// goes with them. What it was, for a run that is undone
+    /// ([`Self::unfollow_lines`]).
+    pub fn follow_lines(&mut self, texts: &Texts) -> Followed {
+        let host = &mut self.host;
+        let moved = between(&host.numbered, texts);
+        let before = Followed {
+            numbered: host.numbered.clone(),
+            tables: (!moved.is_empty()).then(|| (host.dl.lines(), host.diag.defs())),
+        };
         for s in &moved {
-            self.host.dl.move_lines(s);
+            host.dl.move_lines(s);
         }
-        self.host.diag.move_lines(&moved);
+        host.diag.move_lines(&moved);
         let seen = texts.iter().map(|(p, t)| (p.clone(), t.clone()));
-        self.host.numbered.extend(seen);
+        host.numbered.extend(seen);
+        before
+    }
+
+    /// The run is undone and the one before it stands, in the files as that
+    /// one read them: the lines are again what they were. Following the texts
+    /// back would not do: what names a line the edit removed stayed where it
+    /// was, and cannot be told from what names the lines after it.
+    pub fn unfollow_lines(&mut self, before: Followed) {
+        self.host.numbered = before.numbered;
+        if let Some((spans, defs)) = before.tables {
+            self.host.dl.set_lines(spans);
+            self.host.diag.set_defs(defs);
+        }
     }
 
     /// Another engine goes on for the same client: the source map's names,
     /// which the client has, are `to`'s from here on.
     pub fn hand_names(&mut self, to: &mut Globals) {
-        let moved = between(&to.host.numbered, &self.host.numbered);
-        to.host.diag.move_lines(&moved);
-        // (this one keeps its own: put back, its warnings' lines go from there)
         to.host.numbered = self.host.numbered.clone();
         self.host.dl.hand_names(&mut to.host.dl);
     }

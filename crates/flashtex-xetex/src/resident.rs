@@ -2580,7 +2580,7 @@ impl Engine {
             }
             _ => g.lines_from(None, &[]),
         }
-        g.follow_lines(&self.texts);
+        let lines_before = g.follow_lines(&self.texts);
         let mut resumed = Ok(());
         if let (Start::Page(i), Some(o)) = (start, out.as_mut()) {
             // the pages before the restart point, sent again from the
@@ -2804,10 +2804,7 @@ impl Engine {
                         g.arena.drop_branch(b);
                         Err(String::new())
                     }
-                    Kept::Engine(mut e) if rep.cancelled => {
-                        if let Some(old) = e.g.as_mut() {
-                            g.hand_names(old);
-                        }
+                    Kept::Engine(e) if rep.cancelled => {
                         old_engine = Some(e);
                         Ok(())
                     }
@@ -2879,6 +2876,7 @@ impl Engine {
             // its own again); this run's and its journal do not
             new_pages.clear();
             (self.journal, opens, instances) = before;
+            g.unfollow_lines(lines_before);
             if let Some(t) = texts_before {
                 let texts = std::mem::replace(&mut self.texts, t);
                 // (the sizes read before it are as good as the new ones)
@@ -2912,7 +2910,11 @@ impl Engine {
                 None => None,
             };
         }
-        if let Some(e) = old_engine {
+        if let Some(mut e) = old_engine {
+            // (after `unfollow_lines`: they name the lines they did)
+            if let Some(old) = e.g.as_mut() {
+                g.hand_names(old);
+            }
             self.put_engine(*e);
         }
         rep.run_again |= held_back && !rep.cancelled && rep.failure.is_none();

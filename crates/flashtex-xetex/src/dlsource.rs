@@ -110,6 +110,9 @@ pub struct DlSource {
     direct: (i32, i32, i32, Vec<(i32, i32)>),
 }
 
+/// [`DlSource::lines`]: the spans' places, and the place's span.
+pub struct SpanLines(Vec<(u32, u32)>, HashMap<(u32, u32), u32>);
+
 /// A file's name as TeX opened it, absolute.
 fn absolute(name: &str) -> String {
     match std::env::current_dir() {
@@ -256,6 +259,19 @@ impl DlSource {
         to.spans = std::mem::take(&mut self.spans);
         to.span_ids = std::mem::take(&mut self.span_ids);
         (self.last, to.last) = Default::default();
+    }
+
+    /// Which line each span names.
+    pub fn lines(&self) -> SpanLines {
+        SpanLines(self.spans.clone(), self.span_ids.clone())
+    }
+
+    /// The spans name the lines they did at `l`. One made since keeps its
+    /// number, which a page the client holds may name, and no line gets it.
+    pub fn set_lines(&mut self, l: SpanLines) {
+        self.spans[..l.0.len()].copy_from_slice(&l.0);
+        self.span_ids = l.1;
+        self.last = Default::default();
     }
 
     /// The spans sent from here on name the file's lines ([`Self::moved`]).
