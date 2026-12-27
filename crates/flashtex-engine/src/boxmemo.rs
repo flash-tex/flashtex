@@ -1321,6 +1321,10 @@ struct Rec {
     /// Registers the call assigned globally: read after that, they hold
     /// what the call put there ([`RegId::key`]).
     gwritten: HashSet<u64, IntHash>,
+    /// Registers a group of the call assigned before anything read them:
+    /// what they held at the call. Part of the key only once a read finds
+    /// that value again (`bm_note_reg`, BOX-MEMO.md §17).
+    reg_pre: HashMap<u64, Vec<i32>, IntHash>,
     line_read: bool,
     /// The call ran the page builder (`flashtex_bm_build_page`), and
     /// whether contributions waited at the call (`Entry::contrib`).
@@ -3515,12 +3519,19 @@ impl Globals {
         q
     }
 
-    /// The recording read register `r` (a register it assigned globally
-    /// before holds the call's own value: not an input).
+    /// The recording read register `r`. One it assigned globally before
+    /// holds the call's own value: not an input. One a group of it assigned
+    /// first holds that too, unless it is what it held at the call
+    /// (`Rec::reg_pre`), which an `\endgroup` may have brought back.
     fn bm_note_reg(&mut self, r: RegId) {
-        let known = self
-            .bm_with_rec(|rec| rec.gwritten.contains(&r.key()) || rec.kr_ids.contains(&r.key()))
-            .unwrap_or(true);
+        let known = ST.with(|s| {
+            let s = s.borrow();
+            s.rec.as_ref().is_none_or(|rec| {
+                rec.gwritten.contains(&r.key())
+                    || rec.kr_ids.contains(&r.key())
+                    || (rec.reg_pre.get(&r.key())).is_some_and(|v| !self.bm_reg_is(r, v))
+            })
+        });
         if known {
             return;
         }
@@ -3538,6 +3549,23 @@ impl Globals {
             rec.kr_ids.insert(r.key());
             rec.kr.push((r, v));
         });
+    }
+
+    /// The recording assigns register `r` in a group of its own, before the
+    /// change: if nothing read it yet, what it holds is not an input
+    /// (`bm_note_cs_write`, for control sequences).
+    fn bm_note_reg_write(&mut self, r: RegId) {
+        let known = self
+            .bm_with_rec(|rec| {
+                let k = r.key();
+                rec.gwritten.contains(&k) || rec.kr_ids.contains(&k) || rec.reg_pre.contains_key(&k)
+            })
+            .unwrap_or(true);
+        if known {
+            return;
+        }
+        let v = self.bm_reg_value(r);
+        self.bm_with_rec(|rec| rec.reg_pre.insert(r.key(), v));
     }
 
     /// `\count`-like register `n` of type `t` (`int_val` .. `tok_val`)
@@ -5000,6 +5028,7 @@ impl Globals {
             kr: vec![],
             kr_ids: HashSet::default(),
             gwritten: HashSet::default(),
+            reg_pre: HashMap::default(),
             line_read: false,
             job_read: false,
             names: vec![],
@@ -5840,10 +5869,9 @@ impl Globals {
         // the replay's own `eq_define` & co. treat whatever is there as the
         // normal path did. A control sequence's is kept aside, and a later
         // read that finds it again (brought back by an `\endgroup`) keys it
-        // then (`bm_note_cs`, BOX-MEMO.md §17). For a register: a global
-        // assignment makes later reads the call's own; a local one is
-        // undone when its group ends, and a later read then sees the old
-        // value, so that value is keyed now.
+        // then (`bm_note_cs`, BOX-MEMO.md §17). So is a register's
+        // (`bm_note_reg_write`); after a global assignment, or one at the
+        // call's level, later reads find the call's own value.
         if Self::bm_is_cs(p) {
             self.bm_note_cs_write(p, global || outer);
         } else if global || outer {
@@ -5851,7 +5879,7 @@ impl Globals {
                 self.bm_with_rec(|r| r.gwritten.insert(RegId::Eqtb(p).key()));
             }
         } else if Self::bm_is_register(p) {
-            self.bm_note_reg(RegId::Eqtb(p));
+            self.bm_note_reg_write(RegId::Eqtb(p));
         }
         if !self.bm_rec_on {
             return;
@@ -5905,7 +5933,7 @@ impl Globals {
         if global || outer {
             self.bm_with_rec(|r| r.gwritten.insert(RegId::Sa(t, n).key()));
         } else {
-            self.bm_note_reg(RegId::Sa(t, n));
+            self.bm_note_reg_write(RegId::Sa(t, n));
         }
         let v = if kind == 1 || kind == 3 {
             Val::Word(e)
