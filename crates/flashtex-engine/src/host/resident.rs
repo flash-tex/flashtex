@@ -1179,6 +1179,10 @@ impl Engine {
                 }
             };
             let compiled = matches!(req, Req::Compile { .. });
+            // (these are not what the user waits for: `sched::Work`)
+            if matches!(req, Req::ToolsDone { .. } | Req::Profile { .. }) {
+                crate::sched::set(crate::sched::Work::Fill);
+            }
             match req {
                 Req::Warm(done) => {
                     let _ = done.send(self.warm());
