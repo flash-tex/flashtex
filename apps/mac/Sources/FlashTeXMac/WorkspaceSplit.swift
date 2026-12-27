@@ -354,6 +354,8 @@ final class WorkspaceSplitViewController: ThinSplitViewController {
     /// The user asked for the sidebar in a window too narrow for it and both
     /// columns: it shows, and the preview goes behind its toggle.
     var sidebarForced = false { didSet { if sidebarForced != oldValue { arrange() } } }
+    /// View > Toggle Preview: off, the editor has the preview's width.
+    var previewWanted = true { didSet { if previewWanted != oldValue { arrange() } } }
     /// The sidebar gave its width to the preview, or has it back.
     var onSidebarYield: ((Bool) -> Void)?
     private var sidebarYields = false
@@ -391,7 +393,8 @@ final class WorkspaceSplitViewController: ThinSplitViewController {
         arranging = true
         defer { arranging = false }
         let divider = splitView.dividerThickness
-        let room = width - Self.twoColumns - divider // what editor and preview leave
+        let columns = previewWanted ? Self.twoColumns : DS.Layout.editorMinWidth
+        let room = width - columns - divider // what editor and preview leave
         let yields = sidebarWanted && !sidebarForced && room < DS.Layout.sidebarMinWidth
         let hidden = !sidebarWanted || yields
         let sidebar = sidebarItem.viewController.view
@@ -401,7 +404,7 @@ final class WorkspaceSplitViewController: ThinSplitViewController {
             asked = nil
         }
         let wanted = max(DS.Layout.sidebarMinWidth, min(sidebarWidth ?? min(DS.Layout.sidebarDefaultWidth, width / 4), room))
-        editorPreviewVC.setNarrow(width - (hidden ? 0 : wanted + divider) < Self.twoColumns)
+        editorPreviewVC.setNarrow(!previewWanted || width - (hidden ? 0 : wanted + divider) < columns)
         if !hidden, abs(sidebar.frame.width - wanted) > 0.5, asked?.width != wanted || asked?.window != width {
             asked = (wanted, width)
             splitView.setPosition(wanted, ofDividerAt: 0)
@@ -414,6 +417,40 @@ final class WorkspaceSplitViewController: ThinSplitViewController {
         if !sidebarItem.isCollapsed { sidebarWidth = sidebarItem.viewController.view.frame.width }
         asked = nil
         arrange()
+    }
+}
+
+// MARK: - showing and hiding the panels
+
+/// The sidebar's two sections, by the setting that shows each (every window shares it).
+enum SidebarSection: String {
+    case project = "FlashTeX.workspace.projectVisible"
+    case outline = "FlashTeX.workspace.outlineVisible"
+    var shownByDefault: Bool { self == .project }
+}
+
+extension ShellModel {
+    /// The rail's Project and Outline buttons, and View > Toggle Project and
+    /// Toggle Outline. A section the narrow window hid shows.
+    func toggleSidebar(_ section: SidebarSection) {
+        let on = UserDefaults.standard.object(forKey: section.rawValue) as? Bool ?? section.shownByDefault
+        let show = !on || sidebarYielded
+        UserDefaults.standard.set(show, forKey: section.rawValue)
+        sidebarForced = show && (sidebarYielded || sidebarForced)
+    }
+
+    /// View > Toggle Preview. In a window too narrow for both columns it
+    /// changes places with the editor.
+    func togglePreview() {
+        if previewHidden { previewHidden = false }
+        else if narrowLayout { narrowPreviewShown.toggle() }
+        else { previewHidden = true }
+    }
+
+    /// Shows the preview if it is hidden, however it was hidden.
+    func showPreview() {
+        if previewHidden { previewHidden = false }
+        else if narrowLayout, !narrowPreviewShown { narrowPreviewShown = true }
     }
 }
 
@@ -431,6 +468,7 @@ struct WorkspaceSplitPane: NSViewControllerRepresentable {
     /// update when they change) and pushed into the split tree here.
     var problemsVisible: Bool
     var narrowPreviewShown: Bool
+    var previewHidden: Bool
     var sidebarForced: Bool
 
     func makeNSViewController(context: Context) -> WorkspaceSplitViewController {
@@ -493,6 +531,7 @@ struct WorkspaceSplitPane: NSViewControllerRepresentable {
                 AnyView(WorkspaceSidebar(projectVisible: projectVisible, outlineVisible: outlineVisible)
                     .environment(model).environmentObject(nearby))
         }
+        vc.previewWanted = !previewHidden
         vc.sidebarForced = sidebarForced
         vc.sidebarWanted = projectVisible || outlineVisible
         vc.centerVC.setProblemsCollapsed(!problemsVisible)

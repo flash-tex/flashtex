@@ -100,6 +100,47 @@ final class NarrowLayoutTests: XCTestCase {
         XCTAssertEqual(width(columns.editorItem), width(columns.previewItem), accuracy: 2)
     }
 
+    /// View > Toggle Preview: the editor takes the preview's width, and
+    /// both share it evenly again afterwards.
+    func testHidingThePreviewGivesItsWidthToTheEditor() {
+        let vc = WorkspaceSplitViewController(sidebar: pane(), editor: pane(), preview: pane(), problems: pane())
+        let window = host(vc, width: 1392)
+        window.layoutIfNeeded()
+        let columns = vc.editorPreviewVC
+        vc.previewWanted = false
+        window.layoutIfNeeded()
+        XCTAssertTrue(columns.previewItem.isCollapsed)
+        XCTAssertFalse(columns.editorItem.isCollapsed)
+        XCTAssertFalse(vc.sidebarItem.isCollapsed)
+        vc.previewWanted = true
+        window.layoutIfNeeded()
+        XCTAssertFalse(columns.previewItem.isCollapsed)
+        XCTAssertEqual(width(columns.editorItem), width(columns.previewItem), accuracy: 2)
+    }
+
+    func testToggleBringsBackWhatTheNarrowWindowHid() {
+        let key = SidebarSection.project.rawValue, before = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(before, forKey: key) }
+        let model = ShellModel(startup: .untitledDocument, launchHooks: false)
+        UserDefaults.standard.set(true, forKey: key)
+        model.sidebarYielded = true
+        model.toggleSidebar(.project)
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: key), "switched on, only out of sight: it shows")
+        XCTAssertTrue(model.sidebarForced)
+        model.sidebarYielded = false
+        model.toggleSidebar(.project)
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: key))
+        XCTAssertFalse(model.sidebarForced)
+
+        model.togglePreview()
+        XCTAssertTrue(model.previewHidden)
+        model.showPreview()
+        XCTAssertFalse(model.previewHidden)
+        model.narrowLayout = true
+        model.togglePreview()
+        XCTAssertTrue(model.narrowPreviewShown && !model.previewHidden, "too narrow for both: they change places")
+    }
+
     /// Problems opens as tall as its rows need, never under its minimum.
     func testProblemsOpensAsTallAsItsRows() {
         let vc = WorkspaceSplitViewController(sidebar: pane(), editor: pane(), preview: pane(), problems: pane())

@@ -76,6 +76,8 @@ final class CommandTableTests: XCTestCase {
     struct WiredItem: Equatable {
         var title: String
         var menu: String
+        /// The menu, and the submenu that holds the item ("File > Export").
+        var path: String
         /// README spelling ("⌘⇧K") or nil when the item has no key equivalent.
         var shortcut: String?
     }
@@ -97,6 +99,7 @@ final class CommandTableTests: XCTestCase {
             var text = try String(contentsOf: Self.shellSources.appendingPathComponent(file), encoding: .utf8)
             if file != "FlashTeXMacApp.swift", let r = text.range(of: ": Commands {") { text = String(text[r.lowerBound...]) }
             var menu = "?"
+            var submenu: (title: String, end: String)?
             let lines = text.components(separatedBy: "\n")
             var i = 0
             while i < lines.count {
@@ -109,6 +112,9 @@ final class CommandTableTests: XCTestCase {
                 else if line.contains("CommandGroup(after: .sidebar)") || line.contains("CommandGroup(after: .toolbar)") { menu = "View" }
                 else if line.contains("CommandGroup(replacing: .help)") || line.contains("CommandGroup(after: .help)") { menu = "Help" }
                 else if line.contains(" Window(\"") || line.contains("WindowGroup(\"") { menu = "?" }
+                if let r = line.range(of: "Menu(\""), !line.contains("CommandMenu"), line.hasSuffix("{"), let q = line[r.upperBound...].firstIndex(of: "\"") {
+                    submenu = (String(line[r.upperBound..<q]), line.prefix { $0 == " " } + "}")
+                } else if line == submenu?.end { submenu = nil }
                 if let r = line.range(of: "Button(\""), let end = line.range(of: "\")", range: r.upperBound..<line.endIndex) {
                     let raw = String(line[r.upperBound..<end.lowerBound])
                     let title = raw.replacingOccurrences(of: "\\\\", with: "\\")
@@ -119,7 +125,7 @@ final class CommandTableTests: XCTestCase {
                         if let s = Self.spell(keyboardShortcutLine: lines[j]) { shortcut = s }
                         j += 1
                     }
-                    out.append(WiredItem(title: title, menu: menu, shortcut: shortcut))
+                    out.append(WiredItem(title: title, menu: menu, path: menu + (submenu.map { " > " + $0.title } ?? ""), shortcut: shortcut))
                 }
                 i += 1
             }
@@ -181,7 +187,7 @@ final class CommandTableTests: XCTestCase {
             if let key = w.shortcut {
                 XCTAssertEqual(e.shortcuts, [key], "\(e.command): shell key equivalent")
             } else {
-                XCTAssertEqual(e.shortcuts, ["\(w.menu) > \(item)"], "\(e.command): no key equivalent, so the README names the menu path")
+                XCTAssertEqual(e.shortcuts, ["\(w.path) > \(item)"], "\(e.command): no key equivalent, so the README names the menu path")
             }
             // "Requires" claims a .disabled() modifier and vice versa.
             let escaped = item.replacingOccurrences(of: "\\", with: "\\\\")
@@ -220,7 +226,7 @@ final class CommandTableTests: XCTestCase {
         }
         XCTAssertEqual(AccessibilityCommand.helpLines.count, AccessibilityCommand.allCases.count)
         XCTAssertEqual(AccessibilityCommand.nextDiagnostic.entry.helpLine,
-                       "Next diagnostic — ⌘⇧] (Navigate): Goes to the next diagnostic with a source in the active document (wrapping); refused if its span was edited since the compile. Requires a compile result.")
+                       "Next problem — ⌘' (Navigate): Goes to the next problem of the project in the Problems panel's order (wrapping), selects its row and says which of how many it is; problems without a place in the source are passed over. Requires a compile result.")
         XCTAssertEqual(AccessibilityCommand.completion.entry.shortcuts, ["Esc", "⌃Space"])
         XCTAssertEqual(AccessibilityCommand.helpLines, AccessibilityCommand.helpLines, "deterministic")
     }

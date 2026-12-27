@@ -295,7 +295,7 @@ struct ProjectSection: View {
         if !resolved.isEmpty {
             group = SidebarTree.Row(
                 id: "packages:group", icon: "shippingbox", iconColor: DS.Palette.textTertiary, title: "Packages", dimmed: true,
-                tooltip: "Packages resolved from local libraries and the package cache (File › Fetch Missing Packages…)",
+                tooltip: "Packages resolved from local libraries and the package cache (File › Project › Fetch Missing Packages…)",
                 accessibilityLabel: "Packages, \(resolved.count) resolved file\(resolved.count == 1 ? "" : "s")", selectable: false)
         }
         let packageItems: [ProjectFileTree.Item] = resolved.map { p in

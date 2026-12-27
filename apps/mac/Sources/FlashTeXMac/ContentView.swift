@@ -20,8 +20,8 @@ struct ContentView: View {
     @EnvironmentObject private var nearby: NearbyState
     /// Tool-window visibility (the rail toggles them). The Outline ships
     /// collapsed; the Project tree shows by default.
-    @AppStorage("FlashTeX.workspace.projectVisible") private var projectVisible = true
-    @AppStorage("FlashTeX.workspace.outlineVisible") private var outlineVisible = false
+    @AppStorage(SidebarSection.project.rawValue) private var projectVisible = true
+    @AppStorage(SidebarSection.outline.rawValue) private var outlineVisible = false
 
     var body: some View {
         let _ = ViewBodyProbe.note("ContentView") // KeystrokeInvalidationTests
@@ -32,7 +32,7 @@ struct ContentView: View {
             // occupy the transparent title bar).
             TitleBarRow()
             HStack(spacing: 0) {
-                ToolRail(projectVisible: $projectVisible, outlineVisible: $outlineVisible)
+                ToolRail(projectVisible: projectVisible, outlineVisible: outlineVisible)
                 // The structural splits are AppKit (WorkspaceSplit.swift):
                 // sidebar | editor | preview over the Problems panel, with
                 // real minimums, drag, persistence and the narrow-layout
@@ -42,6 +42,7 @@ struct ContentView: View {
                                    outlineVisible: outlineVisible,
                                    problemsVisible: model.problemsVisible,
                                    narrowPreviewShown: model.narrowPreviewShown,
+                                   previewHidden: model.previewHidden,
                                    sidebarForced: model.sidebarForced)
             }
             // The status bar spans the full width, rail included (VS Code),
@@ -60,7 +61,7 @@ struct ContentView: View {
         .alert("The mode was not changed", isPresented: Binding(get: { model.modeSwitchFailure != nil }, set: { if !$0 { model.modeSwitchFailure = nil } })) {
             Button("OK", role: .cancel) { model.modeSwitchFailure = nil }
         } message: { Text(model.modeSwitchFailure ?? "") } // ProjectMode.swift: a refused mode switch
-        .sheet(isPresented: Binding(get: { model.projectFonts.shown }, set: { model.projectFonts.shown = $0 })) { ProjectFontsSheet().environment(model) } // File > Project Fonts… (ProjectFonts.swift)
+        .sheet(isPresented: Binding(get: { model.projectFonts.shown }, set: { model.projectFonts.shown = $0 })) { ProjectFontsSheet().environment(model) } // File > Project > Project Fonts… (ProjectFonts.swift)
         .sheet(isPresented: Binding(get: { model.projectPackages.shown }, set: { model.projectPackages.shown = $0 })) { ProjectPackagesSheet().environment(model) } // the package consent sheet (ProjectPackages.swift)
         .alert(EngineV3Biber.consentText + ".", isPresented: Binding(get: { model.engineV3.biberConsentShown }, set: { model.engineV3.biberConsentShown = $0 })) { // biber with no TeX Live (EngineV3Bundle.swift)
             Button("Download") { model.engineV3.answerBiberConsent(true) }
@@ -92,16 +93,16 @@ private struct HideToolbarBackground: ViewModifier {
 /// real button with a spoken name and a shortcut in its tooltip.
 private struct ToolRail: View {
     @Environment(ShellModel.self) var model
-    @Binding var projectVisible: Bool
-    @Binding var outlineVisible: Bool
+    let projectVisible: Bool
+    let outlineVisible: Bool
 
     var body: some View {
         let _ = ViewBodyProbe.note("ToolRail") // KeystrokeInvalidationTests
         @Bindable var model = model
         VStack(spacing: DS.Space.s) {
-            RailButton(icon: "folder", label: "Project", isOn: sidebar($projectVisible),
+            RailButton(icon: "folder", label: "Project", isOn: sidebar(.project, projectVisible),
                        help: "Show or hide the project tree")
-            RailButton(icon: "list.bullet.indent", label: "Outline", isOn: sidebar($outlineVisible),
+            RailButton(icon: "list.bullet.indent", label: "Outline", isOn: sidebar(.outline, outlineVisible),
                        help: "Show or hide the outline of the active document")
             Spacer()
             RailButton(icon: "exclamationmark.triangle", label: "Problems", isOn: $model.problemsVisible,
@@ -117,12 +118,8 @@ private struct ToolRail: View {
 
     /// A sidebar section's button: off while the sidebar gave its width to
     /// the preview, and then pressing it shows the section anyway.
-    private func sidebar(_ visible: Binding<Bool>) -> Binding<Bool> {
-        Binding(get: { visible.wrappedValue && !model.sidebarYielded },
-                set: { on in
-                    visible.wrappedValue = on
-                    model.sidebarForced = on && (model.sidebarYielded || model.sidebarForced)
-                })
+    private func sidebar(_ section: SidebarSection, _ visible: Bool) -> Binding<Bool> {
+        Binding(get: { visible && !model.sidebarYielded }, set: { _ in model.toggleSidebar(section) })
     }
 }
 
@@ -327,7 +324,7 @@ private struct BridgeBar: View {
             }
             if model.latestConvertibleCapture?.state == .received {
                 Button("Convert") { model.convertLatestCapture() }.ideSecondary()
-                    .help("capture_convert for the latest received capture (Edit > Convert Capture)")
+                    .help("capture_convert for the latest received capture (File > Captures > Convert Capture)")
             }
         }
         .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.xxs)

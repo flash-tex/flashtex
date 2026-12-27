@@ -1,6 +1,6 @@
 import Foundation
 
-/// File › Export as Web Page or E-Book… as pure logic: `flashtex web`'s
+/// File › Export › Export as Web Page or E-Book… as pure logic: `flashtex web`'s
 /// command line and what it says of the file it wrote. Foundation only: the
 /// Mac's sheet (WebExportSheet.swift) runs the process; everything decided
 /// here is tested headlessly (Tests/EditorCoreCompareTests).

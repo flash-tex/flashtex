@@ -109,6 +109,8 @@ final class ShellModel {
     /// which column the narrow window shows.
     var narrowLayout = false
     var narrowPreviewShown = false
+    /// View > Toggle Preview hid the preview: the editor has its width.
+    var previewHidden = false
     /// The window's editor and preview columns (WorkspaceSplitPane), for `revealEditor()`.
     @ObservationIgnored weak var editorColumn: EditorPreviewSplitViewController?
     var problemsSeverityFilter: RuntimeV1.Severity?
@@ -185,6 +187,7 @@ final class ShellModel {
         didSet {
             if engineV3Enabled, !engineChoicePending, documentURL != oldValue, let at = engineV3OpenedAt { engineV3.projectChanged(model: self, openedAt: at) }
             if oldValue == nil, documentURL != nil { dropUntitledDraft() } // UntitledDrafts.swift: the buffer has a file now
+            if let documentURL, documentURL != oldValue { windows?.noteRecent(documentURL) } // File > Open Recent
         }
     }
     /// When `replaceProject` began (engine-v3 open → pixels timing).
@@ -1379,7 +1382,7 @@ final class ShellModel {
             return .refused("bridge capture")
         }
         guard var anchor else {
-            captureNote = "Pin an insertion point first (Edit > Pin Insertion Point)."; return .noAnchor
+            captureNote = "Pin an insertion point first (File > Captures > Pin Insertion Point)."; return .noAnchor
         }
         if let document = anchor.document {
             guard let path = editorDocumentIDs.path(of: document) else {

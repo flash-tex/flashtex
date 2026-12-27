@@ -33,7 +33,7 @@ text says so.
   Includes*, and the file's kind.
 - **Preview** (right): the rendered pages. The window's **title bar** holds
   Compile, the project's name, Export PDF and the Captures toggle; the
-  preview's zoom, *Dark Preview* and *Focus Preview on This Chapter* are in
+  preview's zoom, *Toggle Dark Preview* and *Focus Preview on This Chapter* are in
   the *View* menu.
 - Each project has its own window, named for its entry file and project
   folder (`main.tex — thesis`) in the *Window* menu, the tab bar of merged
@@ -78,7 +78,7 @@ without leaving the app, or open an existing `.tex` file.
    document and the include tree is in the sidebar, every member opened in a
    tab. If the folder already holds a template file, FlashTeX asks before
    replacing it; other files in the folder are never touched.
-2. **Add a file** with **New File…** (⌘N, the sidebar's **+** button, or
+2. **Add a file** with **New File…** (⌃⌘N, the sidebar's **+** button, or
    *New File…* in a project row's context menu). Type a name — subfolders are
    fine (`sections/results` becomes `sections/results.tex`); anything above
    the project root (`..`, absolute paths) is refused. With **Insert `\input`
@@ -146,11 +146,11 @@ without leaving the app, or open an existing `.tex` file.
   the entry, and every file under the manifest's `texinputs` directories,
   show in the Project tree as greyed rows with the class/style icon and are
   part of every compile, so the engine can read a project-local
-  `\usepackage{mystyle}`. Click one to open it. *File ›
+  `\usepackage{mystyle}`. Click one to open it. *File › Project ›
   Create flashtex.toml…* writes the commented manifest template next to
   the entry and opens it (coloured as plain text with comments). See
   [the project manifest](project-manifest.md).
-- **Project Fonts.** *File › Project Fonts…* (also in the command palette)
+- **Project Fonts.** *File › Project › Project Fonts…* (also in the command palette)
   sets the project's fonts globally — the manifest's `[fonts]` table — as
   four rows, Text, Math, Sans and Mono. Each row is a searchable picker over
   the families installed on the machine as the engine's own index finds
@@ -178,7 +178,7 @@ without leaving the app, or open an existing `.tex` file.
   compiled from the cache — never from the project — and appear under a
   dimmed *Packages* group in the Project tree
   with their source in the tooltip; they cannot be opened as project files.
-  *File › Fetch Missing Packages…* asks again about anything declined. A
+  *File › Project › Fetch Missing Packages…* asks again about anything declined. A
   package that ships only `.dtx`/`.ins` sources is unpacked with FlashTeX's
   docstrip after the fetch (the consent names the sources); one whose
   sources cannot be unpacked is reported as needing docstrip. See
@@ -516,7 +516,7 @@ editor's picture of the project, not just of the compile:
   compile loads it — and **Fetch X…**, which opens the package consent
   sheet for that name (nothing is fetched until you agree there; see
   *Fetch Missing Packages…*). Several names fold into one menu.
-- **New File…** (⌘N) accepts a `.sty` or `.cls` name and writes the same
+- **New File…** (⌃⌘N) accepts a `.sty` or `.cls` name and writes the same
   template (`\ProvidesClass` + `\LoadClass{article}` for a class); a new
   package is referenced from the caret with `\usepackage{name}` when the
   insert toggle is on, a class with nothing (the document's
@@ -607,7 +607,7 @@ when you save. Developer details:
   out yet — moves nothing. Short hops are animated; long jumps, and "Reduce
   motion", are instant. ⌘⇧J always scrolls to the caret at once, whether or
   not the preference above is even on.
-- **Dark preview** (*View › Dark Preview*): draws the pages dark on screen only
+- **Dark preview** (*View › Toggle Dark Preview*): draws the pages dark on screen only
   (ink lightness inverted, images kept); exports are unaffected. Its initial
   state follows the editor appearance preference.
 - **Stale pages**: while a compile is under way, pages it will change are
@@ -621,7 +621,7 @@ pdflatex prints them — grouped by identical message with a *Show: All /
 Errors / Warnings* filter. Each row shows the message, a plain-language
 explanation where one is known, TeX's help text, and an "N places" menu.
 
-- **Go to source**: click a row or press Return; ⌘⇧] / ⌘⇧[ step through
+- **Go to source**: click a row or press Return; ⌘' / ⌘⇧' step through
   diagnostics from the editor, ⌘⌥] / ⌘⌥[ step through the places of the
   selected group.
 - **Fix…** appears when there is a mechanical edit for that diagnostic (for
@@ -637,7 +637,7 @@ explanation where one is known, TeX's help text, and an "N places" menu.
 
 | Menu item | Shortcut | What it writes |
 |---|---|---|
-| **File › Export PDF…** | ⌘⇧E | The PDF pdflatex would write for the editor's text, from a full run of the engine (with the resident run's `.aux`, so references are resolved). It waits for bibtex/biber/makeindex to settle first. Progress and Cancel in the status bar; the file is written atomically |
+| **File › Export › Export PDF…** | ⌘⇧E | The PDF pdflatex would write for the editor's text, from a full run of the engine (with the resident run's `.aux`, so references are resolved). It waits for bibtex/biber/makeindex to settle first. Progress and Cancel in the status bar; the file is written atomically |
 | File › Print… | ⌘P | Not an export, but the same bytes: the PDF above, through the system print panel |
 
 There is one export route: the engine's. The export is the light-mode PDF
@@ -740,7 +740,7 @@ project or a Live Share session.
 
 ## An accessible PDF
 
-*File › Export Accessible PDF…* (also in the command palette) saves the paper
+*File › Export › Export Accessible PDF…* (also in the command palette) saves the paper
 as a *tagged* PDF, in which each heading, list, table, formula and picture is
 named as what it is, so that a screen reader can read it in order. Many
 universities, funders and public bodies ask for one, usually by the name of
@@ -771,7 +771,7 @@ untrusted project or a Live Share session.
 
 ## A web page or an e-book
 
-*File › Export as Web Page or E-Book…* (also in the command palette) saves the
+*File › Export › Export as Web Page or E-Book…* (also in the command palette) saves the
 paper, with your unsaved changes, as one file to read on a screen:
 
 - **a web page, as text that fits the screen**: easy to read on a phone, light
@@ -796,7 +796,7 @@ Share session.
 
 ## Packaging a paper for submission
 
-*File › Package for Submission…* (also in the command palette) saves the
+*File › Export › Package for Submission…* (also in the command palette) saves the
 paper's source as one archive, the way arXiv and journals ask for it. Choose
 a ZIP or a `.tar.gz`, and whether to **remove the comments** (anyone who
 downloads a paper's source can read them; your own files keep them), then
@@ -878,7 +878,7 @@ for Local Network permission once) and attaches the capture bridge; the two
 status pills at the top say so. The Mac also advertises at launch once a
 companion is paired, so the iPad reconnects without any click.
 
-1. **Pairing code…** opens the Nearby Companion window (*Edit › Nearby
+1. **Pairing code…** opens the Nearby Companion window (*File › Captures › Nearby
    Companion…*, ⌘⇧N) with a fresh 6-digit code valid for 120 s, shown as
    digits and as a QR code; *Copy code* copies the digits. Scan, type, or pick
    the Mac from the iPad's *Find nearby Macs* list and enter the code. The
@@ -887,7 +887,7 @@ companion is paired, so the iPad reconnects without any click.
 2. The insertion point is the caret — the caret as it is when you click
    **Insert at caret**, not where it was when the iPad connected. Keep typing,
    move around, relaunch the app: the capture still goes where the caret is.
-   *Edit › Pin Insertion Point* (⌘⌥P) is an explicit override that stays put;
+   *File › Captures › Pin Insertion Point* (⌘⌥P) is an explicit override that stays put;
    the inspector's destination line says "(caret)" or "(pinned)". If an edit
    removes the pinned spot, the row says so and offers **Insert at caret**.
 3. Every capture the iPad sends appears in the inspector immediately with its
@@ -980,7 +980,8 @@ not shared** each one left out and why.
 | FlashTeX › Check for Updates… | Installed vs newest GitHub release with its notes; *Download* opens the release page (nothing is installed by the app) |
 | ⌘O | Open LaTeX file… (becomes the entry document) |
 | ⌘⌥N | New Project… (folder, name, template; opens `main.tex` with its include tree) |
-| ⌘N | New File… (rooted `.tex` name; optional `\input` at the caret; also the sidebar's + and the project row's context menu) |
+| ⌘N | New Document: an untitled document in a window of its own |
+| ⌃⌘N | New File… (rooted `.tex` name; optional `\input` at the caret; also the sidebar's + and the project row's context menu) |
 | File › Rename… | Rename file: the active document gets another name (also *Rename…* in a row's context menu); file references are rewritten |
 | File › Move To… | Move file: the active document into another project folder (also *Move to…* in a row's context menu, or drag a row onto another row / the tree's empty space); file references are rewritten |
 | ⌘S / ⌘⇧S | Save / Save As… |
@@ -989,14 +990,14 @@ not shared** each one left out and why.
 | ⌘B | Compile now |
 | ⌘. | Stop compile |
 | ⌘⇧E | Export PDF… (the engine's PDF) |
-| File › Export Accessible PDF… | A tagged PDF for screen readers, and what is left for you to add (see *An accessible PDF*) |
-| File › Export as Web Page or E-Book… | The paper to read on a phone, an e-reader or in a browser (see *A web page or an e-book*) |
+| File › Export › Export Accessible PDF… | A tagged PDF for screen readers, and what is left for you to add (see *An accessible PDF*) |
+| File › Export › Export as Web Page or E-Book… | The paper to read on a phone, an e-reader or in a browser (see *A web page or an e-book*) |
 | ⌘P | Print… (the same bytes) |
 | ⌃⌘P | Present: the PDF as slides (see *Presenting slides*) |
 | File › Compare With… | The editor's text against the last commit, another commit, or another file or folder, the changes listed beside the marked PDF (see *Comparing with an earlier version*) |
 | File › Version History… | Earlier saved versions of this file, what changed since, and restoring one (see *Going back to an earlier version*) |
 | File › Check Before Submitting… | What TeX does not say before a paper goes out: words twice, notes left in, figures never mentioned, fonts not embedded (see *Checking a paper before submitting it*) |
-| File › Package for Submission… | The paper's source as an archive for arXiv or a journal (see *Packaging a paper for submission*) |
+| File › Export › Package for Submission… | The paper's source as an archive for arXiv or a journal (see *Packaging a paper for submission*) |
 | ⌘Z | Undo (including an applied fix or capture insertion) |
 | Esc / ⌃Space | Open the completion list explicitly (it also opens on its own — see below) |
 | ↑ ↓ / Tab or Return / Esc | While the list is open: choose / insert / close |
@@ -1019,8 +1020,10 @@ not shared** each one left out and why.
 | ⌃⌘B | Edit table… (the table around the caret as a grid; a new table when there is none) |
 | ⌘⇧R | Rename symbol (`\label` key or user command across the open documents and the include tree; a citation key across the project's files) |
 | ⌃⌘C | Add citation… (a DOI, arXiv link or BibTeX entry from the clipboard: looked up, added to the project's `.bib`, `\cite{key}` at the caret) |
-| ⌘⇧] / ⌘⇧[ | Next / previous diagnostic |
+| ⌘⇧] / ⌘⇧[ | Next / previous tab |
+| ⌘' / ⌘⇧' | Next / previous problem of the project |
 | ⌘⌥] / ⌘⌥[ | Next / previous occurrence within the selected Problems group |
+| View › Toggle Project / Toggle Outline / Toggle Preview | Show or hide the project tree, the outline or the preview |
 | ⌘⇧M | Toggle Problems panel |
 | ⌘⌥C | Copy diagnostics as text |
 | ⌘⇧J | Reveal caret in preview |
@@ -1030,7 +1033,7 @@ not shared** each one left out and why.
 | ⌘⌥= / ⌘⌥- / ⌘⌥0 | Editor font size larger / smaller / reset (13 pt) |
 | ⌘⇧N | Nearby Companion… (pairing, captures) |
 | ⌘⌥P | Pin insertion point (capture destination) |
-| Edit › Open Capture Proposal… | Open a capture proposal file (review sheet; Return approves) |
+| File › Captures › Open Capture Proposal… | Open a capture proposal file (review sheet; Return approves) |
 | ⌘⇧I | Toggle the Captures inspector (iPad captures, proposals, Insert at caret) |
 | ⌘⇧U | Submit sample capture… (PNG/JPEG through the bridge) |
 | ⌘⌥G | Convert the latest received capture |

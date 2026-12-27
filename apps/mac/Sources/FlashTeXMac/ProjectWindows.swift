@@ -17,6 +17,33 @@ import FlashTeXProtocol
 // window the menus act on when no project window is key (`frontmost`), and
 // what the app reopens at its next launch (`restorable`).
 
+/// The system's recent documents, which the Dock's menu shows too.
+struct RecentDocuments {
+    var note: @MainActor (URL) -> Void
+    var urls: @MainActor () -> [URL]
+    var clear: @MainActor () -> Void
+
+    static let system = RecentDocuments(note: { NSDocumentController.shared.noteNewRecentDocumentURL($0) },
+                                        urls: { NSDocumentController.shared.recentDocumentURLs },
+                                        clear: { NSDocumentController.shared.clearRecentDocuments(nil) })
+}
+
+/// File > Open Recent.
+struct OpenRecentMenu: View {
+    let windows: ProjectWindows
+    let model: ShellModel
+
+    var body: some View {
+        Menu("Open Recent") {
+            ForEach(windows.recentDocuments, id: \.self) { url in
+                Button(ShellModel.windowTitle(for: url)) { windows.open(url, from: model) }
+            }
+            Divider()
+            Button("Clear Menu") { windows.clearRecents() }.disabled(windows.recentDocuments.isEmpty)
+        }
+    }
+}
+
 /// One project window's identity: the value of the app's `WindowGroup`.
 struct ProjectWindowID: Hashable, Codable, Sendable {
     var id = UUID()
@@ -37,7 +64,7 @@ extension FocusedValues {
 final class ProjectWindows {
     /// The app's windows (the App, AppDelegate and the menu commands);
     /// tests make their own.
-    static let shared = ProjectWindows(defaults: EngineV3.underTest ? nil : .standard)
+    static let shared = ProjectWindows(defaults: EngineV3.underTest ? nil : .standard, recents: EngineV3.underTest ? nil : .system)
 
     final class Entry {
         let id: ProjectWindowID
@@ -73,7 +100,29 @@ final class ProjectWindows {
     /// Where the restore list is kept (`restoreKey`); nil keeps none (tests).
     @ObservationIgnored let defaults: UserDefaults?
 
-    init(defaults: UserDefaults? = nil) { self.defaults = defaults }
+    /// The system's list of recent documents; nil keeps none (tests).
+    @ObservationIgnored let recents: RecentDocuments?
+    /// File > Open Recent. Changes only as a document opens or the menu is cleared.
+    private(set) var recentDocuments: [URL] = []
+
+    init(defaults: UserDefaults? = nil, recents: RecentDocuments? = nil) { self.defaults = defaults; self.recents = recents }
+
+    /// A document opened, or was saved under a new name.
+    func noteRecent(_ url: URL) {
+        recents?.note(url)
+        readRecents()
+    }
+
+    func clearRecents() {
+        recents?.clear()
+        readRecents()
+    }
+
+    /// Reads the system's list (also at launch).
+    func readRecents() {
+        guard let urls = recents?.urls(), urls != recentDocuments else { return }
+        recentDocuments = urls
+    }
 
     // MARK: the front window compiles first
 
@@ -283,12 +332,19 @@ final class ProjectWindows {
         saveRestorable()
     }
 
-    /// File › New Window: an untitled document in a window of its own. The
+    /// File › New Document: an untitled document in a window of its own. The
     /// id to show (`openWindow(value:)`).
     func newWindow() -> ProjectWindowID {
         let id = ProjectWindowID()
         adopt(makeModel(false), id: id)
         return id
+    }
+
+    /// Shows a new document if no project window is open; false: one is.
+    func reopenWithDocument() -> Bool {
+        guard entries.isEmpty, let showWindow else { return false }
+        showWindow(newWindow())
+        return true
     }
 
     /// The windows, the most recently key first.

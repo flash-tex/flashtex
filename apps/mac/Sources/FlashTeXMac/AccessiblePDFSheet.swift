@@ -4,7 +4,7 @@ import Observation
 import SwiftUI
 import FlashTeXEditorCore
 
-/// File › Export Accessible PDF… (also in the command palette): the paper
+/// File › Export › Export Accessible PDF… (also in the command palette): the paper
 /// as a tagged PDF, which a screen reader can read in order, written by
 /// `flashtex accessible` (the command line, Contents/Helpers/flashtex), and
 /// what is left for its author to do: descriptions of the pictures, a
@@ -243,7 +243,7 @@ extension ShellModel {
         return state
     }
 
-    /// File › Export Accessible PDF…: needs a saved document.
+    /// File › Export › Export Accessible PDF…: needs a saved document.
     var accessiblePDFAvailable: Bool { documentURL != nil }
 
     func exportAccessiblePDF() {

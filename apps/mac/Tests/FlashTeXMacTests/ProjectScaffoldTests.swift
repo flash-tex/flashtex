@@ -461,7 +461,7 @@ final class ProjectScaffoldTests: XCTestCase {
 
     func testNewProjectAndNewFileAreCommandsWithNonCollidingShortcuts() {
         XCTAssertEqual(AccessibilityCommand.newProject.entry.shortcuts, ["⌘⌥N"])
-        XCTAssertEqual(AccessibilityCommand.newFile.entry.shortcuts, ["⌘N"])
+        XCTAssertEqual(AccessibilityCommand.newFile.entry.shortcuts, ["⌃⌘N"])
         XCTAssertEqual(AccessibilityCommand.nearbyCompanion.entry.shortcuts, ["⌘⇧N"], "Nearby keeps ⌘⇧N")
         XCTAssertTrue(CommandPaletteModel.isRunnable(.newProject) && CommandPaletteModel.isRunnable(.newFile))
         XCTAssertEqual(CommandPaletteModel.rows(matching: "new project").first?.id, .newProject)

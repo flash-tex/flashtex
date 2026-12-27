@@ -446,10 +446,19 @@ extension ShellModel {
     func revealCaretInPreview() {
         // The narrow layout shows one column: the preview comes forward to
         // show the caret (it did nothing visible behind the editor, #2579).
-        if narrowLayout, !narrowPreviewShown { narrowPreviewShown = true }
+        showPreview()
         caretFollow.note(.explicit)
         // The pane scrolls to and flashes the target (EngineV3Preview.swift).
         if engineV3CaretTarget() == nil { navigationNote = "The caret maps to no glyph in the preview (a comment, the preamble, or not typeset yet)." }
+    }
+}
+
+extension ShellModel {
+    /// Shows the next (previous) tab, wrapping.
+    func stepTab(forward: Bool) {
+        let paths = documents.map(\.path)
+        guard paths.count > 1, let i = paths.firstIndex(of: activePath) else { return }
+        _ = project.switchDocument(to: paths[(i + (forward ? 1 : paths.count - 1)) % paths.count])
     }
 }
 
@@ -463,8 +472,14 @@ struct NavigationCommands: Commands {
 
     var body: some Commands {
         CommandMenu("Navigate") {
+            Button("Next Tab") { model.stepTab(forward: true) }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+            Button("Previous Tab") { model.stepTab(forward: false) }
+                .keyboardShortcut("[", modifiers: [.command, .shift])
+            Divider()
             Button("Go to Line…") { model.presentGoToLine() }
                 .keyboardShortcut("l", modifiers: [.command])
+                .disabled(model.sheetIsOpen)
             Button("Go to Matching \\begin/\\end or \\label/\\ref") { model.goToMatching() }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
             // Editor navigation lane (ShellModel+EditorNavigation.swift / EditorNavigation.swift).
@@ -472,6 +487,7 @@ struct NavigationCommands: Commands {
                 .keyboardShortcut("j", modifiers: [.command, .control])
             Button("Go to Symbol…") { model.editorNavigation.symbolPickerShown = true }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
+                .disabled(model.sheetIsOpen)
             Divider()
             Button("Select Environment") { model.selectEnvironment() }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
@@ -484,11 +500,12 @@ struct NavigationCommands: Commands {
                 .disabled(model.sheetIsOpen)
                 .keyboardShortcut("r", modifiers: [.command, .shift])
             Divider()
-            Button("Next Diagnostic") { model.goToDiagnostic(forward: true) }
-                .keyboardShortcut("]", modifiers: [.command, .shift])
+            // Xcode's keys for the next and previous issue.
+            Button("Next Problem") { model.stepProblem(forward: true, panel: model.problemsPanel) }
+                .keyboardShortcut("'", modifiers: [.command])
                 .disabled(model.toolbarProblemCount == 0) // change-only mirror: a per-compile diagnostics read here re-evaluates the App scene (FlashTeXMacApp.commands)
-            Button("Previous Diagnostic") { model.goToDiagnostic(forward: false) }
-                .keyboardShortcut("[", modifiers: [.command, .shift])
+            Button("Previous Problem") { model.stepProblem(forward: false, panel: model.problemsPanel) }
+                .keyboardShortcut("'", modifiers: [.command, .shift])
                 .disabled(model.toolbarProblemCount == 0) // change-only mirror: a per-compile diagnostics read here re-evaluates the App scene (FlashTeXMacApp.commands)
             Button("Next Occurrence") { if let p = diagnosticsPanel { model.stepOccurrence(forward: true, panel: p) } }
                 .keyboardShortcut("]", modifiers: [.command, .option])

@@ -21,6 +21,12 @@ final class CloseTabTests: XCTestCase {
         XCTAssertEqual(m.documents.map(\.path), ["main.tex", "ch1.tex"])
         XCTAssertEqual(m.activePath, "ch1.tex")
 
+        // Next and Previous Tab, wrapping.
+        for (forward, path) in [(true, "main.tex"), (true, "ch1.tex"), (false, "main.tex"), (false, "ch1.tex")] {
+            m.stepTab(forward: forward)
+            XCTAssertEqual(m.activePath, path)
+        }
+
         XCTAssertTrue(m.closeActiveTab(), "⌘W is taken: the tab closes, not the window")
         let deadline = Date().addingTimeInterval(5)
         while m.documents.count > 1, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }

@@ -1,6 +1,6 @@
 import Foundation
 
-/// File › Package for Submission… as pure logic: `flashtex pack`'s command
+/// File › Export › Package for Submission… as pure logic: `flashtex pack`'s command
 /// line and reading its answer (one JSON object on stdout, stage lines and
 /// warnings on stderr). Foundation only: the Mac's sheet
 /// (PackageSubmission.swift) runs the process; everything decided here is

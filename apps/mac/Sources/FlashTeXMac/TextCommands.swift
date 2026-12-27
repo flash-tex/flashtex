@@ -34,10 +34,10 @@ extension AccessibilityCommand {
              .exportPDF, .exportAccessiblePDF, .exportWebPage, .printDocument, .printSource, .compareWith, .versionHistory,
              .checkBeforeSubmitting, .packageForSubmission,
              .pinInsertionPoint, .openCaptureProposal, .submitSampleCapture, .convertCapture, .nearbyCompanion,
-             .commandPalette, .toggleProblems, .toggleCaptures, .present,
+             .commandPalette, .toggleProject, .toggleOutline, .togglePreview, .toggleDarkPreview, .toggleProblems, .toggleCaptures, .present,
              .zoomIn, .zoomOut, .actualSize, .fitWidth, .fitPage, .increaseEditorFontSize, .decreaseEditorFontSize, .resetEditorFontSize,
              .signatureHelp, .toggleVimKeybindings, .fold, .unfold, .foldAll, .unfoldAll,
-             .goToMatching, .nextDiagnostic, .previousDiagnostic, .nextOccurrence, .previousOccurrence, .copyDiagnosticsAsText,
+             .nextTab, .previousTab, .goToMatching, .nextDiagnostic, .previousDiagnostic, .nextOccurrence, .previousOccurrence, .copyDiagnosticsAsText,
              .revealCaretInPreview, .goToDefinition, .goToSymbol, .goToLine, .selectEnvironment, .selectPreviewItemSource,
              .accessibilityHelp,
              .find, .findAndReplace, .findInProject, .findNext, .findPrevious, .useSelectionForFind, .jumpToSelection:
