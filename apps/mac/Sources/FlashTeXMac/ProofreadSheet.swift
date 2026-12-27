@@ -216,7 +216,7 @@ struct FindingPlaces {
                 model.revealLine(line, in: path, note: finding.message)
             }
         } else if let page = finding.page {
-            if model.narrowLayout, !model.narrowPreviewShown { model.narrowPreviewShown = true }
+            model.showPreview()
             model.caretFollow.show(CaretFollow.Target(page: page - 1, rect: CGRect(x: 0, y: 0, width: 1, height: 12)))
             model.navigationNote = "Page \(page): \(finding.message)"
         }

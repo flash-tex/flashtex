@@ -28,10 +28,11 @@ struct PreviewV3Pane: View {
         // Two children that each read their own state: a compile changes the
         // status line (and the stale count) on every keystroke, which must not
         // re-run the scroll view's update, and a caret-follow request or a
-        // zoom must not re-evaluate the status HUD (P5-KEYSTROKE-MAIN).
+        // zoom must not re-evaluate the notice (P5-KEYSTROKE-MAIN).
         ZStack(alignment: .bottomLeading) {
             PreviewV3Scroll()
-            PreviewV3StatusHUD()
+            PreviewBlankState()
+            PreviewV3Notice()
         }
         .onAppear { model.engineV3.start(model: model) }
     }
@@ -48,70 +49,158 @@ struct PreviewV3Scroll: View {
     }
 }
 
-/// The status line over the pages (PreviewV3Pane): trust, phase, errors, tools.
-private struct PreviewV3StatusHUD: View {
+/// What the pane says instead of pages when there are none to show: the
+/// first compile failed, or the engine is not running. Never a blank pane.
+struct PreviewBlankState: View {
     @Environment(ShellModel.self) var model
+    @Environment(\.colorScheme) private var colorScheme
+
+    enum Reason: Equatable {
+        case engineStopped(String)
+        /// `place`: where its error is ("Line 12"); nil when TeX named none.
+        case failed(file: String, error: String?, place: String?)
+    }
+
+    static func reason(phase: EngineV3Session.Phase, summary: CompileSummary) -> Reason? {
+        guard !summary.hasPages else { return nil }
+        if case .failed(let why) = phase { return .engineStopped(why) }
+        guard summary.state == .failed else { return nil }
+        let place = summary.mainError.flatMap { error in
+            error.path.map { path in
+                let file = (path as NSString).lastPathComponent == summary.mainFile ? nil : path
+                let line = error.line.map { "Line \($0)" }
+                return [file, line].compactMap { $0 }.joined(separator: ", ")
+            }
+        }
+        return .failed(file: summary.mainFile, error: summary.mainError?.message, place: place.map { $0.isEmpty ? summary.mainFile : $0 })
+    }
+
+    var body: some View {
+        // Pages on screen: nothing else is read, so nothing else redraws this.
+        if !model.chrome.hasResult, let reason = Self.reason(phase: model.engineV3.phase, summary: model.compileSummary) {
+            message(reason)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.colorScheme, model.darkPreview ? .dark : colorScheme) // readable on the dark preview's ground
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("preview.blank")
+        }
+    }
+
+    @ViewBuilder private func message(_ reason: Reason) -> some View {
+        switch reason {
+        case .engineStopped(let why):
+            ContentUnavailableView {
+                Label("The preview isn\u{2019}t running", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(why).textSelection(.enabled)
+            } actions: {
+                Button("Try Again") { model.compileCommand() }.ideSecondary()
+            }
+        case .failed(let file, let error, let place):
+            ContentUnavailableView {
+                Label("Couldn\u{2019}t typeset \(file)", systemImage: "xmark.octagon")
+            } description: {
+                Text(error ?? "TeX stopped without naming a problem. Its log may say why.").textSelection(.enabled)
+            } actions: {
+                if let place {
+                    Button("Go to \(place)") { model.goToMainError() }.ideDefault()
+                } else {
+                    Button("Open TeX Log") { model.engineV3.showTeXLog() }.ideSecondary()
+                }
+            }
+        }
+    }
+}
+
+/// A compile that ended without a result (Stop Compile, the stall bound, the
+/// host refusing it), which no Problems row says; nil otherwise.
+enum PreviewCompileEnd {
+    @MainActor static func text(_ session: EngineV3Session) -> String? {
+        guard !session.compiling else { return nil }
+        let note = session.statusNote
+        if note == EngineV3Session.userStoppedNote { return "The compile was stopped. Press \u{2318}B to compile again." }
+        if note.hasPrefix("stopped · ") { return session.firstError ?? note }
+        return note.hasPrefix("error: ") ? note : nil
+    }
+}
+
+/// The box over the pages' corner, only while there is something to do or
+/// wait for: trust, the engine starting, a long compile and its Stop, a
+/// stopped engine. How the compile went is the Problems panel's.
+private struct PreviewV3Notice: View {
+    @Environment(ShellModel.self) var model
+
+    /// The engine's phase as the box shows it; nil: nothing to say.
+    private enum Wait: Equatable { case starting(Date), long, stopped(String), ended(String) }
+
+    private func wait(_ session: EngineV3Session) -> Wait? {
+        switch session.phase {
+        case .idle: return nil
+        case .starting(let since): return .starting(since)
+        case .ready:
+            if session.compileRunningLong { return .long }
+            return PreviewCompileEnd.text(session).map(Wait.ended)
+        case .failed(let why): return model.chrome.hasResult ? .stopped(why) : nil // with no pages, PreviewBlankState says it
+        }
+    }
 
     var body: some View {
         let session = model.engineV3
-        VStack(alignment: .leading, spacing: 2) {
-            if !session.projectTrusted {
-                // Owner decision 9A: a downloaded project runs no shell commands until trusted.
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.shield")
-                    Text("This project came from another computer\(session.trustOtherCount > 0 ? ", with \(session.trustOtherCount) other downloaded file\(session.trustOtherCount == 1 ? "" : "s") in its folder that it can read" : ""), so it compiles with shell escape off and reads only its own folder, the TeX tree and the system fonts. Trust \(session.trustOtherCount > 0 ? "them" : "it") to compile as pdflatex does.")
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("Trust This Project") { session.trustProject() }
-                        .accessibilityIdentifier("engine-v3.trust")
-                }
-                .padding(.bottom, 4)
-            }
-            switch session.phase {
-            case .idle:
-                Text("Engine v3 preview: idle")
-            case .starting(let since):
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    TimelineView(.periodic(from: since, by: 0.5)) { ctx in
-                        Text("\(session.environmentNote) \(Int(ctx.date.timeIntervalSince(since)))s")
+        let wait = wait(session)
+        if !session.projectTrusted || wait != nil || model.previewDebugStatus {
+            VStack(alignment: .leading, spacing: DS.Space.xs) {
+                if !session.projectTrusted {
+                    // Owner decision 9A: a downloaded project runs no shell commands until trusted.
+                    HStack(spacing: DS.Space.m) {
+                        Image(systemName: "exclamationmark.shield")
+                        Text("This project came from another computer\(session.trustOtherCount > 0 ? ", with \(session.trustOtherCount) other downloaded file\(session.trustOtherCount == 1 ? "" : "s") in its folder that it can read" : ""), so it compiles with shell escape off and reads only its own folder, the TeX tree and the system fonts. Trust \(session.trustOtherCount > 0 ? "them" : "it") to compile as pdflatex does.")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Trust This Project") { session.trustProject() }
+                            .accessibilityIdentifier("engine-v3.trust")
                     }
                 }
-            case .ready:
-                Text(session.statusNote.isEmpty ? "Compiling \(session.mainFile)…" : "\(session.mainFile) · \(session.statusNote)")
-                if session.compileRunningLong {
-                    // A compile that runs long can always be ended (gap A15).
-                    HStack(spacing: 6) {
+                switch wait {
+                case .starting(let since):
+                    HStack(spacing: DS.Space.s) {
                         ProgressView().controlSize(.small)
-                        Text("Compiling…")
+                        TimelineView(.periodic(from: since, by: 0.5)) { ctx in
+                            Text("\(session.bundleProgressNote ?? session.environmentNote) \(Int(ctx.date.timeIntervalSince(since)))s")
+                        }
+                    }
+                case .long:
+                    // A compile that runs long can always be ended (gap A15).
+                    HStack(spacing: DS.Space.s) {
+                        ProgressView().controlSize(.small)
+                        Text("Compiling\u{2026}")
                         Button("Stop Compile") { session.stopCompile() }
                             .accessibilityIdentifier("engine-v3.stop-compile")
                     }
+                case .stopped(let why):
+                    HStack(spacing: DS.Space.m) {
+                        Text(why).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        Button("Try Again") { model.compileCommand() }
+                    }
+                case .ended(let note):
+                    Text(note).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                case nil:
+                    EmptyView()
                 }
-                if let e = session.firstError {
-                    Text(e).foregroundStyle(DS.Colors.severityError).lineLimit(3).textSelection(.enabled)
+                if model.previewDebugStatus {
+                    // The v2 pane's debug strip, as v3 has it (gap C25): host,
+                    // compiles, pages, latency and the environment note.
+                    if !session.statusNote.isEmpty { Text("\(session.mainFile) · \(session.statusNote)") }
+                    Text(session.debugLine)
+                        .foregroundStyle(DS.Colors.textSecondary).lineLimit(2).textSelection(.enabled)
+                        .accessibilityIdentifier("engine-v3.debug-status")
                 }
-                if session.errorCount + session.warningCount > 0 {
-                    Text("\(session.errorCount) error\(session.errorCount == 1 ? "" : "s"), \(session.warningCount) warning\(session.warningCount == 1 ? "" : "s")")
-                }
-                if let t = session.toolNote { // bibtex, biber, makeindex (protocol 3.2)
-                    Text(t).lineLimit(2)
-                }
-            case .failed(let why):
-                Text(why).foregroundStyle(DS.Colors.severityError)
             }
-            if model.previewDebugStatus {
-                // The v2 pane's debug strip, as v3 has it (gap C25): host,
-                // compiles, pages, latency and the environment note.
-                Text(session.debugLine)
-                    .foregroundStyle(DS.Colors.textSecondary).lineLimit(2).textSelection(.enabled)
-                    .accessibilityIdentifier("engine-v3.debug-status")
-            }
+            .font(DS.Fonts.secondary)
+            .controlSize(.small)
+            .padding(DS.Space.m)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DS.Radius.panel))
+            .padding(DS.Space.m)
+            .accessibilityElement(children: .contain)
         }
-        .font(.caption)
-        .padding(6)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
-        .padding(8)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -489,16 +578,17 @@ final class EngineV3PageView: NSView {
         dimTimer = t
     }
 
+    /// An old page: a little faded, still easy to read.
+    static let staleOpacity: Float = 0.75
+
     private func setStaleLook(_ stale: Bool) {
         showsStaleLook = stale
-        guard (layer?.opacity ?? 1) != (stale ? 0.45 : 1) || (layer?.borderWidth ?? 0) != (stale ? 2 : 0) else { return }
+        guard (layer?.opacity ?? 1) != (stale ? Self.staleOpacity : 1) else { return }
         // No implicit animation: a fresh page shows at full opacity in the
         // frame that carries it, not over the default 0.25 s fade.
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        layer?.opacity = stale ? 0.45 : 1
-        layer?.borderWidth = stale ? 2 : 0
-        layer?.borderColor = stale ? NSColor.systemOrange.cgColor : nil
+        layer?.opacity = stale ? Self.staleOpacity : 1
     }
 
     deinit { dimTimer?.invalidate() }

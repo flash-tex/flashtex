@@ -4,7 +4,7 @@ import Observation
 import SwiftUI
 import FlashTeXProtocol
 
-/// File › Project Fonts… (also in the command palette): the project's
+/// File › Project › Project Fonts… (also in the command palette): the project's
 /// `[fonts]` table (docs/user/project-manifest.md, proposal
 /// docs/proposals/packages-fonts-manifest.md §2.4 — "set font settings
 /// globally") as four rows, Text, Math, Sans and Mono, each a searchable

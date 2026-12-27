@@ -208,12 +208,12 @@ private struct NarrowPreviewToggle: View {
     @State private var hovering = false
 
     var body: some View {
-        Toggle(isOn: Binding(get: { model.narrowPreviewShown }, set: { model.narrowPreviewShown = $0 })) {
+        Toggle(isOn: Binding(get: { model.narrowPreviewShown }, set: { _ in model.togglePreview() })) {
             IconButtonLabel(icon: "doc.richtext", on: model.narrowPreviewShown, hovering: hovering)
         }
         .toggleStyle(.button).buttonStyle(PressableStyle())
         .onHover { hovering = $0 }
-        .help("Show the preview (the window is too narrow for editor and preview side by side)")
+        .help(model.previewHidden ? "Show the preview" : "Show the preview (the window is too narrow for editor and preview side by side)")
         .accessibilityLabel("Show preview")
     }
 }

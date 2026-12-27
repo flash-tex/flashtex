@@ -22,7 +22,7 @@ Source and full engineering notes: `apps/ios/README.md`.
 | Mac | FlashTeX for Mac ([install](README.md#quick-start-5-minutes)), on the same Wi-Fi network as the iPad |
 | iPad | An iPad whose iOS version is supported by the Xcode you build with (the project is generated for iOS 17+; Xcode 26 was used for the recorded builds). iPad only — the target does not build for iPhone. |
 | Build tools | Xcode with an iOS platform installed, a free or paid Apple ID (a *Personal Team* works), Python 3 for the project generator |
-| Conversion | On the Mac: the capture bridge attached (*Edit › Attach Capture Bridge*) and an xAI (Grok) API key in Preferences — see [Capture conversion](gui.md#capture-conversion-the-only-model-backed-feature) |
+| Conversion | On the Mac: the capture bridge attached (*File › Captures › Turn On Conversion*) and an xAI (Grok) API key in Preferences — see [Capture conversion](gui.md#capture-conversion-the-only-model-backed-feature) |
 
 There is no App Store or TestFlight build. You install it from source with
 Xcode, exactly like any personal-team iOS project.
@@ -136,7 +136,7 @@ new code and pair again.
 ## Sending a capture
 
 1. On the Mac, put the caret where the result should go. That is the
-   destination: when the iPad asks, the Mac pins the caret for it. (*Edit ›
+   destination: when the iPad asks, the Mac pins the caret for it. (*File › Captures ›
    Pin Insertion Point*, ⌘⌥P, still works as an explicit override; the
    Captures inspector says "(caret)" or "(pinned)".) The iPad's Capture
    screen shows the destination path and revision.

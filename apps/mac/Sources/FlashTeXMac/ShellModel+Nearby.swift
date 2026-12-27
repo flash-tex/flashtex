@@ -224,7 +224,7 @@ extension ShellModel: CaptureSink, DestinationProvider {
     /// of its own. And the app has one capture bridge, not
     /// one per window: while another window's session claims the store, a
     /// second bridge would only exit with `store_in_use` and relaunch three
-    /// times, so this window attaches none (Edit > Attach Capture Bridge
+    /// times, so this window attaches none (File > Captures > Turn On Conversion
     /// still can).
     func prepareCaptureInbox() {
         guard captureInboxVisible else { return }
@@ -268,7 +268,7 @@ extension ShellModel: CaptureSink, DestinationProvider {
         }
         if nearbyInbox.received.contains(where: { $0.captureId == captureId }) {
             return .success(.init(captureId: captureId, state: .received, durable: false,
-                                  note: "in the Mac's in-memory inbox; attach a capture bridge on the Mac (Edit > Attach Capture Bridge) to convert it"))
+                                  note: "in the Mac's in-memory inbox; attach a capture bridge on the Mac (File > Captures > Turn On Conversion) to convert it"))
         }
         return .failure(.init(code: "unknown_capture", message: "capture \(captureId) is not known to this Mac"))
     }
@@ -301,7 +301,7 @@ extension ShellModel: CaptureSink, DestinationProvider {
             return .init(captureId: captureId, state: .proposalReady, durable: true, latex: latex,
                          note: local?.note ?? "proposal awaiting review on the Mac")
         }
-        return .init(captureId: captureId, state: .journaled, durable: true, note: local?.note ?? "journaled by the bridge; not converted yet (Edit > Convert Capture on the Mac)")
+        return .init(captureId: captureId, state: .journaled, durable: true, note: local?.note ?? "journaled by the bridge; not converted yet (File > Captures > Convert Capture on the Mac)")
     }
 
     // MARK: nearby-v1 `capture_insert` (additive)
