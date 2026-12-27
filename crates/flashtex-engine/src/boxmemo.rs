@@ -835,6 +835,25 @@ fn moved_ops(
     Some(out)
 }
 
+/// Whether two operations define the same macro but for its digits.
+fn same_but_digits(a: &Op, b: &Op) -> bool {
+    let (Op::Def { v: x, .. }, Op::Def { v: y, .. }) = (a, b) else {
+        return false;
+    };
+    let (Val::FreshList(l) | Val::Shared(_, l), Val::FreshList(m) | Val::Shared(_, m)) = (x, y)
+    else {
+        return false;
+    };
+    let digit = |t: &i32| crate::regshift::is_digit(*t);
+    let same =
+        l.len() == m.len() && (l.iter().zip(m.iter())).all(|(t, u)| t == u || digit(t) && digit(u));
+    let mut c = b.clone();
+    if let Op::Def { v, .. } = &mut c {
+        *v = x.clone();
+    }
+    same && same_op(a, &c)
+}
+
 /// Whether `(t, e)` is a meaning that [`Meaning::AnyMacro`] stands for.
 fn any_macro(t: i32, e: i32) -> bool {
     (CALL..k::outer_call).contains(&t) && e != 0
@@ -8108,8 +8127,13 @@ impl Globals {
                 .flatten()
                 .collect();
             for (j, (a, b)) in e.ops.iter().zip(&rec.ops).enumerate() {
-                let a = moved.get(&j).unwrap_or(a);
-                if !same_op(a, b) {
+                let (a, inner) = match moved.get(&j) {
+                    Some(m) => (m, false),
+                    None => (a, !rec.moved.is_empty()),
+                };
+                // (a moved entry's macros that the call does not leave keep
+                // the recording's digits: nothing reads them)
+                if !same_op(a, b) && !(inner && same_but_digits(a, b)) {
                     diffs.push(format!("op {j}: recorded {a:?} normal path {b:?}"));
                     break;
                 }

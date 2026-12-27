@@ -479,6 +479,11 @@ pub fn ndigits(v: i32) -> i32 {
 }
 
 /// `other_char` token of decimal digit `d`.
+/// Whether `t` is a digit's token, as `\the` makes it.
+pub fn is_digit(t: i32) -> bool {
+    (digit_token(0)..=digit_token(9)).contains(&t)
+}
+
 fn digit_token(d: i32) -> i32 {
     other_char * 256 + b'0' as i32 + d
 }
