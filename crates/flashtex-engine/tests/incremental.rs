@@ -150,8 +150,15 @@ impl Host {
     fn cmd(&mut self, c: &str) -> String {
         writeln!(self.stdin, "{c}").unwrap();
         self.stdin.flush().unwrap();
+        // (what a document's command prints is on the host's output too:
+        // bibtex's "I couldn't open file name" was taken for the answer, and
+        // the PDF compared while the compile still wrote it)
         let mut line = String::new();
-        self.stdout.read_line(&mut line).unwrap();
+        while !line.starts_with('{') {
+            line.clear();
+            let n = self.stdout.read_line(&mut line).unwrap();
+            assert!(n > 0, "{c}: the host is gone");
+        }
         assert!(!line.contains("\"error\""), "{c}: {line}");
         line
     }
@@ -14134,7 +14141,6 @@ fn attending_before_a_barrier_changes_nothing() {
         ("none", ""),
         ("time", "Time \\the\\pdfelapsedtime.\n\n"),
         ("clock", "\\ifnum\\pdfelapsedtime<0 Never.\\fi\n\n"),
-        // (one that prints nothing: the host's answers are on its output too)
         (
             "command",
             "\\immediate\\write18{kpsewhich no-such-file.xyz}\n\n",
