@@ -6802,6 +6802,21 @@ pub fn is_user_file(path: &str) -> bool {
         .is_some_and(|d| std::path::Path::new(path).starts_with(d))
 }
 
+/// Whether an incremental journal keeps what `path` held: the user's files,
+/// and the files in the output directory wherever it is (the app's is an
+/// absolute path outside the project). What a run reads there is what the
+/// pass before wrote; without its old content a change to it is an edit at
+/// no known place, and a run past a barrier never converges again
+/// (`crate::incr`, RECONVERGE).
+pub fn keeps_content(path: &str) -> bool {
+    is_user_file(path)
+        || with_run(|r| {
+            r.output_directory
+                .as_deref()
+                .is_some_and(|d| std::path::Path::new(path).starts_with(d))
+        })
+}
+
 /// A lookup the run made: the name, and the file it found or `None`. A
 /// file that did not exist then and exists now changes the run as surely
 /// as a changed file does.
@@ -7032,6 +7047,15 @@ pub fn record_reads(on: bool) -> Option<ReadLog> {
 /// A copy of the read-set recorded so far.
 pub fn reads_so_far() -> Option<ReadLog> {
     READS.with(|r| r.borrow().clone())
+}
+
+/// The reads recorded so far from the `from`th on, each given to `f`.
+pub fn with_reads(from: usize, mut f: impl FnMut(&FileRead)) {
+    READS.with(|r| {
+        if let Some(log) = r.borrow().as_ref() {
+            log.files.iter().skip(from).for_each(&mut f);
+        }
+    });
 }
 
 /// Whether a read-set is being recorded (`record_reads`).
@@ -7290,7 +7314,7 @@ fn note_file_timed(path: &str) {
             .unwrap_or_default();
         // A file whose bytes are kept is read whole; any other (the format,
         // the font map, TeX Live's files) only hashed, through a buffer.
-        let (hash, content) = if log.keep_content && is_user_file(path) {
+        let (hash, content) = if log.keep_content && keeps_content(path) {
             let data = read_logical(path).ok();
             let hash = data
                 .as_deref()
@@ -7355,7 +7379,7 @@ fn note_close(path: &str, consumed: u64) {
     READS.with(|r| {
         let mut b = r.borrow_mut();
         let Some(log) = b.as_mut() else { return };
-        if !log.keep_content || !is_user_file(path) {
+        if !log.keep_content || !keeps_content(path) {
             return;
         }
         let Some(first) = log.files.iter().find(|f| f.path == path) else {
