@@ -902,11 +902,13 @@ final class EngineV3PagesView: NSView {
     }
 
     /// What a key does while the pane has focus.
-    enum KeyAction: Equatable { case page(PreviewPageStep), scroll(CGFloat), pass, ignore }
+    /// (`scroll`: down by points; `sideways`: right by points; `screen`: down by so many panefuls.)
+    enum KeyAction: Equatable { case page(PreviewPageStep), scroll(CGFloat), sideways(CGFloat), screen(CGFloat), pass, ignore }
 
-    /// Page Up/Down step pages; the arrows scroll a line; Tab, Escape and
-    /// any key with ⌘ or ⌃ go on up the responder chain (focus moves, menu
-    /// keys); any other key is dropped without the system beep.
+    /// Page Up/Down step pages; the arrows scroll a line; Space and
+    /// Shift-Space a paneful, as in Preview; Home and End go to the ends;
+    /// Tab, Escape and any key with ⌘ or ⌃ go on up the responder chain
+    /// (focus moves, menu keys); any other key is dropped without the system beep.
     static func keyAction(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> KeyAction {
         if !modifiers.intersection([.command, .control]).isEmpty { return .pass }
         switch keyCode {
@@ -914,6 +916,11 @@ final class EngineV3PagesView: NSView {
         case 116: return .page(.up) // Page Up
         case 125: return .scroll(40) // down arrow
         case 126: return .scroll(-40) // up arrow
+        case 124: return .sideways(40) // right arrow
+        case 123: return .sideways(-40) // left arrow
+        case 49: return .screen(modifiers.contains(.shift) ? -1 : 1) // Space
+        case 119: return .scroll(.infinity) // End
+        case 115: return .scroll(-.infinity) // Home
         case 48, 53: return .pass // Tab, Escape
         default: return .ignore
         }
@@ -922,15 +929,21 @@ final class EngineV3PagesView: NSView {
     override func keyDown(with event: NSEvent) {
         switch Self.keyAction(keyCode: event.keyCode, modifiers: event.modifierFlags) {
         case .page(let step): pageStep(step)
-        case .scroll(let dy):
-            guard let scroll = enclosingScrollView else { return }
-            let clip = scroll.contentView
-            let y = min(max(0, clip.bounds.minY + dy), max(0, bounds.height - clip.bounds.height))
-            clip.scroll(to: CGPoint(x: clip.bounds.minX, y: y))
-            scroll.reflectScrolledClipView(clip)
+        case .scroll(let dy): scroll(dx: 0, dy: dy)
+        case .sideways(let dx): scroll(dx: dx, dy: 0)
+        // (A line stays in view, to read on from.)
+        case .screen(let n): scroll(dx: 0, dy: n * max(40, (enclosingScrollView?.contentView.bounds.height ?? 0) - 40))
         case .pass: super.keyDown(with: event)
         case .ignore: break
         }
+    }
+
+    private func scroll(dx: CGFloat, dy: CGFloat) {
+        guard let scroll = enclosingScrollView else { return }
+        let clip = scroll.contentView
+        clip.scroll(to: CGPoint(x: min(max(0, clip.bounds.minX + dx), max(0, bounds.width - clip.bounds.width)),
+                                y: min(max(0, clip.bounds.minY + dy), max(0, bounds.height - clip.bounds.height))))
+        scroll.reflectScrolledClipView(clip)
     }
 
     /// v2's `PreviewPageStep` over this pane's frames: down goes to the next
