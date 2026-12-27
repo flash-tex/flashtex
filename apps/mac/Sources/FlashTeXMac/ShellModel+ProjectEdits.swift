@@ -45,8 +45,9 @@ struct ProjectEditOutcome: Equatable {
 
 extension ShellModel {
     /// Applies `plans` (see the type comment for the routes and refusals).
-    /// `actionName` is the Edit menu's undo title in each open document.
-    func applyProjectEdits(_ plans: [ProjectSearch.FileEdits], actionName: String) async -> ProjectEditOutcome {
+    /// `actionName` is the Edit menu's undo title in each open document;
+    /// undoing the edit there also undoes `move`.
+    func applyProjectEdits(_ plans: [ProjectSearch.FileEdits], actionName: String, move: FileMove? = nil) async -> ProjectEditOutcome {
         var out = ProjectEditOutcome()
         if !liveShare.canEdit {
             out.skipped = plans.map { "\($0.path) (a Live Share viewer cannot edit)" }
@@ -72,7 +73,7 @@ extension ShellModel {
                 out.skipped.append("\(plan.path) (could not be opened)")
                 continue
             }
-            if let why = editOpenDocument(plan, actionName: actionName) {
+            if let why = editOpenDocument(plan, actionName: actionName, move: move) {
                 out.skipped.append("\(plan.path) (\(why))")
                 continue
             }
