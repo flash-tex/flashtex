@@ -709,6 +709,8 @@ pub struct FontCatalog {
     /// identity the kept catalog was checked against): a file rewritten in
     /// place since no longer holds what the catalog says it does (#2504).
     stamps: std::collections::HashMap<PathBuf, Stamp>,
+    /// [`FontCatalog::stamps_hash`], made once: asked for at every key.
+    hash: std::sync::OnceLock<[u64; 2]>,
 }
 
 impl FontCatalog {
@@ -758,7 +760,11 @@ impl FontCatalog {
             }
             faces.extend(read);
         }
-        let c = FontCatalog { faces, stamps };
+        let c = FontCatalog {
+            faces,
+            stamps,
+            hash: Default::default(),
+        };
         if fc {
             c.fc_list_ordered()
         } else {
@@ -801,7 +807,11 @@ impl FontCatalog {
             }
             faces.extend(read);
         }
-        let c = FontCatalog { faces, stamps };
+        let c = FontCatalog {
+            faces,
+            stamps,
+            hash: Default::default(),
+        };
         if fc {
             c.fc_list_ordered()
         } else {
@@ -818,6 +828,7 @@ impl FontCatalog {
         FontCatalog {
             faces,
             stamps: self.stamps,
+            hash: Default::default(),
         }
     }
 
@@ -895,6 +906,7 @@ impl FontCatalog {
     /// installed ones).
     pub fn with_faces(mut self, faces: Vec<CatalogFace>) -> FontCatalog {
         self.faces.extend(faces);
+        self.hash = Default::default();
         self
     }
 
@@ -912,6 +924,7 @@ impl FontCatalog {
         FontCatalog {
             faces,
             stamps: Default::default(),
+            hash: Default::default(),
         }
     }
 
@@ -939,12 +952,14 @@ impl FontCatalog {
     /// catalogs made from the same files as they were, in this process or
     /// another (#2504).
     pub fn stamps_hash(&self) -> [u64; 2] {
-        let mut seen = std::collections::BTreeMap::new();
-        for f in &self.faces {
-            seen.entry(&f.path)
-                .or_insert_with(|| self.stamps.get(&f.path));
-        }
-        flashtex_engine::persist::hash128(format!("{seen:?}").as_bytes())
+        *self.hash.get_or_init(|| {
+            let mut seen = std::collections::BTreeMap::new();
+            for f in &self.faces {
+                seen.entry(&f.path)
+                    .or_insert_with(|| self.stamps.get(&f.path));
+            }
+            flashtex_engine::persist::hash128(format!("{seen:?}").as_bytes())
+        })
     }
 
     pub fn faces(&self) -> &[CatalogFace] {
