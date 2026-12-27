@@ -220,6 +220,11 @@ extension ProjectWindows {
         if isEntryOpen(url) { return open(url, from: nil) }
         struct Found: Sendable { var project: Result<ProjectOnDisk, ProjectManifest.Failure>; var member: String? }
         let asker = reusableWindow ?? frontmost ?? placeholder
+        let places = entries.map { (model: $0.model, token: $0.model.navigationToken, revision: $0.model.editorRevision) }
+        /// Typed there, or went to another tab, since it was asked for: its window comes forward as it is.
+        func staysPut(_ model: ShellModel) -> Bool {
+            places.contains { $0.model === model && ($0.token != model.navigationToken || $0.revision != model.editorRevision) }
+        }
         let found: Found? = await asker.fileWork.run("Opening \(url.lastPathComponent)…", helper: asker.files.helperCommand) { wait in
             var isDirectory: ObjCBool = false
             if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
@@ -233,9 +238,13 @@ extension ProjectWindows {
             return nil
         }
         // A project's window can have the file open already, as a chapter.
-        if window(showing: url) != nil { return open(url, from: nil) }
+        if let (entry, path) = window(showing: url) { return staysPut(entry.model) ? bringForward(entry, path: path) : open(url, from: nil) }
         switch found.project {
         case .success(let ready):
+            if let (entry, path) = window(showing: ready.url), staysPut(entry.model) {
+                if let member = found.member { _ = await entry.model.project.openDocument(member) } // a tab of its own, not shown
+                return bringForward(entry, path: path)
+            }
             let opened = open(ready.url, from: reusableWindow, ready: ready)
             if case .failed = opened.result { FlashTeXLog.write("open from outside: not opened: \(lastOpenFailure ?? "")") }
             if let member = found.member, let model = opened.model { showMember(member, in: model) }
@@ -260,10 +269,16 @@ extension ProjectWindows {
             if model.activePath != member { _ = model.project.switchDocument(to: member) }
             return
         }
+        model.navigationToken &+= 1
+        let token = model.navigationToken, revision = model.editorRevision
         Task { @MainActor [weak model] in
             guard let model else { return }
             switch await model.project.openDocument(member) {
-            case .opened, .alreadyOpen: if model.activePath != member { _ = model.project.switchDocument(to: member) }
+            // (Typed or went elsewhere while it was read: it is open, and you stay there.)
+            case .opened, .alreadyOpen:
+                if model.activePath != member, model.navigationToken == token, model.editorRevision == revision {
+                    _ = model.project.switchDocument(to: member)
+                }
             case .refused(let why): FlashTeXLog.write("open from outside: \(member) not shown: \(why)")
             }
         }

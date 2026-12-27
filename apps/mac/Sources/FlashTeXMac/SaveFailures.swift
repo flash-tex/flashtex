@@ -105,6 +105,23 @@ struct SaveFailureBanner: View {
             .accessibilityIdentifier("editor.save-failed")
             // Said once when it appears: it is not where VoiceOver reads.
             .task(id: headline) { AccessibilityNotification.Announcement(headline + " " + first.why).post() }
+        } else if let failed = model.files.failedSaveAs {
+            let headline = Self.headline([failed.name]), detail = failed.why + " Your text is still open here."
+            EditorNotice(icon: "xmark.octagon.fill", iconColor: DS.Colors.severityError) {
+                Text(headline).font(DS.Fonts.secondary.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } actions: {
+                Button("Save As…") { model.saveAsAfterFailure(failed.member ?? model.project.entryPath) }
+                    .ideDefault()
+                Button("Dismiss") { model.files.failedSaveAs = nil }
+                    .ideSecondary()
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(headline + " " + detail)
+            .accessibilityIdentifier("editor.save-as-failed")
+            .task(id: failed) { AccessibilityNotification.Announcement(headline + " " + detail).post() }
         }
     }
 }

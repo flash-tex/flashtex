@@ -97,6 +97,23 @@ final class FileWorkTests: XCTestCase {
         XCTAssertEqual(first.activePath, "one.tex")
     }
 
+    /// The chapter opens as a tab, but the keys go on into the file they were going into.
+    func testAChapterFromFinderDoesNotTakeYouAwayFromTyping() async throws {
+        let main = try write("main.tex", "\\documentclass{article}\n\\begin{document}\n\\input{one}\n\\end{document}\n")
+        let chapter = try write("one.tex", "Chapter one.\n")
+        let (windows, first) = makeWindows()
+        first.files.policy = helper()
+        XCTAssertEqual(windows.open(main, from: first).result, .openedHere)
+        windows.showMember("one.tex", in: first)
+        first.updateActiveText(first.activeText + "% typed\n") // before the read has answered
+        for _ in 0 ..< 500 where !first.project.isOpen("one.tex") { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(first.project.isOpen("one.tex"))
+        XCTAssertEqual(first.activePath, "main.tex")
+        // Asked for again with nothing typed meanwhile: shown.
+        await windows.openExternalWhenRead(chapter)
+        XCTAssertEqual(first.activePath, "one.tex")
+    }
+
     func testAFileAskedForTwiceOpensOnce() async throws {
         let main = try write("main.tex", "Main.\n")
         _ = try write("one.tex", "Chapter one.\n")
@@ -150,5 +167,19 @@ final class FileWorkTests: XCTestCase {
         XCTAssertEqual(model.activeText, "Only here.\n")
         XCTAssertTrue(model.isDirty)
         XCTAssertFalse(model.fileWork.isSavingAs)
+    }
+
+    func testAFailedSaveAsStaysInSight() async throws {
+        let model = ShellModel(startup: .untitledDocument, launchHooks: false)
+        model.files.policy = helper("--mode", "exit")
+        model.updateActiveText("Only here.\n")
+        await model.saveAsOrSayWhyNot(nil, to: dir.appendingPathComponent("paper.tex"))
+        XCTAssertEqual(model.files.failedSaveAs?.name, "paper.tex")
+        XCTAssertNil(model.documentURL)
+        XCTAssertEqual(model.activeText, "Only here.\n")
+        // The next Save As that works takes it away.
+        model.files.policy = helper()
+        await model.saveAsOrSayWhyNot(nil, to: dir.appendingPathComponent("paper.tex"))
+        XCTAssertNil(model.files.failedSaveAs)
     }
 }
