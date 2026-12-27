@@ -210,17 +210,17 @@ final class ProjectDocumentsTests: XCTestCase {
             guard case .unresolvable = d.state else { return XCTFail("\(d.reference.argument) must be unresolvable: \(d.state)") }
         }
         guard found.count == 5 else { return XCTFail("expected five discovered includes, got \(found.count)") }
-        XCTAssertEqual(found[0].state, .unresolvable("path escapes the project root via '..'"))
+        XCTAssertEqual(found[0].state, .unresolvable("that is outside the project folder"))
         XCTAssertEqual(found[1].state, .unresolvable("link.tex is a symbolic link"))
         XCTAssertEqual(found[2].state, .unresolvable("no such file under the project root"))
-        XCTAssertEqual(found[3].state, .unresolvable("path must be project-relative, not absolute"))
+        XCTAssertEqual(found[3].state, .unresolvable("a path here starts in the project folder, not with / or ~"))
         XCTAssertEqual(found[4].state, .unresolvable("argument needs macro expansion"))
         let r7 = await model.project.openDiscoveredIncludes()
         XCTAssertEqual(r7, [])
         XCTAssertEqual(model.documents.map(\.path), ["main.tex"])
         // Direct opens by path apply the same rules.
         let r8 = await model.project.openDocument("../outside.tex")
-        XCTAssertEqual(r8, .refused("../outside.tex: path escapes the project root via '..'"))
+        XCTAssertEqual(r8, .refused("../outside.tex: that is outside the project folder"))
         let r9 = await model.project.openDocument("link.tex")
         XCTAssertEqual(r9, .refused("cannot open link.tex: link.tex is a symbolic link"))
         XCTAssertEqual(model.documents.count, 1)

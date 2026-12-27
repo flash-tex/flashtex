@@ -347,7 +347,7 @@ struct CitationRenameSheet: View {
     var body: some View {
         @Bindable var state = model.citationRename
         VStack(alignment: .leading, spacing: DS.Space.m) {
-            Text("Rename citation key \(state.oldKey)").font(.headline)
+            Text("Rename Citation Key \(state.oldKey)").font(.title2.bold()).lineLimit(2).truncationMode(.middle)
             TextField("New key", text: $state.newKey)
                 .textFieldStyle(.roundedBorder).font(.body.monospaced())
                 .focused($focused)

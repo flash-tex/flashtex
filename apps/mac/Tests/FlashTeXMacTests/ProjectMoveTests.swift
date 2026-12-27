@@ -154,8 +154,8 @@ final class ProjectMoveTests: XCTestCase {
         XCTAssertEqual(MoveTarget.resolve(path: "sections/a.tex", intoFolder: "sections/a.tex"), .failure(.ontoSelf))
         XCTAssertEqual(MoveTarget.resolve(path: "sections/a.tex", intoFolder: "sections/a.tex/deeper"), .failure(.intoDescendant))
         XCTAssertEqual(MoveTarget.resolve(path: "sections/main.tex", intoFolder: ""), .failure(.isEntry))
-        XCTAssertEqual(MoveTarget.resolve(path: "sections/a.tex", intoFolder: "../out"), .failure(.invalid("path escapes the project root via '..'")))
-        XCTAssertEqual(MoveTarget.resolve(path: "sections/a.tex", intoFolder: "/abs"), .failure(.invalid("path must be project-relative, not absolute")))
+        XCTAssertEqual(MoveTarget.resolve(path: "sections/a.tex", intoFolder: "../out"), .failure(.invalid("that is outside the project folder")))
+        XCTAssertEqual(MoveTarget.resolve(path: "sections/a.tex", intoFolder: "/abs"), .failure(.invalid("a path here starts in the project folder, not with / or ~")))
     }
 
     func testProjectTreeRowsMapToDragSourcesAndDropFolders() {
@@ -194,7 +194,7 @@ final class ProjectMoveTests: XCTestCase {
         m.updateActiveText("A.\n")
         await expect(m.project.moveDocument("sections/a.tex", intoFolder: "sections"), .refused("cannot move sections/a.tex: it is already in that folder"))
         await expect(m.project.moveDocument("sections/a.tex", intoFolder: "sections/a.tex/x"), .refused("cannot move sections/a.tex: cannot move a file into a folder under it"))
-        await expect(m.project.moveDocument("sections/a.tex", intoFolder: "../out"), .refused("cannot move sections/a.tex: path escapes the project root via '..'"))
+        await expect(m.project.moveDocument("sections/a.tex", intoFolder: "../out"), .refused("cannot move sections/a.tex: that is outside the project folder"))
         try FileManager.default.createDirectory(at: root.appendingPathComponent("chapters"), withIntermediateDirectories: true)
         try "taken".write(to: root.appendingPathComponent("chapters/a.tex"), atomically: true, encoding: .utf8)
         await expect(m.project.moveDocument("sections/a.tex", intoFolder: "chapters"), .refused("cannot move sections/a.tex: chapters/a.tex already exists"))
