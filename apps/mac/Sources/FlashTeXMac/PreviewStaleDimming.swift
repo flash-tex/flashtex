@@ -6,7 +6,11 @@ import SwiftUI
 /// flashed during normal typing; it may be disabled, and when on it appears
 /// only once a page has stayed stale for `delay`).
 ///
-/// Only the look changes: `EngineV3PageView.axStale`, the session's stale set
+/// Stale means "this page still shows old text", nothing else: a page the
+/// newest compile has sent is not stale while later passes run on
+/// (`EngineV3Session.stale`).
+///
+/// Only the look waits: `EngineV3PageView.axStale`, the session's stale set
 /// and the status bar's "N stale" count report the true state at once.
 enum PreviewStaleDimming {
     static let key = "FlashTeX.Preview.dimStalePages"
