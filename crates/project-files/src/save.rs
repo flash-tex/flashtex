@@ -824,6 +824,14 @@ impl ProjectLock<'_> {
         if !force {
             check_expected(path, expected, before.as_ref())?;
         }
+        // The rename below needs only the directory, so a file marked
+        // read-only is refused here, `force` included.
+        if before.is_some() && sys::is_read_only_at(&dir, name) {
+            return Err(SaveError::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the file is read-only",
+            )));
+        }
 
         // Step 3: temp write.
         let temp_name = temp_name(name)?;
