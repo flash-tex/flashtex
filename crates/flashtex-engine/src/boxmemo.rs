@@ -10488,11 +10488,14 @@ impl Globals {
         for n in crate::diag::notes_from(n0) {
             let mut n = (*n).clone();
             // (the key holds the span's first line from `loc` on, and no
-            // place where a macro was defined: a package's stays)
+            // place where a macro was defined: a package's stays, and so
+            // does one in the span's other lines)
             let in_key = n.pos.as_ref().is_some_and(|p| p.line > line0);
             let defs = n.frames.iter().filter_map(|f| f.def.as_ref());
+            let file = n.pos.as_ref().map(|p| &p.file);
             let stays = |p: &crate::diag::Pos| {
-                p.file.first() == Some(&b'/') && p.file.windows(6).any(|w| w == b"/texmf")
+                (Some(&p.file) == file && (line0 + 1..=self.line).contains(&p.line))
+                    || p.file.first() == Some(&b'/') && p.file.windows(6).any(|w| w == b"/texmf")
             };
             if !in_key || !defs.into_iter().all(stays) || n.at < c0 {
                 return None;

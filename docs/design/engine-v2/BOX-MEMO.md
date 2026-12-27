@@ -3218,3 +3218,24 @@ keyed the same way: a box made at the place of the call then must be made there 
 its file has the file and the column in its key, and keeps its places as they are.
 
 Test: `a_macros_picture_put_back_has_the_place_of_its_call` (tests/host_incremental.rs).
+
+## 34. Pictures that read a data file (2026-12-27)
+
+pgfplots reads a table with `\openin`, `\read` and `\ifeof`, and writes "PGFPlots: reading {file}" to the
+log with `\immediate\write-1`. All four were refused, so a plot of a `.csv` was drawn again at every key.
+
+- **The streams.** A span may use input streams if all 16 are closed when it first does, and at its end
+  (`Rec::files`); an offer of its entry needs them closed too. So what it does to them leaves nothing
+  behind, and `\read` takes lines only from files the span opened itself.
+- **The files are part of the key**: each `\openin`'s name, and what the file held, byte for byte, or that
+  it was not found. An offer looks each up again and reads it. A file the run writes before the picture
+  thus counts by what it holds at that point. A span whose files hold more than 1 MB together is refused.
+- **A replay opens them again** (`Op::OpenIn`), as `scan_file_name` and `open_or_close_in` do: the name's
+  strings are made in the same order, and the run's record of what it read has the file.
+- **`\immediate\write` that only prints** (stream 16, 17, or one with no file open, which the key then
+  holds) is part of what the span printed (§32). To an open file, or 18, it is refused, as is every other
+  `\immediate`.
+- A note of such a print may name a macro the span's own lines define.
+
+Tests: `a_picture_that_reads_a_data_file_is_keyed_by_what_it_holds` (tests/boxmemo.rs),
+`a_picture_that_reads_data_is_put_back_while_the_data_stays` (tests/host_incremental.rs).
