@@ -149,7 +149,7 @@ final class EngineV3AttendTests: XCTestCase {
         let first = await kinds(1)
         XCTAssertEqual(first, [DL3.Kind.compile])
         for i in 0 ..< 3 { s.handle(.page(EngineV3GlyphIndexTests.page(i, spanBase: UInt32(i + 1) * 10_000), compileID: 1, timing: .init(), image: nil)) }
-        s.attend.moved(s, by: nil)
+        s.handle(.done(.object(["id": .int(1), "status": .string("ok"), "pages": .int(3)]), compileID: 1)) // opened: the caret's place
         let place = await kinds(2)
         XCTAssertEqual(place.last, DL3.Kind.attend)
         s.compileNow(model: model) // no text: the host keeps the place
