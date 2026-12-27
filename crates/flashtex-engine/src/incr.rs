@@ -819,6 +819,9 @@ struct Obs {
     /// than the interval. Stopping later than asked changes nothing the
     /// engine computes.
     protect_edit: bool,
+    /// Whether it may go on for `SETTLE_PAGES` after that
+    /// (`Session::vain_from`).
+    settle: bool,
     /// The edit the run is protected to (`Session::set_focus`: where the
     /// user typed last): its file (`system::out_key`) and the byte it is at.
     /// `None` (a compile no key asked for): to the first changed page.
@@ -5108,12 +5111,13 @@ impl Obs {
     /// The page typed on is out, after a long way to it (`SETTLE_PAGES`):
     /// the run may still converge before newer work stops it.
     fn settling(&self) -> bool {
-        self.protect_edit
-            && self.converge
-            && self.long_way()
-            && self
-                .shown
-                .is_some_and(|n| self.new_pages.len() < n + SETTLE_PAGES)
+        self.settle && self.protect_edit && self.long_way() && !self.settled_in_vain()
+    }
+
+    /// The run has had its `SETTLE_PAGES` after the page typed on.
+    fn settled_in_vain(&self) -> bool {
+        self.shown
+            .is_none_or(|n| self.new_pages.len() >= n + SETTLE_PAGES)
     }
 
     /// Protect the run to the page typed on at `focus`. `old`: the old
@@ -5375,6 +5379,11 @@ pub struct Session {
     painted: Option<Painted>,
     /// `set_protect_edit` (default on).
     protect_edit: bool,
+    /// The pages before the restart point from which a key's run went
+    /// `SETTLE_PAGES` on after the page typed on and did not converge (every
+    /// later page changes): the runs from there no longer do, until one
+    /// converges. They made each key wait for those pages.
+    vain_from: Option<usize>,
     /// `set_focus`.
     focus: Option<(String, u64)>,
     /// `awaiting`.
@@ -5680,6 +5689,7 @@ impl Session {
             cancel: None,
             painted: None,
             protect_edit: true,
+            vain_from: None,
             focus: None,
             awaiting: Default::default(),
             complete_reads: None,
@@ -10289,6 +10299,7 @@ impl Session {
             hist: None,
             preempt_after_s0: false,
             protect_edit: false,
+            settle: self.opts.converge && self.vain_from != Some(base),
             focus: None,
             awaiting: self.awaiting.clone(),
             focus_opens: 0,
@@ -11628,6 +11639,10 @@ impl Session {
         };
         if status == STOPPED && obs.converged.is_none() {
             // Paused at the requested page, or preempted.
+            let tried = obs.settle && obs.protect_edit && obs.long_way() && obs.shown.is_some();
+            if tried && obs.settled_in_vain() {
+                self.vain_from = Some(obs.base);
+            }
             rep.status = status;
             rep.paused = true;
             rep.preempted = obs.preempted;
@@ -11975,6 +11990,9 @@ impl Session {
             // or not the end below is stopped.
             if obs.base <= self.reemit_after && j >= self.reemit_pages {
                 self.reemit_pages = 0;
+            }
+            if obs.protect_edit && obs.long_way() {
+                self.vain_from = None;
             }
             if let Some(m) = recon {
                 // (the kept checkpoints the line shift cannot be put right

@@ -2019,6 +2019,81 @@ fn typing_on_to_the_next_page_keeps_the_near_restart() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Typing that moves every later line of a chapter, each run restarted at
+/// the chapter's start: no run converges soon after the page typed on. One
+/// tries to; the runs after it stop at that page for the next key.
+#[test]
+fn a_run_that_cannot_converge_stops_at_the_page_typed_on() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-vain");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    write_book(&proj, 3);
+    let host = start_host_env("va", &[("FLASHTEX_REVALIDATE", "off")]);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    for id in 1..=3 {
+        compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+    }
+    let chapter = pages_of(&view, "ch2.tex");
+    let (start, end) = (chapter[0].0 as u32, chapter.last().unwrap().0 as u32);
+    let page = start + 4;
+    assert!(page + 6 < end, "ch2.tex: pages {start} to {end}");
+    let text = std::fs::read_to_string(proj.join("ch2.tex")).unwrap();
+    let at = (0..60)
+        .find_map(|p| {
+            let at = text.find(&format!("end of paragraph {p}."))?;
+            let line = text[..at].matches('\n').count() as u32 + 1;
+            (page_of_line(&view, line, "ch2.tex")? == page).then_some(at as u64)
+        })
+        .expect("a paragraph on the page");
+    let request = |k: i64| {
+        let mut r = req(10 + k, &proj, &out, "main.tex");
+        r.viewport = Some(page);
+        r.edits = vec![Edit {
+            path: "ch2.tex".into(),
+            offset: at,
+            delete: 0,
+            insert: "more words and glue here. ".repeat(6),
+        }];
+        r
+    };
+    const KEYS: i64 = 8;
+    // (each key goes out once the compile of the one before has started: the
+    // pages each sent, the one typed on and those after it)
+    let mut sent = vec![(0, 0); KEYS as usize];
+    let (mut next, mut cur) = (1, 0);
+    c.compile(&request(0)).unwrap();
+    loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Started(j) => {
+                cur = (j.int_field("id").unwrap() - 10) as usize;
+                if next < KEYS {
+                    c.compile(&request(next)).unwrap();
+                    next += 1;
+                }
+            }
+            Event::Page(p) if p.index == page => sent[cur].0 += 1,
+            Event::Page(p) if p.index > page => sent[cur].1 += 1,
+            Event::Done(d) if d.int_field("id") == Some(10 + KEYS - 1) => break,
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    }
+    let stopped = &sent[2..KEYS as usize - 1];
+    assert!(
+        stopped.iter().all(|&(on, after)| on == 1 && after <= 1),
+        "each compile's pages, the one typed on and later ones: {sent:?}"
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A key at the end of the document, typed while a later pass sends the
 /// pages before it (a label shown in every page's head changed), is typeset
 /// at its page: that pass is given up, not gone on with to the edit.
