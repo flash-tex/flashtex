@@ -1,3 +1,5 @@
+import AppKit
+import HostedWindows
 import XCTest
 @testable import FlashTeXMac
 
@@ -68,6 +70,39 @@ final class ReadingPlacesTests: XCTestCase {
         again.engineV3.forgetLastPlace() // you scroll before it comes
         again.engineV3.showSnapshot(model: again)
         XCTAssertNil(again.engineV3.restoreScrollPage)
+    }
+
+    /// Two projects merged into one window come back as its two tabs, in order.
+    func testMergedWindowsComeBackMerged() async throws {
+        func window() -> NSWindow {
+            let w = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400), styleMask: [.titled, .closable, .resizable], defer: true)
+            w.isReleasedWhenClosed = false
+            return w
+        }
+        var files: [URL] = []
+        for name in ["a", "b"] {
+            files.append(dir.appendingPathComponent("\(name).tex"))
+            try "\\documentclass{article}\n\\begin{document}\n\(name)\n\\end{document}\n".write(to: files.last!, atomically: true, encoding: .utf8)
+        }
+        let run1 = try makeWindows(), first = ProjectWindowID(), left = window(), right = window()
+        run1.showWindow = { run1.attach(right, to: $0) }
+        _ = run1.model(for: first)
+        run1.attach(left, to: first)
+        for file in files { run1.open(file, from: run1.model(for: first)) }
+        left.addTabbedWindow(right, ordered: .above)
+        try XCTSkipUnless(left.tabGroup?.windows == [left, right], "no window tabs here")
+        run1.beginTerminating()
+
+        let run2 = try makeWindows(), launch = ProjectWindowID(), one = window(), two = window()
+        run2.showWindow = { run2.attach(two, to: $0) }
+        let model = run2.model(for: launch)
+        run2.attach(one, to: launch)
+        run2.restore(run2.savedRestorable(), first: model)
+        let deadline = Date().addingTimeInterval(5)
+        while one.tabGroup?.windows.count != 2, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        let shown = try XCTUnwrap(one.tabGroup?.windows).map { w in run2.entries.first { $0.window === w }?.model.documentURL?.lastPathComponent }
+        XCTAssertEqual(shown, ["a.tex", "b.tex"])
+        for w in [left, right, one, two] { w.close() }
     }
 
     private func storedPages(_ n: Int) throws -> (EngineV3Snapshot, URL) {
