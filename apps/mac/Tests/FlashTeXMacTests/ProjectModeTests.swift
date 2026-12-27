@@ -170,6 +170,7 @@ final class ProjectModeTests: XCTestCase {
     func testARefusedSwitchIsShownAndAStaleHelperIsNamed() throws {
         let why = ShellModel.setModeFailure("unknown operation \"set_mode\"")
         XCTAssertTrue(why.contains("out of date"), why)
+        XCTAssertFalse(why.contains("crates/"), "nobody writing LaTeX can rebuild it: \(why)")
         env.set("FLASHTEX_MODE", "unicode")
         let model = ShellModel()
         model.replaceProject(entryText: "x\n", named: "main.tex")
