@@ -20,12 +20,12 @@ final class PreviewBlankStateTests: XCTestCase {
     func testAFailedFirstCompileNamesItsErrorAndGoesThere() async throws {
         let model = ShellModel()
         model.autoCompile = false
-        model.replaceProject(entryText: "\\documentclass{article}\n\\begin{document}\n\\badcommand\n\\end{document}\n", named: "main.tex")
+        model.replaceProject(entryText: "\\documentclass{article}\n\\begin{document}\nword}\n\\end{document}\n", named: "main.tex")
         model.engineV3Enabled = true
         let s = model.engineV3
         defer { s.stop() }
         s.handle(.started(.object(["id": .int(1), "keep": .bool(true)])))
-        s.handle(.diagnostic(.object(["severity": .string("error"), "message": .string("Undefined control sequence \\badcommand"),
+        s.handle(.diagnostic(.object(["severity": .string("error"), "message": .string("Too many }'s."),
                                       "file": .string("main.tex"), "line": .int(3)])))
         s.handle(.done(.object(["id": .int(1), "status": .string("failed"), "pages": .int(0)]), compileID: 1))
         let deadline = Date().addingTimeInterval(10)
@@ -38,7 +38,7 @@ final class PreviewBlankStateTests: XCTestCase {
             return XCTFail("a blank preview: \(summary)")
         }
         XCTAssertEqual(file, "main.tex")
-        XCTAssertTrue(error?.contains("\\badcommand") ?? false, error ?? "nil")
+        XCTAssertTrue(error?.contains("Too many }'s") ?? false, error ?? "nil")
         XCTAssertEqual(place, "Line 3")
         model.goToMainError()
         XCTAssertEqual((model.activeText as NSString).substring(to: model.caretUTF16).components(separatedBy: "\n").count, 3)
