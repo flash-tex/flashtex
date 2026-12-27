@@ -1892,7 +1892,7 @@ impl Globals {
             }
         }
         if self.bm_on {
-            self.flashtex_bm_font_new(k, (*self.width_base.at::<9001>(crate::ix::U((k) as usize))));
+            self.flashtex_bm_font_stretched(k, (*self.width_base.at::<9001>(crate::ix::U((k) as usize))));
         }
         auto_expand_font = k;
         auto_expand_font
@@ -2092,6 +2092,9 @@ impl Globals {
         if (self.pdf_font_elink[crate::ix::U((f) as usize)] == null_font) {
             self.pdf_error(1053i32, 1094i32);
         }
+        if self.bm_rec_on {
+            self.flashtex_bm_stretch();
+        }
         expand_font = self.get_expand_font(f, e);
         expand_font
     }
@@ -2109,6 +2112,9 @@ impl Globals {
         }
         if (expand_ratio != 0i32) {
             self.pdf_font_expand_ratio[crate::ix::U((f) as usize)] = expand_ratio;
+        }
+        if self.bm_on {
+            self.flashtex_bm_font_limits(f);
         }
     }
 
