@@ -56,6 +56,46 @@ final class EngineV3PolishTests: XCTestCase {
         let e = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: pages.convert(p, to: nil), modifierFlags: [], timestamp: 0,
                                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1))
         pages.mouseDown(with: e)
+        pages.mouseUp(with: e)
+    }
+
+    /// A drag selects the text under it, ⌘C copies it, and the editor's caret
+    /// stays; the selection goes when its page changes.
+    func testDraggingOverTextSelectsItForCopy() async throws {
+        let (model, pages, window) = try await pane()
+        defer { model.engineV3.stop(); window.contentView = nil }
+        let s = model.engineV3, text = Self.doc
+        pages.selection.pasteboard = NSPasteboard(name: .init("tech.flashtex.tests.\(UUID().uuidString)"))
+        defer { pages.selection.pasteboard.releaseGlobally() }
+        func letter(_ i: String.Index) throws -> CGRect {
+            try XCTUnwrap(s.place(path: "main.tex", byte: text.utf8.distance(from: text.startIndex, to: i), in: text)).rect
+        }
+        func event(_ type: NSEvent.EventType, _ p: CGPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: pages.convert(p, to: nil), modifierFlags: [], timestamp: 0,
+                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        let first = try letter(text.range(of: "Alpha")!.lowerBound), last = try letter(text.index(before: text.range(of: "beta")!.upperBound))
+        let from = try XCTUnwrap(pages.viewPoint(page: 0, CGPoint(x: first.minX, y: first.midY)))
+        let to = try XCTUnwrap(pages.viewPoint(page: 0, CGPoint(x: last.maxX, y: last.midY))), before = model.selection
+        pages.mouseDown(with: try event(.leftMouseDown, from))
+        pages.mouseDragged(with: try event(.leftMouseDragged, to))
+        pages.mouseUp(with: try event(.leftMouseUp, to))
+        XCTAssertEqual(pages.selectedText, "Alpha beta")
+        XCTAssertEqual(model.selection, before, "a drag does not go to the source")
+        XCTAssertTrue(window.firstResponder === pages, "⌘C is the preview's")
+        pages.copy(nil)
+        XCTAssertEqual(pages.selection.pasteboard.string(forType: .string), "Alpha beta")
+
+        for (code, name) in [(UInt16(51), "Delete"), (117, "Forward Delete")] {
+            pages.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                               context: nil, characters: "\u{7F}", charactersIgnoringModifiers: "\u{7F}", isARepeat: false, keyCode: code)))
+            XCTAssertTrue(window.firstResponder === pages, "\(name) stays out of the editor")
+            XCTAssertEqual(pages.selectedText, "Alpha beta")
+        }
+
+        model.updateActiveText(text.replacingOccurrences(of: "gamma", with: "delta"))
+        try await waitUntil("the selection dropped") { pages.selectedText.isEmpty }
+        XCTAssertTrue(pages.selection.marks.isEmpty)
     }
 
     /// On text the second click of a double-click does nothing more; beside it, Fit Width.

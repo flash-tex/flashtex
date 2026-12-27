@@ -553,12 +553,19 @@ struct StatusBar: View {
             Spacer()
             // What just happened comes first, so the items at the window's
             // edge stay where they are while it comes and goes.
+            if let work = model.fileWork.shown { // FileWork.swift: a file that is slow to open or save
+                ProgressView().controlSize(.small)
+                Text(work.title)
+                    .foregroundStyle(DS.Colors.textSecondary).lineLimit(1).truncationMode(.middle)
+                InlineActionButton(title: "Cancel") { model.fileWork.cancel(work.id) }
+                    .accessibilityLabel("Cancel \(work.title.prefix(1).lowercased() + work.title.dropFirst())")
+                    .accessibilityIdentifier("filework.cancel")
+            }
             if model.exportSession.state.isRunning { // ShellModel+ExportSession.swift
                 ProgressView().controlSize(.small)
                 Text("Exporting PDF…")
                     .foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
-                Button("Cancel") { model.cancelExactExport() }
-                    .ideSecondary()
+                InlineActionButton(title: "Cancel") { model.cancelExactExport() } // a full button is taller than the bar
                     .help("Cancel the export; nothing is written to the destination")
                     .accessibilityIdentifier("export.cancel")
             } else {

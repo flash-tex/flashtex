@@ -147,7 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func openFromOutside(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         guard launched else { pendingOpen += urls; return }
-        MainActor.assumeIsolated { _ = windows.openExternal(urls) }
+        MainActor.assumeIsolated { windows.openExternalInBackground(urls) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -430,7 +430,7 @@ struct ProjectCommands: Commands {
             Divider()
             Button("Save") { model.saveTexInteractive() }
                 .keyboardShortcut("s")
-            Button("Save As…") { model.saveTexAs() }
+            Button("Save As…") { model.saveTexAsInBackground() }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
             Button("Reload From Disk…") { model.reloadFromDiskInteractive() }
                 .disabled(model.documentURL == nil || model.sheetIsOpen)
