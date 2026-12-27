@@ -265,10 +265,10 @@ thread_local! {
     static KEYS: RefCell<HashMap<u64, Arc<Vec<u64>>>> = RefCell::new(HashMap::new());
 }
 
-/// AUX-SHIFT is on unless `FLASHTEX_AUX_SHIFT=0`.
+/// AUX-SHIFT is off unless `FLASHTEX_AUX_SHIFT` is set to other than `0`.
 pub fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("FLASHTEX_AUX_SHIFT").map_or(true, |v| v != "0"))
+    *ON.get_or_init(|| std::env::var("FLASHTEX_AUX_SHIFT").is_ok_and(|v| v != "0"))
 }
 
 fn debug() -> bool {
