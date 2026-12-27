@@ -166,6 +166,30 @@
 % while a recording is in progress, so not setting it here changes nothing.
 % Every other token and the end of a list go to get_token, as before.
 %
+% [12] macro_call (section 425): the tokens of a group stored by the run.
+%
+% flashtex_arg_run (src/argcopy.rs) is called where the loop of section 425
+% has stored cur_tok and p is the last word of the argument. It makes whole
+% rounds of [6]'s loop: it takes the next token t of the token list while [6]
+% (with changes/boxmemo.ch's test during a recording) would read t in place,
+% t is not the brace that closes the group, the read-set has noted t's
+% control sequence, and the free list is not empty; it steps loc, align_state
+% and (for the caller, which adds what align_state changed by) unbalance as
+% [6] does, and stores t. It stops before any other token, which the loop
+% then treats as before. Two things are done otherwise:
+%   - The words. A round's fast_get_avail(q) pops q off the free list and
+%     sets link(q):=null, and link(p):=q follows it in the next line. Popped
+%     one after another, q's link was the next round's q before the pop, so
+%     after both assignments every word but the last holds the link it had.
+%     The run leaves those links alone and assigns the first (link of the p
+%     it was given), the last (null) and, where the free list's segment ends
+%     (changes/lazyflush.ch: get_avail then pops the next from seg_stack, as
+%     the run does), the link from one segment to the next. The words, their
+%     order and what they hold are the same.
+%   - cur_tok is not stored, as nothing reads it before the loop's next token
+%     assigns it; no_new_control_sequence is set as [6] sets it.
+% dl_new_node does nothing for these words (scanner_status is matching).
+%
 % [2] divide_scaled (section 689): one 64-bit division, not a digit loop.
 %
 % Precondition: m > 0 when the division runs. The sign handling makes m
@@ -332,6 +356,7 @@ loop@+begin if text(p)>0 then if length(text(p))=l then
 @y
 @p function flashtex_csx_find(@!j,@!l:integer):pointer; external;
 procedure flashtex_csx_note(@!j,@!l:integer;@!p:pointer); external;
+function flashtex_arg_run(@!p:pointer;@!n:halfword):pointer; external;
 function id_lookup(@!j,@!l:integer):pointer; {search the hash table}
 label done, {go here when the walk has found or entered the name}
   found; {go here if you found it}
@@ -475,6 +500,7 @@ label exit, continue, done, done1, found, found1;
 @!fc:integer; {its command code}
 @!in_place:boolean; {the last token was read in place}
 @!wn:boolean; {|write_noexpanding|, which a group's tokens cannot change}
+@!as:integer; {|align_state| before a run of tokens [12]}
 @z
 
 @x [25] m.392 l.9402 - macro_call: a delimited argument's tokens, read in place [5]
@@ -547,6 +573,10 @@ end
 begin unbalance:=1; wn:=write_noexpanding;
 @^inner loop@>
 loop@+  begin fast_store_new_token(cur_tok);
+  if state=token_list then
+    begin as:=align_state; p:=flashtex_arg_run(p,unbalance);
+    unbalance:=unbalance+align_state-as;
+    end;
   in_place:=false;
   if state=token_list then if loc<>null then if not intr_rec_on then
     if not wn then
