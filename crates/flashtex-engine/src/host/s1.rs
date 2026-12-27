@@ -1644,7 +1644,7 @@ impl File {
         crate::displaylist::restored();
         for (p, len, d, _) in &h.outputs {
             match d {
-                Some(d) => std::fs::write(p, d).map_err(|e| format!("{p}: {e}"))?,
+                Some(d) => system::write_whole(p, d)?,
                 None if !pdf => continue,
                 None => {
                     std::fs::OpenOptions::new()

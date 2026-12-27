@@ -4343,8 +4343,7 @@ fn put_back<'a>(bs: impl Iterator<Item = &'a Baseline>) -> Result<(), String> {
             }
         };
         system::file_trace(|| format!("put back {} ({} bytes)", b.path, bytes.len()));
-        std::fs::write(&b.path, bytes.as_slice()).map_err(|e| format!("{}: {e}", b.path))?;
-        system::stamp_output(&b.path);
+        system::write_whole(&b.path, bytes)?;
     }
     Ok(())
 }
@@ -11579,8 +11578,7 @@ impl Session {
                     .find(|f| f.path == *p)
                     .and_then(|f| f.content.clone())
                 {
-                    std::fs::write(p, c.as_slice()).map_err(|e| format!("{p}: {e}"))?;
-                    system::stamp_output(p);
+                    system::write_whole(p, &c)?;
                 }
             }
         }
@@ -11592,8 +11590,7 @@ impl Session {
             }
             match c {
                 Some(c) => {
-                    std::fs::write(&p, c.as_slice()).map_err(|e| format!("{p}: {e}"))?;
-                    system::stamp_output(&p);
+                    system::write_whole(&p, &c)?;
                 }
                 None => match std::fs::remove_file(&p) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -11930,9 +11927,7 @@ impl Session {
                     _ => continue,
                 }
             };
-            std::fs::write(p, c.as_slice()).map_err(|e| format!("{p}: {e}"))?;
-            // (the run's own output again, not another program's)
-            system::stamp_output(p);
+            system::write_whole(p, c)?;
         }
         if let Some(rs) = self.reloc.get(&r) {
             rs.apply(g);

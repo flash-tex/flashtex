@@ -462,15 +462,35 @@ pub fn cut_to_logical(path: &str) {
         .and_then(|f| f.set_len(len));
     file_trace(|| format!("cut_to_logical {path} {len}: {cut:?}"));
     stamp_output(path);
+    own_length(&k);
+}
+
+/// The file of `out_key` `k` ends where it is meant to: its own length is
+/// its logical one.
+fn own_length(k: &str) {
     LOGICAL.with(|m| {
         let mut m = m.borrow_mut();
-        if let Some(l) = m.get_mut(&k) {
+        if let Some(l) = m.get_mut(k) {
             l.len = None;
             if l.keep.is_none() {
-                m.remove(&k);
+                m.remove(k);
             }
         }
     });
+}
+
+/// Write output file `path` whole, as the engine's own: what an earlier run
+/// read or left there, put back before a run that reads it. The logical end
+/// a stopped run left for it is not this content's: cut to that at its next
+/// read ([`record_file_as`]), a shorter file was filled up with NULs (a
+/// `.out` that then stopped every later compile) and a longer one lost its
+/// last lines.
+pub fn write_whole(path: &str, data: &[u8]) -> Result<(), String> {
+    save_kept(path);
+    std::fs::write(path, data).map_err(|e| format!("{path}: {e}"))?;
+    own_length(&out_key(path));
+    stamp_output(path);
+    Ok(())
 }
 
 /// `path`'s bytes up to its logical end (all of them for a file whose
@@ -6057,15 +6077,7 @@ fn before_truncate(path: &str) {
     // the truncation cuts the kept tail's old bytes off: keep them first
     save_kept(path);
     // (the file is the new stream's own from here on)
-    LOGICAL.with(|m| {
-        let mut m = m.borrow_mut();
-        if let Some(l) = m.get_mut(&k) {
-            l.len = None;
-            if l.keep.is_none() {
-                m.remove(&k);
-            }
-        }
-    });
+    own_length(&k);
 }
 
 /// How a resident run ends: the exit status `final_end` would have given
