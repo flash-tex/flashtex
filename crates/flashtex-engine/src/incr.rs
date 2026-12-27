@@ -3775,6 +3775,11 @@ fn dead_word(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
     if w.region == "help_line" && g.help_ptr == 0 {
         return true;
     }
+    // (filled from level 0 by each search for a protruding character: see
+    // `hlist_stack_level` below)
+    if w.region == "hlist_stack" {
+        return true;
+    }
     match w.scalar {
         // pdftex.web: the length of the last stream, set by every
         // `pdf_end_stream` (or `write_zip`) before its one read there
@@ -3802,6 +3807,13 @@ fn dead_word(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
         // it right after the call, in the same command (`\vsplit` and an
         // insertion split).
         Some("best_height_plus_depth") => return true,
+        // pdftex.web §823, §1006 and §1058-§1064 (margin protrusion):
+        // `find_protchar_left` and `_right` set `hlist_stack_level` to 0
+        // before they push, and `char_pw` sets the last character of its
+        // side before `new_margin_kern` or, after `total_pw` has called it
+        // for both sides, `try_break` reads it, all within one paragraph.
+        // The last paragraph's node addresses stay behind.
+        Some("hlist_stack_level" | "last_leftmost_char" | "last_rightmost_char") => return true,
         // changes/boxmemo.ch: fresh numbers naming the state of the fonts'
         // parameters and of the hyphenation exceptions, read only by
         // BOX-MEMO's keys (src/boxmemo.rs), never by TeX; the arrays they
@@ -10873,7 +10885,7 @@ impl Session {
             }
             let mut rec = g.record_of(id)?;
             // an external command before it: S₀'s key's barriers
-            if rec.effects_len > 0 {
+            if !system::barriers_before(rec.effects_len).is_empty() {
                 continue;
             }
             // PREAMBLE-MIDLINE: a checkpoint in the middle of the main

@@ -3281,6 +3281,21 @@ fn place_key(p: &str) -> String {
     }
 }
 
+/// The command `cmd`, effect `at`, is about to run: note what it reads, if
+/// that is known (`ExternalEffect::inputs`).
+fn note_inputs(at: usize, cmd: &[u8]) {
+    if !crate::shellmemo::kept(cmd) {
+        return;
+    }
+    let opens = opens_len();
+    let key = crate::shellmemo::inputs_key(cmd, &|p| {
+        file_opened_before(&p.to_string_lossy(), opens)
+    });
+    if let Some(e) = EXTERNAL_EFFECTS.lock().unwrap().get_mut(at) {
+        e.inputs = key;
+    }
+}
+
 /// The first command among the first `effects` external effects that an
 /// earlier compile ran and that is not shown to give what it gave then
 /// (`None`: there is none). A command reads what no journal lists (bibtex
@@ -3290,7 +3305,7 @@ fn place_key(p: &str) -> String {
 /// L3 barrier; the preamble's make S₀ fail its key, `host::Key`). Shown to
 /// give the same: the in-process makeindex whose style lookups and reads of
 /// files the runs do not write are the same now (`ToolMemo`; the runs'
-/// own files are the restore's), and minted's `latexminted config`,
+/// own files are the restore's), a `kpsewhich -var-value=NAME`, and minted's `latexminted config`,
 /// `cleanconfig` and `cleantemp` (`shellmemo::kept`: what they read is
 /// the environment, and the scratch files they make and remove within the
 /// run, `ReadLog::scratch`). The clock reads and mktex's font files are
@@ -3534,15 +3549,7 @@ pub fn runsystem(cmd: &[u8]) -> i32 {
         let _ = std::io::stdout().flush();
         record_effect("write18", &safecmd);
         let at = external_effects_len() - 1;
-        if crate::shellmemo::kept(&safecmd) {
-            let opens = opens_len();
-            let key = crate::shellmemo::inputs_key(&safecmd, &|p| {
-                file_opened_before(&p.to_string_lossy(), opens)
-            });
-            if let Some(e) = EXTERNAL_EFFECTS.lock().unwrap().get_mut(at) {
-                e.inputs = key;
-            }
-        }
+        note_inputs(at, &safecmd);
         let before = recording_reads().then(|| command_scene(true));
         let status = match in_process_tool(&safecmd, allow == 2) {
             Some(status) => status,
@@ -3636,6 +3643,7 @@ fn run_popen(cmd: &str, read: bool) -> Option<std::process::Child> {
         1 | 2 => {
             record_effect(if read { "pipe-in" } else { "pipe-out" }, &safecmd);
             let at = external_effects_len() - 1;
+            note_inputs(at, &safecmd);
             let before = recording_reads().then(|| command_scene(true));
             let mut c = shell_command(&safecmd);
             if read {
@@ -3957,7 +3965,13 @@ impl Globals {
             return None;
         }
         FULL_NAME_OF_FILE.with(|f| *f.borrow_mut() = Some(s.clone()));
-        record_file("INPUT", cmd);
+        if crate::shellmemo::asked_variable(cmd.as_bytes()).is_some() {
+            // (its inputs are known: `ExternalEffect::inputs`; noted as a
+            // file, which none of that name is, it changed at every check)
+            recorder_line("INPUT", cmd);
+        } else {
+            record_file("INPUT", cmd);
+        }
         let mut child = run_popen(cmd, true)?;
         f.input = Some(TextIn::Pipe(BufReader::new(child.stdout.take()?)));
         // (waited for when the file is closed, as texmfmp.c's `pclose`:
@@ -6290,6 +6304,19 @@ pub fn settle_missfont() {
 /// Number of external effects (`\write18`, pipes, mktex) so far.
 pub fn external_effects_len() -> usize {
     EXTERNAL_EFFECTS.lock().unwrap().len()
+}
+
+/// The commands and clock reads among the first `effects` external effects
+/// that a state after them cannot be kept across: all but a question for a
+/// texmf.cnf variable (`shellmemo::asked_variable`), which a restore checks
+/// ([`stale_command_before`]). One the list no longer holds is `external`.
+pub fn barriers_before(effects: usize) -> Vec<String> {
+    let fx = EXTERNAL_EFFECTS.lock().unwrap();
+    (0..effects)
+        .map(|i| fx.get(i))
+        .filter(|e| e.is_none_or(|e| crate::shellmemo::asked_variable(&e.command).is_none()))
+        .map(|e| e.map_or("external", |e| e.kind).to_string())
+        .collect()
 }
 
 /// Forget the external effects after the first `n` (restoring).
