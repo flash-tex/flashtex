@@ -41,7 +41,8 @@ struct ContentView: View {
                                    projectVisible: projectVisible,
                                    outlineVisible: outlineVisible,
                                    problemsVisible: model.problemsVisible,
-                                   narrowPreviewShown: model.narrowPreviewShown)
+                                   narrowPreviewShown: model.narrowPreviewShown,
+                                   sidebarForced: model.sidebarForced)
             }
             // The status bar spans the full width, rail included (VS Code),
             // with no separator above it (Islands: status bar border
@@ -98,9 +99,9 @@ private struct ToolRail: View {
         let _ = ViewBodyProbe.note("ToolRail") // KeystrokeInvalidationTests
         @Bindable var model = model
         VStack(spacing: DS.Space.s) {
-            RailButton(icon: "folder", label: "Project", isOn: $projectVisible,
+            RailButton(icon: "folder", label: "Project", isOn: sidebar($projectVisible),
                        help: "Show or hide the project tree")
-            RailButton(icon: "list.bullet.indent", label: "Outline", isOn: $outlineVisible,
+            RailButton(icon: "list.bullet.indent", label: "Outline", isOn: sidebar($outlineVisible),
                        help: "Show or hide the outline of the active document")
             Spacer()
             RailButton(icon: "exclamationmark.triangle", label: "Problems", isOn: $model.problemsVisible,
@@ -112,6 +113,16 @@ private struct ToolRail: View {
         .background(DS.Colors.surfaceSecondary)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tool windows")
+    }
+
+    /// A sidebar section's button: off while the sidebar gave its width to
+    /// the preview, and then pressing it shows the section anyway.
+    private func sidebar(_ visible: Binding<Bool>) -> Binding<Bool> {
+        Binding(get: { visible.wrappedValue && !model.sidebarYielded },
+                set: { on in
+                    visible.wrappedValue = on
+                    model.sidebarForced = on && (model.sidebarYielded || model.sidebarForced)
+                })
     }
 }
 
