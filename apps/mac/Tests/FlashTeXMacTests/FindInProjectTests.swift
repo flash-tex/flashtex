@@ -153,6 +153,32 @@ final class FindInProjectTests: XCTestCase {
         XCTAssertEqual(m.navigationNote, state.note)
     }
 
+    /// With versions off, a replace in files that are not open is for good:
+    /// the sheet asks first, and says how many.
+    func testReplaceAsksAboutFilesItWouldChangeForGood() async throws {
+        let (m, _) = try alphaProject()
+        let enabled = VersionHistoryRecorder.shared.enabled
+        defer { VersionHistoryRecorder.shared.enabled = enabled }
+        let state = m.projectSearch
+        state.query = "alpha"
+        state.replaceShown = true
+        state.replacement = "gamma"
+        let found = await state.searchNow()
+        XCTAssertEqual(found?.files.map(\.path).sorted(), ["ch1.tex", "main.tex", "refs.bib"])
+        VersionHistoryRecorder.shared.enabled = true
+        XCTAssertEqual(m.filesReplacedForGood, 0, "Version History keeps their text")
+        VersionHistoryRecorder.shared.enabled = false
+        XCTAssertEqual(m.filesReplacedForGood, 2)
+        let bib = try XCTUnwrap(found?.files.first { $0.path == "refs.bib" })
+        state.setChosen(file: bib, false)
+        XCTAssertEqual(m.filesReplacedForGood, 1, "an unticked file is not changed")
+        _ = await m.project.openDocument("ch1.tex")
+        XCTAssertEqual(m.filesReplacedForGood, 0, "⌘Z works in an open one")
+        XCTAssertEqual(ProjectSearchSheet.forGoodTitle(1), "Replace in 1 file that isn't open?")
+        XCTAssertEqual(ProjectSearchSheet.forGoodTitle(3), "Replace in 3 files that aren't open?")
+        XCTAssertTrue(ProjectSearchSheet.forGoodMessage(3).contains("can't be undone"))
+    }
+
     func testReplaceSkipsFilesThatChangedSinceTheSearch() async throws {
         let main = "\\documentclass{article}\n\\begin{document}\nx one\n\\end{document}\n"
         let (m, root) = try project(["main.tex": main, "other.tex": "x two\n"])
