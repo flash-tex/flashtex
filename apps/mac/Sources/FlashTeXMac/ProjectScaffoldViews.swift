@@ -71,6 +71,11 @@ final class ProjectScaffoldState {
     /// answer; nil is the app's alert (`askOverwrite`), which names the files
     /// open in this window.
     @ObservationIgnored var confirmOverwrite: (([String]) -> Bool)?
+    /// The same for files dropped on the tree whose names are taken, and why
+    /// they can't be replaced (ProjectDrop.swift).
+    @ObservationIgnored var confirmTaken: (([String], String?) -> Taken)?
+    /// Moves a file to the Trash; tests have a folder of their own.
+    @ObservationIgnored var trash: @Sendable (URL) throws -> URL = { try ProjectDrop.trash($0) }
 
     private func askOverwrite(_ paths: [String], open: [String]) -> Bool {
         if let confirmOverwrite { return confirmOverwrite(paths) }
