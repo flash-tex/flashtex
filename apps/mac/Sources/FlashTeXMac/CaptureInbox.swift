@@ -57,7 +57,7 @@ final class CaptureInbox: ObservableObject {
         var label: String {
             switch self {
             case .received: return "received"
-            case .journaled: return "journaled"
+            case .journaled: return "saved"
             case .converting: return "converting…"
             case .proposalReady: return "proposal ready"
             case .inserted: return "inserted"
@@ -153,15 +153,15 @@ final class CaptureInbox: ObservableObject {
         case .proposed, .prepared: return .proposalReady
         case .applied, .confirmed: return .inserted
         case .rejected: return .rejected
-        case .failed: return .failed(bridgeNote ?? "conversion failed")
-        case .needsReselection: return .failed(bridgeNote ?? "the insertion point it was bound to is gone; click Insert at caret to bind it where the caret is now")
-        case .uncertain: return .failed(bridgeNote ?? "bridge relaunched; journaling uncertain — the iPad can resend")
+        case .failed: return .failed(bridgeNote ?? "The conversion failed")
+        case .needsReselection: return .failed(bridgeNote ?? "The place it was meant for is gone. Insert at Caret puts it where the caret is now")
+        case .uncertain: return .failed(bridgeNote ?? "It may not have been saved. Send it again from the iPad")
         case .received:
-            return .journaled(note: conversionEnabled ? "journaled by the bridge; converting next"
-                              : "journaled; choose a conversion provider in Preferences (⌘,) → Capture conversion, then Convert")
+            return .journaled(note: conversionEnabled ? "Saved; converting next"
+                              : "Saved. To convert it, choose a service in Settings › Import (⌘,), then Convert")
         case nil:
-            return .received(note: bridgeAttached ? "waiting for the bridge's receipt"
-                             : "in the Mac's inbox; attach the capture bridge to convert it")
+            return .received(note: bridgeAttached ? "Saving…"
+                             : "Received. Turn on conversion above to get its LaTeX")
         }
     }
 }
@@ -221,7 +221,7 @@ extension ShellModel {
         return proposal
     }
 
-    /// Opens the full review sheet (shadow compile, ambiguities) for a row.
+    /// Opens the full review sheet for a row.
     func reviewCaptureFromInbox(_ item: CaptureInbox.Item) {
         guard let p = captureInboxProposal(item) else { return }
         reviewing = p
@@ -231,8 +231,8 @@ extension ShellModel {
 // MARK: - panel
 
 /// Non-modal inspector: View > Captures (⌘⇧I) / the toolbar's Captures button.
-/// Opening it starts advertising (the companion can connect without the
-/// Nearby window); the status pill and the pairing-code button sit on top.
+/// Opening it leaves the network alone: this Mac is announced to nearby
+/// devices only once the author turns that on, here or by pairing.
 struct CaptureInboxPanel: View {
     @Environment(ShellModel.self) private var model
     @EnvironmentObject private var nearby: NearbyState
@@ -257,9 +257,9 @@ struct CaptureInboxPanel: View {
             }
         }
         .frame(minWidth: DS.Layout.inspectorMinWidth)
-        .onAppear { model.prepareCaptureInbox(nearby: nearby) }
+        .onAppear { model.prepareCaptureInbox() }
         // The inspector may build this view while collapsed, so `onAppear` alone does not mean shown (#2151).
-        .onChange(of: model.captureInboxVisible) { _, shown in if shown { model.prepareCaptureInbox(nearby: nearby) } }
+        .onChange(of: model.captureInboxVisible) { _, shown in if shown { model.prepareCaptureInbox() } }
         .accessibilityIdentifier("captures.panel")
     }
 
@@ -276,29 +276,37 @@ struct CaptureInboxPanel: View {
                 }
             }
             HStack(spacing: DS.Space.m) {
-                StatusPill(on: nearby.isAdvertising,
-                           text: nearby.isAdvertising ? "Advertising" + (nearby.connectedPairIds.isEmpty ? "" : " · \(nearby.connectedPairIds.count) connected") : "Not advertising")
+                StatusPill(on: nearby.isAdvertising, text: CapturePanelText.nearby(on: nearby.isAdvertising, connected: nearby.connectedPairIds.count))
                     .accessibilityIdentifier("captures.advertising")
-                Button(nearby.pairingCode == nil ? "Pairing code…" : "Code \(nearby.pairingCode!)") {
+                if !nearby.isAdvertising {
+                    Button("Turn On") { nearby.startAdvertising() }
+                        .controlSize(.small)
+                        .help("Lets your iPad or iPhone find this Mac on the local network. It stays off until you turn it on.")
+                        .accessibilityLabel("Allow nearby devices to connect")
+                        .accessibilityIdentifier("captures.advertise")
+                }
+                Button(nearby.pairingCode == nil ? "Pair a Device…" : "Code \(nearby.pairingCode!)") {
                     nearby.codeRequested = true
                     openWindow(id: "nearby")
                 }
                 .controlSize(.small)
-                .help("Show a pairing code and QR image in the Nearby Companion window (⌘⇧N)")
+                .help("Shows a pairing code in the Nearby Companion window (⌘⇧N), and lets nearby devices connect")
                 .accessibilityIdentifier("captures.pairing-code")
             }
             HStack(spacing: DS.Space.m) {
-                StatusPill(on: model.bridgeAttached, text: model.bridgeAttached ? (model.bridge?.conversionEnabled == true ? "Bridge · \(model.bridge!.conversionProvider.displayName)" : "Bridge · no provider") : "No bridge")
-                    .help(model.bridgeStatus)
+                let provider = model.bridge?.conversionEnabled == true ? model.bridge?.conversionProvider.displayName : nil
+                StatusPill(on: model.bridgeAttached && provider != nil, text: CapturePanelText.conversion(attached: model.bridgeAttached, provider: provider))
+                    .help(model.bridgeAttached && provider == nil ? "Choose what converts drawings to LaTeX in Settings › Import (⌘,)." : "")
                 if !model.bridgeAttached {
-                    Button("Attach bridge") { model.attachDiscoveredBridge() }.controlSize(.small)
-                        .help("Edit > Attach Capture Bridge: journals captures and converts them")
+                    Button("Turn On") { model.attachDiscoveredBridge() }.controlSize(.small)
+                        .help("Converts drawings and photos to LaTeX (Edit › Attach Capture Bridge)")
+                        .accessibilityLabel("Turn on conversion")
                 }
                 Spacer()
                 destinationLine
             }
             if let note = model.captureNote {
-                Text(note).font(.caption2).foregroundStyle(.secondary).lineLimit(2).help(note)
+                Text(note).font(.caption2).foregroundStyle(DS.Colors.textSecondary).lineLimit(2).help(note)
             }
         }
         .padding(DS.Space.m)
@@ -306,27 +314,41 @@ struct CaptureInboxPanel: View {
 
     private var destinationLine: some View {
         Group {
-            if let d = model.nearbyDestination {
-                Text("→ \(d.path) rev \(d.baseRevision)\(model.captureDestinationIsAutomatic ? " (caret)" : " (pinned)")")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    .help(model.captureDestinationIsAutomatic ? "The caret is the destination; the next capture is bound where the caret is when it arrives. Pin (⌘⌥P) to override." : "Pinned insertion point \(d.destinationId); captures insert there until you pin again.")
+            if let d = model.nearbyDestination, !model.captureDestinationIsAutomatic {
+                Text("Goes to the pin in \((d.path as NSString).lastPathComponent)")
+                    .help("Captures go where you pinned, until you pin again (⌘⌥P).")
             } else {
-                Text("→ caret").font(.caption).foregroundStyle(.secondary)
-                    .help("No pin: the next capture is bound at the caret when the iPad asks. Pin (⌘⌥P) to override.")
+                Text("Goes to the caret")
+                    .help("The next capture goes where the caret is when it arrives. To choose another place, pin it (⌘⌥P).")
             }
         }
+        .font(.caption).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
     }
 
     private var emptyState: some View {
         VStack(spacing: DS.Space.m) {
-            Image(systemName: "ipad.and.iphone").font(.largeTitle).foregroundStyle(.secondary)
+            Image(systemName: "ipad.and.iphone").font(.largeTitle).foregroundStyle(DS.Colors.textSecondary)
             Text("No captures yet").font(.subheadline)
-            Text(nearby.pairs.isEmpty ? "Show a pairing code, scan it on the iPad, then draw or photograph something and tap Send."
+            Text(nearby.pairs.isEmpty ? "Pair your iPad or iPhone, then draw or photograph something on it and tap Send."
                                        : "Draw or photograph something on \(nearby.pairs.last?.companionName ?? "the iPad") and tap Send; it appears here and inserts at the caret after you approve it.")
-                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .font(.caption).foregroundStyle(DS.Colors.textSecondary).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(DS.Space.xl)
+    }
+}
+
+/// What the panel's header says, in plain words (tested).
+enum CapturePanelText {
+    static func nearby(on: Bool, connected: Int) -> String {
+        guard on else { return "Nearby devices: off" }
+        return connected == 0 ? "Nearby devices: on" : "\(connected) device\(connected == 1 ? "" : "s") connected"
+    }
+
+    /// `attached`: the converter runs; `provider`: the service it converts with, nil when none is chosen.
+    static func conversion(attached: Bool, provider: String?) -> String {
+        guard attached else { return "Conversion: off" }
+        return provider.map { "Converts with \($0)" } ?? "Conversion: no service chosen"
     }
 }
 
@@ -364,13 +386,13 @@ struct CaptureInboxRow: View {
                             .accessibilityIdentifier("captures.row.state")
                         if case .converting = state { ProgressView().controlSize(.mini) }
                         Spacer()
-                        Text(item.receivedAt, style: .time).font(.caption2).foregroundStyle(.tertiary)
+                        Text(item.receivedAt, style: .time).font(.caption2).foregroundStyle(DS.Colors.textTertiary)
                     }
                     Text(item.instructions.isEmpty ? "(no instruction)" : item.instructions)
                         .font(.caption).lineLimit(2).help(item.instructions)
-                    if let d = state.detail { Text(d).font(.caption2).foregroundStyle(.secondary).lineLimit(3).help(d) }
-                    Text("\(item.id)\(item.pairId.map { " · from \($0)" } ?? "") · \(item.autoPinned ? "at caret" : "pinned") rev \(item.baseRevision)")
-                        .font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                    if let d = state.detail { Text(d).font(.caption2).foregroundStyle(DS.Colors.textSecondary).lineLimit(3).help(d) }
+                    Text(item.autoPinned ? "Goes to the caret" : "Goes to your pin")
+                        .font(.caption2).foregroundStyle(DS.Colors.textTertiary).lineLimit(1)
                 }
             }
             if let text = displayedLaTeX {
@@ -401,7 +423,7 @@ struct CaptureInboxRow: View {
         .onAppear { latex = item.latex ?? "" }
         .onChange(of: item.latex) { _, new in if !editing { latex = new ?? "" } }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Capture \(item.id), \(state.label)")
+        .accessibilityLabel("Capture\(item.instructions.isEmpty ? "" : " “\(item.instructions)”"), \(state.label)")
     }
 
     private var displayedLaTeX: String? {
@@ -424,7 +446,7 @@ struct CaptureInboxRow: View {
             switch preview.decision {
             case .wrap(let w):
                 Label(w.caption, systemImage: w.kind == .asIs ? "text.alignleft" : "function")
-                    .font(.caption2).foregroundStyle(.secondary)
+                    .font(.caption2).foregroundStyle(DS.Colors.textSecondary)
                     .help("What will be inserted at the caret: the proposal \(w.caption). Move the caret to change it.")
                     .accessibilityIdentifier("captures.row.wrap")
             case .unsafe(let why):
@@ -439,20 +461,20 @@ struct CaptureInboxRow: View {
         switch state {
         case .proposalReady:
             HStack(spacing: DS.Space.s) {
-                Button("Insert at caret") {
+                Button("Insert at Caret") {
                     let text = editing ? latex : (model.captureInboxProposal(item)?.latex ?? latex)
                     Task { _ = await model.insertCaptureFromInbox(item, latex: text) }
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.captureInboxProposal(item) == nil || latex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && editing)
                 .help(model.isBridgeCapture(item.id)
-                      ? "Approve: the bridge prepares the edit \(item.autoPinned ? "where the caret is now" : "at your pin"), verifies it, inserts once (undo with ⌘Z)"
-                      : "Approve: inserts at the pinned insertion point as one undoable edit")
+                      ? "Inserts this LaTeX \(item.autoPinned ? "where the caret is now" : "at your pin") (undo with ⌘Z)"
+                      : "Inserts this LaTeX at your pin (undo with ⌘Z)")
                 .accessibilityIdentifier("captures.row.insert")
                 Toggle(isOn: $editing) { Text("Edit") }.toggleStyle(.button).controlSize(.small)
-                    .help(model.isBridgeCapture(item.id) ? "Edit before insert (the bridge refuses edited text; edit after inserting, or reject and resend)" : "Edit the LaTeX before inserting")
+                    .help(model.isBridgeCapture(item.id) ? "This LaTeX can only be inserted as it is: insert it, then edit it in the document" : "Edit the LaTeX before inserting")
                 Button("Review…") { model.reviewCaptureFromInbox(item) }.controlSize(.small)
-                    .help("Open the review sheet with the shadow compile and ambiguities")
+                    .help("Opens the capture with the places where the conversion was unsure")
                 Spacer()
                 Button("Reject", role: .destructive) { model.rejectCaptureFromInbox(item) }.controlSize(.small)
                     .accessibilityIdentifier("captures.row.reject")
@@ -469,11 +491,11 @@ struct CaptureInboxRow: View {
         case .failed:
             HStack {
                 if model.bridgeAttached {
-                    Button("Insert at caret") { Task { _ = await model.recoverCaptureAtCaret(item) } }.controlSize(.small)
-                        .help("Bind this capture where the caret is now (its insertion point was lost or refused), convert it if needed, and insert it after review")
+                    Button("Insert at Caret") { Task { _ = await model.recoverCaptureAtCaret(item) } }.controlSize(.small)
+                        .help("Uses the caret as this capture's place, converts it if needed, and lets you review it")
                         .accessibilityIdentifier("captures.row.recover")
                     if model.isBridgeCapture(item.id) {
-                        Button("Retry conversion") { model.convertCaptureFromInbox(item) }.controlSize(.small)
+                        Button("Retry Conversion") { model.convertCaptureFromInbox(item) }.controlSize(.small)
                     }
                 }
                 Spacer()
@@ -491,7 +513,7 @@ struct CaptureInboxRow: View {
         case .inserted: return .green
         case .failed, .rejected: return .orange
         case .proposalReady: return .accentColor
-        default: return .secondary
+        default: return DS.Colors.textSecondary
         }
     }
 
@@ -500,12 +522,12 @@ struct CaptureInboxRow: View {
             if let img = NSImage(data: item.image) {
                 Image(nsImage: img).resizable().aspectRatio(contentMode: .fit)
             } else {
-                Image(systemName: "photo").foregroundStyle(.secondary)
+                Image(systemName: "photo").foregroundStyle(DS.Colors.textSecondary)
             }
         }
         .frame(width: DS.Size.thumbnail, height: DS.Size.thumbnail)
         .background(RoundedRectangle(cornerRadius: DS.Radius.control).fill(.quaternary))
-        .accessibilityLabel("capture image, \(item.mimeType), \(item.image.count) bytes")
+        .accessibilityLabel("The picture")
     }
 
     /// Syntax colours from the editor's lexer (SyntaxHighlighter.swift) as an
