@@ -111,6 +111,15 @@ pub struct Old {
     /// The output files as the jump wrote them: this run's bytes up to the
     /// convergence point, then the old run's to its end.
     pub joined_files: Vec<(String, Vec<u8>)>,
+    /// The page checkpoint (an index into `pages`) this run is only to
+    /// come to in the old run's state (`resident::Engine::nearer`).
+    pub compare_at: Option<usize>,
+    /// It did.
+    pub verified: bool,
+    /// The output files the old run opened, in order, and how many of them
+    /// before the restart point.
+    pub old_opens: Vec<String>,
+    pub from_opens: usize,
     /// Why the claim's jump was not made, if it was not.
     pub refused: Option<String>,
     /// The read journal's lengths at the restore target (files, lookups,
@@ -293,11 +302,30 @@ impl Globals {
             return;
         };
         let mut c = c;
+        if let Some(i) = c.compare_at.filter(|&i| c.pages[i].pages <= pages) {
+            let r = match c.pages[i].pages == pages {
+                true => self.same_so_far(&c, i),
+                false => Err("no page checkpoint there".into()),
+            };
+            if on() {
+                eprintln!("[conv] page {pages}, before the edit: {r:?}");
+            }
+            c.verified = r.is_ok();
+            if r.is_err() {
+                c.compare_at = None;
+            } else if let Some(r) = self.host.resident.as_mut() {
+                r.conv = Some(c);
+                std::panic::resume_unwind(Box::new(crate::resident::Cancelled));
+            }
+        }
         // (a test costs a few milliseconds: none where a jump could save
         // less than two pages, and none after eight have failed)
         let worth = c.pages.last().is_some_and(|l| l.pages >= pages + 2) && c.tests.len() < 8;
         if c.claim.is_none() && worth {
-            if let Some(i) = c.pages.iter().position(|p| p.pages == pages) {
+            let old = c.pages.iter().position(|p| p.pages == pages);
+            // (not where the old run opens a file for output before its next
+            // page, an `\include`: a jump goes no further)
+            if let Some(i) = old.filter(|&i| c.target(i) > i) {
                 let t = Instant::now();
                 let mut dormant = None;
                 let mut reg_jump = None;
@@ -850,6 +878,63 @@ impl Globals {
         Ok(lp)
     }
 
+    /// Whether this run, from before a changed file was first read, is at
+    /// the old page checkpoint `i`, before the edit, what the old run was
+    /// there: its state, its pages, its terminal and every output file it
+    /// wrote. Then this run's work so far is the old run's, which is kept in
+    /// its place. (Values the old run does not read later are no excuse here.)
+    fn same_so_far(&mut self, c: &Old, i: usize) -> Result<(), String> {
+        let op = &c.pages[i];
+        let (mut dormant, mut regs, mut raise, mut glue) = (None, None, None, None);
+        self.conv_check(c, i, &mut dormant, &mut regs, &mut raise, &mut glue)?;
+        if dormant.is_some() || regs.is_some() || raise.is_some() || glue.is_some() {
+            return Err("values the old run does not read differ".into());
+        }
+        let r = self.host.resident.as_ref().ok_or("not resident")?;
+        let new = &r.pages.last().ok_or("no page checkpoint")?.rec;
+        let out = self.host.out.as_ref().ok_or("no output")?;
+        let old = op.out.as_ref().ok_or("no document kept")?;
+        if !crate::out::same_doc(&out.doc, &old.doc)
+            || out.pdf_name != old.pdf_name
+            || out.pdf.is_some() != old.pdf_open
+        {
+            return Err("the pages differ".into());
+        }
+        let term = self.term_out.captured_bytes();
+        if term.len() != op.rec.terminal_len
+            || !c.old_terminal.starts_with(term)
+            || new.notes_len != op.rec.notes_len
+            || new.missfont != op.rec.missfont
+        {
+            return Err("the terminal differs".into());
+        }
+        if r.opens.len() != op.opens || !c.old_opens.starts_with(&r.opens) {
+            return Err("other output files".into());
+        }
+        let mut open = HashSet::new();
+        for (a, b) in op.rec.files.iter().zip(&new.files) {
+            let (Stream::Out { path, len, .. }, Stream::Out { len: n, .. }) =
+                (&a.stream, &b.stream)
+            else {
+                continue;
+            };
+            let now = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+            let old = c.old_files.get(path).ok_or("its bytes are not kept")?;
+            let len_of = |v: &[u8]| v.get(..*len as usize).map(<[u8]>::to_vec);
+            if len != n || len_of(&now).is_none() || len_of(&now) != len_of(old) {
+                return Err(format!("{path} differs"));
+            }
+            open.insert(path.as_str());
+        }
+        let opened = &c.old_opens[c.from_opens.min(op.opens)..op.opens];
+        // (the PDF is made from the pages, at the run's end)
+        open.insert(old.pdf_name.as_str());
+        if let Some(p) = opened.iter().find(|p| !open.contains(p.as_str())) {
+            return Err(format!("{p} was written and closed on the way"));
+        }
+        Ok(())
+    }
+
     fn conv_check(
         &mut self,
         c: &Old,
@@ -891,6 +976,11 @@ impl Globals {
                         return Err(format!("reading {p}, the old run {path}"));
                     }
                     match c.edits.iter().find(|e| e.path == *path) {
+                        Some(e) if c.compare_at == Some(i) => {
+                            if x != y || *x > e.prefix {
+                                return Err(format!("{p}: at {y}, the old run at {x}"));
+                            }
+                        }
                         Some(e) => {
                             if *x < e.old_end || *x as i64 + e.delta != *y as i64 {
                                 return Err(format!(
@@ -945,7 +1035,13 @@ impl Globals {
         }
         // 2. the reads
         // (up to the jump's target, `Old::target`)
-        let last = c.pages[c.target(i)].reads;
+        // (before the edit, `same_so_far`: only to there)
+        let to = if c.compare_at == Some(i) {
+            i
+        } else {
+            c.target(i)
+        };
+        let last = c.pages[to].reads;
         if c.lookup.is_some_and(|l| l >= op.reads.1 && l < last.1) {
             return Err("the old run makes a lookup later whose answer changed".into());
         }

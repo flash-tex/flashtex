@@ -596,6 +596,21 @@ pub struct Report {
     pub check_ms: f64,
     /// A run from a page checkpoint: the pages before it, not re-typeset.
     pub restart_page: Option<usize>,
+    /// The run only checked that a checkpoint nearer the edit stands
+    /// ([`Verified`]) and was undone: the next one, asked for as this one
+    /// was, starts there.
+    pub run_again: bool,
+}
+
+/// A run from before a changed file's first read came to a page checkpoint
+/// of the last complete run in that run's state, with the files as they are
+/// now ([`Engine::nearer`]): what was read of them by then makes no
+/// difference, and a checkpoint after it stands as one that had read none of
+/// it does.
+struct Verified {
+    at: CheckpointId,
+    /// The user's files that run was given.
+    texts: HashMap<String, Arc<Vec<u8>>>,
 }
 
 /// A resident engine: the engine kept between runs, the point where its
@@ -619,6 +634,8 @@ pub struct Engine {
     /// Those as the last compile was given them, cancelled or not (where
     /// the user types: [`Typed`]).
     asked: HashMap<String, Arc<Vec<u8>>>,
+    /// For the next run alone.
+    verified: Option<Verified>,
     /// The last run's terminal: a page checkpoint keeps its length only.
     terminal: Vec<u8>,
     /// The last run's notes (`crate::diag`), as `terminal`.
@@ -777,6 +794,7 @@ impl Engine {
             opens: vec![],
             texts: HashMap::new(),
             asked: HashMap::new(),
+            verified: None,
             terminal: vec![],
             notes: vec![],
             clock,
@@ -1197,14 +1215,15 @@ impl Engine {
         self.eqtb_pointers.retain(|k, _| ids.contains(k));
     }
 
-    /// Where this run can start, and why not from S₀ when one is kept.
+    /// Where this run can start, and why not from S₀ when one is kept; and
+    /// the page checkpoint to compare with first ([`Engine::nearer`]).
     fn start_for(
         &mut self,
         key: &PointKey,
         first_line: &[u8],
         dl_on: bool,
         now: Option<&HashMap<String, Arc<Vec<u8>>>>,
-    ) -> (Start, Option<String>) {
+    ) -> (Start, Option<String>, Option<usize>) {
         let point_ok = self.keep_point
             && self.g.is_some()
             && self
@@ -1222,7 +1241,7 @@ impl Engine {
         if !point_ok && !opened_ok {
             self.s0 = None;
             self.pages.clear();
-            return (Start::Fresh, None);
+            return (Start::Fresh, None, None);
         }
         let no_s0 = if point_ok {
             Start::Format
@@ -1231,7 +1250,7 @@ impl Engine {
         };
         let Some(s0) = self.s0.as_mut() else {
             self.pages.clear();
-            return (no_s0, None);
+            return (no_s0, None, None);
         };
         let why = match s0.key.check_refresh(self.clock, first_line) {
             Err(why) => Some(why),
@@ -1257,7 +1276,7 @@ impl Engine {
         if let Some(w) = why {
             self.s0 = None;
             self.pages.clear();
-            return (no_s0, Some(w));
+            return (no_s0, Some(w), None);
         }
         // the page checkpoints' lookups by name, made after S₀, were made
         // from the font directories as they were: changed, every page is
@@ -1274,8 +1293,10 @@ impl Engine {
                 self.named_catalog = None;
             }
         }
-        match now.and_then(|now| self.restart_page(now)) {
-            Some(i) => (Start::Page(i), None),
+        let verified = self.verified.take();
+        let (page, nearer) = now.map_or((None, None), |now| self.restart_page(now, verified));
+        match page {
+            Some(i) => (Start::Page(i), None, nearer),
             None => match self
                 .s0
                 .as_ref()
@@ -1285,9 +1306,9 @@ impl Engine {
                 Some(why) => {
                     self.s0 = None;
                     self.pages.clear();
-                    (no_s0, Some(format!("{why} since the run closed it")))
+                    (no_s0, Some(format!("{why} since the run closed it")), None)
                 }
-                None => (Start::S0, None),
+                None => (Start::S0, None, nearer),
             },
         }
     }
@@ -1422,88 +1443,159 @@ impl Engine {
     /// had read by then is as it is now (a file still open there, read up
     /// to before its first changed byte), no lookup it made finds another
     /// file, and its output files are as the runs left them and not opened
-    /// again later.
-    fn restart_page(&self, now: &HashMap<String, Arc<Vec<u8>>>) -> Option<usize> {
+    /// again later. With it, the page checkpoint to compare with on the way
+    /// ([`nearer`](Self::nearer)); not where this run comes of such a
+    /// comparison (`verified`).
+    fn restart_page(
+        &self,
+        now: &HashMap<String, Arc<Vec<u8>>>,
+        verified: Option<Verified>,
+    ) -> (Option<usize>, Option<usize>) {
         if self.pages.is_empty() {
+            return (None, None);
+        }
+        let (Some(ch), Some(j)) = (self.changes(now), self.journal.as_ref()) else {
+            return (None, None);
+        };
+        let newest = |from| {
+            (0..self.pages.len())
+                .rev()
+                .find(|&i| self.stands(i, &ch, j, from))
+        };
+        if let Some(v) = verified {
+            let at = self.pages.iter().position(|c| c.id == v.at);
+            let at = at.filter(|_| v.texts == *now);
+            return (
+                at.and_then(|at| newest(Some(at))).or_else(|| newest(None)),
+                None,
+            );
+        }
+        let page = newest(None);
+        (page, self.nearer(page, &ch, j))
+    }
+
+    /// Where a page checkpoint nearer the edit than `page` would do but for
+    /// what was read of the changed files before its stretch of text was
+    /// (LaTeX's `\\input` asks for a file's size first, to see whether it is
+    /// there): the first page checkpoint after those reads. A run from
+    /// `page` that comes to the old run's state there has shown that the
+    /// reads make no difference ([`Verified`]). Only where that saves two
+    /// pages or more.
+    fn nearer(&self, page: Option<usize>, ch: &Changes, j: &ReadLog) -> Option<usize> {
+        let first = page.map_or(0, |p| p + 1);
+        // (in the text typed in, before the edit)
+        let inside = |i: usize| {
+            self.pages[i].rec.files.iter().any(|f| match &f.stream {
+                crate::system::Stream::In { path, offset } => {
+                    let d = ch.files.get(path).copied().flatten();
+                    d.is_some_and(|d| *offset <= d)
+                }
+                _ => false,
+            })
+        };
+        let mut to = (first..self.pages.len()).rev();
+        let to = to.find(|&i| inside(i) && self.stands(i, ch, j, Some(i)))?;
+        let read = &j.files[..self.pages[to].reads.0.min(j.files.len())];
+        let last = read.iter().rposition(|f| ch.files.contains_key(&f.path))?;
+        let at = (first..=to).find(|&i| self.pages[i].reads.0 > last)?;
+        if !self.stands(to, ch, j, Some(at)) {
             return None;
         }
-        let ch = self.changes(now)?;
-        let j = self.journal.as_ref()?;
-        'pages: for (i, ck) in self.pages.iter().enumerate().rev() {
-            if ch.lookup.is_some_and(|l| l < ck.reads.1) {
+        (self.pages[to].pages >= self.pages[at].pages + 2).then_some(at)
+    }
+
+    /// Whether the edit leaves page checkpoint `i` valid
+    /// ([`restart_page`](Self::restart_page)); `from`: a run with the files
+    /// as they are now had the state of that page checkpoint, at or before
+    /// `i`.
+    fn stands(&self, i: usize, ch: &Changes, j: &ReadLog, from: Option<usize>) -> bool {
+        let ck = &self.pages[i];
+        let from = from.map(|f| &self.pages[f]);
+        if ch.lookup.is_some_and(|l| l < ck.reads.1) {
+            return false;
+        }
+        for (p, first) in &ch.files {
+            let reads: Vec<&flashtex_engine::system::FileRead> = j.files
+                [..ck.reads.0.min(j.files.len())]
+                .iter()
+                .map(|f| &**f)
+                .filter(|f| f.path == *p)
+                .collect();
+            // A file open at a persisted S₀ (the main file) was opened
+            // in the process that saved it: this journal, which starts
+            // at S₀ (`open_s0`: `reads` (0, 0, 0)), does not list that
+            // read. It is read all the same (#2705: taken as unread, an
+            // edit after the first paragraph left the last page valid,
+            // and the edit never reached the PDF).
+            let unlisted = self.s0.as_ref().is_some_and(|s0| {
+                s0.reads.0 == 0
+                    && s0.rec.files.iter().any(|f| {
+                        matches!(&f.stream, crate::system::Stream::In { path, .. } if path == p)
+                    })
+            });
+            if reads.is_empty() && !unlisted {
                 continue;
             }
-            for (p, first) in &ch.files {
-                let reads: Vec<&flashtex_engine::system::FileRead> = j.files
-                    [..ck.reads.0.min(j.files.len())]
-                    .iter()
-                    .map(|f| &**f)
-                    .filter(|f| f.path == *p)
-                    .collect();
-                // A file open at a persisted S₀ (the main file) was opened
-                // in the process that saved it: this journal, which starts
-                // at S₀ (`open_s0`: `reads` (0, 0, 0)), does not list that
-                // read. It is read all the same (#2705: taken as unread, an
-                // edit after the first paragraph left the last page valid,
-                // and the edit never reached the PDF).
-                let unlisted = self.s0.as_ref().is_some_and(|s0| {
-                    s0.reads.0 == 0
-                        && s0.rec.files.iter().any(|f| {
-                            matches!(&f.stream, crate::system::Stream::In { path, .. } if path == p)
-                        })
-                });
-                if reads.is_empty() && !unlisted {
-                    continue;
-                }
-                let open = ck.rec.files.iter().find_map(|f| match &f.stream {
+            // (how many readers it has here, and how far the furthest is)
+            let readers = |ck: &PageCk| -> Vec<u64> {
+                let files = ck.rec.files.iter();
+                let at = files.filter_map(|f| match &f.stream {
                     crate::system::Stream::In { path, offset } if path == p => Some(*offset),
                     _ => None,
                 });
-                // read once, by the reader open there (the unlisted one: no
-                // other read since S₀), and only up to before the change
-                let once = if unlisted {
-                    reads.is_empty()
-                } else {
-                    reads.len() == 1 && reads[0].closed_at.is_none()
-                };
-                let ok = match (open, first) {
-                    (Some(off), Some(d)) => off <= *d && once,
-                    _ => false,
-                };
-                if !ok {
-                    continue 'pages;
-                }
+                at.collect()
+            };
+            let open = readers(ck);
+            // Or: what was read of it by `from` is in the state compared,
+            // and it was not opened since, nor read to its end (a reader
+            // closed since would be missing here: a close may not be listed)
+            let compared = from.is_some_and(|f| {
+                let to = ck.reads.0.min(j.files.len());
+                let since = f.reads.0.min(to)..to;
+                j.files[since].iter().all(|f| f.path != *p) && readers(f).len() == open.len()
+            });
+            let open = open.into_iter().max();
+            // read once, by the reader open there (the unlisted one: no
+            // other read since S₀), and only up to before the change
+            let once = if unlisted {
+                reads.is_empty()
+            } else {
+                reads.len() == 1 && reads[0].closed_at.is_none()
+            };
+            let ok = match (open, first) {
+                (Some(off), Some(d)) => off <= *d && (once || compared),
+                (None, Some(_)) => compared,
+                _ => false,
+            };
+            if !ok {
+                return false;
             }
-            // no external command between S₀ and it (`\write18` in the body:
-            // a run from scratch runs it again, and what it does is no
-            // input the journal knows)
-            if self
-                .s0
-                .as_ref()
-                .is_some_and(|s0| ck.rec.effects > s0.rec.effects)
-            {
-                continue;
-            }
-            // the output files: open there, as the runs left them; none
-            // opened before it opened again after it
-            let before = &self.opens[..ck.opens.min(self.opens.len())];
-            let after = &self.opens[ck.opens.min(self.opens.len())..];
-            if after.iter().any(|p| before.contains(p)) {
-                continue;
-            }
-            for f in &ck.rec.files {
-                if let crate::system::Stream::Out { path, .. } = &f.stream {
-                    if flashtex_engine::system::outside_change(path).is_some() {
-                        continue 'pages;
-                    }
-                }
-            }
-            if self.closed_output_changed(ck.opens, &ck.rec).is_some() {
-                continue;
-            }
-            return Some(i);
         }
-        None
+        // no external command between S₀ and it (`\write18` in the body:
+        // a run from scratch runs it again, and what it does is no
+        // input the journal knows)
+        if self
+            .s0
+            .as_ref()
+            .is_some_and(|s0| ck.rec.effects > s0.rec.effects)
+        {
+            return false;
+        }
+        // the output files: open there, as the runs left them; none
+        // opened before it opened again after it
+        let before = &self.opens[..ck.opens.min(self.opens.len())];
+        let after = &self.opens[ck.opens.min(self.opens.len())..];
+        if after.iter().any(|p| before.contains(p)) {
+            return false;
+        }
+        for f in &ck.rec.files {
+            if let crate::system::Stream::Out { path, .. } = &f.stream {
+                if flashtex_engine::system::outside_change(path).is_some() {
+                    return false;
+                }
+            }
+        }
+        self.closed_output_changed(ck.opens, &ck.rec).is_none()
     }
 
     /// An output file the runs opened before the first `n` output opens,
@@ -1587,12 +1679,15 @@ impl Engine {
         let served = self.served(texts_then.as_ref());
         // (from the last compile's text, a cancelled one's too)
         let typed = Typed::between(&self.asked, &served).filter(|_| spec.first_pass);
-        self.asked.clone_from(&served);
+        let asked_before = std::mem::replace(&mut self.asked, served.clone());
         flashtex_engine::system::serve_texts(served);
-        let (mut start, mut s0_note) = self.start_for(&key, &line, dl_on, texts_then.as_ref());
+        let (mut start, mut s0_note, nearer) =
+            self.start_for(&key, &line, dl_on, texts_then.as_ref());
         if s0_note.is_none() {
             s0_note = opened_note;
         }
+        // (a client that keeps no page would be sent the check's pages twice)
+        let nearer = nearer.filter(|_| spec.held.is_some());
         // (tests: a pause between where the edit was looked for and the
         // restore, for an edit saved in between)
         if let Some(ms) = std::env::var("FLASHTEX_UNICODE_TEST_START_PAUSE_MS")
@@ -1679,7 +1774,7 @@ impl Engine {
         let measure = crate::conv::enabled()
             && start.in_body()
             && !c.no_pdf
-            && newest.is_some_and(|n| n >= from + 3);
+            && (newest.is_some_and(|n| n >= from + 3) || nearer.is_some());
         let mut conv_changes = None;
         if measure {
             if let Some(now) = texts_then.as_ref() {
@@ -1754,6 +1849,7 @@ impl Engine {
                                     fix: c.fix.clone(),
                                 })
                                 .collect();
+                            let old_ids: Vec<CheckpointId> = later.iter().map(|c| c.id).collect();
                             let tables = g.host.dl.tables();
                             // the old run's files as it left them, before
                             // the restore cuts them back
@@ -1799,6 +1895,15 @@ impl Engine {
                                         old_notes: Arc::new(self.notes.clone()),
                                         jumped: None,
                                         joined_files: vec![],
+                                        compare_at: nearer
+                                            .map(|i| self.pages[i].id)
+                                            .and_then(|id| old_ids.iter().position(|o| *o == id)),
+                                        verified: false,
+                                        old_opens: self.opens.clone(),
+                                        from_opens: match start {
+                                            Start::Page(i) => self.pages[i].opens,
+                                            _ => self.s0.as_ref().map_or(0, |s| s.opens),
+                                        },
                                         refused: None,
                                         from_reads,
                                         pages: old,
@@ -2093,6 +2198,8 @@ impl Engine {
         let mut restored_files = vec![];
         let mut catalog_dirs = None;
         let mut miss_catalog = None;
+        // (`conv::Old::verified`: the checkpoint)
+        let mut at = None;
         // (`conv::Old::joined_files` of a run cancelled after its jump)
         let mut joined = None;
         if let Some(mut r) = g.host.resident.take() {
@@ -2145,6 +2252,7 @@ impl Engine {
                     Some(b) => g.arena.drop_branch(b),
                     None => {}
                 }
+                at = c.compare_at.filter(|_| c.verified).map(|i| c.pages[i].id);
                 if rep.cancelled && c.jumped.is_some() {
                     joined = Some(c.joined_files);
                 }
@@ -2181,7 +2289,12 @@ impl Engine {
             new_pages.clear();
             (self.journal, opens) = before;
             if let Some(t) = texts_before {
-                self.texts = t;
+                let texts = std::mem::replace(&mut self.texts, t);
+                self.verified = at.map(|at| Verified { at, texts });
+            }
+            if self.verified.is_some() {
+                (rep.run_again, rep.cancelled) = (true, false);
+                self.asked = asked_before;
             }
         } else {
             // the font directories the page checkpoints' lookups by name
@@ -2291,7 +2404,10 @@ impl Engine {
             self.journal = None;
             self.regs = Arc::default();
         }
-        self.retain(retention);
+        // (not between a comparison and the run it is for)
+        if !rep.run_again {
+            self.retain(retention);
+        }
         if start == Start::Fresh {
             // the pages `initialize` cleared and the format left empty go
             // back when the engine is next idle, after the S₀ save that

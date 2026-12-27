@@ -2984,6 +2984,100 @@ fn an_incremental_client_is_sent_only_the_pages_that_changed() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Keys typed far into a chapter, whose size LaTeX's `\include` reads before
+/// it reads the chapter: each run goes on from beside the letter typed, not
+/// from before the chapter, once it has seen that the size made no
+/// difference by the chapter's first page. Where it does make one (the
+/// chapter typesets its size on its first page, or keeps it for its last),
+/// the run goes on from the chapter's start. Every compile's pages and files
+/// are those of a compile from scratch.
+#[test]
+fn a_key_far_into_a_chapter_restarts_beside_it() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let main = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\n\
+                \\tableofcontents\nOne.\n\\include{ch}\nLast.\n\\end{document}\n";
+    for (name, head, tail, near) in [
+        ("plain", "", "", true),
+        ("printed", "Size \\filesize{ch.tex}.\n\n", "", false),
+        (
+            "kept",
+            "\\edef\\size{\\filesize{ch.tex}}\n",
+            "Size \\size.\n",
+            false,
+        ),
+    ] {
+        let mut body = format!("\\section{{A}}\n{head}");
+        for i in 1..=100 {
+            body.push_str(&format!("P{i} starts. {}\n\n", para.repeat(5)));
+        }
+        body.push_str(tail);
+        let key = |t: &str| body.replacen("P80 starts.", t, 1);
+        let texts = [
+            body.clone(),
+            body.clone(),
+            key("P80 starts x."),
+            key("P80 starts xy."),
+            key("P80 starts xy.\n\nNew."),
+            body.clone(),
+        ];
+        let dir = scratch(&format!("chapter-{name}"));
+        let (proj, out) = project(&dir, main);
+        let files = || ["pdf", "aux", "toc"].map(|e| std::fs::read(format!("{out}/main.{e}")).ok());
+        let run = |inproc: &str, texts: &[&String], log: &Path| {
+            let _ = std::fs::remove_dir_all(&out);
+            let env = [
+                ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+                ("FLASHTEX_UNICODE_INPROCESS", inproc),
+                ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+            ];
+            let h = start_with(&dir, &env, log);
+            let mut c = Client::connect(&h.sock).unwrap();
+            let mut held = HeldPages { pages: vec![] };
+            let mut got = vec![];
+            for (id, text) in texts.iter().enumerate() {
+                std::fs::write(proj.join("ch.tex"), text).unwrap();
+                let mut r = request(id as i64 + 1, &proj, &out);
+                r.incremental = true;
+                c.compile(&r).unwrap();
+                let (ev, done) = events(&mut c, id as i64 + 1);
+                assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+                held.apply(&ev, &done);
+                let notes = std::fs::read_to_string(log).unwrap_or_default();
+                // (the page its last run started from)
+                let from = notes.lines().filter_map(|l| {
+                    let (_, l) = l.strip_prefix("[conv] start ")?.split_once("page ")?;
+                    l.split(',').next()?.parse::<usize>().ok()
+                });
+                got.push((held.pages.clone(), files(), from.last()));
+            }
+            c.bye().unwrap();
+            drop(h);
+            got
+        };
+        let got = run(
+            "1",
+            &texts.iter().collect::<Vec<_>>(),
+            &dir.join("host.err"),
+        );
+        for (k, text) in texts.iter().enumerate().skip(1) {
+            let want = run("0", &[text, text, text], &dir.join("fresh.err"));
+            let (g, w) = (&got[k], want.last().unwrap());
+            assert!(g.0 == w.0, "{name}: compile {}: the pages differ", k + 1);
+            assert!(g.1 == w.1, "{name}: compile {}: the files differ", k + 1);
+            let from = g.2.unwrap();
+            if k > 1 && near {
+                assert!(from >= 15, "{name}: compile {} from page {from}", k + 1);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// The line-break iterator across a convergence restart from S0 (the run
 /// restarts at `s0`, and the convergence tests restore branches with
 /// `Globals::restore_branch`): the old run left XeTeX_ext.c's iterator
