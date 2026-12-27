@@ -1457,26 +1457,25 @@ struct SourceEditorView: NSViewRepresentable {
                 tv.breakUndoCoalescing() // preceding typing stays its own undo step
                 if tv.shouldChangeText(in: ns, replacementString: edit.text) {
                     programmaticChanges += 1
+                    let written = edit.written(over: base as NSString) // PendingEditCaret.swift
                     tv.textStorage?.replaceCharacters(in: ns, with: edit.text)
                     tv.didChangeText() // registers undo, fires textDidChange
                     tv.undoManager?.setActionName(edit.actionName ?? "Insert Capture")
                     tv.breakUndoCoalescing() // following typing starts a new step
-                    let inserted = NSRange(location: ns.location, length: (edit.text as NSString).length)
-                    // With vim on, a selection is VISUAL mode, where `u` lowercases
-                    // it instead of undoing (#2718: Move to… rewrote
-                    // `\input{MyChapters/part}` and `u` made it `mychapters`). The
-                    // caret goes to the start of the edit; the find indicator
-                    // still shows what changed.
+                    // A caret after the new text, never a selection: the next key
+                    // replaced a whole inserted capture. The find indicator shows
+                    // what changed. With vim on, in NORMAL mode, the caret goes to
+                    // the start of the edit (#2718).
                     if let caret = edit.caretAfter {
                         let len = tv.textStorage?.length ?? 0
                         tv.setSelectedRange(NSRange(location: min(max(caret, 0), len), length: 0))
                     } else if (tv as? CompletingTextView)?.isVimActive == true {
-                        tv.setSelectedRange(NSRange(location: inserted.location, length: 0))
+                        tv.setSelectedRange(NSRange(location: written.location, length: 0))
                     } else {
-                        tv.setSelectedRange(inserted)
+                        tv.setSelectedRange(NSRange(location: NSMaxRange(written), length: 0))
                     }
-                    tv.scrollRangeToVisible(inserted)
-                    tv.showFindIndicator(for: inserted)
+                    tv.scrollRangeToVisible(written)
+                    tv.showFindIndicator(for: written)
                     if !tv.isHiddenOrHasHiddenAncestor { tv.window?.makeFirstResponder(tv) } // EditorVisibility.swift
                     programmaticChanges -= 1
                     applied = true
