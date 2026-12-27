@@ -1675,8 +1675,9 @@ struct Fruit {
 /// The recording's hot state, outside `ST`'s `RefCell` borrow: the body's
 /// input level, and what it has done with each control sequence (`seen[p]
 /// - stamp`, one of [`SEEN_READ`], [`SEEN_TOKEN`], [`SEEN_WRITTEN`],
-/// [`SEEN_COPY`], [`SEEN_MACRO`]; any other value: nothing yet), so that `get_next`'s hook costs a load and a
-/// compare. `stamp` moves on by 8 at each recording.
+/// [`SEEN_COPY`], [`SEEN_MACRO`]; any other value: nothing yet), so that
+/// `get_next`'s hook costs a load and a compare. `stamp` moves on by 8 at
+/// each recording.
 ///
 /// It is the engine's (`Globals::host`, outside the word space, which no
 /// checkpoint restores, as no restore touched the thread's copy it was
