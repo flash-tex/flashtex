@@ -1502,17 +1502,24 @@ impl Engine {
 
     /// The size reads in `j` since S₀ of a file of `now` that has another
     /// size: runs that went on from after them ([`Before::Later`]) left them
-    /// as they were. (Not of a file the runs wrote before they read it.)
+    /// as they were. (Not of a file the runs write: its size is another at
+    /// the start of a run and at its end, and [`Engine::rewritten`] tells when
+    /// it is out of date.)
     fn old_sizes<'a>(
-        &self,
+        &'a self,
         j: &'a ReadLog,
         now: &'a HashMap<String, Arc<Vec<u8>>>,
     ) -> impl Iterator<Item = (usize, &'a flashtex_engine::system::FileRead)> + 'a {
         let s0 = self.s0.as_ref().map_or(0, |s| s.reads.0);
         let reads = j.files.iter().enumerate().skip(s0).map(|(i, f)| (i, &**f));
-        reads.filter(|(_, f)| {
+        let old = reads.filter(|(_, f)| {
             let len = now.get(&f.path).map(|t| t.len() as u64);
-            !f.written_before && f.size.is_some() && len.is_some() && f.size != len
+            f.size.is_some() && len.is_some() && f.size != len
+        });
+        old.filter(|(_, f)| {
+            let key = flashtex_engine::system::out_key(&f.path);
+            let mut written = self.opens.iter().chain(&j.outputs);
+            !written.any(|p| flashtex_engine::system::out_key(p) == key)
         })
     }
 
@@ -1526,6 +1533,9 @@ impl Engine {
         let _check = flashtex_engine::fswatch::check();
         let mut files: HashMap<String, Option<u64>> = HashMap::new();
         let mut sizes = HashSet::new();
+        let old_sizes: HashSet<&str> = (self.old_sizes(j, now))
+            .map(|(_, f)| f.path.as_str())
+            .collect();
         let mut seen = HashSet::new();
         // every file read since S₀, and those open at S₀ (the main file)
         let open_at_s0 = s0.rec.files.iter().filter_map(|f| match &f.stream {
@@ -1564,7 +1574,7 @@ impl Engine {
                 // the user's file: where it changed
                 Some(old) => match now.get(p) {
                     Some(new) if new[..] == old[..] => {
-                        let size = !moved() && self.old_sizes(j, now).any(|(_, f)| f.path == p);
+                        let size = !moved() && old_sizes.contains(p);
                         if size {
                             sizes.insert(p.to_string());
                         }
