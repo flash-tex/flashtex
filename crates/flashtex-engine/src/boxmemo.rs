@@ -1674,9 +1674,9 @@ struct Fruit {
 
 /// The recording's hot state, outside `ST`'s `RefCell` borrow: the body's
 /// input level, and what it has done with each control sequence (`seen[p]
-/// - stamp`, one of [`SEEN_READ`], [`SEEN_TOKEN`], [`SEEN_WRITTEN`], [`SEEN_COPY`]; any
-/// other value: nothing yet), so that `get_next`'s hook costs a load and a
-/// compare. `stamp` moves on by 4 at each recording.
+/// - stamp`, one of [`SEEN_READ`], [`SEEN_TOKEN`], [`SEEN_WRITTEN`],
+/// [`SEEN_COPY`], [`SEEN_MACRO`]; any other value: nothing yet), so that `get_next`'s hook costs a load and a
+/// compare. `stamp` moves on by 8 at each recording.
 ///
 /// It is the engine's (`Globals::host`, outside the word space, which no
 /// checkpoint restores, as no restore touched the thread's copy it was
@@ -1718,6 +1718,9 @@ const SEEN_WRITTEN: u32 = 2;
 /// ... and a `\let` of the call gave it a copy of a macro from before the
 /// call ([`Rec::copies_of`]): written too.
 const SEEN_COPY: u32 = 3;
+/// `p` was read only for the macro it holds: K3 has [`Meaning::AnyMacro`]
+/// (which says what [`Meaning::Token`] does too).
+const SEEN_MACRO: u32 = 4;
 
 /// Whether `d` is a mark of a control sequence the recording assigned
 /// (`d` is any other number, mostly a large one, where it did nothing).
@@ -5282,10 +5285,10 @@ impl Globals {
             f.start_specs = start_specs;
             f.base = base;
             f.span_f = span_f;
-            f.stamp = f.stamp.wrapping_add(4);
+            f.stamp = f.stamp.wrapping_add(8);
             if f.stamp == 0 || f.seen.len() < size {
                 f.seen = vec![0; size];
-                f.stamp = 4;
+                f.stamp = 8;
             }
             let st = f.stamp;
             f.seen[call as usize] = st + SEEN_READ;
@@ -5524,7 +5527,7 @@ impl Globals {
 
     /// [`bm_note_cs`](Self::bm_note_cs) once `seen[p] - stamp` is `d`.
     fn bm_note_cs_seen(&mut self, p: i32, token: bool, d: u32) {
-        if d == SEEN_READ || (d == SEEN_TOKEN && token) {
+        if d == SEEN_READ || (token && (d == SEEN_TOKEN || d == SEEN_MACRO)) {
             return;
         }
         let w = self.bm_eq(p).hh();
@@ -5592,7 +5595,12 @@ impl Globals {
         }
         let f = &self.host.bm;
         let d = f.seen[p as usize].wrapping_sub(f.stamp);
-        if d == SEEN_READ || (written(d) && f.pre.get(&p) != Some(&word)) {
+        if d == SEEN_READ || d == SEEN_MACRO {
+            return;
+        }
+        if !written(d) {
+            self.bm_set_seen(p, SEEN_MACRO);
+        } else if f.pre.get(&p) != Some(&word) {
             return;
         }
         self.bm_with_rec(|r| {
@@ -5606,14 +5614,20 @@ impl Globals {
     /// assigned it: where that is a copy a `\let` made of a macro from
     /// before the call, that macro's meaning is an input now.
     fn bm_note_copied(&mut self, p: i32, word: (i32, i32)) {
-        let copies: Vec<(i32, Option<Held>)> = self
+        let (copies, all): (Vec<(i32, Option<Held>)>, bool) = self
             .bm_with_rec(|r| {
-                let held = r.copies_of.get(&p).into_iter().flatten();
-                held.filter(|c| c.word == word && r.k3_copied.insert(c.src))
+                let held = || r.copies_of.get(&p).into_iter().flatten();
+                let copies = (held().filter(|c| c.word == word))
+                    .filter(|c| r.k3_copied.insert(c.src))
                     .map(|c| (c.src, r.sources.get(&c.src).cloned().flatten()))
-                    .collect()
+                    .collect();
+                (copies, held().all(|c| r.k3_copied.contains(&c.src)))
             })
             .unwrap_or_default();
+        if all {
+            // (nothing `p` was given waits to be read any more)
+            self.bm_set_seen(p, SEEN_WRITTEN);
+        }
         for (src, held) in copies {
             // (not kept aside: `src` still holds it)
             let Some((m, marked)) = held.or_else(|| self.bm_held(src)) else {
