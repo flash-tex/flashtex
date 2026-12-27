@@ -83,7 +83,7 @@ const MAX_BYTES: usize = 64 << 20;
 /// the store's first budget, so that one plot cannot evict the store.
 const MAX_SPAN_BYTES: usize = 8 << 20;
 /// A call's log of more operations than this is compressed as a span's
-/// (§26): a page of pictures drawn by macros logs some 10^5 for each.
+/// (§26): a frame around a plot logs some 10^5.
 const LARGE_CALL: usize = 20_000;
 /// In verification mode, the most the store may take with the span logs
 /// that only verification keeps (§19.18): within it, the store keeps the

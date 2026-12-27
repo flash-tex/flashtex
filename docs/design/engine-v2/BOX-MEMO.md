@@ -3020,8 +3020,7 @@ arXiv 2406.11852v2 draws 45 pgfplots axes in a `tabularx`, each by a macro of it
 `\newcommand{\customBarPlotFour}[9]{ .. \begin{tikzpicture} .. \end{tikzpicture}% }`. Every key on
 that page took 5 to 6 s. Read from the code, not yet measured:
 
-- the macro's own call is refused (`GlobalBox`: a pgfplots axis leaves a box in a register it
-  assigned globally, which only a span's entry keeps, §19.18);
+- the macro is a document's own, not one of `DEFAULT_NAMES`: its call is never offered;
 - the picture inside is a span on the macro's body, a token list F (§19.10). Nothing follows it in two
   of the five macros, so `macro_call`, when `\end` has read its argument, finds F used up and ends it
   (tex.web §390, "conserve stack space"). The recording was given up there (`SpanFile`) every time.
@@ -3042,8 +3041,8 @@ Test: `spans_that_are_the_last_of_a_macros_body_are_replayed` (tests/boxmemo.rs)
 
 A span's entry has kept only the replay's compressed operations since §19.5. A call's entry still kept
 its whole log as well, though only verification reads it: 32 bytes an operation and the token lists,
-some 200 kB for a frame of *Infinite Descent* and several MB for a picture drawn by a macro. A page of
-those pushed itself out of the 64 MB store. Now:
+some 200 kB for a frame of *Infinite Descent* (6,400
+operations). There the store was full (66.6 MB) after ten places had been edited. Now:
 
 - a call's log is kept only in verification mode, where it counts as `verify_bytes`;
 - a call's log of more than `LARGE_CALL` (20,000) operations is compressed as a span's is (§19.5), so

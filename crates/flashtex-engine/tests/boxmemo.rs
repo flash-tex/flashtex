@@ -1402,10 +1402,10 @@ fn call_level_runs_aftergroup_and_fis_before_a_trailing_ignorespaces() {
 
 #[test]
 fn calls_with_a_long_log_keep_only_what_they_leave() {
-    // (§26) a macro that draws a picture makes 10^4 to 10^6 assignments and
+    // (§26) a frame around a picture makes 10^4 to 10^6 assignments and
     // leaves a few: 27,000 here, whose `\global\let`s of what their group
-    // defined are taken by value (as a span's, §19.5). With their logs,
-    // a page of them pushed itself out of the store
+    // defined are taken by value (as a span's, §19.5). The entry kept them
+    // all, and the store filled up with them
     let s = check(
         "long-log",
         &[
