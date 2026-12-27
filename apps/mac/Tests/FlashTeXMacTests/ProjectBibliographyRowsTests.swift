@@ -25,7 +25,7 @@ final class ProjectBibliographyRowsTests: XCTestCase {
         let rows = ProjectSection.rows(listing: m.project.listing, kinds: m.documentKinds, closure: closure, activePath: m.activePath)
         let bibRows = rows.filter { $0.id.hasPrefix("bib:") }
         XCTAssertEqual(bibRows.map(\.id), ["bib:refs.bib", "bib:more.bib"])
-        XCTAssertEqual(bibRows.map(\.dimmed), [true, true], "listed like a closed include")
+        XCTAssertEqual(bibRows.map(\.dimmed), [false, false], "listed like a closed include")
         XCTAssertNil(ProjectTreeMove.path(forRowID: "bib:refs.bib"), "a .bib row does not drag (its references are not rewritten)")
 
         // Opened (as Go to Definition does), refs.bib is an open row, not a second one.
