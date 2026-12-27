@@ -235,9 +235,25 @@ final class CaretFollowControllerTests: XCTestCase {
         XCTAssertEqual(controller.follows, 1)
         XCTAssertEqual(controller.request?.token, 1)
         XCTAssertEqual(controller.request?.target, target)
-        XCTAssertEqual(controller.lastReason, .recompile)
+        XCTAssertEqual(controller.lastReason, .edit)
         XCTAssertFalse(controller.hasPendingFollow)
         XCTAssertEqual(Set(clock.delays), [CaretFollow.debounceInterval])
+    }
+
+    /// A click far away while a long compile's pages land every 50 ms (a new paragraph moved every page after
+    /// it): the preview goes there after the debounce, and looks again as pages land, not once they pause.
+    func testPagesLandingDoNotPutOffTheFollowOfAClick() {
+        func pages(for seconds: TimeInterval) { for _ in 0 ..< Int((seconds / 0.05).rounded()) { controller.note(.recompile); clock.advance(0.05) } }
+        controller.note(.recompile)
+        clock.advance(0.05)
+        controller.noteCaretMove()
+        pages(for: 0.15)
+        XCTAssertEqual(controller.follows, 0)
+        pages(for: 0.05)
+        XCTAssertEqual(controller.follows, 1)
+        XCTAssertEqual(controller.lastReason, .caretMove)
+        pages(for: 1)
+        XCTAssertEqual(controller.follows, 6, "once every 0.2 s while they land")
     }
 
     /// The number itself: replayed typing cadences against candidate debounces.

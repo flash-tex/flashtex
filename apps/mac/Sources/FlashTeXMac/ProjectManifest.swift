@@ -147,7 +147,7 @@ final class ProjectManifest {
 
     init(model: ShellModel) {
         self.model = model
-        watcher.onChange = { [weak self] in self?.refresh() }
+        watcher.onChange = { [weak self] in self?.refreshInBackground() }
     }
 
     /// The snapshot, when it was read for the current project root (EngineChoice.swift).
@@ -174,14 +174,34 @@ final class ProjectManifest {
     /// Re-reads the manifest for the current project root. No root (an
     /// unsaved buffer): nothing to read, the snapshot is dropped.
     func refresh() {
-        guard let root = model.project.projectRoot else {
+        reading &+= 1
+        apply(model.project.projectRoot.map { ($0, read(root: $0, entry: model.project.entryPath)) })
+    }
+
+    /// `refresh` for a project that is open already (its files changed): the
+    /// app goes on while the helper reads. The latest read asked for counts.
+    func refreshInBackground() {
+        guard let root = model.project.projectRoot, reader == nil else { return refresh() }
+        reading &+= 1
+        let this = reading
+        model.files.manifestInBackground(for: root, entry: model.project.entryPath) { [weak self] result in
+            guard let self, reading == this, model.project.projectRoot == root else { return }
+            apply((root, result))
+        }
+    }
+
+    /// Reads asked for: a background one that is no longer the latest is dropped.
+    @ObservationIgnored private var reading = 0
+
+    private func apply(_ read: (root: URL, result: Result<ProjectFilesV1.Manifest, Failure>)?) {
+        guard let (root, result) = read else {
             snapshot = nil
             snapshotRoot = nil
             status = "no project root (the entry document is not saved)"
             watcher.stop()
             return
         }
-        switch read(root: root, entry: model.project.entryPath) {
+        switch result {
         case .success(let m):
             snapshot = m
             snapshotRoot = root

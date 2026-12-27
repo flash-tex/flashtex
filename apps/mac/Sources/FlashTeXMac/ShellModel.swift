@@ -49,6 +49,7 @@ final class ShellModel {
         didSet {
             guard activePath != oldValue else { return }
             navigationToken &+= 1; refreshDocumentMirror()
+            windows?.tabsChanged()
             if pendingEdit != nil { refuseEditOfHiddenDocument() }
             if engineV3Enabled { engineV3.scheduleCaretMark() }
             projectPackages.caretMoved()
@@ -218,6 +219,9 @@ final class ShellModel {
         /// its last occurrence, and selecting that left thousands of
         /// characters selected (VISUAL in vim, #2726).
         var caretAfter: Int? = nil
+        /// Undo selects again what was selected when the edit was applied
+        /// (the Wrap commands act on a selection); else it leaves a caret.
+        var undoRestoresSelection = false
         /// The Edit menu's undo title ("Undo Edit Table"); nil keeps the
         /// default ("Change Environment" for grouped edits, else "Insert Capture").
         var actionName: String? = nil
@@ -427,7 +431,7 @@ final class ShellModel {
     private func refreshDocumentMirror() {
         let has = !documents.isEmpty
         if toolbarHasDocument != has { toolbarHasDocument = has }
-        if documentCount != documents.count { documentCount = documents.count }
+        if documentCount != documents.count { documentCount = documents.count; windows?.tabsChanged() }
         let entry = documents.first?.path ?? activePath // ProjectDocuments.entryPath
         if menuEntryPath != entry { menuEntryPath = entry }
     }
@@ -1246,12 +1250,7 @@ final class ShellModel {
     func closeActiveTab() -> Bool {
         let path = activePath
         guard documents.count > 1, path != project.entryPath, documents.contains(where: { $0.path == path }) else { return false }
-        Task { @MainActor in
-            switch await project.detachDocument(path) {
-            case .refused(let why): captureNote = why
-            case .detached(let p): captureNote = "Detached \(p) — " + ProjectDocuments.detachScopeNote
-            }
-        }
+        closeTab(path)
         return true
     }
 
@@ -1271,8 +1270,12 @@ final class ShellModel {
     /// An unopened file the project reads changed on disk (ProjectDocuments'
     /// include watchers): the engine compiles again.
     func implicitFilesChanged() {
+        fileChanges += 1
         if engineV3Enabled { engineV3.compileNow(model: self, reason: "files") }
     }
+
+    /// Compiles asked for because files changed (tests count them).
+    @ObservationIgnored private(set) var fileChanges = 0
 
     /// Documents (path → text) the engine's last compile read.
     func setCompiledDocuments(_ docs: [String: String]) { compiledDocuments = docs }
