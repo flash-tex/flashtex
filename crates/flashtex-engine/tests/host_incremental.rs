@@ -1687,6 +1687,18 @@ fn write_book(proj: &Path, chapters: usize) {
     std::fs::write(proj.join("main.tex"), main + "\\end{document}\n").unwrap();
 }
 
+/// `write_book`'s chapters in its main file.
+fn put_in_one_file(proj: &Path, chapters: usize) {
+    let mut t = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    for c in 1..=chapters {
+        let ch = proj.join(format!("ch{c}.tex"));
+        let text = std::fs::read_to_string(&ch).unwrap();
+        t = t.replace(&format!("\\include{{ch{c}}}\n"), &text);
+        std::fs::remove_file(ch).unwrap();
+    }
+    std::fs::write(proj.join("main.tex"), t).unwrap();
+}
+
 /// Types without a pause: each of `edits` goes out as soon as the host has
 /// started the compile of the one before, so that newer work waits for every
 /// run but the last. Returns, for each compile that shipped page `page`, its
@@ -2310,8 +2322,19 @@ fn a_jump_to_another_chapter_starts_beside_the_letter_typed() {
     }
     // (the output beside the project, as the Mac app has it, and in it)
     for out in ["out", "proj/out"] {
-        jump_between_chapters(out);
+        jump_between_chapters(out, false);
     }
+}
+
+/// The same in a paper of one file: the paragraph, some lines longer, is
+/// before the letters in the file they are typed in.
+#[test]
+fn a_jump_within_a_file_starts_beside_the_letter_typed() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    jump_between_chapters("out", true);
 }
 
 /// What a host sent since it was last asked: `(compile, page)` for each PAGE,
@@ -2324,7 +2347,7 @@ struct Sent {
     marks: Option<Json>,
 }
 
-fn jump_between_chapters(out: &str) {
+fn jump_between_chapters(out: &str, one_file: bool) {
     // As many pages at most from a compile's restart to the page typed on.
     const NEAR: i64 = 10;
     let base = common::fresh_dir("flashtex-host-jump");
@@ -2335,6 +2358,9 @@ fn jump_between_chapters(out: &str) {
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(&out).unwrap();
     write_book(&proj, 8);
+    if one_file {
+        put_in_one_file(&proj, 8);
+    }
     let (host, scratch) = (start_host("ju"), start_host("js"));
     let mut c = Client::connect(&host.1).unwrap();
     let mut view = View::default();
@@ -2346,21 +2372,27 @@ fn jump_between_chapters(out: &str) {
             break;
         }
     }
-    let place = |view: &View, file: &str, p: usize| {
+    let path = |chapter: usize| match one_file {
+        true => "main.tex".to_string(),
+        false => format!("ch{chapter}.tex"),
+    };
+    let place = |view: &View, chapter: usize, p: usize| {
+        let file = &path(chapter);
         let t = std::fs::read_to_string(proj.join(file)).unwrap();
+        let from = t.find(&format!("\\chapter{{Chapter {chapter}}}")).unwrap();
         (p..p + 9)
             .find_map(|p| {
-                let at = t.find(&format!("end of paragraph {p}."))?;
+                let at = from + t[from..].find(&format!("end of paragraph {p}."))?;
                 let line = t[..at].matches('\n').count() as u32 + 1;
                 Some((at as u64, page_of_line(view, line, file)?))
             })
             .expect("a paragraph on one page")
     };
-    let key = |id: i64, file: &str, at: u64, insert: &str, page: u32| {
+    let key = |id: i64, chapter: usize, at: u64, insert: &str, page: u32| {
         let mut r = req(id, &proj, &out, "main.tex");
         r.viewport = Some(page);
         r.edits = vec![Edit {
-            path: file.into(),
+            path: path(chapter),
             offset: at,
             delete: 0,
             insert: insert.into(),
@@ -2446,7 +2478,8 @@ fn jump_between_chapters(out: &str) {
         // (`id`: a directory the from-scratch host has not seen)
         let (p2, o2) = snapshot(&base, &proj, &out, &id.to_string());
         compare_with_scratch(&scratch.1, view, &proj, &out, &p2, &o2, "main.tex", what);
-        for n in (1..=8).map(|c| format!("ch{c}.aux")) {
+        let chapters = if one_file { 0 } else { 8 };
+        for n in (1..=chapters).map(|c| format!("ch{c}.aux")) {
             let read = |d: &Path| std::fs::read(d.join(&n)).unwrap();
             assert!(read(&out) == read(&o2), "{what}: {n} differs");
         }
@@ -2467,22 +2500,25 @@ fn jump_between_chapters(out: &str) {
     };
 
     let more = "more words and glue here. ".repeat(80) + "\n\n";
+    // (as far as what is typed before them moves the letters far on)
+    let along = |n: usize| if one_file { n as u64 } else { 0 };
     for (round, what) in ["back again", "and a compile without an edit"]
         .into_iter()
         .enumerate()
     {
         // The paragraph, then letters far on, each once the last one shows.
-        let (at1, a) = place(&view, "ch1.tex", 4 + round);
-        let (at7, p) = place(&view, "ch7.tex", 30);
+        let (at1, a) = place(&view, 1, 4 + round);
+        let (at7, p) = place(&view, 7, 30);
+        let at7 = at7 + along(more.len());
         let old = view.pages[&a].clone();
         let first = Some((a, &old));
         id += 1;
-        c.compile(&key(id, "ch1.tex", at1, &more, a)).unwrap();
+        c.compile(&key(id, 1, at1, &more, a)).unwrap();
         wait(&mut c, &mut view, &mut sent, (id, Some(a)), None);
         let from = id + 1;
         for k in 0..6 {
             id += 1;
-            c.compile(&key(id, "ch7.tex", at7 + k, "x", p)).unwrap();
+            c.compile(&key(id, 7, at7 + k, "x", p)).unwrap();
             wait(&mut c, &mut view, &mut sent, (id, Some(p)), first);
         }
         id += 1;
@@ -2490,7 +2526,7 @@ fn jump_between_chapters(out: &str) {
             // A letter after the paragraph, while the pass that takes it up
             // runs: its page first, and the text typed far on stays.
             let at = at1 + more.len() as u64;
-            c.compile(&key(id, "ch1.tex", at, "x", a + 1)).unwrap();
+            c.compile(&key(id, 1, at, "x", a + 1)).unwrap();
         } else {
             c.compile(&req(id, &proj, &out, "main.tex")).unwrap();
         }
@@ -2505,38 +2541,242 @@ fn jump_between_chapters(out: &str) {
     // letter behind it. Kept for the pages before it, it was all there was of
     // the document, and the next compile typeset every page up to the letter
     // far on.
-    let (at1, a) = place(&view, "ch1.tex", 28);
-    let (at2, _) = place(&view, "ch1.tex", 32);
-    let (at7, p) = place(&view, "ch7.tex", 30);
+    let (at1, a) = place(&view, 1, 28);
+    let (at2, _) = place(&view, 1, 32);
+    let (at7, p) = place(&view, 7, 30);
     id += 1;
-    c.compile(&key(id, "ch1.tex", at1, &more, a)).unwrap();
+    c.compile(&key(id, 1, at1, &more, a)).unwrap();
     wait(&mut c, &mut view, &mut sent, (id, Some(a + 3)), None);
     id += 3;
     let at2 = at2 + more.len() as u64;
-    c.compile(&key(id - 2, "ch1.tex", at2, "x", a + 1)).unwrap();
-    c.compile(&key(id - 1, "ch7.tex", at7, "x", p)).unwrap();
+    let at7 = at7 + along(more.len() + 1);
+    c.compile(&key(id - 2, 1, at2, "x", a + 1)).unwrap();
+    c.compile(&key(id - 1, 7, at7, "x", p)).unwrap();
     wait(&mut c, &mut view, &mut sent, (id - 1, Some(p)), None);
-    c.compile(&key(id, "ch7.tex", at7 + 1, "x", p)).unwrap();
+    c.compile(&key(id, 7, at7 + 1, "x", p)).unwrap();
     wait(&mut c, &mut view, &mut sent, (id, None), None);
     let what = "after a letter the paragraph's run lacks";
     near(&sent, id - 1..id, p, what);
     settled(&mut view, &sent, id, what);
 
     // The other way: a paragraph far on, then letters in the first chapter.
-    let (at7, p) = place(&view, "ch7.tex", 20);
-    let (at1, a) = place(&view, "ch1.tex", 30);
+    let (at7, p) = place(&view, 7, 20);
+    let (at1, a) = place(&view, 1, 30);
     id += 1;
-    c.compile(&key(id, "ch7.tex", at7, &more, p)).unwrap();
+    c.compile(&key(id, 7, at7, &more, p)).unwrap();
     wait(&mut c, &mut view, &mut sent, (id, Some(p)), None);
     let from = id + 1;
     for k in 0..4 {
         id += 1;
-        c.compile(&key(id, "ch1.tex", at1 + k, "x", a)).unwrap();
+        c.compile(&key(id, 1, at1 + k, "x", a)).unwrap();
         wait(&mut c, &mut view, &mut sent, (id, Some(a)), None);
     }
     wait(&mut c, &mut view, &mut sent, (id, None), None);
     near(&sent, from..id, a, "typed further up");
     settled(&mut view, &sent, id, "typed further up");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A paragraph put in early in a one-file paper and a letter far on: the
+/// first pass is for the letter alone, and reads the file's later lines as
+/// two further along. Another program has changed a file the run has open, so
+/// that pass cannot go on from a page and runs from the start, on the file as
+/// it is: every page names the lines a from-scratch compile does (those after
+/// the paragraph were two too far along).
+#[test]
+fn a_jump_within_a_file_that_runs_from_the_start_names_the_right_lines() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-jump-cold");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let base = std::fs::canonicalize(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    write_book(&proj, 8);
+    put_in_one_file(&proj, 8);
+    let text = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    let text = text.replace(
+        "\\begin{document}\n",
+        "\\begin{document}\n\\newwrite\\notes\n\\immediate\\openout\\notes=notes.txt\n\
+         \\immediate\\write\\notes{begun}\n",
+    );
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let (host, scratch) = (start_host("jcold"), start_host("jcolds"));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let place = |chapter: usize, p: usize| {
+        let from = text
+            .find(&format!("\\chapter{{Chapter {chapter}}}"))
+            .unwrap();
+        let of = |p| {
+            from + text[from..]
+                .find(&format!("end of paragraph {p}."))
+                .unwrap()
+        };
+        (p..p + 9)
+            .find_map(|p| {
+                let line = text[..of(p)].matches('\n').count() as u32 + 1;
+                Some((of(p) as u64, page_of_line(&view, line, "main.tex")?))
+            })
+            .expect("a paragraph on one page")
+    };
+    let ((at1, _), (at7, page)) = (place(1, 5), place(7, 30));
+    let more = "more words and glue here. ".repeat(80) + "\n\n";
+    let insert = |offset: u64, insert: &str| Edit {
+        path: "main.tex".into(),
+        offset,
+        delete: 0,
+        insert: insert.into(),
+    };
+    // (the last edit is the one typed)
+    let mut r = req(id + 1, &proj, &out, "main.tex");
+    r.viewport = Some(page);
+    r.edits = vec![insert(at1, &more), insert(at7 + more.len() as u64, "x")];
+    let notes = out.join("notes.txt");
+    let mut theirs = std::fs::read(&notes).unwrap();
+    theirs.extend_from_slice(b"another program's line\n");
+    std::fs::write(&notes, theirs).unwrap();
+    let o = compile(&mut c, &mut view, &r);
+    let why = o.done.str_field("cold_reason").unwrap_or_default();
+    assert!(
+        why.contains("cannot restore") && why.contains("notes.txt"),
+        "not from the start, or for another reason: {}",
+        o.done
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "jcold");
+    let what = "a jump within a file, from the start";
+    compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", what);
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A deck of slides in one file, with a label typed on a slide in its middle
+/// (the slides after it never converge: the `.aux` is another one): a letter
+/// near the start, one near the end and one between, each as soon as the last
+/// one shows. Each compile starts near its own slide (a 118-slide deck
+/// typeset the 80 slides up to the letter near the end, and that letter and
+/// the next waited 1.4 s), and the last one's end is a from-scratch
+/// compile's.
+#[test]
+fn jumps_in_a_deck_start_beside_the_letter_typed() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    const NEAR: i64 = 10;
+    let base = common::fresh_dir("flashtex-host-deck");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let mut deck = String::from("\\documentclass{beamer}\n\\begin{document}\n");
+    for n in 1..=55 {
+        deck += &format!(
+            "\\begin{{frame}}{{Frame {n}}}\nSome words of frame {n} on both of its slides, \
+             enough of them for a line or two.\n\\pause\n\nWhat frame {n} says at its end \
+             comes on the second slide alone.\n\\end{{frame}}\n"
+        );
+    }
+    std::fs::write(proj.join("main.tex"), deck + "\\end{document}\n").unwrap();
+    let (host, scratch) = (start_host("deck"), start_host("decks"));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    assert_eq!(view.count, 110, "two slides a frame");
+    let text = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    let keys = [(38, "\\label{typed}"), (2, "x"), (50, "y"), (18, "w")];
+    let place = |frame: usize| {
+        let at = text.find(&format!("What frame {frame} says")).unwrap() + "What".len();
+        // (a frame's second slide: beamer reads the frame whole, and both
+        // slides are of its last line)
+        (at as u64, 2 * frame as u32 - 1)
+    };
+    let places: Vec<(u64, u32)> = keys.iter().map(|&(frame, _)| place(frame)).collect();
+    let first = id + 1;
+    let key = |k: usize| {
+        let mut r = req(first + k as i64, &proj, &out, "main.tex");
+        // (further on by what the keys before it put in before it)
+        let before = keys[..k].iter().zip(&places);
+        let along: usize = before
+            .filter(|(_, (at, _))| *at < places[k].0)
+            .map(|((_, t), _)| t.len())
+            .sum();
+        r.viewport = Some(places[k].1);
+        r.edits = vec![Edit {
+            path: "main.tex".into(),
+            offset: places[k].0 + along as u64,
+            delete: 0,
+            insert: keys[k].1.into(),
+        }];
+        r
+    };
+    c.compile(&key(0)).unwrap();
+    let (mut sent, mut started) = (0, 0);
+    let last = loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Started(j) => started = (j.int_field("id").unwrap() - first) as usize,
+            Event::Font(f) => {
+                view.fonts.insert(f.id, f.key);
+            }
+            Event::Sources(s) => {
+                view.files.extend(s.files);
+                view.spans
+                    .extend(s.spans.into_iter().map(|(i, f, l)| (i, (f, l))));
+            }
+            Event::Page(p) => {
+                let index = p.index;
+                view.page_fonts.insert(index, view.fonts.clone());
+                view.pages.insert(index, p);
+                if started == sent && index == places[sent].1 && sent + 1 < keys.len() {
+                    sent += 1;
+                    c.compile(&key(sent)).unwrap();
+                }
+            }
+            Event::Done(d) => {
+                let k = (d.int_field("id").unwrap() - first) as usize;
+                if k + 1 == keys.len() {
+                    break d;
+                }
+                let from = d.int_field("restart_page").unwrap();
+                let n = d.int_field("typeset_pages").unwrap();
+                let page = places[k].1 as i64;
+                assert!(
+                    (page - from).abs() <= NEAR && n <= 2 * NEAR,
+                    "key {k}: began at page {from} and typeset {n} for page {page}: {d}"
+                );
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    };
+    assert_eq!(last.str_field("status"), Some("ok"), "{last}");
+    view.count = last.int_field("pages").unwrap() as usize;
+    let count = view.count;
+    view.pages.retain(|&i, _| (i as usize) < count);
+    let (p2, o2) = snapshot(&base, &proj, &out, "typed");
+    compare_with_scratch(
+        &scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", "typed",
+    );
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }
