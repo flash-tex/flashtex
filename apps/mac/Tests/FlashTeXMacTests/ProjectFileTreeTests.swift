@@ -736,7 +736,7 @@ final class ProjectFileTreeTests: XCTestCase {
 
 /// The parts of a drag `SidebarTree` reads: its source and its pasteboard.
 @MainActor
-private final class FakeDrag: NSObject, @preconcurrency NSDraggingInfo {
+final class FakeDrag: NSObject, @preconcurrency NSDraggingInfo {
     let source: AnyObject
     let pasteboard = NSPasteboard.withUniqueName()
 

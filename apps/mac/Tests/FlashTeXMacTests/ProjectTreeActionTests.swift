@@ -1,0 +1,309 @@
+import AppKit
+import HostedWindows
+import SwiftUI
+import XCTest
+@testable import FlashTeXMac
+
+/// Rename… and a drag into a folder, from the hosted Project tree: the row's
+/// own menu item and the tree's own drop, on files in a temporary folder.
+/// Every check compares the whole folder, so a write to any other file fails.
+@MainActor
+final class ProjectTreeActionTests: XCTestCase {
+    private let one = "chapters/one.tex", two = "chapters/two.tex"
+    private let files = [
+        "main.tex": "\\input{chapters/one}\n\\input{chapters/two}\n\\input{notes}\n\\input{appendix/z}\n% chapters/one\n",
+        "chapters/one.tex": "One.\n",
+        "chapters/two.tex": "Two.\n",
+        "notes.tex": "Before.\nSee \\input{chapters/one} and chapters/one.\nAfter.\n",
+        "appendix/z.tex": "Z.\n",
+        "readme.txt": "chapters/one\n",
+    ]
+    private var root: URL!
+    private var model: ShellModel!
+    private var window: NSWindow?
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("tree-actions-\(UUID().uuidString)")
+        for (path, text) in files { try write(path, text) }
+        UserDefaults.standard.set(true, forKey: ProjectTreeMode.defaultsKey)
+        model = ShellModel()
+        XCTAssertEqual(model.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+    }
+
+    override func tearDown() async throws {
+        window?.orderOut(nil)
+        window = nil
+        let scope = model.project.projectRoot?.path ?? ""
+        if var all = UserDefaults.standard.dictionary(forKey: ProjectTreeExpansion.defaultsKey) {
+            all[scope] = nil
+            UserDefaults.standard.set(all, forKey: ProjectTreeExpansion.defaultsKey)
+        }
+        UserDefaults.standard.removeObject(forKey: ProjectTreeMode.defaultsKey)
+        model.files.detachHelper()
+        model = nil
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    // MARK: helpers
+
+    private func write(_ path: String, _ text: String) throws {
+        let url = root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// Every file under the project folder, with its text.
+    private func disk() throws -> [String: String] {
+        var found: [String: String] = [:]
+        for path in try FileManager.default.subpathsOfDirectory(atPath: root.path) {
+            let url = root.appendingPathComponent(path)
+            var isFolder: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder), !isFolder.boolValue else { continue }
+            found[path] = String(decoding: try Data(contentsOf: url), as: UTF8.self)
+        }
+        return found
+    }
+
+    private func text(_ path: String) -> String? { model.documents.first { $0.path == path }?.text }
+
+    private func open(_ path: String) async {
+        let ok = await model.openAndSwitch(path, role: .included(from: "main.tex")) { XCTFail($0) }
+        XCTAssertTrue(ok)
+        XCTAssertEqual(model.activePath, path)
+    }
+
+    private func waitFor(_ what: String, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition(), Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        guard condition() else { XCTFail("timed out: \(what)"); throw CancellationError() }
+    }
+
+    private static func descendants(_ v: NSView) -> [NSView] { v.subviews + v.subviews.flatMap(descendants) }
+
+    /// The real Project section, every folder open, listing `ids`.
+    private func hostTree(listing ids: [String]) async throws -> (NSOutlineView, SidebarTree.Coordinator) {
+        model.flushChrome()
+        let hostView = NSHostingView(rootView: ProjectSection().environment(model))
+        hostView.frame = NSRect(x: 0, y: 0, width: 280, height: 420)
+        let window = HostedWindowSupport.window(contentRect: hostView.frame, styleMask: [.titled, .closable])
+        window.isReleasedWhenClosed = false
+        window.contentView = hostView
+        window.orderFrontRegardless() // never makeKey
+        self.window = window
+        hostView.layoutSubtreeIfNeeded()
+        var found: NSOutlineView?
+        try await waitFor("the tree lists \(ids)") {
+            found = Self.descendants(hostView).compactMap { $0 as? NSOutlineView }.first { $0.accessibilityLabel() == "Project tree" }
+            let nodes = (found?.dataSource as? SidebarTree.Coordinator)?.nodes ?? [:]
+            return ids.allSatisfy { nodes[$0] != nil }
+        }
+        let outline = try XCTUnwrap(found)
+        outline.expandItem(nil, expandChildren: true)
+        return (outline, try XCTUnwrap(outline.dataSource as? SidebarTree.Coordinator))
+    }
+
+    /// Chooses `title` in the context menu of row `id`.
+    private func choose(_ title: String, on id: String, _ outline: NSOutlineView, _ coordinator: SidebarTree.Coordinator) throws {
+        let row = outline.row(forItem: try XCTUnwrap(coordinator.nodes[id], id))
+        let menu = try XCTUnwrap(coordinator.menu(forRowAt: row), id)
+        let index = menu.indexOfItem(withTitle: title)
+        guard index >= 0 else { return XCTFail("\(id) has no \(title)") }
+        menu.performActionForItem(at: index)
+    }
+
+    /// Drags row `id` onto row `target` (nil: the empty space). False when
+    /// the row doesn't drag or the tree refuses the drop.
+    private func drag(_ id: String, onto target: String?, _ outline: NSOutlineView, _ coordinator: SidebarTree.Coordinator) throws -> Bool {
+        let dragged = try XCTUnwrap(coordinator.nodes[id], id)
+        guard let item = coordinator.outlineView(outline, pasteboardWriterForItem: dragged) as? NSPasteboardItem else { return false }
+        let path = try XCTUnwrap(item.string(forType: SidebarTree.Coordinator.rowPasteboardType))
+        let info = FakeDrag(source: outline, path: path)
+        let node = try target.map { try XCTUnwrap(coordinator.nodes[$0], $0) }
+        let shown = coordinator.outlineView(outline, validateDrop: info, proposedItem: node, proposedChildIndex: NSOutlineViewDropOnItemIndex)
+        let accepted = coordinator.outlineView(outline, acceptDrop: info, item: node, childIndex: NSOutlineViewDropOnItemIndex)
+        XCTAssertEqual(shown == .move, accepted, "the highlight and the drop agree")
+        return accepted
+    }
+
+    /// `main.tex` is open, so only its buffer changes until it is saved.
+    private func checkMainAfterSaving(_ expected: [String: String], names path: String) throws {
+        XCTAssertEqual(try disk(), expected, "an open file is not written before it is saved")
+        let main = files["main.tex"]!.replacingOccurrences(of: "\\input{chapters/one}", with: "\\input{\(path)}")
+        XCTAssertEqual(text("main.tex"), main)
+        model.project.switchDocument(to: "main.tex")
+        XCTAssertTrue(model.saveTex())
+        var saved = expected
+        saved["main.tex"] = main
+        XCTAssertEqual(try disk(), saved)
+    }
+
+    // MARK: Rename…
+
+    func testRenameFromTheRowsMenuChangesOnlyTheFileAndItsReferences() async throws {
+        await open(two)
+        model.updateActiveText("Two, not saved.\n")
+        await open(one)
+        let document = model.editorDocumentIDs.id(for: one)
+        let (outline, coordinator) = try await hostTree(listing: [one, two, "closed:notes.tex"])
+        let before = try disk()
+
+        try choose("Rename…", on: one, outline, coordinator)
+        XCTAssertEqual(model.scaffold.sheet, .rename(path: one))
+        XCTAssertEqual(model.scaffold.renameTo, one)
+        XCTAssertEqual(model.scaffold.references, .init(open: ["main.tex"], closed: ["notes.tex"]))
+        XCTAssertEqual(try disk(), before, "asking changes nothing")
+        model.scaffold.renameTo = "chapters/first"
+        await model.scaffold.rename(one)
+
+        XCTAssertNil(model.scaffold.sheet, model.scaffold.note ?? "")
+        var after = before
+        after[one] = nil
+        after["chapters/first.tex"] = "One.\n"
+        after["notes.tex"] = "Before.\nSee \\input{chapters/first} and chapters/one.\nAfter.\n"
+        XCTAssertEqual(try disk(), after)
+        // The editor is on the same document, under its new name.
+        XCTAssertEqual(model.activePath, "chapters/first.tex")
+        XCTAssertEqual(model.editorDocumentIDs.path(of: document), "chapters/first.tex")
+        XCTAssertFalse(model.project.isOpen(one))
+        // Another chapter's unsaved text is still there, and still unsaved.
+        XCTAssertEqual(text(two), "Two, not saved.\n")
+        XCTAssertTrue(model.project.isDirty(two))
+        // Typing goes on in the renamed file; the old name doesn't come back.
+        model.updateActiveText("One, typed after.\n")
+        guard case .saved = model.project.saveDocumentNow("chapters/first.tex") else { return XCTFail(model.project.status) }
+        after["chapters/first.tex"] = "One, typed after.\n"
+        try checkMainAfterSaving(after, names: "chapters/first")
+        try await waitFor("the tree shows the new name") {
+            coordinator.nodes["chapters/first.tex"] != nil && coordinator.nodes[self.one] == nil && coordinator.nodes["closed:" + self.one] == nil
+        }
+    }
+
+    func testRenameFromTheRowsMenuRefusesUnsavedTextAndTakenNames() async throws {
+        try write("chapters/taken.tex", "Taken.\n") // on disk only
+        await open(two)
+        await open(one)
+        let (outline, coordinator) = try await hostTree(listing: [one, two])
+        let before = try disk()
+
+        model.updateActiveText("One, not saved.\n")
+        try choose("Rename…", on: one, outline, coordinator)
+        XCTAssertNil(model.scaffold.sheet)
+        XCTAssertEqual(model.navigationNote, "Cannot rename \(one): \(one) has unsaved edits; save them first (⌘S)")
+        XCTAssertEqual(text(one), "One, not saved.\n")
+        XCTAssertEqual(try disk(), before)
+
+        model.updateActiveText("One.\n")
+        try choose("Rename…", on: one, outline, coordinator)
+        for (name, why) in [("chapters/taken", "chapters/taken.tex already exists"), ("chapters/two.tex", "chapters/two.tex is open")] {
+            model.scaffold.renameTo = name
+            await model.scaffold.rename(one)
+            XCTAssertEqual(model.scaffold.note, "cannot rename \(one): \(why)")
+            XCTAssertEqual(model.scaffold.sheet, .rename(path: one), "the sheet stays, to try another name")
+            XCTAssertEqual(try disk(), before, name)
+        }
+        XCTAssertEqual(model.activePath, one)
+        XCTAssertEqual(text("main.tex"), files["main.tex"])
+    }
+
+    /// Rename took New File's name rule: `refs.bib` became `references.bib.tex`.
+    func testARenamedFileKeepsItsOwnExtensionUnlessAnotherIsTyped() async throws {
+        try write("refs.bib", "@book{a, title={A}}\n")
+        try write("house.sty", "\\ProvidesPackage{house}\n")
+        try write("notes.tex", "\\addbibresource{refs.bib}\n\\bibliography{other,refs}\n")
+        await open("refs.bib")
+        await open("house.sty")
+        let (outline, coordinator) = try await hostTree(listing: ["refs.bib", "house.sty"])
+        var expected = try disk()
+        for (old, typed, new) in [("refs.bib", "references.bib", "references.bib"), ("references.bib", "library", "library.bib"),
+                                  ("house.sty", "home", "home.sty"), ("home.sty", "home.txt", "home.txt")] {
+            try await waitFor("the tree lists \(old)") { coordinator.nodes[old] != nil }
+            try choose("Rename…", on: old, outline, coordinator)
+            model.scaffold.renameTo = typed
+            await model.scaffold.rename(old)
+            expected[new] = expected.removeValue(forKey: old)
+            if new.hasSuffix(".bib") { // each line keeps its way of naming it
+                expected["notes.tex"] = "\\addbibresource{\(new)}\n\\bibliography{other,\(new.dropLast(4))}\n"
+            }
+            XCTAssertEqual(try disk(), expected, "\(old) renamed to \(typed)")
+            model.flushChrome()
+        }
+    }
+
+    // MARK: dragging into a folder
+
+    func testADragIntoAFolderChangesOnlyTheFileAndItsReferences() async throws {
+        await open(two)
+        model.updateActiveText("Two, not saved.\n")
+        await open(one)
+        let document = model.editorDocumentIDs.id(for: one)
+        let (outline, coordinator) = try await hostTree(listing: [one, two, "folder:appendix"])
+        let before = try disk()
+
+        XCTAssertFalse(try drag(two, onto: "folder:appendix", outline, coordinator), "a file with unsaved text doesn't drag")
+        XCTAssertTrue(try drag(one, onto: "folder:appendix", outline, coordinator))
+        // Other files refer to it, so the sheet asks first.
+        try await waitFor("the sheet asks") { self.model.scaffold.sheet == .move(path: self.one) }
+        XCTAssertEqual(model.scaffold.moveTo, "appendix")
+        XCTAssertEqual(try disk(), before, "asking changes nothing")
+        await model.scaffold.move(one)
+
+        XCTAssertNil(model.scaffold.sheet, model.scaffold.note ?? "")
+        var after = before
+        after[one] = nil
+        after["appendix/one.tex"] = "One.\n"
+        after["notes.tex"] = "Before.\nSee \\input{appendix/one} and chapters/one.\nAfter.\n"
+        XCTAssertEqual(try disk(), after)
+        XCTAssertEqual(model.activePath, "appendix/one.tex")
+        XCTAssertEqual(model.editorDocumentIDs.path(of: document), "appendix/one.tex")
+        XCTAssertEqual(text(two), "Two, not saved.\n")
+        XCTAssertTrue(model.project.isDirty(two))
+        model.updateActiveText("One, typed after.\n")
+        guard case .saved = model.project.saveDocumentNow("appendix/one.tex") else { return XCTFail(model.project.status) }
+        after["appendix/one.tex"] = "One, typed after.\n"
+        try checkMainAfterSaving(after, names: "appendix/one")
+    }
+
+    func testADragOntoATakenNameOverwritesNothing() async throws {
+        try write("appendix/one.tex", "Taken.\n")
+        try write("loose.tex", "Loose.\n")
+        try write("appendix/loose.tex", "Taken too.\n")
+        await open("loose.tex")
+        await open(one)
+        let (outline, coordinator) = try await hostTree(listing: [one, "loose.tex", "folder:appendix"])
+        let before = try disk()
+
+        XCTAssertTrue(try drag(one, onto: "folder:appendix", outline, coordinator))
+        try await waitFor("the sheet asks") { self.model.scaffold.sheet == .move(path: self.one) }
+        await model.scaffold.move(one)
+        XCTAssertEqual(model.scaffold.note, "cannot move \(one): appendix/one.tex already exists")
+        XCTAssertEqual(try disk(), before)
+        model.scaffold.sheet = nil
+
+        // Nothing refers to this one, so it is tried at once.
+        model.navigationNote = nil
+        XCTAssertTrue(try drag("loose.tex", onto: "closed:appendix/z.tex", outline, coordinator))
+        try await waitFor("the refusal shows") { self.model.navigationNote != nil }
+        XCTAssertEqual(model.navigationNote, "cannot move loose.tex: appendix/loose.tex already exists")
+        XCTAssertNil(model.scaffold.sheet)
+        XCTAssertEqual(try disk(), before)
+        XCTAssertEqual(model.activePath, one)
+        XCTAssertEqual(text("main.tex"), files["main.tex"])
+    }
+
+    func testADropOnTheFilesOwnFolderDoesNothing() async throws {
+        await open(two)
+        await open(one)
+        let (outline, coordinator) = try await hostTree(listing: [one, two, "folder:chapters", "closed:notes.tex"])
+        let before = try disk(), note = model.navigationNote, status = model.project.status
+        // The folder, a file in it, itself; and for a file at the top, the empty space and another file there.
+        for (path, target) in [(one, "folder:chapters"), (one, two), (one, one), ("closed:notes.tex", nil), ("closed:notes.tex", "main.tex")] as [(String, String?)] {
+            XCTAssertFalse(try drag(path, onto: target, outline, coordinator), "\(path) onto \(target ?? "the empty space")")
+        }
+        try await Task.sleep(nanoseconds: 200_000_000) // an accepted drop acts in a task
+        XCTAssertNil(model.scaffold.sheet)
+        XCTAssertEqual(model.navigationNote, note)
+        XCTAssertEqual(model.project.status, status)
+        XCTAssertEqual(try disk(), before)
+        XCTAssertEqual(model.documents.map(\.path), ["main.tex", two, one])
+    }
+}
