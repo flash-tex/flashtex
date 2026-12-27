@@ -924,6 +924,23 @@ final class VimMode {
         preferredColumn = nil
     }
 
+    /// The view is about to show another document. What was typed so far is an
+    /// undo step of this one, and the characters `R` overwrote are this one's.
+    func documentWillChange() {
+        closeInsertUndoGroup()
+        // Half a command (`d`, `"a`, `:%s/a/b/`) was for this text, and so is
+        // where the insert session began (`.` repeats the text from there).
+        resetPending()
+        commandLine = nil
+        insertStart = nil
+        recordingChange = false
+        recording = []
+        replaceStart = nil
+        replacedChars = []
+        if mode == .replace { mode = .normal }
+        publish()
+    }
+
     // MARK: replace mode (`R`, #2789)
 
     private func enterReplace() {
