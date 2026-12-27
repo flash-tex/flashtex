@@ -58,6 +58,8 @@ pub mod dormant;
 #[cfg(not(feature = "tex82"))]
 pub mod fmtimage;
 #[cfg(feature = "distribution")]
+pub use flashtex_runtime::cachetidy;
+#[cfg(feature = "distribution")]
 pub use flashtex_runtime::formats;
 pub use flashtex_runtime::fswatch;
 pub use flashtex_runtime::kpseinputs;
@@ -103,6 +105,7 @@ pub mod regshift;
 pub use flashtex_runtime::resolver;
 #[cfg(not(feature = "tex82"))]
 pub mod revalidate;
+pub mod sched;
 pub mod shellmemo;
 #[cfg(not(feature = "tex82"))]
 pub mod stackpeak;

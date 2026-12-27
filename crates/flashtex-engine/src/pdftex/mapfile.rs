@@ -396,8 +396,11 @@ mod disk {
             signature(k, &hash, &mut w);
             body_header(&buf[body..], &mut w);
             w.extend_from_slice(&buf[body..]);
-            let _ = crate::formats::write_atomic_cache(&f, &w);
+            if crate::formats::write_atomic_cache(&f, &w).is_ok() {
+                wrote(&f);
+            }
         }
+        crate::cachetidy::in_use(&f);
         // The parse stays in the mapped file (`super::fmtable`).
         let base = Base::mapped(map, body, &f)?;
         debug(&format!("disk hit {}", k.path));
@@ -425,6 +428,13 @@ mod disk {
         hash.enc(w);
     }
 
+    /// `f` is a new file in the cache (`cachetidy`).
+    fn wrote(f: &Path) {
+        if let Some(cache) = f.ancestors().nth(2) {
+            crate::cachetidy::after_write(cache);
+        }
+    }
+
     /// `FLASHTEX_DEBUG_FONTMAP`: what the cache did, on stderr (tests).
     fn debug(what: &str) {
         if std::env::var_os("FLASHTEX_DEBUG_FONTMAP").is_some() {
@@ -446,6 +456,8 @@ mod disk {
         w.extend_from_slice(compact);
         let _ = std::fs::create_dir_all(f.parent().unwrap_or(Path::new(".")));
         crate::formats::write_atomic_cache(&f, &w).ok()?;
+        crate::cachetidy::in_use(&f);
+        wrote(&f);
         debug(&format!("stored {}", k.path));
         drop(w);
         let map = crate::os::MappedFile::open(f.to_str()?).ok()?;

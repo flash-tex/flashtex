@@ -62,7 +62,7 @@ fn child_snapshot() {
     let mut j = ReadLog::default();
     j.outputs
         .push(out.join("main.aux").to_string_lossy().into_owned());
-    j.lookups_mut().push(Lookup {
+    j.push_lookup(Lookup {
         name: "main.bbl".into(),
         format: Format::Tex,
         must_exist: Some(false),
