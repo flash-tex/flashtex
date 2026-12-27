@@ -682,27 +682,57 @@ fn adopt_s1(
     }
 }
 
+/// The fonts a page or form uses, each `/F<f>` with its key, and the forms
+/// it draws.
+type Uses = (Vec<(u32, [u8; 32])>, Vec<u32>);
+
+/// What the kept pages, in order, and their forms use.
+struct KeptFonts {
+    pages: Vec<Uses>,
+    forms: std::collections::HashMap<u32, Uses>,
+}
+
+impl KeptFonts {
+    /// The fonts of the first `n` pages and of the forms those draw, which
+    /// the open checks the writer still makes (`Globals::dl_fonts_hold`):
+    /// one only a later page uses may not be loaded at the last rung (lane
+    /// reopen-fix).
+    fn before(&self, n: usize) -> Vec<(u32, [u8; 32])> {
+        let mut fonts = vec![];
+        let mut seen = std::collections::HashSet::new();
+        let mut todo: Vec<&Uses> = self.pages.iter().take(n).collect();
+        while let Some((f, forms)) = todo.pop() {
+            fonts.extend(f);
+            todo.extend(
+                forms
+                    .iter()
+                    .filter(|&&i| seen.insert(i))
+                    .filter_map(|i| self.forms.get(i)),
+            );
+        }
+        fonts.sort_unstable();
+        fonts.dedup();
+        fonts
+    }
+}
+
 /// Lane REOPEN-2: put the pages kept with the ladder (`k`) in the host's
 /// cache, with the forms, fonts and images they use, and send them to the
 /// compile's client, the viewport's (`v`) first, stale until the open
 /// confirms them (`confirm_kept_pages`); a run that ships a page again
 /// replaces it as usual. `None`: a font or image the writer cannot take
-/// (nothing is sent). Else the fonts the pages and forms use, each with its
-/// key (`/F<f>`), which the open checks the writer still makes
-/// (`Globals::dl_fonts_hold`).
+/// (nothing is sent). Else the fonts the pages and forms use, those of the
+/// pages before the last rung for the open to check (`KeptFonts::before`).
 fn show_kept_pages(
     live: &Rc<RefCell<Live>>,
     k: super::pages::Kept,
     v: Option<usize>,
-) -> Option<Vec<(u32, [u8; 32])>> {
-    let mut used: Vec<(u32, [u8; 32])> = k
-        .pages
-        .iter()
-        .chain(&k.forms)
-        .flat_map(|e| e.fonts.iter().copied())
-        .collect();
-    used.sort_unstable();
-    used.dedup();
+) -> Option<KeptFonts> {
+    let uses = |e: &Emitted| (e.fonts.clone(), e.forms.clone());
+    let used = KeptFonts {
+        pages: k.pages.iter().map(uses).collect(),
+        forms: k.forms.iter().map(|e| (e.index, uses(e))).collect(),
+    };
     for (key, f) in &k.fonts {
         if !displaylist::restore_font_res(key, f) {
             eprintln!("flashtex-host: no kept pages: a font the writer cannot take");
@@ -1831,7 +1861,8 @@ impl Engine {
                         // (lane INCR-AUDIT-3: and their fonts' keys are
                         // the ones the writer makes from the font files now)
                         doc.session.set_kept_pages(Some(Box::new(move |at, now, g| {
-                            g.dl_fonts_hold(&fonts) && confirm_kept_pages(&live, &frames, (at, now))
+                            g.dl_fonts_hold(&fonts.before(at))
+                                && confirm_kept_pages(&live, &frames, (at, now))
                         })));
                     }
                 }

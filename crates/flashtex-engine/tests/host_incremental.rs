@@ -9539,6 +9539,9 @@ fn a_reopen_after_a_quit_during_the_idle_save_runs_no_fill() {
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(&out).unwrap();
     let (main, side) = s1_doc();
+    // (a font the last page alone uses, not loaded yet at the last rung)
+    let main = main.replacen("The end.", "The end, \\textsf{in another font}.", 1);
+    assert!(main.contains("another font"));
     std::fs::write(proj.join("main.tex"), &main).unwrap();
     std::fs::write(proj.join("side.tex"), &side).unwrap();
     // (a long document's: no fills once the kept pages are shown)
