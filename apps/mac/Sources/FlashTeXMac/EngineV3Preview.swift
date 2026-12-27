@@ -88,7 +88,7 @@ private struct PreviewV3StatusHUD: View {
                     }
                 }
                 if let e = session.firstError {
-                    Text(e).foregroundStyle(.red).lineLimit(3).textSelection(.enabled)
+                    Text(e).foregroundStyle(DS.Colors.severityError).lineLimit(3).textSelection(.enabled)
                 }
                 if session.errorCount + session.warningCount > 0 {
                     Text("\(session.errorCount) error\(session.errorCount == 1 ? "" : "s"), \(session.warningCount) warning\(session.warningCount == 1 ? "" : "s")")
@@ -97,13 +97,13 @@ private struct PreviewV3StatusHUD: View {
                     Text(t).lineLimit(2)
                 }
             case .failed(let why):
-                Text(why).foregroundStyle(.red)
+                Text(why).foregroundStyle(DS.Colors.severityError)
             }
             if model.previewDebugStatus {
                 // The v2 pane's debug strip, as v3 has it (gap C25): host,
                 // compiles, pages, latency and the environment note.
                 Text(session.debugLine)
-                    .foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
+                    .foregroundStyle(DS.Colors.textSecondary).lineLimit(2).textSelection(.enabled)
                     .accessibilityIdentifier("engine-v3.debug-status")
             }
         }

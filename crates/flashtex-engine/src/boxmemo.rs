@@ -1000,10 +1000,13 @@ struct Entry {
     /// The `obj_tab` rows and `avl` keys the call noted (OBJ-RENUMBER's
     /// journal, `crate::lineshift::note_obj_row`): a replay notes them again.
     obj_notes: Vec<u64>,
-    /// The call made REG-SHIFT journal events (`crate::regshift`: it read,
-    /// assigned or copied a sparse `\count`): a replay, which runs no
-    /// hook, sees every register.
-    rs_touch: bool,
+    /// What the call journaled for REG-SHIFT (`crate::regshift`: the sparse
+    /// `\count`s it read or assigned, the macros it left with their digits):
+    /// a replay, which runs no hook, journals it again.
+    rs: crate::regshift::Replay,
+    /// The macros of `k3` that held such digits when the call read them
+    /// (`Rec::k3_marked`).
+    k3_marked: Vec<crate::regshift::MarkedCs>,
     /// Fonts whose interword glue the call shares (an assignment's
     /// `GlueFrom(0, f)`, a fragment's `Spec::Font`), with its fields: each
     /// must be there with the same fields (part of the key).
@@ -1102,8 +1105,6 @@ struct Frame {
     tail_noad: Vec<u64>,
     /// Its object notes (`crate::lineshift::objs_len`).
     obj_notes: usize,
-    /// REG-SHIFT's event count (`Globals::rs_events`).
-    rs_events: u64,
 }
 
 /// An existing object a recording referred to: its type, its number, and
@@ -1302,6 +1303,9 @@ struct Rec {
     k2: Vec<i32>,
     k4: Vec<i32>,
     k3: Vec<(i32, Meaning)>,
+    /// Those whose macro held digits of a sparse `\count` that REG-SHIFT
+    /// follows (`Globals::rs_marks_of`), as the call read it.
+    k3_marked: Vec<crate::regshift::MarkedCs>,
     /// The locations `k3` holds a [`Meaning::Token`] for, and its
     /// [`Meaning::Name`]s: whether it holds one already, without a search
     /// (a span reads thousands, §19.14).
@@ -1317,6 +1321,10 @@ struct Rec {
     /// Registers the call assigned globally: read after that, they hold
     /// what the call put there ([`RegId::key`]).
     gwritten: HashSet<u64, IntHash>,
+    /// Registers a group of the call assigned before anything read them:
+    /// what they held at the call. Part of the key only once a read finds
+    /// that value again (`bm_note_reg`, BOX-MEMO.md §17).
+    reg_pre: HashMap<u64, Vec<i32>, IntHash>,
     line_read: bool,
     /// The call ran the page builder (`flashtex_bm_build_page`), and
     /// whether contributions waited at the call (`Entry::contrib`).
@@ -3511,12 +3519,19 @@ impl Globals {
         q
     }
 
-    /// The recording read register `r` (a register it assigned globally
-    /// before holds the call's own value: not an input).
+    /// The recording read register `r`. One it assigned globally before
+    /// holds the call's own value: not an input. One a group of it assigned
+    /// first holds that too, unless it is what it held at the call
+    /// (`Rec::reg_pre`), which an `\endgroup` may have brought back.
     fn bm_note_reg(&mut self, r: RegId) {
-        let known = self
-            .bm_with_rec(|rec| rec.gwritten.contains(&r.key()) || rec.kr_ids.contains(&r.key()))
-            .unwrap_or(true);
+        let known = ST.with(|s| {
+            let s = s.borrow();
+            s.rec.as_ref().is_none_or(|rec| {
+                rec.gwritten.contains(&r.key())
+                    || rec.kr_ids.contains(&r.key())
+                    || (rec.reg_pre.get(&r.key())).is_some_and(|v| !self.bm_reg_is(r, v))
+            })
+        });
         if known {
             return;
         }
@@ -3534,6 +3549,23 @@ impl Globals {
             rec.kr_ids.insert(r.key());
             rec.kr.push((r, v));
         });
+    }
+
+    /// The recording assigns register `r` in a group of its own, before the
+    /// change: if nothing read it yet, what it holds is not an input
+    /// (`bm_note_cs_write`, for control sequences).
+    fn bm_note_reg_write(&mut self, r: RegId) {
+        let known = self
+            .bm_with_rec(|rec| {
+                let k = r.key();
+                rec.gwritten.contains(&k) || rec.kr_ids.contains(&k) || rec.reg_pre.contains_key(&k)
+            })
+            .unwrap_or(true);
+        if known {
+            return;
+        }
+        let v = self.bm_reg_value(r);
+        self.bm_with_rec(|rec| rec.reg_pre.insert(r.key(), v));
     }
 
     /// `\count`-like register `n` of type `t` (`int_val` .. `tok_val`)
@@ -3843,7 +3875,6 @@ impl Globals {
             eaux: self.cur_list.eTeX_aux_field,
             tail_noad: self.bm_tail_noad(),
             obj_notes: crate::lineshift::objs_len(),
-            rs_events: self.rs_events(),
         }
     }
 
@@ -4989,6 +5020,7 @@ impl Globals {
             k2,
             k4,
             k3: vec![],
+            k3_marked: vec![],
             k3_tokens: IntSet::default(),
             k3_names: IntSet::default(),
             absent: vec![],
@@ -4996,6 +5028,7 @@ impl Globals {
             kr: vec![],
             kr_ids: HashSet::default(),
             gwritten: HashSet::default(),
+            reg_pre: HashMap::default(),
             line_read: false,
             job_read: false,
             names: vec![],
@@ -5048,6 +5081,7 @@ impl Globals {
             s.stats.recordings += 1;
             s.rec = Some(rec);
         });
+        self.rs_log();
         self.bm_rec_on = true;
     }
 
@@ -5056,6 +5090,7 @@ impl Globals {
             return;
         }
         self.bm_rec_on = false;
+        self.rs_log_drop();
         let dbg = debug();
         let rec = ST.with(|s| s.borrow_mut().rec.take());
         let Some(mut rec) = rec else { return };
@@ -5158,7 +5193,8 @@ impl Globals {
                     obj_refs: rec.obj_refs,
                     new_objs: 0,
                     obj_notes: vec![],
-                    rs_touch: false,
+                    rs: Default::default(),
+                    k3_marked: vec![],
                     font_glues: vec![],
                     rs_locs: vec![],
                     ops: vec![],
@@ -5295,7 +5331,9 @@ impl Globals {
         match self.bm_meaning(p) {
             Some(m) => {
                 self.bm_set_seen(p, SEEN_READ);
+                let marked = self.rs_marks_of(p);
                 self.bm_with_rec(|r| {
+                    r.k3_marked.extend(marked.map(|m| (p, m)));
                     r.k3.push((p, m));
                 });
             }
@@ -5831,10 +5869,9 @@ impl Globals {
         // the replay's own `eq_define` & co. treat whatever is there as the
         // normal path did. A control sequence's is kept aside, and a later
         // read that finds it again (brought back by an `\endgroup`) keys it
-        // then (`bm_note_cs`, BOX-MEMO.md §17). For a register: a global
-        // assignment makes later reads the call's own; a local one is
-        // undone when its group ends, and a later read then sees the old
-        // value, so that value is keyed now.
+        // then (`bm_note_cs`, BOX-MEMO.md §17). So is a register's
+        // (`bm_note_reg_write`); after a global assignment, or one at the
+        // call's level, later reads find the call's own value.
         if Self::bm_is_cs(p) {
             self.bm_note_cs_write(p, global || outer);
         } else if global || outer {
@@ -5842,7 +5879,7 @@ impl Globals {
                 self.bm_with_rec(|r| r.gwritten.insert(RegId::Eqtb(p).key()));
             }
         } else if Self::bm_is_register(p) {
-            self.bm_note_reg(RegId::Eqtb(p));
+            self.bm_note_reg_write(RegId::Eqtb(p));
         }
         if !self.bm_rec_on {
             return;
@@ -5896,7 +5933,7 @@ impl Globals {
         if global || outer {
             self.bm_with_rec(|r| r.gwritten.insert(RegId::Sa(t, n).key()));
         } else {
-            self.bm_note_reg(RegId::Sa(t, n));
+            self.bm_note_reg_write(RegId::Sa(t, n));
         }
         let v = if kind == 1 || kind == 3 {
             Val::Word(e)
@@ -7452,6 +7489,11 @@ impl Globals {
             }
             return self.bm_abort_taken(rec, "Large");
         }
+        let rs = self.rs_log_end(rec.ops.iter().filter_map(|o| match o {
+            Op::Def { p, .. } => Some(*p),
+            _ => None,
+        }));
+        bytes += rs.bytes() + 48 * rec.k3_marked.len();
         ST.with(|s| {
             let mut s = s.borrow_mut();
             s.clock += 1;
@@ -7563,7 +7605,8 @@ impl Globals {
                 obj_refs: rec.obj_refs,
                 new_objs: rec.new_objs.len(),
                 obj_notes: crate::lineshift::objs_since(rec.start.obj_notes).unwrap_or_default(),
-                rs_touch: self.rs_events() != rec.start.rs_events,
+                rs,
+                k3_marked: rec.k3_marked,
                 font_glues,
                 rs_locs,
                 ops: if keep_ops {
@@ -7869,6 +7912,7 @@ impl Globals {
         self.best_page_break = 0;
         let result = (|| -> Result<usize, String> {
             let n = self.checkpoint()?;
+            let normal = self.record_of(n)?.lines.regs;
             self.restore(fv.ck)?;
             // `macro_call`'s exit, which the normal path ran
             self.bm_replay(cs, i);
@@ -7878,7 +7922,9 @@ impl Globals {
             scratch.put(self);
             self.bm_null_hold_head();
             self.best_page_break = 0;
-            let r = crate::incr::same_state(self, n);
+            let r = self
+                .rs_covers(&normal)
+                .and_then(|()| crate::incr::same_state(self, n));
             if r.is_err() && debug() {
                 self.bm_locate_debug(r.as_ref().err().unwrap());
             }
@@ -8784,12 +8830,29 @@ impl Globals {
         ops
     }
 
+    /// Whether the macros entry `e`'s call read hold the digits REG-SHIFT
+    /// follows where they did when it was recorded (the key holds their
+    /// tokens, which do not say it).
+    fn bm_marked_same(&self, e: &Entry) -> bool {
+        let read = |m: &Meaning| !matches!(m, Meaning::Token | Meaning::Name(_));
+        let mut then = e.k3_marked.iter();
+        let mut now = (e.k3.iter())
+            .filter(|(_, m)| read(m))
+            .filter_map(|(p, _)| self.rs_marks_of(*p).map(|m| (*p, m)));
+        now.all(|x| then.next() == Some(&x)) && then.next().is_none()
+    }
+
     /// Replay entry `i` of `cs`; its trailer token, if any, for the caller
     /// to back up (`main_control` then runs it).
     fn bm_replay(&mut self, cs: i32, i: usize) -> Option<i32> {
         let t0 = std::time::Instant::now();
         // Take the entry's operations (an entry is never replayed inside
         // itself: a replay runs no recorded hook).
+        let marked_same = ST.with(|s| {
+            let s = s.borrow();
+            let e = s.store.get(&cs).and_then(|v| v.get(i));
+            e.is_none_or(|e| self.bm_marked_same(e))
+        });
         let taken = ST.with(|s| {
             let mut s = s.borrow_mut();
             s.clock += 1;
@@ -8893,16 +8956,15 @@ impl Globals {
                 e.last_link,
             ))
         });
-        // (OBJ-RENUMBER: the rows and keys the call noted, as if it ran)
-        let rs_touch = ST.with(|s| {
+        // (OBJ-RENUMBER: the rows and keys the call noted, as if it ran;
+        // REG-SHIFT: its registers and marks)
+        ST.with(|s| {
             let s = s.borrow();
-            let e = s.store.get(&cs).and_then(|v| v.get(i))?;
-            crate::lineshift::renote(&e.obj_notes);
-            Some(e.rs_touch)
+            if let Some(e) = s.store.get(&cs).and_then(|v| v.get(i)) {
+                crate::lineshift::renote(&e.obj_notes);
+                self.rs_replayed(&e.rs, marked_same);
+            }
         });
-        if rs_touch == Some(true) {
-            self.rs_replayed();
-        }
         // a span (§19): its paragraph, its nodes' positions, where it left
         // its file level
         let span = ST.with(|s| {
