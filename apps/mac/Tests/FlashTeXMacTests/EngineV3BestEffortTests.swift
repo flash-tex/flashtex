@@ -225,7 +225,7 @@ final class EngineV3BestEffortTests: XCTestCase {
     /// stale (it used to clear every mark, making kept pages look current).
     func testADoneWithoutPagesKeepsTheStaleMarks() {
         let s = EngineV3Session()
-        s.handle(.started(.object(["keep": .bool(true)])))
+        s.handle(.started(.object(["id": .int(1), "keep": .bool(true)])))
         s.handle(.pages(.object(["count": .int(3), "stale": .array([.array([.int(1), .int(2)])])])))
         XCTAssertEqual(s.pageCount, 3)
         XCTAssertEqual(s.stale, [1, 2])
