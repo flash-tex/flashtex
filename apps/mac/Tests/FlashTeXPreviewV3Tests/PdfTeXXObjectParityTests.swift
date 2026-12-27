@@ -14,14 +14,14 @@ import FlashTeXDisplayListV3
 final class PdfTeXXObjectParityTests: XCTestCase {
     /// A one-page Letter PDF written by hand: `xobject` is `/X1`, drawn by
     /// `content`. `stream` objects are (dictionary entries, data).
-    static func pdf(content: String, xobject: (String, Data)) -> Data {
+    static func pdf(content: String, xobject: (String, Data), mask: (String, Data)? = nil) -> Data {
         let objects: [(String, Data?)] = [
             ("<< /Type /Catalog /Pages 2 0 R >>", nil),
             ("<< /Type /Pages /Kids [3 0 R] /Count 1 >>", nil),
             ("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /X1 5 0 R >> >> >>", nil),
             ("", Data(content.utf8)),
             (xobject.0, xobject.1),
-        ]
+        ] + (mask.map { [($0.0, $0.1)] } ?? [])
         var out = Data("%PDF-1.5\n".utf8), offsets: [Int] = []
         for (i, o) in objects.enumerated() {
             offsets.append(out.count)
@@ -238,18 +238,28 @@ final class PdfTeXXObjectParityTests: XCTestCase {
         XCTAssertTrue(apart.allSatisfy { $0.pixels > 0 }, "\(apart)")
     }
 
+    /// A page that fades out to the right (a luminosity soft mask), as a
+    /// beamer slide's header or shadow.
+    static let maskResources = "<< /ExtGState << /M << /SMask << /S /Luminosity /G 5 0 R >> >> >> >>"
+    static let maskForm = "/Type /XObject /Subtype /Form /BBox [0 0 80 80] /Group << /S /Transparency /CS /DeviceGray >> "
+        + "/Resources << /Shading << /S << /ShadingType 2 /ColorSpace /DeviceGray /Coords [10 0 70 0] /Extend [true true] "
+        + "/Function << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0.1] /N 1 >> >> >> >>"
+
     /// XeTeX's PDF writer (xdvipdfmx) gives an included page a /Group only where the
     /// file's page has one; without it, PDF
     /// paints each of its objects under the alpha it is drawn in, and Core
-    /// Graphics maps its patterns from the form's own space.
-    func testAnIncludedPageWithoutAGroupUnderAnAlphaAndWithAPattern() throws {
+    /// Graphics maps its patterns from the form's own space, but its soft
+    /// masks from the page's.
+    func testAnIncludedPageWithoutAGroupUnderAnAlphaWithAPatternOrASoftMask() throws {
         let plain = "0 0 1 rg 10 10 60 20 re f 1 0 0 rg 10 20 20 40 re f 6 w 40 45 m 70 70 l S 70 45 m 40 70 l S\n"
         for (content, resources, alphas) in [(plain, "<< >>", (0.4, 0.7)), (Self.patternContent, Self.patternResources, (1, 1)),
-                                             (Self.patternContent + "\n" + plain, Self.patternResources, (0.5, 0.5))] {
+                                             (Self.patternContent + "\n" + plain, Self.patternResources, (0.5, 0.5)),
+                                             ("/M gs " + plain, Self.maskResources, (1, 1)), ("/M gs " + plain, Self.maskResources, (0.5, 0.5))] {
             var included = "%PDF-1.4\n", offsets: [Int] = []
             let objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
                         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 80] /Contents 4 0 R /Resources \(resources) >>",
-                        "<< /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream"]
+                        "<< /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream",
+                        "<< \(Self.maskForm) /Length 5 >>\nstream\n/S sh\nendstream"]
             for (i, o) in objs.enumerated() { offsets.append(included.utf8.count); included += "\(i + 1) 0 obj\n\(o)\nendobj\n" }
             let xref = included.utf8.count
             included += "xref\n0 \(objs.count + 1)\n0000000000 65535 f \n" + offsets.map { String(format: "%010d 00000 n \n", $0) }.joined()
@@ -257,9 +267,12 @@ final class PdfTeXXObjectParityTests: XCTestCase {
             let url = try Self.write(Data(included.utf8), "pdf")
             defer { try? FileManager.default.removeItem(at: url) }
             // the PDF: the alphas set in the form itself, as it would inherit them
-            let named = resources.dropLast(2) + "/ExtGState << /A << /ca \(alphas.0) /CA \(alphas.1) >> >> >>"
+            let state = "/A << /ca \(alphas.0) /CA \(alphas.1) >>"
+            let named = resources.contains("/ExtGState <<") ? resources.replacingOccurrences(of: "/ExtGState <<", with: "/ExtGState << " + state)
+                : resources.dropLast(2) + "/ExtGState << \(state) >> >>"
             let form = "/Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 80 80] /Matrix [1 0 0 1 0 0] /Resources \(named)"
-            let reference = Self.pdf(content: Self.ops(Self.pagePlacements), xobject: (form, Data(("/A gs\n" + content).utf8)))
+                .replacingOccurrences(of: "/G 5 0 R", with: "/G 6 0 R")
+            let reference = Self.pdf(content: Self.ops(Self.pagePlacements), xobject: (form, Data(("/A gs\n" + content).utf8)), mask: (Self.maskForm, Data("/S sh".utf8)))
             let info: DL3JSON = .object(["id": .int(1), "key": .string(url.lastPathComponent), "type": .string("pdf"), "file": .string(url.path),
                                          "page": .int(1), "page_box": .string("crop"), "rotate": .int(0), "width": .double(80),
                                          "height": .double(80), "orig_x": .double(0), "orig_y": .double(0)])
