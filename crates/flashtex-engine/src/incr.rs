@@ -206,6 +206,10 @@ pub struct Options {
     /// keeps (`Obs::take_held_segment`; FLASHTEX_SEGMENT_HOLD=0 takes them
     /// all).
     pub segment_hold: bool,
+    /// A keystroke's run takes a checkpoint before its edited line inside a
+    /// box too (`Layer::before_edited`; FLASHTEX_BOXED_POINTS=0: not, for
+    /// A/B).
+    pub boxed: bool,
     /// A key typed at a place being prepared waits for that always, or never
     /// (FLASHTEX_ATTEND_WAITS=1 or 0, for tests), not where it gains by it
     /// (`Session::attend_for`).
@@ -252,6 +256,7 @@ impl Default for Options {
                 Err(_) => Some(DEFAULT_PREAMBLE_LINE_S),
             },
             segment_hold: std::env::var("FLASHTEX_SEGMENT_HOLD").map_or(true, |v| v != "0"),
+            boxed: std::env::var("FLASHTEX_BOXED_POINTS").map_or(true, |v| v != "0"),
             attend_waits: (std::env::var("FLASHTEX_ATTEND_WAITS").ok()).map(|v| v != "0"),
             converge: true,
             debug: std::env::var_os("FLASHTEX_INCR_DEBUG").is_some(),
@@ -5333,6 +5338,11 @@ impl Observer for Obs {
         take
     }
 
+    /// (before every edit of the files being read, as a segment checkpoint)
+    fn take_boxed(&mut self, g: &mut Globals) -> bool {
+        self.before_the_edit(g)
+    }
+
     /// (`REQ_PREEMPT`: the checkpoint it takes stops the run, as a held
     /// segment taken for newer work does; `preempt_now` consumed the news)
     fn stops_now(&mut self, g: &mut Globals) -> bool {
@@ -6839,6 +6849,7 @@ impl Session {
         g.checkpoint_segments(self.opts.segment_s);
         g.layer().preamble_line_s = self.opts.preamble_line_s;
         g.layer().segment_hold = self.opts.segment_hold;
+        g.layer().before_edited.clear();
         g.layer().observer = Some(Box::new(obs));
         let status = g.resume_to_end().inspect_err(|_| {
             system::record_reads_into(None);
@@ -11681,6 +11692,7 @@ impl Session {
         g.checkpoint_segments(self.opts.segment_s);
         g.layer().preamble_line_s = self.opts.preamble_line_s;
         g.layer().segment_hold = self.opts.segment_hold;
+        g.layer().before_edited.clear();
         let mut obs = self.observer(t0, 0, stop_at);
         // Newer work stops it once S₀ is taken (P4, Commander ruling): the
         // run is then kept like a stopped incremental one (`settle_paused`),
@@ -12141,6 +12153,22 @@ impl Session {
         }
         self.awaiting.set(obs.protect_edit);
         obs.focus_from = rec.reads.0;
+        let mut before_edited = vec![];
+        if obs.first_incremental && !obs.edit_out && self.opts.boxed {
+            // (up to the edit both runs' files are the same)
+            for e in &obs.edits {
+                let old = jr.files.iter().find(|f| f.path == e.path);
+                let before = old
+                    .and_then(|f| f.content.as_deref())
+                    .and_then(|c| c.get(..e.prefix as usize));
+                // the newline that ends the line before, and where it begins
+                let end = before.and_then(|b| b.iter().rposition(|&c| c == b'\n'));
+                if let Some((b, end)) = before.zip(end) {
+                    let start = b[..end].iter().rposition(|&c| c == b'\n');
+                    before_edited.push((e.path.clone(), start.map_or(0, |i| i as u64 + 1)));
+                }
+            }
+        }
         if first_pass {
             obs.aim(self.focus.clone(), Some(jr), self.complete_reads.as_ref());
         }
@@ -12158,6 +12186,7 @@ impl Session {
         // `Obs::on_checkpoint` ends that at the edited page; after it, as in
         // every other run, they are taken only near the cursor.
         g.layer().segment_hold = self.opts.segment_hold;
+        g.layer().before_edited = before_edited;
         // The pages before `r` stay; the rest are the old run's until
         // redone.
         let gap = obs
