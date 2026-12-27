@@ -212,7 +212,7 @@ final class DocumentWatcherTests: XCTestCase {
     }
 
     /// Review of #2772: a conflict recorded on the old name survived the
-    /// follow, so Keep Mine wrote the old name again and pointed the window
+    /// follow, so Overwrite File wrote the old name again and pointed the window
     /// back at it. The conflict moves with the file.
     func testAConflictOnTheOldNameMovesWithTheRename() async throws {
         try requireQuietMachine()
@@ -239,7 +239,7 @@ final class DocumentWatcherTests: XCTestCase {
         try await Task.sleep(nanoseconds: 300_000_000) // the recheck under the new name
         XCTAssertEqual(model.files.conflict?.url.lastPathComponent, "renamed.tex", "still changed on disk under unsaved edits")
 
-        // Keep Mine writes the new name; the old one is not recreated.
+        // Overwrite File writes the new name; the old one is not recreated.
         XCTAssertTrue(model.overwriteOnDisk())
         XCTAssertEqual(try String(contentsOf: renamed, encoding: .utf8), "v1 mine\n")
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "the old name is not recreated")

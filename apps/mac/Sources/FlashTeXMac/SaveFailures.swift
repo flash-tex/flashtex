@@ -13,7 +13,8 @@ enum SaveFailure {
         if says("os error 30)") || says("Read-only file system") { return "The disk is read-only." }
         if says("os error 2)") || says("No such file") { return "Its folder is no longer there." }
         if says("no save receipt") { return "The disk has not confirmed the save yet." }
-        return reason
+        // Any other error of the system: its words, without its number.
+        return reason.replacingOccurrences(of: #"^io: | \(os error \d+\)"#, with: "", options: .regularExpression)
     }
 
     /// The file is there and marked read-only for this user. A save replaces

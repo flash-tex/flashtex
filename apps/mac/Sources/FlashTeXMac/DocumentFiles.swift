@@ -1396,7 +1396,7 @@ extension ShellModel {
             case .conflict(let c):
                 captureNote = c.summary
                 if !Self.runningUnderXCTest { resolveDocumentConflictPanel(path) } // ⌘S asks, as for the entry
-            case .failed(let why): captureNote = "Save of \(path) failed: \(why)"
+            case .failed(let why): captureNote = "Save of \(path) failed: \(SaveFailure.plain(why))"
             }
         }.value
     }
@@ -1490,7 +1490,7 @@ extension ShellModel {
             switch project.saveDocumentNow(path) {
             case .saved: captureNote = "Saved \(path)"; return true
             case .conflict(let c): captureNote = c.summary
-            case .failed(let why): captureNote = "Save of \(path) failed: \(why)"
+            case .failed(let why): captureNote = "Save of \(path) failed: \(SaveFailure.plain(why))"
             }
             return false
         }
@@ -1500,7 +1500,7 @@ extension ShellModel {
         }
         // (`.any`: the panel already asked about a file that is there.)
         guard case .saved(let sha) = files.save(url, text: doc.text, expected: .any, force: false, recordsState: false) else {
-            captureNote = "Save of \(url.lastPathComponent) failed: \(files.saveFailure(of: url) ?? files.status)"
+            captureNote = "Save of \(url.lastPathComponent) failed: \(SaveFailure.plain(files.saveFailure(of: url) ?? files.status))"
             return false
         }
         let at = files.binding(for: url)
@@ -1910,13 +1910,13 @@ extension ShellModel {
         activePath == project.entryPath ? files.conflict : project.saveConflict(for: activePath)
     }
 
-    /// The banner's Keep Mine: this buffer is written over the disk file.
+    /// The banner's Overwrite File: this buffer is written over the disk file.
     func keepMineOnDisk() {
         if activePath == project.entryPath { overwriteOnDisk(); return }
         switch project.overwriteDocumentOnDisk(activePath) {
         case .saved(let p, _): captureNote = "Overwrote \(p) on disk"
         case .conflict(let c): captureNote = c.summary
-        case .failed(let why): captureNote = "Overwrite of \(activePath) failed: \(why)"
+        case .failed(let why): captureNote = "Overwrite of \(activePath) failed: \(SaveFailure.plain(why))"
         }
     }
 
@@ -1936,7 +1936,7 @@ extension ShellModel {
     }
 
     /// Modal resolution of `files.conflict` (`ConflictPanel`): both texts,
-    /// Keep Editing, Reload or Keep Mine. The reload is pinned to exactly the
+    /// Keep Editing, Reload or Overwrite File. The reload is pinned to exactly the
     /// disk text shown.
     func resolveConflictPanel() {
         // A member with its own save conflict (active tab) resolves per document.
@@ -1953,9 +1953,9 @@ extension ShellModel {
             return
         }
         let review = prepareReload()
-        var note = "Your edits can be brought back with Edit › Restore Discarded Buffer."
+        var note = "Edit › Restore Discarded Buffer brings your edits back."
         if let members = review?.discardedMembers, !members.isEmpty {
-            note += " It also takes away the unsaved edits to \(members.joined(separator: ", ")); File › Restore Unsaved Snapshot… brings those back."
+            note += " Reload also takes away the unsaved edits to \(members.joined(separator: ", ")); File › Restore Unsaved Snapshot… brings those back."
         }
         switch ConflictPanel.ask(conflict, mine: entryText, disk: review?.diskText, reloadNote: note) {
         case .keepMine: overwriteOnDisk()
@@ -1970,7 +1970,7 @@ extension ShellModel {
     }
 
     /// Modal resolution of a member's save conflict
-    /// (`ProjectDocuments.saveConflict(for:)`): Keep Mine writes its buffer
+    /// (`ProjectDocuments.saveConflict(for:)`): Overwrite File writes its buffer
     /// over the disk file, Reload takes the disk text (the unsaved edits kept
     /// as a snapshot first), Keep Editing leaves both as they are. Without
     /// it a member's conflict could never be resolved: every save and the
@@ -1978,12 +1978,12 @@ extension ShellModel {
     func resolveDocumentConflictPanel(_ path: String) {
         guard let conflict = project.saveConflict(for: path), let buffer = documents.first(where: { $0.path == path })?.text else { return }
         switch ConflictPanel.ask(conflict, mine: buffer, disk: project.diskText(of: path),
-                                 reloadNote: "Your edits can be brought back with File › Restore Unsaved Snapshot….") {
+                                 reloadNote: "File › Restore Unsaved Snapshot… brings your edits back.") {
         case .keepMine:
             switch project.overwriteDocumentOnDisk(path) {
             case .saved(let p, _): captureNote = "Overwrote \(p) on disk"
             case .conflict(let c): captureNote = c.summary
-            case .failed(let why): captureNote = "Overwrite of \(path) failed: \(why)"
+            case .failed(let why): captureNote = "Overwrite of \(path) failed: \(SaveFailure.plain(why))"
             }
         case .reload:
             captureNote = project.reloadDocumentFromDisk(path).map { "Reload of \(path) refused: \($0)" } ?? "Reloaded \(path) from disk"
@@ -2081,7 +2081,7 @@ extension ShellModel {
             if url == documentURL { preserveDirtyText(entryText, at: url, reason: "save refused: file changed on disk") }
             return false
         case .failed(let reason):
-            if notesFailure { captureNote = "Save failed: \(reason)" }
+            if notesFailure { captureNote = "Save failed: \(SaveFailure.plain(reason))" }
             if url == documentURL { keepUnsavedText(entryText, at: url) }
             return false
         }
