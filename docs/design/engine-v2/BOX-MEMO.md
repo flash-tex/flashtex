@@ -3233,10 +3233,16 @@ log with `\immediate\write-1`. All four were refused, so a plot of a `.csv` was 
 - **A replay opens them again** (`Op::OpenIn`), as `scan_file_name` and `open_or_close_in` do: the name's
   strings are made in the same order, and the run's record of what it read has the file.
 - **`\immediate\write` that only prints** (stream 16, 17, or one with no file open, which the key then
-  holds) is part of what the span printed (§32). To an open file, or 18, it is refused, as is every other
+  holds) is part of what the span printed (§32).
+- **What it writes to a file already open** is kept byte for byte and written again by a replay
+  (`SpanEntry::wrote`): pgfplots' `legend to name` puts the legend in the `.aux` so. The stream must have a
+  file open. In a macro's own recording, and to stream 18, a write is refused, as is every other
   `\immediate`.
+- `\pdfdest`, which a `\label` in such a legend makes with hyperref, is keyed as a block's (§24).
 - A note of such a print may name a macro the span's own lines define.
 
-Tests: `a_picture_that_reads_a_data_file_is_keyed_by_what_it_holds` (tests/boxmemo.rs),
+Tests: `a_picture_that_reads_a_data_file_is_keyed_by_what_it_holds`,
+`what_a_picture_writes_to_an_open_file_is_written_again` and
+`a_picture_with_a_link_target_is_replayed_until_a_page_has_the_name` (tests/boxmemo.rs),
 `a_picture_that_reads_data_is_put_back_while_the_data_stays` and
 `a_figure_whose_picture_prints_is_drawn_again_once_the_stream_is_a_file` (tests/host_incremental.rs).
