@@ -58,7 +58,7 @@ final class ShellChrome {
     /// The engine has pages to show.
     private(set) var hasResult = false
     private(set) var compiling = false
-    /// The engine's state line ("preparing the format…", "2 stale pages", a
+    /// The engine's state line ("edited — ⌘B to compile", "2 pages out of date", a
     /// failure), nil when the preview is current.
     private(set) var staleText: String?
     private(set) var staleHighlighted = false
@@ -92,7 +92,7 @@ final class ShellChrome {
             if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
         }
         set(\.route, .engineV3)
-        set(\.routeHelp, s.environmentNote.isEmpty ? (s.engineName == "XeLaTeX" ? "XeLaTeX-compatible engine (flashtex-host-unicode)" : "pdfLaTeX-compatible engine (flashtex-host)") : s.environmentNote)
+        set(\.routeHelp, "like \(s.engineName)")
         set(\.hasResult, s.pageCount > 0)
         // The engine's own latency (gap C22): a keystroke to its page on
         // screen (EngineV3Latency), median over the last 200 samples.
@@ -111,7 +111,7 @@ final class ShellChrome {
         case .failed(let why): text = why; highlighted = true
         case .ready:
             if s.editsWaiting { text = "edited — ⌘B to compile" }
-            else if s.staleCount > 0 { text = "\(s.staleCount) stale page\(s.staleCount == 1 ? "" : "s")" }
+            else if s.staleCount > 0 { text = "\(s.staleCount) page\(s.staleCount == 1 ? "" : "s") out of date" }
             else { text = nil } // errors are the Problems panel's and the text's marks, not the page's
         }
         set(\.toolNote, s.phase == .ready ? s.toolNote ?? s.bundleProgressNote : nil)

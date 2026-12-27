@@ -9,6 +9,43 @@ import FlashTeXProtocol
 /// host sent and the texts the compile read: the engine's output (and the
 /// DIAGs themselves) are untouched. Pure.
 enum EngineV3DiagPresent {
+    // MARK: Quotes
+
+    /// `s` with TeX's quoting (`name' and ``name'') as ordinary quotation
+    /// marks, for the screen and VoiceOver only: matching, search and Copy
+    /// keep TeX's text. A backquote that quotes nothing (\catcode`\@, \`e)
+    /// stays. Bytes, not a regular expression: the inline messages ask at every key.
+    static func plainQuotes(_ s: String) -> String {
+        let open = UInt8(ascii: "`"), close = UInt8(ascii: "'")
+        guard s.utf8.contains(open) else { return s }
+        let b = Array(s.utf8)
+        func isWord(_ i: Int) -> Bool {
+            guard b.indices.contains(i) else { return false }
+            return UInt8(ascii: "a") ... UInt8(ascii: "z") ~= b[i] | 0x20 || UInt8(ascii: "0") ... UInt8(ascii: "9") ~= b[i]
+        }
+        var out: [UInt8] = []
+        var i = 0
+        while i < b.count {
+            let width = b[i] == open ? (i + 1 < b.count && b[i + 1] == open ? 2 : 1) : 0
+            if width > 0, !isWord(i - 1), i == 0 || b[i - 1] != UInt8(ascii: "\\") {
+                // The first closing quote that is not an apostrophe, on this line.
+                var end = i + width
+                while end < b.count, b[end] != open, b[end] != UInt8(ascii: "\n"),
+                      b[end] != close || isWord(end + width) || (width == 2 && !(end + 1 < b.count && b[end + 1] == close)) { end += 1 }
+                if end < b.count, b[end] == close, end > i + width {
+                    out += "\u{201C}".utf8
+                    out += b[(i + width) ..< end]
+                    out += "\u{201D}".utf8
+                    i = end + width
+                    continue
+                }
+            }
+            out.append(b[i])
+            i += 1
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
     // MARK: Headline
 
     /// The row's headline: TeX's message without the parts the row already

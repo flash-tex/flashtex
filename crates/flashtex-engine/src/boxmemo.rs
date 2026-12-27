@@ -1002,8 +1002,10 @@ fn k2_hash_of(k2: &[i32]) -> u64 {
 /// edit of its line changes, the line's end and its text after `\begin`
 /// (a picture on one line edited there is the same place), and the mode
 /// (the main vertical list's page builder can keep one place missing where
-/// the same lines in a box would hit).
-fn span_place(key: &[i32], mode: i32) -> u64 {
+/// the same lines in a box would hit); and, in a macro's body, the arguments
+/// it goes on with (`args`, [`Globals::bm_span_args`]): each plot of a
+/// table drawn by one macro is a place of its own (§25).
+fn span_place(key: &[i32], mode: i32, args: u64) -> u64 {
     let kept = if key.first() == Some(&-7) {
         // (-7, line, loc, limit, state, index, in_open, the buffer..)
         [key[0], key[1], key[2], key[4], key[5], key[6], mode]
@@ -1011,7 +1013,7 @@ fn span_place(key: &[i32], mode: i32) -> u64 {
         // (-8, line, index, name, in_open)
         [key[0], key[1], key[2], key[3], key[4], 0, mode]
     };
-    kept.iter().fold(0x9e37_79b9_7f4a_7c15u64, |h, &x| {
+    kept.iter().fold(0x9e37_79b9_7f4a_7c15u64 ^ args, |h, &x| {
         (h ^ x as u32 as u64)
             .wrapping_mul(0x0100_0000_01b3)
             .rotate_left(23)
@@ -1841,6 +1843,8 @@ pub struct Fast {
     /// The span offered last is a block (§24), and so is the recording in
     /// progress.
     block_offer: bool,
+    /// The span offered last: [`Globals::bm_span_args`].
+    span_args: u64,
     block: bool,
     nest_val: Option<Val>,
     nest_why: Option<&'static str>,
@@ -5345,7 +5349,10 @@ impl Globals {
             return;
         }
         if let Some(i) = found {
-            if let Some(place) = span_key.as_deref().map(|k| span_place(k, ctx.mode)) {
+            if let Some(place) = span_key
+                .as_deref()
+                .map(|k| span_place(k, ctx.mode, self.host.bm.span_args))
+            {
                 ST.with(|s| s.borrow_mut().fruit.remove(&(cs, place)));
             }
             if m == Mode::Verify {
@@ -5483,7 +5490,9 @@ impl Globals {
         if refused {
             return;
         }
-        let place = span_key.as_deref().map(|k| span_place(k, ctx.mode));
+        let place = span_key
+            .as_deref()
+            .map(|k| span_place(k, ctx.mode, self.host.bm.span_args));
         if let Some(place) = place {
             if self.host.bm.block_offer && !self.bm_block_settled(cs, place) {
                 return;
@@ -9015,6 +9024,7 @@ impl Globals {
             return Err(Some("ForceEof"));
         }
         let fl = self.input_stack[(self.input_ptr - 1) as usize];
+        self.host.bm.span_args = 0;
         if fl.state_field == TOKEN_LIST {
             // (or a token list: a macro's argument, `\scalebox{..}{\begin..}`,
             // or body, read token by token, §19.10)
@@ -9026,6 +9036,7 @@ impl Globals {
             if self.span_in_preamble() {
                 return Err(Some("SpanPreamble"));
             }
+            self.host.bm.span_args = self.bm_span_args(&fl);
             return Ok((
                 env,
                 vec![-8, self.line, fl.index_field, fl.name_field, self.in_open],
@@ -9050,6 +9061,34 @@ impl Globals {
             key.push(self.buffer[j as usize]);
         }
         Ok((env, key))
+    }
+
+    /// A hash of the arguments the rest of macro level `fl`'s body names (0:
+    /// none, or another kind of level).
+    fn bm_span_args(&self, fl: &crate::generated::types::in_state_record) -> u64 {
+        use std::hash::{Hash, Hasher};
+        if fl.index_field != k::macro_ {
+            return 0;
+        }
+        let (mut q, mut arg) = (fl.loc_field, vec![]);
+        for _ in 0..1 << 14 {
+            if q == 0 {
+                break;
+            }
+            let t = self.bm_info(q);
+            let i = fl.limit_field + t % 256 - 1;
+            if t < k::cs_token_flag && t / 256 == k::out_param && (0..self.param_ptr).contains(&i) {
+                arg.push(t);
+                self.bm_tokens(self.param_stack[i as usize], &mut arg);
+            }
+            q = self.bm_link(q);
+        }
+        if arg.is_empty() {
+            return 0;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        arg.hash(&mut h);
+        h.finish()
     }
 
     /// Of a span's variants whose key holds but for the file (`fits`), the

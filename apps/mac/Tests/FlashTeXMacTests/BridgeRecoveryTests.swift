@@ -520,6 +520,37 @@ final class BridgeRecoveryTests: XCTestCase {
         model.detachBridge()
     }
 
+    /// Inserting a capture saves the file as Save does: a read-only file and
+    /// one changed on disk keep their bytes, and a later save goes through.
+    func testInsertingACaptureNeverReplacesAReadOnlyOrChangedFile() async throws {
+        for readOnly in [true, false] {
+            let store = try BridgeClientTests.tempStore()
+            let model = ShellModel()
+            model.autoCompile = false
+            defer { model.detachBridge() }
+            let proposal = try await stage(model, store: store)
+            let bridge = try XCTUnwrap(model.bridge)
+            let url = store.appendingPathComponent("doc.tex")
+            let onDisk = readOnly ? model.activeText : "Written by another program.\n"
+            try onDisk.write(to: url, atomically: true, encoding: .utf8)
+            if readOnly { try chmod(url, 0o444) }
+            model.documentURL = url
+            model.savedText = model.activeText
+            _ = await model.approveBridgeProposal(proposal, latex: proposal.latex)
+            let after = "Hello\\fakecapture{fixture-capture-1} FlashTeX.\n"
+            model.editApplied(try XCTUnwrap(model.pendingEdit), newText: after)
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), onDisk)
+            XCTAssertEqual(model.activeText, after, "the insertion stays in the window")
+            XCTAssertTrue(model.isDirty)
+            XCTAssertEqual(bridge.transactionTrace, ["ledger"])
+
+            if readOnly { try chmod(url, 0o644) } else { try "Hello FlashTeX.\n".write(to: url, atomically: true, encoding: .utf8) }
+            XCTAssertTrue(model.saveTex(), model.captureNote ?? "")
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), after)
+            XCTAssertEqual(bridge.transactionTrace.prefix(3), ["ledger", "source", "receipt"])
+        }
+    }
+
     // MARK: 2. corrupt / unreadable durable store fails closed
 
     func testCorruptOrUnreadableDurableStoreDisablesApplication() async throws {
@@ -540,7 +571,7 @@ final class BridgeRecoveryTests: XCTestCase {
         let outcome = await model.approveBridgeProposal(proposal, latex: proposal.latex)
         XCTAssertEqual(outcome, .refused("ledger"))
         XCTAssertNil(model.pendingEdit, "nothing is applied while the durable store is unusable")
-        XCTAssertTrue(model.captureNote?.contains("Edit ledger unusable") == true, model.captureNote ?? "")
+        XCTAssertTrue(model.captureNote?.contains("nothing inserted") == true, model.captureNote ?? "")
         XCTAssertEqual(try Data(contentsOf: record), Data("{not json".utf8), "a broken store is never overwritten")
         model.detachBridge()
 
@@ -603,7 +634,7 @@ final class BridgeRecoveryTests: XCTestCase {
         // Bridge-side error that is not a missing/conflicting record, and a garbage reply (no answer
         // within the deadline): transactions untouched, evidence kept, retry offered.
         XCTAssertTrue(bridge.reconciliationIncomplete)
-        XCTAssertTrue(model.captureNote?.contains("Reconciliation incomplete") == true, model.captureNote ?? "")
+        XCTAssertTrue(model.captureNote?.contains("still unconfirmed") == true, model.captureNote ?? "")
         let st = try await bridge.ledger!.status()
         XCTAssertEqual(st.pendingReceipts.count, 3, "no transaction was confirmed or dropped")
         for tx in st.pendingReceipts { XCTAssertNotNil(tx.documentBefore, "snapshot retained for \(tx.edit.captureId)") }
@@ -1297,7 +1328,7 @@ final class BridgeRecoveryTests: XCTestCase {
             XCTAssertEqual(uncertain.state, .uncertain, uncertain.note)
             XCTAssertTrue(uncertain.note.contains("resubmit with the same capture ID"), uncertain.note)
             XCTAssertEqual(model.bridgeCaptures.last?.state, .uncertain, "visible to the shell")
-            XCTAssertTrue(model.captureNote?.contains("Capture submit failed") == true, model.captureNote ?? "")
+            XCTAssertTrue(model.captureNote?.contains("could not be added") == true, model.captureNote ?? "")
             try await waitForRelaunch(bridge, .bridge, count: 1)
             XCTAssertEqual(model.bridgeDestination, pinned, "destination restored: the resubmission binds to the same target")
             XCTAssertEqual(bridge.capture("fixture-capture-1")?.state, .uncertain, "the relaunch does not guess")

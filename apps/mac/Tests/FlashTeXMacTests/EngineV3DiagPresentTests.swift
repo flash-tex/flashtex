@@ -161,6 +161,9 @@ final class EngineV3DiagPresentTests: XCTestCase {
         // Kernel macros say nothing to the author: no "in \GenericWarning".
         let w = try diag(#""severity":"warning","code":"latex/x","origin":"latex","message":"LaTeX Warning: x.","file":"/tmp/copy/src/main.tex","line":4,"trace":[{"kind":"macro","name":"\\GenericWarning ","text":["",""]}]"#)
         XCTAssertNil(rows([w], texts)[0].notes)
+        // Nor one of LaTeX's that the engine places in the document it was reading.
+        let inner = try diag(#""severity":"warning","code":"latex/x","origin":"latex","message":"LaTeX Warning: x.","file":"/tmp/copy/src/main.tex","line":4,"trace":[{"kind":"macro","name":"\\reserved@a","text":["",""],"def":{"file":"/tmp/copy/src/main.tex","line":3}}]"#)
+        XCTAssertNil(rows([inner], texts)[0].notes)
     }
 
     /// #1593: the engine names where the macro was defined (`def`). The
@@ -178,6 +181,20 @@ final class EngineV3DiagPresentTests: XCTestCase {
         XCTAssertEqual(secondary.map { texts["main.tex"]!.utf8Slice($0.source.startByte, $0.source.endByte) }, ["\\note", "\\emphh"])
         XCTAssertEqual(r.help?.message, "did you mean \\emph? (in the definition of \\note, main.tex:4)")
         XCTAssertTrue(fixed(r, texts)["main.tex"]!.contains("\\renewcommand{\\note}[1]{\\emph{#1}}"))
+    }
+
+    /// The screen shows ordinary quotation marks; the row, and so Copy and search, keeps TeX's.
+    func testTeXsQuotesAreShownAsOrdinaryOnesAndCopiedAsTeXWroteThem() {
+        let shown = EngineV3DiagPresent.plainQuotes
+        XCTAssertEqual(shown("Reference `sec:a' on page 1 undefined"), "Reference “sec:a” on page 1 undefined")
+        XCTAssertEqual(shown("``a'' and `it's b'."), "“a” and “it's b”.")
+        for same in ["Can't use \\catcode`\\@ here, it's 'x'", "a \\`e' b", "after a ` mark", "`'", "plain"] { XCTAssertEqual(shown(same), same) }
+
+        let row = RuntimeV1.Diagnostic(severity: .error, message: "File `x.sty' not found", source: nil, recovery: nil, code: "latex/file-not-found")
+        let group = EditorDiagnostics.groups(of: [row])[0]
+        XCTAssertEqual(group.message, "File `x.sty' not found")
+        XCTAssertTrue(EditorDiagnostics.copyLine(row).contains("File `x.sty' not found"))
+        XCTAssertTrue(EditorDiagnostics.rowAccessibility(group, occurrence: 0, in: [row], status: .ok).label.contains("File “x.sty” not found"))
     }
 
     /// include-missing, align-no-amsmath, \mathbb without amssymb.

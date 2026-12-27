@@ -475,7 +475,7 @@ final class NavigationExactnessTests: XCTestCase {
         model.navigateExactly(to: .init(path: "missing.tex", startByte: 0, endByte: 1), expectedText: nil)
         XCTAssertEqual(model.navigationNote, "No open document named missing.tex (open: main.tex, chapter.tex).")
         model.navigateExactly(to: nil)
-        XCTAssertEqual(model.navigationNote, "This item has no source mapping.")
+        XCTAssertEqual(model.navigationNote, "FlashTeX can't tell which source line made this. Try clicking the text next to it.")
         XCTAssertEqual(model.selection, before)
     }
 

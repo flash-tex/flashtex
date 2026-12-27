@@ -867,6 +867,14 @@ struct Obs {
     painted_before: usize,
     /// The pages shipped when the page typed on was out.
     shown: Option<usize>,
+    /// When the way to `focus` began (`aim`), and until when the run may
+    /// settle once the page typed on is out (`settling`): as long again as
+    /// that way took, which is what the next key saves by it.
+    aimed: std::time::Instant,
+    settle_until: Option<std::time::Instant>,
+    /// Newer work that found the run settling is looked for again then
+    /// (`ask_again`).
+    asks_again: bool,
     /// A stopped run that goes on to an edit it has not read is held up to
     /// this many pages shipped (`FAR_PAGES`): stopped there, the next key's
     /// compile goes on with it, so nothing is typeset twice.
@@ -910,6 +918,10 @@ const PROTECT_PAGES: usize = 3;
 /// document's, and the next key restarts beside the edit. Stopped before,
 /// the complete run came back and the next key made the whole way again.
 const SETTLE_PAGES: usize = 4;
+
+/// The least time it has for that (`Obs::settle_until`): a few pages and
+/// one comparison with the old run.
+const SETTLE_LEAST: std::time::Duration = std::time::Duration::from_millis(30);
 
 /// A key waits for at most this many pages between an earlier edit and the
 /// one typed now (`Session::hold_back`): with more, the pages from the
@@ -1578,6 +1590,9 @@ impl Obs {
         // the C parts (OBJ-RENUMBER, `crate::objrows`: but for `avl`
         // entries of renumbered objects, put in by the jump)
         self.obj_jump = None;
+        // (what a test that passed left for a jump that newer work stopped is
+        // no later test's: the run may have read the line since)
+        self.dormant = None;
         let mut avl_diffs = vec![];
         if let Some(part) = new.cstate.difference_detail(&o.cstate) {
             if !crate::objrows::enabled() || !new.cstate.same_but_avl(&o.cstate) {
@@ -5630,8 +5645,14 @@ impl Observer for Obs {
                 }
                 // (interruptible at the requested page too: the page is out
                 // before its test, and an interrupted test only failed)
-                self.interruptible = !self.settling();
+                let settling = self.settling();
+                self.interruptible = !settling;
                 if !lists_differ && self.converged(g, &rec, old) {
+                    if settling {
+                        // (what it settled for: not given up for the time
+                        // the test took)
+                        self.settle_until = None;
+                    }
                     if self.verify_lists_at == Some(j) {
                         eprintln!(
                             "FLASHTEX_VERIFY_LISTS: page {j} converged with a print of its lists that differs"
@@ -5699,9 +5720,17 @@ impl Obs {
     }
 
     /// The page typed on is out, after a long way to it (`SETTLE_PAGES`):
-    /// the run may still converge before newer work stops it.
+    /// the run may still converge before newer work stops it, for as long
+    /// as the way took (a page of `\ce` formulas behind the one typed on
+    /// took 2.4 s, which every key typed meanwhile waited).
     fn settling(&self) -> bool {
-        self.settle && self.protect_edit && self.long_way() && !self.settled_in_vain()
+        self.settle
+            && self.protect_edit
+            && self.long_way()
+            && !self.settled_in_vain()
+            && self
+                .settle_until
+                .is_none_or(|t| std::time::Instant::now() < t)
     }
 
     /// The run has had its `SETTLE_PAGES` after the page typed on.
@@ -5739,8 +5768,11 @@ impl Obs {
             to_come.len()
         };
         self.focus = focus;
+        self.aimed = std::time::Instant::now();
         self.reached = None;
         self.shown = None;
+        self.settle_until = None;
+        self.asks_again = false;
         self.hold_until = None;
     }
 
@@ -5783,6 +5815,8 @@ impl Obs {
         }
         if changed || painted > self.painted_before {
             self.shown = Some(self.new_pages.len());
+            self.settle_until =
+                Some(std::time::Instant::now() + self.aimed.elapsed().max(SETTLE_LEAST));
             self.awaiting.set(false);
         }
     }
@@ -5835,6 +5869,26 @@ impl Obs {
         self.newer_seen
     }
 
+    /// Newer work that waits while the run settles is hinted at again when
+    /// its time for that is over: its own hint is answered, and a page of
+    /// seconds would go on to its end.
+    fn ask_again(&mut self) {
+        let Some(until) = self.settle_until.filter(|_| !self.asks_again) else {
+            return;
+        };
+        let waits = |p: &Preempt| p(self.pass, self.new_pages.len());
+        if !self.settling() || !self.preempt.as_ref().is_some_and(waits) {
+            return;
+        }
+        self.asks_again = true;
+        let hint = move || {
+            std::thread::sleep(until.saturating_duration_since(std::time::Instant::now()));
+            crate::checkpoint::hint_preempt();
+        };
+        // (no thread: the next page or segment checkpoint asks)
+        let _ = std::thread::Builder::new().spawn(hint);
+    }
+
     /// Newer work waits: stop the run at this checkpoint. A run from the
     /// format goes on to S₀ first: stopped before it, the next compile
     /// would start from the format again (the whole preamble, and while
@@ -5845,6 +5899,7 @@ impl Obs {
             return false;
         }
         if self.protecting() {
+            self.ask_again();
             return false;
         }
         let stop = std::mem::take(&mut self.newer_seen)
@@ -11547,6 +11602,9 @@ impl Session {
             focus_opens: 0,
             focus_read: None,
             focus_from: 0,
+            aimed: Instant::now(),
+            settle_until: None,
+            asks_again: false,
             reached: None,
             painted_before: 0,
             shown: None,
@@ -12954,7 +13012,7 @@ impl Session {
         if status == STOPPED && obs.converged.is_none() {
             // Paused at the requested page, or preempted.
             let tried = obs.settle && obs.protect_edit && obs.long_way() && obs.shown.is_some();
-            if tried && obs.settled_in_vain() {
+            if tried && !obs.settling() {
                 self.vain_from = Some(obs.base);
             }
             rep.status = status;

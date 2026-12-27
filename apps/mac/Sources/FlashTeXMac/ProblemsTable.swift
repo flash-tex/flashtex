@@ -180,6 +180,13 @@ struct ProblemsTable: NSViewRepresentable {
             row == selectedRow ? selectedHeight : ProblemsTable.rowHeight
         }
 
+        /// The selected row looks as it does in the sidebar's trees.
+        func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+            let view = (tableView.makeView(withIdentifier: TreeRowView.reuseID, owner: nil) as? TreeRowView) ?? TreeRowView()
+            view.identifier = TreeRowView.reuseID
+            return view
+        }
+
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard let t = shown, t.groups.indices.contains(row) else { return nil }
             let cell: ProblemsRowCell

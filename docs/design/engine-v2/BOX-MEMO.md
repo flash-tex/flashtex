@@ -3041,7 +3041,14 @@ ends in the same step; and one whose SyncTeX fields are not F's.
 An entry with `ended` is replayed only where F has those tokens and no more and the level below is not
 used up. The replay moves F past them and ends it (`end_token_list`), as TeX did.
 
-Test: `spans_that_are_the_last_of_a_macros_body_are_replayed` (tests/boxmemo.rs).
+**Each plot is a place of its own.** §19.15 decides by the place whether a picture that missed is
+recorded, and a place on a token list was the line and the macro. So the plots one macro draws shared
+three tries, and one that can never be kept (the first in a document loads a font) stopped all the
+others. The place now has the arguments the rest of the macro's body names. Typing in an argument makes
+a new place at every key, so that one picture is recorded at every key.
+
+Tests (tests/boxmemo.rs): `spans_that_are_the_last_of_a_macros_body_are_replayed`,
+`a_span_that_cannot_be_kept_does_not_stop_the_next_of_its_macro`.
 
 ## 26. A call's log is not kept either (2026-12-27)
 

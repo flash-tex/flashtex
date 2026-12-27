@@ -101,6 +101,12 @@ final class PalettePanelTests: XCTestCase {
         XCTAssertEqual(pressed, 1)
     }
 
+    func testTheTypedWordsAreBoldInATitle() {
+        XCTAssertEqual(PaletteCellView.matches(of: "RES mod", in: "Modelling results"), [NSRange(location: 10, length: 3), NSRange(location: 0, length: 3)])
+        XCTAssertEqual(PaletteCellView.matches(of: "sin", in: "Cosine and İsin"), [NSRange(location: 2, length: 3)])
+        XCTAssertEqual(PaletteCellView.matches(of: "", in: "Results"), [])
+    }
+
     func testEveryTextFileOfTheFolderIsListedOnce() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("palette-files-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root.appendingPathComponent("notes"), withIntermediateDirectories: true)

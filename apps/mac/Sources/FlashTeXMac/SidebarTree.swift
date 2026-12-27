@@ -19,6 +19,9 @@ struct SidebarTree: NSViewRepresentable {
         var icon: String
         var iconColor: NSColor
         var title: String
+        /// Where a title too long for the row is cut: a file's name keeps its
+        /// end (the extension), a heading its beginning.
+        var truncation = NSLineBreakMode.byTruncatingMiddle
         /// Dimmed title (closed includes, empty states).
         var dimmed = false
         /// Dimmed trailing detail (durable revision, line number).
@@ -873,6 +876,9 @@ final class TreeCellView: NSTableCellView {
     private let trailingField = NSTextField(labelWithString: "")
     private let dot = NSView()
     private var leadingConstraint: NSLayoutConstraint!
+    private var dotGap: NSLayoutConstraint!
+    private var dotWidth: NSLayoutConstraint!
+    private var trailingGap: NSLayoutConstraint!
     /// Opens the row: VoiceOver's press. Nil for folders (the outline row
     /// opens and closes those) and captions.
     var onPress: (() -> Void)? { didSet { setAccessibilityRole(onPress == nil ? .staticText : .button) } }
@@ -918,17 +924,20 @@ final class TreeCellView: NSTableCellView {
         addSubview(dot)
         addSubview(trailingField)
         leadingConstraint = iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: DS.Space.m)
+        dotGap = dot.leadingAnchor.constraint(equalTo: titleField.trailingAnchor)
+        dotWidth = dot.widthAnchor.constraint(equalToConstant: 0)
+        trailingGap = trailingField.leadingAnchor.constraint(greaterThanOrEqualTo: dot.trailingAnchor)
         NSLayoutConstraint.activate([
             leadingConstraint,
             iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
             iconView.widthAnchor.constraint(equalToConstant: DS.Size.fileIcon + 2),
             titleField.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: DS.Space.s),
             titleField.centerYAnchor.constraint(equalTo: centerYAnchor),
-            dot.leadingAnchor.constraint(equalTo: titleField.trailingAnchor, constant: DS.Space.s),
+            dotGap,
             dot.centerYAnchor.constraint(equalTo: centerYAnchor),
-            dot.widthAnchor.constraint(equalToConstant: DS.Size.modifiedDot),
+            dotWidth,
             dot.heightAnchor.constraint(equalToConstant: DS.Size.modifiedDot),
-            trailingField.leadingAnchor.constraint(greaterThanOrEqualTo: dot.trailingAnchor, constant: DS.Space.s),
+            trailingGap,
             trailingField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DS.Space.m),
             trailingField.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
@@ -943,13 +952,30 @@ final class TreeCellView: NSTableCellView {
         iconView.image = NSImage(systemSymbolName: row.icon, accessibilityDescription: nil)
         iconView.contentTintColor = row.iconColor
         titleField.stringValue = row.title
+        titleField.lineBreakMode = row.truncation
         titleField.textColor = row.dimmed ? DS.Palette.textSecondary : DS.Palette.textPrimary
         trailingField.stringValue = row.trailing ?? ""
         dot.isHidden = !row.modified
-        dot.layer?.backgroundColor = DS.Palette.statusModified.cgColor
+        // What the row does not show leaves its room to the title.
+        dotGap.constant = row.modified ? DS.Space.s : 0
+        dotWidth.constant = row.modified ? DS.Size.modifiedDot : 0
+        trailingGap.constant = row.trailing == nil ? 0 : DS.Space.s
+        colourDot()
         toolTip = row.tooltip
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         setAccessibilityLabel(row.accessibilityLabel ?? row.title)
+    }
+
+    /// A layer keeps the colour it was given: again when light turns dark.
+    private func colourDot() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            dot.layer?.backgroundColor = DS.Palette.statusModified.cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        colourDot()
     }
 }
