@@ -11122,12 +11122,8 @@ impl Session {
             .collect();
         // The document before this pass is gone (its journal with the edit's
         // pages would be no run's): stopped, this run is kept
-        // (`settle_paused`), not given up for it. (A background pass still
-        // is given up for a key, which else waited for every page before
-        // the one typed on: `set_on_provisional`.)
-        if self.pass_user || self.on_provisional.is_none() {
-            self.before_pass = None;
-        }
+        // (`settle_paused`), not given up for it.
+        self.before_pass = None;
         self.recon_depth += 1;
         let r = self.incremental(
             t0,
@@ -11891,8 +11887,6 @@ impl Session {
                 });
                 return Ok(());
             }
-            // (the document is complete again, its newest checkpoints the end's)
-            self.unfinished = false;
             self.pages.extend(o2.new_pages.iter().cloned());
             for (id, n) in &o2.taken {
                 self.ck_pages.insert(*id, *n);
@@ -11910,6 +11904,8 @@ impl Session {
             let g = self.g.as_mut().unwrap();
             g.abandon_pending();
         }
+        // (the document is complete again, its newest checkpoints the end's)
+        self.unfinished = false;
         self.journal = system::record_reads_into(None);
         if let Some(j) = &self.journal {
             self.lookup_dirs = j.dirs.clone();
