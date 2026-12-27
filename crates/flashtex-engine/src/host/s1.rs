@@ -710,6 +710,7 @@ pub fn prepare_with_head(
             let opens: Vec<&FileRead> = delta
                 .iter()
                 .filter(|r| r.path == *path && r.closed_at.is_none())
+                .map(|r| &**r)
                 .collect();
             // (the last is the open at S₁, unless that was open at S₀)
             let n = opens.len() - usize::from(!open_at_s0).min(opens.len());

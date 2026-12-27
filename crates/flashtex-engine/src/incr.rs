@@ -3742,7 +3742,7 @@ fn written_same(g: &Globals, o: &ExtRecord, new: &ExtRecord, p: &str) -> bool {
 fn reread_same(
     o: &ExtRecord,
     new: &ExtRecord,
-    before: &[system::FileRead],
+    before: &[std::sync::Arc<system::FileRead>],
     f: &system::FileRead,
     now: &mut HashMap<String, Option<[u64; 2]>>,
 ) -> bool {
