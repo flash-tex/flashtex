@@ -166,7 +166,7 @@ struct ProjectSection: View {
                         dragPath: { id in dragPath(forRowID: id) },
                         dropFolder: { path, id in dropFolder(path: path, rowID: id) },
                         onMove: { path, folder in
-                            Task { _ = await model.project.moveDocument(path, intoFolder: folder); model.navigationNote = model.project.status } // ProjectMove.swift
+                            Task { await model.scaffold.dropMove(path, intoFolder: folder) } // ProjectMove.swift
                         },
                         expansionScope: scope,
                         expandedIDs: { ProjectTreeExpansion.load(scope: $0) },
@@ -307,8 +307,9 @@ struct ProjectSection: View {
                 iconColor: DS.Palette.severityWarning,
                 title: "\(name) — missing, create",
                 dimmed: true,
-                tooltip: "\\\(n.reference.kind.rawValue){\(n.reference.argument)} from \(n.from) has no file — click to create \(name)",
-                accessibilityLabel: "\(name), missing, included from \(n.from); activate to create it")))
+                tooltip: "\\\(n.reference.kind.rawValue){\(n.reference.argument)} from \(n.from) has no file — click, or select it and press Return, to create \(name)",
+                accessibilityLabel: "\(name), missing, included from \(n.from); activate to create it",
+                selectionActivates: false)))
         }
         return (files, group, packageItems, missing)
     }

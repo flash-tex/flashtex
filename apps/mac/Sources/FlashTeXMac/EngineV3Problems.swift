@@ -63,17 +63,28 @@ final class EngineV3ProblemsPipeline: @unchecked Sendable {
             return m
         }
 
-        /// Whether the job is cheap enough to run where it is issued: few
-        /// rows, and texts short enough that a search of them for a macro's
-        /// definition or a label (`EngineV3Session.problems`) is quick.
+        /// Whether the job is cheap enough to run where it is issued (about a
+        /// millisecond): few rows, little text to search, no file to read.
+        /// Each macro in a row's trace is a search of the texts for its
+        /// definition (`EngineV3DiagPresent.definition`), so they count: two
+        /// dozen rows in a 57 KB chapter took 20 to 70 ms of the main thread
+        /// at every DONE, and the next key waited for them.
         var isSmall: Bool {
             let rows = (tex.map { $0.diags.count + $0.diagnostics.count } ?? 0) + tools.count
             guard rows <= Self.smallRows else { return false }
             guard let tex, rows > 0 else { return true }
-            return tex.texts.values.reduce(0) { $0 + $1.utf8.count } <= Self.smallTextBytes
+            let bytes = tex.texts.values.reduce(0) { $0 + $1.utf8.count }
+            let searches = tex.diags.reduce(1) { $0 + $1.trace.filter { $0.kind == "macro" }.count }
+            guard bytes * searches <= Self.smallSearchBytes else { return false }
+            // A row in a file no tab has open reads it from the copy (`EngineV3CopyTexts`).
+            return Set(tex.diags.compactMap(\.file)).allSatisfy { file in
+                let path = EngineV3Session.relativeToCopy(file, roots: tex.roots)
+                return path.hasPrefix("/") || tex.texts[path] != nil || tex.documents[path] != nil
+            }
         }
         static let smallRows = 64
-        static let smallTextBytes = 256 * 1024
+        /// The texts' size times the searches of them.
+        static let smallSearchBytes = 256 * 1024
     }
 
     private let lock = NSLock()

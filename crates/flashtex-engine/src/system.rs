@@ -146,7 +146,10 @@ impl Tracked {
         } else {
             None
         };
-        let n = self.f.write(b)?;
+        let n = self
+            .f
+            .write(b)
+            .inspect_err(|e| note_output_refused(&self.path, e))?;
         if let Some(at) = at {
             after_write(&self.path, at + n as u64);
         }
@@ -3170,6 +3173,9 @@ thread_local! {
 /// was the run's own, which a restore to a checkpoint after the command,
 /// with nothing changed before it, gives as the run gave it.
 fn file_opened_before(path: &str, opens: usize) -> bool {
+    if opened_by_name(path, opens) {
+        return true;
+    }
     let key = place_key(path);
     OPENS.with(|o| {
         o.borrow()
@@ -3179,10 +3185,30 @@ fn file_opened_before(path: &str, opens: usize) -> bool {
     })
 }
 
+/// [`file_opened_before`] where the run opened the file under this very
+/// name: no path to resolve.
+fn opened_by_name(path: &str, opens: usize) -> bool {
+    let key = out_key(path);
+    OPENS.with(|o| {
+        o.borrow()
+            .iter()
+            .take(opens)
+            .any(|q| !q.is_empty() && *q == key)
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many paths [`place_key`] resolved (`tool_inputs_tests`).
+    static PLACE_KEYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// [`file_key`], for a file that may not be there now (a command removed
 /// it): its folder's real path and its name. (`file_key` of a missing file
 /// keeps the path as written: `/var/...` and `/private/var/...` differ.)
 fn place_key(p: &str) -> String {
+    #[cfg(test)]
+    PLACE_KEYS.with(|n| n.set(n.get() + 1));
     let path = crate::os::name_path(p);
     if let Ok(c) = std::fs::canonicalize(&path) {
         return out_key(&crate::os::path_name(&c));
@@ -3276,12 +3302,16 @@ fn tool_inputs_changed(m: &ToolMemo, opens: usize) -> Option<String> {
         }
     }
     for (p, h) in &m.reads {
-        if !file_opened_before(p, opens) && tool_read_hash(p) != Ok(*h) {
+        // (the cheap answers first: `file_opened_before` resolves the real
+        // path of every file the run opened, 1 ms of each keystroke's
+        // restart point on a book with four indexes)
+        if !opened_by_name(p, opens) && tool_read_hash(p) != Ok(*h) && !file_opened_before(p, opens)
+        {
             return Some(format!("{p} changed"));
         }
     }
     for (p, ok) in &m.access {
-        if !file_opened_before(p, opens) && readable(p) != *ok {
+        if !opened_by_name(p, opens) && readable(p) != *ok && !file_opened_before(p, opens) {
             return Some(format!("whether {p} is readable changed"));
         }
     }
@@ -3803,7 +3833,9 @@ impl Globals {
         } else {
             self.non_utf8_file_name()
         };
-        let create = |prefix: Option<&str>, fname: &str| match &raw {
+        // (why the disk refused the file: `note_output_refused`)
+        let mut refused = None;
+        let mut create = |prefix: Option<&str>, fname: &str| match &raw {
             Some(r) => {
                 let mut b = prefix
                     .map(|p| format!("{p}/").into_bytes())
@@ -3811,7 +3843,7 @@ impl Globals {
                 b.extend_from_slice(r);
                 create_by_bytes(&b)
             }
-            None => File::create(fname).ok(),
+            None => File::create(fname).map_err(|e| refused = Some(e)).ok(),
         };
         let mut fname = name.clone();
         let out_dir = run().output_directory;
@@ -3847,6 +3879,9 @@ impl Globals {
                 before_truncate(&fname);
                 f = create(Some(&out), &fname);
             }
+        }
+        if let (None, Some(e)) = (&f, &refused) {
+            note_output_refused(&fname, e);
         }
         if f.is_some() {
             OPENS.with(|o| o.borrow_mut().push(out_key(&fname)));
@@ -4797,7 +4832,21 @@ fn edit_command(edit: &[u8], name: &[u8], n: i32) -> Result<Vec<u8>, char> {
 pub fn final_end(g: &mut Globals) -> ! {
     g.ready_already = 0;
     let code = if g.history > 1 { 1 } else { 0 };
-    exit_process(g, code)
+    end_process(g, code)
+}
+
+/// C's `exit(code)` anywhere but at `final_end`: the run stops before its
+/// end (`pdftex_fail`, as for a full disk's `fwrite() failed`; an editor
+/// run from the error prompt; a line longer than the buffer). Such a run
+/// is cut short as a fatal error cuts it short, so `history` says so
+/// (`fatal_error_stop`). pdfTeX's process is gone at this point and
+/// nothing reads `history` again; a resident host reads it: no further
+/// pass after it (`incr`'s `more_passes`, as after a fatal error, #2815),
+/// and the error stays the one this run gave (#1612: a second pass on the
+/// full disk replaced `fwrite() failed` with `I can't write on file`).
+pub fn exit_process(g: &mut Globals, code: i32) -> ! {
+    g.history = crate::generated::consts::fatal_error_stop;
+    end_process(g, code)
 }
 
 /// C's `exit(code)`, which every way out of web2c's pdfTeX ends in: all
@@ -4805,7 +4854,7 @@ pub fn final_end(g: &mut Globals) -> ! {
 /// `update_terminal`), the log, the `\write` files and the DVI or PDF file
 /// -- so a run that stops early (`pdftex_fail`, `-halt-on-error`) leaves
 /// complete files behind.
-pub fn exit_process(g: &mut Globals, code: i32) -> ! {
+fn end_process(g: &mut Globals, code: i32) -> ! {
     // (#2309: a command-line run that replayed and ended near main
     // memory's end starts over without replays, `crate::capacity`; a
     // resident run's host does that, after `catch_exit`)
@@ -6013,6 +6062,35 @@ pub fn set_resident(on: bool) {
 /// Forget that a run was terminating (a new run in the same process).
 pub fn reset_run_flags() {
     TERMINATING.store(false, Ordering::SeqCst);
+    *OUTPUT_REFUSED.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+/// The first output file the run could not create or write, and why (a
+/// full disk, its directory removed or made read-only meanwhile).
+static OUTPUT_REFUSED: Mutex<Option<String>> = Mutex::new(None);
+
+/// The disk refused output file `path` (`e`): what the run made of that
+/// (`fwrite() failed`, `I can't write on file`, a `.aux` cut short) is not
+/// a function of its inputs, so a resident session does not take the next
+/// compile for an unchanged one, nor restore the run's state: it runs from
+/// scratch (`take_output_refused`; #1612: once the disk had room again, the
+/// same compile still answered the full disk's error).
+fn note_output_refused(path: &str, e: &std::io::Error) {
+    if e.kind() == std::io::ErrorKind::Interrupted {
+        return;
+    }
+    let mut r = OUTPUT_REFUSED.lock().unwrap_or_else(|p| p.into_inner());
+    if r.is_none() {
+        *r = Some(format!("the last run could not write {path}: {e}"));
+    }
+}
+
+/// [`note_output_refused`]'s note of the last run, taken.
+pub fn take_output_refused() -> Option<String> {
+    OUTPUT_REFUSED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take()
 }
 
 /// Capture the terminal into memory from now on (`Some`) or write it to
@@ -6914,6 +6992,25 @@ pub fn reads_len() -> (usize, usize, usize) {
     READS.with(|r| {
         r.borrow().as_ref().map_or((0, 0, 0), |l| {
             (l.files.len(), l.lookups.len(), l.outputs.len())
+        })
+    })
+}
+
+/// What the log lists after its first `n.0` files and `n.1` lookups
+/// ([`reads_len`]): each file read's path and content hash (as the file is
+/// now, for one the run wrote), and each lookup. What one part of a run
+/// read (XeTeX's page builder, as it builds a page), to tell whether that
+/// part of another run read the same.
+pub fn reads_since(n: (usize, usize, usize)) -> (Vec<(String, [u64; 2])>, Vec<Lookup>) {
+    READS.with(|r| {
+        r.borrow().as_ref().map_or_else(Default::default, |l| {
+            (
+                l.files[n.0.min(l.files.len())..]
+                    .iter()
+                    .map(|f| (f.path.clone(), f.seen.unwrap_or(f.hash)))
+                    .collect(),
+                l.lookups[n.1.min(l.lookups.len())..].to_vec(),
+            )
         })
     })
 }
@@ -8231,6 +8328,53 @@ mod confined_read_tests {
             true
         ));
         std::fs::remove_dir_all(&base).unwrap();
+    }
+}
+
+#[cfg(all(test, feature = "makeindex", unix))]
+mod tool_inputs_tests {
+    use super::*;
+
+    /// Whether a kept makeindex run's inputs changed is asked at every
+    /// keystroke, more than once: with nothing changed it resolves no real
+    /// path, however many files the run opened. A file that did change
+    /// counts, unless the run had opened it for output before the command,
+    /// under that name or another.
+    #[test]
+    fn unchanged_inputs_resolve_no_paths() {
+        let d = std::env::temp_dir().join(format!("ftx-tool-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("real")).unwrap();
+        std::os::unix::fs::symlink(d.join("real"), d.join("link")).unwrap();
+        let name = |f: &str| d.join(f).to_str().unwrap().to_string();
+        let idx = name("real/a.idx");
+        std::fs::write(&idx, "\\indexentry{a}{1}\n").unwrap();
+        let memo = ToolMemo {
+            reads: vec![(idx.clone(), tool_read_hash(&idx).unwrap())],
+            access: vec![(idx.clone(), true)],
+            ..ToolMemo::default()
+        };
+        let opened = |names: &[String]| OPENS.with(|o| *o.borrow_mut() = names.to_vec());
+        let ask = |opens: usize| {
+            PLACE_KEYS.with(|n| n.set(0));
+            let why = tool_inputs_changed(&memo, opens);
+            (why.is_some(), PLACE_KEYS.with(|n| n.get()))
+        };
+        let others: Vec<String> = (0..50).map(|i| name(&format!("real/{i}.aux"))).collect();
+        opened(&others);
+        assert_eq!(ask(50), (false, 0), "nothing changed");
+        std::fs::write(&idx, "\\indexentry{b}{1}\n").unwrap();
+        assert!(ask(50).0, "changed by someone else");
+        let mut own = others.clone();
+        own.push(idx.clone());
+        opened(&own);
+        assert_eq!(ask(51), (false, 0), "the run's own file");
+        assert!(ask(50).0, "opened only after the command");
+        *own.last_mut().unwrap() = name("link/a.idx");
+        opened(&own);
+        assert!(!ask(51).0, "the run's own file, under another name");
+        opened(&[]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
 

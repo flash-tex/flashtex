@@ -104,6 +104,12 @@ final class EngineV3Session {
     /// Makes the Problems rows (TeX's of the last DONE, then the tools'), off
     /// the main thread for a long document (EngineV3Problems.swift).
     @ObservationIgnored let problemsPipeline = EngineV3ProblemsPipeline()
+    /// The last Problems stay while an environment's name is half typed (EngineV3ProblemHold.swift).
+    @ObservationIgnored let problemHold = EngineV3ProblemHold()
+    /// The counts on screen are an earlier compile's: this one's are held with its rows.
+    @ObservationIgnored private var countsHeld = false
+    /// The counts on screen before the last STARTED cleared them.
+    @ObservationIgnored private var shownCounts = Counts()
     /// Bumped when the session stops: a job issued before is not published.
     @ObservationIgnored private var problemsGeneration = 0
     /// The job on the pipeline's queue (0 or 1), not yet applied on main.
@@ -743,6 +749,7 @@ final class EngineV3Session {
         view?.dropAllTiles() // queued tile jobs skip undrawn; kept page rasters are freed
         // No rows of this session publish after it (a job in flight is dropped).
         problemsGeneration &+= 1; problemsClearTeX = true; problemsWaiting = nil
+        dropHeldProblems()
         if let model, !model.engineV3Diagnostics.isEmpty { model.engineV3Diagnostics = [] }
         connection?.bye()
         connection = nil
@@ -1000,7 +1007,7 @@ final class EngineV3Session {
         let profile = PerformanceMode.current.hostProfile // Settings > Performance (spec §6.9)
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let c = try DL3Connection(socketPath: socket, client: "FlashTeX (engine-v3 preview)", accept: [DL3Diag.capability, DL3.spanShiftCapability, DL3.shadingCapability, DL3.formStateAccept, DL3.alphaCapability, DL3.softMaskCapability, DL3.patternCapability, DL3.lineStateCapability, DL3.shadingPatternCapability, DL3.imageStateAccept] + (ProcessInfo.processInfo.environment["FLASHTEX_V3_NO_PROGRESS"] == "1" ? [] : [DL3.progressCapability]), profile: profile)
+                let c = try DL3Connection(socketPath: socket, client: "FlashTeX (engine-v3 preview)", accept: DL3.previewAccept + (ProcessInfo.processInfo.environment["FLASHTEX_V3_NO_PROGRESS"] == "1" ? [] : [DL3.progressCapability]), profile: profile)
                 let reader = EngineV3Reader(cache: .shared, plan: plan)
                 let delivery = EngineV3Delivery(ref)
                 c.start(onTimedEvent: { ev, timing in
@@ -1115,6 +1122,8 @@ final class EngineV3Session {
         guard storage.editedMask.contains(.editedCharacters),
               let tv = storage.layoutManagers.first?.textContainers.first?.textView,
               tv.accessibilityLabel() == "LaTeX source", let w = tv.window, w === view?.window else { return }
+        problemHold.editor = tv
+        problemHold.lastEditNs = MonotonicClock.nowNs()
         // A change of this editor's text the fast path does not send leaves
         // its anchors stale.
         var sent = false
@@ -1128,7 +1137,7 @@ final class EngineV3Session {
         let typing = nextKeystrokeNs != nil || NSApp.currentEvent?.type == .keyDown
         let path = model.activePath
         guard typing, let base = hostBytes[path], sentTexts[path] != nil || fastPending.contains(path) else { return }
-        guard project?.exists == true else { return } // the slow path re-creates it
+        guard let project, project.exists, recreatingCopy !== project else { return } // the slow path re-creates it
         let r = storage.editedRange, delta = storage.changeInLength
         let oldLength = r.length - delta
         guard r.location != NSNotFound, r.length <= 4096, oldLength >= 0, oldLength <= 4096 else { return }
@@ -1334,7 +1343,10 @@ final class EngineV3Session {
     /// text (`ShellModel.updateActiveText`). When the fast path already sent
     /// this change, only record the text (after checking the byte count).
     func textChanged(model: ShellModel, activeText: String? = nil, keystrokeNs: UInt64? = nil) {
-        if let activeText { caretModelTextChanged(model: model, text: activeText) }
+        if let activeText {
+            caretModelTextChanged(model: model, text: activeText)
+            problemHold.lastEditNs = MonotonicClock.nowNs()
+        }
         guard phase == .ready, connection != nil else { return }
         let now = MonotonicClock.nowNs()
         let path = model.activePath
@@ -1538,6 +1550,9 @@ final class EngineV3Session {
         return { line in EngineV3Session.onMain { ref.value?.log(line) } }
     }
     @ObservationIgnored private var walkToken = 0
+    /// The project copy that vanished and is being made again on the walk
+    /// queue (`compile`): nothing is sent until the restart that follows.
+    @ObservationIgnored private var recreatingCopy: EngineV3Mirror?
     @ObservationIgnored private var walkInFlight = false
 
     /// Walks the project copy's source on `walkQueue` (links, input
@@ -1766,14 +1781,18 @@ final class EngineV3Session {
             // whole (checked there first, `settleTakeOver`): the point of taking it over.
             if let p = project {
                 let keep = made && p.takenOver
+                let log = Self.logOnMain(self)
                 Self.walkQueue.async {
+                    let t0 = MonotonicClock.nowNs()
                     if made { p.settleTakeOver() }
                     p.clear(keepingOutput: keep)
+                    log(String(format: "project copy readied (taken over %@): %.1f ms", p.takenOver ? "yes" : "no", Double(MonotonicClock.nowNs() &- t0) / 1e6))
                 }
             }
             generation = model.projectGeneration
             sentTexts = [:]; hostBytes = [:]; fastPending = []; fastAnchors = [:]; fastCheck = [:]; compiledTexts = [:]; fastSentID = [:]; caretWindows = [:]; caretWindow = nil; inputsAtSync = nil
             toolDiagnostics = []; problemsClearTeX = true; toolNote = nil; toolCycleID = -1
+            dropHeldProblems()
             imagesRead = []; model.project.watchGraphics([])
             if model.engineV3ResultStatus != nil { model.engineV3ResultStatus = nil } // another project: no "failed" of the last one's
             dropPages(); layoutRevision &+= 1
@@ -1791,18 +1810,36 @@ final class EngineV3Session {
         }
         mainFile = Self.mainFile(model: model)
         guard let project else { return }
+        // The copy is being made again (below): the restart compiles.
+        if recreatingCopy === project { return }
         if !project.exists {
             // Something removed the copy the host runs in (its cwd is gone):
             // make it again and start a fresh host on it; the restart
-            // compiles every document again as a buffer.
+            // compiles every document again as a buffer. The walk that
+            // links the project runs on the walk queue, not on main (#1333);
+            // until it ends nothing is sent (`recreatingCopy`), so no edit
+            // reaches the old host or a half-linked copy.
             log("the project copy \(project.base.lastPathComponent) vanished; re-creating it and restarting the host")
-            project.ensure()
+            recreatingCopy = project
             // (in a shared folder, no other download until the next walk has read the document)
-            let sharedLinks = projectRoot.flatMap { r in
-                EngineV3Trust.isShared(r) ? EngineV3Trust.SharedLinks(main: r.appendingPathComponent(mainFile), referenced: []) : nil
+            let main = mainFile
+            let editorPaths = Set(docs.map(\.path))
+            let log = Self.logOnMain(self)
+            Self.walkQueue.async { [weak self] in
+                let t0 = MonotonicClock.nowNs()
+                project.ensure()
+                let sharedLinks = projectRoot.flatMap { r in
+                    EngineV3Trust.isShared(r) ? EngineV3Trust.SharedLinks(main: r.appendingPathComponent(main), referenced: []) : nil
+                }
+                _ = project.sync(except: editorPaths, fingerprints: false, quarantine: false, sharedLinks: sharedLinks)
+                log(String(format: "the project copy is linked again: %.1f ms (walk queue)", Double(MonotonicClock.nowNs() &- t0) / 1e6))
+                EngineV3Session.onMain {
+                    guard let self, self.recreatingCopy === project else { return }
+                    self.recreatingCopy = nil
+                    guard self.project === project else { return } // another project since: it has its own copy
+                    self.restart("the project copy vanished")
+                }
             }
-            _ = project.sync(except: Set(docs.map(\.path)), fingerprints: false, quarantine: false, sharedLinks: sharedLinks)
-            restart("the project copy vanished")
             return
         }
         // Linking the project's other files walks its directory: on open and
@@ -2141,7 +2178,6 @@ final class EngineV3Session {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    /// View ▸ Show TeX Log: opens the last compile's `.log` in the default app.
     /// The run stopped on an error in a file it wrote (#2793: a half-typed
     /// `\section` left an end-of-file token in `main.toc`, and every later
     /// run stopped reading it, before reaching the fixed source): those
@@ -2178,9 +2214,10 @@ final class EngineV3Session {
         return removed
     }
 
+    /// Show TeX Log: the last compile's `.log`, in a window of the app (TeXLogWindow.swift).
     func showTeXLog() {
         guard let url = texLogURL else { model?.navigationNote = "No TeX log yet: compile first (⌘B)."; return }
-        NSWorkspace.shared.open(url)
+        TeXLogWindow.shared.show(url, of: mainFile)
     }
 
     /// TeX's rows of the last compile, then the tools' (Problems panel):
@@ -2196,7 +2233,7 @@ final class EngineV3Session {
             tex: tex, clearTeX: problemsClearTeX, tools: model.manifest.problemDiagnostics + toolDiagnostics, // flashtex.toml's own (#2820)
             blocked: Self.blockedReadProblems(blockedReads),
             documents: tex?.documents ?? model.documentTexts, roots: tex?.roots ?? Self.copyRoots(project?.root),
-            texts: tex?.texts ?? model.compiledDocuments, documentOrder: model.chrome.listing.map(\.path),
+            texts: tex?.texts ?? model.problemTexts, documentOrder: model.chrome.listing.map(\.path),
             announce: announce, scanPackages: scanPackages)
         problemsClearTeX = false
         if problemsInFlight == 0, job.isSmall {
@@ -2323,7 +2360,10 @@ final class EngineV3Session {
             recountAtFlush = false
             if recountOwed { recount() }
         }
-        if pendingWarnings > 0 { warningCount += pendingWarnings; pendingWarnings = 0 }
+        if pendingWarnings > 0 {
+            if !countsHeld { warningCount += pendingWarnings }
+            pendingWarnings = 0
+        }
         // The tools' rows changed in this drain: the Problems list (thousands
         // of rows in a long book) follows once, not once per TOOL frame.
         if problemsOwed, let model { publishProblems(model: model) }
@@ -2361,9 +2401,14 @@ final class EngineV3Session {
                 if let cycle = toolsCycleID, id > cycle { toolsCycleID = nil }
             }
             countsGeneration &+= 1; pendingWarnings = 0 // (a DONE's recount still on its way is the last run's)
-            if errorCount != 0 { errorCount = 0 }
-            if warningCount != 0 { warningCount = 0 }
-            if firstError != nil { firstError = nil }
+            if !countsHeld { shownCounts = Counts(errors: errorCount, warnings: warningCount, firstError: firstError) }
+            countsHeld = false
+            if let model, problemHold.isTypingName(model: model, sent: lastSentID) {
+                show(shownCounts)
+                countsHeld = true
+            } else {
+                show(Counts())
+            }
             compileFatal = false
             diagnostics = []; diags = []
             if j["keep"]?.bool == false {
@@ -2487,6 +2532,10 @@ final class EngineV3Session {
                 // every run) is counted off main (`recountOffMain`); the
                 // status line's "recovered" follows its counts.
                 let offMain = (diags.isEmpty ? diagnostics.count : diags.count) > Self.recountAtOnce
+                let holding = model.map { problemHold.holds(compileID, model: $0, sent: lastSentID) } ?? false
+                if holding, !countsHeld { show(shownCounts) }
+                countsHeld = holding
+                if !holding { _ = problemHold.take() } // this compile's rows replace what was held
                 if !offMain { MainThreadProbe.time("v3.done.recount") { recount() } }
                 doneNote = nil
                 if compileFatal, let n = made, n < pageCount {
@@ -2513,22 +2562,20 @@ final class EngineV3Session {
                     }
                     let set = note(errors: errorCount)
                     statusNote = set
-                    if offMain, status == "error" {
+                    if offMain || holding, status == "error" {
                         doneNote = (set, note)
                     }
                 }
                 // The Problems line (gap B8): a compile that wrote no page, or
                 // stopped on a fatal error, keeps the last ones.
                 let failed = status == "failed" || compileFatal || (status == "error" && (j["pages"]?.int ?? 1) == 0)
-                if let model, model.engineV3ResultStatus != (failed ? .failed : nil) { model.engineV3ResultStatus = failed ? .failed : nil }
+                if !holding, let model, model.engineV3ResultStatus != (failed ? .failed : nil) { model.engineV3ResultStatus = failed ? .failed : nil }
                 // A package that needs XeTeX or LuaTeX stopped it (fontspec, unicode-math,
                 // xeCJK, \RequireXeTeX): unless its mode is set, the document moves to
                 // Unicode mode, visibly (UnicodeFonts.swift; the preamble scan missed it).
                 if offMain {
                     recountOffMain(unicode: status != "ok") { s in
-                        // the status line set at this DONE, unless something replaced it since
-                        if let d = s.doneNote, s.statusNote == d.set { s.statusNote = d.note(s.errorCount) }
-                        s.doneNote = nil
+                        if !s.countsHeld { s.settleDoneNote() } // (else with the counts, `showHeldProblems`)
                     }
                 } else if status != "ok", let model,
                    let need = MainThreadProbe.time("v3.done.unicode", { Self.unicodeNeed(diags: diags, diagnostics: diagnostics) }) {
@@ -2546,7 +2593,7 @@ final class EngineV3Session {
                     // labels and navigation rebase from to the current text
                     // (set before the rows, which read it).
                     let texts = textsCompiled(by: compileID, model: model)
-                    model.setEngineV3CompiledDocuments(texts)
+                    model.setEngineV3CompiledDocuments(texts, keepingProblems: holding)
                     caretWindow = caretWindows[compileID] // the caret's edits since this compile was sent
                     compiledStamp &+= 1
                     prepareCaretLines(path: model.activePath, text: model.compiledDocuments[model.activePath])
@@ -2564,7 +2611,11 @@ final class EngineV3Session {
                     let tex = EngineV3ProblemsPipeline.TeXInput(
                         diags: diags, diagnostics: diags.isEmpty ? diagnostics : [], texts: texts, documents: model.documentTexts,
                         roots: Self.copyRoots(project?.root), mode: errorMode, engine: engineName)
-                    MainThreadProbe.time("v3.done.problems") { publishProblems(model: model, tex: tex, announce: true, scanPackages: compileID >= lastSentID) }
+                    if holding {
+                        problemHold.hold(.init(compileID: compileID, tex: tex, failed: failed, editorRevision: model.editorRevision)) { [weak self] in self?.showHeldProblems() }
+                    } else {
+                        MainThreadProbe.time("v3.done.problems") { publishProblems(model: model, tex: tex, announce: true, scanPackages: compileID >= lastSentID) }
+                    }
                 }
                 MainThreadProbe.time("v3.done.fallbacks") { loadFallbacks(pdf: j["pdf"]?.string) }
             }
@@ -3075,9 +3126,67 @@ final class EngineV3Session {
 
     private func apply(_ c: Counts) {
         pendingWarnings = 0
+        if !countsHeld { show(c) }
+    }
+
+    private func show(_ c: Counts) {
         if errorCount != c.errors { errorCount = c.errors }
         if warningCount != c.warnings { warningCount = c.warnings }
         if firstError != c.firstError { firstError = c.firstError }
+    }
+
+    /// The status line set at the last DONE, unless something replaced it since, with the counts now shown.
+    private func settleDoneNote() {
+        if let d = doneNote, statusNote == d.set { statusNote = d.note(errorCount) }
+        doneNote = nil
+    }
+
+    /// The caret moved, the document switched, or ⌘B was pressed
+    /// (`asked`): what was held shows, unless the edit that moved the caret
+    /// has a compile coming. Free when nothing is held; looked at on the next
+    /// turn, once a keystroke's text and caret have both landed.
+    func recheckHeldProblems(asked: Bool = false) {
+        if asked { problemHold.lastEditNs = 0 }
+        guard problemHold.held != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let model = self.model, let held = self.problemHold.held else { return }
+            if asked { self.showHeldProblems(); return }
+            guard !self.problemHold.isTypingName(model: model, sent: self.lastSentID) else { return }
+            if held.compileID >= self.lastSentID, held.editorRevision == model.editorRevision { self.showHeldProblems() }
+        }
+    }
+
+    /// Shows the held compile's Problems, counts and outcome.
+    private func showHeldProblems() {
+        guard let held = problemHold.take(), let model else { return }
+        let tex = held.tex, generation = countsGeneration, ref = EngineV3WeakRef(self)
+        let show: @MainActor @Sendable (Counts) -> Void = { c in
+            // (a newer run's STARTED or DONE has its own counts)
+            guard let s = ref.value, s.countsGeneration == generation else { return }
+            s.countsHeld = false
+            s.show(c)
+            s.settleDoneNote()
+        }
+        if tex.diags.count + tex.diagnostics.count <= Self.recountAtOnce {
+            show(Self.counts(diags: tex.diags, diagnostics: tex.diagnostics, mode: tex.mode))
+        } else {
+            Self.countsQueue.async {
+                let c = Self.counts(diags: tex.diags, diagnostics: tex.diagnostics, mode: tex.mode)
+                Self.onMain { show(c) }
+            }
+        }
+        let status: RuntimeV1.Status? = held.failed ? .failed : nil
+        if model.engineV3ResultStatus != status { model.engineV3ResultStatus = status }
+        model.showProblemsOfCompiledDocuments()
+        publishProblems(model: model, tex: tex, announce: true, scanPackages: held.compileID >= lastSentID)
+    }
+
+    /// Another project, or the session stopped: what was held is gone.
+    private func dropHeldProblems() {
+        _ = problemHold.take()
+        model?.showProblemsOfCompiledDocuments()
+        countsHeld = false
+        shownCounts = Counts()
     }
 
     /// The counts of `diags` (diag-v1), else of `diagnostics`, under `mode`.
@@ -3359,8 +3468,9 @@ struct EngineV3LineIndexes {
 /// Counts, by thread, the send queue's COMPILE writes and project-copy file
 /// writes: the test that they stay off main reads it (a counter bump per send).
 final class EngineV3SendThreads: @unchecked Sendable {
-    enum Kind { case compile, file }
-    struct Counts: Equatable { var compileOnMain = 0, compileOffMain = 0, fileOnMain = 0, fileOffMain = 0 }
+    /// `walk`: a project walk (`EngineV3Mirror.sync`), never on main either (#1333).
+    enum Kind { case compile, file, walk }
+    struct Counts: Equatable { var compileOnMain = 0, compileOffMain = 0, fileOnMain = 0, fileOffMain = 0, walkOnMain = 0, walkOffMain = 0 }
     private let lock = NSLock()
     private var counts = Counts()
     func note(_ kind: Kind) {
@@ -3371,6 +3481,8 @@ final class EngineV3SendThreads: @unchecked Sendable {
         case (.compile, false): counts.compileOffMain += 1
         case (.file, true): counts.fileOnMain += 1
         case (.file, false): counts.fileOffMain += 1
+        case (.walk, true): counts.walkOnMain += 1
+        case (.walk, false): counts.walkOffMain += 1
         }
     }
     var current: Counts { lock.lock(); defer { lock.unlock() }; return counts }
@@ -4076,16 +4188,73 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
     /// How long a project's last copy waits for the project to be opened again.
     static let keptCopyDays = 30
 
-    /// Empties this instance's copy (another project or file now uses it).
+    /// Empties this instance's copy (another project or file now uses it,
+    /// or a reopen took it over) of everything the next `sync` would not
+    /// make again: what is left is exactly what emptying it and walking
+    /// again would leave, without relinking the whole project (#1333: a
+    /// reopen of a 2,300-file project spent ~80 ms removing its links and
+    /// ~100 ms more making them again). Kept: the folders the project
+    /// still has, and each link `sync` made to a project file that is
+    /// still there (a link reads the file as it is now, so nothing changed
+    /// needs relinking). Removed: links to files gone, links made by
+    /// `linkTexInputs` (it makes them again), files the host wrote (the
+    /// editor's text of the last session: every document is sent again),
+    /// hidden entries but `packagesDirectory` (`materializePackages`
+    /// rewrites what changed in it). A walk past `EngineV3Snapshot.maxEntries`
+    /// does not link everything: `sync` then empties the copy and walks
+    /// again (`pruned`), as it links only the first entries it sees.
     /// `keepingOutput`: the output folder of a copy just taken over stays
     /// (its `.aux` is the next run's input).
     func clear(keepingOutput: Bool = false) {
         texInputLock.lock(); texInputNames = []; texInputLock.unlock()
         let fm = FileManager.default
-        for dir in keepingOutput ? [root] : [root, output] {
-            for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] { try? fm.removeItem(at: dir.appendingPathComponent(name)) }
+        if !keepingOutput {
+            for name in (try? fm.contentsOfDirectory(atPath: output.path)) ?? [] { try? fm.removeItem(at: output.appendingPathComponent(name)) }
         }
+        prune(root, source: source.map { $0.standardizedFileURL.path + "/" }, rel: "")
+        texInputLock.lock(); pruned = true; texInputLock.unlock()
         ensure()
+    }
+
+    /// The copy was emptied by `clear` keeping links: a `sync` that stops
+    /// linking at its bound empties it whole and walks again. (Under `texInputLock`.)
+    private var pruned = false
+
+    /// Removes under `dir` (the copy's folder for the project-relative
+    /// folder `rel`, "" for the root) what `clear` does not keep.
+    /// `source`: the project folder's path with a trailing "/", nil when
+    /// there is none (an untitled document: everything goes).
+    private func prune(_ dir: URL, source: String?, rel: String) {
+        let fm = FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
+            let url = dir.appendingPathComponent(name)
+            if rel.isEmpty, url.lastPathComponent == packagesDirectory.lastPathComponent { continue }
+            let path = rel + name
+            var keep = false
+            var st = stat(), sst = stat()
+            if let source, !name.hasPrefix("."), lstat(url.path, &st) == 0 {
+                let srcPath = source + path
+                switch st.st_mode & S_IFMT {
+                case S_IFDIR:
+                    // A folder the project still has (not a package, whose
+                    // insides the walk skips): its entries are pruned in turn.
+                    if lstat(srcPath, &sst) == 0, sst.st_mode & S_IFMT == S_IFDIR,
+                       (try? URL(fileURLWithPath: srcPath).resourceValues(forKeys: [.isPackageKey]))?.isPackage != true {
+                        prune(url, source: source, rel: path + "/")
+                        keep = true
+                    }
+                case S_IFLNK:
+                    // `sync`'s link to a project file still there (not a folder: the walk enters those).
+                    // (The walk's link names the file as the enumerator gave it:
+                    // `/private/var/…` for a project under `/var/…`.)
+                    if let dest = try? fm.destinationOfSymbolicLink(atPath: url.path),
+                       dest == srcPath || URL(fileURLWithPath: dest).standardizedFileURL.path == srcPath,
+                       lstat(srcPath, &sst) == 0, sst.st_mode & S_IFMT != S_IFDIR { keep = true }
+                default: break
+                }
+            }
+            if !keep { try? fm.removeItem(at: url) }
+        }
     }
 
     /// Links every project file not in `editorPaths` (which the host writes)
@@ -4249,6 +4418,8 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
               bound: Int = EngineV3Snapshot.maxEntries, quarantineBound: Int? = nil) -> Walk {
         guard let source else { return Walk(inputs: nil, quarantined: []) }
         let fm = FileManager.default
+        texInputLock.lock(); let afterPrune = pruned; pruned = false; texInputLock.unlock()
+        EngineV3Session.sendThreads.note(.walk)
         guard let e = fm.enumerator(at: source, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return Walk(inputs: nil, quarantined: []) }
         var n = 0
         var inputs: [String: String]? = fingerprints ? [:] : nil
@@ -4260,6 +4431,15 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
         for case let url as URL in e {
             n += 1
             if linking, n > bound {
+                if afterPrune {
+                    // The links `clear` kept may not be the first `bound`
+                    // entries this walk sees: empty the copy and walk again.
+                    for name in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] where name != packagesDirectory.lastPathComponent {
+                        try? fm.removeItem(at: root.appendingPathComponent(name))
+                    }
+                    return sync(except: editorPaths, fingerprints: fingerprints, quarantine: quarantine,
+                                sharedLinks: sharedLinks, bound: bound, quarantineBound: quarantineBound)
+                }
                 inputs = nil
                 linking = false
                 if !quarantine { truncated = true; break }

@@ -178,6 +178,9 @@ struct FontMemo {
     /// The font file's lookup (name, format), what it found, and that
     /// file's signature taken before its program was read.
     file: Option<(String, Format, Option<String>, Option<StatSig>)>,
+    /// The SHA-256 of the program read from that file (`compile_scope`
+    /// tells a changed program from a signature that only moved).
+    sha: [u8; 32],
     /// The compile the key holds in (`State::compile`).
     compile: u64,
 }
@@ -1821,20 +1824,29 @@ const FONT_MEMO_MAX: usize = 4096;
 /// made again. Restores within the compile keep them: the compile is taken
 /// as of its check, as the journal's check takes the engine's own reads.
 /// Work between compiles makes its keys again.
+///
+/// A font whose lookup finds another file now, or whose file holds another
+/// program, has another key, also on the pages shipped before where the
+/// compile restarts, which it does not ship again (lane INCR-AUDIT-3: no
+/// journal lists the font files, which pdfTeX reads only as the PDF ends):
+/// [`CompileScope::font_changed`] says so, and the compile runs from the
+/// format.
 pub fn compile_scope() -> CompileScope {
+    let none = CompileScope { changed: None };
     if !enabled() {
-        return CompileScope;
+        return none;
     }
     let Some(mut memo) = with(|st| {
         st.compile += 1;
         std::mem::take(&mut st.font_memo)
     }) else {
-        return CompileScope;
+        return none;
     };
     if memo.len() > FONT_MEMO_MAX {
         memo.clear();
     }
     let mut verify = crate::lookupproof::Verifier::new();
+    let mut changed = None;
     memo.retain(|_, m| {
         let Some((name, format, found, sig)) = &m.file else {
             return true;
@@ -1846,12 +1858,31 @@ pub fn compile_scope() -> CompileScope {
             found: None,
         };
         if verify.lookup_again_deps(&l).0 != *found {
+            changed.get_or_insert_with(|| format!("{name}: another font file is found"));
             return false;
         }
         // (a racy or missing signature equals nothing)
-        found
-            .as_deref()
-            .is_none_or(|p| sig.is_some() && crate::fswatch::sig(p) == *sig)
+        let Some(p) = found.as_deref() else {
+            return true;
+        };
+        if sig.is_some() && crate::fswatch::sig(p) == *sig {
+            return true;
+        }
+        // (one that only moved holds the same program: the key holds, and
+        // is kept with the signature taken before that read, so that a
+        // later change is seen too; review of #3136)
+        match read_program(p) {
+            Some((_, sha, now)) if sha == m.sha => {
+                if let Some(f) = m.file.as_mut() {
+                    f.3 = Some(now);
+                }
+                true
+            }
+            _ => {
+                changed.get_or_insert_with(|| format!("{name}: the font file changed"));
+                false
+            }
+        }
     });
     with(|st| {
         for m in memo.values_mut() {
@@ -1859,11 +1890,21 @@ pub fn compile_scope() -> CompileScope {
         }
         st.font_memo = memo;
     });
-    CompileScope
+    CompileScope { changed }
 }
 
 /// [`compile_scope`]'s guard: the compile's end.
-pub struct CompileScope;
+pub struct CompileScope {
+    changed: Option<String>,
+}
+
+impl CompileScope {
+    /// A font program a page was shipped with is not the one the writer
+    /// would read now (`compile_scope`): why.
+    pub fn font_changed(&self) -> Option<&str> {
+        self.changed.as_deref()
+    }
+}
 
 impl Drop for CompileScope {
     fn drop(&mut self) {
@@ -3913,6 +3954,17 @@ fn uri_of(raw: &[u8]) -> Option<Vec<u8>> {
 // resources
 
 impl Globals {
+    /// Whether each font of `fonts` (`/F<f>` and the key a page was shipped
+    /// with) has that key as the writer makes it now, from this state and
+    /// the font files as they are (lane INCR-AUDIT-3). A key is made from
+    /// the font's program, encoding and map entry, read when a page first
+    /// uses the font: no checkpoint's key covers those files (pdfTeX reads
+    /// a Type 1 font's file only as the PDF ends), so pages kept from
+    /// another process hold only while this answers `true`.
+    pub fn dl_fonts_hold(&mut self, fonts: &[(u32, [u8; 32])]) -> bool {
+        enabled() && fonts.iter().all(|&(f, k)| self.dl_font_key(f) == k)
+    }
+
     /// The key of font `/F<f>` as the engine has it now, describing it in
     /// the resource store the first time the key is seen.
     fn dl_font_key(&mut self, f: u32) -> [u8; 32] {
@@ -4153,6 +4205,7 @@ impl Globals {
                     FontMemo {
                         key,
                         file: file_dep,
+                        sha: program_sha,
                         compile,
                     },
                 );

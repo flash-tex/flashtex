@@ -106,7 +106,7 @@ final class HiddenEditorInputTests: XCTestCase {
         XCTAssertEqual(model.activeText, Self.text, "the page is showing: a letter goes nowhere")
 
         model.goToDiagnostic(forward: true)
-        try await waitUntil("the jump selects the warning's line") { tv.selectedRange() == Self.warned }
+        try await waitUntil("the jump goes to the warning's line") { tv.selectedRange() == NSRange(location: Self.warned.location, length: 0) }
         try await settle()
         let hidden = tv.isHiddenOrHasHiddenAncestor
         XCTAssertFalse(hidden, "Next Diagnostic shows the text")
@@ -277,7 +277,7 @@ final class HiddenEditorInputTests: XCTestCase {
         model.goToDiagnostic(forward: true)
         try await settle()
         XCTAssertFalse(tv.isHiddenOrHasHiddenAncestor, "the jump opens the column")
-        XCTAssertEqual(tv.selectedRange(), Self.warned)
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: Self.warned.location, length: 0))
         XCTAssertTrue(editorHasKeyboard)
     }
 
