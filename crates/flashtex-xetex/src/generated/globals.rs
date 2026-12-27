@@ -882,6 +882,26 @@ pub struct Globals {
     pub intr_let: bool,
     // §1730
     pub intr_churn: bool,
+    // §1751
+    pub ls_nest_tag: crate::arena::Arr<i32>,
+    // §1751
+    pub ls_grp_tag: crate::arena::Arr<i32>,
+    // §1751
+    pub ls_cond_tag: crate::arena::Arr<i32>,
+    // §1751
+    pub ls_cond_depth: i32,
+    // §1751
+    pub ls_pack_tag: i32,
+    // §1751
+    pub ls_taints: i32,
+    // §1751
+    pub ls_taint_bits: i32,
+    // §1751
+    pub ls_the_def: bool,
+    // §1751
+    pub ls_def_reads: bool,
+    // §1751
+    pub ls_tag_file: crate::arena::Arr<str_number>,
     /// The word space every `Arr` above lives in (crates/flashtex-engine/src/arena.rs).
     pub arena: crate::arena::Arena,
     /// The engine's state outside the word space (`--host-state`).
@@ -1220,6 +1240,12 @@ pub const SCALAR_BYTES: usize = 0
     + crate::arena::slot::<bool>()
     + crate::arena::slot::<bool>()
     + crate::arena::slot::<bool>()
+    + crate::arena::slot::<bool>()
+    + crate::arena::slot::<i32>()
+    + crate::arena::slot::<i32>()
+    + crate::arena::slot::<i32>()
+    + crate::arena::slot::<i32>()
+    + crate::arena::slot::<bool>()
     + crate::arena::slot::<bool>();
 
 impl Globals {
@@ -1326,6 +1352,10 @@ impl Globals {
         let __r_best_pl_short = __plan.reserve::<scaled>("best_pl_short", 4);
         let __r_best_pl_glue = __plan.reserve::<scaled>("best_pl_glue", 4);
         let __r_disc_ptr = __plan.reserve::<halfword>("disc_ptr", 3);
+        let __r_ls_nest_tag = __plan.reserve::<i32>("ls_nest_tag", 1001);
+        let __r_ls_grp_tag = __plan.reserve::<i32>("ls_grp_tag", 65536);
+        let __r_ls_cond_tag = __plan.reserve::<i32>("ls_cond_tag", 1001);
+        let __r_ls_tag_file = __plan.reserve::<str_number>("ls_tag_file", 65536);
         let __arena = __plan.build();
         Box::new(Globals {
             bad: 0,
@@ -1764,6 +1794,16 @@ impl Globals {
             intr_weak: false,
             intr_let: false,
             intr_churn: false,
+            ls_nest_tag: __arena.arr(__r_ls_nest_tag, 1001),
+            ls_grp_tag: __arena.arr(__r_ls_grp_tag, 65536),
+            ls_cond_tag: __arena.arr(__r_ls_cond_tag, 1001),
+            ls_cond_depth: 0,
+            ls_pack_tag: 0,
+            ls_taints: 0,
+            ls_taint_bits: 0,
+            ls_the_def: false,
+            ls_def_reads: false,
+            ls_tag_file: __arena.arr(__r_ls_tag_file, 65536),
             arena: __arena,
             host: Default::default(),
         })
@@ -2103,6 +2143,12 @@ impl Globals {
         v.pod(&mut self.intr_weak);
         v.pod(&mut self.intr_let);
         v.pod(&mut self.intr_churn);
+        v.pod(&mut self.ls_cond_depth);
+        v.pod(&mut self.ls_pack_tag);
+        v.pod(&mut self.ls_taints);
+        v.pod(&mut self.ls_taint_bits);
+        v.pod(&mut self.ls_the_def);
+        v.pod(&mut self.ls_def_reads);
     }
 
     /// Every file global, in declaration order (the checkpoint's host-state record).

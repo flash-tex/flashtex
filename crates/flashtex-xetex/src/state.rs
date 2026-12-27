@@ -286,6 +286,12 @@ pub struct Host {
     pub dorm: flashtex_engine::dormant::Counts,
     /// The register log (`crate::regtrack`), never restored.
     pub regs: crate::regtrack::Log,
+    /// Where the run read or printed a line number (`crate::lineshift`),
+    /// never restored.
+    pub lines: crate::lineshift::Lines,
+    /// The user's files whose lines the source map's spans and the
+    /// definition sites name (`Globals::follow_lines`).
+    pub numbered: crate::lineshift::Texts,
     /// How many times the run raised `history` to `warning_issued` and to
     /// `error_message_issued` (`changes/history.ch`, `crate::conv::Raise`),
     /// counted from the run's start or the checkpoint it went on from.

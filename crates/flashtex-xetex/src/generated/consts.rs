@@ -1857,3 +1857,7 @@ pub const mapped_text_size: i32 = 1048576i32;
 pub const xdv_buffer_size: i32 = 1048576i32;
 // §1717
 pub const ssup_error_line: i32 = 255i32;
+// §1751
+pub const ls_cond_size: i32 = 1000i32;
+// §1751
+pub const ls_tag_size: i32 = 65535i32;

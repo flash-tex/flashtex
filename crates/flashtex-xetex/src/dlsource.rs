@@ -23,6 +23,7 @@
 use crate::generated::consts::token_list;
 use crate::generated::types::in_state_record;
 use crate::generated::Globals;
+use flashtex_engine::lineshift::{same_path, Shift};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -121,25 +122,10 @@ fn absolute(name: &str) -> String {
 }
 
 /// A node's source position as a place: (file path, line, column and
-/// flag), from the tables of the run that made it (the convergence test,
-/// `crate::conv`, compares two runs' positions this way: their span and
-/// file ids are numbered as each run met them).
+/// flag). The convergence test (`crate::conv`) compares two runs' positions
+/// this way: the tables name the spans of every run of this engine, and a
+/// line may have two (`DlSource::move_lines`).
 pub type Place<'a> = Option<(&'a str, u32, u64)>;
-
-/// The span and file tables of a run ([`DlSource::tables`]).
-#[derive(Clone, Default)]
-pub struct Tables {
-    spans: Vec<(u32, u32)>,
-    files: Vec<String>,
-    file_ids: HashMap<Vec<u8>, u32>,
-    span_ids: HashMap<(u32, u32), u32>,
-}
-
-impl Tables {
-    pub fn place(&self, l: Loc) -> Place<'_> {
-        place_in(&self.spans, &self.files, l)
-    }
-}
 
 fn place_in<'a>(spans: &[(u32, u32)], files: &'a [String], l: Loc) -> Place<'a> {
     if l == 0 {
@@ -163,21 +149,13 @@ impl DlSnap {
         self.side.get(p as u32 as usize)
     }
 
-    /// The entries of the side table that may name another place here than
-    /// in `live` (at most `cap` of them, `None` past that), where `live`
-    /// numbers its spans and files as this snapshot's run did
-    /// ([`DlSource::numbered_like`] with [`lens`](Self::lens)): an entry
-    /// that differs, or an equal one of a span this snapshot had not named.
-    /// Every other entry is the same place in both (`crate::conv`, the
-    /// convergence test of an equal state). A leaf or group both tables
-    /// share holds the same entries, written while the run that made them
-    /// had named no more spans than it then kept (a restore cuts both back
-    /// together, `DlSource::restore`).
+    /// The entries of the side table that differ here and in `live` (at most
+    /// `cap` of them, `None` past that). Every other entry is the same place
+    /// in both (`crate::conv`, the convergence test of an equal state): a
+    /// span or file keeps its number for as long as the engine lives.
     pub fn side_diffs(&self, live: &DlSource, cap: usize) -> Option<Vec<usize>> {
-        let spans = self.spans as u64;
         let (a, b) = (&self.side, &live.side);
         let mut out = vec![];
-        let span_ok = |x: Loc| x == 0 || u64::from(loc_span(x)) <= spans;
         let groups = a.groups.len().max(b.groups.len());
         for gi in 0..groups {
             let (ga, gb) = (
@@ -201,7 +179,7 @@ impl DlSnap {
                     ),
                 };
                 for k in 0..LEAF {
-                    if x[k] != y[k] || !span_ok(x[k]) {
+                    if x[k] != y[k] {
                         let p = (((gi << GROUP_SHIFT) | li) << LEAF_SHIFT) | k;
                         if p >= a.len.max(b.len) {
                             break;
@@ -219,43 +197,14 @@ impl DlSnap {
 }
 
 impl DlSource {
-    /// The span and file tables as they are (a run's, all of whose
-    /// positions they name).
-    pub fn tables(&self) -> Tables {
-        Tables {
-            spans: self.spans.clone(),
-            files: self.files.clone(),
-            file_ids: self.file_ids.clone(),
-            span_ids: self.span_ids.clone(),
-        }
-    }
-
-    /// Take over `t` (the convergence jump: the old run's numbering, which
-    /// a restore of one of its checkpoints then cuts back).
-    pub fn set_tables(&mut self, t: Tables) {
-        self.spans = t.spans;
-        self.files = t.files;
-        self.file_ids = t.file_ids;
-        self.span_ids = t.span_ids;
-    }
-
     /// Node `p`'s position now.
     pub fn at(&self, p: i32) -> Loc {
         self.get(p)
     }
 
-    /// [`Tables::place`] in these tables (without copying them).
+    /// The place `l` names.
     pub fn place(&self, l: Loc) -> Place<'_> {
         place_in(&self.spans, &self.files, l)
-    }
-
-    /// Whether these tables are `t`'s first `spans` spans and `files` files
-    /// (a converged run's numbering is the old run's so far).
-    pub fn numbered_like(&self, t: &Tables, (spans, files): (usize, usize)) -> bool {
-        self.spans.len() == spans
-            && self.files.len() == files
-            && t.spans.get(..spans) == Some(&self.spans[..])
-            && t.files.get(..files) == Some(&self.files[..])
     }
 
     /// Whether a display list is made.
@@ -271,6 +220,33 @@ impl DlSource {
         let id = self.files.len() as u32;
         self.file_ids.insert(name.to_vec(), id);
         id
+    }
+
+    /// An edit moved the lines of a file (`crate::lineshift`): its spans go
+    /// with them. One of a line the edit is in stays as it is for the pages
+    /// that have it, and the line gets another if a run names it again.
+    pub fn move_lines(&mut self, s: &Shift) {
+        let (first, after) = (s.first.max(1) as u32, s.after.max(1) as u32);
+        for f in 1..=self.files.len() as u32 {
+            let path = &self.files[f as usize - 1];
+            if !s.names().any(|n| same_path(n, path)) {
+                continue;
+            }
+            let mut ids: Vec<((u32, u32), u32)> = vec![];
+            self.span_ids.retain(|&(g, line), &mut id| {
+                let goes = g == f && line >= first;
+                if goes && line >= after {
+                    ids.push(((f, line.saturating_add_signed(s.delta)), id));
+                }
+                !goes
+            });
+            self.span_ids.extend(ids);
+            for (g, line) in &mut self.spans {
+                if *g == f && *line >= after {
+                    *line = line.saturating_add_signed(s.delta);
+                }
+            }
+        }
     }
 
     /// The spans sent from here on name the file's lines ([`Self::moved`]).
@@ -471,8 +447,8 @@ impl DlSource {
 
     /// The state at a checkpoint (`state.rs`'s `Globals::checkpoint`): the
     /// side table shared chunk by chunk (copied on the next write to each),
-    /// the files and spans by their number (they only grow, in the order
-    /// a run meets them, so a restore cuts them back), the rest copied.
+    /// the files and spans by their number (they only grow), the rest
+    /// copied.
     pub fn snapshot(&mut self) -> DlSnap {
         DlSnap {
             on: self.on,
@@ -489,19 +465,17 @@ impl DlSource {
         }
     }
 
-    /// Put a [`snapshot`](Self::snapshot) back (the files and spans made
-    /// since, by the run it was taken in or a later one, dropped).
+    /// Put a [`snapshot`](Self::snapshot) back. The files and spans named
+    /// since stay: the same line gets the same span from every run, so the
+    /// pages a run keeps of another's name their lines with no renumbering.
     pub fn restore(&mut self, s: &DlSnap) {
         self.on = s.on;
         self.side = s.side.clone();
-        self.files.truncate(s.files);
-        self.file_ids.retain(|_, id| *id as usize <= s.files);
-        self.spans.truncate(s.spans);
-        self.span_ids.retain(|_, id| *id as usize <= s.spans);
-        self.last = s.last;
+        // (looked up again: lines may have moved since)
+        self.last = Default::default();
         self.file_level = s.file_level;
         self.not_a_node = s.not_a_node;
-        self.col_cache = s.col_cache;
+        self.col_cache = Default::default();
         self.hyph = s.hyph;
         self.markers = s.markers.clone();
         self.last_marked = s.last_marked;
@@ -1125,7 +1099,6 @@ mod tests {
         d.set((LEAF * LEAVES + 9) as i32, pack(s2, 0));
         let snap = d.snapshot();
         assert_eq!(snap.side_diffs(&d, 8), Some(vec![]));
-        assert!(d.numbered_like(&d.tables(), snap.lens()));
         // (a write of the same value copies the leaf: still the same)
         d.set(5, pack(s1, 3));
         assert_eq!(snap.side_diffs(&d, 8), Some(vec![]));
@@ -1135,20 +1108,30 @@ mod tests {
         d.set(6, pack(s2, 4));
         assert_eq!(snap.side_diffs(&d, 8), Some(vec![6, far]));
         assert_eq!(snap.side_diffs(&d, 1), None);
-        // (an equal entry of a span the snapshot had not named, in a leaf
-        // the tables no longer share)
-        d.restore(&snap);
-        d.set(7, pack(9, 0));
-        let odd = d.snapshot();
-        assert_eq!(odd.side_diffs(&d, 8), Some(vec![]));
-        d.set(8, pack(s1, 0));
-        assert_eq!(odd.side_diffs(&d, 8), Some(vec![7, 8]));
-        // (a span named since: numbered otherwise)
-        let t = d.tables();
-        d.span_id(f, 3);
-        assert!(!d.numbered_like(&t, odd.lens()));
         assert!(d
             .place(pack(s2, 4))
             .is_some_and(|(_, line, col)| line == 2 && col == 4));
+    }
+
+    /// Spans go with their lines, over a restore too: a line the edit is in
+    /// is named afresh, and a later line keeps its span.
+    #[test]
+    fn spans_move_with_their_lines() {
+        let mut d = DlSource::default();
+        d.set_on(true, LEAF);
+        let (f, other) = (d.file_id(b"a.tex"), d.file_id(b"b.tex"));
+        let snap = d.snapshot();
+        let [s1, s2, s3] = [1, 2, 3].map(|l| d.span_id(f, l));
+        let o3 = d.span_id(other, 3);
+        let split = Shift::of("a.tex", b"a\nb c\nd\n", b"a\nb\nc\nd\n", 3, 4, 4);
+        d.restore(&snap);
+        d.move_lines(&split.unwrap());
+        assert_eq!(
+            [s1, s3, o3],
+            [d.span_id(f, 1), d.span_id(f, 4), d.span_id(other, 3)]
+        );
+        assert!(![s1, s2, s3, o3].contains(&d.span_id(f, 2)));
+        assert_eq!(d.span(s3), Some((f, 4)));
+        assert_eq!(d.span(s2), Some((f, 2)));
     }
 }
