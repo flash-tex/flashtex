@@ -98,9 +98,9 @@ extension ShellModel {
             self.bridgeCaptures = session.captures
             self.bridgeDestination = session.destination
         }
-        session.onSourceWritten = { [weak self, weak session] url, text in
-            guard let self, let session, self.bridge === session, self.documentURL == url else { return }
-            self.savedText = text
+        session.exportSource = { [weak self, weak session] url, text in
+            guard let self, let session, self.bridge === session, self.documentURL == url else { return "another file is open" }
+            return self.saveEntryTex(text) ? nil : self.captureNote ?? "it could not be saved"
         }
         session.onKeptInsertions = { [weak self, weak session] in
             guard let self, let session else { return }
