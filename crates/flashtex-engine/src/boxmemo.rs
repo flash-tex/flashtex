@@ -5856,14 +5856,20 @@ impl Globals {
     /// place ([5] [6] [7]) read it so during a recording too, and give
     /// every other token to `get_next` (changes/boxmemo.ch; [5] and [7]
     /// run a copy of their loop during a recording, so that the one
-    /// outside it is as it was).
+    /// outside it is as it was). All three look only at the token
+    /// (`matching`, `intr_weak`), so a control sequence the key holds as a
+    /// token ([`SEEN_TOKEN`], [`SEEN_MACRO`]) passes as one it holds in
+    /// full does.
     #[inline(always)]
     pub fn flashtex_bm_quiet(&self, t: i32) -> bool {
         let f = &self.host.bm;
         self.input_ptr >= f.base
             && (t < k::cs_token_flag || {
                 let p = t - k::cs_token_flag;
-                f.seen.get(p as usize) == Some(&f.stamp) && self.bm_eq(p).hh_b0() != k::top_bot_mark
+                (f.seen.get(p as usize)).is_some_and(|&s| {
+                    let d = s.wrapping_sub(f.stamp);
+                    d == SEEN_READ || d == SEEN_TOKEN || d == SEEN_MACRO
+                }) && self.bm_eq(p).hh_b0() != k::top_bot_mark
             })
     }
 
