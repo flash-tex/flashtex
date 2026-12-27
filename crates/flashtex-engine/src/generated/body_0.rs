@@ -676,6 +676,7 @@ impl Globals {
         // §1961
         self.bm_rec_on = false;
         self.bm_at_switch = false;
+        self.bm_weak = false;
         self.bm_font_version = 0i32;
         self.bm_hyph_version = 0i32;
         self.bm_in_ign = false;

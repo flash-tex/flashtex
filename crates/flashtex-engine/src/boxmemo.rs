@@ -723,6 +723,30 @@ enum Meaning {
     /// `skipping`). There its meaning matters only in being one of
     /// [`token_matters`]'s or not (BOX-MEMO.md §17).
     Token,
+    /// A macro that is not `\outer`, whichever: `\csname` and `\ifcsname`
+    /// found it defined, `\noexpand` kept it from expanding, or a `\let`
+    /// copied it ([`Rec::copies_of`]; the replay's `\let` copies what is
+    /// there, [`Val::LetCs`]). BOX-MEMO.md §17.
+    AnyMacro,
+}
+
+/// A `\let` of the call gave a control sequence the macro `src` held at the
+/// call (pgf's `\pgfinterruptpath` keeps `\pgfsyssoftpath@lastmoveto` so,
+/// and puts it back). Which macro that is becomes part of the key only when
+/// the copy is read ([`Globals::bm_note_copied`], BOX-MEMO.md §17).
+#[derive(Clone)]
+struct MacroCopy {
+    /// The copied command and list: what a control sequence holds while it
+    /// holds this copy.
+    word: (i32, i32),
+    src: i32,
+    meaning: Meaning,
+    marked: Option<Vec<crate::regshift::Place>>,
+}
+
+/// Whether `(t, e)` is a meaning that [`Meaning::AnyMacro`] stands for.
+fn any_macro(t: i32, e: i32) -> bool {
+    (CALL..k::outer_call).contains(&t) && e != 0
 }
 
 /// Whether a control sequence read only as a token ([`Meaning::Token`])
@@ -1313,6 +1337,11 @@ struct Rec {
     /// (By location: a name `id_lookup` finds at `p` is `text(p)`'s, the
     /// same at every look-up, so `(p, name)` pairs are told by `p`.)
     k3_names: IntSet,
+    /// Those `k3` holds a [`Meaning::AnyMacro`] for.
+    k3_any: IntSet,
+    /// By control sequence: the copies of macros from before the call that
+    /// a `\let` of it put there.
+    copies_of: HashMap<i32, Vec<MacroCopy>, IntHash>,
     absent: Vec<Vec<i32>>,
     voids: Vec<i32>,
     kr: Vec<(RegId, Vec<i32>)>,
@@ -3672,6 +3701,10 @@ impl Globals {
         if let Meaning::Token = m {
             return !token_matters(self.bm_eq(p).hh().b0());
         }
+        if let Meaning::AnyMacro = m {
+            let w = self.bm_eq(p).hh();
+            return any_macro(w.b0(), w.rh());
+        }
         if let Meaning::Name(n) = m {
             // A location of the hash's chains holds the name `id_lookup`
             // finds there: it enters a name only where it found none, in
@@ -5023,6 +5056,8 @@ impl Globals {
             k3_marked: vec![],
             k3_tokens: IntSet::default(),
             k3_names: IntSet::default(),
+            k3_any: IntSet::default(),
+            copies_of: HashMap::default(),
             absent: vec![],
             voids: vec![],
             kr: vec![],
@@ -5082,6 +5117,7 @@ impl Globals {
             s.rec = Some(rec);
         });
         self.rs_log();
+        self.bm_weak = false;
         self.bm_rec_on = true;
     }
 
@@ -5299,6 +5335,9 @@ impl Globals {
         let w = self.bm_eq(p).hh();
         let (t, e) = (w.b0(), w.rh());
         if d == SEEN_WRITTEN {
+            if !token {
+                self.bm_note_copied(p, (t, e));
+            }
             // the call's own value, unless it is the one from before
             let back = self.host.bm.pre.get(&p).is_some_and(|x| *x == (t, e));
             if !back {
@@ -5339,6 +5378,89 @@ impl Globals {
             }
             None => self.bm_abort("SparseMeaning"),
         }
+    }
+
+    /// The recording asks of control sequence `p` only that it holds a macro
+    /// ([`Meaning::AnyMacro`]); any other meaning is read in full.
+    fn bm_note_any_macro(&mut self, p: i32) {
+        if !Self::bm_is_cs(p) {
+            return;
+        }
+        let w = self.bm_eq(p).hh();
+        let word = (w.b0(), w.rh());
+        if !any_macro(word.0, word.1) {
+            return self.bm_note_cs(p, false);
+        }
+        let f = &self.host.bm;
+        let d = f.seen[p as usize].wrapping_sub(f.stamp);
+        if d == SEEN_READ || (d == SEEN_WRITTEN && f.pre.get(&p) != Some(&word)) {
+            return;
+        }
+        self.bm_with_rec(|r| {
+            if r.k3_any.insert(p) {
+                r.k3.push((p, Meaning::AnyMacro));
+            }
+        });
+    }
+
+    /// The recording reads in full `p`, which holds `word` since the call
+    /// assigned it: where that is a copy a `\let` made of a macro from
+    /// before the call, that macro's meaning is an input now.
+    fn bm_note_copied(&mut self, p: i32, word: (i32, i32)) {
+        self.bm_with_rec(|r| {
+            let Some(copies) = r.copies_of.get(&p) else {
+                return;
+            };
+            for c in copies.iter().filter(|c| c.word == word) {
+                if r.k3.iter().any(|(q, m)| *q == c.src && *m == c.meaning) {
+                    continue;
+                }
+                r.k3_marked.extend(c.marked.clone().map(|m| (c.src, m)));
+                r.k3.push((c.src, c.meaning.clone()));
+            }
+        });
+    }
+
+    /// The macros from before the call that a `\let` giving `word` copies
+    /// from the control sequence just read (`bm_val`'s source); none when
+    /// the key holds its meaning already, or it is the call's own.
+    fn bm_let_copies(&mut self, word: (i32, i32)) -> Vec<MacroCopy> {
+        let src = self.cur_cs;
+        if src == 0 || !any_macro(word.0, word.1) || self.bm_info(word.1) == 0 {
+            return vec![];
+        }
+        let w = self.bm_eq(src).hh();
+        if (w.b0(), w.rh()) != word {
+            return vec![];
+        }
+        let f = &self.host.bm;
+        let d = f.seen[src as usize].wrapping_sub(f.stamp);
+        if d == SEEN_READ {
+            return vec![];
+        }
+        let before = d != SEEN_WRITTEN || f.pre.get(&src) == Some(&word);
+        let mut copies: Vec<MacroCopy> = vec![];
+        if d == SEEN_WRITTEN {
+            copies.extend(
+                self.bm_with_rec(|r| {
+                    let c = r.copies_of.get(&src).into_iter().flatten();
+                    c.filter(|c| c.word == word).cloned().collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+            );
+        }
+        if before {
+            match self.bm_meaning(src) {
+                Some(meaning) => copies.push(MacroCopy {
+                    word,
+                    src,
+                    meaning,
+                    marked: self.rs_marks_of(src),
+                }),
+                None => self.bm_abort("SparseMeaning"),
+            }
+        }
+        copies
     }
 
     /// The recording assigns control sequence `p` (`flashtex_bm_def`, before
@@ -5529,6 +5651,11 @@ impl Globals {
             if d == SEEN_READ {
                 return;
             }
+            // `\noexpand`'s token, as it is taken and as it comes back
+            // (`dont_expand`, tex.web §358), and what a `\let` copies
+            if self.bm_weak || (self.cur_cmd == k::relax && self.cur_chr == k::no_expand_flag) {
+                return self.bm_note_any_macro(p);
+            }
             // `get_next`'s callers that look only at the token: those that
             // set `intr_weak` (changes/intrinsics.ch: `get_r_token`, and
             // `scan_toks` reading a parameter text or a body it does not
@@ -5546,9 +5673,12 @@ impl Globals {
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_read(&mut self, p: i32) {
-        // a name not found is noted by `flashtex_bm_id`
-        if p != UNDEFINED_CS {
+        // a name not found is noted by `flashtex_bm_id`; the names ask only
+        // whether `p` is defined
+        if p < k::single_base {
             self.bm_note_cs(p, false);
+        } else if p != UNDEFINED_CS {
+            self.bm_note_any_macro(p);
         }
     }
 
@@ -5568,7 +5698,9 @@ impl Globals {
                     r.k3_names.insert(p);
                 });
             }
-            return self.bm_note_cs(p, false);
+            // (the look-up tells only whether it is defined: its callers that
+            // go on to use the meaning read it, `flashtex_bm_next`)
+            return self.bm_note_any_macro(p);
         }
         let name: Vec<i32> = (j..j + l).map(|i| self.buffer[i as usize]).collect();
         self.bm_with_rec(|r| {
@@ -5873,7 +6005,26 @@ impl Globals {
         // (`bm_note_reg_write`); after a global assignment, or one at the
         // call's level, later reads find the call's own value.
         if Self::bm_is_cs(p) {
+            let copies = self.bm_let_copies((t, e));
             self.bm_note_cs_write(p, global || outer);
+            if global || outer {
+                self.bm_with_rec(|r| r.copies_of.remove(&p));
+            }
+            if !copies.is_empty() {
+                // (a later read of `p` must come to `bm_note_cs_seen`)
+                self.bm_set_seen(p, SEEN_WRITTEN);
+                self.bm_with_rec(|r| {
+                    // (each once: two names copied to each other in turn
+                    // would double the list each time; what `src` held at
+                    // the call is one meaning)
+                    let held = r.copies_of.entry(p).or_default();
+                    for c in copies {
+                        if !held.iter().any(|h| (h.word, h.src) == (c.word, c.src)) {
+                            held.push(c);
+                        }
+                    }
+                });
+            }
         } else if global || outer {
             if Self::bm_is_register(p) {
                 self.bm_with_rec(|r| r.gwritten.insert(RegId::Eqtb(p).key()));
@@ -8834,7 +8985,8 @@ impl Globals {
     /// follows where they did when it was recorded (the key holds their
     /// tokens, which do not say it).
     fn bm_marked_same(&self, e: &Entry) -> bool {
-        let read = |m: &Meaning| !matches!(m, Meaning::Token | Meaning::Name(_));
+        let read =
+            |m: &Meaning| !matches!(m, Meaning::Token | Meaning::AnyMacro | Meaning::Name(_));
         let mut then = e.k3_marked.iter();
         let mut now = (e.k3.iter())
             .filter(|(_, m)| read(m))
