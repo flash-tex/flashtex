@@ -136,6 +136,8 @@ struct Record {
     /// The watches the answers rest on, two bits each: 2i for its own
     /// events, 2i + 1 for every event (`Dep::whole`).
     deps: Vec<u64>,
+    /// The answers the watches vouch for.
+    served: u64,
     /// The files found readable, with their own watches.
     objects: HashMap<String, u32>,
     /// The answers no watch vouches for.
@@ -164,6 +166,9 @@ pub struct Asked {
     /// (a file typed in is a lookup's answer at every keystroke).
     objects: Vec<(String, Dep)>,
     loose: Vec<(String, Loose)>,
+    /// The answers the watches vouch for, served again while it holds
+    /// ([`counts`]).
+    served: u64,
     /// The working directory its relative paths were taken in.
     cwd: Option<String>,
     /// One of the answers was a racy signature, which equals nothing: what
@@ -183,10 +188,15 @@ impl Asked {
             again.extend(self.objects.iter().filter(|(_, d)| !w.current(&[*d])));
             w.current(&self.deps)
         });
-        kept && again.iter().all(|(p, _)| readable(p))
+        let holds = kept
+            && again.iter().all(|(p, _)| readable(p))
             && self.loose.iter().all(|(p, l)| {
                 l.sig.is_none_or(|s| sig(p) == s) && l.readable.is_none_or(|r| readable(p) == r)
-            })
+            });
+        if holds {
+            COUNTS[0].fetch_add(self.served, Ordering::Relaxed);
+        }
+        holds
     }
 }
 
@@ -241,6 +251,7 @@ impl Recording {
                 .map(|(p, i)| Some((p, dep(i as usize, true)?)))
                 .collect::<Option<_>>()?,
             loose: r.loose.into_iter().collect(),
+            served: r.served,
             cwd,
             racy: r.racy,
         })
@@ -273,6 +284,7 @@ fn recording(f: impl FnOnce(&mut Record)) {
 fn note_deps(path: &str, deps: &[Dep], object: Option<u32>) {
     recording(|r| {
         r.relative |= !path.starts_with('/');
+        r.served += 1;
         if let Some(i) = object {
             r.objects.insert(path.to_string(), i);
         }
