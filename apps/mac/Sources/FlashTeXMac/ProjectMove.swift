@@ -595,7 +595,7 @@ extension ProjectDocuments {
         }
         let outcome = await model.applyProjectEdits(openPlans, actionName: "Update References")
         moveEnded(path, moved: true)
-        if PackageTemplate.kind(of: path) != nil || PackageTemplate.kind(of: newPath) != nil { model.manifest.refresh() } // the tree's list of packages
+        if PackageTemplate.kind(of: path) != nil || PackageTemplate.kind(of: newPath) != nil { model.manifest.refreshInBackground() } // the tree's list of packages
         // The edit's own compile may have looked for the new name in the
         // engine's copy of the project before the file was there.
         if model.autoCompile { model.implicitFilesChanged() }
@@ -629,8 +629,7 @@ extension ProjectDocuments {
             guard let why = model.rewriteOnDisk(plan) else { done.append(plan); continue }
             var stuck: [String] = []
             for d in done.reversed() {
-                guard let inverse = d.inverse else { stuck.append(d.path); continue }
-                if let still = model.rewriteOnDisk(inverse) { stuck.append("\(d.path) (\(still))") }
+                if let still = model.rewriteOnDisk(d.inverse) { stuck.append("\(d.path) (\(still))") }
             }
             do { try files.moveItem(at: to, to: from); removeNewFolders() } catch { stuck.append("the file itself (\(error.localizedDescription))") }
             return "the reference in \(plan.path), line \(plan.firstLine), could not be updated (\(why)); "
@@ -702,12 +701,5 @@ private extension ProjectSearch.FileEdits {
     /// 1-based line of the first edit.
     var firstLine: Int {
         (text as NSString).substring(to: edits.first?.location ?? 0).utf16.reduce(1) { $1 == 0x0A ? $0 + 1 : $0 }
-    }
-
-    /// Takes the one edit back.
-    var inverse: ProjectSearch.FileEdits? {
-        guard edits.count == 1, let e = edits.first else { return nil }
-        let before = (text as NSString).substring(with: NSRange(location: e.location, length: e.length))
-        return .make(path: path, text: applied(), edits: [.init(location: e.location, length: (e.text as NSString).length, text: before)])
     }
 }

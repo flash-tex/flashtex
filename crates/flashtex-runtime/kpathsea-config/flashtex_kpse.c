@@ -226,10 +226,13 @@ void *flashtex_kpse_new(const char *argv0, const char *progname, const char *eng
 }
 
 /* The directory of ls-R's index cache (db.c, packed_build) and the build
-   salt its files are keyed by, copied; NULL for none. Called before an
-   instance reads ls-R. */
-void flashtex_kpse_set_lsr_cache(const char *dir, const char *salt)
+   salt its files are keyed by, copied; NULL for none. USED is told of each
+   cache file mapped or written (db.h). Called before an instance reads
+   ls-R. */
+void flashtex_kpse_set_lsr_cache(const char *dir, const char *salt,
+                                 void (*used)(const char *, int))
 {
+  flashtex_lsr_cache_used = used;
   free(flashtex_lsr_cache_dir);
   flashtex_lsr_cache_dir = dir ? xstrdup(dir) : NULL;
   free(flashtex_lsr_cache_salt);

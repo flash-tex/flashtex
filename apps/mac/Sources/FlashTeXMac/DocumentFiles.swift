@@ -798,6 +798,24 @@ final class DocumentFilesState {
         })
     }
 
+    /// `manifest(for:entry:)` without holding the main thread, for a re-read
+    /// of a project that is open already. `completion` gets the result on main.
+    func manifestInBackground(for root: URL, entry: String,
+                              completion: @escaping @MainActor (Result<ProjectFilesV1.Manifest, ProjectManifest.Failure>) -> Void) {
+        let url = root.appendingPathComponent(ProjectManifest.fileName)
+        guard case .client(let client) = acquire(for: url) else { return completion(manifest(for: root, entry: entry)) }
+        let job = BackgroundRequest<ProjectFilesV1.Manifest>(url: url, isSave: false, timeout: helperTimeout) { [weak self] outcome, _ in
+            switch outcome {
+            case .reply(let m): completion(.success(m))
+            case .failed(let f): completion(.failure(.init(f.text)))
+            case .timedOut(let t): completion(.failure(.init("no reply from the project-files helper within \(String(format: "%.1f", t)) s")))
+            }
+            self?.onSaveSettledLate?() // a watcher check parked while this was in flight runs now
+        }
+        sendInBackground(job, client: client, prepare: { ("", { ProjectFilesV1.ManifestRequest(id: $0, entry: entry) }) },
+                         late: { [weak self] result, _ in self?.lateReplies.append("manifest: \(Self.describe(result))") })
+    }
+
     /// Applies `job`'s outcome once it is due (`BackgroundJob.take`).
     private func settle(_ job: BackgroundJob, waiting: Bool) {
         guard let finish = job.take(waiting: waiting) else { return }
@@ -1080,7 +1098,7 @@ extension ShellModel {
     /// Names the dirty documents for a Save/Discard prompt.
     var unsavedDocumentsDescription: String {
         let dirty = project.listing.filter(\.isDirty).map(\.path)
-        if documentURL == nil || dirty.isEmpty { return documentURL?.lastPathComponent ?? "the unsaved buffer" }
+        if documentURL == nil || dirty.isEmpty { return documentURL?.lastPathComponent ?? "the untitled document" }
         return dirty.joined(separator: ", ")
     }
 
@@ -1212,7 +1230,7 @@ extension ShellModel {
             let routes = discarding == nil ? nil : discardRecoveryRoutes
             guard adoptOpenedText(text, url: url, discarding: discarding) else { return .saveFailed }
             captureNote = "Opened \(url.lastPathComponent) (\(text.utf8.count) bytes)"
-                + (routes.map { "; discarded text kept: \($0)" } ?? (recoverableBuffer == nil ? "" : "; previous unsaved buffer kept (Edit > Restore Discarded Buffer)"))
+                + (routes.map { "; discarded text kept: \($0)" } ?? (recoverableBuffer == nil ? "" : "; the previous unsaved text is kept (Edit > Restore Discarded Buffer)"))
             // A snapshot kept by an earlier session (or an earlier discard) of
             // this file is offered, never applied: the disk text is what opened.
             files.offeredSnapshots = []

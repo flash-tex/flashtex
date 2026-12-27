@@ -81,7 +81,10 @@ fn writer() -> &'static Writer {
         }));
         let spawned = std::thread::Builder::new()
             .name("s0-writer".into())
-            .spawn(move || run(w));
+            .spawn(move || {
+                crate::sched::set(crate::sched::Work::Fill);
+                run(w)
+            });
         if let Err(e) = spawned {
             eprintln!("flashtex-host: cannot start the S0 writer: {e}");
         }

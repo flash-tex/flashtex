@@ -47,6 +47,15 @@ struct EditorDocumentIDs {
 final class EditorLink {
     /// Set by the view when it is made.
     weak var editor: SourceEditorView.Coordinator?
+    /// The last navigation (`ShellModel.Selection.token`) an editor of this
+    /// model took: a recreated editor does not replay it, and the first one
+    /// still shows a place asked for before there was an editor.
+    var appliedSelection = 0
+    /// Another project: its tokens start again at 1, and the first is new.
+    @MainActor func forgetSelections() {
+        appliedSelection = 0
+        editor?.appliedToken = 0
+    }
 
     /// One edit of a hidden document: an undo step when it is shown next.
     struct HiddenEdit: Equatable {

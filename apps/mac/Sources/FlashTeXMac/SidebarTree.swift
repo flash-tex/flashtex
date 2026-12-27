@@ -35,6 +35,9 @@ struct SidebarTree: NSViewRepresentable {
         /// non-nil makes the row an expandable disclosure row holding these
         /// rows. Clicking one toggles it; it never reaches `onSelect`.
         var children: [Row]? = nil
+        /// A row with `children` that is a place of its own (a slide): a
+        /// click opens it, and only its triangle folds it.
+        var opensItself = false
         /// False for a row whose activation changes files ("missing,
         /// create"): moving the selection onto it (arrows, type-select,
         /// VoiceOver, code) only selects it. A click, Return or an
@@ -162,7 +165,8 @@ struct SidebarTree: NSViewRepresentable {
             var isFolder: Bool { row.children != nil }
             /// Selecting it does nothing else, so the selection may rest on
             /// it while another row is the active one.
-            var onlyTakesSelection: Bool { isFolder || !row.selectionActivates }
+            var onlyTakesSelection: Bool { onlyFolds || !row.selectionActivates }
+            var onlyFolds: Bool { isFolder && !row.opensItself }
 
             init(_ row: Row, parent: Node?, index: inout [String: Node]) {
                 self.row = row
@@ -323,7 +327,7 @@ struct SidebarTree: NSViewRepresentable {
             guard let row = row(for: item) else { return nil }
             let cell = (outlineView.makeView(withIdentifier: TreeCellView.reuseID, owner: nil) as? TreeCellView) ?? TreeCellView()
             cell.configure(with: row, hierarchical: hierarchical)
-            cell.onPress = row.selectable && row.children == nil ? { [weak self] in self?.parent.onSelect(row.id) } : nil
+            cell.onPress = row.selectable && (row.children == nil || row.opensItself) ? { [weak self] in self?.parent.onSelect(row.id) } : nil
             cell.actions = { [weak self] in self?.parent.menuItems(row.id) ?? [] }
             return cell
         }
@@ -410,6 +414,7 @@ struct SidebarTree: NSViewRepresentable {
                   node.row.selectable else { return }
             if node.isFolder {
                 if let point, outline.frameOfOutlineCell(atRow: index).contains(point) { return }
+                guard node.onlyFolds else { return parent.onSelect(node.row.id) }
                 if outline.isItemExpanded(node) { outline.collapseItem(node) } else { outline.expandItem(node) }
                 return
             }
@@ -432,7 +437,7 @@ struct SidebarTree: NSViewRepresentable {
         func activateSelection() -> Bool {
             guard let outline, outline.selectedRow >= 0,
                   let node = outline.item(atRow: outline.selectedRow) as? Node,
-                  !node.isFolder, node.row.selectable else { return false }
+                  !node.onlyFolds, node.row.selectable else { return false }
             parent.onSelect(node.row.id)
             return true
         }
