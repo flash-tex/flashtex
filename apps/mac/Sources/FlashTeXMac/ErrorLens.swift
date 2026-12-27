@@ -40,7 +40,7 @@ enum ErrorLens {
             guard m.severity == .error || warnings else { continue }
             let line = lineOf(m.nsRange.location)
             if let existing = byLine[line], existing.severity == .error || m.severity != .error { continue }
-            byLine[line] = Line(line: line, severity: m.severity, text: summarize(m.message))
+            byLine[line] = Line(line: line, severity: m.severity, text: summarize(m.shownMessage))
         }
         return byLine.values.sorted { $0.line < $1.line }
     }
