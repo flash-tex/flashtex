@@ -13575,6 +13575,74 @@ fn a_run_converges_again_after_a_barrier() {
     }
 }
 
+/// RECONVERGE: a follow-up pass converges again after a barrier when the
+/// output directory is an absolute path outside the project, as the app's
+/// is. The edit on page 30 changes the `.toc`, which decides whether page 2
+/// or page 3 places two destinations: the second pass starts at page 1,
+/// renumbers them, and page 20 links to one by its number (the barrier). The
+/// `.toc`'s old content was kept for files in the project only, so its change
+/// had no known place, and the pass typeset the document to its end.
+#[test]
+fn a_follow_up_pass_converges_again_beside_the_project() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |edit: bool| {
+        let mut s = String::from(
+            "\\pdfobjcompresslevel=0\n\\documentclass{article}\n\\pdftrailerid{}\n\
+             \\begin{document}\n\\gdef\\where{2}\\tableofcontents\n",
+        );
+        for p in 1..=40 {
+            if p == 2 || p == 3 {
+                s.push_str(&format!(
+                    "\\ifnum\\where={p} \\pdfdest num 7 xyz\\pdfdest num 9 xyz\\fi\n"
+                ));
+            }
+            if p == 4 {
+                s.push_str("\\gdef\\where{0}\\pdfdest num 8 xyz\n");
+            }
+            s.push_str(&para(p, "lorem"));
+            if p == 20 {
+                s.push_str("A \\pdfstartlink goto num 7 link\\pdfendlink.\n\n");
+            }
+            if p == 30 {
+                let on = if edit { 3 } else { 2 };
+                s.push_str(&format!(
+                    "\\addtocontents{{toc}}{{\\protect\\gdef\\protect\\where{{{on}}}}}\n"
+                ));
+            }
+            s.push_str("\\newpage\n");
+        }
+        s + "\\end{document}\n"
+    };
+    let root = e.dir.join("again-beside");
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("src");
+    for d in [&dir, &root.join("out")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let mut h = Host::start_engine(&e, &dir, &[], &[&out_flag(&root)], UNTIMED, Stdio::null());
+    for (edit, what) in [
+        (false, "settle"),
+        (false, "settle again"),
+        (true, "the edit"),
+        (false, "moved back"),
+        (true, "the edit again"),
+    ] {
+        std::fs::write(dir.join("doc.tex"), doc(edit)).unwrap();
+        let r = beside_and_check(&e, &mut h, &root, what);
+        if what.starts_with("settle") {
+            continue;
+        }
+        let n = typeset_pages(&r);
+        assert!(
+            r.contains("\"reconverged\":[[19,21]]") && n < 20,
+            "{what}: {n} pages typeset: {r}"
+        );
+    }
+}
+
 /// RECONVERGE: a run after a barrier that newer work stops holds the edit's
 /// pages from before the barrier. Whatever comes next (the edit undone,
 /// changed again before or after the barrier, nothing more), and when that
