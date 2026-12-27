@@ -311,7 +311,7 @@ struct NewProjectSheet: View {
                     Text("Folder")
                     HStack {
                         Text(state.folder?.path ?? "No folder chosen").lineLimit(1).truncationMode(.middle)
-                            .foregroundStyle(state.folder == nil ? .secondary : .primary)
+                            .foregroundStyle(state.folder == nil ? DS.Colors.textSecondary : DS.Colors.textPrimary)
                         Spacer()
                         Button("Choose…") { if let url = state.chooseFolder() { state.folder = url } }
                             .accessibilityIdentifier("project.new.folder")
@@ -337,10 +337,10 @@ struct NewProjectSheet: View {
                     .accessibilityIdentifier("project.new.template")
                 }
             }
-            Text(state.template.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(state.template.summary).font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
             if let folder = state.folder {
                 Text("Creates \(folder.appendingPathComponent(state.projectName.trimmingCharacters(in: .whitespacesAndNewlines)).path)/\(state.template.files(projectName: state.projectName).map(\.path).joined(separator: ", "))")
-                    .font(.caption2).foregroundStyle(.tertiary).lineLimit(2).truncationMode(.middle)
+                    .font(.caption2).foregroundStyle(DS.Colors.textTertiary).lineLimit(2).truncationMode(.middle)
             }
             if let note = state.note { Text(note).font(.callout).foregroundStyle(DS.Colors.severityWarning).fixedSize(horizontal: false, vertical: true) }
             HStack {
@@ -386,7 +386,7 @@ struct NewFileSheet: View {
         let resolved = NewFilePath.resolve(state.newFileName)
         VStack(alignment: .leading, spacing: DS.Space.l) {
             Text("New File").font(.title2.bold())
-            Text("In \(model.project.projectRoot?.path ?? "the project folder")").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            Text("In \(model.project.projectRoot?.path ?? "the project folder")").font(.caption).foregroundStyle(DS.Colors.textSecondary).lineLimit(1).truncationMode(.middle)
             TextField("Name (e.g. sections/results)", text: $state.newFileName)
                 .textFieldStyle(.roundedBorder)
                 .focused($nameFocused)
@@ -397,12 +397,12 @@ struct NewFileSheet: View {
                 // A `.sty`/`.cls` name gets the ltclass template (ProjectScaffold.swift `PackageTemplate`).
                 Text(PackageTemplate.kind(of: path) == nil ? "Creates \(path)"
                      : "Creates \(path) with a \(PackageTemplate.kind(of: path) == .package ? "package" : "class") template (\\NeedsTeXFormat, \\Provides…, \\ProcessOptions)")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(DS.Colors.textSecondary)
             case .failure(let f): Text(state.newFileName.isEmpty ? "A .tex, .sty or .cls name, subfolders allowed, inside the project folder." : f.text).font(.caption).foregroundStyle(state.newFileName.isEmpty ? Color.secondary : DS.Colors.severityWarning)
             }
             // `\usepackage{…}` for a new package; nothing to insert for a class.
             if case .success(let path) = resolved, PackageTemplate.kind(of: path) == .documentClass {
-                Text("A class is named by the document's \\documentclass; nothing is inserted.").font(.caption).foregroundStyle(.secondary)
+                Text("A class is named by the document's \\documentclass; nothing is inserted.").font(.caption).foregroundStyle(DS.Colors.textSecondary)
             } else {
                 Toggle("Insert \({ if case .success(let p) = resolved, PackageTemplate.kind(of: p) == .package { return "\\usepackage{…}" } else { return "\\input{…}" } }()) at the caret in \(model.activePath)", isOn: $state.insertReference)
                     .accessibilityIdentifier("project.newfile.insert")
@@ -436,10 +436,10 @@ struct RenameSheet: View {
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("project.rename.name")
             switch resolved {
-            case .success(let p) where p == path: Text("Same name.").font(.caption).foregroundStyle(.secondary)
+            case .success(let p) where p == path: Text("Same name.").font(.caption).foregroundStyle(DS.Colors.textSecondary)
             case .success(let p):
                 Text("Renames the file to \(p)" + state.references.sentence)
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
             case .failure(let f): Text(f.text).font(.caption).foregroundStyle(DS.Colors.severityWarning)
             }
             if let note = state.note { Text(note).font(.callout).foregroundStyle(DS.Colors.severityWarning).fixedSize(horizontal: false, vertical: true) }
@@ -475,7 +475,7 @@ struct MoveSheet: View {
             switch resolved {
             case .success(let p):
                 Text("Moves the file to \(p)" + state.references.sentence)
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
             case .failure(let f): Text(f.text).font(.caption).foregroundStyle(DS.Colors.severityWarning)
             }
             if let note = state.note { Text(note).font(.callout).foregroundStyle(DS.Colors.severityWarning).fixedSize(horizontal: false, vertical: true) }
