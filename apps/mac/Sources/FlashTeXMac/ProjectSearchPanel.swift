@@ -479,7 +479,7 @@ struct ProjectSearchSheet: View {
                     .toggleStyle(.button)
                     .help("Regular Expression ($1 in the replacement is group 1)")
                     .accessibilityLabel("Regular expression")
-                Toggle(isOn: $state.replaceShown) { Image(systemName: "arrow.2.squarepath") }
+                Toggle(isOn: $state.replaceShown) { Text(Image(systemName: "arrow.2.squarepath")) } // as tall as the others
                     .toggleStyle(.button)
                     .help("Replace")
                     .accessibilityLabel("Show replace")

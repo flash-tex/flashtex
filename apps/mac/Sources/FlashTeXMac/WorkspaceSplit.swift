@@ -369,7 +369,7 @@ final class WorkspaceSplitViewController: ThinSplitViewController {
     /// The window has room for the sidebar again beside both columns.
     var onSidebarFits: (() -> Void)?
     /// The width the user dragged the sidebar to; nil: VS Code's default,
-    /// `min(300, windowWidth / 4)`. It has it whenever the window has room.
+    /// `min(240, windowWidth / 4)`. It has it whenever the window has room.
     private lazy var sidebarWidth: CGFloat? = savedFrames?.first.flatMap { $0.count > 2 && $0[2] > 0 ? CGFloat($0[2]) : nil }
     /// The last width asked for, and in which window: asked once, so a width
     /// the columns' minimums refuse is not asked for on every layout pass.

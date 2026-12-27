@@ -729,7 +729,7 @@ struct SymbolPickerSheet: View {
                     .onKeyPress(.upArrow) { move(-1, in: rows); return .handled }
                     .onKeyPress(.return) { if let e = rows.first(where: { $0.id == selected }) ?? rows.first { model.goToSymbol(e) }; return .handled }
                     .onKeyPress(.escape) { model.editorNavigation.symbolPickerShown = false; return .handled }
-                Text("\(rows.count)").font(.caption).foregroundStyle(.tertiary).monospacedDigit()
+                Text("\(rows.count)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             .padding(.horizontal, DS.Space.l).padding(.vertical, DS.Space.m)
             Divider()

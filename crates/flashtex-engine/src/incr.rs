@@ -13203,9 +13203,10 @@ impl Session {
                 // there too: the jump itself cannot be stopped, and takes
                 // milliseconds on a long document, which the next keystroke
                 // waited; lane T7-LAST12)
-                // (while the user types, it waits for the next key first)
+                // (while the user types, it waits for the next key first; not
+                // where that key may not stop it: the key then waited too)
                 Some(a)
-                    if !(if obs.first_incremental {
+                    if !(if obs.first_incremental && may_stop {
                         self.wait_for_key(&mut stop)
                     } else {
                         stop()

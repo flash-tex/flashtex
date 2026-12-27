@@ -45,6 +45,13 @@ final class EngineV3DiagPresentTests: XCTestCase {
                        "hyperref: Token not allowed in a PDF string (Unicode): removing `math shift'")
         XCTAssertEqual(h("tex/undefined-control-sequence", "Undefined control sequence."), "Undefined control sequence")
         XCTAssertEqual(h("tex/extra-right-delimiter", "Extra \\right."), "Extra \\right.")
+        // LaTeX's colon introduces a second line, which a row does not show.
+        XCTAssertEqual(h("latex/error", "LaTeX Error: The font size command \\normalsize is not defined:"),
+                       "The font size command \\normalsize is not defined")
+        XCTAssertEqual(EngineV3ErrorPolicy.marked("The font size command \\normalsize is not defined:"),
+                       "The font size command \\normalsize is not defined (pdfLaTeX would report an error here)")
+        XCTAssertEqual(EngineV3ErrorPolicy.marked("Undefined command \\group_begin:"),
+                       "Undefined command \\group_begin: (pdfLaTeX would report an error here)", "the colon is the command's own")
         XCTAssertEqual(h("tex/overfull-hbox", "Overfull \\hbox (7.77853pt too wide) in paragraph at lines 7--8"), "Overfull \\hbox")
         XCTAssertEqual(EngineV3DiagPresent.boxNote("Overfull \\hbox (7.77853pt too wide) in paragraph at lines 7--8"),
                        "7.78pt too wide, in the paragraph at lines 7–8")

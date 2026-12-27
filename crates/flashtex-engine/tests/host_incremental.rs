@@ -2220,6 +2220,78 @@ fn a_slow_page_after_the_one_typed_on_holds_no_key() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A run that came a long way and rejoined the old pages just after the page
+/// typed on is not stopped by the next key, so it does not wait for one: the
+/// key then waited too, to 250 ms after the key before.
+#[test]
+fn a_run_no_key_may_stop_does_not_wait_for_the_next_key() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-wait-for-nothing");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    write_book(&proj, 3);
+    // (each run restarts at the chapter's start, a long way)
+    let host = start_host_env("wn", &[("FLASHTEX_REVALIDATE", "off")]);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    for id in 1..=2 {
+        compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+    }
+    let page = pages_of(&view, "ch2.tex")[0].0 as u32 + 4;
+    let text = std::fs::read_to_string(proj.join("ch2.tex")).unwrap();
+    let mut at = (0..60)
+        .find_map(|n| {
+            let at = text.find(&format!("end of paragraph {n}."))?;
+            let line = text[..at].matches('\n').count() as u32 + 1;
+            (page_of_line(&view, line, "ch2.tex")? == page).then_some(at as u64)
+        })
+        .expect("a paragraph on the page");
+    let ms = Duration::from_millis;
+    let mut waited = vec![];
+    let mut id = 2;
+    // (three tries: a slow machine may be late by itself)
+    for _ in 0..3 {
+        let mut sent = Instant::now();
+        for pause in [40, 40, 100, 0] {
+            id += 1;
+            let mut r = req(id, &proj, &out, "main.tex");
+            r.viewport = Some(page);
+            r.edits = vec![Edit {
+                path: "ch2.tex".into(),
+                offset: at,
+                delete: 0,
+                insert: "i".into(),
+            }];
+            at += 1;
+            sent = Instant::now();
+            c.compile(&r).unwrap();
+            std::thread::sleep(ms(pause));
+        }
+        loop {
+            match c.next_event().unwrap().expect("host closed the connection") {
+                Event::Started(j) if j.int_field("id") == Some(id) => waited.push(sent.elapsed()),
+                Event::Done(d) if d.int_field("id") == Some(id) => {
+                    assert_eq!(d.str_field("status"), Some("ok"), "{d}");
+                    break;
+                }
+                Event::Error(e) => panic!("host error: {e}"),
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        waited.iter().any(|w| *w < ms(75)),
+        "the last key's compile started after {waited:?}"
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A key at the end of the document, typed while a later pass sends the
 /// pages before it (a label shown in every page's head changed), is typeset
 /// at its page: that pass is given up, not gone on with to the edit.

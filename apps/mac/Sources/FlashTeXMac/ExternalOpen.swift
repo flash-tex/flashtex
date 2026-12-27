@@ -180,31 +180,20 @@ extension ProjectWindows {
     /// it comes forward on it; else its project opens (or comes forward)
     /// and shows it; the first goes into an untitled window that holds
     /// nothing (the launch window), so no empty window is left behind and
-    /// none is made. Returns where each went and the model showing it.
+    /// none is made. For the launch: a file whose disk is slow opens later
+    /// (`openExternalInBackground`). Returns where the others went and the model showing each.
     @discardableResult
     func openExternal(_ urls: [URL]) -> [(result: OpenResult, model: ShellModel?)] {
-        urls.map { url in
-            FlashTeXLog.write("open from outside: \(url.path)")
-            if window(showing: url) != nil { return open(url, from: nil) }
-            let requester = reusableWindow
-            var isDirectory: ObjCBool = false
-            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
-                return open(url, from: requester)
-            }
-            let resolver = requester ?? placeholder
-            let target = ExternalOpen.target(for: url) { folder in
-                if case .success(let entry) = resolver.manifest.resolveEntry(in: folder) { return entry }
-                return nil
-            }
-            let opened = open(target.entry, from: requester)
-            if case .failed = opened.result {
-                FlashTeXLog.write("open from outside: not opened: \(lastOpenFailure ?? "")")
-            }
-            if let member = target.member, let model = opened.model {
-                showMember(member, in: model)
-            }
-            return opened
+        for url in urls { FlashTeXLog.write("open from outside: \(url.path)") }
+        let files = (reusableWindow ?? placeholder).files
+        var late: [URL] = []
+        let opened = zip(urls, FileWait.soon(urls, helper: files.helperCommand) { OutsideFile($0, $1) }).compactMap { url, found in
+            if let found { return place(found, for: url) }
+            late.append(url)
+            return nil
         }
+        if !late.isEmpty { openExternalInBackground(late) }
+        return opened
     }
 
     /// `openExternal` while the app is running: each file is read first, off
@@ -218,33 +207,31 @@ extension ProjectWindows {
     func openExternalWhenRead(_ url: URL) async -> (result: OpenResult, model: ShellModel?)? {
         FlashTeXLog.write("open from outside: \(url.path)")
         if isEntryOpen(url) { return open(url, from: nil) }
-        struct Found: Sendable { var project: Result<ProjectOnDisk, ProjectManifest.Failure>; var member: String? }
         let asker = reusableWindow ?? frontmost ?? placeholder
         let places = entries.map { (model: $0.model, token: $0.model.navigationToken, revision: $0.model.editorRevision) }
         /// Typed there, or went to another tab, since it was asked for: its window comes forward as it is.
         func staysPut(_ model: ShellModel) -> Bool {
             places.contains { $0.model === model && ($0.token != model.navigationToken || $0.revision != model.editorRevision) }
         }
-        let found: Found? = await asker.fileWork.run("Opening \(url.lastPathComponent)…", helper: asker.files.helperCommand) { wait in
-            var isDirectory: ObjCBool = false
-            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
-                return Found(project: ProjectOnDisk.read(url, wait))
-            }
-            let target = ExternalOpen.target(for: url) { try? ProjectOnDisk.entry(of: $0, wait).get() }
-            return Found(project: ProjectOnDisk.read(target.entry, wait), member: target.member)
-        }
+        let found = await asker.fileWork.run("Opening \(url.lastPathComponent)…", helper: asker.files.helperCommand) { OutsideFile(url, $0) }
         guard let found else {
             asker.captureNote = "Stopped opening \(url.lastPathComponent)."
             return nil
         }
         // A project's window can have the file open already, as a chapter.
-        if let (entry, path) = window(showing: url) { return staysPut(entry.model) ? bringForward(entry, path: path) : open(url, from: nil) }
+        if let (entry, path) = window(showing: url), staysPut(entry.model) { return bringForward(entry, path: path) }
+        if case .success(let ready) = found.project, let (entry, path) = window(showing: ready.url), staysPut(entry.model) {
+            if let member = found.member { _ = await entry.model.project.openDocument(member) } // a tab of its own, not shown
+            return bringForward(entry, path: path)
+        }
+        return place(found, for: url)
+    }
+
+    /// Opens what was read for `url`, as `openExternal` says.
+    private func place(_ found: OutsideFile, for url: URL) -> (result: OpenResult, model: ShellModel?) {
+        if window(showing: url) != nil { return open(url, from: nil) }
         switch found.project {
         case .success(let ready):
-            if let (entry, path) = window(showing: ready.url), staysPut(entry.model) {
-                if let member = found.member { _ = await entry.model.project.openDocument(member) } // a tab of its own, not shown
-                return bringForward(entry, path: path)
-            }
             let opened = open(ready.url, from: reusableWindow, ready: ready)
             if case .failed = opened.result { FlashTeXLog.write("open from outside: not opened: \(lastOpenFailure ?? "")") }
             if let member = found.member, let model = opened.model { showMember(member, in: model) }
@@ -252,6 +239,24 @@ extension ProjectWindows {
         case .failure(let f):
             noteOpenFailure("Could not open \(url.lastPathComponent): \(f.why)", requester: reusableWindow)
             return (.failed(.readFailed), nil)
+        }
+    }
+
+    /// The project a file from outside opens, read off the main thread, and
+    /// the file's place in it (nil: it is the main file).
+    private struct OutsideFile: Sendable {
+        var project: Result<ProjectOnDisk, ProjectManifest.Failure>
+        var member: String?
+
+        init(_ url: URL, _ wait: FileWait) {
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                project = ProjectOnDisk.read(url, wait)
+                return
+            }
+            let target = ExternalOpen.target(for: url) { try? ProjectOnDisk.entry(of: $0, wait).get() }
+            project = ProjectOnDisk.read(target.entry, wait)
+            member = target.member
         }
     }
 
