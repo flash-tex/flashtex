@@ -46,7 +46,7 @@ use crate::displaylist::{self, Emitted, Peer, Sink};
 use crate::incr;
 use flashtex_display_list::json::{obj, s as js, Json};
 use flashtex_display_list::kind;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -781,6 +781,7 @@ fn save_pages(
     l: usize,
     s0_data: Option<[u64; 2]>,
     lean: bool,
+    waiting: &dyn Fn() -> bool,
 ) {
     let refuse = |why: &str| {
         eprintln!("flashtex-host: no kept pages: {why}");
@@ -892,7 +893,7 @@ fn save_pages(
         .into_owned();
     if lean {
         let t = Instant::now();
-        let r = work(&|| false);
+        let r = work(waiting);
         done(r, t.elapsed().as_secs_f64());
     } else {
         super::s0write::submit_work(&key, work, done);
@@ -946,6 +947,59 @@ struct DocTools {
     deferred: Option<(Arc<Conn>, Json, i64)>,
 }
 
+/// For the tests of an idle save cut off (`Engine::save_idle`):
+/// `FLASHTEX_SAVE_CUT=N:LOOK`, the process's `N`th idle save finds a request
+/// waiting from its `LOOK`th look on; `FLASHTEX_SAVE_SLOW=MS`, every
+/// 100th look takes `MS`.
+fn save_test() -> (Option<(usize, usize)>, std::time::Duration) {
+    let var = |n: &str| std::env::var(n).ok();
+    let cut = var("FLASHTEX_SAVE_CUT").and_then(|v| {
+        let (s, l) = v.split_once(':')?;
+        Some((s.parse().ok()?, l.parse().ok()?))
+    });
+    let slow = var("FLASHTEX_SAVE_SLOW").and_then(|v| v.parse().ok());
+    (cut, std::time::Duration::from_millis(slow.unwrap_or(0)))
+}
+
+/// The engine thread's requests, with a slot for one taken early: the idle
+/// save looks whether one waits (`waiting`), and `mpsc` has no peek.
+struct Inbox {
+    rx: mpsc::Receiver<Req>,
+    held: RefCell<Option<Req>>,
+}
+
+impl Inbox {
+    /// Whether a request waits; the next `recv` of any kind returns it.
+    fn waiting(&self) -> bool {
+        let mut held = self.held.borrow_mut();
+        if held.is_none() {
+            *held = self.rx.try_recv().ok();
+        }
+        held.is_some()
+    }
+
+    fn try_recv(&self) -> Result<Req, mpsc::TryRecvError> {
+        match self.held.take() {
+            Some(r) => Ok(r),
+            None => self.rx.try_recv(),
+        }
+    }
+
+    fn recv_timeout(&self, d: std::time::Duration) -> Result<Req, mpsc::RecvTimeoutError> {
+        match self.held.take() {
+            Some(r) => Ok(r),
+            None => self.rx.recv_timeout(d),
+        }
+    }
+
+    fn recv(&self) -> Result<Req, mpsc::RecvError> {
+        match self.held.take() {
+            Some(r) => Ok(r),
+            None => self.rx.recv(),
+        }
+    }
+}
+
 pub(crate) struct Engine {
     cfg: Arc<Config>,
     /// The performance mode in effect (`crate::profile`): the host's
@@ -957,6 +1011,8 @@ pub(crate) struct Engine {
     peers: HashMap<u64, PeerState>,
     live: Rc<RefCell<Live>>,
     gens: u64,
+    /// Idle saves begun (`save_idle`).
+    saves: usize,
     /// The files the host last wrote (`apply_changes`), with their stat
     /// signature then: the next edit splices into these bytes instead of
     /// reading the file again (a 1,000-page source is 4 MB) while the file
@@ -982,11 +1038,16 @@ impl Engine {
             peers: HashMap::new(),
             live,
             gens: 0,
+            saves: 0,
             written: HashMap::new(),
         }
     }
 
     pub fn run(mut self, rx: mpsc::Receiver<Req>) {
+        let rx = Inbox {
+            rx,
+            held: RefCell::new(None),
+        };
         // `--keep-warm`: after a compile, poll (a busy core) until then.
         let mut hot_until: Option<Instant> = None;
         // The heap's free pages go back to the system once the host has
@@ -997,6 +1058,9 @@ impl Engine {
         // (S₀'s key signatures, checked again at each idle moment until they
         // are settled: `save_sigs`)
         let mut sigs_due = false;
+        // (the idle save, S₀ then S₁: due after the trim, and again at the
+        // next idle moment when a request cut it off)
+        let mut save_due = false;
         loop {
             let pause = self.cfg.keep_warm_pause;
             let trim_after = self
@@ -1034,36 +1098,21 @@ impl Engine {
                 // (merged: the profile's idle trim, and #1551's save of an
                 // S₀ a preamble restart took; a profile without the trim
                 // still saves that S₀ after the old 2 s idle wait)
-                _ if (trim_due || sigs_due) && idle_wait.is_some() => {
+                _ if (trim_due || save_due || sigs_due) && idle_wait.is_some() => {
                     match rx.recv_timeout(idle_wait.unwrap_or_default()) {
                         Ok(r) => r,
-                        Err(mpsc::RecvTimeoutError::Timeout) if !trim_due => {
-                            sigs_due = !self.save_sigs();
-                            continue;
-                        }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
-                            trim_due = false;
-                            if trim_after.is_some() {
-                                self.trim();
+                            if trim_due {
+                                trim_due = false;
+                                save_due = true;
+                                if trim_after.is_some() {
+                                    self.trim();
+                                }
                             }
-                            // (S₀ a restart in the preamble took, now that
-                            // the keystrokes have stopped)
-                            if self
-                                .doc
-                                .as_ref()
-                                .is_some_and(|d| d.s0_when_idle && !d.session.is_paused())
-                            {
-                                self.save_s0();
+                            save_due = save_due && !self.save_idle(&|| rx.waiting());
+                            if !save_due {
+                                sigs_due = !self.save_sigs();
                             }
-                            // (S₁ at the last viewport, lane COLD-OPEN)
-                            if self
-                                .doc
-                                .as_ref()
-                                .is_some_and(|d| d.s1_when_idle && !d.session.is_paused())
-                            {
-                                self.save_s1();
-                            }
-                            sigs_due = !self.save_sigs();
                             continue;
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -2297,7 +2346,7 @@ impl Engine {
         doc.sigs_when_idle = self.cfg.s0_cache.is_some() && !stopped;
         doc.sigs_tries = 8;
         if save {
-            self.save_s0();
+            self.save_s0(&|| false);
         }
         if cancelled {
             return;
@@ -2353,16 +2402,66 @@ impl Engine {
         }
     }
 
+    /// The idle save: S₀ a restart in the preamble took, now that the
+    /// keystrokes have stopped, then S₁ at the last viewport (lane
+    /// COLD-OPEN). It took 3-9 s on *Infinite Descent* on a busy Mac, and a
+    /// key typed after a pause waited for all of it: it ends within a few
+    /// milliseconds of `waiting` (a request came), with `false`, to go on
+    /// from what it wrote at the next idle moment.
+    fn save_idle(&mut self, waiting: &dyn Fn() -> bool) -> bool {
+        let due = |f: fn(&Doc) -> bool, d: &Option<Doc>| {
+            d.as_ref().is_some_and(|d| f(d) && !d.session.is_paused())
+        };
+        let (s0, s1) = (
+            due(|d| d.s0_when_idle, &self.doc),
+            due(|d| d.s1_when_idle, &self.doc),
+        );
+        if !s0 && !s1 {
+            return true;
+        }
+        self.saves += 1;
+        let (t, nth, (cut, slow)) = (Instant::now(), self.saves, save_test());
+        // (the looks, the last one's time, and the longest time between two)
+        let looks = Cell::new((0usize, t, std::time::Duration::ZERO));
+        let waiting = || {
+            let (n, last, longest) = looks.get();
+            if n % 100 == 0 {
+                std::thread::sleep(slow);
+            }
+            looks.set((n + 1, Instant::now(), longest.max(last.elapsed())));
+            waiting() || cut.is_some_and(|(s, l)| s == nth && n + 1 >= l)
+        };
+        let done = (!s0 || self.save_s0(&waiting)) && (!s1 || self.save_s1(&waiting));
+        let (n, last, longest) = looks.get();
+        server::say(&format!(
+            "flashtex-host: {}",
+            obj([
+                ("idle_save", js(if done { "done" } else { "gave way" })),
+                (
+                    "ms",
+                    Json::Num((t.elapsed().as_secs_f64() * 1e4).round() / 10.0)
+                ),
+                ("looks", Json::Int(n as i64)),
+                (
+                    "longest_ms",
+                    Json::Num((longest.max(last.elapsed()).as_secs_f64() * 1e4).round() / 10.0)
+                ),
+            ])
+        ));
+        done
+    }
+
     /// Persist the resident document's S₀ (`--s0-cache`), with one line
-    /// for a supervisor (and the measurements).
-    fn save_s0(&mut self) {
+    /// for a supervisor (and the measurements). `false`: it gave way to a
+    /// request, and is still due (`Doc::s0_when_idle`).
+    fn save_s0(&mut self, waiting: &dyn Fn() -> bool) -> bool {
         let path = self.doc.as_ref().and_then(|d| self.s0_path(&d.job));
         let Some(doc) = self.doc.as_mut() else {
-            return;
+            return true;
         };
         doc.s0_when_idle = false;
         let Some(p) = path else {
-            return;
+            return true;
         };
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
@@ -2384,7 +2483,7 @@ impl Engine {
             Ok(i) => i,
             Err(e) => {
                 eprintln!("flashtex-host: saving S0: {e}");
-                return;
+                return true;
             }
         };
         let shown = p.display().to_string();
@@ -2408,32 +2507,46 @@ impl Engine {
         if self.profile.lean {
             // (Low Memory: no second copy alive; written here, as before)
             let t = Instant::now();
-            let r = image.write(&p.to_string_lossy(), &|| false);
+            let r = image.write(&p.to_string_lossy(), waiting);
+            if r.is_err() && waiting() {
+                doc.s0_when_idle = true;
+                return false;
+            }
             done(r, t.elapsed().as_secs_f64());
         } else {
             super::s0write::submit(&p.to_string_lossy(), image, done);
         }
+        true
     }
 
     /// Persist S₁ at the resident document's last viewport (`--s0-cache`,
     /// lane COLD-OPEN; `incr::Session::prepare_s1`), after its S₀: on the
     /// writer thread, as S₀ is.
-    fn save_s1(&mut self) {
+    ///
+    /// `false`: it gave way to a request, and is still due
+    /// (`Doc::s1_when_idle`). The files are then what a host killed at that
+    /// moment leaves, each whole or absent (`s0write`): a ladder of fewer
+    /// rungs, the S₁ and the kept pages of the save before. A reopen checks
+    /// each against the disk and S₀'s file, and the kept pages against the
+    /// ladder it loaded, as it does after such a kill.
+    fn save_s1(&mut self, waiting: &dyn Fn() -> bool) -> bool {
         let path = self.doc.as_ref().and_then(|d| self.s0_path(&d.job));
         let lean = self.profile.lean;
         let Some(doc) = self.doc.as_mut() else {
-            return;
+            return true;
         };
-        doc.s1_when_idle = false;
         let (Some(p0), Some(v)) = (path, doc.viewport) else {
-            return;
+            doc.s1_when_idle = false;
+            return true;
         };
         let p1 = p0.with_extension("s1");
         // (S₁ is taken over the stored S₀: the one this process writes, first)
-        super::s0write::flush(
-            Some(&p0.to_string_lossy()),
-            std::time::Duration::from_secs(30),
-        );
+        // (the writer needs seconds on a busy Mac; nothing is changed yet)
+        let limit = std::time::Duration::from_secs(30);
+        super::s0write::flush_unless(Some(&p0.to_string_lossy()), limit, waiting);
+        if waiting() {
+            return false;
+        }
         // Lane REOPEN: the ladder, rungs every `n` pages and at the last
         // page checkpoint that can be one, each stored over the one before
         // (`s1::RUNG_MAGIC`), written before S₁ (whose message says both
@@ -2447,8 +2560,12 @@ impl Engine {
         let spacing = super::s1::ladder_spacing(total);
         if spacing.is_some() || !doc.ladder.is_empty() {
             // (the last save's rungs on disk before they are kept or removed)
-            super::s0write::flush(None, std::time::Duration::from_secs(30));
+            super::s0write::flush_unless(None, limit, waiting);
+            if waiting() {
+                return false;
+            }
         }
+        doc.s1_when_idle = false;
         // Lane REOPEN-2: what this save keeps of the last (the S₀ file it
         // was stored over is this one, the font map file it names is
         // there, and no run since reached its checkpoint).
@@ -2507,9 +2624,22 @@ impl Engine {
         // a failed write left, would put that one's chunks under ours. The
         // header in memory, which the rung over it was a delta of, made a
         // reopen refuse such a chain before; its hash does now.)
+        // What a save that gives way leaves for the next: the rungs so far
+        // hold (`touched` is this one's), S₁'s own mark only if no run
+        // reached it.
+        let give_way = |doc: &mut Doc, mut kept: Vec<Rung>| {
+            for r in &mut kept {
+                r.2 = Vec::new();
+            }
+            doc.ladder = kept;
+            doc.s1_last_s0 = s0_data;
+            doc.s1_last = doc.s1_last.take().filter(|l| l.page <= touched);
+            doc.s1_when_idle = true;
+            false
+        };
         let t_head = Instant::now();
         match kept.last().filter(|r| r.2.is_empty()).map(|r| {
-            super::s1::ladder_head(&p1, r.0).and_then(|h| {
+            super::s1::ladder_head(&p1, r.0, waiting).and_then(|h| {
                 if crate::persist::hash128(&h) == r.5 {
                     Ok(h)
                 } else {
@@ -2530,6 +2660,7 @@ impl Engine {
                 }
                 kept.last_mut().unwrap().2 = h;
             }
+            Some(Err(e)) if e == super::s1::GAVE_WAY => return give_way(doc, kept),
             Some(Err(e)) => {
                 if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
                     eprintln!("flashtex-host: the ladder is not kept: {e}");
@@ -2542,6 +2673,9 @@ impl Engine {
             maps_used.push(r.3);
         }
         super::s1::remove_ladder_after(&p1, kept.last().map_or(0, |r| r.0));
+        if waiting() {
+            return give_way(doc, kept);
+        }
         if let Some(n) = spacing {
             let from = kept.last().map_or(0, |r| r.0);
             let mut targets: Vec<usize> = (1..)
@@ -2565,6 +2699,10 @@ impl Engine {
             let mut base: Option<Rung> = kept.pop();
             let (mut written, mut bytes) = (0usize, 0usize);
             for t in targets {
+                if waiting() {
+                    kept.extend(base);
+                    return give_way(doc, kept);
+                }
                 // (the last one tried nearer the end, back from it by 2, 4,
                 // 8, ... pages: an external command late in the document
                 // refuses the checkpoints after it, and the reopen runs on
@@ -2583,7 +2721,10 @@ impl Engine {
                     let over = base
                         .as_ref()
                         .map(|(k, id, h, _, mine, _)| (*id, *k, h.as_slice(), *mine));
-                    match doc.session.prepare_rung(p, &p0.to_string_lossy(), over) {
+                    match doc
+                        .session
+                        .prepare_rung(p, &p0.to_string_lossy(), over, waiting)
+                    {
                         Ok((k, id, image, head, map)) => {
                             store_map(&map, &mut maps_used);
                             let at = super::s1::rung_path(&p1, k);
@@ -2605,7 +2746,11 @@ impl Engine {
                                 // queue: about 12 of 9-26 MB each on a
                                 // 1,140-page book)
                                 let t = Instant::now();
-                                let r = image.write(&at.to_string_lossy(), &|| false);
+                                let r = image.write(&at.to_string_lossy(), waiting);
+                                if r.is_err() && waiting() {
+                                    kept.extend(base);
+                                    return give_way(doc, kept);
+                                }
                                 done(r, t.elapsed().as_secs_f64());
                             } else {
                                 super::s0write::submit(&at.to_string_lossy(), image, done);
@@ -2620,6 +2765,10 @@ impl Engine {
                             base = Some((k, id, head, map.hash, true, hh));
                             why = None;
                             break;
+                        }
+                        Err(e) if e == super::s1::GAVE_WAY => {
+                            kept.extend(base);
+                            return give_way(doc, kept);
                         }
                         Err(e) => {
                             why.get_or_insert(e);
@@ -2637,6 +2786,9 @@ impl Engine {
                 "flashtex-host: {{\"saved_ladder\":{},\"kept\":{stay},\"written\":{written},\"bytes\":{bytes}}}",
                 kept.len()
             ));
+            if waiting() {
+                return give_way(doc, kept);
+            }
             for r in &mut kept {
                 r.2 = Vec::new();
             }
@@ -2644,7 +2796,7 @@ impl Engine {
             // Lane REOPEN-2: the pages before the last rung, as the host
             // has them, for a reopen to send at once
             match doc.ladder.last().map(|r| r.0) {
-                Some(l) => save_pages(&self.live, &doc.session, &p1, l, s0_data, lean),
+                Some(l) => save_pages(&self.live, &doc.session, &p1, l, s0_data, lean, waiting),
                 None => super::pages::remove(&p1),
             }
         } else {
@@ -2685,14 +2837,19 @@ impl Engine {
                 } else {
                     super::s0write::then(Box::new(move |_, _| server::say(&said)));
                 }
-                return;
+                return true;
             }
         }
         let t = Instant::now();
         let r = match target {
-            Ok(_) => doc.session.prepare_s1(v, &p0.to_string_lossy()),
+            Ok(_) => doc.session.prepare_s1(v, &p0.to_string_lossy(), waiting),
             Err(e) => Err(e),
         };
+        if r.as_ref().is_err_and(|e| e == super::s1::GAVE_WAY) {
+            // (the rungs and the kept pages are saved: only S₁ is left)
+            doc.s1_when_idle = true;
+            return false;
+        }
         let engine_ms = (t.elapsed().as_secs_f64() * 1e4).round() / 10.0;
         let saved = doc.s1_saved.clone();
         *saved.lock().unwrap() = Some(r.as_ref().map(|x| x.0).map_err(|e| e.clone()));
@@ -2710,7 +2867,7 @@ impl Engine {
                     "flashtex-host: {}",
                     obj([("no_s1", js(e.as_str())), ("viewport", Json::Int(v as i64))])
                 ));
-                return;
+                return true;
             }
         };
         store_map(&map, &mut maps_used);
@@ -2745,11 +2902,17 @@ impl Engine {
         });
         if self.profile.lean {
             let t = Instant::now();
-            let r = image.write(&p1.to_string_lossy(), &|| false);
+            let r = image.write(&p1.to_string_lossy(), waiting);
+            if r.is_err() && waiting() {
+                doc.s1_last = None;
+                doc.s1_when_idle = true;
+                return false;
+            }
             done(r, t.elapsed().as_secs_f64());
         } else {
             super::s0write::submit(&p1.to_string_lossy(), image, done);
         }
+        true
     }
 
     /// After a compile's `DONE`: let the tools look at what it left
