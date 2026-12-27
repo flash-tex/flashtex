@@ -824,6 +824,26 @@ fn arithmetic_helpers_match_c() {
     assert_eq!(xn_over_d(-655361, 1, 3), -218453);
 }
 
+/// The hash of a catalog's files is made once and kept, but not for the
+/// catalog with more faces, nor for one read after a file changed.
+#[test]
+fn a_kept_catalog_hash_is_its_own_files() {
+    let fonts = TempFonts::new("hash", &testa()[..1]);
+    let file = fonts.0.join("Testa-Regular.otf");
+    let read = || FontCatalog::from_files_as([(file.clone(), 0)], false);
+    let first = read();
+    let hash = first.stamps_hash();
+    assert_eq!(hash, read().stamps_hash());
+    let mut bytes = std::fs::read(&file).unwrap();
+    let other = fonts.0.join("Other.otf");
+    std::fs::write(&other, &bytes).unwrap();
+    let more = vec![CatalogFace::read(&other, 0).unwrap()];
+    assert_ne!(first.with_faces(more).stamps_hash(), hash);
+    bytes.push(0);
+    std::fs::write(&file, bytes).unwrap();
+    assert_ne!(read().stamps_hash(), hash);
+}
+
 /// A symbolic link to a font file is the face of its target, listed once
 /// under the target's path (as Core Text reports it).
 #[cfg(unix)]
