@@ -2808,11 +2808,23 @@ fn aux_exempt(
         .collect();
     // (and the flagged macros whose body sits where it did, with other
     // tokens: a node of it among the differing words of `mem`)
-    let mem_differ: std::collections::HashSet<i32> = words
-        .iter()
-        .filter(|w| w.region == "mem" && w.scalar.is_none())
-        .map(|w| w.index as i32)
-        .collect();
+    // (a bit a word: thousands differ on every page, and a hashed set of
+    // them cost an ordinary key 20 million instructions a test)
+    let mut mem_differ: Vec<u64> = vec![];
+    for w in words {
+        if w.region == "mem" && w.scalar.is_none() {
+            let i = w.index / 64;
+            if mem_differ.len() <= i {
+                mem_differ.resize(i + 1, 0);
+            }
+            mem_differ[i] |= 1 << (w.index % 64);
+        }
+    }
+    let differs = |q: i32| {
+        mem_differ
+            .get(q as usize / 64)
+            .is_some_and(|w| w >> (q % 64) & 1 != 0)
+    };
     let mut differ: Vec<i32> = differ.into_iter().collect();
     if !mem_differ.is_empty() {
         for p in g.host.ax.slots() {
@@ -2826,7 +2838,7 @@ fn aux_exempt(
             let mut q = w as u32 as i32;
             let mut n = 0;
             while q > 0 && (q as usize) < g.mem.len() && n < 100_000 {
-                if mem_differ.contains(&q) {
+                if differs(q) {
                     differ.push(p);
                     break;
                 }
