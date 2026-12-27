@@ -336,6 +336,8 @@ final class ShellModel {
     /// Page under the top of the preview viewport, reported by the pane
     /// (`PreviewAnchorKeeper`). The page readout in the preview HUD reads this.
     var previewVisiblePage = 1
+    /// The status bar's page count as a field to go to a page (PreviewGoToPage.swift).
+    let pageField = PreviewPageField()
     /// Pages the preview shows (`EngineV3Session.pageCount`). The HUD's
     /// "N / M" readout and the pane's accessibility value both count these.
     var previewPageCount: Int { engineV3.pageCount }

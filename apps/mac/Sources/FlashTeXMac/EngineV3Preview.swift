@@ -1023,9 +1023,10 @@ final class EngineV3PagesView: NSView {
     /// Puts page `i`'s top `margin` below the view's top (clamped), builds
     /// the views of the pages now near the view, and, when `announce`, says
     /// "Page N of M" (Page Up/Down; a rotor load does not: VoiceOver reads
-    /// the page it is handed).
-    func scrollToPage(_ i: Int, announce: Bool) {
-        guard let scroll = enclosingScrollView, i >= 0, i < frames.count else { return }
+    /// the page it is handed). False when there is no such page (yet).
+    @discardableResult
+    func scrollToPage(_ i: Int, announce: Bool) -> Bool {
+        guard let scroll = enclosingScrollView, i >= 0, i < frames.count else { return false }
         let clip = scroll.contentView
         let y = min(max(0, frames[i].minY - margin), max(0, bounds.height - clip.bounds.height))
         session?.forgetLastPlace()
@@ -1034,6 +1035,7 @@ final class EngineV3PagesView: NSView {
         updateVisible()
         session?.model?.caretFollow.userDidScrollPreview()
         if announce, let model = session?.model { model.previewAnnouncer.notePageJump(page: i + 1, of: session?.pageCount ?? frames.count) }
+        return true
     }
 
     /// The Pages rotor (EngineV3Accessibility.swift).

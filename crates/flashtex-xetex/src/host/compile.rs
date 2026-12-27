@@ -860,46 +860,53 @@ fn run_in_process(
         }
         r.stop = Some(stop.clone());
     }
-    let pair = if job.export {
-        None
-    } else {
-        Some(
-            std::os::unix::net::UnixStream::pair()
-                .map_err(|e| format!("the display list's socket: {e}"))?,
-        )
-    };
-    let (w, r) = match pair {
-        Some((w, r)) => (Some(w), Some(r)),
-        None => (None, None),
-    };
-    let spec = crate::resident::Spec {
-        argv: job.argv(),
-        root: job.root.clone(),
-        format_dir: Some(format_dir.to_path_buf()),
-        dl: w.map(|w| Box::new(std::io::BufWriter::new(w)) as Box<dyn Write + Send>),
-        // a child's `FLASHTEX_DISPLAY_LIST_FONT_FORMATS` (`font_formats`)
-        font_formats: Some(job.font_formats.clone()),
-        cancel: stop,
-        first_pass: pass == 1,
-        retention,
-        preview: !job.export,
-        // (an export is a run of its own: no persisted S₀)
-        s0_file: (!job.export).then(|| job.s0_file.clone()).flatten(),
-        held: (held.tracking() && !job.export).then(|| {
-            let mut f = held.frames.lock().unwrap();
-            f.seen = 0;
-            // (the programs `forward` takes off the fonts it is sent)
-            f.programs = held.programs.union(&job.have_fonts).copied().collect();
-            drop(f);
-            held.frames.clone()
-        }),
-    };
     let mut res = RunResult::default();
-    let ran = sh.run(spec, || {
-        if let Some(r) = r {
-            forward(r, job, accept, out, &mut res, t0, held, true);
+    // (twice where the first run only finds that the engine may go on from
+    // nearer the edit: `resident::Report::run_again`)
+    let ran = loop {
+        let pair = if job.export {
+            None
+        } else {
+            Some(
+                std::os::unix::net::UnixStream::pair()
+                    .map_err(|e| format!("the display list's socket: {e}"))?,
+            )
+        };
+        let (w, r) = match pair {
+            Some((w, r)) => (Some(w), Some(r)),
+            None => (None, None),
+        };
+        let spec = crate::resident::Spec {
+            argv: job.argv(),
+            root: job.root.clone(),
+            format_dir: Some(format_dir.to_path_buf()),
+            dl: w.map(|w| Box::new(std::io::BufWriter::new(w)) as Box<dyn Write + Send>),
+            // a child's `FLASHTEX_DISPLAY_LIST_FONT_FORMATS` (`font_formats`)
+            font_formats: Some(job.font_formats.clone()),
+            cancel: stop.clone(),
+            first_pass: pass == 1,
+            retention,
+            preview: !job.export,
+            // (an export is a run of its own: no persisted S₀)
+            s0_file: (!job.export).then(|| job.s0_file.clone()).flatten(),
+            held: (held.tracking() && !job.export).then(|| {
+                let mut f = held.frames.lock().unwrap();
+                f.seen = 0;
+                // (the programs `forward` takes off the fonts it is sent)
+                f.programs = held.programs.union(&job.have_fonts).copied().collect();
+                drop(f);
+                held.frames.clone()
+            }),
+        };
+        let ran = sh.run(spec, || {
+            if let Some(r) = r {
+                forward(r, job, accept, out, &mut res, t0, held, true);
+            }
+        });
+        if !ran.as_ref().is_ok_and(|(rep, ())| rep.run_again) {
+            break ran;
         }
-    });
+    };
     {
         let mut r = running.lock().unwrap();
         r.stop = None;
