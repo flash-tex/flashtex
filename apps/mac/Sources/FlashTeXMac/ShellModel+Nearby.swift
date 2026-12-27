@@ -63,6 +63,8 @@ extension ShellModel: CaptureSink, DestinationProvider {
         // moved the caret. Only an explicit ⌘⌥P pin is a promise about bytes.
         if Self.isAutomaticDestinationId(submit.destinationId) {
             await rebindAutomaticDestination(submit.destinationId)
+        } else if let pin = bridgePins[submit.destinationId] {
+            _ = await followBridgePin(submit.destinationId, pin) // gone: still journaled, and approval says so
         }
         do {
             let ack = try await bridge.submit(submit)
@@ -140,7 +142,7 @@ extension ShellModel: CaptureSink, DestinationProvider {
     /// when the caret cannot be pinned (bad caret, bridge refusal), with `captureNote` saying why.
     @discardableResult
     func pinCaretForCompanion(id: String) async -> Bool {
-        guard let anchor = Insertion.makeAnchor(id: id, path: activePath, text: activeText, caretUTF16: caretUTF16, revision: editorRevision)
+        guard let anchor = Insertion.makeAnchor(id: id, path: activePath, text: activeText, caretUTF16: caretUTF16, revision: editorRevision, document: editorDocumentIdentity)
         else { captureNote = "Caret position is not valid."; return false }
         if Self.isAutomaticDestinationId(id), captureInbox.autoPinnedDestinationId != id {
             if id == "mac-caret-\(nextAnchorNumber)" { nextAnchorNumber += 1 }
@@ -154,7 +156,7 @@ extension ShellModel: CaptureSink, DestinationProvider {
                 return true // already there
             }
             guard await bridgePinAndWait(destinationId: id, path: anchor.path, revision: anchor.revision,
-                                         startByte: anchor.byteOffset, endByte: end, mode: .caret) != nil else { return false }
+                                         startByte: anchor.byteOffset, endByte: end, mode: .caret, document: anchor.document) != nil else { return false }
         }
         captureNote = "Insertion point: the caret (\(anchor.path) byte \(anchor.byteOffset)); pin (⌘⌥P) to override."
         return true

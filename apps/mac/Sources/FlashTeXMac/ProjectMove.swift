@@ -450,6 +450,9 @@ extension ProjectDocuments {
         if let locked = edits.first(where: { readOnlyNote(for: $0.path) != nil }) { return refuse("\(locked.path) references it and is read-only") }
         if !edits.isEmpty, !model.liveShare.canEdit { return refuse("a Live Share viewer cannot edit \(edits[0].path), which references it") }
         if model.pendingEdit != nil { return refuse("an edit is still pending in the editor") }
+        for edit in edits {
+            if let why = model.refusalToEdit(edit.path) { return refuse("\(edit.path) references it: \(why)") }
+        }
         let files = MoveReferences(open: edits.map(\.path), closed: diskEdits.map(\.path))
         if let reviewed, reviewed != files { return refuse("the files that refer to it have changed; check the list, then try again") }
         // A file that names itself is at its new path by the time its buffer is edited.
@@ -468,7 +471,7 @@ extension ProjectDocuments {
         for plan in openPlans {
             if case .file(let url) = Self.rootedFile(plan.path, under: root) { model.noteVersion(url: url, text: plan.text) }
         }
-        let outcome = await model.applyProjectEdits(openPlans)
+        let outcome = await model.applyProjectEdits(openPlans, actionName: "Update References")
         let landed = zip(openPlans, edits).filter { outcome.changed.contains($0.0.path) }
         return .success(.init(updated: .init(open: landed.map(\.0.path), closed: files.closed),
                               count: (landed.map(\.1) + diskEdits).reduce(0) { $0 + $1.count }, failed: outcome.skipped))
@@ -534,7 +537,7 @@ extension ProjectDocuments {
     }
 }
 
-private extension ReferenceRewrite.DocumentEdit {
+extension ReferenceRewrite.DocumentEdit {
     /// The edit as `applyProjectEdits` takes it, on the text it was planned on.
     func fileEdits(in documents: [RuntimeV1.Document], at newPath: String) -> ProjectSearch.FileEdits? {
         guard let text = documents.first(where: { $0.path == path })?.text else { return nil }
