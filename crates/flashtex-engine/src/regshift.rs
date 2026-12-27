@@ -40,15 +40,15 @@
 //!   and every kept record its marks' values and ranges shifted.
 
 use crate::generated::consts::{
-    advance, call, cs_token_flag, end_match_token, end_template, letter, lo_mem_stat_max, mem_bot,
-    other_char, register,
+    advance, call, cs_token_flag, end_match_token, end_template, letter, lo_mem_stat_max,
+    long_outer_call, mem_bot, other_char, register,
 };
 use crate::generated::Globals;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// `Rec::seen`'s entry for "every register" (a BOX-MEMO replay of a call
-/// that touched one: the replay makes no journal entry of its own).
+/// `Rec::seen`'s entry for "every register" (a BOX-MEMO replay whose own
+/// journal is not known: [`Globals::rs_replayed`]).
 pub const ALL: i32 = i32::MIN;
 
 /// The registers the journal covers: e-TeX's sparse ones, 256..32767.
@@ -187,9 +187,46 @@ pub struct Fast {
     direct: (i32, i32, i32),
     /// The marks of the definition being scanned.
     def_marks: Vec<Pending>,
-    /// Events so far (BOX-MEMO: a call that made one is replayed as
-    /// seeing every register).
-    pub events: u64,
+    /// The journal of the call BOX-MEMO is recording (`rs_log`).
+    log: Option<CallLog>,
+}
+
+/// What a call BOX-MEMO records journals, for its replay to journal again:
+/// the registers it sees, the values its `\global\advance`s give, and the
+/// marked lists it makes that are still alive (their reference counts).
+#[derive(Default, Debug)]
+struct CallLog {
+    seen: Vec<i32>,
+    range: Vec<(i32, i32, i32)>,
+    made: Vec<i32>,
+}
+
+/// A mark's place and register: all of it but the value (part of BOX-MEMO's
+/// key, or the replay's own digits) and the nodes.
+pub type Place = (i32, i32, i32);
+
+/// The marks of the macro a control sequence holds, by the control
+/// sequence's location.
+pub type MarkedCs = (i32, Vec<Place>);
+
+/// A recorded call's register journal ([`Globals::rs_log_end`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Replay {
+    /// The registers it sees ([`ALL`] first: every one).
+    seen: Vec<i32>,
+    /// The values its `\global\advance`s give (register, lowest, highest).
+    range: Vec<(i32, i32, i32)>,
+    /// The marked macros it leaves.
+    made: Vec<MarkedCs>,
+}
+
+impl Replay {
+    /// Its size, roughly (BOX-MEMO's budget).
+    pub fn bytes(&self) -> usize {
+        4 * self.seen.len()
+            + 12 * self.range.len()
+            + self.made.iter().map(|m| 32 + 12 * m.1.len()).sum::<usize>()
+    }
 }
 
 impl Fast {
@@ -225,10 +262,14 @@ impl Fast {
     }
 
     fn see(&mut self, r: i32) {
-        self.events += 1;
         if !(0..REGS as i32).contains(&r) {
-            self.seen_all = true;
+            self.see_all();
             return;
+        }
+        if let Some(l) = &mut self.log {
+            if !l.seen.contains(&r) {
+                l.seen.push(r);
+            }
         }
         if self.seen_bits.is_empty() {
             self.seen_bits = vec![0; REGS / 64];
@@ -246,13 +287,26 @@ impl Fast {
         }
     }
 
-    /// BOX-MEMO: a replay of a call that made journal events.
+    /// Every register is seen.
     pub fn see_all(&mut self) {
-        self.events += 1;
         self.seen_all = true;
+        if let Some(l) = &mut self.log {
+            l.seen = vec![ALL];
+        }
+    }
+
+    /// A `\global\advance` gave register `r` values from `lo` to `hi`.
+    fn advanced(&mut self, r: i32, lo: i32, hi: i32) {
+        add_range(&mut self.range, r, lo, hi);
+        if let Some(l) = &mut self.log {
+            add_range(&mut l.range, r, lo, hi);
+        }
     }
 
     fn insert(&mut self, t: Taint) {
+        if let Some(l) = &mut self.log {
+            l.made.push(t.head);
+        }
         let t = Arc::new(t);
         self.set_bit(t.head);
         self.set_bit(t.first);
@@ -263,6 +317,9 @@ impl Fast {
 
     fn remove(&mut self, head: i32) {
         if self.taints.remove(&head).is_some() {
+            if let Some(l) = &mut self.log {
+                l.made.retain(|&h| h != head);
+            }
             self.changed = true;
             self.rebuild_bits();
         }
@@ -299,6 +356,8 @@ impl Fast {
     /// The newest checkpoint was dropped as if never taken: its journal
     /// goes back.
     pub fn unrecord(&mut self, r: &Rec) {
+        // (not the recorded call's: it is in the log already, or before it)
+        let log = self.log.take();
         for &x in &r.seen {
             if x == ALL {
                 self.seen_all = true;
@@ -309,6 +368,7 @@ impl Fast {
         for &(x, lo, hi) in &r.range {
             add_range(&mut self.range, x, lo, hi);
         }
+        self.log = log;
     }
 
     /// Put a checkpoint's register record back: nothing has been read
@@ -323,6 +383,7 @@ impl Fast {
         self.confine = false;
         self.direct = (0, 0, 0);
         self.def_marks.clear();
+        self.log = None;
         self.taints = r.taints.iter().map(|t| (t.head, t.clone())).collect();
         self.last = r.taints.clone();
         self.changed = false;
@@ -389,7 +450,6 @@ impl Globals {
         let v = self.mem[(p + 2) as usize].int();
         let rs = &mut self.host.rs;
         if std::mem::take(&mut rs.confine) && v > 0 && rs.tail.1 == self.def_ref {
-            rs.events += 1;
             rs.def_marks.push(Pending {
                 tail: rs.tail.0,
                 skip: 0,
@@ -416,9 +476,7 @@ impl Globals {
         if self.intr_rec_on {
             self.flashtex_intr_abort(0);
         }
-        if q == advance && a >= 4 {
-            self.host.rs.events += 1;
-        } else {
+        if q != advance || a < 4 {
             self.host.rs.see(r);
         }
     }
@@ -430,7 +488,7 @@ impl Globals {
         }
         let Some(r) = self.rs_count(l) else { return };
         if (0..REGS as i32).contains(&r) {
-            add_range(&mut self.host.rs.range, r, v, v);
+            self.host.rs.advanced(r, v, v);
         } else {
             self.host.rs.see(r);
         }
@@ -492,7 +550,6 @@ impl Globals {
         }
         if direct && self.rs_copyable(p) {
             let rs = &mut self.host.rs;
-            rs.events += 1;
             for m in &t.marks {
                 // (token 0 is the end of the empty parameter text: the
                 // body's first token goes right after `tail`)
@@ -540,7 +597,6 @@ impl Globals {
         if tp.is_none() && tq.is_none() {
             return;
         }
-        self.host.rs.events += 1;
         fn marks(t: &Option<Arc<Taint>>) -> &[Mark] {
             t.as_ref().map_or(&[][..], |t| &t.marks[..])
         }
@@ -680,14 +736,179 @@ impl Globals {
         self.host.rs.insert(Taint { head, first, marks });
     }
 
-    /// BOX-MEMO: the journal's event count (a call that changes it is
-    /// replayed as seeing every register, `rs_replayed`).
-    pub fn rs_events(&self) -> u64 {
-        self.host.rs.events
+    /// The marks of the macro control sequence `p` holds, when it is marked.
+    pub fn rs_marks_of(&self, p: i32) -> Option<Vec<Place>> {
+        if self.host.rs.n == 0 {
+            return None;
+        }
+        let w = self.eqtb[(p - 1) as usize].hh();
+        let h = w.rh();
+        if !(call..=long_outer_call).contains(&w.b0()) || !self.host.rs.has(h) {
+            return None;
+        }
+        let t = self.host.rs.taints.get(&h)?;
+        Some(t.marks.iter().map(|m| (m.off, m.reg, m.len())).collect())
     }
 
-    pub fn rs_replayed(&mut self) {
-        self.host.rs.see_all();
+    /// BOX-MEMO records a call: its journal is kept aside too.
+    pub fn rs_log(&mut self) {
+        self.host.rs.log = Some(CallLog::default());
+    }
+
+    /// BOX-MEMO gave the recording up.
+    pub fn rs_log_drop(&mut self) {
+        self.host.rs.log = None;
+    }
+
+    /// The recorded call's journal. `defs`: the control sequences its replay
+    /// defines, among which each marked macro the call leaves is looked up;
+    /// one held some other way sees its registers instead.
+    pub fn rs_log_end(&mut self, defs: impl Iterator<Item = i32>) -> Replay {
+        let Some(l) = self.host.rs.log.take() else {
+            return Replay {
+                seen: vec![ALL],
+                ..Default::default()
+            };
+        };
+        let CallLog {
+            mut seen,
+            range,
+            made: mut left,
+        } = l;
+        let mut made: Vec<MarkedCs> = vec![];
+        if !left.is_empty() {
+            for p in defs {
+                let h = self.eqtb[(p - 1) as usize].hh().rh();
+                if let Some(i) = left.iter().position(|&x| x == h) {
+                    if let Some(m) = self.rs_marks_of(p) {
+                        left.swap_remove(i);
+                        made.push((p, m));
+                    }
+                }
+            }
+        }
+        for h in left {
+            if let Some(t) = self.host.rs.taints.get(&h) {
+                seen.extend(t.marks.iter().map(|m| m.reg));
+            }
+        }
+        seen.sort_unstable();
+        seen.dedup();
+        Replay { seen, range, made }
+    }
+
+    /// BOX-MEMO replayed a call, which runs no hook: it journals what the
+    /// call did, and the macros it left marked are marked again. `same`:
+    /// the macros the call read are marked as they were when it was
+    /// recorded; else what it would journal is not known, and it sees every
+    /// register.
+    pub fn rs_replayed(&mut self, r: &Replay, same: bool) {
+        if !same {
+            return self.host.rs.see_all();
+        }
+        for &x in &r.seen {
+            if x == ALL {
+                self.host.rs.see_all();
+            } else {
+                self.host.rs.see(x);
+            }
+        }
+        for &(x, lo, hi) in &r.range {
+            self.host.rs.advanced(x, lo, hi);
+        }
+        for (p, places) in &r.made {
+            if !self.rs_mark_again(*p, places) {
+                for m in places {
+                    self.host.rs.see(m.1);
+                }
+            }
+        }
+    }
+
+    /// Mark the macro control sequence `p` holds at `places`, whose digits
+    /// give the values; false when it does not hold digits there.
+    fn rs_mark_again(&mut self, p: i32, places: &[Place]) -> bool {
+        let w = self.eqtb[(p - 1) as usize].hh();
+        let head = w.rh();
+        if !(call..=long_outer_call).contains(&w.b0()) || head <= 0 {
+            return false;
+        }
+        let mut nodes = vec![];
+        let mut q = self.mem[head as usize].hh_rh();
+        while q > 0 {
+            nodes.push(q);
+            q = self.mem[q as usize].hh_rh();
+        }
+        let mut marks = vec![];
+        for &(off, reg, len) in places {
+            let Some(ns) = nodes.get(off as usize..(off + len) as usize) else {
+                return false;
+            };
+            let mut val = 0i32;
+            for &n in ns {
+                let d = self.mem[n as usize].hh_lh() - digit_token(0);
+                if !(0..=9).contains(&d) {
+                    return false;
+                }
+                val = val.wrapping_mul(10).wrapping_add(d);
+            }
+            if val <= 0 || ndigits(val) != len {
+                return false;
+            }
+            marks.push(Mark {
+                off,
+                reg,
+                val,
+                nodes: ns.to_vec(),
+            });
+        }
+        let first = nodes.first().copied().unwrap_or(0);
+        self.host.rs.insert(Taint { head, first, marks });
+        true
+    }
+
+    /// `FLASHTEX_BOXMEMO=verify`: whether a replay's journal says at least
+    /// what the call's own did (`normal`, its checkpoint's record), and
+    /// leaves the same marked macros.
+    pub fn rs_covers(&self, normal: &Rec) -> Result<(), String> {
+        let rs = &self.host.rs;
+        if rs.seen_all {
+            return Ok(());
+        }
+        if let Some(r) = normal.seen.iter().find(|r| !rs.seen.contains(r)) {
+            return Err(format!("the replay does not say the call sees \\count{r}"));
+        }
+        for &(r, lo, hi) in &normal.range {
+            let ok = rs.range.iter().any(|x| x.0 == r && x.1 <= lo && x.2 >= hi);
+            if !ok {
+                return Err(format!(
+                    "\\count{r} from {lo} to {hi} is not in the replay's"
+                ));
+            }
+        }
+        let key = |t: &Taint| -> Vec<(Place, i32)> {
+            t.marks
+                .iter()
+                .map(|m| ((m.off, m.reg, m.len()), m.val))
+                .collect()
+        };
+        let mut a: Vec<_> = normal.taints.iter().map(|t| key(t)).collect();
+        let mut b: Vec<_> = rs.taints.values().map(|t| key(t)).collect();
+        a.sort_unstable();
+        b.sort_unstable();
+        // (a macro it could not mark sees its registers instead)
+        let missing = a
+            .iter()
+            .filter(|m| !b.contains(m))
+            .flatten()
+            .find(|m| !rs.seen.contains(&m.0 .1));
+        if let Some(m) = missing {
+            return Err(format!("the replay leaves out a mark: {m:?}"));
+        }
+        if let Some(m) = b.iter().find(|m| !a.contains(m)) {
+            return Err(format!("the replay makes a mark: {m:?}"));
+        }
+        Ok(())
     }
 }
 
