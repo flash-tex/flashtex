@@ -8194,6 +8194,16 @@ impl AlphaFile {
         })
     }
 
+    /// How long the file of this output stream is, its buffer written out
+    /// (`flush_output`).
+    pub(crate) fn output_len(&mut self) -> Option<u64> {
+        self.flush_output();
+        match self.snapshot().ok()?.stream {
+            Stream::Out { len, .. } => Some(len),
+            _ => None,
+        }
+    }
+
     /// The bytes `from..to` this output stream wrote, read back from its
     /// file (`None`: it has no file, or not those bytes).
     pub(crate) fn written(&mut self, from: u64, to: u64) -> Option<Vec<u8>> {
