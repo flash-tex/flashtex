@@ -10689,13 +10689,15 @@ fn a_dormant_line_is_kept_until_it_is_read() {
 
 /// Pages 1 to 5, one with `word`; a command that peeks at the next line,
 /// `line`, typesets pages 6 to 19 and only then reads it; and pages 20 to 27.
+/// No `.aux`: another number of pages in it runs the whole document again,
+/// and nothing the first pass got wrong would show.
 fn dormant_doc(word: &str, line: &str) -> String {
     let pages = |n: std::ops::Range<usize>, word: &str| -> String {
         n.map(|i| format!("{}\\newpage\n", para(i, word))).collect()
     };
     format!(
-        "\\documentclass{{article}}\n\\newcommand\\tail[1][]{{#1{}}}\n\\begin{{document}}\n\
-         {}{}{}\\tail\n{line}\n\n{}\\end{{document}}\n",
+        "\\documentclass{{article}}\n\\nofiles\n\\newcommand\\tail[1][]{{#1{}}}\n\
+         \\begin{{document}}\n{}{}{}\\tail\n{line}\n\n{}\\end{{document}}\n",
         pages(10..24, "tail"),
         pages(1..2, "body"),
         pages(2..3, word),
@@ -10728,10 +10730,11 @@ fn stopped_past_a_dormant_line(
             break;
         }
     }
-    // (stopped the NTH time the run asks: found between a stop before the
-    // comparison has passed and one that never comes, the jump done)
-    let (mut early, mut late, mut nth) = (0, None, 1);
-    for i in 0..40 {
+    // (stopped the NTH time the run asks, sooner by one after a stop past the
+    // jump and later after one before the comparison passed: a run asks a few
+    // times more or less than the one before it)
+    let (mut near, mut nth) = (false, 1);
+    for i in 0..60 {
         // (the letter the command peeked at stays)
         let c = (b'a' + i % 26) as char;
         let (word, line) = (format!("bo{c}y"), format!("Z{c}word"));
@@ -10747,11 +10750,12 @@ fn stopped_past_a_dormant_line(
             assert_eq!(field(&r, "preempted"), "true", "{r}");
             return (h, r, word, line);
         }
-        match passed {
-            true => late = Some(nth),
-            false => early = nth,
-        }
-        nth = late.map_or(2 * nth, |l| (early + l) / 2).max(1);
+        near |= passed;
+        nth = match (passed, near) {
+            (true, _) => nth - 1,
+            (false, true) => nth + 1,
+            (false, false) => 2 * nth,
+        };
         h.cmd("compile");
     }
     panic!("no stop after the comparison passed");
