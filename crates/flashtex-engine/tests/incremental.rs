@@ -12841,6 +12841,9 @@ fn a_run_stopped_after_a_barrier_is_not_taken_back() {
     ];
     let mut wrong = vec![];
     for (name, rounds, pass, doc) in docs {
+        // (a later pass is given up for a user's edit only)
+        let user = (pass > 1).then_some(("FLASHTEX_PROVISIONAL", "1"));
+        let env: Vec<_> = UNTIMED.iter().copied().chain(user).collect();
         let (base, first) = (doc(false), doc(true));
         let on = |t: &str, p: usize, word: &str| {
             let was = para(p, "lorem");
@@ -12881,7 +12884,7 @@ fn a_run_stopped_after_a_barrier_is_not_taken_back() {
                 .join(format!("recon-stop-{}-{nth}", name.replace(' ', "-")));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            let mut h = Host::start_env(&e, &dir, UNTIMED);
+            let mut h = Host::start_env(&e, &dir, &env);
             for _ in 0..2 {
                 compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], "settle");
             }
