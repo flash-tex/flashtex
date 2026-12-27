@@ -493,6 +493,7 @@ pub fn reset() {
     with(|s| *s = St::default());
     set_errors(0);
     set_warnings(0);
+    crate::marks::reset();
     AT.with(|a| a.borrow_mut().clear());
 }
 

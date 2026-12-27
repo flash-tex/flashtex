@@ -42,8 +42,9 @@ What it still puts into every later state, since it holds whatever the old run d
 - PDF file positions: the states after `m` get the jump's position step without its line
   shifts, and without the position overrides of the rows OBJ-RENUMBER puts in
   (`objrows::overrides_outside`: there the old run's states hold their own objects);
-- the font characters used (`char_or`) and `history`: sets and levels that only grow, which the
-  new run's states hold too.
+- the font characters used and `history`: every state from the convergence point on, those after
+  the barrier too, holds them as they are for the document now (`Globals::carry_used_chars`,
+  `src/marks.rs`: a character the new run lost is out of them up to its next use).
 
 The run after the barrier takes from the run before it what describes the old run's end and the
 edits (`Carry`): the line shifts as resolved at the first restart, the old run's end counts
