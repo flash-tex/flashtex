@@ -6168,8 +6168,9 @@ impl Session {
         &mut self,
         viewport: usize,
         s0_file: &str,
+        stop: &dyn Fn() -> bool,
     ) -> Result<(usize, CheckpointId, host::S0Image, host::s1::MapTable), String> {
-        self.prepare_s1_over(viewport, s0_file, None, false)
+        self.prepare_s1_over(viewport, s0_file, None, false, stop)
             .map(|(k, id, img, _, map)| (k, id, img, map))
     }
 
@@ -6192,6 +6193,7 @@ impl Session {
         s0_file: &str,
         base: Option<(CheckpointId, usize, &[u8], bool)>,
         rung: bool,
+        stop: &dyn Fn() -> bool,
     ) -> Result<
         (
             usize,
@@ -6233,7 +6235,7 @@ impl Session {
             lines,
         };
         // (a refusal holds for every earlier checkpoint too)
-        host::s1::prepare_with_head(g, input).map(|(img, hb, map)| (k, id, img, hb, map))
+        host::s1::prepare_with_head(g, input, stop).map(|(img, hb, map)| (k, id, img, hb, map))
     }
 
     /// The page checkpoint [`prepare_s1_over`](Self::prepare_s1_over) takes
@@ -6452,6 +6454,7 @@ impl Session {
         page: usize,
         s0_file: &str,
         base: Option<(CheckpointId, usize, &[u8], bool)>,
+        stop: &dyn Fn() -> bool,
     ) -> Result<
         (
             usize,
@@ -6465,7 +6468,7 @@ impl Session {
         if base.is_some_and(|(_, b, _, _)| page <= b) {
             return Err(format!("page {page} is not after the rung before"));
         }
-        self.prepare_s1_over(page + S1_MARGIN, s0_file, base, true)
+        self.prepare_s1_over(page + S1_MARGIN, s0_file, base, true, stop)
     }
 
     /// Memory accounting (lane P4-MEMORY; DESIGN.md §5.2's budget): the
