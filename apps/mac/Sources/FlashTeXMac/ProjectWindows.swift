@@ -36,7 +36,7 @@ struct OpenRecentMenu: View {
     var body: some View {
         Menu("Open Recent") {
             ForEach(windows.recentDocuments, id: \.self) { url in
-                Button(ShellModel.windowTitle(for: url)) { windows.open(url, from: model) }
+                Button(ShellModel.windowTitle(for: url)) { windows.openInBackground(url, from: model) }
             }
             Divider()
             Button("Clear Menu") { windows.clearRecents() }.disabled(windows.recentDocuments.isEmpty)
@@ -430,25 +430,25 @@ final class ProjectWindows {
     ///   (the untouched untitled document), so the app's first Open does not
     ///   leave an empty window behind;
     /// - else into a new window, leaving the requester's project as it was.
-    /// Returns where it went and the model now showing it.
+    /// Returns where it went and the model now showing it. `ready`: what is
+    /// on disk for `url`, read already (`openInBackground`); without it this
+    /// waits for the disk on the main thread.
     @discardableResult
-    func open(_ url: URL, from requester: ShellModel?) -> (result: OpenResult, model: ShellModel?) {
-        let file = resolve(url, with: requester)
+    func open(_ url: URL, from requester: ShellModel?, ready: ProjectOnDisk? = nil) -> (result: OpenResult, model: ShellModel?) {
+        let file = ready?.url ?? resolve(url, with: requester)
         guard let file else { return (.failed(.readFailed), nil) }
         if let (e, path) = window(showing: file) {
             if e.model.activePath != path { e.model.project.switchDocument(to: path) }
-            e.window?.makeKeyAndOrderFront(nil)
-            becameKey(e.id, yours: true)
-            return (.focused(e.id, path: path), e.model)
+            return bringForward(e, path: path)
         }
         if let requester, requester.holdsNothing, requester !== placeholder {
-            let outcome = requester.openTex(at: file)
+            let outcome = requester.openTex(at: file, ready: ready)
             if outcome == .opened { saveRestorable() }
             return (outcome == .opened ? .openedHere : .failed(outcome), requester)
         }
         let model = makeModel(false)
         model.windows = self
-        let outcome = model.openTex(at: file)
+        let outcome = model.openTex(at: file, ready: ready)
         guard outcome == .opened else {
             noteOpenFailure(model.captureNote, requester: requester)
             return (.failed(outcome), nil)
@@ -460,6 +460,47 @@ final class ProjectWindows {
         return (.openedNew(id), model)
     }
 
+    /// The window that has `path` open already.
+    func bringForward(_ e: Entry, path: String) -> (result: OpenResult, model: ShellModel?) {
+        e.window?.makeKeyAndOrderFront(nil)
+        becameKey(e.id, yours: true)
+        return (.focused(e.id, path: path), e.model)
+    }
+
+    /// `open` for File > Open and Open Recent: the disk is read first, off
+    /// the main thread (FileWork.swift). The windows are looked at once it
+    /// has answered, so text typed meanwhile into the untitled document
+    /// stays there and the file gets a window of its own.
+    func openInBackground(_ url: URL, from requester: ShellModel?) {
+        Task { await openWhenRead(url, from: requester) }
+    }
+
+    /// `openInBackground`, returning where the file went; nil when it was cancelled.
+    @discardableResult
+    func openWhenRead(_ url: URL, from requester: ShellModel?) async -> (result: OpenResult, model: ShellModel?)? {
+        if isEntryOpen(url) { return open(url, from: requester) }
+        let asker = requester ?? frontmost ?? placeholder
+        let read = await asker.fileWork.run("Opening \(url.lastPathComponent)…", helper: asker.files.helperCommand) { ProjectOnDisk.read(url, $0) }
+        guard let read else {
+            asker.captureNote = "Stopped opening \(url.lastPathComponent)."
+            return nil
+        }
+        // (Its window may have closed meanwhile.)
+        let requester = requester.flatMap { entry(for: $0) == nil ? nil : $0 }
+        switch read {
+        case .success(let ready): return open(ready.url, from: requester, ready: ready)
+        case .failure(let f):
+            noteOpenFailure("Could not open \(url.lastPathComponent): \(f.why)", requester: requester)
+            return (.failed(.readFailed), nil)
+        }
+    }
+
+    /// A window has `url` as its main file, by its path alone: `open` only
+    /// brings it forward.
+    func isEntryOpen(_ url: URL) -> Bool {
+        entries.contains { $0.model.documentURL?.standardizedFileURL.path == url.standardizedFileURL.path }
+    }
+
     /// Why the last open failed, as shown.
     @ObservationIgnored private(set) var lastOpenFailure: String?
 
@@ -467,7 +508,7 @@ final class ProjectWindows {
     /// window: a file from outside (Finder, `open -a`) has no requester when
     /// every window holds a project, and its failure (a Latin-1 file, not
     /// UTF-8) went only to the log, so nothing at all happened (#2752).
-    private func noteOpenFailure(_ note: String?, requester: ShellModel?) {
+    func noteOpenFailure(_ note: String?, requester: ShellModel?) {
         let note = note ?? "Could not open the file."
         lastOpenFailure = note
         (requester ?? frontmost ?? placeholder).captureNote = note
@@ -661,9 +702,12 @@ final class ProjectWindows {
                 let members = r.members ?? [], active = r.activePath
                 model.engineV3.tabRestoredFor = model.documentURL
                 restoring += 1
+                let navigation = model.navigationToken, revision = model.editorRevision
                 Task { @MainActor [weak self, weak model] in
                     for p in members { guard let model else { break }; _ = await model.project.openDocument(p) }
-                    if let model, let active, active != model.activePath, model.project.isOpen(active) { model.project.switchDocument(to: active) }
+                    // (Reading them took a while and you typed or went elsewhere: you stay there.)
+                    if let model, let active, active != model.activePath, model.project.isOpen(active),
+                       model.navigationToken == navigation, model.editorRevision == revision { model.project.switchDocument(to: active) }
                     self?.restoring -= 1
                     self?.saveRestorable()
                 }
