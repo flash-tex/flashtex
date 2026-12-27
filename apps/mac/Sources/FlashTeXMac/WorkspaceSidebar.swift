@@ -129,6 +129,9 @@ struct ProjectSection: View {
         let closure = model.chrome.closure
         let packages = model.chrome.packageInputs
         let folder = model.folderFiles, away = model.project.movedAway
+        // Not before the document's own files are known: they would be listed as unused.
+        let known = model.chrome.closureKey == ProjectDocuments.closureKey(root: model.project.projectRoot, entryPath: model.chrome.entryPath)
+        let items = known ? folder.items : []
         VStack(spacing: 0) {
             ToolWindowHeader(title: "Project", icon: "folder") {
                 Button { treeMode.toggle() } label: {
@@ -157,9 +160,9 @@ struct ProjectSection: View {
             }
             let scope = model.project.projectRoot?.path ?? ""
             SidebarTree(rows: (treeMode ? Self.treeRows(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: model.activePath,
-                                                        folder: folder.items, figures: folder.figuresUsed, movedAway: away)
+                                                        folder: items, figures: folder.figuresUsed, movedAway: away)
                                         : Self.rows(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: model.activePath,
-                                                    folder: folder.items, figures: folder.figuresUsed, movedAway: away))
+                                                    folder: items, figures: folder.figuresUsed, movedAway: away))
                             + (folder.incomplete ? [Self.moreFiles] : []),
                         selectedID: model.activePath,
                         onSelect: { id in select(id, listing: listing, closure: closure) },
