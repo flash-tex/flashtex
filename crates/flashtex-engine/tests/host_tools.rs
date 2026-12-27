@@ -22,6 +22,7 @@ use flashtex_engine::resolver::find_texlive_bin;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 struct Host(Child, PathBuf);
 
@@ -86,12 +87,12 @@ fn start_host_env(name: &str, extra: &[&str], env: &[(&str, &str)]) -> Host {
     let mut child = Command::new(env!("CARGO_BIN_EXE_flashtex-host"))
         .args(["--socket", sock.to_str().unwrap(), "--no-warm"])
         .args(extra)
+        .env_remove("FLASHTEX_S0_CACHE")
         .envs(env.iter().copied())
         .env("FLASHTEX_POOL", pool())
         .env("FLASHTEX_FORMATS", fmt_dir())
         .env("SOURCE_DATE_EPOCH", "0")
         .env("FORCE_SOURCE_DATE", "1")
-        .env_remove("FLASHTEX_S0_CACHE")
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -383,6 +384,49 @@ Gamma\index{gamma} and alpha again\index{alpha}.
 \printindex
 \end{document}
 ";
+
+/// A document opened from its stored preamble has the `.idx` that
+/// `\makeindex` opened there: an entry typed after the reopen reaches the
+/// index. The opened run listed no file the preamble had written, so
+/// makeindex never ran again until a full run (lane WRONG-PAGES).
+#[test]
+fn an_entry_typed_after_a_reopen_reaches_the_index() {
+    if tex_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let cache = common::fresh_dir("flashtex-tools-idx-reopen-s0");
+    std::fs::create_dir_all(&cache).unwrap();
+    let env = [("FLASHTEX_S0_CACHE", cache.to_str().unwrap())];
+    let d = scratch("idx-reopen");
+    std::fs::write(d.join("main.tex"), IDX_DOC).unwrap();
+    {
+        let host = start_host_env("idx-reopen-1", &[], &env);
+        let mut c = Client::connect(&host.1).unwrap();
+        cycle(&mut c, &req(1, &d, "auto"));
+        let stored = || {
+            std::fs::read_dir(&cache)
+                .unwrap()
+                .any(|e| e.unwrap().path().extension().is_some_and(|x| x == "s0"))
+        };
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !stored() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = c.bye();
+    }
+    let host = start_host_env("idx-reopen-2", &[], &env);
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    assert_eq!(cy.dones[0].str_field("mode"), Some("open"), "{cy:?}");
+    let text = IDX_DOC.replace("Gamma", "Delta\\index{delta} gamma");
+    std::fs::write(d.join("main.tex"), text).unwrap();
+    cycle(&mut c, &req(2, &d, "auto"));
+    let ind = std::fs::read_to_string(d.join("out/main.ind")).unwrap();
+    assert!(ind.contains("\\item delta, 2"), "{ind}");
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&cache);
+}
 
 #[test]
 fn makeindex_runs_and_the_index_is_typeset() {

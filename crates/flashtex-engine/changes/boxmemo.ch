@@ -55,6 +55,10 @@
 %   the incremental engine, is a change too (|flashtex_bm_font_new|, which
 %   is given the font and the first word of |font_info| made for it: the
 %   words from there to |fmem_ptr| are the font's own).
+%   Which stretched fonts line breaking has made so far
+%   (|flashtex_bm_font_stretched|, |flashtex_bm_font_set| with $-4$) matters
+%   only to a recording that breaks lines with one (|flashtex_bm_stretch|);
+%   a font's limits (|flashtex_bm_font_limits|) to every one.
 %   A font identifier's name (|font_id_text|, which \.{\\string},
 %   \.{\\meaning} and every printed token list show for the token
 %   \.{\\the\\font} makes) is part of that state too: \.{\\font} of a
@@ -449,7 +453,7 @@ if bm_on then flashtex_bm_font_set(-2, f, n, 0);
 @x pdftex.web l.17462 - ... and so is an expanded font made from another (its widths, italic corrections and kerns are its own, the rest its parent's)
     auto_expand_font := k;
 @y
-    if bm_on then flashtex_bm_font_new(k,width_base[k]);
+    if bm_on then flashtex_bm_font_stretched(k,width_base[k]);
     auto_expand_font := k;
 @z
 
@@ -463,6 +467,24 @@ if bm_on then flashtex_bm_font_set(-2, f, n, 0);
     pdf_font_elink[k] := pdf_font_elink[f];
     pdf_font_elink[f] := k;
     if bm_on then flashtex_bm_font_set(-4, f, k, e);
+@z
+
+@x pdftex.web l.17609 - a recording that breaks lines with a stretched font depends on the ones made so far
+    expand_font := get_expand_font(f, e);
+end;
+@y
+    if bm_rec_on then flashtex_bm_stretch;
+    expand_font := get_expand_font(f, e);
+end;
+@z
+
+@x pdftex.web l.17624 - a font's limits are named in the fonts' version
+        pdf_font_expand_ratio[f] := expand_ratio;
+end;
+@y
+        pdf_font_expand_ratio[f] := expand_ratio;
+    if bm_on then flashtex_bm_font_limits(f);
+end;
 @z
 
 @x pdftex.web l.17816 - ... a letter-spaced one
@@ -976,6 +998,9 @@ procedure flashtex_bm_abort(@!r:integer); external;
 procedure flashtex_bm_font_changed; external;
 procedure flashtex_bm_font_set(@!n:integer;@!a:integer;@!b:integer;@!v:integer); external;
 procedure flashtex_bm_font_new(@!f:integer;@!w:integer); external;
+procedure flashtex_bm_font_stretched(@!f:integer;@!w:integer); external;
+procedure flashtex_bm_font_limits(@!f:integer); external;
+procedure flashtex_bm_stretch; external;
 procedure flashtex_bm_font_named(@!f:integer;@!t:integer); external;
 procedure flashtex_bm_hyph_changed; external;
 procedure flashtex_bm_packed; external;

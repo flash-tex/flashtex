@@ -2298,7 +2298,7 @@ impl Globals {
 /// A node's source position kept outside the word space
 /// ([`Globals::dl_side_pos`]): the packed value when it names no span, else
 /// the span's file and line and the column.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SidePos {
     Raw(u64),
     At(u32, u32, u16),
