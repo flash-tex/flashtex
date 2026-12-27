@@ -743,6 +743,7 @@ pub fn prepare_with_head(
             let opens: Vec<&FileRead> = delta
                 .iter()
                 .filter(|r| r.path == *path && r.closed_at.is_none())
+                .map(|r| &**r)
                 .collect();
             // (the last is the open at S₁, unless that was open at S₀)
             let n = opens.len() - usize::from(!open_at_s0).min(opens.len());
@@ -1841,10 +1842,10 @@ impl File {
         let (nl, no) = prev.map_or((0, 0), |p| (p.head.lookups.len(), p.head.outs.len()));
         for f in reads {
             j.mark_seen(&f.path);
-            j.files_mut().push(f);
+            j.push_file(f);
         }
         for (name, fmt, must, found) in &h.lookups[nl..] {
-            j.lookups_mut().push(system::Lookup {
+            j.push_lookup(system::Lookup {
                 name: name.clone(),
                 format: crate::resolver::Format::all()[*fmt as usize],
                 must_exist: *must,
