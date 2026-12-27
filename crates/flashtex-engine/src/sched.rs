@@ -27,6 +27,7 @@
 pub const APP_ENV: &str = "FLASHTEX_HOST_APP";
 
 /// Set by such a host for an engine it runs as a child (an export).
+#[cfg(target_os = "macos")]
 const CHILD_ENV: &str = "FLASHTEX_CHILD_FILL";
 
 /// What a thread's work is.
