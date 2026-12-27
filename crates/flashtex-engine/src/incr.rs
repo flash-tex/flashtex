@@ -14281,11 +14281,40 @@ pub(crate) fn read_through(offset: u64, e: &Edit, now: Option<&[u8]>) -> u64 {
     }
 }
 
+/// Whether what the reads of `path` in `files` took of it is as it was: each
+/// a stream closed with fewer than `at` of its bytes consumed, or a question
+/// for its length, still `len`. LaTeX's `\IfFileExists` asks that (minted, on
+/// the first listing's page, for its cache's index, which `latexminted
+/// clean` writes again at the end of every run: one name in it for another
+/// of the same length). Such a read is two entries, the lookup and the
+/// open, before its close; a read of another kind (an image) has no close,
+/// and is taken as having consumed the file.
+fn closed_before(
+    files: &[std::sync::Arc<system::FileRead>],
+    path: &str,
+    at: u64,
+    len: Option<u64>,
+) -> bool {
+    let mut opened = 0;
+    for f in files.iter().filter(|f| f.path == path) {
+        let Some(n) = f.closed_at else {
+            opened += 1;
+            continue;
+        };
+        let same = n < at || (f.size.is_some() && f.size == len);
+        if opened != 2 || !same {
+            return false;
+        }
+        opened = 0;
+    }
+    opened == 0
+}
+
 /// Whether the run had consumed nothing changed at the checkpoint whose
 /// record is `r` (`Session::restart_point`): every changed file it had read
-/// is one it is still reading, at an offset at or before the change, and
-/// every lookup it made still finds the same (`bad_lookup`: the first that
-/// does not).
+/// is one it is still reading, at an offset at or before the change, or one
+/// that took nothing changed (`closed_before`), and every lookup it made
+/// still finds the same (`bad_lookup`: the first that does not).
 fn consumed_nothing_changed(
     j: &ReadLog,
     first_read: &HashMap<&str, usize>,
@@ -14333,8 +14362,13 @@ fn consumed_nothing_changed(
             _ => false,
         });
         // A file read before and no longer open, or open past the
-        // change, was consumed.
+        // change, was consumed, unless what was read of it is the same.
+        let upto = r.reads.0.min(j.files.len());
         if !open_before {
+            let len = now.map(|v| v.len() as u64);
+            if e.is_some_and(|e| closed_before(&j.files[..upto], p, e.prefix, len)) {
+                continue;
+            }
             return false;
         }
         // Open twice at once: unknown.
@@ -14353,7 +14387,6 @@ fn consumed_nothing_changed(
         // (review of #1551: `\input` twice in the preamble, text appended);
         // one closed early at `n` (`\endinput`) is taken as having read byte
         // `n`, the conservative answer.
-        let upto = r.reads.0.min(j.files.len());
         if j.files[..upto]
             .iter()
             .any(|f| f.path == *p && f.closed_at.is_some_and(|n| e.is_none_or(|e| n >= e.prefix)))

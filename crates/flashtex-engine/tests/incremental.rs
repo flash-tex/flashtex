@@ -11938,6 +11938,99 @@ fn an_earlier_reading_closed_at_the_old_end_saw_the_appended_text() {
     );
 }
 
+/// `\IfFileExists` on page one asks a file's length: another text of that
+/// length is no change there, and the run goes on at once from the page that
+/// reads it. After a text of another length, or where page one read the
+/// file, page one is run again first. Each compile equals scratch runs.
+#[test]
+fn a_file_asked_for_its_length_is_not_consumed() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let ask = "\\IfFileExists{chap.tex}{Found.}{Missing.}";
+    for (first, new, near) in [
+        (ask, "The CHAPTER.\n", true),
+        (ask, "The chapter, longer.\n", false),
+        ("\\input{chap}", "The CHAPTER.\n", false),
+    ] {
+        let dir = e.dir.join("rs-asked-length");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut doc = format!("\\documentclass{{article}}\n\\begin{{document}}\n{first}\n");
+        for p in 2..6 {
+            doc.push_str(&format!("\\newpage\nPage {p}.\n"));
+        }
+        doc.push_str("\\newpage\n\\input{chap}\n\\end{document}\n");
+        let mut h = Host::start(&e, &dir);
+        for k in 0..4 {
+            let files = [("doc.tex", doc.as_str()), ("chap.tex", "The chapter.\n")];
+            let r = compile_and_check(&e, &mut h, &dir, &files, "settle");
+            if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+                break;
+            }
+        }
+        let r = compile_and_check(&e, &mut h, &dir, &[("chap.tex", new)], first);
+        let kept: usize = field(&r, "restart_pages").parse().unwrap();
+        let at_once = kept >= 4 && field(&r, "revalidated") == "null";
+        assert_eq!(at_once, near, "{first}, then {new:?}: {r}");
+    }
+}
+
+/// An image, embedded on page one and asked for its length before and
+/// after, changes and keeps its length: it is embedded again.
+#[test]
+fn an_image_that_keeps_its_length_is_embedded_again() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("rs-image-length");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ask = "\\IfFileExists{fig.pdf}{Found.}{Missing.}";
+    let mut doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{graphicx}}\n\\begin{{document}}\n\
+         {ask}\n\\includegraphics{{fig.pdf}}\n{ask}\n"
+    );
+    for p in 2..6 {
+        doc.push_str(&format!("\\newpage\nPage {p}.\n"));
+    }
+    doc.push_str(&format!("{ask}\n\\end{{document}}\n"));
+    let fig = |grey: &str| {
+        let draw = format!("{grey} g 0 0 50 50 re f");
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut at = vec![];
+        for (i, o) in [
+            "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_string(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 50 50]/Contents 4 0 R/Resources<<>>>>".into(),
+            format!("<</Length {}>>\nstream\n{draw}\nendstream", draw.len()),
+        ]
+        .iter()
+        .enumerate()
+        {
+            at.push(pdf.len());
+            pdf.push_str(&format!("{} 0 obj\n{o}\nendobj\n", i + 1));
+        }
+        let xref = pdf.len();
+        pdf.push_str("xref\n0 5\n0000000000 65535 f \n");
+        for a in at {
+            pdf.push_str(&format!("{a:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!(
+            "trailer\n<</Size 5/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n"
+        ));
+        pdf
+    };
+    let mut h = Host::start(&e, &dir);
+    for grey in ["0.2", "0.2", "0.2", "0.8", "0.5"] {
+        let files = [("doc.tex", doc.as_str()), ("fig.pdf", &fig(grey))];
+        let files: Vec<(&str, &str)> = files.iter().map(|(a, b)| (*a, b.as_ref())).collect();
+        compile_and_check(&e, &mut h, &dir, &files, grey);
+    }
+}
+
 /// Lane REVIEW-INCR: a file the edit makes the run write, which the old run
 /// looked for later and did not find. A failed lookup leaves no read of a
 /// file in the journal, so the convergence test's barrier for a file the
