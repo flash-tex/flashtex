@@ -591,7 +591,8 @@ struct StatusBar: View {
             // The Vim mode indicator is NOT here: it is `VimStatusLine`, at the
             // bottom of the editor pane where vim puts a window's status line.
             CaretPlaceStatusItem()
-            PreviewPlaceStatusItem()
+            PreviewPageStatusItem() // PreviewGoToPage.swift
+            PreviewZoomStatusItem()
             let problems = ShellChrome.ProblemCounts(errors: summary.errors, warnings: summary.warnings, gaps: summary.gaps)
             if !problems.isEmpty {
                 Button {
@@ -655,13 +656,13 @@ private struct CaretPlaceStatusItem: View {
     }
 }
 
-/// The preview's page and zoom, and the menu that changes the zoom. Its own
-/// view: a scroll or a zoom redraws only this.
-private struct PreviewPlaceStatusItem: View {
+/// The preview's zoom, and the menu that changes it. Its own view: a zoom
+/// redraws only this.
+private struct PreviewZoomStatusItem: View {
     @Environment(ShellModel.self) var model
 
     var body: some View {
-        if let page = PreviewPane.accessibilityValue(page: model.previewVisiblePage, of: model.previewPageCount) {
+        if model.previewPageCount > 0 {
             let percent = PreviewZoom.percent(fit: model.previewFitScale, zoom: model.previewZoom)
             Menu {
                 Button("Zoom In") { model.previewZoomIn() }
@@ -671,15 +672,15 @@ private struct PreviewPlaceStatusItem: View {
                 Button("Fit Width") { model.previewFitWidth() }
                 Button("Fit Page") { model.previewFitPage() }
             } label: {
-                Text("\(page), \(percent)%").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                Text("\(percent)%").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
             }
             .font(DS.Fonts.secondary)
             .controlSize(.small)
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("The page at the top of the preview, and its zoom. Click to change the zoom")
-            .accessibilityLabel("Preview: \(page), zoom \(percent) percent")
-            .accessibilityIdentifier("status.preview")
+            .help("The preview's zoom. Click to change it")
+            .accessibilityLabel("Preview zoom: \(percent) percent")
+            .accessibilityIdentifier("status.zoom")
         }
     }
 }

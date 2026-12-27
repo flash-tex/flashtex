@@ -598,6 +598,11 @@ when you save. Developer details:
   fits the widest page to the pane, ⌘⇧9 fits a whole page; ⌘0 shows 1 PDF
   point per screen point. The zoom in the status bar and pinch-to-zoom do the
   same. Wide pages scroll horizontally.
+- **Go to a page**: click *Page 212 of 592* in the status bar, or press ⌘⌥L,
+  type a number and press Return; Esc closes the field. Numbers count from the
+  first page, as the status bar does. For front matter numbered in Roman, type
+  the number on the page (`xii`). The caret stays where it is, and the preview
+  stays on that page until you type or move the caret.
 - **Copy text**: drag over text in the preview to select it, across pages if
   you like, and press ⌘C. Lines break where they do on the page, and a
   two-column page is read one column at a time. For the whole document,
@@ -1042,6 +1047,8 @@ not shared** each one left out and why.
 | View › Toggle Project / Toggle Outline / Toggle Preview | Show or hide the project tree, the outline or the preview |
 | ⌘⇧M | Toggle Problems panel |
 | ⌘⌥C | Copy diagnostics as text |
+| ⌘⌥L | Go to page… in the preview |
+| Navigate › Next Page / Previous Page | Step the preview a page |
 | ⌘⇧J | Reveal caret in preview |
 | Click preview text | Go to its source |
 | Drag over preview text, then ⌘C | Select and copy it (⌘A first takes the whole document) |
