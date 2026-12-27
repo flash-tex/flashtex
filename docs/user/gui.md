@@ -91,8 +91,13 @@ without leaving the app, or open an existing `.tex` file.
    create**; click it and the empty file is created and opened. After a
    compile, the *Problems* row of TeX's ``LaTeX Error: File
    `chapters/two.tex' not found.`` (or `No file chapters/two.tex.` for an
-   `\include`) offers **Create chapters/two.tex** — the same action.
-4. **Rename… / Delete…** are in a member's context menu (not the entry).
+   `\include`) offers **Create chapters/two.tex** — the same action. If the
+   project has a file of that name in another folder (you moved it, then
+   undid the change in the text), the row offers **Use** and its path first:
+   that changes the reference, and makes no file. The sidebar's row asks
+   the same question then.
+4. **Rename… / Delete…** are in a member's context menu (not the entry);
+   *File › Rename…* renames the active document.
    Rename moves the file and rewrites every `\input`/`\include` that
    points at it in the open documents — one undoable edit per document
    (⌘Z undoes it there). Delete moves the file to the Trash after detaching
@@ -971,6 +976,7 @@ not shared** each one left out and why.
 | ⌘O | Open LaTeX file… (becomes the entry document) |
 | ⌘⌥N | New Project… (folder, name, template; opens `main.tex` with its include tree) |
 | ⌘N | New File… (rooted `.tex` name; optional `\input` at the caret; also the sidebar's + and the project row's context menu) |
+| File › Rename… | Rename file: the active document gets another name (also *Rename…* in a row's context menu); file references are rewritten |
 | File › Move To… | Move file: the active document into another project folder (also *Move to…* in a row's context menu, or drag a row onto another row / the tree's empty space); file references are rewritten |
 | ⌘S / ⌘⇧S | Save / Save As… |
 | ⌘⌥R | Show in Finder (the active document; sidebar rows have *Reveal in Finder*, the tree's empty space *Reveal Project in Finder*) |

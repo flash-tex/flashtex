@@ -474,6 +474,22 @@ final class ProjectFileTreeTests: XCTestCase {
         XCTAssertEqual(activated, ["a"])
     }
 
+    /// Move To… into a folder that is closed in the tree: the file is active
+    /// under its new path before the rows show it, and no row was selected.
+    func testAFileMovedIntoAClosedFolderIsSelectedThere() async throws {
+        func rows(_ paths: [String]) -> [SidebarTree.Row] {
+            ProjectFileTree.build(paths.map { .init(path: $0, row: .init(id: $0, icon: "doc", iconColor: .labelColor, title: ($0 as NSString).lastPathComponent)) })
+        }
+        let (window, outline, coordinator) = try await hostTree(SidebarTree(rows: rows(["a/one.tex", "b/two.tex", "main.tex"]), selectedID: "a/one.tex",
+                                                                            onSelect: { _ in }, accessibilityLabel: "Test tree"))
+        defer { window.orderOut(nil) }
+        coordinator.syncSelection(to: "b/one.tex")
+        coordinator.reload(rows(["b/one.tex", "b/two.tex", "main.tex"]))
+        coordinator.syncSelection(to: "b/one.tex")
+        XCTAssertGreaterThanOrEqual(outline.selectedRow, 0, "a row is selected")
+        XCTAssertEqual(outline.selectedRow, outline.row(forItem: coordinator.nodes["b/one.tex"]))
+    }
+
     /// A file's row changes its id as the file opens, before the file is the active one.
     func testARowKeepsTheSelectionWhenItsFileOpens() async throws {
         func row(_ id: String) -> SidebarTree.Row { .init(id: id, icon: "doc", iconColor: .labelColor, title: id) }
@@ -778,7 +794,7 @@ final class ProjectFileTreeTests: XCTestCase {
 
 /// The parts of a drag `SidebarTree` reads: its source and its pasteboard.
 @MainActor
-private final class FakeDrag: NSObject, @preconcurrency NSDraggingInfo {
+final class FakeDrag: NSObject, @preconcurrency NSDraggingInfo {
     let source: AnyObject
     let pasteboard = NSPasteboard.withUniqueName()
 

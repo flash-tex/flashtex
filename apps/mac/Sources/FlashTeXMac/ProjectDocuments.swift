@@ -534,6 +534,8 @@ final class ProjectDocuments {
         /// A diamond: the path was already reached through another reference
         /// (not scanned again, not a cycle).
         var duplicate = false
+        /// The file a missing reference names: `\input{one}` and `\input{one.tex}` are one.
+        var missingPath: String { MissingIncludeFix.path(for: reference.argument) ?? reference.argument }
     }
 
     struct Closure: Equatable {
@@ -547,6 +549,8 @@ final class ProjectDocuments {
         /// the root, in first-declared order (#3055: the Project list showed
         /// none of them).
         var bibliographies: [String] = []
+        /// The references to project files that don't exist.
+        var missing: [ClosureNode] { nodes.filter { if case .unresolvable(let why) = $0.state { why.hasPrefix("no such file") } else { false } } }
         var unresolvable: [ClosureNode] { nodes.filter { if case .unresolvable = $0.state { true } else { false } } }
     }
 
