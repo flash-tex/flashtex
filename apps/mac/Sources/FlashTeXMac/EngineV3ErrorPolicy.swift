@@ -80,5 +80,7 @@ enum EngineV3ErrorPolicy {
     }
 
     /// `message` with the recovered mark.
-    static func marked(_ message: String, engine: String = "pdfLaTeX") -> String { "\(message) (\(recoveredNote(engine: engine)))" }
+    static func marked(_ message: String, engine: String = "pdfLaTeX") -> String {
+        "\(EngineV3DiagPresent.trimmedEnd(message)) (\(recoveredNote(engine: engine)))"
+    }
 }

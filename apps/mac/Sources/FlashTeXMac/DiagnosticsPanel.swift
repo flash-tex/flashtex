@@ -712,6 +712,7 @@ struct DiagnosticRow: View {
             HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
                 Image(systemName: gap ? "puzzlepiece.extension" : d.severity == .error ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
                     .foregroundStyle(gap ? DS.Colors.textSecondary : d.severity == .error ? DS.Colors.severityError : DS.Colors.severityWarning)
+                    .frame(width: DS.Size.fileIcon) // the three are not equally wide; the text after them lines up
                 // One line until selected: every unselected row has one
                 // height, so the table sizes thousands of rows without making
                 // them (ProblemsTable); the selected row shows it all.
@@ -801,7 +802,7 @@ struct DiagnosticRow: View {
                     }
                     WithheldUnderlineNote(diagnostic: d, index: i, problems: problems) // reads the editor's marks, which follow every key
                 }
-                .padding(.leading, DS.Space.xxl)
+                .padding(.leading, DS.Size.fileIcon + DS.Space.m)
             }
         }
         .frame(minHeight: DS.Row.problem - 2 * DS.Space.xxs)

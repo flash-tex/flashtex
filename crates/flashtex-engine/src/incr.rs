@@ -167,6 +167,125 @@ pub fn diff_edit_at(path: &str, old: &[u8], new: &[u8], at: usize, del: usize, i
     }
 }
 
+/// Two edits of one file, far apart, taken one at a time (`hold_back`): a
+/// text with the later one only. The old text's bytes `same` (offsets in it)
+/// lie between them, `shift` bytes further along in the file as it is now.
+struct Later {
+    old: std::sync::Arc<Vec<u8>>,
+    /// The old text up to `same`, then the file's from there on.
+    text: std::sync::Arc<Vec<u8>>,
+    /// What makes `text` of the old text.
+    edit: Edit,
+    same: u64,
+    shift: i64,
+    /// `shift`, in lines.
+    lines: i64,
+}
+
+impl Later {
+    /// The edit at `typed` in `new`, if `old` differs from `new` before a
+    /// stretch of text that ends there. Looked for from the last whole line
+    /// before `typed`: in `old` it lies as far from the end as in `new`, but
+    /// for what was typed after it.
+    fn find(
+        path: &str,
+        old: std::sync::Arc<Vec<u8>>,
+        new: std::sync::Arc<Vec<u8>>,
+        typed: usize,
+    ) -> Option<Later> {
+        /// A stretch as long as this is the same text, not a like one.
+        const SAME: usize = 1 << 10;
+        /// So much may have been typed at the later place.
+        const NEAR: usize = 1 << 14;
+        let first = common_prefix(&old, &new);
+        let mut end = typed.min(new.len());
+        for _ in 0..16 {
+            end = new[..end].iter().rposition(|&c| c == b'\n')?;
+            let start = new[..end].iter().rposition(|&c| c == b'\n')? + 1;
+            let line = &new[start..=end];
+            if start <= first {
+                return None;
+            }
+            if line.len() < 24 {
+                continue;
+            }
+            let guess = (start + old.len()).checked_sub(new.len())?;
+            let at = |o: usize| old.get(o..o + line.len()) == Some(line);
+            let found = (0..=NEAR).find_map(|d| {
+                let there = [Some(guess + d), guess.checked_sub(d)];
+                there.into_iter().flatten().find(|&o| at(o))
+            });
+            let Some(o) = found else {
+                continue;
+            };
+            let back = common_suffix(&old[..o], &new[..start], o);
+            let (same, there) = (o - back, start - back);
+            let on = common_prefix(&old[o..], &new[start..]);
+            // (one edit: nothing differs before it, or after it)
+            let alone =
+                same == there && same <= first || o + on == old.len() && start + on == new.len();
+            if back + on < SAME || alone {
+                continue;
+            }
+            let mut text = Vec::with_capacity(same + new.len() - there);
+            text.extend_from_slice(&old[..same]);
+            text.extend_from_slice(&new[there..]);
+            let edit = diff_edit(path, &old, &text);
+            let ends = |t: &[u8], n| crate::lineshift::line_ends(t, 0, n) as i64;
+            return Some(Later {
+                edit,
+                same: same as u64,
+                shift: there as i64 - same as i64,
+                lines: ends(&new, there) - ends(&old, same),
+                old,
+                text: std::sync::Arc::new(text),
+            });
+        }
+        None
+    }
+
+    /// How far the run with checkpoint record `r` had read the file, open
+    /// there once.
+    fn offset(&self, r: &ExtRecord) -> Option<u64> {
+        let key = system::out_key(&self.edit.path);
+        let mut open = r.files.iter().filter_map(|f| match &f.stream {
+            Stream::In { path, offset } if system::out_key(path) == key => Some(*offset),
+            _ => None,
+        });
+        open.next().filter(|_| open.next().is_none())
+    }
+
+    /// The run from the checkpoint with record `r` finds the text in the
+    /// file. (Its line is read again from the line's start, `midline`.)
+    fn covers(&self, r: &ExtRecord) -> bool {
+        self.offset(r).is_some_and(|o| {
+            let same = self.same as usize;
+            let read = self.text.get(same..o as usize);
+            read.is_some_and(|t| t[..t.len().saturating_sub(1)].contains(&b'\n'))
+        })
+    }
+
+    fn line_shift(&self) -> Option<crate::lineshift::Pending> {
+        let e = &self.edit;
+        crate::lineshift::Shift::pending(
+            &e.path,
+            &self.old,
+            &self.text,
+            e.prefix as usize,
+            e.old_end() as usize,
+            (e.prefix + e.new_mid) as usize,
+        )
+    }
+
+    /// The pass about to run reads `text` out of the file.
+    fn read_as(&self) {
+        let path = self.edit.path.as_str();
+        system::read_as(Some((path, self.same, self.shift)));
+        let line = crate::lineshift::line_ends(&self.old, 0, self.same as usize) as u32 + 1;
+        crate::displaylist::read_as(Some((path, line, self.lines as i32)));
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Options {
     /// Preview mode: PDF streams are stored, not compressed (the export
@@ -7716,7 +7835,7 @@ impl Session {
     /// has a checkpoint there that read nothing after it of what the stopped
     /// run is for: that change can wait (`hold_back`).
     fn far_before_focus(&mut self) -> bool {
-        let Some((path, _)) = self.focus.clone() else {
+        let Some((path, typed)) = self.focus.clone() else {
             return false;
         };
         let Some(g) = self.g.as_mut() else {
@@ -7741,13 +7860,35 @@ impl Session {
             .enumerate()
             .skip(from)
             .find(|(_, f)| f.closed_at.is_none() && system::out_key(&f.path) == path);
-        let Some((read, _)) = read else {
-            return false;
+        // (or the file is open, and typed in further on: `Later`)
+        let later = || {
+            let open = j.files.iter().enumerate().take(from).rev();
+            let (i, f) = open
+                .filter(|(_, f)| f.closed_at.is_none())
+                .find(|(_, f)| system::out_key(&f.path) == path)?;
+            let now = system::known_content(&f.path)
+                .or_else(|| system::read_logical(&f.path).ok().map(std::sync::Arc::new))?;
+            let l = Later::find(&f.path, f.content.clone()?, now, typed as usize)?;
+            Some((i, l))
+        };
+        let (read, later) = match (read, later) {
+            (Some((read, _)), _) => (read, None),
+            (None, later) => match later() {
+                Some((read, l)) => (read, Some(l)),
+                None => return false,
+            },
         };
         // the last checkpoint before the old run opened the file (their
-        // reads only grow)
+        // reads only grow), or read on to the edit
+        let before = |r: &ExtRecord| {
+            r.reads.0 <= read
+                || later.as_ref().is_some_and(|l| {
+                    l.offset(r)
+                        .is_some_and(|o| o <= l.edit.prefix.saturating_sub(1))
+                })
+        };
         let ids = g.pending_ids();
-        let n = ids.partition_point(|&id| g.pending_record(id).is_some_and(|r| r.reads.0 <= read));
+        let n = ids.partition_point(|&id| g.pending_record(id).is_some_and(|r| before(&r)));
         let Some((&id, rec)) = n
             .checked_sub(1)
             .and_then(|i| ids.get(i))
@@ -7757,6 +7898,7 @@ impl Session {
         };
         let page = self.ck_pages.get(&id).copied();
         let far = page.is_some_and(|p| p >= at + FAR_PAGES)
+            && later.as_ref().is_none_or(|l| l.covers(&rec))
             && theirs
                 .iter()
                 .all(|p| system::out_key(p) == path || unread_after(j, &rec, p));
@@ -7782,6 +7924,10 @@ impl Session {
     /// they are changed files to that pass, and to the next compile if this
     /// one is stopped. Only where the run from there reads none of them.
     ///
+    /// The earlier edit may be in the file typed in now (a paper in one
+    /// file): the pass is then for the text that has the later edit alone
+    /// (`Later`), and the journal says that it read that one.
+    ///
     /// Without it each key's run began at the earlier edit and typeset every
     /// page up to the one typed on (Infinite Descent, from page 272 to page
     /// 443: 8.3 s; the old run's pages from there on had the old text, so
@@ -7799,7 +7945,8 @@ impl Session {
             .iter()
             .cloned()
             .partition(|p| system::out_key(p) == path);
-        if here.is_empty() || (rest.is_empty() && reemit.is_none()) {
+        let later = self.later_edit(&here);
+        if here.is_empty() || (rest.is_empty() && reemit.is_none() && later.is_none()) {
             return Ok(());
         }
         // (what the run writes itself is taken as the old run read it by
@@ -7808,40 +7955,52 @@ impl Session {
         if rest.iter().any(|p| own.contains(p)) {
             return Ok(());
         }
-        let (e_here, e_rest): (Vec<Edit>, Vec<Edit>) =
+        let (mut e_here, e_rest): (Vec<Edit>, Vec<Edit>) =
             edits.iter().cloned().partition(|e| here.contains(&e.path));
-        let Some(near) = self.restart_point(&e_here, &here, None) else {
-            return Ok(());
-        };
-        let first = match rest.is_empty() {
-            true => None,
-            false => self.restart_point(&e_rest, &rest, None),
+        // Where a run for all of it begins.
+        let first = match (&later, rest.is_empty()) {
+            (Some(_), _) => self.restart_point(edits, changed, None),
+            (None, true) => None,
+            (None, false) => self.restart_point(&e_rest, &rest, None),
         };
         let Some(first) = self.earlier_ck(first, reemit) else {
             return Ok(());
         };
-        let page = |id| self.ck_pages.get(&id).copied();
-        let (Some(a), Some(b)) = (page(first), page(near)) else {
+        let mut noted = None;
+        if let (Some(l), Some(j)) = (&later, self.journal.as_mut()) {
+            noted = Some(j.files.clone());
+            for f in j.files_mut().iter_mut().filter(|f| f.path == here[0]) {
+                let f = std::sync::Arc::make_mut(f);
+                f.content = Some(l.text.clone());
+                f.hash = [0, 0];
+                f.stat = StatSig::default();
+            }
+            e_here = vec![l.edit.clone()];
+        }
+        let near = self.near_edit(&e_here, &here, &rest, later.as_ref(), first)?;
+        let (Some((a, b)), Some(j)) = (near, self.journal.as_mut()) else {
+            if let (Some(files), Some(j)) = (noted, self.journal.as_mut()) {
+                j.files = files;
+            }
             return Ok(());
         };
-        if b < a + FAR_PAGES {
-            return Ok(());
-        }
-        let rec = self.g.as_mut().ok_or("no engine")?.record_of(near)?;
-        let before = self.before_pass.as_ref().and_then(|b| b.journal.as_ref());
-        let (Some(j), Some(before)) = (self.journal.as_mut(), before) else {
-            return Ok(());
-        };
-        if !rest.iter().all(|p| unread_after(before, &rec, p)) {
-            return Ok(());
-        }
         // (`changes` noted what they hold now)
-        for (f, old) in j.files_mut().iter_mut().zip(before.files.iter()) {
+        let before = self.before_pass.as_ref().and_then(|b| b.journal.as_ref());
+        for (f, old) in j
+            .files_mut()
+            .iter_mut()
+            .zip(before.iter().flat_map(|b| b.files.iter()))
+        {
             if rest.contains(&f.path) {
                 *f = old.clone();
             }
         }
         self.line_shifts.retain(|s| !rest.contains(&s.path));
+        if let Some(l) = later {
+            self.line_shifts.retain(|s| s.path != here[0]);
+            self.line_shifts.extend(l.line_shift());
+            l.read_as();
+        }
         *edits = e_here;
         *changed = here;
         self.held_back = true;
@@ -7853,6 +8012,60 @@ impl Session {
             );
         }
         Ok(())
+    }
+
+    /// `hold_back`: the pages before the restart point `first` of all the
+    /// changes and before the one of `edits` (of the files `here`) alone,
+    /// where that is `FAR_PAGES` or more on, and a run from there reads none
+    /// of `rest`, nor of the text before `later`'s.
+    fn near_edit(
+        &mut self,
+        edits: &[Edit],
+        here: &[String],
+        rest: &[String],
+        later: Option<&Later>,
+        first: CheckpointId,
+    ) -> Result<Option<(usize, usize)>, String> {
+        let Some(near) = self.restart_point(edits, here, None) else {
+            return Ok(None);
+        };
+        let page = |id| self.ck_pages.get(&id).copied();
+        let (Some(a), Some(b)) = (page(first), page(near)) else {
+            return Ok(None);
+        };
+        if b < a + FAR_PAGES {
+            return Ok(None);
+        }
+        let rec = self.g.as_mut().ok_or("no engine")?.record_of(near)?;
+        let before = self.before_pass.as_ref().and_then(|b| b.journal.as_ref());
+        let ok = before.is_some_and(|j| rest.iter().all(|p| unread_after(j, &rec, p)))
+            && later.is_none_or(|l| l.covers(&rec));
+        Ok(ok.then_some((a, b)))
+    }
+
+    /// `hold_back`: the edit typed now, where the file `here` has an earlier
+    /// one too.
+    fn later_edit(&self, here: &[String]) -> Option<Later> {
+        let [path] = here else {
+            return None;
+        };
+        let of = |j: &ReadLog| {
+            let mut texts = j.files.iter().filter(|f| f.path == *path);
+            let text = texts.next()?.content.clone()?;
+            // (read again as another text: not taken apart)
+            texts
+                .all(|f| f.content.as_ref().is_none_or(|c| *c == text))
+                .then_some(text)
+        };
+        let old = of(self.before_pass.as_ref()?.journal.as_ref()?)?;
+        let new = of(self.journal.as_ref()?)?;
+        Later::find(path, old, new, self.focus.as_ref()?.1 as usize)
+    }
+
+    /// No run that left an earlier edit of its file out goes on (`Later`).
+    fn read_files_as_they_are(&self) {
+        system::read_as(None);
+        crate::displaylist::read_as(None);
     }
 
     /// The pages the paused run has shipped (0: none paused).
@@ -7893,6 +8106,7 @@ impl Session {
         if self.paused.take().is_none() {
             return Ok(());
         }
+        self.read_files_as_they_are();
         self.drop_owed_if_rerun();
         let was_complete = !std::mem::replace(&mut self.unfinished, true);
         let g = self.g.as_mut().ok_or("no engine")?;
@@ -8176,6 +8390,7 @@ impl Session {
         if !self.can_abandon() {
             return self.settle_paused().map(|()| "settled");
         }
+        self.read_files_as_they_are();
         let g = self.g.as_mut().ok_or("no engine")?;
         self.paused = None;
         // (a pass that held the old run, `Session::hold_old`, kept what the
@@ -9486,6 +9701,7 @@ impl Session {
     fn compile_pass_once(&mut self, t0: Instant, stop_at: Option<usize>) -> Result<Report, String> {
         system::file_trace(|| format!("pass {}", self.pass));
         let owed = (self.reemit_after, self.reemit_pages);
+        self.read_files_as_they_are();
         let (near, rest) = match std::mem::take(&mut self.held_back) {
             true => (owed, std::mem::take(&mut self.reemit_waits)),
             false => ((0, 0), owed),
@@ -11629,6 +11845,9 @@ impl Session {
         if self.opts.debug {
             eprintln!("[incr] pass {} runs cold: {reason:?}", self.pass);
         }
+        // (a pass that left an earlier edit of its file out, `hold_back`, and
+        // could not go on: this run reads all of the file)
+        self.read_files_as_they_are();
         self.touched_from = 0;
         self.window_held = None;
         self.owed = None;
@@ -12228,7 +12447,11 @@ impl Session {
             }
         }
         if first_pass {
-            obs.aim(self.focus.clone(), Some(jr), self.complete_reads.as_ref());
+            obs.aim(
+                focus_in_run(&self.focus),
+                Some(jr),
+                self.complete_reads.as_ref(),
+            );
         }
         g.checkpoint_every_shipout(true);
         g.layer().timed_s = self.opts.timed_s;
@@ -12858,12 +13081,9 @@ impl Session {
             // page it was asked for: with that page out, the run was held
             // for PROTECT_PAGES more, and every key waited for those.)
             o.painted_before = o.painted.as_ref().map_or(0, |p| p());
-            if self.focus.is_some() && self.focus != o.focus {
-                o.aim(
-                    self.focus.clone(),
-                    self.journal.as_ref(),
-                    self.complete_reads.as_ref(),
-                );
+            let focus = focus_in_run(&self.focus);
+            if focus.is_some() && focus != o.focus {
+                o.aim(focus, self.journal.as_ref(), self.complete_reads.as_ref());
                 o.protect_edit = self.protect_edit;
                 o.hold_until = Some(o.new_pages.len() + FAR_PAGES);
             }
@@ -13877,6 +14097,15 @@ fn first_reads<'a>(j: &'a ReadLog, changed: &[String]) -> HashMap<&'a str, usize
         }
     }
     m
+}
+
+/// Where the user typed (`Session::focus`), in the text the run reads
+/// (`Later`).
+fn focus_in_run(focus: &Option<(String, u64)>) -> Option<(String, u64)> {
+    focus.clone().map(|(p, n)| {
+        let shift = system::read_as_of(&p).map_or(0, |(_, s)| s);
+        (p, n.saturating_add_signed(-shift))
+    })
 }
 
 /// Whether the run with journal `j` read nothing of `path` after the

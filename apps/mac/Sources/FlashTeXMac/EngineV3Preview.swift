@@ -912,14 +912,14 @@ final class EngineV3PagesView: NSView {
     /// view with no event at hand (launch, a window becoming key), so the
     /// editor keeps the focus it has at launch.
     override var acceptsFirstResponder: Bool {
-        selection.ends != nil // ⌘C copies it (EngineV3Selection.swift)
+        selection.hasText // ⌘C copies it (EngineV3Selection.swift)
             || Self.acceptsFocus(eventType: NSApp.currentEvent?.type, voiceOver: NSWorkspace.shared.isVoiceOverEnabled)
     }
 
     override func becomeFirstResponder() -> Bool {
         let took = super.becomeFirstResponder()
         // Not for a selection made with the mouse: its highlight says so.
-        if took { showFocusRing(selection.anchor == nil) }
+        if took { showFocusRing(!selection.begun) }
         return took
     }
 
@@ -1372,6 +1372,7 @@ final class EngineV3PagesView: NSView {
             let stays = caretMark.map { m in held.contains(m.page) && !held.contains { $0 < m.page && !k.pages.contains($0) } } ?? false
             if !stays { session.scheduleCaretMark() }
         }
+        selectionPagesShown()
     }
 
     /// Brings page `i`'s tiles in line with the scale, its content and the
@@ -1433,7 +1434,7 @@ final class EngineV3PagesView: NSView {
         addSubview(v)
         // After it has its superview: the label's place depends on it
         // (EngineV3PageView.layerShownFlipped).
-        v.setLabel(number: i + 1, dark: pageAppearance == .dark, contentsScale: backingScale)
+        v.setLabel(number: i + 1, dark: darkGround, contentsScale: backingScale)
         pageViews[i] = v
         return v
     }
@@ -1461,10 +1462,19 @@ final class EngineV3PagesView: NSView {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         for (i, v) in pageViews {
             v.layer?.backgroundColor = a.background
-            v.setLabel(number: i + 1, dark: a == .dark, contentsScale: backingScale)
+            v.setLabel(number: i + 1, dark: darkGround, contentsScale: backingScale)
         }
         CATransaction.commit()
         updateVisible()
+    }
+
+    /// What the page captions stand on (`PreviewV3Pane.ground`): dark in the
+    /// dark appearance as well, where the pages may be white.
+    private var darkGround: Bool { pageAppearance == .dark || effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        for (i, v) in pageViews { v.setLabel(number: i + 1, dark: darkGround, contentsScale: backingScale) }
     }
 
     /// Rasterises page `i` off-main and installs it; `compileID` marks a
