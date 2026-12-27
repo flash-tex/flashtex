@@ -100,7 +100,7 @@ preferences are kept.
    scrolls the preview to it). Zoom the preview with ⌘= / ⌘- and reset with
    ⌘9 (fit width) or ⌘0 (actual size).
 
-5. **Save and export.** ⌘S saves the `.tex` (UTF-8). *File › Export PDF…*
+5. **Save and export.** ⌘S saves the `.tex` (UTF-8). *File › Export › Export PDF…*
    (⌘⇧E) writes a PDF with the same glyphs and positions as the preview, and
    *File › Print…* (⌘P) prints those same bytes. The dark-preview toggle only
    changes the on-screen colours — the export is the document's own PDF.
@@ -110,7 +110,7 @@ preferences are kept.
 1. *File › New Project…* (⌘⌥N) → pick a folder, name it, choose **Article
    with sections** → Create. `main.tex`, `sections/introduction.tex` and
    `sections/methods.tex` are written and opened.
-2. Press ⌘N (or the sidebar's **+**), type `sections/results`, keep **Insert
+2. Press ⌃⌘N (or the sidebar's **+**), type `sections/results`, keep **Insert
    `\input` at the caret** checked → Create. `\input{sections/results}` lands
    at the caret in `main.tex` (⌘Z undoes it) and the new file opens in a tab.
 3. Or type `\input{sections/discussion}` yourself: the sidebar shows

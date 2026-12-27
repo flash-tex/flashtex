@@ -3,7 +3,7 @@ import XCTest
 import FlashTeXEditorCore
 @testable import FlashTeXMac
 
-/// File › Export Accessible PDF… (AccessiblePDFSheet.swift) with a fake
+/// File › Export › Export Accessible PDF… (AccessiblePDFSheet.swift) with a fake
 /// `flashtex`: the choices and the unsaved text reach it, the PDF is put
 /// where the save panel said only when there is one, the list stays and
 /// goes to its lines, and the project is never written. The rules are

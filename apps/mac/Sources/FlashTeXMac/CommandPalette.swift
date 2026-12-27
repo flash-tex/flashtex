@@ -163,14 +163,20 @@ enum CommandPaletteModel {
         case .unfold: EditorFoldAction.unfold()
         case .foldAll: EditorFoldAction.foldAll()
         case .unfoldAll: EditorFoldAction.unfoldAll()
-        case .nextDiagnostic: model.goToDiagnostic(forward: true)
-        case .previousDiagnostic: model.goToDiagnostic(forward: false)
+        case .nextTab: model.stepTab(forward: true)
+        case .previousTab: model.stepTab(forward: false)
+        case .nextDiagnostic: model.stepProblem(forward: true, panel: model.problemsPanel)
+        case .previousDiagnostic: model.stepProblem(forward: false, panel: model.problemsPanel)
         case .nextOccurrence: model.stepOccurrence(forward: true, panel: model.problemsPanel)
         case .previousOccurrence: model.stepOccurrence(forward: false, panel: model.problemsPanel)
         case .copyDiagnosticsAsText: _ = model.copyDiagnosticsAsText(panel: model.problemsPanel)
         case .revealCaretInPreview: model.revealCaretInPreview()
         case .accessibilityHelp: openWindow(id: AccessibilityHelpView.windowID)
         case .commandPalette: model.commandPaletteShown.toggle()
+        case .toggleProject: model.toggleSidebar(.project) // WorkspaceSplit.swift
+        case .toggleOutline: model.toggleSidebar(.outline)
+        case .togglePreview: model.togglePreview()
+        case .toggleDarkPreview: model.darkPreview.toggle()
         case .toggleProblems: model.problemsVisible.toggle()
         case .toggleCaptures: model.captureInboxVisible.toggle() // CaptureInbox.swift
         case .toggleVimKeybindings: EditorPreferences.shared.vimKeybindings.toggle() // VimMode.swift
@@ -563,7 +569,7 @@ extension PaletteEntry {
     }
 }
 
-/// A shortcut spelling drawn as a key cap ("⌘⇧P", "Esc", "File > Export PDF…").
+/// A shortcut spelling drawn as a key cap ("⌘⇧P", "Esc", "File > Export > Export PDF…").
 struct KeyCap: View {
     let text: String
     init(_ text: String) { self.text = text }

@@ -239,7 +239,7 @@ final class BridgeSession {
         var times = (relaunchTimes[child] ?? []).filter { now.timeIntervalSince($0) < 60 }
         let name = child == .bridge ? bridgeLaunch.executable.lastPathComponent : ledgerLaunch!.executable.lastPathComponent
         guard times.count < Self.maxRelaunches else {
-            let hint = "\(Self.maxRelaunches) relaunches in the last minute — Edit > Attach Capture Bridge to retry"
+            let hint = "\(Self.maxRelaunches) relaunches in the last minute — File > Captures > Turn On Conversion to retry"
             if child == .bridge {
                 status = "bridge exited (\(code)); not relaunched: \(hint)"
             } else {
@@ -300,7 +300,7 @@ final class BridgeSession {
                 client = c
                 bind(self)
             } catch {
-                status = "bridge relaunch failed: \(error.localizedDescription) — Edit > Attach Capture Bridge to retry"
+                status = "bridge relaunch failed: \(error.localizedDescription) — File > Captures > Turn On Conversion to retry"
                 note(status)
                 onChange()
                 onRelaunched(.bridge, status)
@@ -349,7 +349,7 @@ final class BridgeSession {
                     case .needsReconciliation(let id, let why), .retryLater(let id, let why): summary.append("\(id): \(why)")
                     }
                 }
-                if reconciliationIncomplete { summary.append("reconciliation incomplete; use Edit > Retry Bridge Reconciliation") }
+                if reconciliationIncomplete { summary.append("reconciliation incomplete; use File > Captures > Check Capture Connection") }
             } else if child == .bridge, ledger != nil {
                 summary.append("pending receipts not reconciled: \(ledgerError ?? ledgerStatus)")
             }
@@ -1149,7 +1149,7 @@ final class BridgeSession {
             } catch {
                 tx.lastFailure = "export to \(url.lastPathComponent) failed: \(error.localizedDescription)"
                 pendingTransaction = tx
-                status = "capture \(edit.captureId) durable; receipt withheld — \(tx.lastFailure!) (Edit > Retry Bridge Receipt)"
+                status = "capture \(edit.captureId) durable; receipt withheld — \(tx.lastFailure!) (File > Captures > Retry Capture Delivery)"
                 setCapture(edit.captureId, .applied, status)
                 onChange()
                 return false

@@ -5,7 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import FlashTeXEditorCore
 
-/// File › Export as Web Page or E-Book… (also in the command palette): the
+/// File › Export › Export as Web Page or E-Book… (also in the command palette): the
 /// paper as a file to read on a screen, written by `flashtex web` (the
 /// command line, Contents/Helpers/flashtex): text that fits the screen, an
 /// e-book, or the PDF's pages as they are. The sheet asks which, and for
@@ -214,7 +214,7 @@ extension ShellModel {
         return state
     }
 
-    /// File › Export as Web Page or E-Book…: needs a saved document.
+    /// File › Export › Export as Web Page or E-Book…: needs a saved document.
     var webExportAvailable: Bool { documentURL != nil }
 
     func exportWebPage() {

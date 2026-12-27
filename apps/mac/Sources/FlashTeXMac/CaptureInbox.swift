@@ -208,7 +208,7 @@ extension ShellModel {
     }
 
     /// `Convert` for a journaled row (a provider was added after receipt, or
-    /// auto-convert was off): the same `capture_convert` as Edit > Convert Capture.
+    /// auto-convert was off): the same `capture_convert` as File > Captures > Convert Capture.
     func convertCaptureFromInbox(_ item: CaptureInbox.Item) {
         Task { await convertCaptureForInbox(captureId: item.id) }
     }
@@ -299,7 +299,7 @@ struct CaptureInboxPanel: View {
                     .help(model.bridgeAttached && provider == nil ? "Choose what converts drawings to LaTeX in Settings › Import (⌘,)." : "")
                 if !model.bridgeAttached {
                     Button("Turn On") { model.attachDiscoveredBridge() }.controlSize(.small)
-                        .help("Converts drawings and photos to LaTeX (Edit › Attach Capture Bridge)")
+                        .help("Converts drawings and photos to LaTeX (File › Captures › Turn On Conversion)")
                         .accessibilityLabel("Turn on conversion")
                 }
                 Spacer()

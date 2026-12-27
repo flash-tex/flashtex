@@ -1,6 +1,6 @@
 import Foundation
 
-/// File › Export Accessible PDF… as pure logic: `flashtex accessible`'s
+/// File › Export › Export Accessible PDF… as pure logic: `flashtex accessible`'s
 /// command line and what it leaves for the author to do, which are findings
 /// as `Proofread` has them. Foundation only: the Mac's sheet
 /// (AccessiblePDFSheet.swift) runs the process; everything decided here is
