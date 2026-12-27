@@ -439,24 +439,25 @@ impl<M: Metrics> Builder<'_, M> {
     /// content is written in; a form's is about dvipdfmx's reference point,
     /// where the display list's is about the form's origin.
     fn carried_pattern(&mut self, name: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-        let Obj::Named(n) = self.resource(b"Pattern", name)? else {
-            return None;
+        let found = self.resource(b"Pattern", name)?;
+        let doc = &*self.doc;
+        let stream = |o: &Obj| match o {
+            Obj::Named(n) => match doc.named.get(n.as_slice()) {
+                Some(Named::Stream(d, data)) => Some((d.clone(), data)),
+                _ => None,
+            },
+            _ => None,
         };
-        let (d, cell, mesh) = match self.doc.named.get(n.as_slice())? {
-            Named::Stream(d, data) => (d.clone(), data, None),
-            Named::Obj(Obj::Dict(d)) => {
-                let mut d = d.clone();
-                let Some(Obj::Named(s)) = d.remove(b"Shading") else {
-                    return None;
-                };
-                let Named::Stream(s, data) = self.doc.named.get(s.as_slice())? else {
-                    return None;
-                };
-                let mut s = s.clone();
+        let (d, cell, mesh) = match found {
+            Obj::Dict(mut d) => {
+                let (mut s, data) = stream(&d.remove(b"Shading")?)?;
                 s.remove(b"Length");
                 (d, data, Some(self.direct(&Obj::Dict(s), 0)?))
             }
-            _ => return None,
+            o => {
+                let (d, data) = stream(&o)?;
+                (d, data, None)
+            }
         };
         let Obj::Dict(mut d) = self.direct(&Obj::Dict(d), 0)? else {
             return None;
