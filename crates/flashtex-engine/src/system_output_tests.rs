@@ -592,6 +592,18 @@ fn a_file_put_back_whole_is_read_whole() {
         write_whole(&p, back.as_bytes()).unwrap();
         record_file("INPUT", &p);
         assert_eq!(read(&p), back);
+        // removed instead, then written by a tool
+        openout(&mut g, 0, &p);
+        write(&mut g, 0, "one\ntwo\n");
+        let k = g.checkpoint().unwrap();
+        write(&mut g, 0, "three\nfour\n");
+        g.checkpoint().unwrap();
+        g.restore(k).unwrap();
+        g.abandon_pending();
+        remove_whole(&p).unwrap();
+        std::fs::write(&p, back).unwrap();
+        record_file("INPUT", &p);
+        assert_eq!(read(&p), back);
     }
 }
 

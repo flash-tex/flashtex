@@ -4335,12 +4335,8 @@ fn put_back<'a>(bs: impl Iterator<Item = &'a Baseline>) -> Result<(), String> {
         }
         let Some(bytes) = &b.bytes else {
             system::file_trace(|| format!("put back {}: removed", b.path));
-            match std::fs::remove_file(&b.path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(format!("{}: {e}", b.path));
-                }
-                _ => continue,
-            }
+            system::remove_whole(&b.path)?;
+            continue;
         };
         system::file_trace(|| format!("put back {} ({} bytes)", b.path, bytes.len()));
         system::write_whole(&b.path, bytes)?;
@@ -11592,12 +11588,7 @@ impl Session {
                 Some(c) => {
                     system::write_whole(&p, &c)?;
                 }
-                None => match std::fs::remove_file(&p) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(format!("{p}: {e}"));
-                    }
-                    _ => {}
-                },
+                None => system::remove_whole(&p)?,
             }
         }
         self.s0 = None;
@@ -11920,12 +11911,8 @@ impl Session {
                 // (a file the run it stands for found missing, `base_force`,
                 // `created_before`)
                 system::file_trace(|| format!("fixed {p}: removed"));
-                match std::fs::remove_file(p) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(format!("{p}: {e}"));
-                    }
-                    _ => continue,
-                }
+                system::remove_whole(p)?;
+                continue;
             };
             system::write_whole(p, c)?;
         }
