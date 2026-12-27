@@ -4456,11 +4456,11 @@ fn blocks_replay_the_calls_in_them_while_they_are_recorded() {
 
 #[test]
 fn blocks_around_one_that_reads_the_page_are_for_that_page() {
-    // the outer block reads nothing of the page itself. While `\m` is 1 it
-    // is given up before the inner one (`\message`), which is recorded by
-    // itself; then the outer one is recorded, the inner one replayed in it;
-    // and then the page is another line down. The inner one shows
-    // `\pagetotal`, or asks for room as needspace.sty does
+    // the outer block reads nothing of the page itself. While its first line
+    // is typed in (`\make`), only the inner one is recorded; then the outer
+    // one is, the inner one replayed in it; and then the page is another
+    // line down. The inner one shows `\pagetotal`, or asks for room as
+    // needspace.sty does
     for (tag, inner) in [
         ("total", "\\hbox{\\vrule width\\pagetotal height1pt}"),
         (
@@ -4470,20 +4470,18 @@ fn blocks_around_one_that_reads_the_page_are_for_that_page() {
     ] {
         let s = check_block(
             &format!("block-inner-page-{tag}"),
+            "",
             &format!(
-                "\\begin{{thm}}\\ifnum\\m=1 \\message{{o}}\\fi\\w\\par\n\
-                 \\begin{{inn}}\\w\\par{inner}\\par\n\\end{{inn}}\n\\w\\par\n\\end{{thm}}\n"
+                "\\vsize=200pt \\def\\inn{{\\par}}\\def\\endinn{{\\par}}\\long\\def\\pg#1{{#1\\block\\vfill\\penalty-10000 }}\\outputpenalty=-10000\n\
+                 \\long\\def\\line#1{{\\immediate\\write3{{#1}}}}\\def\\make#1{{\\immediate\\openout3=p\\relax\n\
+                 \\line{{\\string\\begin{{thm}}\\string\\def\\string\\z{{#1}}\\unexpanded{{\\w\\par}}}}\\line{{\\string\\begin{{inn}}\\unexpanded{{\\w\\par{inner}\\par}}}}\n\
+                 \\line{{\\string\\end{{inn}}}}\\line{{\\unexpanded{{\\w\\par}}}}\\line{{\\string\\end{{thm}}}}\\immediate\\closeout3 }}"
             ),
-            "\\vsize=200pt \\countdef\\m=6 \\def\\inn{\\par}\\def\\endinn{\\par}\\def\\pg#1{#1\\block\\vfill\\penalty-10000 }",
-            "\\m=1 \\pg{\\w\\par}\\pg{\\w\\par}\\pg{\\w\\par}\\pg{\\w\\par}\\pg{\\w\\par}\
-             \\m=0 \\pg{\\w\\par}\\pg{\\w\\par}\\pg{\\w\\par}\\pg{\\w\\par}\\pg{\\w\\par}\
+            "\\make1\\pg{\\w\\par}\\make2\\pg{\\w\\par}\\make3\\pg{\\w\\par}\\make4\\pg{\\w\\par}\\pg{\\w\\par}\\pg{\\w\\par}\
              \\pg{\\w\\par\\w\\par}\\pg{\\w\\par\\w\\par}\\pg{\\w\\par\\w\\par\\w\\par}\\pg{\\w\\par}\n",
         );
         assert!(stat(&s, "nested_hits") >= 1, "{tag}: {s}");
-        assert!(
-            stat(&s, "hits") > stat(&s, "nested_hits"),
-            "{tag}: {s}"
-        );
+        assert!(stat(&s, "hits") > stat(&s, "nested_hits") + 1, "{tag}: {s}");
     }
 }
 
@@ -4504,13 +4502,13 @@ fn blocks_that_read_the_page_are_for_its_maximum_depth() {
 fn blocks_with_a_destination_keep_its_rectangle_and_its_name() {
     // `fitr`'s rectangle: a replayed block's is the first of its name
     // shipped out, the page of the recorded ones thrown away
-    let pdf = "\\vsize=300pt \\pdfoutput=1 \\pdfcompresslevel=0 \\pdfobjcompresslevel=0 \\countdef\\m=6 \
-               \\output={\\showbox255 \\ifnum\\m=1 \\global\\setbox1\\box255 \\else\\shipout\\box255 \\fi}";
+    let pdf = "\\vsize=300pt \\pdfoutput=1 \\pdfcompresslevel=0 \\pdfobjcompresslevel=0 \
+               \\def\\drop{\\global\\setbox1\\box255 }\\def\\ship{\\shipout\\box255 }\\output={\\showbox255 \\out}\\let\\out\\drop\\outputpenalty=-10000 ";
     let s = check_block(
         "block-fitr",
         "\\begin{thm}\\pdfdest name{a} fitr width 11pt height 12pt depth 13pt\\w\\par\n\\end{thm}\n",
         pdf,
-        "\\m=1 \\w\\par\\block\\w\\par\\block\\w\\par\\block\\vfill\\penalty-10000 \\m=0 \\w\\par\\block\\w\\par\\vfill\\penalty-10000 \n",
+        "\\w\\par\\block\\w\\par\\block\\w\\par\\block\\vfill\\penalty-10000 \\let\\out\\ship\\w\\par\\block\\w\\par\\vfill\\penalty-10000 \n",
     );
     assert!(stat(&s, "hits") >= 2, "{s}");
     // a name a page has placed: `\pdfdest` complains where it is read and
@@ -4519,7 +4517,7 @@ fn blocks_with_a_destination_keep_its_rectangle_and_its_name() {
         "block-dest-twice",
         "\\begin{thm}\\w\\pdfdest name{a} fit\\w\\par\n\\end{thm}\n",
         pdf,
-        "\\m=1 \\w\\par\\block\\w\\par\\block\\w\\par\\block\\vfill\\penalty-10000 \\m=0 \\w\\par\\block\\vfill\\penalty-10000 \
+        "\\w\\par\\block\\w\\par\\block\\w\\par\\block\\vfill\\penalty-10000 \\let\\out\\ship\\w\\par\\block\\vfill\\penalty-10000 \
          \\w\\par\\block\\w\\par\\block\\vfill\\penalty-10000 \n",
     );
     assert!(stat(&s, "hits") >= 2, "{s}");
