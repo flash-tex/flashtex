@@ -164,7 +164,7 @@ under `Contents/Resources/texmf/…`:
 - Inline math preview on hover (`EngineV3MathHover.swift`, tests
   `EngineV3MathHoverTests`): resting the pointer over an inline formula shows
   it as already rendered on the page; nothing is rendered on the hover path.
-- Dark preview toggle in the title bar (the pages drawn dark; images keep their
+- *View › Dark Preview* (the pages drawn dark; images keep their
   pixels; exports are unaffected).
 - Stale offsets are never applied: a span is rebased through the common
   prefix/suffix of the compiled vs current text (`SourceMapping`) and refused
@@ -781,7 +781,7 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌘⇧U | Submit sample capture… (PNG/JPEG → `capture_submit` through the attached bridge) |
 | ⌘⌥G | Convert capture (`capture_convert` for the latest received capture; ⌘G / ⌘⇧G are Find Next / Previous) |
 | ⌘⇧N | Nearby Companion… (allow nearby devices, pairing code, paired devices, received captures; Return shows or resumes a pairing code, Esc cancels it or dismisses a banner, Tab walks the switch → pairing controls → Forget → Show Captures → Clear; the step indicator, status row and every transition are VoiceOver text) |
-| ⌘⇧P | Command palette (View; also the toolbar's Commands button): scope tabs for Files, Sections, Labels, Citations and every command in this table; type to filter, Tab cycles scopes, ↑/↓ choose, Return opens or runs, Esc closes |
+| ⌘⇧P | Command palette (View): scope tabs for Files, Sections, Labels, Citations and every command in this table; type to filter, Tab cycles scopes, ↑/↓ choose, Return opens or runs, Esc closes |
 | ⌘= | Zoom in preview (View; also the preview header's + button or a pinch): multiply the fit-width zoom by 1.25, up to 4x; wide pages scroll horizontally |
 | ⌘- | Zoom out preview (View; also the header's − button): divide by 1.25, down to 0.25x fit width |
 | ⌘0 | Actual size preview (View): 1 PDF point per screen point when the 0.25x…4x zoom bounds permit it |
