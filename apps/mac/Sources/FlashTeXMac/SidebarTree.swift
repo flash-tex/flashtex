@@ -163,7 +163,7 @@ struct SidebarTree: NSViewRepresentable {
         /// Reference identity is what `NSOutlineView` tracks items by.
         final class Node: NSObject {
             fileprivate(set) var row: Row
-            private(set) var children: [Node] = []
+            fileprivate(set) var children: [Node] = []
             private(set) weak var parent: Node?
             var isFolder: Bool { row.children != nil }
             /// Selecting it does nothing else, so the selection may rest on
@@ -230,9 +230,11 @@ struct SidebarTree: NSViewRepresentable {
         /// the changed rows are redrawn in place. A tab switch changed one
         /// row's accessibility label and reloaded and re-expanded the whole
         /// tree (#2779: 15-20 ms of every 180-280 ms switch on a large
-        /// project). Any change of ids or nesting reloads.
+        /// project). Rows that come or go are put in or taken out alone
+        /// (`patch`); a list that is mostly another one reloads.
         func update(_ newRows: [Row]) {
-            guard outline != nil, Self.sameShape(rows, newRows) else { return reload(newRows) }
+            guard outline != nil else { return reload(newRows) }
+            guard Self.sameShape(rows, newRows) else { return patch(newRows) }
             rows = newRows
             var changed: [Node] = []
             func walk(_ nodes: [Node], _ rows: [Row]) {
@@ -251,6 +253,66 @@ struct SidebarTree: NSViewRepresentable {
             for node in changed { outline?.reloadItem(node, reloadChildren: false) }
         }
 
+        /// Puts in, takes out and redraws only the rows that differ. Opening a
+        /// file gives its row another id: the whole tree was reloaded and every
+        /// folder opened again for it, 43-226 ms of a click in a book's tree.
+        private func patch(_ newRows: [Row]) {
+            var ids: Set<String> = [], total = 0
+            func count(_ rows: [Row]) { for row in rows { ids.insert(row.id); total += 1; count(row.children ?? []) } }
+            count(newRows)
+            guard let outline, total == ids.count, hierarchical == newRows.contains(where: { $0.children != nil }),
+                  ids.symmetricDifference(nodes.keys).count <= Self.mostPatched else { return reload(newRows) }
+            var added: [Node] = [], changed: [Node] = [], unused: [String: Node] = [:]
+            func sync(_ parent: Node?, _ rows: [Row]) {
+                func set(_ children: [Node]) { if let parent { parent.children = children } else { roots = children } }
+                let old = parent?.children ?? roots
+                let place = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($1.id, $0) })
+                // A row that stays keeps its order and stays a file or a folder.
+                var kept: [Int: Node] = [:], gone = IndexSet(), last = -1
+                for (i, node) in old.enumerated() {
+                    if let at = place[node.row.id], at > last, (rows[at].children != nil) == node.isFolder { kept[at] = node; last = at } else { gone.insert(i) }
+                }
+                if !gone.isEmpty {
+                    set(old.enumerated().filter { !gone.contains($0.offset) }.map(\.element))
+                    outline.removeItems(at: gone, inParent: parent, withAnimation: [])
+                }
+                let new = IndexSet(rows.indices.filter { kept[$0] == nil })
+                if !new.isEmpty {
+                    set(rows.enumerated().map { kept[$0] ?? Node($1, parent: parent, index: &unused) })
+                    outline.insertItems(at: new, inParent: parent, withAnimation: [])
+                }
+                let children = parent?.children ?? roots
+                added += new.map { children[$0] }
+                for (at, node) in kept {
+                    var shown = rows[at], before = node.row
+                    shown.children = nil; before.children = nil
+                    node.row = rows[at]
+                    if shown != before { changed.append(node) }
+                    if let below = rows[at].children { sync(node, below) }
+                }
+            }
+            patches += 1
+            keepingPlace {
+                rows = newRows
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0
+                    outline.beginUpdates()
+                    sync(nil, newRows)
+                    outline.endUpdates()
+                }
+                var index: [String: Node] = [:]
+                func note(_ nodes: [Node]) { for node in nodes { index[node.row.id] = node; note(node.children) } }
+                note(roots)
+                nodes = index
+                for node in added { restoreExpansion(node) }
+                for node in changed { outline.reloadItem(node, reloadChildren: false) }
+            }
+        }
+
+        /// More rows than this coming or going: a reload is as quick.
+        private static let mostPatched = 200
+        /// Updates that put in or took out single rows (tests).
+        private(set) var patches = 0
         /// Updates that redrew rows in place instead of reloading (tests).
         private(set) var inPlaceUpdates = 0
         /// Full reloads (tests).
@@ -269,6 +331,24 @@ struct SidebarTree: NSViewRepresentable {
         func reload(_ newRows: [Row]) {
             reloads += 1
             guard let outline else { return }
+            keepingPlace {
+                let wasHierarchical = hierarchical
+                rows = newRows
+                var index: [String: Node] = [:]
+                roots = newRows.map { Node($0, parent: nil, index: &index) }
+                nodes = index
+                hierarchical = newRows.contains { $0.children != nil }
+                if hierarchical != wasHierarchical { lastRevealedID = nil } // a mode switch reveals the selection again
+                outline.indentationPerLevel = hierarchical ? DS.Space.l : 0
+                outline.reloadData()
+                for root in roots { restoreExpansion(root) }
+            }
+        }
+
+        /// Changes the rows with the scroll position and the row the arrows
+        /// are on left as they are.
+        private func keepingPlace(_ change: () -> Void) {
+            guard let outline else { return }
             selectionWasInView = isInView(outline.selectedRow)
             // `reloadData` collapses every folder (the nodes are new
             // objects) and the clip view clamps to the top of the shrunken
@@ -281,19 +361,10 @@ struct SidebarTree: NSViewRepresentable {
             defer { if let clip, let keptOrigin { restoreScroll(clip, to: keptOrigin) } }
             let keptID = (outline.selectedRow >= 0 ? outline.item(atRow: outline.selectedRow) as? Node : nil)
                 .flatMap { $0.onlyTakesSelection || hasKeyboard ? $0.row.id : nil }
-            let wasHierarchical = hierarchical
-            rows = newRows
-            var index: [String: Node] = [:]
-            roots = newRows.map { Node($0, parent: nil, index: &index) }
-            nodes = index
-            hierarchical = newRows.contains { $0.children != nil }
-            if hierarchical != wasHierarchical { lastRevealedID = nil } // a mode switch reveals the selection again
-            outline.indentationPerLevel = hierarchical ? DS.Space.l : 0
             suppressExpansionCallback = true
             defer { suppressExpansionCallback = false }
             suppressSelectionCallback = true
-            outline.reloadData()
-            for root in roots { restoreExpansion(root) }
+            change()
             suppressSelectionCallback = false
             if let keptID, let node = nodes[keptID] ?? nodes[Self.openedID(keptID)] {
                 let row = outline.row(forItem: node)
