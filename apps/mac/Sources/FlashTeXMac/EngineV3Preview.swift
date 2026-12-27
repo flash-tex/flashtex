@@ -184,7 +184,8 @@ private struct PreviewV3Notice: View {
                     HStack(spacing: DS.Space.s) {
                         ProgressView().controlSize(.small)
                         TimelineView(.periodic(from: since, by: 0.5)) { ctx in
-                            Text("\(session.bundleProgressNote ?? session.environmentNote) \(Int(ctx.date.timeIntervalSince(since)))s")
+                            let seconds = Int(ctx.date.timeIntervalSince(since))
+                            Text((session.bundleProgressNote ?? session.environmentNote) + (seconds < 5 ? "" : " \(seconds) s"))
                         }
                     }
                 case .long:
