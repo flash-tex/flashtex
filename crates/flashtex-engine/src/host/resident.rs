@@ -2949,11 +2949,18 @@ impl Engine {
             // the viewport: a reopen that sends the kept pages runs no fills,
             // and an edit where the user was restarts there, not up to a
             // spacing before)
+            // (and one before the file read there was opened, for a key in it
+            // restarts before that: LaTeX asks a file's length first; and one
+            // just after the view, where the preparation of the place ends,
+            // `incr::Session::attend`)
             if let Ok((k, _)) = doc.session.s1_target(v) {
-                if k > from && k < total && !targets.contains(&k) {
-                    targets.push(k);
-                    targets.sort_unstable();
+                let near = [doc.session.page_before_file(k), Some(k), Some(v + 3)];
+                for k in near.into_iter().flatten() {
+                    if k > from && k < total && !targets.contains(&k) {
+                        targets.push(k);
+                    }
                 }
+                targets.sort_unstable();
             }
             if total > from {
                 targets.push(total);
