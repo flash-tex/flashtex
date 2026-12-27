@@ -28,7 +28,7 @@ text says so.
   level) and the slides, figures, tables and theorems of the active file with line numbers; click to jump. *Problems* shows error / warning /
   not-implemented counts; clicking one opens the panel filtered to it.
 - **Editor** (middle) with a tab per open file. Closing a tab (×) only
-  detaches the file for this session; includes are rediscovered from the entry
+  detaches the file for this session, and shows the tab beside it; includes are rediscovered from the entry
   document. The tab bar's *Project* menu lists the include tree, *Open All
   Includes*, and the file's kind.
 - **Preview** (right): the rendered pages. The window's **title bar** holds

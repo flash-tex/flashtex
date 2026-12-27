@@ -1208,6 +1208,13 @@ final class ProjectDocuments {
 
     // MARK: detach
 
+    /// The tab that shows when `path`'s closes: the one after it, else the one before.
+    private func neighbour(of path: String) -> String {
+        let paths = model.documents.map(\.path)
+        guard let i = paths.firstIndex(of: path) else { return entryPath }
+        return paths.indices.contains(i + 1) ? paths[i + 1] : i > 0 ? paths[i - 1] : entryPath
+    }
+
     /// Removes a non-entry document from the project. Unsaved edits are kept
     /// in `detachedBuffers` (never lost silently) but the detach is refused
     /// unless `discardingEdits` says so.
@@ -1218,7 +1225,7 @@ final class ProjectDocuments {
         if isDirty(path), !discardingEdits {
             return note(.refused("\(path) has unsaved edits; save or discard them before closing it"))
         }
-        if model.activePath == path, case .refused(let why) = switchDocument(to: entryPath, passive: true) {
+        if model.activePath == path, case .refused(let why) = switchDocument(to: neighbour(of: path), passive: true) {
             return note(.refused("cannot detach \(path): \(why)"))
         }
         if isDirty(path) {
