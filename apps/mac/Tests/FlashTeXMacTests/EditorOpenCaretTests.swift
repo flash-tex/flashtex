@@ -76,6 +76,40 @@ final class EditorOpenCaretTests: XCTestCase {
         XCTAssertEqual(model.caretUTF16, 0)
     }
 
+    /// A place asked for before the window's editor exists (the caret an
+    /// instant reopen puts back, a jump into a window that is opening) is
+    /// where the editor opens; an editor made again does not go back there.
+    func testAPlaceAskedForBeforeTheEditorExistsIsWhereItOpens() async throws {
+        let model = ShellModel()
+        let text = Self.document("asked")
+        model.replaceProject(entryText: text, named: "asked.tex")
+        let place = (text as NSString).range(of: "Paragraph 40")
+        model.selectInEditor(place)
+        let tv = try await hostContentView(model)
+        try await waitUntil("the caret reaches the place") { tv.selectedRange().location == place.location }
+        XCTAssertEqual(model.caretUTF16, place.location)
+
+        tv.setSelectedRange(NSRange(location: 5, length: 0))
+        window?.orderOut(nil)
+        let again = try await hostContentView(model)
+        try await turn()
+        XCTAssertNotEqual(again.selectedRange().location, place.location, "a recreated editor does not replay the last jump")
+    }
+
+    /// The first jump in a project opened after another one was jumped in.
+    func testTheFirstJumpInTheNextProjectIsTaken() async throws {
+        let model = ShellModel()
+        let tv = try await hostContentView(model)
+        for tag in ["one", "two"] {
+            let text = Self.document(tag)
+            model.replaceProject(entryText: text, named: "\(tag).tex")
+            try await waitUntil("\(tag) reaches the view") { tv.string == text }
+            let place = (text as NSString).range(of: "Paragraph 40")
+            model.selectInEditor(place)
+            try await waitUntil("the caret reaches the place in \(tag)") { tv.selectedRange().location == place.location }
+        }
+    }
+
     /// A reload of the same file (its text changed on disk) keeps the caret.
     func testAReloadOfTheSameFileKeepsTheCaret() async throws {
         let model = ShellModel()

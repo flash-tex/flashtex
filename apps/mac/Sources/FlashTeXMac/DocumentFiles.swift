@@ -798,6 +798,24 @@ final class DocumentFilesState {
         })
     }
 
+    /// `manifest(for:entry:)` without holding the main thread, for a re-read
+    /// of a project that is open already. `completion` gets the result on main.
+    func manifestInBackground(for root: URL, entry: String,
+                              completion: @escaping @MainActor (Result<ProjectFilesV1.Manifest, ProjectManifest.Failure>) -> Void) {
+        let url = root.appendingPathComponent(ProjectManifest.fileName)
+        guard case .client(let client) = acquire(for: url) else { return completion(manifest(for: root, entry: entry)) }
+        let job = BackgroundRequest<ProjectFilesV1.Manifest>(url: url, isSave: false, timeout: helperTimeout) { [weak self] outcome, _ in
+            switch outcome {
+            case .reply(let m): completion(.success(m))
+            case .failed(let f): completion(.failure(.init(f.text)))
+            case .timedOut(let t): completion(.failure(.init("no reply from the project-files helper within \(String(format: "%.1f", t)) s")))
+            }
+            self?.onSaveSettledLate?() // a watcher check parked while this was in flight runs now
+        }
+        sendInBackground(job, client: client, prepare: { ("", { ProjectFilesV1.ManifestRequest(id: $0, entry: entry) }) },
+                         late: { [weak self] result, _ in self?.lateReplies.append("manifest: \(Self.describe(result))") })
+    }
+
     /// Applies `job`'s outcome once it is due (`BackgroundJob.take`).
     private func settle(_ job: BackgroundJob, waiting: Bool) {
         guard let finish = job.take(waiting: waiting) else { return }
@@ -946,6 +964,10 @@ final class DocumentFilesState {
                 note("direct save of \(url.lastPathComponent) refused: the file is locked")
                 return .failed("\(url.lastPathComponent) is locked; unlock it in Finder (Get Info) to save")
             }
+            if replacing, SaveFailure.isReadOnly(url) {
+                note("direct save of \(url.lastPathComponent) refused: the file is read-only")
+                return .failed("the file is read-only")
+            }
             let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, replacing ? 0o600 : 0o666)
             guard fd >= 0 else { throw posixError(errno) }
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -1080,7 +1102,7 @@ extension ShellModel {
     /// Names the dirty documents for a Save/Discard prompt.
     var unsavedDocumentsDescription: String {
         let dirty = project.listing.filter(\.isDirty).map(\.path)
-        if documentURL == nil || dirty.isEmpty { return documentURL?.lastPathComponent ?? "the unsaved buffer" }
+        if documentURL == nil || dirty.isEmpty { return documentURL?.lastPathComponent ?? "the untitled document" }
         return dirty.joined(separator: ", ")
     }
 
@@ -1212,7 +1234,7 @@ extension ShellModel {
             let routes = discarding == nil ? nil : discardRecoveryRoutes
             guard adoptOpenedText(text, url: url, discarding: discarding) else { return .saveFailed }
             captureNote = "Opened \(url.lastPathComponent) (\(text.utf8.count) bytes)"
-                + (routes.map { "; discarded text kept: \($0)" } ?? (recoverableBuffer == nil ? "" : "; previous unsaved buffer kept (Edit > Restore Discarded Buffer)"))
+                + (routes.map { "; discarded text kept: \($0)" } ?? (recoverableBuffer == nil ? "" : "; the previous unsaved text is kept (Edit > Restore Discarded Buffer)"))
             // A snapshot kept by an earlier session (or an earlier discard) of
             // this file is offered, never applied: the disk text is what opened.
             files.offeredSnapshots = []
@@ -1317,9 +1339,10 @@ extension ShellModel {
     /// hashed there too; the outcome is applied on main, as `write` applies
     /// it, when it comes. Nothing when the window opened another document
     /// meanwhile. Returns whether a save was started; `completion` runs
-    /// after its outcome was applied.
+    /// after its outcome was applied. `autosave`: a failure is left to the
+    /// banner (`SaveFailureBanner`), not noted again at every typing pause.
     @discardableResult
-    func saveEntryTexInBackground(completion: @escaping @MainActor () -> Void = {}) -> Bool {
+    func saveEntryTexInBackground(autosave: Bool = false, completion: @escaping @MainActor () -> Void = {}) -> Bool {
         guard let url = documentURL, let entry = documents.first(where: { $0.path == project.entryPath }),
               !files.backgroundSaveInFlight(for: url) else { return false }
         let text = entry.text, baseline = savedText, generation = projectGeneration
@@ -1339,7 +1362,7 @@ extension ShellModel {
                 _ = applyEntrySave(again, url: url, text: text, recreated: true)
                 return
             }
-            _ = applyEntrySave(result, url: url, text: text, recreated: false)
+            _ = applyEntrySave(result, url: url, text: text, recreated: false, notesFailure: !autosave)
         }
         return true
     }
@@ -2029,7 +2052,7 @@ extension ShellModel {
     }
 
     /// What a save of the entry's `text` to `url` did (`write`, the background autosave).
-    private func applyEntrySave(_ result: DocumentFilesState.SaveResult, url: URL, text: String, recreated: Bool) -> Bool {
+    private func applyEntrySave(_ result: DocumentFilesState.SaveResult, url: URL, text: String, recreated: Bool, notesFailure: Bool = true) -> Bool {
         switch result {
         case .saved:
             let before = documentURL, entry = project.entryPath
@@ -2058,7 +2081,8 @@ extension ShellModel {
             if url == documentURL { preserveDirtyText(entryText, at: url, reason: "save refused: file changed on disk") }
             return false
         case .failed(let reason):
-            captureNote = "Save failed: \(reason)"
+            if notesFailure { captureNote = "Save failed: \(reason)" }
+            if url == documentURL { keepUnsavedText(entryText, at: url) }
             return false
         }
     }

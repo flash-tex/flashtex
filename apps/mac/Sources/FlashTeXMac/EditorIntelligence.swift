@@ -669,12 +669,18 @@ final class LineNumberGutter: NSRulerView {
         }
     }
 
+    /// Left to right: the problem dots, the line numbers, and the fold
+    /// arrows beside the text. The dot covered the arrow of a heading with a
+    /// problem, which could not be seen or clicked then.
+    static let dotColumn: CGFloat = 17
+    static let foldColumn: CGFloat = 14
+
     /// Adjusts the width to the line count and the editor font.
     func layoutIfNeeded(lineCount: Int) {
         let wanted = max(2, String(lineCount).count)
         let font = numberFont
         let digitWidth = ("8" as NSString).size(withAttributes: [.font: font]).width
-        let thickness = ceil(CGFloat(wanted) * digitWidth + 30) // marker column + padding
+        let thickness = ceil(CGFloat(wanted) * digitWidth + Self.dotColumn + Self.foldColumn)
         if wanted != digits || abs(thickness - ruleThickness) > 0.5 {
             digits = wanted
             ruleThickness = thickness
@@ -718,7 +724,7 @@ final class LineNumberGutter: NSRulerView {
         let currentAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: SyntaxTheme.gutterCurrentText]
         var line = table.line(at: chars.location)
         labelsDrawn = 0
-        let numberRight = bounds.maxX - 6
+        let numberRight = bounds.maxX - Self.foldColumn
         let inset = tv.textContainerInset
         let folds = (tv as? CompletingTextView)?.folds
         while line < table.lineCount {
@@ -781,9 +787,9 @@ final class LineNumberGutter: NSRulerView {
         }
     }
 
-    /// Disclosure triangle in the marker column: collapsed ▶ when folded, ▼ when open.
+    /// Disclosure triangle beside the text: collapsed ▶ when folded, ▼ when open.
     private func drawFoldMark(folded: Bool, midY: CGFloat) {
-        let r = NSRect(x: 3, y: midY - 4, width: 8, height: 8)
+        let r = NSRect(x: bounds.maxX - Self.foldColumn + 3, y: midY - 4, width: 8, height: 8)
         DS.NSColors.gutterGlyph.setFill()
         let path = NSBezierPath()
         if folded {
@@ -801,7 +807,7 @@ final class LineNumberGutter: NSRulerView {
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        guard p.x <= 16, let onToggleFold, let tv = textView, let lm = tv.layoutManager,
+        guard p.x >= bounds.maxX - Self.foldColumn, let onToggleFold, let tv = textView, let lm = tv.layoutManager,
               let container = tv.textContainer, let table = lineTable?() else {
             super.mouseDown(with: event); return
         }

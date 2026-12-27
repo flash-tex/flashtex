@@ -571,7 +571,7 @@ final class EngineV3Session {
             clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] e in
                 // (this window's editor only: every project window has a session)
                 if e.modifierFlags.contains(.command), let self, let w = e.window, w === self.view?.window, let tv = w.firstResponder as? NSTextView,
-                   tv.accessibilityLabel() == "LaTeX source", let v = e.window?.contentView?.hitTest(e.locationInWindow),
+                   tv.identifier == SourceEditorView.editorIdentifier, let v = e.window?.contentView?.hitTest(e.locationInWindow),
                    v === tv || v.isDescendant(of: tv) {
                     DispatchQueue.main.async { [weak self] in self?.model?.revealCaretInPreview() }
                 }
@@ -1115,7 +1115,7 @@ final class EngineV3Session {
     private func caretStorageEdited(_ storage: NSTextStorage) {
         guard storage.editedMask.contains(.editedCharacters), let model,
               let tv = storage.layoutManagers.first?.textContainers.first?.textView,
-              tv.accessibilityLabel() == "LaTeX source", let w = tv.window, w === view?.window else { return }
+              tv.identifier == SourceEditorView.editorIdentifier, let w = tv.window, w === view?.window else { return }
         caretStorage = storage
         let r = storage.editedRange, delta = storage.changeInLength, length = storage.length, path = model.activePath
         let whole = r.location == 0 && r.length == length
@@ -1164,7 +1164,7 @@ final class EngineV3Session {
         // none of which holds the text the host has.
         guard storage.editedMask.contains(.editedCharacters),
               let tv = storage.layoutManagers.first?.textContainers.first?.textView,
-              tv.accessibilityLabel() == "LaTeX source", let w = tv.window, w === view?.window else { return }
+              tv.identifier == SourceEditorView.editorIdentifier, let w = tv.window, w === view?.window else { return }
         problemHold.editor = tv
         problemHold.lastEditNs = MonotonicClock.nowNs()
         // A change of this editor's text the fast path does not send leaves
