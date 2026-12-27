@@ -13,8 +13,11 @@ public struct VersionHistory: Sendable {
         /// Milliseconds since 1970: the file's name.
         public var id: Int64
         public var bytes: Int
+        /// What a rewrite replaced: thinning never takes it, however soon
+        /// the next version came (`<id>.keep` beside its text).
+        public var pinned: Bool
         public var date: Date { Date(timeIntervalSince1970: Double(id) / 1000) }
-        public init(id: Int64, bytes: Int) { self.id = id; self.bytes = bytes }
+        public init(id: Int64, bytes: Int, pinned: Bool = false) { self.id = id; self.bytes = bytes; self.pinned = pinned }
     }
 
     public let folder: URL
@@ -44,14 +47,14 @@ public struct VersionHistory: Sendable {
     }
 
     /// The versions to delete: of those in one step the last stays (what the
-    /// text was at its end); the newest and the first ever always stay; then
+    /// text was at its end); the newest, the first ever and the pinned stay; then
     /// the oldest go until what is left fits `maxBytes`.
     public static func surplus(_ versions: [Version], now: Date, maxBytes: Int) -> [Version] {
         let all = versions.sorted { $0.id < $1.id }
         guard all.count > 1 else { return [] }
         var kept: [Version] = [], gone: [Version] = []
         for (i, v) in all.enumerated() {
-            if i > 0, i + 1 < all.count {
+            if i > 0, i + 1 < all.count, !v.pinned {
                 let step = step(age: now.timeIntervalSince1970 - Double(v.id) / 1000) * 1000
                 if v.id / step == all[i + 1].id / step { gone.append(v); continue }
             }
@@ -69,16 +72,23 @@ public struct VersionHistory: Sendable {
     // MARK: the folder
 
     private func file(_ v: Version) -> URL { folder.appendingPathComponent("\(v.id).txt") }
+    private func pin(_ v: Version) -> URL { folder.appendingPathComponent("\(v.id).keep") }
+
+    private func remove(_ v: Version) throws {
+        try FileManager.default.removeItem(at: file(v))
+        try? FileManager.default.removeItem(at: pin(v))
+    }
 
     /// Every version, the newest first. Other files in the folder are ignored.
     public func versions() -> [Version] {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { return [] }
+        let pins = Set(names.filter { $0.hasSuffix(".keep") })
         return names.compactMap { name -> Version? in
             guard name.hasSuffix(".txt"), let id = Int64(name.dropLast(4)), id > 0, "\(id).txt" == name,
                   let a = try? fm.attributesOfItem(atPath: folder.appendingPathComponent(name).path),
                   a[.type] as? FileAttributeType == .typeRegular else { return nil }
-            return Version(id: id, bytes: (a[.size] as? NSNumber)?.intValue ?? 0)
+            return Version(id: id, bytes: (a[.size] as? NSNumber)?.intValue ?? 0, pinned: pins.contains("\(id).keep"))
         }.sorted { $0.id > $1.id }
     }
 
@@ -89,15 +99,19 @@ public struct VersionHistory: Sendable {
     }
 
     /// Keeps `text`, saved at `date` in the file `path`, unless it is what
-    /// the newest version already holds; then thins the rest out. Returns
-    /// whether it was kept.
+    /// the newest version already holds; then thins the rest out. `pin`: it is
+    /// about to be replaced, and stays (`Version.pinned`). Returns whether
+    /// it was kept anew.
     @discardableResult
-    public func record(_ text: String, of path: String? = nil, at date: Date = Date()) throws -> Bool {
+    public func record(_ text: String, of path: String? = nil, at date: Date = Date(), pin: Bool = false) throws -> Bool {
         let data = Data(text.utf8)
         guard data.count <= Self.maxTextBytes else { return false }
         let fm = FileManager.default
         let before = versions()
-        if let last = before.first, last.bytes == data.count, (try? Data(contentsOf: file(last))) == data { return false }
+        if let last = before.first, last.bytes == data.count, (try? Data(contentsOf: file(last))) == data {
+            if pin, !last.pinned { try Data().write(to: self.pin(last)) }
+            return false
+        }
         // (0700 and 0600: a paper before it is out is nobody else's)
         try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         if let path {
@@ -108,7 +122,7 @@ public struct VersionHistory: Sendable {
         }
         // Later than the newest one, whatever the clock did.
         let id = max(Int64(date.timeIntervalSince1970 * 1000), (before.first?.id ?? 0) + 1)
-        let v = Version(id: id, bytes: data.count)
+        let v = Version(id: id, bytes: data.count, pinned: pin)
         let part = folder.appendingPathComponent("\(id).part")
         guard fm.createFile(atPath: part.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
             throw CocoaError(.fileWriteUnknown)
@@ -119,13 +133,14 @@ public struct VersionHistory: Sendable {
             try? fm.removeItem(at: part)
             throw error
         }
-        for old in Self.surplus([v] + before, now: date, maxBytes: maxBytes) { try? fm.removeItem(at: file(old)) }
+        if pin { try Data().write(to: self.pin(v)) }
+        for old in Self.surplus([v] + before, now: date, maxBytes: maxBytes) { try? remove(old) }
         return true
     }
 
     /// Forgets every version of this file.
     public func clear() throws {
-        for v in versions() { try FileManager.default.removeItem(at: file(v)) }
+        for v in versions() { try remove(v) }
         try? FileManager.default.removeItem(at: folder)
     }
 

@@ -52,14 +52,15 @@ final class VersionHistoryRecorder {
         VersionHistory(folder: directory.appendingPathComponent(DirtySnapshotStore.key(for: url), isDirectory: true))
     }
 
-    /// Keeps `text`, what `url` holds now.
-    func note(_ url: URL, _ text: String) {
+    /// Keeps `text`, what `url` holds now. `replacing`: it is about to be
+    /// replaced, so it stays however soon the next version comes.
+    func note(_ url: URL, _ text: String, replacing: Bool = false) {
         guard enabled else { return }
         let history = history(for: url)
         let name = url.lastPathComponent, path = url.standardizedFileURL.path
         queue.async {
             do {
-                try history.record(text, of: path)
+                try history.record(text, of: path, pin: replacing)
             } catch {
                 FlashTeXLog.write("version history: \(name) was not kept: \(error.localizedDescription)")
             }
@@ -279,7 +280,7 @@ final class VersionHistoryState {
               let plan = ProjectSearch.FileEdits.make(path: path, text: current,
                                                       edits: [.init(location: e.range.location, length: e.range.length, text: e.text)])
         else { return }
-        if let url = url(path) { VersionHistoryRecorder.shared.note(url, current) }
+        if let url = url(path) { VersionHistoryRecorder.shared.note(url, current, replacing: true) }
         let outcome = await model.applyProjectEdits([plan], actionName: "Restore Version")
         if let why = outcome.skipped.first {
             note = "Not restored: \(why)."
@@ -366,9 +367,9 @@ extension ShellModel {
 
     /// `url` now holds `text`: keep it (a save, a file opened). Not for a
     /// Live Share guest: those files are the session's own copies.
-    func noteVersion(url: URL, text: String) {
+    func noteVersion(url: URL, text: String, replacing: Bool = false) {
         guard liveShare.guest == nil else { return }
-        VersionHistoryRecorder.shared.note(url, text)
+        VersionHistoryRecorder.shared.note(url, text, replacing: replacing)
     }
 }
 

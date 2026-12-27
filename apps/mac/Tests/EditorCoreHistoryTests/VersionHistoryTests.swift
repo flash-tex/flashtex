@@ -85,6 +85,21 @@ final class VersionHistoryTests: XCTestCase {
         }
     }
 
+    /// What a rewrite replaced stays, though another version came at once.
+    func testWhatWasReplacedIsNotThinnedOut() throws {
+        let h = VersionHistory(folder: folder)
+        try h.record("first", at: t0)
+        try h.record("passing", at: t0 + 1)
+        try h.record("replaced", at: t0 + 2)
+        XCTAssertFalse(try h.record("replaced", at: t0 + 3, pin: true), "kept already; now it stays")
+        try h.record("restored", at: t0 + 4)
+        try h.record("saved", at: t0 + 5)
+        XCTAssertEqual(h.versions().compactMap { h.text($0) }, ["saved", "replaced", "first"])
+        XCTAssertEqual(h.versions().map(\.pinned), [false, true, false])
+        try h.clear()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
     func testTheOldestGoWhenThereIsNoRoom() throws {
         let h = VersionHistory(folder: folder, maxBytes: 25)
         for i in 0 ..< 5 { try h.record("version \(i)", at: t0 + Double(i) * 1000) }
