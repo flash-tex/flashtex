@@ -243,6 +243,9 @@ final class CaretFollowController {
     /// against in `noteCaretMove()`.
     @ObservationIgnored private var disarmedAtLine: Int?
     @ObservationIgnored private var disarmedAtPage: Int?
+    /// A document opened and none of its pages has come: the caret's moves
+    /// are the editor placing it, not the user.
+    @ObservationIgnored private var opening = false
 
     /// True while a follow is scheduled but has not fired.
     var hasPendingFollow: Bool { pending != nil }
@@ -251,6 +254,7 @@ final class CaretFollowController {
         switch reason {
         case .edit, .explicit:
             isArmed = true
+            opening = false
         case .recompile, .caretMove:
             guard isArmed else { skippedDisarmed += 1; return }
         }
@@ -292,7 +296,13 @@ final class CaretFollowController {
     private func settleDisarmedMove() {
         pending = nil
         guard !isArmed else { return }
-        if currentLine?() != disarmedAtLine || target?()?.page != disarmedAtPage {
+        let line = currentLine?(), page = target?()?.page
+        if opening {
+            if page == nil { disarmedAtLine = line; return }
+            opening = false
+            disarmedAtPage = page
+        }
+        if line != disarmedAtLine || page != disarmedAtPage {
             isArmed = true
             fire(.caretMove)
         } else {
@@ -304,8 +314,21 @@ final class CaretFollowController {
     /// edit again, jump to another line or page, or ask with ⌘⇧J.
     func userDidScrollPreview() {
         isArmed = false
+        opening = false
         disarmedAtLine = currentLine?()
         disarmedAtPage = target?()?.page
+        cancel()
+    }
+
+    /// A document opened: its preview stays at the top, or at the last page
+    /// read, until you edit or put the caret somewhere. Its first line may be
+    /// typeset pages in (a book's front matter), and following it there
+    /// opened a large book on page 6.
+    func documentOpened() {
+        isArmed = false
+        opening = true
+        disarmedAtLine = currentLine?()
+        disarmedAtPage = nil
         cancel()
     }
 

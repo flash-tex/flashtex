@@ -385,11 +385,6 @@ struct PreviewPane: View {
                                                     of: model.previewPageCount) ?? "")
         .onChange(of: model.previewZoom) { _, _ in hudActivity &+= 1 }
         .onChange(of: model.previewVisiblePage) { _, _ in hudActivity &+= 1 }
-        // Double-click to Fit Width (⌘9 does the same). Used to live on the
-        // now-removed zoom readout; `simultaneousGesture` so it never blocks
-        // the pages' own single-tap-to-navigate gesture underneath (owner
-        // feedback: no floating zoom % over the page).
-        .simultaneousGesture(TapGesture(count: 2).onEnded { model.previewFitWidth() })
         .sheet(isPresented: Binding(get: { model.quickFix != nil }, set: { if !$0 { model.quickFix = nil } })) {
             if let p = model.quickFix {
                 VStack(alignment: .leading, spacing: DS.Space.m) {
@@ -399,8 +394,6 @@ struct PreviewPane: View {
                     Text(p.before).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                     Text("After").font(.caption.bold())
                     Text(p.after).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                    Text("Heuristic suggestion from the explanation catalogue; applied as one undoable edit only when you choose Apply.")
-                        .font(.caption2).foregroundStyle(DS.Colors.textTertiary)
                     HStack {
                         Spacer()
                         Button("Cancel") { model.quickFix = nil }.keyboardShortcut(.cancelAction).ideSecondary()
