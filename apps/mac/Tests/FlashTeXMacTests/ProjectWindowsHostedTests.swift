@@ -101,6 +101,24 @@ final class ProjectWindowsHostedTests: XCTestCase {
 
     // MARK: windows, without a host
 
+    /// After a crash AppKit brought back Nearby Companion and Accessibility
+    /// Help, and no project window.
+    func testAWindowWithTheModifierIsNotRestored() throws {
+        func window(_ root: some View) -> NSWindow {
+            let w = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled, .closable],
+                                               backing: .buffered, defer: false)
+            w.isRestorable = true
+            w.contentView = NSHostingView(rootView: root)
+            let c = NSWindowController(window: w)
+            shown.append(c)
+            c.showWindow(nil)
+            return w
+        }
+        let plain = window(Text("plain")), kept = window(Text("help").windowNotRestored())
+        try waitUntil("the modifier's view") { !kept.isRestorable }
+        XCTAssertTrue(plain.isRestorable, "only the modifier turns it off")
+    }
+
     func testEachWindowHasItsOwnProjectAndClosingOneLeavesTheOthers() throws {
         env.set("FLASHTEX_HOST", "none")
         let windows = makeWindows()
