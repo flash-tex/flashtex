@@ -79,6 +79,8 @@ pub mod intrinsics_verify;
 pub mod iso;
 #[cfg(not(feature = "tex82"))]
 pub mod ix;
+#[cfg(unix)]
+pub mod latexminted;
 #[cfg(not(feature = "tex82"))]
 pub mod lazyflush;
 #[cfg(not(feature = "tex82"))]

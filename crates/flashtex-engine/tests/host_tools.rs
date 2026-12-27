@@ -1081,6 +1081,113 @@ fn a_latexminted_run_whose_inputs_repeat_is_replayed() {
     let _ = std::fs::remove_dir_all(&logs);
 }
 
+/// The commands minted runs for each key in a listing are run by one
+/// `latexminted` the host keeps ready (`latexminted`), each on the files of
+/// its moment, not by a new Python each; a project whose shell is off runs
+/// nothing. A stand-in laid out as TeX Live has its own logs each start of
+/// Python and each command.
+#[cfg(unix)]
+#[test]
+fn a_key_in_a_listing_starts_no_python() {
+    let python = Command::new("python3").arg("-c").arg("pass").status();
+    if tex_bin().is_none() || !python.is_ok_and(|s| s.success()) {
+        eprintln!("skipped: no TeX Live or no python3");
+        return;
+    }
+    let d = scratch("ready");
+    let bin = common::fresh_dir("flashtex-tools-ready-bin");
+    let logs = common::fresh_dir("flashtex-tools-ready-log");
+    let log = logs.join("log");
+    let package = bin.join("latexminted-0-py3-none-any.whl/latexminted");
+    std::fs::create_dir_all(&package).unwrap();
+    for m in ["batch", "clean", "highlight", "styledef"] {
+        std::fs::write(package.join(format!("command_{m}.py")), "").unwrap();
+    }
+    std::fs::write(
+        package.join("__init__.py"),
+        format!(
+            "import os, sys\n\
+             def log(w):\n    with open({:?}, 'a') as f: f.write(w + '\\n')\n\
+             log('start')\n\
+             def main():\n\
+             \x20   if sys.argv[1] == '--version': sys.exit()\n\
+             \x20   log(' '.join(sys.argv[1:]))\n\
+             \x20   out = os.environ['TEXMF_OUTPUT_DIRECTORY']\n\
+             \x20   data = open(out + '/_abc.data.minted').read().strip()\n\
+             \x20   open(out + '/_abc.highlight.minted', 'w').write('\\\\def\\\\toolsaid{{' + data + '}}')\n",
+            log.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let launcher = bin.join("latexminted.py");
+    std::fs::write(
+        &launcher,
+        "#!/usr/bin/env python3\nimport pathlib, sys\n\
+         here = pathlib.Path(__file__).resolve().parent\n\
+         sys.path.insert(0, str(next(here.glob('*.whl'))))\n\
+         from latexminted import main\nmain()\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::os::unix::fs::symlink(&launcher, bin.join("latexminted")).unwrap();
+    // (a module of the project's is not the launcher's)
+    std::fs::write(d.join("pathlib.py"), "raise SystemExit(9)\n").unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let host = start_host_env("ready", &[], &[("PATH", &path)]);
+    let mut text = "\\documentclass{article}\n\\begin{document}\nPage one.\n\\newpage\n\
+                    \\immediate\\openout9=_abc.data.minted\n\
+                    \\immediate\\write9{code}\n\
+                    \\immediate\\closeout9\n\
+                    \\immediate\\write18{latexminted highlight --timestamp 1 abc}\n\
+                    \\input{_abc.highlight.minted}\n\
+                    \\immediate\\openout8=said.txt\\immediate\\write8{\\toolsaid}\\immediate\\closeout8\n\
+                    Page two.\n\\end{document}\n"
+        .to_string();
+    std::fs::write(d.join("main.tex"), &text).unwrap();
+    let logged = |what: &str| {
+        let l = std::fs::read_to_string(&log).unwrap_or_default();
+        l.lines().filter(|l| *l == what).count()
+    };
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut code = "code".to_string();
+    for id in 1..5 {
+        let mut r = req(id, &d, "auto");
+        r.shell_escape = "on".into();
+        if id > 1 {
+            let e = Edit {
+                path: "main.tex".into(),
+                offset: (text.find(&code).unwrap() + code.len()) as u64,
+                delete: 0,
+                insert: "x".into(),
+            };
+            apply(&mut text, &e);
+            code.push('x');
+            r.edits = vec![e];
+        }
+        cycle(&mut c, &r);
+        let said = std::fs::read_to_string(d.join("out/said.txt")).unwrap();
+        assert_eq!(said.trim(), code, "compile {id}");
+    }
+    let commands = logged("highlight --timestamp 1 abc");
+    assert!(commands >= 4, "{commands} commands");
+    assert_eq!(logged("start"), 1, "starts of Python");
+    let mut r = req(9, &d, "auto");
+    r.shell_escape = "off".into();
+    cycle(&mut c, &r);
+    assert_eq!(logged("highlight --timestamp 1 abc"), commands, "shell off");
+    drop(host);
+    for d in [&d, &bin, &logs] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
 /// The stress document: two tables of contents (LaTeX opens the `.toc`
 /// twice, issue #1294), sections with labels, references and citations
 /// over a dozen pages, and a bibliography bibtex makes.
