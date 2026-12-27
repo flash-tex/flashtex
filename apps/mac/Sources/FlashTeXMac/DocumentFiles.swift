@@ -1891,15 +1891,19 @@ extension ShellModel {
         return ready
     }
 
-    /// Reloads the main file: `ask` shows what would change (nil: the banner's
-    /// Reload, which is the answer already) and the file is read once more
-    /// after it, as it may have changed again.
+    /// Reloads the main file, which closes every other tab. `ask` shows what
+    /// would change, those tabs' edits too, and the file is read once more
+    /// after it, as it may have changed again. Nil: the banner's Reload, which
+    /// is the answer for the main file only, so the others are saved first.
     func reloadInBackground(ask: ((ReloadReview) -> Bool)? = nil) async {
         guard !fileWork.isReloading else { return }
         fileWork.isReloading = true
         // An autosave due meanwhile would write over the version asked for.
         defer { fileWork.isReloading = false; autosaveWhatIsLeft() }
-        if ask == nil { cancelPendingAutosave() }
+        if ask == nil {
+            guard await saveOthersBeforeReload() else { return }
+            cancelPendingAutosave()
+        }
         guard var ready = await readForReload(), let review = prepareReload(of: ready.url, as: files.adopt(ready)) else { return }
         if let ask {
             guard ask(review) else { return }
@@ -1908,6 +1912,21 @@ extension ShellModel {
             ready = again
         }
         await confirmReload(review, dirty: hasUnsavedDocuments ? .discard : .none, ready: ready)
+    }
+
+    /// The other tabs' unsaved edits, before a reload closes them: saved or
+    /// asked about, as when a tab is closed. False: the reload is off.
+    private func saveOthersBeforeReload() async -> Bool {
+        let generation = projectGeneration, entry = project.entryPath
+        for path in documents.map(\.path) where path != entry && project.isDirty(path) {
+            let answer = await saveBeforeClosing(path, ask: Self.askBeforeClosingTab)
+            guard projectGeneration == generation else { return false }
+            if answer == nil || answer == .cancel {
+                captureNote = "\((entry as NSString).lastPathComponent) was not reloaded: \(path) has unsaved edits, and reloading closes it."
+                return false
+            }
+        }
+        return true
     }
 
     /// Reviewed reload without a modal: `prepareReload()` then `confirmReload`.
