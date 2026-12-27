@@ -322,7 +322,7 @@ private struct BridgeBar: View {
             }
             if model.latestConvertibleCapture?.state == .received {
                 Button("Convert") { model.convertLatestCapture() }.ideSecondary()
-                    .help("Turn the latest capture into LaTeX (File > Captures > Convert Capture)")
+                    .help("Turn the latest capture into LaTeX (File › Captures › Convert Capture)")
             }
         }
         .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.xxs)
@@ -605,7 +605,7 @@ struct StatusBar: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .help("Errors, warnings and commands FlashTeX does not support yet. Click to show or hide the Problems panel (⌘⇧M)")
+                .help("Errors, warnings, and what the document uses that is not supported. Click to show or hide the Problems panel (⌘⇧M)")
                 .accessibilityHint("Shows or hides the Problems panel")
             }
         }
@@ -677,7 +677,6 @@ private struct PreviewZoomStatusItem: View {
             .font(DS.Fonts.secondary)
             .controlSize(.small)
             .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
             .fixedSize()
             .help("The preview's zoom. Click to change it")
             .accessibilityLabel("Preview zoom: \(percent) percent")
@@ -882,7 +881,7 @@ struct VimStatusLine: View {
             HStack(spacing: DS.Space.m) {
                 Text(indicator)
                     .fontWeight(.semibold)
-                    .help("Vim keybindings are on (Settings, or View > Toggle Vim Keybindings ⌃⌘V)")
+                    .help("Vim keybindings are on (Settings, or View › Toggle Vim Keybindings ⌃⌘V)")
                     .accessibilityIdentifier("status.vimMode")
                 if let line = status.commandLine, !line.isEmpty {
                     Text(line).lineLimit(1).accessibilityIdentifier("status.vimCommandLine")

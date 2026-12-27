@@ -170,7 +170,7 @@ final class PerformanceAdvisor {
 struct MemoryPressureBanner: View {
 
     static let headline = "This Mac is low on memory."
-    static let detail = "Low Memory mode makes the preview use less memory, at a little speed. Change it any time in Settings > Compile."
+    static let detail = "Low Memory mode makes the preview use less memory, at a little speed. Change it any time in Settings › Compile."
 
     var body: some View {
         let advisor = PerformanceAdvisor.shared

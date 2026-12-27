@@ -267,7 +267,12 @@ struct ProofreadSheet: View {
                 switch state.phase {
                 case .idle:
                     secondary("Typesets the paper and lists what a reader or a publisher would trip over: words written twice, notes left in, figures the text never mentions, fonts that are not embedded.")
-                    buttons(state, check: "Check")
+                    HStack {
+                        Spacer()
+                        Button("Cancel") { state.close() }.keyboardShortcut(.cancelAction)
+                        Button("Check") { state.start() }.keyboardShortcut(.defaultAction)
+                            .accessibilityIdentifier(Self.identifier + ".check")
+                    }
                 case .running(let stage): running(state, stage)
                 case .done(let found): done(state, found)
                 case .failed(let why): failed(state, why)
@@ -285,10 +290,12 @@ struct ProofreadSheet: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func buttons(_ state: ProofreadState, check: String? = nil) -> some View {
+    /// The buttons once there is an answer: another run at the left, Done at
+    /// the right, as in the other File sheets.
+    private func buttons(_ state: ProofreadState, again: Bool = false) -> some View {
         HStack {
-            if let check {
-                Button(check) { state.start() }
+            if again {
+                Button("Check Again") { state.start() }
                     .accessibilityIdentifier(Self.identifier + ".check")
             }
             Spacer()
@@ -320,7 +327,7 @@ struct ProofreadSheet: View {
             }
             .frame(maxHeight: DS.Layout.sheetListMaxHeight)
             .accessibilityIdentifier(Self.identifier + ".message")
-            buttons(state, check: "Check Again")
+            buttons(state, again: true)
         }
     }
 
@@ -334,7 +341,7 @@ struct ProofreadSheet: View {
                         canGo: { state.canGo(to: $0) }, go: { state.go(to: $0) })
                 .accessibilityIdentifier(Self.identifier + ".findings")
         }
-        buttons(state, check: "Check Again")
+        buttons(state, again: true)
     }
 }
 

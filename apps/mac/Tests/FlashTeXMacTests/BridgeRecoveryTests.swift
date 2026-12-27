@@ -241,7 +241,7 @@ final class BridgeRecoveryTests: XCTestCase {
         XCTAssertEqual(model.pendingEdit, other)
         XCTAssertEqual(model.activePath, "main.tex")
         XCTAssertNil(model.bridge?.expectedApplication, "the bridge no longer waits for it")
-        XCTAssertTrue(model.captureNote?.contains("show copy.tex and choose File > Captures > Turn On Conversion") == true, model.captureNote ?? "")
+        XCTAssertTrue(model.captureNote?.contains("show copy.tex and choose File › Captures › Turn On Conversion") == true, model.captureNote ?? "")
         XCTAssertEqual(model.documents.first { $0.path == "main.tex" }?.text, "Main.\n\\input{chapter}\n")
     }
 

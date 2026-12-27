@@ -275,7 +275,7 @@ final class EditorRotorTests: XCTestCase {
         XCTAssertTrue((first.targetElement as? NSTextView) === tv, "VoiceOver moves the selection to the range on this view")
         let second = try XCTUnwrap(search.rotor(rotor, resultFor: params(current: first, forward: true)))
         XCTAssertEqual(second.targetRange, item)
-        XCTAssertEqual(second.customLabel, "Not implemented at line 6: \\mathbb is not supported in math mode",
+        XCTAssertEqual(second.customLabel, "Not supported at line 6: \\mathbb is not supported in math mode",
                        "a FlashTeX gap is spoken as such, not by its severity")
         let third = try XCTUnwrap(search.rotor(rotor, resultFor: params(current: second, forward: true)))
         XCTAssertEqual(third.targetRange, equation)

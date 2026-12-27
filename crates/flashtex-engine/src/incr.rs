@@ -8093,7 +8093,8 @@ impl Session {
         if far(self, near).is_none() {
             let fixed = self.fixed_inputs.clone();
             // (as the pass finds it, `compile_pass_once`)
-            let after_s0 = self.s1_open.is_none() && self.s0.as_ref().is_some_and(|s| s.id != near);
+            let after_s0 =
+                !self.s1_fills_pending() && self.s0.as_ref().is_some_and(|s| s.id != near);
             let alone = after_s0 && matches!(self.arm_window(edits, here, None), Ok(None));
             match self.revalidation(near, edits, here, None, &[]) {
                 Some(pr) if alone && self.trusts(&pr, &fixed) => near = pr.p2,
@@ -9986,6 +9987,9 @@ impl Session {
             && stale_command.is_none()
             && outputs_changed.is_none()
         {
+            // (no run takes the fixed inputs: what the last one wrote since it
+            // read them is a change for the passes after this, `dirty`)
+            self.fixed_inputs.clear();
             self.fixed_created.clear();
             self.stopped_base = false;
             // (the status the run kept ended with: an unchanged compile of
@@ -10182,9 +10186,14 @@ impl Session {
             }
         }
         // READ-REVALIDATE: a later restart point, if what holds this one
-        // back left nothing behind (`crate::revalidate`)
+        // back left nothing behind (`crate::revalidate`). Not while the pages
+        // before a stored S₁ are still to be filled; where the fills are
+        // skipped (a reopen that showed its kept pages) `s1_open` stays for
+        // the whole session, and every key restarted where its chapter's
+        // file is opened: page 261 for page 272 of Infinite Descent.
+        let s1_pending = self.s1_fills_pending();
         let probe =
-            if ordinary == Some(r) && patch.is_none() && !forced && !self.no_tests && !s1_open {
+            if ordinary == Some(r) && patch.is_none() && !forced && !self.no_tests && !s1_pending {
                 self.revalidation(r, &edits, &changed, bad_lookup, &[])
             } else {
                 None
@@ -12359,6 +12368,14 @@ impl Session {
                 .filter(|b| b.at >= rec.opens && !system::opened_before(rec.opens, &b.path)),
         )?;
         for (p, c) in &fixed_writes {
+            // (opened for output before `r`, like the files above: `r` may be
+            // later than the restart the list was made for (`revalidation`),
+            // past an `\include`'s `\openout`, and the read's bytes would go
+            // over those its stream wrote)
+            if system::opened_before(rec.opens, &system::out_key(p)) {
+                system::file_trace(|| format!("fixed {p}: opened for output before {r}"));
+                continue;
+            }
             // (not over another program's file, nor removing it:
             // `take_up_outside_writes`)
             if let Some(why) = system::written_by_other(p) {

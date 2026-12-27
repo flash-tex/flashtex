@@ -176,7 +176,7 @@ enum EditorDiagnostics {
     /// supported by this compiler version`, `\x is not supported in math mode`,
     /// `environment 'x' is not implemented`, `\includegraphics is unsupported`).
     /// Gaps are listed and marked, but counted apart from errors and warnings
-    /// so an all-gap document such as HW1 reads "0 errors, 30 not implemented"
+    /// so an all-gap document such as HW1 reads "0 errors, 30 not supported"
     /// instead of "24 errors". When `code` is present, `unsupported_feature` is
     /// a gap and the other issue-#76 codes are not; unknown codes and a missing
     /// `code` fall back to the message phrases (the compiler's own wording).
@@ -1209,10 +1209,10 @@ extension EditorDiagnostics {
     }
 
     /// The severity word the popover speaks: a FlashTeX gap is
-    /// "Not implemented" by the panel's rule (`isGap(code:message:)`), never
+    /// "Not supported" by the panel's rule (`isGap(code:message:)`), never
     /// a bare warning; otherwise "Error"/"Warning" as `spokenDescription`.
     static func popoverSeverityWord(for mark: Mark) -> String {
-        if mark.isGap { return "Not implemented" }
+        if mark.isGap { return "Not supported" }
         return mark.severity == .error ? "Error" : "Warning"
     }
 

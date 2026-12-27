@@ -54,17 +54,17 @@ final class EditorDiagnosticsPopoverAccessibilityTests: XCTestCase {
                        "Error: Undefined control sequence \\foo — recovery: ignored — explain: Unknown command — check the spelling")
     }
 
-    /// A FlashTeX gap is spoken as "Not implemented" by the panel's rule —
+    /// A FlashTeX gap is spoken as "Not supported" by the panel's rule —
     /// never as a bare warning — matching the caret announcement and rotor.
     func testPopoverLabelNamesGapsLikeThePanel() {
         let error = Self.marks().first { $0.severity == .error }!
         let gap = Self.marks().first { $0.isGap }!
         XCTAssertEqual(EditorDiagnostics.popoverSeverityWord(for: error), "Error")
-        XCTAssertEqual(EditorDiagnostics.popoverSeverityWord(for: gap), "Not implemented")
+        XCTAssertEqual(EditorDiagnostics.popoverSeverityWord(for: gap), "Not supported")
         XCTAssertEqual(gap.popoverAccessibilityLabel,
-                       "Not implemented: \\bar is not implemented")
+                       "Not supported: \\bar is not implemented")
         XCTAssertEqual(EditorDiagnostics.popoverAccessibility(for: gap, ordinal: 2, total: 2).label,
-                       "Not implemented 2 of 2: \\bar is not implemented")
+                       "Not supported 2 of 2: \\bar is not implemented")
     }
 
     // MARK: hint
@@ -103,7 +103,7 @@ final class EditorDiagnosticsPopoverAccessibilityTests: XCTestCase {
         let second = try? XCTUnwrap(EditorDiagnostics.popover(at: gap.nsRange.location, in: marks))
         XCTAssertEqual(second?.mark, gap)
         XCTAssertEqual(second?.accessibility.label,
-                       "Not implemented 2 of 2: \\bar is not implemented")
+                       "Not supported 2 of 2: \\bar is not implemented")
         XCTAssertEqual(second?.accessibility.hint, EditorDiagnostics.popoverHint)
         XCTAssertNil(EditorDiagnostics.popover(at: 0, in: marks))
         XCTAssertNil(EditorDiagnostics.popover(at: 0, in: []), "no marks: no popover")
