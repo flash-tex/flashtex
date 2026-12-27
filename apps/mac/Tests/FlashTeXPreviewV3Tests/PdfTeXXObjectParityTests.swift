@@ -196,6 +196,37 @@ final class PdfTeXXObjectParityTests: XCTestCase {
         XCTAssertTrue(Self.diffs(mine, reference).allSatisfy { $0.pixels > 0 })
     }
 
+    /// A page whose group blends in CMYK, with a CMYK colour half see-through
+    /// over another, as Illustrator writes figures: the PDF's form blends in
+    /// the group's space, a page drawn by itself in the bitmap's.
+    func testAnIncludedPageWithAGroupInCMYK() throws {
+        let content = "0.1 0.7 0.9 0 k 5 5 50 50 re f /H gs 0.9 0.2 0.1 0.3 k 25 25 50 50 re f"
+        let group = "/Group << /S /Transparency /CS /DeviceCMYK /K false /I false >>"
+        let resources = "/Resources << /ExtGState << /H << /ca 0.5 /CA 0.5 >> >> >>"
+        var included = "%PDF-1.4\n", offsets: [Int] = []
+        let objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 80] /Contents 4 0 R \(group) \(resources) >>",
+                    "<< /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream"]
+        for (i, o) in objs.enumerated() { offsets.append(included.utf8.count); included += "\(i + 1) 0 obj\n\(o)\nendobj\n" }
+        let xref = included.utf8.count
+        included += "xref\n0 \(objs.count + 1)\n0000000000 65535 f \n" + offsets.map { String(format: "%010d 00000 n \n", $0) }.joined()
+        included += "trailer\n<< /Size \(objs.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        let url = try Self.write(Data(included.utf8), "pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let form = "/Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 80 80] /Matrix [1 0 0 1 0 0] \(group) \(resources)"
+        let reference = Self.pdf(content: Self.ops(Self.pagePlacements), xobject: (form, Data(content.utf8)))
+        let info: DL3JSON = .object(["id": .int(1), "key": .string(url.lastPathComponent), "type": .string("pdf"), "file": .string(url.path),
+                                     "page": .int(1), "page_box": .string("crop"), "width": .double(80), "height": .double(80),
+                                     "orig_x": .double(0), "orig_y": .double(0), "group": .bool(true)])
+        let image = try DL3RenderImage.load(info).get()
+        for d in Self.diffs(Self.prepared(image, Self.pagePlacements), reference) {
+            XCTAssertEqual(d.pixels, 0, "at \(d.scale)x: \(d.pixels) px differ (max Δ \(d.maxDelta))")
+        }
+        guard case .pdf(let page, let box, let matrix) = image.payload, let doc = image.document else { return XCTFail("not a PDF page") }
+        let direct = DL3RenderImage(key: "direct", payload: .pdf(page, box: box, matrix: matrix), document: doc, cost: 0, group: true)
+        XCTAssertTrue(Self.diffs(Self.prepared(direct, Self.pagePlacements), reference).allSatisfy { $0.pixels > 0 }, "the page drawn by itself")
+    }
+
     /// The repository's fixtures/preview-probes/pv-images.
     /// An included page that fills with an axial shading pattern.
     static let patternResources = "<< /Pattern << /P1 << /PatternType 2 /Matrix [1 0 0 1 0 0] /Shading << /ShadingType 2 "

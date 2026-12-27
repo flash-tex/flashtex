@@ -386,16 +386,18 @@ public final class DL3RenderImage: @unchecked Sendable {
             // with each /Matrix taken back through the placement, the same
             // pixels). The soft masks of any form's ExtGStates likewise
             // (slides' fades: beamertheme-mirage's manual, 45,755 px at 2x).
+            // A group in CMYK is blended there, for a form only (arXiv
+            // 2409.09641v4 p10: Illustrator's figure, 85,176 px at 2x).
             // So such a page is drawn as a form, from a PDF that places it
             // as this one does (`DL3PageIsland.Form`).
             let group = info["group"]?.bool ?? false
             let box = pdfBox(info, page: page)
             let rotate = Int(info["rotate"]?.int ?? Int64(page.rotationAngle))
             var form: DL3PageIsland.Form?
-            if paintsFromPageSpace(page, group: group) {
+            if (group && blendsOutsideRGB(page)) || paintsFromPageSpace(page, group: group) {
                 form = DL3PageIsland.Form(page, box: box, matrix: formMatrix(box: box, rotate: rotate), group: group)
                 guard form != nil else {
-                    return .failure(DL3Error("\(file): page \(info["page"]?.int ?? 1) paints with patterns or soft masks and cannot be copied"))
+                    return .failure(DL3Error("\(file): page \(info["page"]?.int ?? 1) has a group, patterns or soft masks and cannot be copied"))
                 }
             }
             let size = (try? FileManager.default.attributesOfItem(atPath: file)[.size] as? Int) ?? 0
@@ -404,6 +406,16 @@ public final class DL3RenderImage: @unchecked Sendable {
         default:
             return .failure(DL3Error("\(file): image type \(type) is not drawn"))
         }
+    }
+
+    /// Whether the page's /Group blends in a colour space other than RGB.
+    static func blendsOutsideRGB(_ page: CGPDFPage) -> Bool {
+        var group: CGPDFDictionaryRef?, name: UnsafePointer<CChar>?, space: CGPDFArrayRef?, profile: CGPDFStreamRef?, n: CGPDFInteger = 3
+        guard let dict = page.dictionary, CGPDFDictionaryGetDictionary(dict, "Group", &group), let group else { return false }
+        if CGPDFDictionaryGetName(group, "CS", &name), let name { return ["DeviceCMYK", "DeviceGray"].contains(String(cString: name)) }
+        guard CGPDFDictionaryGetArray(group, "CS", &space), let space, CGPDFArrayGetStream(space, 1, &profile), let profile,
+              let info = CGPDFStreamGetDictionary(profile) else { return false }
+        return CGPDFDictionaryGetInteger(info, "N", &n) && n != 3
     }
 
     /// Whether the page's resources, or those of a form XObject it draws,
