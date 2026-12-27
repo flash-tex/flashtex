@@ -11,7 +11,7 @@ import FlashTeXProtocol
 /// changes sent as byte `edits` on every keystroke (the host's preemption is
 /// the only debounce: a newer COMPILE supersedes the running one), pages
 /// replaced in place as they arrive (the edited page first), `PAGES` stale
-/// ranges shown as stale.
+/// ranges shown as stale, but for the pages that have the newest text.
 ///
 /// **One host per ShellModel, for its project.** The app has one ShellModel
 /// (an App-level `@State`, FlashTeXMacApp.swift), so today this is one host
@@ -70,7 +70,7 @@ final class EngineV3Session {
     private(set) var warningCount = 0
     /// Bumped whenever the page list or a page size changes (the view re-lays out).
     private(set) var layoutRevision = 0
-    /// Pages on screen left from an earlier compile (the status bar's "N stale").
+    /// Pages on screen that still show old text (the status bar's "N stale").
     private(set) var staleCount = 0
     /// A COMPILE is out and its DONE has not come back.
     private(set) var compiling = false {
@@ -240,7 +240,20 @@ final class EngineV3Session {
     /// Each page's size (bp), kept with `pages`: the layout reads every page's
     /// size, and a `DL3PreparedPage` copy out of `pages` retains a dozen arrays.
     @ObservationIgnored private var pageSizes: [Int: CGSize] = [:]
+    /// Pages that still show old text: dimmed, counted in the status bar and
+    /// "stale" to VoiceOver. Not the host's whole stale list, which also names
+    /// pages it has sent and a later pass may still refine (DESIGN.md §5.4).
     @ObservationIgnored private(set) var stale: Set<Int> = []
+    /// Pages that show the newest text: sent by the newest client compile, or
+    /// current in its `PAGES` or `DONE`. Its later passes and its tools'
+    /// follow-up may list them as stale, to refine them.
+    @ObservationIgnored private var newText = IndexSet()
+    /// The pages among them that were sent, not only listed as current.
+    @ObservationIgnored private var sentPages = IndexSet()
+    /// A compile ended without sending a page: what changed is not TeX's to
+    /// show yet (an edited `.bib`: the compile is `unchanged`). The run after
+    /// bibtex is the first to show it, so that its stale list counts.
+    @ObservationIgnored private var toolsShowChange = false
     @ObservationIgnored private(set) var forms: [UInt32: DL3PreparedPage] = [:]
     /// The forms of a page kept from before a `STARTED` with `keep: false`
     /// (another job, a restarted host): form ids restart with the resource
@@ -950,6 +963,7 @@ final class EngineV3Session {
         }
         log("restarting the host: \(why)")
         sentTexts = [:]; hostBytes = [:]; fastPending = []; fastAnchors = [:]; fastCheck = [:]; compiledTexts = [:]; fastSentID = [:]; caretWindows = [:]; caretWindow = nil
+        newText = IndexSet(); sentPages = IndexSet(); toolsShowChange = false
         markStale(Set(pages.keys))
         phase = .idle
         launchHost()
@@ -2227,14 +2241,14 @@ final class EngineV3Session {
     /// published on main as one assignment. `announce`: VoiceOver says the
     /// counts once published; `scanPackages`: the package scan follows.
     private func publishProblems(model: ShellModel, tex: EngineV3ProblemsPipeline.TeXInput? = nil,
-                                 announce: Bool = false, scanPackages: Bool = false) {
+                                 status: RuntimeV1.Status? = nil, announce: Bool = false, scanPackages: Bool = false) {
         problemsOwed = false
         let job = EngineV3ProblemsPipeline.Job(
             tex: tex, clearTeX: problemsClearTeX, tools: model.manifest.problemDiagnostics + toolDiagnostics, // flashtex.toml's own (#2820)
             blocked: Self.blockedReadProblems(blockedReads),
             documents: tex?.documents ?? model.documentTexts, roots: tex?.roots ?? Self.copyRoots(project?.root),
             texts: tex?.texts ?? model.problemTexts, documentOrder: model.chrome.listing.map(\.path),
-            announce: announce, scanPackages: scanPackages)
+            status: status, announce: announce, scanPackages: scanPackages)
         problemsClearTeX = false
         if problemsInFlight == 0, job.isSmall {
             applyProblems(problemsPipeline.run(job), of: job, generation: problemsGeneration, model: model)
@@ -2275,7 +2289,11 @@ final class EngineV3Session {
     private func applyProblems(_ made: ProblemsModel, of job: EngineV3ProblemsPipeline.Job, generation: Int, model: ShellModel) {
         guard generation == problemsGeneration else { return } // the session stopped since
         if logDone { log("PROBLEMS \(made.diagnostics.count) rows, \(made.groups.count) groups\(made === model.engineV3Problems ? " (unchanged)" : "")") }
-        MainThreadProbe.time("v3.problems.publish") { model.publishEngineV3Problems(made) }
+        MainThreadProbe.time("v3.problems.publish") {
+            model.publishEngineV3Problems(made)
+            // With the rows, not at the DONE: "No problems" before they are made would be a guess.
+            if let status = job.status, model.engineV3ResultStatus != status { model.engineV3ResultStatus = status }
+        }
         // VoiceOver: "2 errors, 1 warning" when the counts changed (the v2 path's announcement).
         if job.announce, model.engineV3Enabled { model.noteCompileCompletedForVoiceOver() }
         // A package or class TeX could not find: resolved from a
@@ -2313,6 +2331,7 @@ final class EngineV3Session {
         case "settled":
             if let cycle = toolsCycleID, id >= cycle { toolsCycleID = nil }
             lastSettledID = max(lastSettledID, id)
+            if id >= newestClientStartedID { toolsShowChange = false }
             if toolNote?.hasPrefix("Running ") == true { toolNote = nil }
             if j["limit"]?.bool == true { toolNote = "Bibliography and index: stopped after \(j["rounds"]?.int ?? 5) rounds." }
             problemsOwed = true // published once per drain (`flushEvents`)
@@ -2398,7 +2417,12 @@ final class EngineV3Session {
             // A newer client compile (not a tools follow-up) ends the tool cycle it superseded.
             if let id = typesettingID, j["cause"]?.string != "tools" {
                 newestClientStartedID = max(newestClientStartedID, id)
+                // (nothing is marked here: a page of the last edit is old
+                // again only where this compile's `PAGES` says so)
+                newText = IndexSet(); sentPages = IndexSet()
                 if let cycle = toolsCycleID, id > cycle { toolsCycleID = nil }
+            } else if toolsShowChange {
+                newText = sentPages
             }
             countsGeneration &+= 1; pendingWarnings = 0 // (a DONE's recount still on its way is the last run's)
             if !countsHeld { shownCounts = Counts(errors: errorCount, warnings: warningCount, firstError: firstError) }
@@ -2416,7 +2440,7 @@ final class EngineV3Session {
                 // Ids restart; the pages on screen stay (each resolved its own
                 // resources when it arrived), stale until they are sent again,
                 // and so do the stored pages of an instant reopen.
-                markStale(Set(pages.keys))
+                markStale(Set(pages.keys.filter { !newText.contains($0) }))
                 // Form ids restart too: each kept page keeps the forms it was
                 // made with, even none (a run superseded between a page and
                 // its FORM: the page draws no form, never a later run's).
@@ -2440,6 +2464,7 @@ final class EngineV3Session {
             // from the last `markStale` -- "1151 stale pages" through a whole
             // cold run while the pages on screen were current.
             if stale.remove(index) != nil, staleCount != stale.count { staleCount = stale.count }
+            newText.insert(index); sentPages.insert(index)
             pdfFallback[index] = nil
             if index >= pageCount {
                 let before = pageCount
@@ -2484,10 +2509,14 @@ final class EngineV3Session {
                 if let range = Self.pageRange(r) { newStale.formUnion(range) }
             }
             for r in j["current"]?.array ?? [] {
-                if let range = Self.pageRange(r) { stale = stale.filter { !range.contains($0) } } // O(stale), not O(range)
+                if let range = Self.pageRange(r) {
+                    stale = stale.filter { !range.contains($0) } // O(stale), not O(range)
+                    newText.insert(integersIn: range)
+                }
             }
-            // The host's "current" is about the pages it sent, never a stored one.
-            markStale(stale.union(newStale))
+            // The host's "current" is about the pages it sent, never a stored one;
+            // its "stale" also names pages a later pass may only refine.
+            markStale(stale.union(newStale.filter { !newText.contains($0) }))
         case .diag(let d) where Self.toolOrigins.contains(d.origin):
             // A tool's message: diag-v1 sends bibtex's, biber's and makeindex's as
             // DIAGs. They belong with the tool's cycle, as a DIAGNOSTIC with a
@@ -2518,6 +2547,9 @@ final class EngineV3Session {
             doneCount &+= 1
             if let after = afterNextDone { afterNextDone = nil; DispatchQueue.main.async(execute: after) }
             lastDone = j
+            // (a compile stopped for the next key has shown nothing either, but
+            // that key's compile will: only one that found nothing to typeset)
+            if sentPages.isEmpty, status != "cancelled" || j["mode"]?.string == "unchanged" { toolsShowChange = true }
             if let model, imagesRead != model.project.graphicsWatchedSet { model.project.watchGraphics(imagesRead) }
             if status == "failed", let project, !project.exists, let model {
                 compile(model: model, reason: "recover") // the copy vanished under the host
@@ -2543,6 +2575,7 @@ final class EngineV3Session {
                     // before the stop are current, the last good ones after
                     // them stay on screen, stale, until a compile sends them.
                     let kept = pageCount - n
+                    newText.remove(integersIn: n ..< pageCount); sentPages.remove(integersIn: n ..< pageCount)
                     markStale(Set(n ..< pageCount))
                     statusNote = "stopped: \(engineName) gives up here · \(n) new page\(n == 1 ? "" : "s"), \(kept) kept from the last compile · \(String(format: "%.0f", j["elapsed_ms"]?.double ?? 0)) ms"
                 } else {
@@ -2550,6 +2583,7 @@ final class EngineV3Session {
                     // marks stay as they are (never "all current").
                     if let n = made {
                         setCount(n, complete: true)
+                        newText.insert(integersIn: 0 ..< pageCount)
                         // A stored page the compile did not replace (it failed early)
                         // stays on screen, stale, until its page arrives.
                         markStale([])
@@ -2569,7 +2603,6 @@ final class EngineV3Session {
                 // The Problems line (gap B8): a compile that wrote no page, or
                 // stopped on a fatal error, keeps the last ones.
                 let failed = status == "failed" || compileFatal || (status == "error" && (j["pages"]?.int ?? 1) == 0)
-                if !holding, let model, model.engineV3ResultStatus != (failed ? .failed : nil) { model.engineV3ResultStatus = failed ? .failed : nil }
                 // A package that needs XeTeX or LuaTeX stopped it (fontspec, unicode-math,
                 // xeCJK, \RequireXeTeX): unless its mode is set, the document moves to
                 // Unicode mode, visibly (UnicodeFonts.swift; the preamble scan missed it).
@@ -2614,7 +2647,7 @@ final class EngineV3Session {
                     if holding {
                         problemHold.hold(.init(compileID: compileID, tex: tex, failed: failed, editorRevision: model.editorRevision)) { [weak self] in self?.showHeldProblems() }
                     } else {
-                        MainThreadProbe.time("v3.done.problems") { publishProblems(model: model, tex: tex, announce: true, scanPackages: compileID >= lastSentID) }
+                        MainThreadProbe.time("v3.done.problems") { publishProblems(model: model, tex: tex, status: failed ? .failed : .ok, announce: true, scanPackages: compileID >= lastSentID) }
                     }
                 }
                 MainThreadProbe.time("v3.done.fallbacks") { loadFallbacks(pdf: j["pdf"]?.string) }
@@ -2935,8 +2968,12 @@ final class EngineV3Session {
         return diags.enumerated().compactMap { i, d in
             guard d.severity != "info" else { return nil } // \show, tight/loose boxes: not problems
             guard folds[i] == nil else { return nil }
-            let headline = EngineV3DiagPresent.headline(code: d.code, message: d.message)
-            var message = recovered.contains(i) ? EngineV3ErrorPolicy.marked(headline, engine: engine) : headline
+            // (read only for TeX's undefined control sequence: its headline, and `packageHint` and `fix` below)
+            let undefined = d.code == EngineV3Fixes.undefinedCode
+            let named = undefined ? EngineV3Fixes.undefinedName(trace: d.trace.map { ($0.kind, $0.before) }) : nil
+            var message = undefined
+                ? EngineV3DiagPresent.undefinedHeadline(named ?? d.trace.first.flatMap { EngineV3DiagPresent.lastControlWord($0.before) })
+                : EngineV3DiagPresent.headline(code: d.code, message: d.message)
             var source: RuntimeV1.SourceRange?
             if let file = d.file.map(rel) {
                 if let line = d.line, let text = text(file), let lineRange = lines.range(file, text, line: line) {
@@ -3003,15 +3040,13 @@ final class EngineV3Session {
                 }
             }
             if !labels.isEmpty, let source { labels.insert(.init(source: source, text: "", primary: true), at: 0) }
-            let help = d.help.isEmpty ? nil : RuntimeV1.Diagnostic.Help(message: d.help.joined(separator: " "))
+            let help = EngineV3Explain.plainHelp(d.help, code: d.code, message: d.message).map { RuntimeV1.Diagnostic.Help(message: $0) }
             var row = RuntimeV1.Diagnostic(severity: d.severity == "error" && !recovered.contains(i) ? .error : .warning, message: message, source: source,
                                            recovery: nil, code: d.code.isEmpty ? "engine-v3" : d.code,
                                            labels: labels.isEmpty ? nil : labels, notes: notes.isEmpty ? nil : notes, help: help)
             if stopped.contains(i), let stop = EngineV3Explain.explanation(code: "tex/emergency-stop", message: "") {
                 row.notes = (row.notes ?? []) + [stop]
             }
-            // (read only for TeX's undefined control sequence: `packageHint` and `fix` below)
-            let named = d.code == EngineV3Fixes.undefinedCode ? EngineV3Fixes.undefinedName(trace: d.trace.map { ($0.kind, $0.before) }) : nil
             // A plain-language explanation and, where mechanical, a fix (EngineV3Explain.swift).
             if d.code == "latex/multiply-defined-label", labelSites == nil, let texts { labelSites = EngineV3DiagPresent.labelSites(in: texts) }
             var explained = EngineV3Explain.apply(row, code: d.code, message: d.message, texts: texts, undefinedName: named,
@@ -3022,8 +3057,9 @@ final class EngineV3Session {
             }
             // "did you mean \textbf?": the old engine's mechanical fix, only
             // where the range is the very name TeX reports (EngineV3Fixes.swift).
-            guard d.code == EngineV3Fixes.undefinedCode, let texts, explained.help?.replacement == nil else { return explained }
-            return EngineV3Fixes.fix(explained, named: named, texts: texts)
+            if undefined, let texts, explained.help?.replacement == nil { explained = EngineV3Fixes.fix(explained, named: named, texts: texts) }
+            if recovered.contains(i) { explained.message = EngineV3ErrorPolicy.marked(explained.message, engine: engine) }
+            return explained
         }
     }
 
@@ -3175,10 +3211,8 @@ final class EngineV3Session {
                 Self.onMain { show(c) }
             }
         }
-        let status: RuntimeV1.Status? = held.failed ? .failed : nil
-        if model.engineV3ResultStatus != status { model.engineV3ResultStatus = status }
         model.showProblemsOfCompiledDocuments()
-        publishProblems(model: model, tex: tex, announce: true, scanPackages: held.compileID >= lastSentID)
+        publishProblems(model: model, tex: tex, status: held.failed ? .failed : .ok, announce: true, scanPackages: held.compileID >= lastSentID)
     }
 
     /// Another project, or the session stopped: what was held is gone.
@@ -3286,7 +3320,7 @@ final class EngineV3Session {
     /// No pages (a stop, another project): none of them, nor their glyph
     /// indexes, may answer a lookup.
     private func dropPages() {
-        pages = [:]; pageSizes = [:]; stale = []; forms = [:]; heldForms = [:]; pdfFallback = [:]; pageCount = 0; fallbackCandidates = []
+        pages = [:]; pageSizes = [:]; stale = []; newText = IndexSet(); sentPages = IndexSet(); toolsShowChange = false; forms = [:]; heldForms = [:]; pdfFallback = [:]; pageCount = 0; fallbackCandidates = []
         fallbackLoad &+= 1 // a PDF still being read is not this document's
         glyphIndexes.removeAll()
     }
@@ -3331,7 +3365,7 @@ final class EngineV3Session {
         guard n != pageCount || complete else { return }
         guard complete || n > pageCount else { return }
         if complete, n < pageCount {
-            for i in n ..< pageCount { pages[i] = nil; pageSizes[i] = nil; heldForms[i] = nil; stale.remove(i); pdfFallback[i] = nil; fallbackCandidates.remove(i) }
+            for i in n ..< pageCount { pages[i] = nil; pageSizes[i] = nil; heldForms[i] = nil; stale.remove(i); newText.remove(i); sentPages.remove(i); pdfFallback[i] = nil; fallbackCandidates.remove(i) }
             glyphIndexes.removePages(from: n)
         }
         if n != pageCount { pageCount = n; layoutRevision &+= 1 }

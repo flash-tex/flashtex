@@ -32,6 +32,9 @@ final class ShellModel {
         /// Shown while the keyboard stays where it is: arrowing through the
         /// project tree or the outline (`SidebarTree.onBrowse`).
         var keepsKeyboard = false
+        /// What the fading highlight shows: where a jump went. The user's
+        /// own selection, put back, is news to nobody.
+        var highlight: NSRange? { restores ? nil : nsRange }
     }
 
     var documents: [RuntimeV1.Document] = [] {
@@ -457,8 +460,9 @@ final class ShellModel {
     /// The engine-v3 preview's last completed compile's TeX errors and
     /// warnings (EngineV3Session: `DIAGNOSTIC` messages; diag-v1 later),
     /// shown in the Problems panel and the status bar while the flag is on.
-    /// The last v3 compile's outcome for the Problems line: `.failed` when
-    /// TeX produced no pages (the previous ones are kept), else nil.
+    /// The last compile's outcome, set with its rows: `.failed` when TeX
+    /// stopped or produced no pages (the previous ones are kept), `.ok` when
+    /// it went through, nil while there is no result (`compileSummary`).
     var engineV3ResultStatus: RuntimeV1.Status? {
         didSet { if engineV3ResultStatus != oldValue { refreshToolbarMirrors() } }
     }

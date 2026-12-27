@@ -728,27 +728,43 @@ extension ProjectDocuments {
     }
 
     /// Makes the choice for a missing file and says what happened (`status`).
-    func resolveMissingInclude(_ fix: MissingIncludeFix.QuickFix, _ choice: MissingIncludeFix.Choice) async {
+    /// `documents`: the files whose references change (`fix.from` when nil).
+    func resolveMissingInclude(_ fix: MissingIncludeFix.QuickFix, _ choice: MissingIncludeFix.Choice, in documents: [String]? = nil) async {
         switch choice {
         case .create: _ = await createMissingInclude(fix.argument, from: fix.from)
-        case .use(let place): await pointReferences(from: fix.from, to: place, insteadOf: fix.path)
+        case .use(let place): await pointReferences(from: documents ?? [fix.from], to: place, insteadOf: fix.path)
         }
     }
 
-    /// Changes the references in `document` to the missing file `path` so
-    /// they name `place`: one undoable edit. No file is made or moved.
-    private func pointReferences(from document: String, to place: String, insteadOf path: String) async {
-        func refuse(_ why: String) { noteStatus("\(document) still refers to \(path): \(why)") }
+    /// Changes the references in `documents` to the missing file `path` so
+    /// they name `place`: one undoable edit each. No file is made or moved.
+    private func pointReferences(from documents: [String], to place: String, insteadOf path: String) async {
+        var changed: [String] = [], refused: [String] = []
+        for document in documents {
+            if let why = await pointReferences(in: document, to: place, insteadOf: path) {
+                refused.append("\(document) still refers to \(path): \(why)")
+            } else {
+                changed.append(document)
+            }
+        }
+        if !changed.isEmpty {
+            refused.insert("\(changed.joined(separator: ", ")) now refer\(changed.count == 1 ? "s" : "") to \(place) (⌘Z there undoes it)", at: 0)
+        }
+        noteStatus(refused.joined(separator: "; "))
+        guard !changed.isEmpty else { return }
+        if model.engineV3Enabled { model.engineV3.compileNow(model: model, reason: "files") }
+    }
+
+    /// Nil when done, else why not.
+    private func pointReferences(in document: String, to place: String, insteadOf path: String) async -> String? {
         guard let root = projectRoot, case .file(let url) = Self.rootedFile(place, under: root),
-              FileManager.default.fileExists(atPath: url.path) else { return refuse("\(place) is no longer there") }
+              FileManager.default.fileExists(atPath: url.path) else { return "\(place) is no longer there" }
         // Opened, so that the edit can be undone.
-        if !isOpen(document), case .refused(let why) = await openDocument(document) { return refuse(why) }
+        if !isOpen(document), case .refused(let why) = await openDocument(document) { return why }
         let open = model.documents.filter { $0.path == document }
         guard let edit = ReferenceRewrite.planMove(oldPath: path, newPath: place, documents: open).first,
-              let plan = edit.fileEdits(in: open, at: document) else { return refuse("the reference is no longer in the text") }
-        if let why = model.editOpenDocument(plan, actionName: "Update Reference") { return refuse(why) }
-        noteStatus("\(document) now refers to \(place) (⌘Z there undoes it)")
-        if model.engineV3Enabled { model.engineV3.compileNow(model: model, reason: "files") }
+              let plan = edit.fileEdits(in: open, at: document) else { return "the reference is no longer in the text" }
+        return model.editOpenDocument(plan, actionName: "Update Reference")
     }
 
     // MARK: rename / delete
