@@ -1777,7 +1777,7 @@ pub fn read_s0_keeping(
                     .load_chunk(c as usize, &bytes[off..off + CHUNK_BYTES]);
             }
         }
-        g.fill_scalars();
+        g.fill_scalars(crate::boxmemo::Now::Other);
         // (its version words are its writer's: `boxmemo::opened`)
         crate::boxmemo::opened(&mut g);
         let load_s = t2.elapsed().as_secs_f64();

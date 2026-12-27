@@ -2830,6 +2830,10 @@ pub struct Arena {
     /// `FLASHTEX_VERIFY_OLDCACHE` (read when the space is made): every kept
     /// chunk a convergence test uses is rewound again and compared.
     verify_old_cache: bool,
+    /// How often a kept state's token memory, meanings or names were
+    /// rewritten in place (`rewrite_span`): while it stands, a checkpoint
+    /// holds the macros it held (`boxmemo::Seen`).
+    pub macros_rewritten: u64,
 }
 
 /// The value of chunks at a few checkpoints, as `diff_branch_inner` rewound
@@ -3031,6 +3035,7 @@ impl Arena {
             regions: vec![],
             old_cache: Default::default(),
             verify_old_cache: std::env::var_os("FLASHTEX_VERIFY_OLDCACHE").is_some(),
+            macros_rewritten: 0,
         }
     }
 
@@ -3460,6 +3465,11 @@ impl Arena {
         if offs.is_empty() {
             return Ok(0);
         }
+        self.macros_rewritten += u64::from(self.regions.iter().any(|r| {
+            matches!(r.name, "mem" | "eqtb" | "hash")
+                && offs.iter().any(|&o| (r.off..r.off + r.bytes).contains(&o))
+        }));
+        let core = self.core_mut();
         let k = core
             .index_of(from)
             .ok_or_else(|| format!("{what}: checkpoint {from} is not in the live chain"))?;
