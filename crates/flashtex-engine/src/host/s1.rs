@@ -2031,7 +2031,7 @@ mod delta_tests {
             assert_eq!(looks.replace(0), n + 1, "it ends at the look");
             n += 1;
         }
-        assert_eq!(n, 6, "one look a megabyte of each");
+        assert_eq!(n, 96, "one look every 64 KB of each");
     }
 
     /// A rung file whose first word is not a header length its file can
