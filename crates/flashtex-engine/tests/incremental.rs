@@ -13729,11 +13729,50 @@ fn the_first_key_after_a_catch_up_typesets_a_few_pages() {
     }
 }
 
+/// AUX-SHIFT: a second pass with much left to typeset stays live to its end:
+/// once it jumped, it could no longer be given up for a new key, which waited
+/// for every page up to its own (`Obs::much_left`). Every sixth page from 10
+/// to 70 refers to a label that moves.
+#[test]
+fn a_second_pass_with_much_left_stays_live() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |edit: bool| {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        for p in 1..=80 {
+            s.push_str(&para(p, "lorem"));
+            s.push_str(match p {
+                10..=73 if p % 6 == 4 => "See page \\pageref{late}.\n\n",
+                77 if edit => "\\newpage\\null\n",
+                78 => "Here\\label{late}.\n\n",
+                _ => "",
+            });
+            s.push_str("\\newpage\n");
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    let dir = e.dir.join("much-left");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = Host::start_env(&e, &dir, UNTIMED);
+    for _ in 0..3 {
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(false))], "settle");
+    }
+    for (edit, what) in [(true, "a page added"), (false, "taken out")] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(edit))], what);
+        assert!(reconverged(&r).is_empty(), "{what}: it jumped: {r}");
+    }
+}
+
 /// AUX-SHIFT: a key pressed while the second pass catches up stops it, and
 /// the compile the key starts equals scratch runs: stopped at every point
-/// of the pass, before it converges and puts the new meanings into the old
-/// run's states, and after each of its barriers. The key is a letter on
-/// page 10, or takes the added page out again.
+/// of the pass before it converges and puts the new meanings into the old
+/// run's states. From then on it has little left and is not stopped
+/// (`Obs::sees_out`). The key is a letter on page 10, or takes the added
+/// page out again.
 #[test]
 fn a_key_during_the_catch_up_equals_scratch_runs() {
     let Some(e) = env() else {
@@ -13755,7 +13794,7 @@ fn a_key_during_the_catch_up_equals_scratch_runs() {
         }
         let reference = dir.with_extension("ref");
         copy_dir(&dir, &reference);
-        // (how many stops came before the pass met a barrier, and after)
+        // (how many stops came before the pass jumped, and after)
         let (mut before, mut after) = (0, 0);
         for nth in 1.. {
             let what = format!("{what}, stop {nth}");
@@ -13783,8 +13822,8 @@ fn a_key_during_the_catch_up_equals_scratch_runs() {
             copy_dir(&dir, &reference);
         }
         assert!(
-            before > 1 && after > 2,
-            "{what}: {before} stops before a barrier, {after} after"
+            before > 1 && after == 0,
+            "{what}: {before} stops before the jump, {after} after"
         );
     }
 }
@@ -13877,7 +13916,9 @@ fn every_read_of_a_changed_aux_entry_is_seen() {
         let dir = e.dir.join(format!("auxreads-{part}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut h = Host::start_env(&e, &dir, UNTIMED);
+        // (the pass jumps from the first page on, however much is left)
+        let vars = [UNTIMED, &[("FLASHTEX_AUX_JOIN_LEFT", "1000")]].concat();
+        let mut h = Host::start_env(&e, &dir, &vars);
         for _ in 0..3 {
             compile_and_check(
                 &e,
