@@ -47,7 +47,7 @@ final class EngineV3SmoothingRaceTests: XCTestCase {
         defer { window.close() }
         let view = try XCTUnwrap(pageView(pages))
         // The next compile starts: the page on screen is stale until it is sent again.
-        session.handle(.started(.object(["keep": .bool(false)])))
+        session.handle(.started(.object(["id": .int(2), "keep": .bool(false)])))
         // VoiceOver: the page label says so (the page's value is its text).
         XCTAssertTrue(view.axStale, "dimmed as stale")
         XCTAssertEqual(view.accessibilityLabel()?.hasSuffix(", stale"), true)

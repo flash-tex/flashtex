@@ -2201,6 +2201,382 @@ fn a_key_during_a_later_pass_starts_at_its_page() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A paragraph typed in the first chapter, then letters in the seventh before
+/// the pages after the paragraph are there, and back: each key's compile
+/// starts beside the letter typed, not at the paragraph (the owner's
+/// *Infinite Descent*, from page 272 to page 443: 170 pages and 8.3 s before
+/// the first letter showed). The paragraph's page keeps its new text
+/// meanwhile, no page that lacks the paragraph counts as current, and a
+/// compile that ends has taken everything up.
+#[test]
+fn a_jump_to_another_chapter_starts_beside_the_letter_typed() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    // (the output beside the project, as the Mac app has it, and in it)
+    for out in ["out", "proj/out"] {
+        jump_between_chapters(out);
+    }
+}
+
+/// What a host sent since it was last asked: `(compile, page)` for each PAGE,
+/// and each compile's DONE.
+#[derive(Default)]
+struct Sent {
+    cur: i64,
+    pages: Vec<(i64, u32)>,
+    done: BTreeMap<i64, Json>,
+    marks: Option<Json>,
+}
+
+fn jump_between_chapters(out: &str) {
+    // As many pages at most from a compile's restart to the page typed on.
+    const NEAR: i64 = 10;
+    let base = common::fresh_dir("flashtex-host-jump");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let base = std::fs::canonicalize(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join(out));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    write_book(&proj, 8);
+    let (host, scratch) = (start_host("ju"), start_host("js"));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let place = |view: &View, file: &str, p: usize| {
+        let t = std::fs::read_to_string(proj.join(file)).unwrap();
+        (p..p + 9)
+            .find_map(|p| {
+                let at = t.find(&format!("end of paragraph {p}."))?;
+                let line = t[..at].matches('\n').count() as u32 + 1;
+                Some((at as u64, page_of_line(view, line, file)?))
+            })
+            .expect("a paragraph on one page")
+    };
+    let key = |id: i64, file: &str, at: u64, insert: &str, page: u32| {
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.viewport = Some(page);
+        r.edits = vec![Edit {
+            path: file.into(),
+            offset: at,
+            delete: 0,
+            insert: insert.into(),
+        }];
+        r
+    };
+    let mut sent = Sent::default();
+    // Takes what comes until compile `id` has sent `page`, or (`None`) ended.
+    // `first`: from that page on nothing is current, and `old`, that page's
+    // text before the paragraph, is not sent.
+    let wait = |c: &mut Client,
+                view: &mut View,
+                sent: &mut Sent,
+                (id, page): (i64, Option<u32>),
+                first: Option<(u32, &Page)>| loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Started(j) => sent.cur = j.int_field("id").unwrap(),
+            Event::Font(f) => {
+                view.fonts.insert(f.id, f.key);
+            }
+            Event::Sources(s) => {
+                view.files.extend(s.files);
+                view.spans
+                    .extend(s.spans.into_iter().map(|(i, f, l)| (i, (f, l))));
+            }
+            Event::Page(p) => {
+                let i = p.index;
+                if let Some((a, old)) = first {
+                    assert!(
+                        i != a || p.items != old.items,
+                        "compile {} sent page {a} without the paragraph typed on it",
+                        sent.cur
+                    );
+                }
+                sent.pages.push((sent.cur, i));
+                view.page_fonts.insert(i, view.fonts.clone());
+                view.pages.insert(i, p);
+                if (sent.cur, Some(i)) == (id, page) {
+                    return;
+                }
+            }
+            Event::Pages(j) => {
+                if let Some((a, _)) = first {
+                    let current = j.get("current").and_then(Json::as_array).unwrap();
+                    let last = current
+                        .last()
+                        .and_then(|r| r.as_array()?.last()?.as_i64())
+                        .unwrap_or(-1);
+                    assert!(
+                        last <= a as i64
+                            && j.get("complete").and_then(Json::as_bool) == Some(false),
+                        "pages after page {a} lack the paragraph: {j}"
+                    );
+                }
+                sent.marks = Some(j);
+            }
+            Event::Done(d) => {
+                let of = d.int_field("id").unwrap();
+                sent.done.insert(of, d);
+                if of == id {
+                    return;
+                }
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    };
+    // The compile ended with every page current, and the files and pages are
+    // a from-scratch compile's.
+    let settled = |view: &mut View, sent: &Sent, id: i64, what: &str| {
+        let d = &sent.done[&id];
+        assert_eq!(d.str_field("status"), Some("ok"), "{what}: {d}");
+        let marks = sent.marks.as_ref().expect("PAGES");
+        assert_eq!(marks.int_field("id"), Some(id), "{what}: {marks}");
+        assert_eq!(
+            marks.get("complete").and_then(Json::as_bool),
+            Some(true),
+            "{what}: {marks}, {d}"
+        );
+        view.count = d.int_field("pages").unwrap() as usize;
+        let count = view.count;
+        view.pages.retain(|&i, _| (i as usize) < count);
+        // (`id`: a directory the from-scratch host has not seen)
+        let (p2, o2) = snapshot(&base, &proj, &out, &id.to_string());
+        compare_with_scratch(&scratch.1, view, &proj, &out, &p2, &o2, "main.tex", what);
+        for n in (1..=8).map(|c| format!("ch{c}.aux")) {
+            let read = |d: &Path| std::fs::read(d.join(&n)).unwrap();
+            assert!(read(&out) == read(&o2), "{what}: {n} differs");
+        }
+        let read = |d: &Path| std::fs::read(d.join("main.aux")).unwrap();
+        assert!(read(&out) == read(&o2), "{what}: main.aux differs");
+    };
+    // No compile but the last of `ids` ended, and each started near `page`.
+    let near = |sent: &Sent, ids: std::ops::Range<i64>, page: u32, what: &str| {
+        for i in ids {
+            let d = &sent.done[&i];
+            let from = d.int_field("restart_page").unwrap();
+            let n = d.int_field("typeset_pages").unwrap();
+            assert!(
+                (page as i64 - from).abs() <= NEAR && n <= 2 * NEAR,
+                "{what}: compile {i} began at page {from} and typeset {n} for page {page}: {d}"
+            );
+        }
+    };
+
+    let more = "more words and glue here. ".repeat(80) + "\n\n";
+    for (round, what) in ["back again", "and a compile without an edit"]
+        .into_iter()
+        .enumerate()
+    {
+        // The paragraph, then letters far on, each once the last one shows.
+        let (at1, a) = place(&view, "ch1.tex", 4 + round);
+        let (at7, p) = place(&view, "ch7.tex", 30);
+        let old = view.pages[&a].clone();
+        let first = Some((a, &old));
+        id += 1;
+        c.compile(&key(id, "ch1.tex", at1, &more, a)).unwrap();
+        wait(&mut c, &mut view, &mut sent, (id, Some(a)), None);
+        let from = id + 1;
+        for k in 0..6 {
+            id += 1;
+            c.compile(&key(id, "ch7.tex", at7 + k, "x", p)).unwrap();
+            wait(&mut c, &mut view, &mut sent, (id, Some(p)), first);
+        }
+        id += 1;
+        if round == 0 {
+            // A letter after the paragraph, while the pass that takes it up
+            // runs: its page first, and the text typed far on stays.
+            let at = at1 + more.len() as u64;
+            c.compile(&key(id, "ch1.tex", at, "x", a + 1)).unwrap();
+        } else {
+            c.compile(&req(id, &proj, &out, "main.tex")).unwrap();
+        }
+        wait(&mut c, &mut view, &mut sent, (id, None), None);
+        near(&sent, from..id, p, what);
+        settled(&mut view, &sent, id, what);
+    }
+
+    // A letter on the page after the paragraph's, and the first one far on,
+    // when the paragraph's run, from the chapter's start (page numbers moved
+    // in the last round), has typeset past both pages: that run lacks a
+    // letter behind it. Kept for the pages before it, it was all there was of
+    // the document, and the next compile typeset every page up to the letter
+    // far on.
+    let (at1, a) = place(&view, "ch1.tex", 28);
+    let (at2, _) = place(&view, "ch1.tex", 32);
+    let (at7, p) = place(&view, "ch7.tex", 30);
+    id += 1;
+    c.compile(&key(id, "ch1.tex", at1, &more, a)).unwrap();
+    wait(&mut c, &mut view, &mut sent, (id, Some(a + 3)), None);
+    id += 3;
+    let at2 = at2 + more.len() as u64;
+    c.compile(&key(id - 2, "ch1.tex", at2, "x", a + 1)).unwrap();
+    c.compile(&key(id - 1, "ch7.tex", at7, "x", p)).unwrap();
+    wait(&mut c, &mut view, &mut sent, (id - 1, Some(p)), None);
+    c.compile(&key(id, "ch7.tex", at7 + 1, "x", p)).unwrap();
+    wait(&mut c, &mut view, &mut sent, (id, None), None);
+    let what = "after a letter the paragraph's run lacks";
+    near(&sent, id - 1..id, p, what);
+    settled(&mut view, &sent, id, what);
+
+    // The other way: a paragraph far on, then letters in the first chapter.
+    let (at7, p) = place(&view, "ch7.tex", 20);
+    let (at1, a) = place(&view, "ch1.tex", 30);
+    id += 1;
+    c.compile(&key(id, "ch7.tex", at7, &more, p)).unwrap();
+    wait(&mut c, &mut view, &mut sent, (id, Some(p)), None);
+    let from = id + 1;
+    for k in 0..4 {
+        id += 1;
+        c.compile(&key(id, "ch1.tex", at1 + k, "x", a)).unwrap();
+        wait(&mut c, &mut view, &mut sent, (id, Some(a)), None);
+    }
+    wait(&mut c, &mut view, &mut sent, (id, None), None);
+    near(&sent, from..id, a, "typed further up");
+    settled(&mut view, &sent, id, "typed further up");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// While a paragraph typed in the first chapter waits for the pass after the
+/// one for letters typed in the seventh, an export has both, and a host that
+/// ends then leaves nothing that a reopen would take for the document.
+#[test]
+fn an_export_and_a_reopen_have_an_edit_that_still_waits() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-jump-out");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let base = std::fs::canonicalize(&base).unwrap();
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    write_book(&proj, 8);
+    let env = [("FLASHTEX_S0_CACHE", cache.to_str().unwrap())];
+    let mut host = start_host_env("jo", &env);
+    let scratch = start_host("jos");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut id = 0;
+    let settle = |c: &mut Client, id: &mut i64| {
+        let mut view = View::default();
+        for _ in 0..4 {
+            *id += 1;
+            let o = compile(c, &mut view, &req(*id, &proj, &out, "main.tex"));
+            assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+            if o.done.str_field("mode") == Some("unchanged") {
+                break;
+            }
+        }
+        view
+    };
+    let mut view = settle(&mut c, &mut id);
+    // (as the Mac app exports: a compile without an edit, and at its DONE one
+    // run on a copy of the output directory)
+    let export = |c: &mut Client, id: &mut i64| {
+        let mut pdf = None;
+        for export in [false, true] {
+            *id += 1;
+            let mut r = req(*id, &proj, &out, "main.tex");
+            r.export = export;
+            c.compile(&r).unwrap();
+            pdf = loop {
+                match c.next_event().unwrap().expect("host closed the connection") {
+                    Event::Done(d) if d.int_field("id") == Some(*id) => {
+                        assert_eq!(d.str_field("status"), Some("ok"), "{d}");
+                        break d.str_field("pdf").map(PathBuf::from);
+                    }
+                    Event::Error(e) => panic!("host error: {e}"),
+                    _ => {}
+                }
+            };
+        }
+        std::fs::read(pdf.expect("the export's PDF")).unwrap()
+    };
+    for round in 0..7 {
+        // The paragraph, and once its page shows a letter far on.
+        for (file, p, insert) in [
+            (
+                "ch1.tex",
+                4,
+                "more words and glue here. ".repeat(80) + "\n\n",
+            ),
+            ("ch7.tex", 30, "x".to_string()),
+        ] {
+            let t = std::fs::read_to_string(proj.join(file)).unwrap();
+            let (at, page) = (p + round..p + 12)
+                .find_map(|p| {
+                    let at = t.find(&format!("end of paragraph {p}."))?;
+                    let line = t[..at].matches('\n').count() as u32 + 1;
+                    Some((at as u64, page_of_line(&view, line, file)?))
+                })
+                .expect("a paragraph on one page");
+            id += 1;
+            let mut r = req(id, &proj, &out, "main.tex");
+            r.viewport = Some(page);
+            r.edits = vec![Edit {
+                path: file.into(),
+                offset: at,
+                delete: 0,
+                insert,
+            }];
+            c.compile(&r).unwrap();
+            let mut cur = 0;
+            loop {
+                match c.next_event().unwrap().expect("host closed the connection") {
+                    Event::Started(j) => cur = j.int_field("id").unwrap(),
+                    Event::Page(p) if (cur, p.index) == (id, page) => break,
+                    Event::Done(d) => assert_ne!(d.int_field("id"), Some(id), "{d}"),
+                    Event::Error(e) => panic!("host error: {e}"),
+                    _ => {}
+                }
+            }
+        }
+        // (while the first pass runs, as it ends, and in the pass after it)
+        if let Some(ms) = [0, 10, 40, 120, 300].get(round) {
+            std::thread::sleep(Duration::from_millis(*ms));
+            let waiting = export(&mut c, &mut id);
+            // (a new client: this one's view missed what came above)
+            c = Client::connect(&host.1).unwrap();
+            view = settle(&mut c, &mut id);
+            let settled = export(&mut c, &mut id);
+            if waiting != settled {
+                std::fs::write(base.join("waiting.pdf"), &waiting).unwrap();
+                std::fs::write(base.join("settled.pdf"), &settled).unwrap();
+                panic!(
+                    "round {round}: the export of a document with an edit waiting differs from \
+                     the settled one's: {}",
+                    base.display()
+                );
+            }
+        } else {
+            // (ended at once, and once the pass after the first has begun)
+            std::thread::sleep(Duration::from_millis(150 * (round as u64 - 5)));
+            drop(c);
+            drop(host);
+            host = start_host_env("jo", &env);
+            c = Client::connect(&host.1).unwrap();
+            view = settle(&mut c, &mut id);
+        }
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("j{round}"));
+        let what = format!("round {round}");
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", &what);
+    }
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Issue #2808: an undo while the edit's long run is still shipping pages.
 /// The edit (a word replaced on every page) runs, ships several pages, and
 /// is stopped by the undo, which puts the text back as the complete run
@@ -2624,6 +3000,125 @@ fn a_superseded_compile_still_sends_its_edited_page() {
         sent_superseded >= 1,
         "no compile was superseded while it ran: the protection was not exercised"
     );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// READ-REVALIDATE's comparison after the run (REVALIDATE.md §10) as a
+/// client sees it: the edited page itself prints whether the chapter is
+/// over a size, so the page sent on trust by the keystroke that crosses it
+/// shows the old text. The right page must follow before that compile's
+/// `DONE`, and what the client then holds must be a scratch compile's.
+#[test]
+fn a_page_sent_on_trust_is_sent_again_before_done() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-trust");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let chapter = |c: usize| -> String {
+        format!("\\chapter{{Chapter {c}}}\n")
+            + &(0..40)
+                .map(|i| {
+                    format!(
+                        "Chapter {c} paragraph {i} is \\late, and has enough text to fill a \
+                         few lines of the page so that the chapter ships several pages; math \
+                         $a^{i}+b$ and more words to make it long enough.\n\n"
+                    )
+                })
+                .collect::<String>()
+    };
+    let ch3 = chapter(3);
+    let doc = format!(
+        "\\documentclass[openany]{{book}}\n\\begin{{document}}\n\\def\\late{{small}}\n\
+         \\input{{ch1}}\n\\input{{ch2}}\n\
+         \\clearpage\n\
+         \\ifnum\\pdffilesize{{ch3.tex}}>{} \\gdef\\late{{large}}\\fi\\penalty0\n\
+         \\csname @@input\\endcsname ch3.tex\n\\input{{ch4}}\n\\end{{document}}\n",
+        ch3.len() + 4
+    );
+    for (name, text) in [
+        ("ch1.tex", chapter(1)),
+        ("ch2.tex", chapter(2)),
+        ("ch3.tex", ch3.clone()),
+        ("ch4.tex", chapter(4)),
+        ("main.tex", doc),
+    ] {
+        std::fs::write(proj.join(name), text).unwrap();
+    }
+    let host = start_host("trust");
+    let scratch = start_host("trusts");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    // (a paragraph late in the chapter, on one page)
+    let (at, page) = (20..40)
+        .find_map(|i| {
+            let at = ch3.find(&format!("paragraph {i} is"))? + format!("paragraph {i}").len();
+            let line = 1 + ch3[..at].matches('\n').count() as u32;
+            Some((at, page_of_line(&view, line, "ch3.tex")?))
+        })
+        .expect("a paragraph on one page");
+    // (5 letters are over the bound: keys 4 and 9 cross it, up and down)
+    let (mut held, mut corrected) = (0, 0);
+    for k in 0..12usize {
+        id += 1;
+        let mut r = req(id, &proj, &out, "main.tex");
+        let typed = !(7..12).contains(&k);
+        r.edits = vec![Edit {
+            path: "ch3.tex".into(),
+            offset: at as u64,
+            delete: u64::from(!typed),
+            insert: if typed { "x".into() } else { String::new() },
+        }];
+        r.viewport = Some(page);
+        let o = compile(&mut c, &mut view, &r);
+        let flag = |f: &str| o.done.get(f).and_then(Json::as_bool) == Some(true);
+        let sent = o.order.iter().filter(|&&p| p == page).count();
+        eprintln!(
+            "key {k}: after {}, held {}, the edited page {sent} times",
+            flag("revalidated_after"),
+            flag("revalidated")
+        );
+        assert!(
+            sent >= 1,
+            "key {k}: the edited page was not sent: {}",
+            o.done
+        );
+        if flag("revalidated_after") {
+            if flag("revalidated") {
+                held += 1;
+            } else {
+                assert!(sent >= 2, "key {k}: not sent again: {}", o.done);
+                corrected += 1;
+            }
+        }
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("t{k}"));
+        compare_with_scratch(
+            &scratch.1,
+            &view,
+            &proj,
+            &out,
+            &p2,
+            &o2,
+            "main.tex",
+            &format!("key {k}"),
+        );
+    }
+    assert!(held > 0, "no keystroke compared after its run");
+    assert!(corrected > 0, "no page sent on trust was corrected");
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -3798,6 +4293,61 @@ fn a_file_under_the_documents_directory_that_changes_is_seen() {
         drop(host);
         let _ = std::fs::remove_dir_all(&base);
     }
+}
+
+/// The project's folder is removed and made again while the host runs (a
+/// `git checkout` under `flashtex watch`): the next compile reads the new
+/// folder, with the same text or another, and its pages are a scratch
+/// compile's. While there is no folder the compile is refused, and the one
+/// after it is made again works. The host stayed in the removed folder, and
+/// every later compile gave no page (`main.tex` not found).
+#[test]
+fn a_project_folder_made_again_is_compiled() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-recreated");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    let main = "main.tex";
+    let make = |text: &str| {
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join(main), text).unwrap();
+    };
+    let text = article(4);
+    let other = text.replace("\\section{Start}", "\\section{Another start}");
+    assert_ne!(text, other);
+    make(&text);
+    std::fs::create_dir_all(&out).unwrap();
+    let (host, scratch) = (start_host("rec"), start_host("recs"));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert!(view.count >= 3, "{} pages", view.count);
+    for (id, what, text, refused) in [
+        (2, "the same text", &text, false),
+        (4, "another text", &other, false),
+        (6, "after a compile without the folder", &text, true),
+    ] {
+        std::fs::remove_dir_all(&proj).unwrap();
+        if refused {
+            c.compile(&req(id, &proj, &out, main)).unwrap();
+            loop {
+                match c.next_event().unwrap().expect("host closed the connection") {
+                    Event::Error(_) => break,
+                    Event::Done(d) => panic!("{what}: compiled: {d}"),
+                    _ => {}
+                }
+            }
+        }
+        make(text);
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("r{id}"));
+        let o = compile(&mut c, &mut view, &req(id + 1, &proj, &out, main));
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{what}: {}", o.done);
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, what);
+    }
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// A file whose name is not UTF-8 (`caf\xE9.tex`, which pdfTeX opens by
@@ -6347,6 +6897,232 @@ fn an_edited_line_converges_with_a_box_set_on_it() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane reopen-fix: a reopen from S₀ with no `viewport` (the app sends none
+/// while its view is at the first page) runs the passes its run is owed, as
+/// any compile does. A host stopped in a run's end leaves a `.toc` cut short
+/// beside the `.aux` S₀ was taken with; the reopen typeset the book with it
+/// once and ended there: the pages, the PDF and the log of a run that asks
+/// to be run again. And a reopen owed none still runs one.
+#[test]
+fn a_reopen_at_the_first_page_runs_the_passes_a_cut_toc_needs() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s0toc");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    // (S₀ alone: what a book never scrolled has stored)
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "off"),
+    ];
+    {
+        let host = start_host_env("s0toca", &env);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        for id in 1..=6 {
+            let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+            assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+            if o.done.str_field("mode") == Some("unchanged") {
+                break;
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while !stored(&cache, "s0") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = c.bye();
+    }
+    assert!(stored(&cache, "s0"), "no S0 was stored");
+    let scratch = start_host("s0tocs");
+    for tag in ["whole", "cut"] {
+        if tag == "cut" {
+            std::fs::write(out.join("main.toc"), "").unwrap();
+        }
+        let host = start_host_env("s0tocb", &env);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let o = compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
+        let ran: Vec<&str> = o
+            .done
+            .get("pass_modes")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(Json::as_str)
+            .collect();
+        let (p2, o2) = snapshot(&base, &proj, &out, tag);
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", tag);
+        eprintln!("{tag}: {}", o.done);
+        if tag == "whole" {
+            // (one run, every page once)
+            assert!(ran.len() <= 1, "{}", o.done);
+            assert_eq!(
+                o.done.int_field("typeset_pages"),
+                o.done.int_field("pages"),
+                "{}",
+                o.done
+            );
+        } else {
+            // (how many more, and from where, is the passes' own business)
+            assert!(ran.len() > 1 && ran[0] == "open", "{}", o.done);
+        }
+        let _ = c.bye();
+    }
+    let (pdf, log) = (
+        std::fs::read(out.join("main.pdf")).unwrap(),
+        std::fs::read(out.join("main.log")).unwrap(),
+    );
+    let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+    assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
+    assert!(log == log0, "the log differs from a scratch compile's");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Lane reopen-fix: a reopen from the ladder and its kept pages, with no
+/// `viewport`, is owed no pass and runs none: it typesets the pages after
+/// the last rung only (as a document of 200 pages or more, no fills).
+#[test]
+fn a_reopen_at_the_first_page_from_kept_pages_runs_one_pass() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1one");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store_env(
+        &proj,
+        &out,
+        &cache,
+        "s1onea",
+        &[("FLASHTEX_S1_LADDER", "3")],
+    );
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+        ("FLASHTEX_S1_LADDER_FILLS_BELOW", "0"),
+    ];
+    let scratch = start_host("s1ones");
+    let host = start_host_env("s1oneb", &env);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
+    eprintln!("kept pages: {}", o.done);
+    let n = o.done.int_field("s1_kept_pages").expect("kept pages shown");
+    assert_eq!(o.done.int_field("passes"), Some(1), "{}", o.done);
+    assert_eq!(
+        o.done.int_field("typeset_pages"),
+        o.done.int_field("pages").map(|p| p - n),
+        "{}",
+        o.done
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "one");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the reopen",
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Lane reopen-fix: a document closed (its host killed) while its first
+/// compile ran, in the first pass or a later one, or while an edit's did,
+/// reopens at the first page as a scratch compile has it, whatever files the
+/// stopped run left.
+#[test]
+fn a_reopen_after_closing_in_a_compile_equals_a_scratch_compile() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let scratch = start_host("clss");
+    // (the pages received before the close)
+    for (name, edited, pages) in [("first", false, 8), ("later", false, 30), ("edit", true, 1)] {
+        let base = common::fresh_dir(&format!("flashtex-host-closed-{name}"));
+        let _ = std::fs::remove_dir_all(&base);
+        let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let (main, side) = s1_doc();
+        std::fs::write(proj.join("main.tex"), &main).unwrap();
+        std::fs::write(proj.join("side.tex"), &side).unwrap();
+        let env = [("FLASHTEX_S0_CACHE", cache.to_str().unwrap())];
+        let host = start_host_env("clsa", &env);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        if edited {
+            for id in 1..=6 {
+                let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+                if o.done.str_field("mode") == Some("unchanged") {
+                    break;
+                }
+            }
+            let deadline = Instant::now() + Duration::from_secs(600);
+            while !stored(&cache, "s0") && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(stored(&cache, "s0"), "no S0 was stored");
+            let mark = "\\section{Part 8}";
+            r = req(9, &proj, &out, "main.tex");
+            r.edits = vec![Edit {
+                path: "main.tex".into(),
+                offset: (main.find(mark).unwrap() + mark.len() + 2) as u64,
+                delete: 0,
+                insert: "Enough new words to move the pages after them along. ".repeat(80),
+            }];
+        }
+        c.compile(&r).unwrap();
+        let done = edit_fuzz::receive_until(&mut c, &mut view, None, Some(pages));
+        assert!(done.is_none(), "{name}: the compile was done");
+        drop(host);
+        let text = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+        assert_eq!(text.contains("Enough new words"), edited, "{name}");
+        let host = start_host_env("clsb", &env);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let o = compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
+        eprintln!("closed, {name}: {}", o.done);
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+        let (p2, o2) = snapshot(&base, &proj, &out, "c");
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", name);
+        let (pdf, log) = (
+            std::fs::read(out.join("main.pdf")).unwrap(),
+            std::fs::read(out.join("main.log")).unwrap(),
+        );
+        let _ = c.bye();
+        drop(host);
+        let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+        assert!(
+            pdf == pdf0,
+            "{name}: the PDF differs from a scratch compile's"
+        );
+        assert!(
+            log == log0,
+            "{name}: the log differs from a scratch compile's"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // S₁: a persisted body checkpoint at the last viewed page (lane COLD-OPEN,
 // `host::s1`)
@@ -8432,15 +9208,31 @@ fn an_edit_after_a_reopen_from_an_s1_ladder_converges_at_the_next_rung() {
 
 /// The next line a host says with `what` in it.
 fn said(notes: &std::sync::mpsc::Receiver<String>, what: &str) -> String {
+    said_all(notes, &[what]).remove(0)
+}
+
+/// The next line with each of `what`, in whichever order they come: the
+/// host says some from the engine's thread and some from the writer's.
+fn said_all(notes: &std::sync::mpsc::Receiver<String>, what: &[&str]) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(900);
+    let mut lines: Vec<Option<String>> = vec![None; what.len()];
     while Instant::now() < deadline {
         match notes.recv_timeout(Duration::from_millis(200)) {
-            Ok(l) if l.contains(what) => return l,
-            Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(e) => panic!("the host ended before it said {what}: {e}"),
+            Ok(l) => {
+                for (w, line) in what.iter().zip(&mut lines) {
+                    if line.is_none() && l.contains(w) {
+                        *line = Some(l.clone());
+                    }
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(e) => panic!("the host ended before it said {what:?}, only {lines:?}: {e}"),
+        }
+        if lines.iter().all(Option::is_some) {
+            return lines.into_iter().flatten().collect();
         }
     }
-    panic!("the host never said {what}");
+    panic!("the host never said {what:?}, only {lines:?}");
 }
 
 /// A letter typed in `text`'s third part, at the S₁ tests' viewport.
@@ -8579,9 +9371,8 @@ fn an_idle_save_cut_off_anywhere_leaves_a_sound_reopen() {
                 return looks;
             }
             if finish {
-                l = said(&notes, "\"idle_save\"");
+                l = said_all(&notes, &["\"idle_save\"", "\"saved_s1\""]).remove(0);
                 assert!(l.contains("done"), "{what}: {l}");
-                said(&notes, "\"saved_s1\"");
             }
             // (the host is killed, not told to end)
             drop(host);
@@ -10493,6 +11284,183 @@ fn an_edit_after_a_fatal_compile_reads_the_toc_it_cut_short() {
     }
 }
 
+/// A provisional first pass that turns out to be the last one is marked so.
+/// A label set at the end of the document and shown in every page's head is
+/// changed; the first pass writes it to the `.aux`, and while the second one
+/// is still on page 0 the change is undone. The undo's pass reads the `.aux`
+/// as the last complete run did (it is provisional) and writes that one
+/// back: no pass is due after it, and its pages are current. They stayed
+/// stale, with `complete: false`, until the next compile. Undone once the
+/// second pass has sent pages with the other label, one more pass sends
+/// those again, and only then are they complete.
+#[test]
+fn a_provisional_pass_with_none_due_after_it_ends_complete() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-prov-none-due");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    // (the output inside the project, by the path the engine sees: beside
+    // it, the undo goes on from the stopped pass)
+    let base = std::fs::canonicalize(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join("proj/out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let mut text = String::from(
+        "\\documentclass{article}\n\\pagestyle{myheadings}\n\\markright{\\ref{last}}\n\\begin{document}\n",
+    );
+    // (page 0 takes a second or two: the time for the undo)
+    for p in 0..40 {
+        text += &format!("\\count255=0 \\loop\\ifnum\\count255<200000 \\advance\\count255 1 \\repeat Line {p}.\n\n");
+    }
+    for p in 0..60 {
+        text += &format!("Paragraph {p}: {}\n\n", "some words of prose. ".repeat(45));
+    }
+    text +=
+        "\\makeatletter\\def\\@currentlabel{first}\\makeatother\\label{last}\n\\end{document}\n";
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let label = text.find("{first}").unwrap() as u64 + 1;
+    let (host, scratch) = (start_host("pn"), start_host("pns"));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let right: HashMap<u32, [u8; 32]> = view.pages.iter().map(|(i, p)| (*i, p.hash)).collect();
+    let end = right.len() as u32 - 1;
+    assert!(end > 10, "{end} pages");
+    let key = |id: i64, delete: u64, insert: &str| {
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.edits = vec![Edit {
+            path: "main.tex".into(),
+            offset: label,
+            delete,
+            insert: insert.into(),
+        }];
+        r
+    };
+    // The page of the second pass after which the undo comes (`None`: before
+    // any).
+    for after in [None, Some(5)] {
+        let (mut came, mut seen) = (false, vec![]);
+        for _ in 0..8 {
+            let (change, undo) = (id + 1, id + 2);
+            id = undo;
+            c.compile(&key(change, 0, "x")).unwrap();
+            let mut sent = false;
+            // (the pages the stopped second pass sent)
+            let mut second = 0;
+            let mut again = false;
+            // (it was stopped in its second pass: the first wrote the `.aux`)
+            let mut in_second = false;
+            let mut cur = 0;
+            let mut status = Json::Null;
+            let done = loop {
+                match c.next_event().unwrap().expect("host closed the connection") {
+                    Event::Started(j) => cur = j.int_field("id").unwrap(),
+                    Event::Font(f) => {
+                        view.fonts.insert(f.id, f.key);
+                    }
+                    Event::Sources(s) => {
+                        view.files.extend(s.files);
+                        view.spans
+                            .extend(s.spans.into_iter().map(|(i, f, l)| (i, (f, l))));
+                    }
+                    Event::Page(p) => {
+                        let i = p.index;
+                        view.page_fonts.insert(i, view.fonts.clone());
+                        view.pages.insert(i, p);
+                        if cur == change {
+                            again |= i == 0;
+                            second += u32::from(again);
+                        }
+                        let now = match after {
+                            // the first pass's last page, and time for the second
+                            // to start
+                            None if cur == change && i == end && !again => {
+                                std::thread::sleep(std::time::Duration::from_millis(300));
+                                true
+                            }
+                            Some(n) => cur == change && again && i == n,
+                            None => false,
+                        };
+                        if now && !sent {
+                            sent = true;
+                            c.compile(&key(undo, 1, "")).unwrap();
+                        }
+                    }
+                    Event::Pages(j) => status = j,
+                    Event::Done(d) if d.int_field("id") == Some(undo) => break d,
+                    Event::Done(d) => {
+                        in_second = d.str_field("status") == Some("cancelled")
+                            && d.int_field("passes") == Some(2);
+                        // (the undo's moment did not come)
+                        if !sent {
+                            sent = true;
+                            c.compile(&key(undo, 1, "")).unwrap();
+                        }
+                    }
+                    Event::Error(e) => panic!("host error: {e}"),
+                    _ => {}
+                }
+            };
+            view.count = done.int_field("pages").unwrap_or(0) as usize;
+            let is = |j: &Json, k: &str| j.get(k).and_then(Json::as_bool) == Some(true);
+            let what = format!("undone after {second} pages of the second pass: {status}, {done}");
+            let wrong = right.iter().find(|(i, h)| view.pages[i].hash != **h);
+            assert!(
+                wrong.is_none() || !is(&status, "complete"),
+                "page {wrong:?} is a stopped run's: {what}"
+            );
+            assert!(
+                is(&status, "complete") && wrong.is_none(),
+                "stale with no pass due: {what}"
+            );
+            // the case: the undo's pass was the only one
+            let only = done.int_field("passes") == Some(1);
+            if second == 0 && only {
+                assert!(!is(&done, "provisional"), "{what}");
+            }
+            // (a save settles what was left)
+            for _ in 0..3 {
+                id += 1;
+                let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+                if o.done.str_field("mode") == Some("unchanged") {
+                    break;
+                }
+            }
+            seen.push((in_second, second, only));
+            if in_second && (second == 0) == after.is_none() && only == after.is_none() {
+                came = true;
+                break;
+            }
+        }
+        assert!(came, "{after:?}: no undo came in time: {seen:?}");
+        if after.is_none() {
+            let (p2, o2) = snapshot(&base, &proj, &out, "none-due");
+            compare_with_scratch(
+                &scratch.1,
+                &view,
+                &proj,
+                &out,
+                &p2,
+                &o2,
+                "main.tex",
+                "an undo, no pass due",
+            );
+        }
+    }
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A compile with nothing changed reports the status the kept run ended
 /// with: a document with an error is still in error, as a run from scratch
 /// says (`status`, `exit_code`). It said `ok` (edit fuzz, lane fuzz-3: the
@@ -11840,6 +12808,385 @@ fn a_cold_pass_notes_only_its_own_missing_fonts() {
     assert_eq!(o.done.str_field("mode"), Some("cold"), "{}", o.done);
     passes += o.done.int_field("passes").unwrap();
     assert_eq!(notes(), passes, "after the preamble edit: {}", o.done);
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// `ATTEND` over the socket: the first key at a place the client named
+/// restarts on its own page, also when a compile without edits came right
+/// after it (it moves nobody; the place was dropped with it) and when the
+/// client named another place just before (the newer one stops it). Every
+/// page the client holds equals a scratch compile's.
+#[test]
+fn the_first_key_at_an_attended_place_restarts_on_its_page() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-attend");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    std::fs::write(proj.join(main), article(60)).unwrap();
+    let far = [
+        ("FLASHTEX_DENSE", "1"),
+        ("FLASHTEX_FAR", "2"),
+        ("FLASHTEX_SEGMENT_S", "0"),
+    ];
+    let host = start_host_env("a", &far);
+    let scratch = start_host("b");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..5 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, main));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let text = std::fs::read_to_string(proj.join(main)).unwrap();
+    // a word of a prose line about `at` of the way down
+    let place = |at: f64| -> u64 {
+        let from = (text.len() as f64 * at) as usize;
+        let mut offset = 0;
+        for l in text.split_inclusive('\n') {
+            let prose = l.split(' ').count() > 6 && !l.starts_with('%') && !l.starts_with('\\');
+            if offset >= from && prose {
+                return (offset + 3) as u64;
+            }
+            offset += l.len();
+        }
+        panic!("no prose line after {at}");
+    };
+    let key = |c: &mut Client, view: &mut View, id: i64, offset: u64, insert: &str| {
+        let mut r = req(id, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: main.into(),
+            offset,
+            delete: u64::from(insert.is_empty()),
+            insert: insert.into(),
+        }];
+        compile(c, view, &r).done
+    };
+    for (round, at) in [0.35, 0.55, 0.75].into_iter().enumerate() {
+        // away from it, and the text as it was again
+        for insert in ["q", ""] {
+            id += 1;
+            key(&mut c, &mut view, id, place(0.02), insert);
+        }
+        if round == 2 {
+            c.attend(0, Some((main, place(0.9)))).unwrap();
+        }
+        c.attend(0, Some((main, place(at)))).unwrap();
+        if round == 1 {
+            id += 1;
+            compile(&mut c, &mut view, &req(id, &proj, &out, main));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        id += 1;
+        let done = key(&mut c, &mut view, id, place(at), "q");
+        assert_eq!(
+            done.get("restart_mid_page").and_then(Json::as_bool),
+            Some(true),
+            "round {round}: {done}"
+        );
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("a{round}"));
+        let what = format!("attended round {round}");
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+        id += 1;
+        key(&mut c, &mut view, id, place(at), "");
+    }
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// `ATTEND` during the idle save: the save gives way, the place is prepared,
+/// and the save is finished at the next idle moment. The first key at the
+/// place then starts on its page, and a reopen from the files, stored around
+/// a preparation that took new checkpoints early or late in the document,
+/// equals a scratch compile.
+#[test]
+fn an_attend_during_the_idle_save_is_prepared_and_the_save_goes_on() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1attend");
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    let scratch = start_host("s1atts");
+    for (part, key) in [(3, false), (9, false), (3, true), (9, true)] {
+        let what = format!("part {part}, key {key}");
+        for d in ["proj", "out", "s0"] {
+            let _ = std::fs::remove_dir_all(base.join(d));
+        }
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let (main, side) = s1_doc();
+        std::fs::write(proj.join("main.tex"), &main).unwrap();
+        std::fs::write(proj.join("side.tex"), &side).unwrap();
+        let place = {
+            let h = format!("\\section{{Part {part}}}\n\n");
+            (main.find(&h).unwrap() + h.len()) as u64
+        };
+        let slow = [
+            ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+            ("FLASHTEX_S1_LADDER", "3"),
+            ("FLASHTEX_SAVE_SLOW", "100"),
+            ("FLASHTEX_DENSE", "1"),
+            ("FLASHTEX_FAR", "2"),
+            ("FLASHTEX_SEGMENT_S", "0"),
+        ];
+        let (tx, notes) = std::sync::mpsc::channel();
+        let host = start_host_lines("s1atta", &slow, Some(tx));
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut id = 0;
+        s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while !std::fs::read_dir(&cache).is_ok_and(|d| {
+            d.flatten()
+                .any(|e| e.file_name().to_string_lossy().contains(".s1r"))
+        }) {
+            assert!(Instant::now() < deadline, "{what}: no rung was stored");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        c.attend(0, Some(("main.tex", place))).unwrap();
+        let l = said(&notes, "\"idle_save\"");
+        assert!(
+            l.contains("gave way"),
+            "{what}: the save was over first: {l}"
+        );
+        let l = said_all(&notes, &["\"idle_save\"", "\"saved_s1\""]).remove(0);
+        assert!(l.contains("done"), "{what}: {l}");
+        if key {
+            let mut r = req(id + 1, &proj, &out, "main.tex");
+            r.edits = vec![Edit {
+                path: "main.tex".into(),
+                offset: place + 3,
+                delete: 0,
+                insert: "q".into(),
+            }];
+            let done = compile(&mut c, &mut view, &r).done;
+            assert_eq!(
+                done.get("restart_mid_page").and_then(Json::as_bool),
+                Some(true),
+                "{what}: the place was not prepared: {done}"
+            );
+        }
+        drop(host); // (killed, not told to end)
+        let host = start_host_env("s1attb", &slow[..2]);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        let o = compile(&mut c, &mut view, &r);
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{what}: {}", o.done);
+        if !key {
+            assert!(o.done.int_field("s1_pages").is_some(), "{what}: {}", o.done);
+        }
+        // (a folder of its own for each case: a running host does not find
+        // the files of a folder removed and made again)
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("r{part}{key}"));
+        let w = format!("{what}, reopened");
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", &w);
+        let _ = c.bye();
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// (#2566) A report whose passes never settle, near main memory's end: its
+/// list of readings (a `\@starttoc` file, as a table of contents is) prints
+/// the full table when the last run's Summary was on page 1, which pushes
+/// the Summary to page 2, and one row when it was on page 2, which brings
+/// it back. The full table takes about 200,000 words more, and the word
+/// lists put the end of the run without it above an eighth of main
+/// memory's room and with it below.
+fn alternating_report(dir: &Path) {
+    let para = |i: usize| {
+        format!(
+            "Measurement {i} was repeated on three days with the same instrument, and the \
+             spread between the days was smaller than the reading error, so the values are \
+             pooled here and the pooled mean is quoted with its standard error throughout.\n\n"
+        )
+    };
+    let paras = |r: std::ops::Range<usize>| r.map(para).collect::<String>();
+    let mut table = String::new();
+    for r in 0..60 {
+        let cells: Vec<String> = (0..40)
+            .map(|c| (r * 41 + c * 7) % 1000)
+            .map(|v| format!("{}.{}", v / 10, v % 10))
+            .collect();
+        table.push_str(&format!("{}\\\\\n", cells.join("&")));
+    }
+    let mut s = format!(
+        "\\documentclass{{article}}\n\\usepackage{{graphicx}}\n\\input{{terms}}\n\\makeatletter\n\
+         \\newcommand\\l@reading[2]{{\\ifnum#2>1 \\shortreading\\else\\fullreading\\fi}}\n\
+         \\newcommand\\listofreadings{{\\@starttoc{{lor}}}}\n\\makeatother\n\
+         \\newcommand\\shortreading{{\\begin{{center}}\\resizebox{{2cm}}{{!}}{{\
+         \\begin{{tabular}}{{*{{2}}{{r}}}}1.0&2.0\\\\\\end{{tabular}}}}\\end{{center}}\n\
+         The readings are in the archive.\\par}}\n\
+         \\newcommand\\fullreading{{\\begin{{center}}\\resizebox{{4cm}}{{!}}{{\
+         \\begin{{tabular}}{{*{{40}}{{r}}}}\n{table}\\end{{tabular}}}}\\end{{center}}\n\
+         The full table of readings is printed above.\\par\n{}}}\n\
+         \\begin{{document}}\n\
+         \\begin{{titlepage}}\\centering\\Large Pooled readings of one instrument\\end{{titlepage}}\n\
+         \\section{{Readings}}\n\
+         The quick brown fox jumps over the lazy dog, and the instrument reads 0.1, 2.3, 4.5, 6.7 \
+         and 8.9 on its scale.\n\n{}\\listofreadings\n\n\
+         \\section{{Summary}}\\addcontentsline{{lor}}{{reading}}{{Summary}}\n\
+         The summary follows the readings.\n\n{}\\clearpage\n\\section{{Discussion}}\n",
+        paras(100..102),
+        paras(0..10),
+        paras(20..28),
+    );
+    for k in 0..6 {
+        let mut part = String::new();
+        for i in 30 + 195 * k..225 + 195 * k {
+            if i % 25 == 0 {
+                part.push_str(&format!("\\section{{Run {}}}\n", i / 25));
+            }
+            part.push_str(&para(i));
+        }
+        std::fs::write(dir.join(format!("part{k}.tex")), part).unwrap();
+        s.push_str(&format!("\\input{{part{k}}}\n"));
+    }
+    s.push_str("\\end{document}\n");
+    std::fs::write(dir.join("main.tex"), s).unwrap();
+    let mut terms = format!("\\def\\wordlist{{{}}}\n", "t".repeat(10_000));
+    for i in 0..383 {
+        terms.push_str(&format!(
+            "\\expandafter\\edef\\csname list{i}\\endcsname{{\\wordlist}}\n"
+        ));
+    }
+    std::fs::write(dir.join("terms.tex"), terms).unwrap();
+}
+
+/// (#2566) [`alternating_report`] in the app's host, opened after pdfTeX
+/// ran it: the second pass converges with a debt near main memory's end, so
+/// the compile is made again from the format, and so does that compile's.
+/// The host stops there (it once asked for another compile each time and
+/// never answered): `DONE` comes, after no more passes than any compile
+/// has; the `.aux` and the list are those TeX Live's own pdfTeX leaves
+/// after as many runs, and the pages a scratch compile's; and the host is
+/// then idle. The same after a letter typed in a late chapter.
+#[test]
+fn passes_that_alternate_near_main_memorys_end_stop_in_the_host() {
+    let Some(tl) = find_texlive_bin() else {
+        common::no_texlive();
+        return;
+    };
+    let base = common::fresh_dir("flashtex-host-alternate");
+    let proj = base.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    alternating_report(&proj);
+    let pdflatex = |dir: &Path, runs: usize| {
+        for _ in 0..runs {
+            let st = Command::new(tl.join("pdflatex"))
+                .args(["-interaction=nonstopmode", "main.tex"])
+                .current_dir(dir)
+                .env("SOURCE_DATE_EPOCH", "0")
+                .env("FORCE_SOURCE_DATE", "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(st.success(), "pdflatex in {}: {st}", dir.display());
+        }
+    };
+    // (the list says page 2 now: the next run prints one row)
+    pdflatex(&proj, 2);
+    let host = start_host("alternate");
+    let pid = host.0.id().to_string();
+    let cpu_s = || -> f64 {
+        let o = Command::new("ps")
+            .args(["-o", "time=", "-p", &pid])
+            .output()
+            .unwrap();
+        let t = String::from_utf8(o.stdout).unwrap();
+        t.trim()
+            .split([':', '-'])
+            .fold(0.0, |a, x| a * 60.0 + x.parse::<f64>().unwrap())
+    };
+    // (a host that never answers fails the test: `next_event` finds the
+    // connection closed)
+    let (answered, wait) = std::sync::mpsc::channel::<()>();
+    let killer = pid.clone();
+    std::thread::spawn(move || {
+        if wait.recv_timeout(Duration::from_secs(600)).is_err() {
+            let _ = Command::new("kill").args(["-KILL", &killer]).status();
+        }
+    });
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    for id in 1..=2 {
+        let mut r = req(id, &proj, &proj, "main.tex");
+        if id == 2 {
+            let part = std::fs::read_to_string(proj.join("part4.tex")).unwrap();
+            r.edits = vec![Edit {
+                path: "part4.tex".into(),
+                offset: part.find("instrument").unwrap() as u64,
+                delete: 1,
+                insert: "j".into(),
+            }];
+        }
+        let theirs = base.join(format!("pdftex{id}"));
+        copy_dir(&proj, &theirs);
+        if let Some(e) = r.edits.first() {
+            let f = theirs.join(&e.path);
+            let mut t = std::fs::read(&f).unwrap();
+            let at = e.offset as usize;
+            t.splice(at..at + 1, e.insert.bytes());
+            std::fs::write(f, t).unwrap();
+        }
+        let o = compile(&mut c, &mut view, &r);
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+        // (two a compile: the second leaves the files the first read)
+        assert_eq!(o.done.int_field("passes"), Some(2), "{}", o.done);
+        if id == 1 {
+            assert_eq!(o.done.str_field("mode"), Some("cold"), "{}", o.done);
+        }
+        // as many runs of TeX Live's: two, and two made again. After the
+        // letter three: the first pass reads what the last run read again
+        // (DESIGN.md §5.4, a provisional page), which is not one of
+        // pdfTeX's runs, and its files count as read, so one run fewer
+        // comes before the ones made again.
+        pdflatex(&theirs, if id == 1 { 4 } else { 3 });
+        for f in ["main.aux", "main.lor"] {
+            assert!(
+                std::fs::read(proj.join(f)).unwrap() == std::fs::read(theirs.join(f)).unwrap(),
+                "compile {id}: {f} differs from pdfTeX's: {}",
+                o.done
+            );
+        }
+        // what it saves when idle first (S₀ and S₁, after 2 s)
+        std::thread::sleep(Duration::from_secs(8));
+        let t = cpu_s();
+        std::thread::sleep(Duration::from_secs(5));
+        let used = cpu_s() - t;
+        assert!(
+            used <= 1.0,
+            "compile {id}: {used} s of CPU in 5 s of idleness"
+        );
+    }
+    let _ = answered.send(());
+    let scratch = start_host("alternate-scratch");
+    let p2 = base.join("scratch");
+    copy_dir(&proj, &p2);
+    // (the client's edit is in the buffer it sent, not on disk)
+    std::fs::copy(base.join("pdftex2/part4.tex"), p2.join("part4.tex")).unwrap();
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &proj,
+        &p2,
+        &p2,
+        "main.tex",
+        "the alternating report",
+    );
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }

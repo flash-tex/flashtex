@@ -100,6 +100,49 @@ final class ProjectMoveTests: XCTestCase {
         XCTAssertEqual(ReferenceRewrite.planMove(oldPath: "none.tex", newPath: "x.tex", documents: docs), [])
     }
 
+    private func moved(_ old: String, _ new: String, _ text: String, _ packages: FileReferences.PackageFolders = .init()) -> String {
+        guard let e = ReferenceRewrite.planMove(oldPath: old, newPath: new, documents: [.init(path: "main.tex", text: text)], packages: packages).first else { return text }
+        return (text as NSString).replacingCharacters(in: e.nsRange, with: e.text)
+    }
+
+    func testPackageAndClassLinesFollowTheirFile() {
+        XCTAssertEqual(moved("refs.sty", "notes.sty", "\\usepackage{a,refs,b}\n\\RequirePackage[x={]}]{refs}[2024/01/01]\n\\usepackage{%\n  a, % refs, one\n  refs%\n}\n"),
+                       "\\usepackage{a,notes,b}\n\\RequirePackage[x={]}]{notes}[2024/01/01]\n\\usepackage{%\n  a, % refs, one\n  notes%\n}\n")
+        for command in ["documentclass", "LoadClass", "LoadClassWithOptions"] {
+            XCTAssertEqual(moved("thesis.cls", "tex/thesis.cls", "\\\(command)[11pt,\n a4paper]{thesis}\n"), "\\\(command)[11pt,\n a4paper]{tex/thesis}\n")
+        }
+        XCTAssertEqual(moved("styles/refs.sty", "refs.sty", "\\usepackage{styles/refs}\\usepackage{./styles/refs}"), "\\usepackage{refs}\\usepackage{./refs}")
+    }
+
+    /// Lines that load something else of that name stay as they are.
+    func testLinesThatLoadAnotherFileAreLeftAlone() {
+        func unchanged(_ old: String, _ new: String, _ text: String, line: UInt = #line) { XCTAssertEqual(moved(old, new, text), text, line: line) }
+        unchanged("styles/geometry.sty", "styles/page.sty", "\\usepackage{geometry}\n") // TeX's own
+        unchanged("article.sty", "a.sty", "\\documentclass{article}\n")
+        unchanged("refs.cls", "a.cls", "\\usepackage{refs}\n")
+        unchanged("refs.tex", "a.tex", "\\usepackage{refs}\n")
+        unchanged("refs.bib", "a.bib", "\\usepackage{refs}\n")
+        unchanged("refs.sty", "a.sty", "\\input{refs}\n\\bibliography{refs}\n% \\usepackage{refs}\n\\usepackage{refs2,myrefs}\n")
+        XCTAssertEqual(moved("refs.sty", "a.sty", "\\input{refs.sty}\n"), "\\input{a.sty}\n")
+    }
+
+    /// flashtex.toml's `texinputs` folders: found by name, unless an earlier place has one.
+    func testAPackageInATexinputsFolderIsFoundByItsName() {
+        var files: Set = ["styles/refs.sty"]
+        let packages = { FileReferences.PackageFolders(folders: ["styles", "more"], isFile: { [files] in files.contains($0) }) }
+        let line = "\\usepackage{refs}\n"
+        XCTAssertEqual(moved("styles/refs.sty", "styles/notes.sty", line, packages()), "\\usepackage{notes}\n")
+        XCTAssertEqual(moved("styles/refs.sty", "more/refs.sty", line, packages()), line)
+        XCTAssertEqual(moved("styles/refs.sty", "parts/refs.sty", line, packages()), "\\usepackage{parts/refs}\n")
+        files.insert("refs.sty")
+        XCTAssertEqual(moved("styles/refs.sty", "styles/notes.sty", line, packages()), line, "it loads the one at the root")
+    }
+
+    func testReferencesPastTheTwoHundredthAreUpdatedToo() {
+        let text = String(repeating: "\\includegraphics{x}\n", count: 300) + "\\input{one}\n"
+        XCTAssertTrue(moved("one.tex", "two.tex", text).hasSuffix("\\input{two}\n"))
+    }
+
     // MARK: pure: targets
 
     func testMoveTargetRefusesSelfDescendantSameFolderAndEntryName() {

@@ -1421,7 +1421,7 @@ struct SourceEditorView: NSViewRepresentable {
         // MARK: pending edit (one undo step)
 
         func applyPendingEdit(_ edit: ShellModel.PendingEdit, to tv: NSTextView) {
-            let ns = edit.nsRange
+            var ns = edit.nsRange, text = edit.text
             // The range was computed for one editor revision: a buffer that
             // moved on since (an IME commit, a keystroke) makes it meaningless.
             // Refuse explicitly rather than insert at a shifted offset or report
@@ -1444,7 +1444,7 @@ struct SourceEditorView: NSViewRepresentable {
                     }
                 }
                 let selection = parent.selection?.nsRange ?? NSRange(location: edit.nsRange.location, length: (edit.text as NSString).length)
-                applyLineEdits(edit.groupedEdits, to: tv, actionName: edit.actionName ?? "Change Environment", selection: selection, pushBinding: false)
+                applyLineEdits(edit.groupedEdits, to: tv, actionName: edit.actionName ?? "Change Environment", selection: selection, pushBinding: false, marksStep: true)
                 deliver(edit, over: base)
                 return
             }
@@ -1452,31 +1452,42 @@ struct SourceEditorView: NSViewRepresentable {
                 refuse("range \(ns.location)..<\(NSMaxRange(ns)) is outside the buffer (\(tv.textStorage?.length ?? 0) UTF-16 units)")
                 return
             }
+            // The whole document again (the bridge's own copy): only what
+            // differs, or undoing it would lose the caret's place.
+            if len > 0, ns == NSRange(location: 0, length: len), let change = VersionHistory.edit(from: base, to: text) { (ns, text) = change }
             var applied = false
             do {
                 tv.breakUndoCoalescing() // preceding typing stays its own undo step
-                if tv.shouldChangeText(in: ns, replacementString: edit.text) {
+                // Undo and redo leave a caret: the text view's own undo selects
+                // what it puts back, for the next key to replace.
+                let completing = tv as? CompletingTextView
+                completing?.blockStepPending = true
+                completing?.blockStepSelection = edit.undoRestoresSelection ? tv.selectedRange() : nil
+                defer {
+                    completing?.blockStepPending = false
+                    completing?.blockStepSelection = nil
+                }
+                if tv.shouldChangeText(in: ns, replacementString: text) {
                     programmaticChanges += 1
-                    tv.textStorage?.replaceCharacters(in: ns, with: edit.text)
+                    let written = edit.written(over: base as NSString) // PendingEditCaret.swift
+                    tv.textStorage?.replaceCharacters(in: ns, with: text)
                     tv.didChangeText() // registers undo, fires textDidChange
                     tv.undoManager?.setActionName(edit.actionName ?? "Insert Capture")
                     tv.breakUndoCoalescing() // following typing starts a new step
-                    let inserted = NSRange(location: ns.location, length: (edit.text as NSString).length)
-                    // With vim on, a selection is VISUAL mode, where `u` lowercases
-                    // it instead of undoing (#2718: Move to… rewrote
-                    // `\input{MyChapters/part}` and `u` made it `mychapters`). The
-                    // caret goes to the start of the edit; the find indicator
-                    // still shows what changed.
+                    // A caret after the new text, never a selection: the next key
+                    // replaced a whole inserted capture. The find indicator shows
+                    // what changed. With vim on, in NORMAL mode, the caret goes to
+                    // the start of the edit (#2718).
                     if let caret = edit.caretAfter {
                         let len = tv.textStorage?.length ?? 0
                         tv.setSelectedRange(NSRange(location: min(max(caret, 0), len), length: 0))
                     } else if (tv as? CompletingTextView)?.isVimActive == true {
-                        tv.setSelectedRange(NSRange(location: inserted.location, length: 0))
+                        tv.setSelectedRange(NSRange(location: written.location, length: 0))
                     } else {
-                        tv.setSelectedRange(inserted)
+                        tv.setSelectedRange(NSRange(location: NSMaxRange(written), length: 0))
                     }
-                    tv.scrollRangeToVisible(inserted)
-                    tv.showFindIndicator(for: inserted)
+                    tv.scrollRangeToVisible(written)
+                    tv.showFindIndicator(for: written)
                     if !tv.isHiddenOrHasHiddenAncestor { tv.window?.makeFirstResponder(tv) } // EditorVisibility.swift
                     programmaticChanges -= 1
                     applied = true
