@@ -25,9 +25,10 @@ struct PaletteResultsView: NSViewRepresentable {
     var onRun: (String) -> Void
     /// Keyboard selection moved by the table itself (type-select).
     var onSelect: (String) -> Void
+    var label = "Palette results"
 
     func makeNSView(context: Context) -> NSScrollView {
-        let table = NSTableView()
+        let table = PaletteTableView()
         table.headerView = nil
         table.rowHeight = DS.Row.paletteResult
         table.style = .plain
@@ -37,7 +38,7 @@ struct PaletteResultsView: NSViewRepresentable {
         table.intercellSpacing = .zero
         table.backgroundColor = .clear
         table.focusRingType = .none
-        table.setAccessibilityLabel("Palette results")
+        table.setAccessibilityLabel(label)
         let column = NSTableColumn(identifier: .init("main"))
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
@@ -126,6 +127,39 @@ struct PaletteResultsView: NSViewRepresentable {
                 table.deselectAll(nil)
             }
         }
+    }
+}
+
+/// Washes the row under the pointer, as the sidebar's trees do.
+private final class PaletteTableView: NSTableView {
+    private var hoverArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard hoverArea == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        hover(row(at: convert(event.locationInWindow, from: nil)))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        hover(-1)
+    }
+
+    /// The rows under a still pointer changed: the wash waits for it to move.
+    override func scrollWheel(with event: NSEvent) {
+        super.scrollWheel(with: event)
+        hover(-1)
+    }
+
+    private func hover(_ row: Int) {
+        enumerateAvailableRowViews { view, index in (view as? TreeRowView)?.hovering = index == row }
     }
 }
 
