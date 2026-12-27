@@ -79,6 +79,10 @@ final class ProjectWindowsTests: XCTestCase {
         XCTAssertEqual(first.windowTitle, "main.tex — thesis")
         XCTAssertEqual(second.windowTitle, "main.tex — crlf3")
         XCTAssertEqual(ShellModel.windowTitle(for: URL(fileURLWithPath: "/main.tex")), "main.tex", "no folder to name")
+        // The title bar shows the project alone.
+        XCTAssertEqual(TitleBarRow.projectName(for: URL(fileURLWithPath: "/papers/thesis/main.tex")), "thesis")
+        XCTAssertEqual(TitleBarRow.projectName(for: URL(fileURLWithPath: "/main.tex")), "main.tex")
+        XCTAssertEqual(TitleBarRow.projectName(for: nil), UntitledDocument.title)
     }
 
     func testAnEditedUntitledWindowIsNeverReplaced() throws {

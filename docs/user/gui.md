@@ -32,9 +32,9 @@ text says so.
   document. The tab bar's *Project* menu lists the include tree, *Open All
   Includes*, and the file's kind.
 - **Preview** (right): the rendered pages. The window's **title bar** holds
-  Compile, the command palette, *Focus Preview on This Chapter*, the *Dark
-  preview* switch, Fit Width, Fit Page, the zoom buttons, Export PDF and the
-  Captures toggle.
+  Compile, the project's name, Export PDF and the Captures toggle; the
+  preview's zoom, *Dark Preview* and *Focus Preview on This Chapter* are in
+  the *View* menu.
 - Each project has its own window, named for its entry file and project
   folder (`main.tex — thesis`) in the *Window* menu, the tab bar of merged
   windows, Mission Control and ⌘\` cycling.
@@ -572,7 +572,7 @@ when you save. Developer details:
   typeset opens on this engine with a one-time notice over the preview
   ("This document is now typeset with the new engine."); *Dismiss* removes
   it for good.
-- **Focus Preview on This Chapter** (*View*, and the title bar) compiles
+- **Focus Preview on This Chapter** (*View*) compiles
   only the active chapter (`\includeonly`).
 - `FLASHTEX_ENGINE_V3=0` in the environment launches the app with the
   engine off (an editor only).
@@ -585,7 +585,7 @@ when you save. Developer details:
   express fully is drawn from the compile's PDF.
 - **Zoom**: ⌘= / ⌘- step by ×1.25 between 25 % and 400 % of fit-width; ⌘9
   fits the widest page to the pane, ⌘⇧9 fits a whole page; ⌘0 shows 1 PDF
-  point per screen point. The title bar's buttons and pinch-to-zoom do the
+  point per screen point. The zoom in the status bar and pinch-to-zoom do the
   same. Wide pages scroll horizontally.
 - **Click-to-source**: click any glyph in the preview to put the caret beside
   the source character it came from, opening an `\input`/`\include` file if
@@ -607,11 +607,11 @@ when you save. Developer details:
   out yet — moves nothing. Short hops are animated; long jumps, and "Reduce
   motion", are instant. ⌘⇧J always scrolls to the caret at once, whether or
   not the preference above is even on.
-- **Dark preview** (title bar switch): draws the pages dark on screen only
+- **Dark preview** (*View › Dark Preview*): draws the pages dark on screen only
   (ink lightness inverted, images kept); exports are unaffected. Its initial
   state follows the editor appearance preference.
 - **Stale pages**: while a compile is under way, pages it will change are
-  dimmed with an orange border until they are current again.
+  slightly faded until they are current again.
 
 ## Problems and quick fixes
 
