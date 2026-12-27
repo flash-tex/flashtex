@@ -116,8 +116,13 @@ impl Host {
     fn cmd(&mut self, c: &str) -> String {
         writeln!(self.stdin, "{c}").unwrap();
         self.stdin.flush().unwrap();
+        // (what a document's command prints is on this output too)
         let mut line = String::new();
-        self.stdout.read_line(&mut line).unwrap();
+        while !line.starts_with('{') {
+            line.clear();
+            let n = self.stdout.read_line(&mut line).unwrap();
+            assert!(n > 0, "{c}: the host is gone");
+        }
         assert!(!line.starts_with("{\"error\""), "{c}: {line}");
         line
     }

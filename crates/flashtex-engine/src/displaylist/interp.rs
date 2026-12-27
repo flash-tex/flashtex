@@ -13,7 +13,7 @@
 //! traversal left ([`Marker`]): each item takes the span of the last marker
 //! at or before the byte that drew it.
 
-use super::fixed::{Fx, Mat};
+use super::fixed::{viewer_read, Fx, Mat};
 use flashtex_display_list::page::{
     flags, paint, Color, FillPattern, Item, Page, Path, RuleKind, Seg, StreamKind, Stroke,
     NO_COLUMN,
@@ -178,13 +178,24 @@ pub trait Env {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Obj {
-    Num(Fx),
+    /// The value, and as the viewer reads the token (`viewer_read`, ORIGINS).
+    Num(Fx, f64),
     Name(Vec<u8>),
     /// A string's bytes and the stream offset of each.
     Str(Vec<u8>, Vec<u32>),
     Arr(Vec<Obj>),
     Dict,
     Other,
+}
+
+impl Obj {
+    /// The value, if it is a number.
+    fn num(&self) -> Option<Fx> {
+        match self {
+            Obj::Num(v, _) => Some(*v),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -408,7 +419,7 @@ impl Pool {
                 }
                 self.arrs.push(a);
             }
-            Obj::Num(_) | Obj::Dict | Obj::Other => {}
+            Obj::Num(..) | Obj::Dict | Obj::Other => {}
         }
     }
 }
@@ -762,7 +773,8 @@ impl<'a, E: Env> Interp<'a, E> {
                 }
                 let w = &s[st..self.i];
                 if let Some(v) = Fx::parse(w) {
-                    Some(Tok::Obj(Obj::Num(v)))
+                    let f = viewer_read(w).unwrap_or_else(|| v.viewer_f64());
+                    Some(Tok::Obj(Obj::Num(v, f)))
                 } else if w == b"BI" {
                     self.skip_inline_image();
                     Some(Tok::Op(b"BI"))
@@ -1013,11 +1025,24 @@ impl<'a, E: Env> Interp<'a, E> {
         let mut out = [Fx::ZERO; N];
         for (k, o) in ops[ops.len() - N..].iter().enumerate() {
             match o {
-                Obj::Num(v) => out[k] = *v,
+                Obj::Num(v, _) => out[k] = *v,
                 _ => return None,
             }
         }
         Some(out)
+    }
+
+    /// The last `N` operands as `nums` gives them, and each as the viewer
+    /// reads its token (ORIGINS, [`F6`]).
+    fn nums_f<const N: usize>(ops: &[Obj]) -> Option<([Fx; N], [f64; N])> {
+        let v = Self::nums::<N>(ops)?;
+        let mut f = [0.0; N];
+        for (k, o) in ops[ops.len() - N..].iter().enumerate() {
+            if let Obj::Num(_, x) = o {
+                f[k] = *x;
+            }
+        }
+        Some((v, f))
     }
 
     fn op(&mut self, op: &[u8], ops: &[Obj], at: u32) {
@@ -1033,10 +1058,9 @@ impl<'a, E: Env> Interp<'a, E> {
                 }
             }
             b"cm" => {
-                if let Some([a, b, c, d, e, f]) = Self::nums::<6>(ops) {
-                    self.gs.ctm = Mat([a, b, c, d, e, f]).then(&self.gs.ctm);
-                    let m = [a, b, c, d, e, f].map(Fx::viewer_f64);
-                    self.gs.ctm_f = f6_then(&m, &self.gs.ctm_f);
+                if let Some((m, m_f)) = Self::nums_f::<6>(ops) {
+                    self.gs.ctm = Mat(m).then(&self.gs.ctm);
+                    self.gs.ctm_f = f6_then(&m_f, &self.gs.ctm_f);
                 }
             }
             b"w" => {
@@ -1064,11 +1088,8 @@ impl<'a, E: Env> Interp<'a, E> {
                 }
             }
             b"d" => {
-                if let (Some(Obj::Arr(a)), Some(Obj::Num(p))) = (ops.first(), ops.get(1)) {
-                    self.gs.dash = a
-                        .iter()
-                        .filter_map(|o| if let Obj::Num(v) = o { Some(*v) } else { None })
-                        .collect();
+                if let (Some(Obj::Arr(a)), Some(Obj::Num(p, _))) = (ops.first(), ops.get(1)) {
+                    self.gs.dash = a.iter().filter_map(Obj::num).collect();
                     self.gs.phase = *p;
                     self.gs.inherited &= !state::DASH;
                 }
@@ -1242,10 +1263,7 @@ impl<'a, E: Env> Interp<'a, E> {
                     Some((Obj::Name(nm), rest)) => (Some(nm.clone()), rest),
                     _ => (None, ops),
                 };
-                let v: Vec<Fx> = nums
-                    .iter()
-                    .filter_map(|o| if let Obj::Num(v) = o { Some(*v) } else { None })
-                    .collect();
+                let v: Vec<Fx> = nums.iter().filter_map(Obj::num).collect();
                 let pat = match name {
                     Some(nm) if v.len() == base as usize && nums.len() == v.len() => {
                         self.env.pattern(&nm).ok()
@@ -1266,10 +1284,7 @@ impl<'a, E: Env> Interp<'a, E> {
                 } else {
                     self.gs.stroke.n
                 };
-                let v: Vec<Fx> = ops
-                    .iter()
-                    .filter_map(|o| if let Obj::Num(v) = o { Some(*v) } else { None })
-                    .collect();
+                let v: Vec<Fx> = ops.iter().filter_map(Obj::num).collect();
                 let c = if n != 0 && v.len() == n as usize && ops.len() == v.len() {
                     Col::device(n, v)
                 } else {
@@ -1335,22 +1350,22 @@ impl<'a, E: Env> Interp<'a, E> {
                 }
             }
             b"Td" | b"TD" => {
-                if let Some([tx, ty]) = Self::nums::<2>(ops) {
+                if let Some(([tx, ty], [tx_f, ty_f])) = Self::nums_f::<2>(ops) {
                     if op == b"TD" {
                         self.gs.tl = -ty;
                         self.gs.inherited &= !state::TL;
                     }
                     self.tlm = Mat::translate(tx, ty).then(&self.tlm);
                     self.tm = self.tlm;
-                    self.tlm_f = f6_translate(&self.tlm_f, tx.viewer_f64(), ty.viewer_f64());
+                    self.tlm_f = f6_translate(&self.tlm_f, tx_f, ty_f);
                     self.tm_f = self.tlm_f;
                 }
             }
             b"Tm" => {
-                if let Some([a, b, c, d, e, f]) = Self::nums::<6>(ops) {
-                    self.tlm = Mat([a, b, c, d, e, f]);
+                if let Some((m, m_f)) = Self::nums_f::<6>(ops) {
+                    self.tlm = Mat(m);
                     self.tm = self.tlm;
-                    self.tlm_f = [a, b, c, d, e, f].map(Fx::viewer_f64);
+                    self.tlm_f = m_f;
                     self.tm_f = self.tlm_f;
                 }
             }
@@ -1386,7 +1401,7 @@ impl<'a, E: Env> Interp<'a, E> {
                     for o in a {
                         match o {
                             Obj::Str(b, offs) => self.show(b, offs),
-                            Obj::Num(n) => {
+                            Obj::Num(n, _) => {
                                 let tx = fs.times(*n).mul_div(-1, 1000);
                                 let tx_f = -n.to_f64() / 1000.0 * fs_f;
                                 self.advance_tz(tx, tx_f, tz_f);
@@ -2436,6 +2451,46 @@ mod tests {
                 assert!((x * 65781.76 - *sp as f64).abs() <= 0.5 + 1e-6);
             }
         }
+    }
+
+    /// #2609: pgf brackets a picture with `2000.02579 2000.02579 cm` and its
+    /// inverse. Core Graphics reads a 9-digit number as the double nearest
+    /// to it (not 200002579 × 1e-5), and a written trailing zero counts, so
+    /// the simpleplus title lands one pixel lower at 1x than the 5-digit
+    /// rule alone puts it (measured on Core Graphics' raster: the glyph is
+    /// drawn as at the double below 152.999, a pixel edge).
+    #[test]
+    fn origins_read_numbers_as_the_viewer_does() {
+        let origin = |s: &[u8]| {
+            let out = interpret(
+                &mut TestEnv,
+                StreamKind::Page,
+                0,
+                s,
+                fx("255.118"),
+                Mat::IDENTITY,
+                &[],
+            );
+            out.page.origins[0]
+        };
+        let pgf = b"1 0 0 1 21.818 172.275 cm 1 0 0 1 2000.02579 2000.02579 cm \
+            1 0 0 1 -2000.02579 -2000.02579 cm 1 0 0 1 0 -10.974 cm 1 0 0 1 -21.818 -161.301 cm \
+            BT /F75 11.9552 Tf 21.818 152.999 Td [(o)]TJ ET";
+        let y = (((172275.0 * 0.001 + 2000.02579) - 2000.02579)
+            + -(10974.0 * 0.001)
+            + -(161301.0 * 0.001))
+            + 152999.0 * 0.001;
+        assert_eq!(origin(pgf)[1], y);
+        assert!(y < 152.999);
+        // Trailing zeros: `32.999000` is 32999000 × 1e-6 (8 digits), one ulp
+        // below 32.999; `32.9990000` (9 digits) is 32.999.
+        let o = origin(b"BT /F75 10 Tf 1 32.999000 Td [(o)]TJ ET");
+        assert_eq!(o[1], 32999000.0 * 1e-6);
+        assert!(o[1] < 32.999);
+        assert_eq!(
+            origin(b"BT /F75 10 Tf 1 32.9990000 Td [(o)]TJ ET")[1],
+            32.999
+        );
     }
 
     #[test]

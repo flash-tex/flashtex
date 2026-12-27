@@ -362,10 +362,16 @@ extension ShellModel {
     func engineDocumentSaved(from old: URL?) {
         defer { engineChoicePending = false }
         guard let url = documentURL, old?.standardizedFileURL != url.standardizedFileURL else { return }
+        if let old { carryExportDirectory(from: old, to: url) }
         manifest.refresh() // engineChoicePending: manifestDidRefresh waits for the resolution below
         let wasNoticed = previousEngineNotice
         resolveEngineForOpenedDocument()
         if wasNoticed { previousEngineNotice = true } // the notice a Save As found up stays up until dismissed
+        engineChoicePending = false
+        // The preview shows a document by its main file's name (`\jobname` too).
+        if engineV3Enabled, engineV3.phase == .ready, engineV3.mainFile != EngineV3Session.mainFile(model: self) {
+            engineV3.compileNow(model: self, reason: "renamed")
+        }
     }
 
     /// The manifest was read again (an outside edit, the Fonts sheet): the
