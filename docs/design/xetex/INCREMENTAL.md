@@ -281,14 +281,30 @@ pdfTeX's own, each needing a XeTeX counterpart written against `xetex.web`:
    element's address, and the test sets one aside like a register 0..255
    where the element sits at the same address in both runs, up to a
    definition that one run saves and the other not: a sparse register's
-   save is a node in `mem` (`sa_save`), made on the definition's line, so
-   in one run only it moves the source map's span numbers after it (lane
+   save is a node in `mem` (`sa_save`), made on the definition's line (lane
    fuzz-xe, found by the edit fuzz). Measured with
    8 CJK keystrokes at a quarter, half and three quarters of the ctex and
    xecjk documents, each verified against a fresh compile: before, 3.1 to
    17.2 pages typeset per key (54 to 162 ms); now 2.1 to 3.0 pages (60 to
    76 ms). Still open: the log's column (`term_offset`, `file_offset`) after a
    warning's lines.
+   *Line shifting (lane inf-starve):* a typed or removed new line moves
+   every later line of its file, and lines are in the state (`mode_line`,
+   the groups', conditionals' and saved lines), so no run joined the last
+   one after such a key. The pdfTeX engine's rule (c) (DESIGN.md §5.3)
+   holds here too: `changes/lineshift.ch` logs where a run reads or prints
+   a line and says which file each kept line is of; `src/lineshift.rs`
+   shares `flashtex_engine::lineshift`'s rules. The test takes a line as
+   equal where the edit's shift makes it so, and the jump goes no further
+   than the last page before the old run reads or prints a moved line. A
+   page kept from the old run owes the shift: a restore of its checkpoint
+   puts the lines right (`lineshift::At::owes`), and a checkpoint whose
+   lines cannot be put right is dropped. The source map's spans and files
+   keep their numbers for as long as the engine lives, and the spans of an
+   edited file move with its lines (`DlSource::move_lines`), so kept pages
+   name the right lines with no renumbering; span numbers therefore differ
+   from a fresh run's. Still open: an Overfull box prints its lines, so a
+   run joins only up to the next one after the edit.
 6. **L4 viewport first and L5 passes**, as Classic has them.
    *Kept pages (lane UNICODE; protocol 3.1 `incremental`):* the host
    (`host::compile::Held`, per connection) remembers a digest of every page

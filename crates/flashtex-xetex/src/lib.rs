@@ -59,6 +59,7 @@ pub mod icu_mbcs;
 pub mod intrinsics;
 mod intrinsics_verify;
 pub mod iso;
+pub mod lineshift;
 pub mod native;
 pub mod out;
 pub mod param_tails;
