@@ -7101,7 +7101,7 @@ pub fn reads_so_far() -> Option<ReadLog> {
 pub fn with_reads(from: usize, mut f: impl FnMut(&FileRead)) {
     READS.with(|r| {
         if let Some(log) = r.borrow().as_ref() {
-            log.files.iter().skip(from).for_each(&mut f);
+            log.files.iter().skip(from).for_each(|r| f(r));
         }
     });
 }
