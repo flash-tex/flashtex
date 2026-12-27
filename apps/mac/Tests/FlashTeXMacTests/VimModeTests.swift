@@ -22,9 +22,13 @@ final class VimModeTests: XCTestCase {
         window.orderFrontRegardless() // never makeKey
         window.makeFirstResponder(tv)
         tv.vimEnabledOverride = true
+        tv.vim.clipboard = .withUniqueName() // never the user's clipboard or search text
+        tv.vim.searchPasteboard = .withUniqueName()
     }
 
     override func tearDown() async throws {
+        tv?.vim.clipboard.releaseGlobally()
+        tv?.vim.searchPasteboard.releaseGlobally()
         tv?.vimEnabledOverride = false
         window.orderOut(nil)
     }
@@ -519,12 +523,12 @@ final class VimModeTests: XCTestCase {
     func testRegistersIncludeTheSystemClipboard() {
         load("clip me")
         type("\"+yw")
-        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "clip ")
+        XCTAssertEqual(tv.vim.clipboard.string(forType: .string), "clip ")
         type("\"ayw")
         load("z")
         type("\"ap"); XCTAssertEqual(text, "zclip ")
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("PB", forType: .string)
+        tv.vim.clipboard.clearContents()
+        tv.vim.clipboard.setString("PB", forType: .string)
         type("\"*P"); XCTAssertEqual(text, "zclipPB ")
     }
 
@@ -586,7 +590,7 @@ final class VimModeTests: XCTestCase {
         type("N"); XCTAssertEqual(caret, 16)
         type("?bar<CR>"); XCTAssertEqual(caret, 4)
         type("0w*"); XCTAssertEqual(caret, 4, "* searches the word under the caret")
-        XCTAssertEqual(NSPasteboard(name: .find).string(forType: .string), "bar", "shared with the find bar")
+        XCTAssertEqual(tv.vim.searchPasteboard.string(forType: .string), "bar", "shared with the find bar")
         type("/zzz<CR>"); XCTAssertEqual(caret, 4)
         XCTAssertEqual(VimMode.Status.shared.commandLine, "E486: Pattern not found: zzz")
     }
