@@ -4691,3 +4691,35 @@ fn blocks_with_an_error_or_a_warning_are_read_normally() {
         assert!(stat(&s, "hits") <= hits, "{tag}: {s}");
     }
 }
+
+#[test]
+fn a_font_stretched_elsewhere_does_not_miss() {
+    // (§29) A paragraph makes stretched fonts between the calls. The first
+    // call sets letters without breaking a line, so it holds whatever
+    // stretched fonts there are; the second breaks lines that stretch, so
+    // it holds only with the ones it found
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let run = |tag: &str, body: &str| {
+        let s = check_with(
+            tag,
+            &format!(
+                "\\catcode`\\{{=1 \\catcode`\\}}=2 \\catcode`\\#=6 \\scrollmode\n\
+                 \\font\\f=cmr10 \\f \\pdffontexpand\\f 30 30 1 autoexpand\n\
+                 \\pdfadjustspacing=2 \\parindent=0pt \\tolerance=10000\n\
+                 \\hbadness=10000 \\vbadness=10000 \\hfuzz=16383pt \\vfuzz=16383pt\n\
+                 \\def\\para#1{{\\setbox1\\vbox{{\\hsize=#1 A word and a word and another word.\\par}}}}\n\
+                 \\def\\measure{{\\begingroup\\setbox0{body}\\global\\dimen1=\\wd0 \\endgroup}}\n\
+                 \\def\\show{{\\measure\\message{{[\\the\\dimen1]}}}}\n\
+                 \\show\\para{{60pt}}\\show\\para{{63pt}}\\show\\para{{67pt}}\\show\\end\n"
+            ),
+            &[("cmr10.tfm", tfm.clone())],
+        );
+        stat(&s, "hits")
+    };
+    assert_eq!(run("stretch-elsewhere", "\\hbox{Aword}"), 3);
+    let lines = "\\vbox{\\hsize=60pt A word and a word and another word.\\par}";
+    assert!(run("stretch-inside", lines) < 3);
+}
