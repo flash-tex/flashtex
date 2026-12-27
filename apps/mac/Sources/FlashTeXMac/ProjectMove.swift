@@ -353,7 +353,7 @@ extension ProjectDocuments {
 
         /// `sentence` for the file at `path`. The lines that load a package
         /// or class are not looked for, so it can't say there are none.
-        func sentence(for path: String) -> String {
+        @MainActor func sentence(for path: String) -> String {
             guard PackageTemplate.kind(of: path) != nil else { return sentence }
             return (isEmpty ? "." : sentence) + " Lines that load it, such as \\usepackage or \\documentclass, are not updated: change the name there yourself."
         }
