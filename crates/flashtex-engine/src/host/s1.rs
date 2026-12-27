@@ -1770,7 +1770,16 @@ impl File {
                 // the fill's own run has replaced them.)
                 opens: 0,
             };
-            if closed_at.is_none() && system::is_user_file(path) && !*written_before {
+            // (a file in an output directory elsewhere that is not as the
+            // run read it, or gone: its change has no known place)
+            let user = system::is_user_file(path);
+            if closed_at.is_none()
+                && !*written_before
+                && (user
+                    || system::keeps_content(path)
+                        && !open.contains(&path.as_str())
+                        && system::hash_logical(path).is_ok_and(|h| h == *hash))
+            {
                 let d = match now_of.get(path.as_str()) {
                     Some(d) => d.clone(),
                     None => {
