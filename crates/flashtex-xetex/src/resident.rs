@@ -1315,7 +1315,7 @@ impl Engine {
     /// Where this run can start, and why not from S₀ when one is kept; and
     /// what to do about the reads before it ([`Engine::nearer`]; `typing`: a
     /// key's first pass, by a client that keeps its pages, which would be sent
-    /// a comparison's twice).
+    /// a comparison's twice); and what changed, where it goes on in the body.
     fn start_for(
         &mut self,
         key: &PointKey,
@@ -1326,7 +1326,7 @@ impl Engine {
         go_on: bool,
         typing: Option<bool>,
         aside: &mut bool,
-    ) -> (Start, Option<String>, Option<Before>) {
+    ) -> (Start, Option<String>, Option<Before>, Option<Changes>) {
         let point_ok = self.keep_point
             && self.g.is_some()
             && self
@@ -1344,7 +1344,7 @@ impl Engine {
         if !point_ok && !opened_ok {
             self.s0 = None;
             self.pages.clear();
-            return (Start::Fresh, None, None);
+            return (Start::Fresh, None, None, None);
         }
         let no_s0 = if point_ok {
             Start::Format
@@ -1353,7 +1353,7 @@ impl Engine {
         };
         let Some(s0) = self.s0.as_mut() else {
             self.pages.clear();
-            return (no_s0, None, None);
+            return (no_s0, None, None, None);
         };
         let mut checked = s0.key.check_refresh(self.clock, first_line);
         if checked.is_err() && !rewritten.is_empty() {
@@ -1369,8 +1369,10 @@ impl Engine {
                 others => *aside = others.is_ok() && point_ok,
             }
         }
+        // (one look at every font file for both checks below)
+        let mut catalog = None;
         let why = match checked {
-            Err(why) if *aside => return (no_s0, Some(why), None),
+            Err(why) if *aside => return (no_s0, Some(why), None, None),
             Err(why) => Some(why),
             Ok(()) if s0.dl_on != dl_on => {
                 Some("the display list's source map is made in one run, not the other".into())
@@ -1379,12 +1381,11 @@ impl Engine {
                 None => None,
                 Some(d) => match self.fonts.as_mut().map(|f| f.dirs_of(&s0.font_paths())) {
                     Some(now) if now == d => match s0.font_catalog {
-                        Some(h)
-                            if self.fonts.as_mut().and_then(|f| f.catalog_state()) != Some(h) =>
-                        {
-                            Some("a font file changed".to_string())
+                        Some(h) => {
+                            catalog = self.fonts.as_mut().and_then(|f| f.catalog_state());
+                            (catalog != Some(h)).then(|| "a font file changed".to_string())
                         }
-                        _ => None,
+                        None => None,
                     },
                     Some(_) => Some("the font directories changed".to_string()),
                     None => Some("the font directories are not watched".to_string()),
@@ -1394,7 +1395,7 @@ impl Engine {
         if let Some(w) = why {
             self.s0 = None;
             self.pages.clear();
-            return (no_s0, Some(w), None);
+            return (no_s0, Some(w), None, None);
         }
         // the page checkpoints' lookups by name, made after S₀, were made
         // from the font directories as they were: changed, every page is
@@ -1406,16 +1407,18 @@ impl Engine {
             }
         }
         if let Some(h) = self.named_catalog {
-            if self.fonts.as_mut().and_then(|f| f.catalog_state()) != Some(h) {
+            if catalog.or_else(|| self.fonts.as_mut()?.catalog_state()) != Some(h) {
                 self.pages.clear();
                 self.named_catalog = None;
             }
         }
         let verified = self.verified.take();
-        let (page, nearer) =
-            now.map_or((None, None), |now| self.restart_page(now, verified, typing));
+        let changes = now.and_then(|now| self.changes(now));
+        let (page, nearer) = (now.zip(changes.as_ref())).map_or((None, None), |(now, ch)| {
+            self.restart_page(now, ch, verified, typing)
+        });
         match page {
-            Some(i) => (Start::Page(i), None, nearer),
+            Some(i) => (Start::Page(i), None, nearer, changes),
             None => match self
                 .s0
                 .as_ref()
@@ -1425,9 +1428,14 @@ impl Engine {
                 Some(why) => {
                     self.s0 = None;
                     self.pages.clear();
-                    (no_s0, Some(format!("{why} since the run closed it")), None)
+                    (
+                        no_s0,
+                        Some(format!("{why} since the run closed it")),
+                        None,
+                        None,
+                    )
                 }
-                None => (Start::S0, None, nearer),
+                None => (Start::S0, None, nearer, changes),
             },
         }
     }
@@ -1633,19 +1641,20 @@ impl Engine {
     fn restart_page(
         &self,
         now: &HashMap<String, Arc<Vec<u8>>>,
+        ch: &Changes,
         verified: Option<Verified>,
         typing: Option<bool>,
     ) -> (Option<usize>, Option<Before>) {
         if self.pages.is_empty() {
             return (None, None);
         }
-        let (Some(ch), Some(j)) = (self.changes(now), self.journal.as_ref()) else {
+        let Some(j) = self.journal.as_ref() else {
             return (None, None);
         };
         let newest = |from| {
             (0..self.pages.len())
                 .rev()
-                .find(|&i| self.stands(i, &ch, j, from))
+                .find(|&i| self.stands(i, ch, j, from))
         };
         if let Some(v) = verified {
             let at = self.pages.iter().position(|c| c.id == v.at);
@@ -1660,7 +1669,7 @@ impl Engine {
         let Some(typing) = typing.filter(|_| ch.sizes.len() < ch.files.len()) else {
             return (page, None);
         };
-        match self.nearer(page, &ch, j, now) {
+        match self.nearer(page, ch, j, now) {
             Some((Before::Later(to), _)) if typing => (Some(to), Some(Before::Later(to))),
             Some((Before::Later(_), _)) => (page, None),
             other => (page, other.map(|(b, _)| b)),
@@ -2008,7 +2017,7 @@ impl Engine {
         }
         flashtex_engine::system::serve_texts(served);
         let mut keep = false;
-        let (mut start, mut s0_note, nearer) = self.start_for(
+        let (mut start, mut s0_note, nearer, changes) = self.start_for(
             &key,
             &line,
             dl_on,
@@ -2135,7 +2144,6 @@ impl Engine {
         let mut sizes_only = false;
         if measure {
             if let Some(now) = texts_then.as_ref() {
-                let ch = self.changes(now);
                 let edits: Vec<crate::conv::Edit> = now
                     .iter()
                     .filter_map(|(p, new)| {
@@ -2143,7 +2151,7 @@ impl Engine {
                         (old[..] != new[..]).then(|| crate::conv::Edit::between(p, old, new))
                     })
                     .collect();
-                if let Some(mut ch) = ch {
+                if let Some(mut ch) = changes {
                     let shifts = crate::lineshift::between(&self.texts, now);
                     ch.files.retain(|p, _| !ch.sizes.contains(p));
                     sizes_only = ch.files.is_empty();
