@@ -1260,8 +1260,7 @@ final class ShellModel {
 
     /// ⌘W (#2719): detaches the active tab, as its × button does, when it
     /// is not the entry and other tabs are open; returns whether ⌘W was
-    /// taken (a refusal, such as unsaved edits, is shown, and the window
-    /// stays). False: the entry or the only tab is active, so ⌘W closes
+    /// taken (a tab that could not be saved stays, and so does the window). False: the entry or the only tab is active, so ⌘W closes
     /// the window.
     func closeActiveTab() -> Bool {
         let path = activePath
