@@ -324,7 +324,7 @@ impl Globals {
             let c = img.c.clone();
             crate::pdftex::with_state(|s| *s = c);
         });
-        self.fill_scalars();
+        self.fill_scalars(crate::boxmemo::Now::Other);
         if debug() {
             eprintln!("fmtimage: installed");
         }

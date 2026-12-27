@@ -1063,7 +1063,7 @@ struct Entry {
     /// K3: the meanings looked at, by location.
     k3: Vec<(i32, Meaning)>,
     /// Names looked up (`\ifcsname`) and not found.
-    absent: Vec<Vec<i32>>,
+    absent: Vec<Absent>,
     /// KR: the registers read, by value, first read first.
     kr: Vec<(RegId, Vec<i32>)>,
     /// Box registers read before written, void when read (LaTeX's
@@ -1466,7 +1466,7 @@ struct Rec {
     /// The sources of the copies of macros from before the call that a
     /// `\let` of it made ([`copy_key`]).
     copies_of: HashMap<u64, Vec<i32>, IntHash>,
-    absent: Vec<Vec<i32>>,
+    absent: Vec<Absent>,
     voids: Vec<i32>,
     kr: Vec<(RegId, Vec<i32>)>,
     /// The registers `kr` holds ([`RegId::key`]), without a search.
@@ -2941,9 +2941,21 @@ pub fn opened(g: &mut Globals) {
     g.bm_hyph_version = fresh_version();
 }
 
-pub fn after_restore(g: &mut Globals) {
-    // (the word space is another state: §12.4's entries say nothing of it)
-    seen_clear();
+/// What the word space holds after its scalars were read back.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Now {
+    /// This checkpoint's state.
+    At(crate::arena::CheckpointId),
+    /// The old run's later state, reached by a jump.
+    OldRun,
+    /// Any other state (an image read in).
+    Other,
+}
+
+pub fn after_restore(g: &mut Globals, now: Now) {
+    // (the word space is another state: §12.4's entries say nothing of it
+    // but what a checkpoint restored again keeps)
+    seen_restored(g, now);
     if g.bm_rec_on {
         g.bm_rec_on = false;
     }
@@ -2982,6 +2994,34 @@ struct Slot {
     body: Option<std::rc::Rc<[i32]>>,
     /// (in `Seen::used`)
     listed: bool,
+    /// The list was not freed between the restore to `Seen::base` and this
+    /// entry.
+    since: bool,
+}
+
+/// A name a call looked up and did not find.
+#[derive(Clone, Debug)]
+struct Absent {
+    name: Vec<i32>,
+    /// The `Seen::epoch` in which it was found absent (0: none).
+    known: std::cell::Cell<u64>,
+}
+
+impl Absent {
+    fn new(name: Vec<i32>) -> Self {
+        Absent {
+            name,
+            known: std::cell::Cell::new(0),
+        }
+    }
+
+    /// The bit that stands for a name in `Seen::made`.
+    fn bit(name: &[i32]) -> (usize, u64) {
+        let h = name.iter().fold(0u32, |h, &c| {
+            (h ^ c as u32).wrapping_mul(0x9e37_79b1).rotate_left(5)
+        });
+        (h as usize >> 6 & 15, 1 << (h & 63))
+    }
 }
 
 #[derive(Default)]
@@ -2997,6 +3037,21 @@ struct Seen {
     /// The lists some entry names, a bit each by `mem` index: the free
     /// hook's test.
     bits: Vec<u64>,
+    /// The checkpoint restored last, if the entries are of the run from it.
+    base: Option<crate::arena::CheckpointId>,
+    /// The word space is another state: the entries wait for the next
+    /// restore to `base`, and the comparisons made meanwhile (their number)
+    /// neither use nor make any.
+    waiting: Option<u32>,
+    /// `Arena::macros_rewritten` when `base` was restored last.
+    rewritten: u64,
+    /// A number for `base`'s runs together (`Absent::known`).
+    epoch: u64,
+    /// The names entered since the restore, a bit each (`Absent::bit`).
+    made: [u64; 16],
+    /// The lists freed since the restore, a bit each, and their numbers.
+    freed: Vec<u64>,
+    freed_lists: Vec<i32>,
     hits: u64,
     walks: u64,
     clears: u64,
@@ -3015,6 +3070,73 @@ impl Seen {
         }
         self.used.clear();
         self.by_list.clear();
+        self.base = None;
+        self.waiting = None;
+        self.epoch = 0;
+        self.fresh_run();
+    }
+
+    /// Nothing is freed or entered yet.
+    fn fresh_run(&mut self) {
+        self.made = [0; 16];
+        for e in self.freed_lists.drain(..) {
+            self.freed[e as usize / 64] = 0;
+        }
+    }
+
+    fn note_freed(&mut self, e: i32) {
+        let w = e as usize / 64;
+        if self.freed.len() <= w {
+            self.freed.resize(w + 1, 0);
+        }
+        self.freed[w] |= 1u64 << (e as usize % 64);
+        self.freed_lists.push(e);
+    }
+
+    fn was_freed(&self, e: i32) -> bool {
+        self.freed
+            .get(e as usize / 64)
+            .is_some_and(|w| w & (1u64 << (e as usize % 64)) != 0)
+    }
+
+    /// The word space is `base` again (BOX-MEMO.md §12.4): of the entries
+    /// made in the runs from it, those stay whose location holds that list
+    /// in `base` too, if the list was not freed before the entry was made.
+    /// The list was then alive at `base` and until the entry, so its tokens
+    /// are the same.
+    fn keep_for_base(&mut self, g: &Globals) {
+        let mut used = std::mem::take(&mut self.used);
+        used.retain(|&p| {
+            let s = &self.at[p as usize];
+            let (e, some) = (s.e, s.body.is_some());
+            let w = g.bm_eq(p).hh();
+            if some && s.since && (w.b0(), w.rh()) == (s.t, e) {
+                return true;
+            }
+            if some {
+                self.forget_at(p, e);
+            }
+            self.at[p as usize].listed = false;
+            false
+        });
+        self.used = used;
+        self.waiting = None;
+        self.fresh_run();
+    }
+
+    /// Whether no name `n` leads anywhere, as found before in a run from
+    /// `base` (names are only entered, so it is absent at `base` too, and
+    /// here if none like it was entered since).
+    fn is_absent(&self, n: &Absent) -> bool {
+        self.epoch != 0
+            && self.waiting.is_none()
+            && n.known.get() == self.epoch
+            && !self.was_made(&n.name)
+    }
+
+    fn was_made(&self, name: &[i32]) -> bool {
+        let (w, b) = Absent::bit(name);
+        self.made[w] & b != 0
     }
 
     fn has_bit(&self, e: i32) -> bool {
@@ -3042,6 +3164,9 @@ impl Seen {
     /// Whether `p` holding `t` and `e` was found equal to `toks` since.
     #[inline]
     fn is(&mut self, p: i32, t: i32, e: i32, toks: &std::rc::Rc<[i32]>) -> bool {
+        if self.waiting.is_some() {
+            return false;
+        }
         let ok = self.at.get(p as usize).is_some_and(|s| {
             s.e == e
                 && s.t == t
@@ -3057,6 +3182,9 @@ impl Seen {
 
     /// What `p` holding `t` and `e` was found equal to since.
     fn body(&self, p: i32, t: i32, e: i32) -> Option<std::rc::Rc<[i32]>> {
+        if self.waiting.is_some() {
+            return None;
+        }
         let s = self.at.get(p as usize)?;
         if s.e == e && s.t == t {
             s.body.clone()
@@ -3068,6 +3196,9 @@ impl Seen {
     /// `p` holding `t` and `e` was just found equal to `toks` (`mem_len`:
     /// the size of `mem`, for the bits).
     fn note(&mut self, p: i32, t: i32, e: i32, toks: &std::rc::Rc<[i32]>, mem_len: usize) {
+        if self.waiting.is_some() {
+            return;
+        }
         let i = p as usize;
         if self.at.len() <= i {
             self.at.resize(i + 1, Slot::default());
@@ -3091,14 +3222,18 @@ impl Seen {
             e,
             body: Some(toks.clone()),
             listed: true,
+            since: self.base.is_some() && !self.was_freed(e),
         };
     }
 }
 
 thread_local! {
     static SEEN: RefCell<Seen> = RefCell::new(Seen::default());
-    /// Some entry is kept (the free hook's first test).
+    /// Some entry is kept, or the lists freed are noted (the free hook's
+    /// first test).
     static SEEN_ANY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The last `Seen::epoch` given.
+    static EPOCHS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn owner_of(g: &Globals) -> usize {
@@ -3113,15 +3248,49 @@ fn with_seen<R>(g: &Globals, f: impl FnOnce(&mut Seen) -> R) -> R {
             s.clear();
             s.owner = owner_of(g);
         }
+        // (a long run from elsewhere makes its own entries)
+        if s.waiting.is_some_and(|n| n > WAIT_MAX) {
+            s.clear();
+        }
         f(&mut s)
     })
 }
 
-/// Every entry goes (a restore, a format load).
+/// The comparisons made elsewhere before the entries kept for a checkpoint
+/// give way (typing goes on at another place).
+const WAIT_MAX: u32 = 4096;
+
+/// Every entry goes (a format load).
 fn seen_clear() {
-    if SEEN_ANY.with(|a| a.replace(false)) {
-        SEEN.with(|s| s.borrow_mut().clear());
-    }
+    SEEN_ANY.with(|a| a.set(false));
+    SEEN.with(|s| s.borrow_mut().clear());
+}
+
+/// The word space changed to another state.
+fn seen_restored(g: &Globals, now: Now) {
+    SEEN.with(|s| {
+        let mut s = s.borrow_mut();
+        let gen = g.arena.macros_rewritten;
+        let mine = s.owner == owner_of(g) && s.base.is_some() && s.rewritten == gen;
+        match now {
+            Now::At(id) if mine && s.base == Some(id) => s.keep_for_base(g),
+            // (the settled key's other stops: the passes over the pages a
+            // moved label is on, and the last page's)
+            Now::At(_) | Now::OldRun if mine && !s.used.is_empty() => {
+                s.waiting.get_or_insert(0);
+            }
+            Now::At(id) => {
+                s.clear();
+                s.owner = owner_of(g);
+                s.base = Some(id);
+                s.rewritten = gen;
+                EPOCHS.with(|e| e.set(e.get() + 1));
+                s.epoch = EPOCHS.with(|e| e.get());
+            }
+            Now::OldRun | Now::Other => s.clear(),
+        }
+        SEEN_ANY.with(|a| a.set(s.base.is_some() && s.waiting.is_none()));
+    });
 }
 
 /// K3's walks, the comparisons the entries answered, and the times they
@@ -3898,6 +4067,9 @@ impl Globals {
                 return true;
             }
             seen.walks += 1;
+            if let Some(n) = &mut seen.waiting {
+                *n += 1;
+            }
             let mut q = self.bm_link(e);
             for &x in toks.iter() {
                 if q == 0 || self.bm_info(q) != x {
@@ -3912,6 +4084,30 @@ impl Globals {
             return q == 0;
         }
         self.bm_meaning(p).as_ref() == Some(m)
+    }
+
+    /// Every name a call did not find is no control sequence now, or an
+    /// undefined one.
+    fn bm_absent_hold(&self, names: &[Absent]) -> bool {
+        if names.is_empty() {
+            return true;
+        }
+        with_seen(self, |s| {
+            names.iter().all(|n| {
+                if s.is_absent(n) {
+                    return true;
+                }
+                match self.bm_find_cs(&n.name) {
+                    None => {
+                        if s.waiting.is_none() {
+                            n.known.set(s.epoch);
+                        }
+                        true
+                    }
+                    Some(p) => self.bm_eq(p).hh().b0() == k::undefined_cs,
+                }
+            })
+        })
     }
 
     /// The control sequence named `name` (internal codes, two or more), as
@@ -4175,6 +4371,9 @@ impl Globals {
         }
         SEEN.with(|s| {
             let mut s = s.borrow_mut();
+            if s.base.is_some() {
+                s.note_freed(p);
+            }
             if !s.has_bit(p) {
                 return;
             }
@@ -4197,6 +4396,12 @@ impl Globals {
         {
             self.bm_cand[p as usize] = true;
             self.bm_span_cs = p;
+        }
+        if SEEN_ANY.with(|a| a.get()) {
+            let t = self.hash[(p - k::hash_base) as usize].rh() as usize;
+            let (a, b) = (self.str_start[t] as usize, self.str_start[t + 1] as usize);
+            let (w, bit) = Absent::bit(&self.str_pool[a..b]);
+            SEEN.with(|s| s.borrow_mut().made[w] |= bit);
         }
         if self.bm_rec_on {
             self.bm_note_new_cs(p);
@@ -4878,10 +5083,8 @@ impl Globals {
                     continue;
                 }
                 let mut by = vec![];
-                let rest_ok = e.absent.iter().all(|n| match self.bm_find_cs(n) {
-                    None => true,
-                    Some(p) => self.bm_eq(p).hh().b0() == k::undefined_cs,
-                }) && e.voids.iter().all(|&n| self.bm_box_value(n) == 0)
+                let rest_ok = self.bm_absent_hold(&e.absent)
+                    && e.voids.iter().all(|&n| self.bm_box_value(n) == 0)
                     && e.kr.iter().all(|(r, v)| {
                         let ok = self.bm_reg_is(*r, v);
                         debug_assert_eq!(ok, self.bm_reg_value(*r) == *v);
@@ -5971,8 +6174,8 @@ impl Globals {
         }
         let name: Vec<i32> = (j..j + l).map(|i| self.buffer[i as usize]).collect();
         self.bm_with_rec(|r| {
-            if !r.absent.contains(&name) {
-                r.absent.push(name);
+            if !r.absent.iter().any(|n| n.name == name) {
+                r.absent.push(Absent::new(name));
             }
         });
     }
@@ -10602,5 +10805,84 @@ mod tests {
                 assert_eq!(&l[..], &v[..], "{n}");
             }
         }
+    }
+
+    #[test]
+    fn what_a_checkpoint_restored_again_keeps_is_true_there() {
+        // (§12.4) three macros and two names, over runs from checkpoint 7
+        const HELD: i32 = 600; // the checkpoint's own
+        const LATE: i32 = 601; // defined in the run, in a cell then free
+        const REUSED: i32 = 602; // freed in the run, its cell used again
+        fn define(g: &mut Globals, p: i32, e: i32, toks: &[i32]) {
+            for (i, &t) in toks.iter().enumerate() {
+                let q = e as usize + 1 + i;
+                g.mem[q].set_hh_lh(t);
+                g.mem[q].set_hh_rh(if i + 1 < toks.len() { q as i32 + 1 } else { 0 });
+            }
+            g.mem[e as usize].set_hh_rh(e + 1);
+            g.eqtb[p as usize - 1].set_hh_b0(CALL);
+            g.eqtb[p as usize - 1].set_hh_rh(e);
+        }
+        fn is(g: &Globals, p: i32, toks: &[i32]) -> bool {
+            g.bm_meaning_is(p, &Meaning::Macro(CALL, intern_tokens(toks.to_vec())))
+        }
+        let walks = || seen_counts()[0];
+        let mut g = Globals::new();
+        let at_7 = |g: &mut Globals| {
+            define(g, HELD, 1000, &[1, 2, 3]);
+            define(g, REUSED, 3000, &[4, 5]);
+            g.eqtb[LATE as usize - 1].set_hh_b0(k::undefined_cs);
+            g.eqtb[LATE as usize - 1].set_hh_rh(0);
+            after_restore(g, Now::At(7));
+        };
+        at_7(&mut g);
+        assert!(is(&g, HELD, &[1, 2, 3]));
+        define(&mut g, LATE, 2000, &[6]);
+        assert!(is(&g, LATE, &[6]));
+        g.flashtex_bm_freed(3000);
+        define(&mut g, REUSED, 3000, &[7]);
+        assert!(is(&g, REUSED, &[7]));
+        let names = [Absent::new(vec![97, 98]), Absent::new(vec![98, 99])];
+        assert!(g.bm_absent_hold(&names));
+
+        // the old run's state, where an entry says nothing
+        after_restore(&mut g, Now::OldRun);
+        define(&mut g, HELD, 1000, &[8]);
+        assert!(!is(&g, HELD, &[1, 2, 3]));
+
+        at_7(&mut g);
+        let n = walks();
+        assert!(is(&g, HELD, &[1, 2, 3]));
+        assert_eq!(walks(), n, "the checkpoint's own macro is not read again");
+        assert!(is(&g, REUSED, &[4, 5]) && !is(&g, REUSED, &[7]));
+        define(&mut g, LATE, 2000, &[9]);
+        assert!(!is(&g, LATE, &[6]) && is(&g, LATE, &[9]));
+        assert!(names.iter().all(|n| with_seen(&g, |s| s.is_absent(n))));
+        // the first name is entered, as a macro
+        let p = k::hash_base + 2 * 97 + 98;
+        g.str_ptr = 2;
+        g.str_start[1] = 0;
+        g.str_start[2] = 2;
+        g.str_pool[0] = 97;
+        g.str_pool[1] = 98;
+        g.hash[(p - k::hash_base) as usize].set_rh(1);
+        define(&mut g, p, 4000, &[1]);
+        g.flashtex_bm_new_cs(p);
+        assert!(!g.bm_absent_hold(&names[..1]) && g.bm_absent_hold(&names[1..]));
+
+        // another checkpoint uses nothing of it, and leaves it
+        at_7(&mut g);
+        after_restore(&mut g, Now::At(8));
+        let n = walks();
+        assert!(is(&g, HELD, &[1, 2, 3]));
+        assert_eq!(walks(), n + 1);
+        at_7(&mut g);
+        assert!(is(&g, HELD, &[1, 2, 3]));
+        assert_eq!(walks(), n + 1);
+        // a kept state's macros were rewritten in place
+        g.arena.macros_rewritten += 1;
+        at_7(&mut g);
+        assert!(is(&g, HELD, &[1, 2, 3]));
+        assert_eq!(walks(), n + 2);
     }
 }
