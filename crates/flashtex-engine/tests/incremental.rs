@@ -12906,10 +12906,10 @@ fn the_first_key_after_a_catch_up_typesets_a_few_pages() {
 }
 
 /// AUX-SHIFT: a key pressed while the second pass catches up stops it, and
-/// the compile the key starts equals scratch runs: stopped on its first
-/// page, before it converges and puts the new meanings into the old run's
-/// states, and on the pages after the barrier at page 34, once it has. The
-/// key is a letter on page 10, or takes the added page out again.
+/// the compile the key starts equals scratch runs: stopped at every point
+/// of the pass, before it converges and puts the new meanings into the old
+/// run's states, and after each of its barriers. The key is a letter on
+/// page 10, or takes the added page out again.
 #[test]
 fn a_key_during_the_catch_up_equals_scratch_runs() {
     let Some(e) = env() else {
@@ -12919,14 +12919,44 @@ fn a_key_during_the_catch_up_equals_scratch_runs() {
     let later = AuxLater::Label;
     let base = auxshift_doc(false, later, false);
     let added = auxshift_doc(true, later, false);
-    for at in ["2 1", "2 3", "2 6"] {
-        for (what, next) in [
-            ("key", auxshift_doc(true, later, true)),
-            ("undo", base.clone()),
-        ] {
-            let name = format!("catch-up-{what}-{}", at.replace(' ', "-"));
-            interrupt_then_env(&e, &name, &base, &added, at, &next, UNTIMED);
+    for (what, next) in [
+        ("key", auxshift_doc(true, later, true)),
+        ("undo", base.clone()),
+    ] {
+        let dir = e.dir.join(format!("catch-up-{what}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Host::start_env(&e, &dir, UNTIMED);
+        for _ in 0..3 {
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], "settle");
         }
+        let reference = dir.with_extension("ref");
+        copy_dir(&dir, &reference);
+        // (how many stops came before the pass met a barrier, and after)
+        let (mut before, mut after) = (0, 0);
+        for nth in 1.. {
+            let what = format!("{what}, stop {nth}");
+            std::fs::write(dir.join("doc.tex"), &added).unwrap();
+            let r = h.cmd(&format!("compile-interrupt 2 0 {nth}"));
+            if field(&r, "preempted") != "true" {
+                break;
+            }
+            match reconverged(&r).is_empty() {
+                true => before += 1,
+                false => after += 1,
+            }
+            std::fs::write(dir.join("doc.tex"), &next).unwrap();
+            std::fs::write(reference.join("doc.tex"), &next).unwrap();
+            let r = h.cmd("compile");
+            check_against(&e, &dir, &reference, &r, &what);
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], &what);
+            compile_and_check(&e, &mut h, &dir, &[], &what);
+            let _ = std::fs::remove_dir_all(&reference);
+            copy_dir(&dir, &reference);
+        }
+        assert!(
+            before > 1 && after > 2,
+            "{what}: {before} stops before a barrier, {after} after"
+        );
     }
 }
 

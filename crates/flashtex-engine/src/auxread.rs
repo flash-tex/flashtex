@@ -407,7 +407,7 @@ pub fn flag_patched(g: &mut Globals, patch: &crate::readset::Patch) {
         SETS.with(|x| {
             x.borrow_mut()
                 .entry(gen)
-                .or_insert(Set { parent, add: names })
+                .or_insert(Set { parent, add: names });
         });
         s.gen = gen;
         // (the restore began an interval, which has read nothing yet)
