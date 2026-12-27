@@ -57,6 +57,10 @@ extern char *flashtex_lsr_cache_dir;
 /* ... and a string that changes with every build of the program (its
    build id): cache files written by another build are not read.  */
 extern char *flashtex_lsr_cache_salt;
+/* FlashTeX change (2026-12-27): called, unless NULL, with each cache file
+   mapped (WROTE zero) or just written (WROTE nonzero), so that the program
+   can keep the files in use and remove the others.  */
+extern void (*flashtex_lsr_cache_used) (const char *file, int wrote);
 
 /* FlashTeX change (2026-10-09): free the packed index (kpathsea_finish). */
 extern void flashtex_db_free (kpathsea kpse);
