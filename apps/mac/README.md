@@ -119,7 +119,7 @@ under `Contents/Resources/texmf/…`:
   Homework sheet with the HW1-style preamble and `\problem`, and those of
   `flashtex new` through the generated `PaperTemplates.swift`) into
   `<folder>/<name>/` and opens `main.tex` through `openTex` — existing template
-  files are refused unless confirmed. *New File…* (⌘N, sidebar +, project-row
+  files are refused unless confirmed. *New File…* (⌃⌘N, sidebar +, project-row
   context menu) resolves a rooted `.tex` name (`NewFilePath`: subfolders yes,
   `..`/absolute no, `main.tex` no), writes it under `ProjectDocuments.rootedFile`,
   opens it via `openDocument`, and optionally posts `\input{name}` at the caret
@@ -135,7 +135,7 @@ under `Contents/Resources/texmf/…`:
   document and unsaved edits. Tests: `ProjectScaffoldTests`.
 - Preview: the engine-v3 pane (`EngineV3Preview.swift`) draws the engine's
   display list exactly as Core Graphics draws the engine's PDF; clicking a
-  glyph selects the source character it came from; see
+  glyph puts the caret at the source character it came from; see
   [docs/engine-v3-preview.md](docs/engine-v3-preview.md).
 - Navigation converts the contract's zero-based end-exclusive UTF-8 byte offsets to
   a UTF-16 `NSRange` (`String.nsRange(utf8Bytes:)`). Offsets that are out of range,
@@ -164,7 +164,7 @@ under `Contents/Resources/texmf/…`:
 - Inline math preview on hover (`EngineV3MathHover.swift`, tests
   `EngineV3MathHoverTests`): resting the pointer over an inline formula shows
   it as already rendered on the page; nothing is rendered on the hover path.
-- Dark preview toggle in the title bar (the pages drawn dark; images keep their
+- *View › Toggle Dark Preview* (the pages drawn dark; images keep their
   pixels; exports are unaffected).
 - Stale offsets are never applied: a span is rebased through the common
   prefix/suffix of the compiled vs current text (`SourceMapping`) and refused
@@ -174,8 +174,8 @@ under `Contents/Resources/texmf/…`:
   keystroke-to-page latency is in the status bar.
 
 - Capture review and insertion (contract "Capture and insertion", Mac side):
-  `Edit > Pin Insertion Point` (⌘⌥P) records the caret as a `destination_id`
-  anchor (UTF-8 byte offset + revision + following context). `Edit > Open Capture
+  `File > Captures > Pin Insertion Point` (⌘⌥P) records the caret as a `destination_id`
+  anchor (UTF-8 byte offset + revision + following context). `File > Captures > Open Capture
   Proposal…` (no shortcut) queues a `capture_proposal`; a review sheet shows editable
   LaTeX, the wrap and insertion preview, the destination, the ambiguities, and Approve / Reject (the shadow-compile preview of the
   proposal left with the old engine in S6). Approve applies exactly one edit
@@ -183,7 +183,7 @@ under `Contents/Resources/texmf/…`:
   insert twice. If the buffer changed since pinning, the anchor is rebased by its
   context or, when the destination was deleted/ambiguous, reselection is required.
   See `Samples/capture-proposal.json`. No network or provider call is involved here.
-- PDF export: `File > Export PDF…` (⌘⇧E) writes the PDF pdflatex would write
+- PDF export: `File > Export > Export PDF…` (⌘⇧E) writes the PDF pdflatex would write
   for the editor's text, from the engine host's `export: true` run
   (`ExactPDFExport.swift`, `EngineV3Session.export`), published through
   `ExportSession.swift` (sibling temp file, overwrite-conflict check, atomic
@@ -201,7 +201,7 @@ Built against the FT-007 bridge at commit **b5ca96b** on
 an unmerged dependency at the time of writing; no contract changes were made.
 The Mac owns UI review, the document transaction and the bridge lifecycle.
 
-`Edit > Attach Capture Bridge` launches `flashtex-bridge --store <dir>`
+`File > Captures > Turn On Conversion` launches `flashtex-bridge --store <dir>`
 (`$FLASHTEX_BRIDGE`, a bridge bundled next to the executable, or
 `crates/bridge/target/{release,debug}/flashtex-bridge`; the store is
 `$FLASHTEX_BRIDGE_STORE` or `~/Library/Application Support/FlashTeX/captures`).
@@ -220,12 +220,12 @@ What works offline (no key, no network — verified with `RealBridgeTests`):
 - `Pin Insertion Point` (⌘⌥P) also sends `destination_pin` for the caret (or
   selection) byte range and stores the returned anchor with its immutable
   binding. The local context anchor remains for offline review.
-- `Edit > Submit Sample Capture…` (⌘⇧U) sends `capture_submit` for a chosen
+- `File > Captures > Submit Sample Capture…` (⌘⇧U) sends `capture_submit` for a chosen
   PNG/JPEG (base64) with the pinned `destination_id` and `base_revision` =
   the anchor's pinned revision. `capture_received {durable:true}` is shown;
   identical retries return the same record, a different payload under the same
   ID is `capture_id_conflict`, a non-decodable image is `invalid_image`.
-- `Edit > Convert Capture` (⌘⌥G) sends `capture_convert {capture_id,
+- `File > Captures > Convert Capture` (⌘⌥G) sends `capture_convert {capture_id,
   supported_features: []}`. Without a conversion provider flag (today the
   bridge's `--enable-grok`) the bridge answers `provider_disabled` (with it but
   no key, `provider_auth_missing`); both are
@@ -258,7 +258,7 @@ What works offline (no key, no network — verified with `RealBridgeTests`):
   snapshot on the bridge, resends `capture_applied`, and confirms only on an
   exact acknowledgement; anything `unavailable` (transport failure, or a bridge
   with no/conflicting record) keeps its evidence — transport failures are
-  reported for retry (`Edit > Retry Bridge Reconciliation`), missing or
+  reported for retry (`File > Captures > Check Capture Connection`), missing or
   conflicting bridge records are held for explicit operator resolution
   (`resolveReconciliation`, the only path that drops a snapshot). If source or
   ledger changed during the bridge round trip the import is refused as stale
@@ -286,7 +286,7 @@ bridge still attaches but capture insertion is disabled (fail closed); the
 same when its store is corrupt/unreadable (`invalid_store`), in use by another
 process (`store_in_use`), or bound to another document.
 
-`Edit > Retry Bridge Receipt` (withheld export/receipt) and `Edit > Retry
+`File > Captures > Retry Capture Delivery` (withheld export/receipt) and `Edit > Retry
 Bridge Reconciliation` (incomplete reconciliation) have no shortcuts.
 
 The Swift side (`EditLedgerClient`, `BridgeSession`) keeps only an in-memory
@@ -348,8 +348,9 @@ open it for manual click-to-source, caret-sync and diagnostics checks.
 
 The everyday surface is the **Captures** inspector (`View > Toggle Captures`,
 ⌘⇧I, or the toolbar's Captures button; `CaptureInbox.swift`): opening it
-starts advertising and attaches the discovered bridge, *Pairing code…* opens
-the Nearby window with a code, and every companion capture appears there at
+attaches the discovered bridge and leaves the network alone (*Turn On* there,
+or pairing a device, makes this Mac visible), *Pair a Device…* opens the
+Nearby window with a code, and every companion capture appears there at
 once with its image, instruction and state (received → converting → proposal
 ready → inserted), the syntax-coloured proposal and *Insert at caret* /
 *Edit* / *Review…* / *Reject*. A companion's `destination_query` with nothing
@@ -362,7 +363,7 @@ advertises when a companion is paired. Switches (`=0` off):
 `FLASHTEX_SHOW_CAPTURES=1` opens the inspector at launch (automation).
 Tests: `CaptureInboxTests` (fake bridge + fake ledger).
 
-`Edit > Nearby Companion…` (⌘⇧N) opens a window that advertises this Mac to a
+`File > Captures > Nearby Companion…` (⌘⇧N) opens a window that advertises this Mac to a
 paired iPad/iPhone companion and receives its `capture_submit` messages over an
 authenticated, encrypted connection. **This is a proposal until the Commander
 publishes `docs/contracts/nearby-v1.md`**; the full text, threat model and
@@ -600,9 +601,9 @@ suggestions are still reachable via ⌃Space). The open fires `automaticCompleti
 (50 ms) after the keystroke, so one fast burst of typing costs one document
 scan rather than one per character; Esc or ⌃Space also open it explicitly at
 any time. It is the editor's own non-activating completion
-list (`CompletionPopup`, a child panel that never becomes key): ↑/↓ or Tab/⇧Tab
-choose (wrapping, each choice announced to VoiceOver as "n of m: candidate, kind,
-origin"), Return/Enter inserts the chosen entry over the partial token as one
+list (`CompletionPopup`, a child panel that never becomes key): ↑/↓ choose
+(⇧Tab also moves up; wrapping, each choice announced to VoiceOver as "n of m: candidate, kind,
+origin"), Tab/Return/Enter inserts the chosen entry over the partial token as one
 undo step, Esc closes; typing narrows the list and any other caret move closes
 it. Candidates are computed off the main thread and delivered only while the
 buffer and caret are unchanged (`CompletionLatencyTests` measures pickup,
@@ -726,13 +727,13 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 - **Go to Matching** (⌘⇧D): from `\ref{X}`-style commands to `\label{X}`; from
   `\label{X}` to its references in turn (wrapping); `\begin{X}` ↔ `\end{X}` with
   same-name nesting. Pure functions over the current buffer with byte-exact
-  ranges converted to UTF-16 for the selection; misses are explained in the footer.
-- **Next / Previous Diagnostic** (⌘⇧] / ⌘⇧[): cycles (wrapping) through the
+  ranges converted to UTF-16 for the editor; misses are explained in the footer.
+- **Next / Previous Problem** (⌘' / ⌘⇧'): cycles (wrapping) through the
   result's diagnostics that have a source in the active document, ordered by
   their position in the current buffer. Each jump goes through
   `ShellModel.navigate(to:expectedText:)`, so a diagnostic whose span overlaps an
   edit made since the compile is refused with "recompile to navigate" rather
-  than selected on the wrong text; the others stay reachable. Diagnostics with
+  than taken to the wrong text; the others stay reachable. Diagnostics with
   null `source` are skipped and counted in the footer note.
 - **Reveal Caret in Preview** (⌘⇧J): forward search — the engine-v3 pane
   scrolls to the caret's glyph and flashes it (the engine's source map,
@@ -753,10 +754,11 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | FlashTeX > Check for Updates… | Check for updates: asks GitHub Releases (`flash-tex/flashtex`, `/releases/latest`) for the newest version and shows installed vs available with the release notes; Download opens the release page in the browser, Skip This Version silences the background check for that tag. Nothing is downloaded or installed by the app (#694 slice 1). Settings > Updates > *Check for updates automatically* (off by default) checks once a day after launch and only speaks up when a newer release exists |
 | ⌘O | Open LaTeX file… or project folder, in a window of its own (this window if it holds only the untouched untitled document); a document already open in a window, as its entry or an open member, brings that window forward instead of opening twice |
 | ⌘⌥N | New Project… sheet (folder, name, template: Blank article / Article with sections / Report with chapters / Homework sheet; writes `<folder>/<name>/main.tex` plus its `\input`/`\include` members, opens `main.tex` as the entry document with the include tree in the sidebar; asks before replacing existing template files) |
-| ⌃⌘N | New Window: an untitled document in a new window; each window is its own project with its own engine host |
-| ⌘N | New File… sheet (also the sidebar's + button and the project row's context menu): a rooted `.tex` name, subfolders allowed, never above the project root; "Insert `\input` at the caret" (on by default while the entry document is active) is one undoable edit; the file opens in a tab |
+| ⌘N | New Document: an untitled document in a new window; each window is its own project with its own engine host |
+| ⌃⌘N | New File… sheet (also the sidebar's + button and the project row's context menu): a rooted `.tex` name, subfolders allowed, never above the project root; "Insert `\input` at the caret" (on by default while the entry document is active) is one undoable edit; the file opens in a tab |
+| File > Rename… | Rename file: the active document gets another name (also "Rename…" in a project row's context menu); the references to it are rewritten |
 | File > Move To… | Move file: the active document into another folder of the project (also "Move to…" in a project row's context menu; dragging a row onto another row moves it into that row's folder, onto the tree's empty space to the project root). Every `\input`/`\include`/`\includegraphics`/`\bibliography`/`\addbibresource`/`\lstinputlisting` that resolved to the file is rewritten to the new rooted path — one undoable edit per open document (⌘Z there), closed documents of the include tree on disk; refused for the entry document, with unsaved edits, or onto an existing file |
-| File > Project Fonts… | Project fonts sheet: the manifest's `[fonts]` table as four rows (Text, Math, Sans, Mono), each a searchable picker over the installed families the engine's index finds (Math lists the families with an OpenType MATH table) with a sample line in that family and "Class default" first; Apply writes the table into `flashtex.toml` (created from the template when absent; "Class default" everywhere without a manifest writes nothing) and the preview recompiles. The document's own `\setmainfont`/`\setmathfont`/`\setsansfont`/`\setmonofont` still win |
+| File > Project > Project Fonts… | Project fonts sheet: the manifest's `[fonts]` table as four rows (Text, Math, Sans, Mono), each a searchable picker over the installed families the engine's index finds (Math lists the families with an OpenType MATH table) with a sample line in that family and "Class default" first; Apply writes the table into `flashtex.toml` (created from the template when absent; "Class default" everywhere without a manifest writes nothing) and the preview recompiles. The document's own `\setmainfont`/`\setmathfont`/`\setsansfont`/`\setmonofont` still win |
 | ⌘S / ⌘⇧S | Save / Save As… (UTF-8; header shows "— edited" when dirty) |
 | ⌘W | Close the active tab; with only the entry document open, close the window (File › Close Window closes the window whatever tabs are open) |
 | ⌘⌥R | Show in Finder: the active document's file, selected (also "Reveal in Finder" in a sidebar row's context menu; right-click the project tree's empty space for "Reveal Project in Finder") |
@@ -764,30 +766,34 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌘B | Compile now (and restart the engine after it stopped; with auto-compile on, edits also compile as they are typed) |
 | ⌘. | Stop compile: ends a compile that runs too long |
 | ⌘⇧E | Export PDF… — the app's one export route: the PDF pdflatex would write for the editor's text, from the engine's export run. Progress and Cancel in the status bar; the file is written atomically, and a file changed on disk since you chose it is kept |
-| File > Export Accessible PDF… | Export Accessible PDF…: the paper as a tagged PDF (PDF/UA) for screen readers, through `flashtex accessible` (unsaved changes included), with a title, a language and tables' headings if you give them; then what only its author can add, such as descriptions of the pictures: a click goes to the line, found again after edits, or to the page, and the list is kept until the next export (`AccessiblePDFSheet.swift`, `AccessiblePDF.swift`) |
-| File > Export as Web Page or E-Book… | Export as Web Page or E-Book…: the paper to read on a screen, through `flashtex web` (unsaved changes included): text that fits a phone or a window, an EPUB, or the PDF's pages as they are, with a title, a language and the speaker's notes if you say so (`WebExportSheet.swift`, `WebExport.swift`) |
+| File > Export > Export Accessible PDF… | Export Accessible PDF…: the paper as a tagged PDF (PDF/UA) for screen readers, through `flashtex accessible` (unsaved changes included), with a title, a language and tables' headings if you give them; then what only its author can add, such as descriptions of the pictures: a click goes to the line, found again after edits, or to the page, and the list is kept until the next export (`AccessiblePDFSheet.swift`, `AccessiblePDF.swift`) |
+| File > Export > Export as Web Page or E-Book… | Export as Web Page or E-Book…: the paper to read on a screen, through `flashtex web` (unsaved changes included): text that fits a phone or a window, an EPUB, or the PDF's pages as they are, with a title, a language and the speaker's notes if you say so (`WebExportSheet.swift`, `WebExport.swift`) |
 | ⌘P | Print… (the same bytes Export PDF… writes; system print panel; page size follows the PDF) |
 | ⌃⌘P | Present (View): the PDF as slides on a full screen, the speaker's window (current and next slide, the slide's `\note`s, a clock) on the other display or with S (`Presentation.swift`) |
 | File > Print Source… | Print Source… (editor text with line numbers, monospaced, from a copy so the live editor is untouched) |
 | File > Compare With… | Compare With…: the document as it is in the editor (unsaved changes included) against the last commit, another commit that touched the project, or another file or folder, through `flashtex diff`. The changes are listed (added, removed, changed, figures; renumbered and moved lighter, grouped apart) with their page beside the PDF with them marked; a click scrolls the PDF to one and outlines it; Save Marked PDF… keeps the PDF. Progress and Cancel while it runs; nothing in the project is written (`CompareVersions.swift`) |
 | File > Version History… | Version History…: the active file's earlier saved texts, by day (one is kept outside the project each time the file is opened or saved, fewer as they age), what the editor's text changed of the chosen one line by line, and Restore This Version, one undoable edit (`VersionHistorySheet.swift`, `VersionHistory.swift`) |
 | File > Check Before Submitting… | Check Before Submitting…: what TeX does not say before a paper goes out, through `flashtex proofread`: words twice, notes left in, figures never mentioned, fonts not embedded, coarse pictures, undefined references (unsaved changes included); a click goes to the line, found again after edits, or to the page, and the list is kept until Check Again (`ProofreadSheet.swift`, `Proofread.swift`) |
-| File > Package for Submission… | Package for Submission…: the paper's source as a ZIP or .tar.gz for arXiv or a journal, through `flashtex pack`: the files the paper reads (unsaved changes included), its `.bbl`, styles from the user's own TeX tree, optionally without comments; typeset by itself before it is saved, then listed with what was left out and the warnings (`PackageSubmission.swift`) |
+| File > Export > Package for Submission… | Package for Submission…: the paper's source as a ZIP or .tar.gz for arXiv or a journal, through `flashtex pack`: the files the paper reads (unsaved changes included), its `.bbl`, styles from the user's own TeX tree, optionally without comments; typeset by itself before it is saved, then listed with what was left out and the warnings (`PackageSubmission.swift`) |
 | ⌘⌥P | Pin insertion point at caret (capture destination anchor) |
-| Edit > Open Capture Proposal… | Open capture proposal… file (review sheet; ⏎ approves, inserts one undoable edit; no shortcut since ⌘⇧I moved to the Captures inspector) |
-| ⌘⇧I | Toggle Captures inspector (View; also the toolbar's Captures button): captures from the paired iPad with image, instruction and state (received → converting → proposal ready → inserted), the proposed LaTeX/TikZ, Insert at caret / Edit / Review… / Reject; opening it starts advertising and attaches the bridge; Pairing code… is one click |
+| File > Captures > Open Capture Proposal… | Open capture proposal… file (review sheet; ⏎ approves, inserts one undoable edit; no shortcut since ⌘⇧I moved to the Captures inspector) |
+| ⌘⇧I | Toggle Captures inspector (View; also the toolbar's Captures button): captures from the paired iPad with image, instruction and state (received → converting → proposal ready → inserted), the proposed LaTeX/TikZ, Insert at caret / Edit / Review… / Reject; opening it attaches the bridge and leaves the network alone (Turn On, or pairing a device, makes this Mac visible) |
 | ⌘⇧U | Submit sample capture… (PNG/JPEG → `capture_submit` through the attached bridge) |
 | ⌘⌥G | Convert capture (`capture_convert` for the latest received capture; ⌘G / ⌘⇧G are Find Next / Previous) |
-| ⌘⇧N | Nearby Companion… (advertise, pairing code, paired devices, received captures; Return shows or resumes a pairing code, Esc cancels it or dismisses a banner, Tab walks Advertise → pairing controls → Forget → Clear; the step indicator, status row and every transition are VoiceOver text) |
-| ⌘⇧P | Command palette (View; also the toolbar's Commands button): scope tabs for Files, Sections, Labels, Citations and every command in this table; type to filter, Tab cycles scopes, ↑/↓ choose, Return opens or runs, Esc closes |
+| ⌘⇧N | Nearby Companion… (allow nearby devices, pairing code, paired devices, received captures; Return shows or resumes a pairing code, Esc cancels it or dismisses a banner, Tab walks the switch → pairing controls → Forget → Show Captures → Clear; the step indicator, status row and every transition are VoiceOver text) |
+| ⌘⇧P | Command palette (View): scope tabs for Files, Sections, Labels, Citations and every command in this table; type to filter, Tab cycles scopes, ↑/↓ choose, Return opens or runs, Esc closes |
 | ⌘= | Zoom in preview (View; also the preview header's + button or a pinch): multiply the fit-width zoom by 1.25, up to 4x; wide pages scroll horizontally |
 | ⌘- | Zoom out preview (View; also the header's − button): divide by 1.25, down to 0.25x fit width |
 | ⌘0 | Actual size preview (View): 1 PDF point per screen point when the 0.25x…4x zoom bounds permit it |
-| ⌘9 | Fit width preview (View): reset zoom to 1x so the widest page fits the pane; double-click the header percentage does the same |
+| ⌘9 | Fit width preview (View): reset zoom to 1x so the widest page fits the pane; a double-click beside the text on a page does the same |
 | ⌘⇧9 | Fit page preview (View): zooms so the tallest page's full height fits the pane (within the 0.25x…4x bounds); also in the preview header on hover |
 | ⌘⌥= | Increase editor font size (View; also a pinch over the editor): +1 pt up to 36 pt, persisted as the Settings font-size preference; gutter and highlighting follow |
 | ⌘⌥- | Decrease editor font size (View): -1 pt down to 8 pt |
 | ⌘⌥0 | Reset editor font size (View): back to the default 13 pt |
+| View > Toggle Project | Toggle Project tree in the sidebar |
+| View > Toggle Outline | Toggle Outline in the sidebar |
+| View > Toggle Preview | Toggle Preview: the editor takes its width; in a window too narrow for both, the two change places |
+| View > Toggle Dark Preview | Toggle dark preview: the pages on screen only |
 | ⌘⇧M | Toggle Problems panel (View): the grouped diagnostics list under the editor and preview with a severity filter, jump, explanations and Fix…; the sidebar's Problems rows and the status bar counts open it too |
 | ⌃⌘V | Toggle Vim keybindings (View; also the Settings switch, default off): modal editing in the source editor — a Vim status line at the bottom of the editor pane shows `-- NORMAL --` / `-- INSERT --` / `-- VISUAL --`; see *Vim keybindings* below |
 | ⌘F | Find… (opens the source editor's find bar; AppKit's built-in incremental search) |
@@ -799,7 +805,7 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌘J | Jump to Selection (scrolls the focused editor's current selection into view and centers it) |
 | ⌘Z | Undo (including an approved capture insertion) |
 | Esc / ⌃Space | Completion popup (supported commands, `\end{…}` for open environments, labels, citation keys, document words; never takes the keyboard from the editor) |
-| ↑ / ↓ / Tab / ⇧Tab / Page Up / Page Down / Home / End / Return | Completion list keys, while the list is open: ↑/↓ or Tab/⇧Tab choose the candidate (wrapping; VoiceOver announces “n of m: candidate, kind, origin”), Page Up/Page Down move by a screenful of rows and Home/End go to the first/last row (never wrapping), Return/Enter inserts it over the typed token, Esc closes without inserting; typing narrows the list, any other caret move closes it |
+| ↑ / ↓ / Tab / ⇧Tab / Page Up / Page Down / Home / End / Return | Completion list keys, while the list is open: ↑/↓ choose the candidate (⇧Tab also moves up; wrapping; VoiceOver announces “n of m: candidate, kind, origin”), Page Up/Page Down move by a screenful of rows and Home/End go to the first/last row (never wrapping), Tab/Return/Enter inserts it over the typed token, Esc closes without inserting; typing narrows the list, any other caret move closes it |
 | ⌘⇧Space | Signature help for the command whose argument the caret is in (also opens on `{`/`[` typed after a command name; `}`, Esc or leaving the argument closes it) |
 | ⌘/ | Toggle `% ` line comment on the selection's lines |
 | ⌘L | Go to line… (1-based line, line:column, or +N/−N relative to the caret; out-of-range numbers clamp; `:42` in the command palette jumps directly) |
@@ -831,11 +837,12 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌃⌘T | Expand abbreviation or edit structure… (TeXpand: the grid editor inside a matrix/tabular/cases/align, the abbreviation prompt elsewhere; wraps a selection) |
 | ⌘⇧R | Rename symbol: the `\label` key or user command under the caret across the open documents (Plan → Apply; one undoable edit per document); on a citation key, the `.bib` entry and every `\cite`-family use across the project's files |
 | ⌃⌘C | Add citation… (Editor menu, command palette; `AddCitation.swift`, rules in FlashTeXEditorCore's `CitationLookup`/`CitationAdd`): the sheet is prefilled from the clipboard when it holds a DOI (`10.1145/…`, `doi:…`, a doi.org or publisher link), an arXiv id or link (`arXiv:2101.00001v2`, `/abs/…`, `/pdf/…`, `hep-th/9901001`) or a BibTeX entry; ordinary Paste is unchanged. Look Up sends only the identifier over HTTPS (doi.org content negotiation, or export.arxiv.org's API; a pasted entry is read locally) and shows the cleaned entry with an editable key (`knuth1984literate`, or the project's own key style) and the `.bib` it goes to; Add appends it there (one undoable edit if open, else rewritten only if unchanged) and puts `\cite{key}` at the caret, or only the key inside a cite command's braces. A work already in the project (same DOI or arXiv id) is cited with its existing key |
-| ⌘⇧] / ⌘⇧[ | Next / previous diagnostic (refused if its span was edited since the compile) |
+| ⌘⇧] / ⌘⇧[ | Next / previous tab (wrapping) |
+| ⌘' / ⌘⇧' | Next / previous problem over the whole project, in the Problems panel's order (its row is selected; the status bar says which of how many) |
 | ⌘⌥] / ⌘⌥[ | Next / previous occurrence within the diagnostics panel's selected group (wrapping; the row reads "k of n") |
 | ⌘⌥C | Copy diagnostics as text (`path:line: error/warning: message` lines for the selected row, all when none; ⌘C while the list has the keyboard) |
 | ⌘⇧J | Reveal caret in preview (scrolls the preview to the caret's glyph and flashes it) |
-| Click preview text | Select its source (UTF-8 span → UTF-16; refused if edited since compile) |
+| Click preview text | Go to its source: the caret lands beside the clicked letter, nothing selected (UTF-8 span → UTF-16; refused if edited since compile) |
 | Help > FlashTeX Accessibility Help | Help window: focus order, what VoiceOver reads in each pane, every command above |
 
 ## Editor keys

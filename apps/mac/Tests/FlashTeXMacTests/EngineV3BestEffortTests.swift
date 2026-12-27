@@ -174,7 +174,7 @@ final class EngineV3BestEffortTests: XCTestCase {
         XCTAssertEqual(s.pageCount, 4)
         XCTAssertEqual(s.staleCount, 0)
         XCTAssertNil(s.firstError)
-        XCTAssertNil(model.engineV3ResultStatus)
+        XCTAssertNotEqual(model.engineV3ResultStatus, .failed)
         XCTAssertEqual(hashes(s)[0], good[0])
         XCTAssertNotEqual(hashes(s)[1], good[1], "page 2 has the bold text")
         XCTAssertEqual(hashes(s)[3], good[3])
@@ -196,12 +196,12 @@ final class EngineV3BestEffortTests: XCTestCase {
         XCTAssertEqual(s.errorCount, 0)
         XCTAssertEqual(s.warningCount, 1)
         XCTAssertNil(s.firstError)
-        XCTAssertNil(model.engineV3ResultStatus)
+        XCTAssertNotEqual(model.engineV3ResultStatus, .failed)
         XCTAssertTrue(s.statusNote.hasPrefix("recovered"), s.statusNote)
         XCTAssertEqual(hashes(s)[0], good[0])
         let row = try XCTUnwrap(model.displayedDiagnostics.first { $0.code == "tex/undefined-control-sequence" })
         XCTAssertEqual(row.severity, .warning)
-        XCTAssertEqual(row.message, "Undefined control sequence (pdfLaTeX would report an error here)")
+        XCTAssertEqual(row.message, "Undefined command \\foo (pdfLaTeX would report an error here)")
         let src = try XCTUnwrap(row.source)
         XCTAssertEqual(String(decoding: Array(bad.utf8)[src.startByte ..< src.endByte], as: UTF8.self), "\\foo")
 
@@ -225,7 +225,7 @@ final class EngineV3BestEffortTests: XCTestCase {
     /// stale (it used to clear every mark, making kept pages look current).
     func testADoneWithoutPagesKeepsTheStaleMarks() {
         let s = EngineV3Session()
-        s.handle(.started(.object(["keep": .bool(true)])))
+        s.handle(.started(.object(["id": .int(1), "keep": .bool(true)])))
         s.handle(.pages(.object(["count": .int(3), "stale": .array([.array([.int(1), .int(2)])])])))
         XCTAssertEqual(s.pageCount, 3)
         XCTAssertEqual(s.stale, [1, 2])

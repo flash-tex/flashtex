@@ -67,13 +67,19 @@ pub struct Probe {
     pub anchor: Option<crate::checkpoint::Point>,
     pub then_patch: Option<Arc<crate::readset::Patch>>,
     pub then_probe: Option<Box<Probe>>,
+    /// The comparison alone, once a run that went on from `p2` on trust is
+    /// complete (`incr::Session::owed`): the run stops at `P1` whatever it
+    /// finds, and the complete run comes back.
+    pub alone: bool,
+    /// `P0`, `P1` and `P2`.
+    pub from: CheckpointId,
     pub p1: CheckpointId,
     pub p2: CheckpointId,
     /// The restart point's record (`P0`).
     pub p0: ExtRecord,
     /// The old run's journal from `P0` to `P1`: files, lookups, outputs.
-    pub old_files: Vec<system::FileRead>,
-    pub old_lookups: Vec<system::Lookup>,
+    pub old_files: Vec<Arc<system::FileRead>>,
+    pub old_lookups: Vec<Arc<system::Lookup>>,
     pub old_outputs: Vec<String>,
     /// The files the old run opens for output after `P1`.
     pub later_outputs: Vec<String>,
@@ -88,7 +94,7 @@ pub fn window_journal(j: &ReadLog, windows: &[(usize, usize)]) -> ReadLog {
     for &(from, to) in windows {
         let to = to.min(w.files.len());
         for f in w.files_mut()[from.min(to)..to].iter_mut() {
-            f.path = String::new();
+            Arc::make_mut(f).path = String::new();
         }
     }
     w
@@ -256,6 +262,14 @@ pub fn same_since(
     if old.terminal_len != new.terminal_len || old.notes != new.notes {
         return Err("the terminal or the diagnostics differ".into());
     }
+    // (the old run's pages stay, with what they used: `crate::marks`)
+    let used = g
+        .pending_marks(pr.p0.marks)
+        .and_then(|m| m.get(..old.marks.checked_sub(pr.p0.marks)?));
+    let mine = crate::marks::since(pr.p0.marks);
+    if !used.is_some_and(|m| crate::marks::same_use(m, &mine)) {
+        return Err("other characters used since the restart point".into());
+    }
     let t0 = pr.p0.terminal_len;
     if t0 < new.terminal_len
         && g.pending_old_terminal(t0, new.terminal_len)
@@ -289,7 +303,7 @@ mod tests {
     fn the_window_is_left_out_and_the_rest_keeps_its_place() {
         let mut j = ReadLog::default();
         for p in ["a", "b", "c", "d"] {
-            j.files_mut().push(system::FileRead {
+            j.push_file(system::FileRead {
                 path: p.into(),
                 hash: [0, 0],
                 stat: Default::default(),

@@ -322,19 +322,19 @@ extension ShellModel {
         }
         selection = .init(path: source.path, nsRange: ns, token: (selection?.token ?? 0) + 1)
         caretUTF16 = ns.location
-        caretLengthUTF16 = ns.length
+        caretLengthUTF16 = 0
         // The status bar says where, as an author counts: a line, not
         // "bytes 6947..<6960 → UTF-16 6941..<6954".
         let line = (doc.text as NSString).substring(to: ns.location).utf8.reduce(1) { $0 + ($1 == 0x0A ? 1 : 0) }
-        navigationNote = "Selected \(source.path) line \(line)"
+        navigationNote = "Went to \(source.path) line \(line)"
             + (notes.isEmpty ? "" : " (" + notes.joined(separator: "; ") + ")")
     }
 
     /// The exact text `path` was compiled from by the engine's last
     /// completed compile (`compiledDocuments`), if it read that file.
-    func compiledText(for path: String) -> String? { compiledDocuments[path] }
+    func compiledText(for path: String) -> String? { problemTexts[path] }
 
-    /// ⌘⇧D: select the counterpart of the `\begin`/`\end`/`\label`/`\ref`
+    /// ⌘⇧D: go to the counterpart of the `\begin`/`\end`/`\label`/`\ref`
     /// under the caret; a label or reference in another open document
     /// switches to it.
     func goToMatching() {
@@ -362,13 +362,13 @@ extension ShellModel {
             activePath = path
             selection = .init(path: path, nsRange: ns, token: (selection?.token ?? 0) + 1)
             caretUTF16 = ns.location
-            caretLengthUTF16 = ns.length
+            caretLengthUTF16 = 0
             navigationNote = note
         }
     }
 
     /// Opens the include tree's unopened file that holds `\label{key}` and
-    /// selects the label in the text as opened. false: no such file.
+    /// goes to the label in the text as opened. false: no such file.
     func revealUnopenedLabel(_ key: String) -> Bool {
         func label(in text: String) -> Navigation.CommandUse? {
             Navigation.commandUses(in: text).first { $0.name == "label" && $0.arg == key }
@@ -382,7 +382,7 @@ extension ShellModel {
                   case .selected(let ns, _) = Navigation.editorRange(start: use.range.start, end: use.range.end, in: self.activeText, path: doc.path) else { return }
             self.selection = .init(path: doc.path, nsRange: ns, token: (self.selection?.token ?? 0) + 1)
             self.caretUTF16 = ns.location
-            self.caretLengthUTF16 = ns.length
+            self.caretLengthUTF16 = 0
             self.navigationNote = "Definition of \(key): \\label at byte \(use.range.start) in \(doc.path)."
         }
         return true
@@ -430,7 +430,7 @@ extension ShellModel {
         currentDiagnosticID = chosen.step.item.id
         selection = .init(path: chosen.path, nsRange: chosen.step.item.nsRange, token: (selection?.token ?? 0) + 1)
         caretUTF16 = chosen.step.item.nsRange.location
-        caretLengthUTF16 = chosen.step.item.nsRange.length
+        caretLengthUTF16 = 0
         navigationNote = chosen.step.announcement
             + (switched ? " (in \(chosen.path))" : "")
             + (chosen.report.staleNote.map { "; " + $0 } ?? "")
@@ -446,10 +446,19 @@ extension ShellModel {
     func revealCaretInPreview() {
         // The narrow layout shows one column: the preview comes forward to
         // show the caret (it did nothing visible behind the editor, #2579).
-        if narrowLayout, !narrowPreviewShown { narrowPreviewShown = true }
+        showPreview()
         caretFollow.note(.explicit)
         // The pane scrolls to and flashes the target (EngineV3Preview.swift).
         if engineV3CaretTarget() == nil { navigationNote = "The caret maps to no glyph in the preview (a comment, the preamble, or not typeset yet)." }
+    }
+}
+
+extension ShellModel {
+    /// Shows the next (previous) tab, wrapping.
+    func stepTab(forward: Bool) {
+        let paths = documents.map(\.path)
+        guard paths.count > 1, let i = paths.firstIndex(of: activePath) else { return }
+        _ = project.switchDocument(to: paths[(i + (forward ? 1 : paths.count - 1)) % paths.count])
     }
 }
 
@@ -463,30 +472,40 @@ struct NavigationCommands: Commands {
 
     var body: some Commands {
         CommandMenu("Navigate") {
+            Button("Next Tab") { model.stepTab(forward: true) }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+            Button("Previous Tab") { model.stepTab(forward: false) }
+                .keyboardShortcut("[", modifiers: [.command, .shift])
+            Divider()
             Button("Go to Line…") { model.presentGoToLine() }
                 .keyboardShortcut("l", modifiers: [.command])
+                .disabled(model.sheetIsOpen)
             Button("Go to Matching \\begin/\\end or \\label/\\ref") { model.goToMatching() }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
             // Editor navigation lane (ShellModel+EditorNavigation.swift / EditorNavigation.swift).
             Button("Go to Definition") { model.goToDefinition() }
                 .keyboardShortcut("j", modifiers: [.command, .control])
-            Button("Go to Symbol…") { model.editorNavigation.symbolPickerShown = true }
+            Button("Go to Symbol…") { model.presentSymbolPicker() }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
+                .disabled(model.sheetIsOpen)
             Divider()
             Button("Select Environment") { model.selectEnvironment() }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
-            Button("Wrap Selection in Environment…") { model.presentWrapInEnvironment() }
+            Button("Wrap Selection in Environment…") { model.changeText(.wrapInEnvironment) { model.presentWrapInEnvironment() } }
+                .disabled(model.sheetIsOpen)
                 .keyboardShortcut("w", modifiers: [.command, .shift])
             // ⌘⇧R: a chord without ⌘ is no key equivalent, so ⌥⇧R typed
             // `‰` into the file instead (#2724).
-            Button("Rename Symbol…") { model.presentRenameSymbol() }
+            Button("Rename Symbol…") { model.changeText(.renameSymbol) { model.presentRenameSymbol() } }
+                .disabled(model.sheetIsOpen)
                 .keyboardShortcut("r", modifiers: [.command, .shift])
             Divider()
-            Button("Next Diagnostic") { model.goToDiagnostic(forward: true) }
-                .keyboardShortcut("]", modifiers: [.command, .shift])
+            // Xcode's keys for the next and previous issue.
+            Button("Next Problem") { model.stepProblem(forward: true, panel: model.problemsPanel) }
+                .keyboardShortcut("'", modifiers: [.command])
                 .disabled(model.toolbarProblemCount == 0) // change-only mirror: a per-compile diagnostics read here re-evaluates the App scene (FlashTeXMacApp.commands)
-            Button("Previous Diagnostic") { model.goToDiagnostic(forward: false) }
-                .keyboardShortcut("[", modifiers: [.command, .shift])
+            Button("Previous Problem") { model.stepProblem(forward: false, panel: model.problemsPanel) }
+                .keyboardShortcut("'", modifiers: [.command, .shift])
                 .disabled(model.toolbarProblemCount == 0) // change-only mirror: a per-compile diagnostics read here re-evaluates the App scene (FlashTeXMacApp.commands)
             Button("Next Occurrence") { if let p = diagnosticsPanel { model.stepOccurrence(forward: true, panel: p) } }
                 .keyboardShortcut("]", modifiers: [.command, .option])

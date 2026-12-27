@@ -1375,7 +1375,11 @@ impl Core {
             std::thread::scope(|s| {
                 for (w, part) in parts.into_iter().enumerate() {
                     let job = &job;
-                    s.spawn(move || job(w, part));
+                    s.spawn(move || {
+                        // (short, and a keystroke may come to wait for it)
+                        crate::sched::set(crate::sched::Work::Key);
+                        job(w, part)
+                    });
                 }
             });
         }
@@ -2794,7 +2798,11 @@ fn run_jobs(n: usize, workers: usize, job: &(dyn Fn(usize) + Sync)) {
             let lo = w * per;
             let hi = ((w + 1) * per).min(n);
             if lo < hi {
-                s.spawn(move || (lo..hi).for_each(job));
+                s.spawn(move || {
+                    // (short, and a keystroke may come to wait for it)
+                    crate::sched::set(crate::sched::Work::Key);
+                    (lo..hi).for_each(job)
+                });
             }
         }
     });
@@ -3185,11 +3193,18 @@ impl Arena {
     /// `font_info` past the fonts (3.4 MB), on every format load. The host's
     /// idle trim calls it, on the engine thread. The bytes given back.
     pub fn release_zero_pages(&mut self) -> usize {
+        self.release_zero_pages_unless(&|| false).unwrap_or(0)
+    }
+
+    /// [`Arena::release_zero_pages`], looking every 1 MB of the space
+    /// whether to `stop`: `None` if it did (the pages given back so far are,
+    /// and another call goes on to the rest).
+    pub fn release_zero_pages_unless(&mut self, stop: &dyn Fn() -> bool) -> Option<usize> {
         let page = os::page_size();
         self.materialize();
         let c = self.core();
         if page < CHUNK_BYTES || !page.is_multiple_of(CHUNK_BYTES) {
-            return 0;
+            return Some(0);
         }
         let per = page / CHUNK_BYTES;
         // whole pages of the space only
@@ -3197,7 +3212,7 @@ impl Arena {
         let lo = base.next_multiple_of(page);
         let hi = (base + c.bytes) / page * page;
         if hi <= lo {
-            return 0;
+            return Some(0);
         }
         // address `a` of the space as a pointer, from the mapping's own
         // pointer, not an integer (strict provenance, as `chunk_ptr`)
@@ -3207,7 +3222,7 @@ impl Arena {
         // Only resident pages are read: reading one given back earlier (or
         // never written) would bring a page in again.
         let Some(res) = crate::memstat::resident_pages(at(lo) as *const u8, hi - lo) else {
-            return 0;
+            return Some(0);
         };
         let zero = |pg: usize| -> bool {
             let c0 = first_chunk + pg * per;
@@ -3220,14 +3235,23 @@ impl Arena {
             w.iter().all(|&x| x == 0)
         };
         let mut given = 0;
+        let every = ((1 << 20) / page).max(1);
+        let mut look = 0;
         let mut pg = 0;
         while pg < npages {
+            if pg >= look {
+                if stop() {
+                    ZERO_RELEASED.fetch_add(given as u64, std::sync::atomic::Ordering::Relaxed);
+                    return None;
+                }
+                look = pg + every;
+            }
             if !zero(pg) {
                 pg += 1;
                 continue;
             }
             let start = pg;
-            while pg < npages && zero(pg) {
+            while pg < npages && pg < look && zero(pg) {
                 pg += 1;
             }
             let (p, len) = (at(lo + start * page), (pg - start) * page);
@@ -3239,7 +3263,7 @@ impl Arena {
             }
         }
         ZERO_RELEASED.fetch_add(given as u64, std::sync::atomic::Ordering::Relaxed);
-        given
+        Some(given)
     }
 
     /// Put a persisted space's pages into this fresh arena (no checkpoints)
@@ -3344,6 +3368,30 @@ impl Arena {
     ) -> Result<usize, String> {
         let offs: Vec<usize> = words.iter().map(|w| w.0).collect();
         self.rewrite_from(from, &offs, &|i, _| words[i].1, "set_from")
+    }
+
+    /// `set_from` up to checkpoint `to` when not `None` (as `map_span`):
+    /// the states after `to` keep their values (RECONVERGE: the old run's
+    /// states after a barrier are its own, the comparisons' other side).
+    pub fn set_upto(
+        &mut self,
+        from: CheckpointId,
+        to: Option<CheckpointId>,
+        words: &[(usize, u64)],
+    ) -> Result<usize, String> {
+        let offs: Vec<usize> = words.iter().map(|w| w.0).collect();
+        self.rewrite_span(from, to, &offs, &|i, _| words[i].1, "set_upto")
+    }
+
+    /// `map_from` up to checkpoint `to` when not `None` (`set_upto`).
+    pub fn map_upto(
+        &mut self,
+        from: CheckpointId,
+        to: Option<CheckpointId>,
+        off: usize,
+        f: &dyn Fn(u64) -> u64,
+    ) -> Result<usize, String> {
+        self.rewrite_span(from, to, &[off], &|_, v| f(v), "map_upto")
     }
 
     /// Put `f` of each copy of the 8-byte word at `off` in its place, in
@@ -4337,6 +4385,7 @@ impl Arena {
             differing: Vec::new(),
             old_at: ChunkMap::default(),
             _bufs: (old_buf, r_buf),
+            table: Default::default(),
         };
         for c in cand {
             let live = core.chunk_ptr(c as usize) as *const u64;
@@ -4512,20 +4561,29 @@ pub struct ChunkDiff {
     old_at: ChunkMap<*const u64>,
     /// Where `old_at` points.
     _bufs: (Vec<u64>, Vec<u64>),
+    /// [`table`](Self::table), made once: the convergence test reads the
+    /// old state through it twice (the free lists, `incr::drop_free_mem`,
+    /// and the structural comparison, `iso::Old`), and each making of it
+    /// was 5 M instructions (a pointer per 1 KB chunk of the space, 4 MB,
+    /// freshly allocated).
+    table: std::cell::OnceCell<Vec<*const u64>>,
 }
 
 impl ChunkDiff {
     /// Where each chunk of the old run's space is (`old_word`'s answer for
-    /// a whole chunk), indexed by chunk.
-    pub fn table(&self, a: &Arena) -> Vec<*const u64> {
-        let core = a.core();
-        let mut t: Vec<*const u64> = (0..core.nchunks)
-            .map(|c| core.chunk_ptr(c) as *const u64)
-            .collect();
-        for (&c, &p) in &self.old_at {
-            t[c as usize] = p;
-        }
-        t
+    /// a whole chunk), indexed by chunk. `a` is the arena the diff was made
+    /// in (its chunks do not move while it lives).
+    pub fn table(&self, a: &Arena) -> &[*const u64] {
+        self.table.get_or_init(|| {
+            let core = a.core();
+            let mut t: Vec<*const u64> = (0..core.nchunks)
+                .map(|c| core.chunk_ptr(c) as *const u64)
+                .collect();
+            for (&c, &p) in &self.old_at {
+                t[c as usize] = p;
+            }
+            t
+        })
     }
 
     /// Every chunk either run wrote since the restore target (the chunks
@@ -4561,7 +4619,7 @@ impl ChunkDiff {
 
 /// [`ChunkDiff::old_words`].
 pub struct OldWords<'a> {
-    table: Vec<*const u64>,
+    table: &'a [*const u64],
     d: &'a ChunkDiff,
     a: &'a Arena,
 }
@@ -5237,7 +5295,21 @@ mod tests {
         let before = arr.to_vec();
         let page = os::page_size();
         let r0 = crate::memstat::resident(arr.as_ptr() as *const u8, words * 8);
-        let given = a.release_zero_pages();
+        // (told to stop once a part is given back: the rest goes at the next
+        // call)
+        let held = || crate::memstat::resident(arr.as_ptr() as *const u8, words * 8);
+        let stopped = a.release_zero_pages_unless(&|| held() < r0);
+        let r01 = held();
+        // (not read in between: a read brings a page back in)
+        let rest = a.release_zero_pages();
+        let given = match (r0, r01) {
+            (Some(x), Some(y)) if cfg!(unix) && !cfg!(miri) => {
+                assert_eq!(stopped, None, "it stopped");
+                assert!(y < x && rest > 0, "a part first: {x} -> {y}, then {rest}");
+                x - y + rest
+            }
+            _ => stopped.unwrap_or(0) + rest,
+        };
         let r1 = crate::memstat::resident(arr.as_ptr() as *const u8, words * 8);
         // (Miri cannot say which pages are resident, `mincore`: nothing is
         // given back there, and the rest is checked all the same)

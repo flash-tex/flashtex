@@ -289,6 +289,19 @@ mod imp {
         })
     }
 
+    /// Whether this user may not write the existing entry `name` of `dir`
+    /// (`faccessat`). A locked file or a read-only disk fails otherwise, and
+    /// keeps its own error from the save itself.
+    pub fn is_read_only_at(dir: &File, name: &str) -> bool {
+        let Ok(c) = cstr(name.as_bytes()) else {
+            return false;
+        };
+        // SAFETY: valid C string and an open directory descriptor.
+        let rc =
+            unsafe { libc::faccessat(dir.as_raw_fd(), c.as_ptr(), libc::W_OK, libc::AT_EACCESS) };
+        rc != 0 && super::errno_is(&io::Error::last_os_error(), libc::EACCES)
+    }
+
     /// Fills `buf` from the OS cryptographic random source:
     /// `arc4random_buf` on macOS; on Linux the `getrandom` system call
     /// (called directly, so no minimum libc version is needed), falling back
@@ -398,6 +411,9 @@ mod imp {
     }
     pub fn stat_at_nofollow(_: &File, _: &[u8]) -> io::Result<super::EntryStat> {
         Err(unsupported())
+    }
+    pub fn is_read_only_at(_: &File, _: &str) -> bool {
+        false
     }
     pub fn rename_at(_: &File, _: &str, _: &str) -> io::Result<()> {
         Err(unsupported())

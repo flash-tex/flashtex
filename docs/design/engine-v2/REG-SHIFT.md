@@ -72,7 +72,7 @@ edit will shift. Per checkpoint interval, in the line record (`lineshift::Rec::r
 follows the checkpoints through every restore, jump, pass and thinning exactly as the line and
 object journals do):
 
-- `seen`: the registers seen in the interval (`ALL` for a BOX-MEMO replay, §6);
+- `seen`: the registers seen in the interval (`ALL` for a BOX-MEMO replay that cannot tell, §6);
 - `range`: per register, the lowest and highest value `\global\advance` gave it;
 - `taints`: the marked lists alive at the checkpoint (shared between records while unchanged).
 
@@ -124,12 +124,30 @@ checkpoint the run goes on from. In every kept state from *k* on:
   over whole), so its marked lists become the old run's, mapped. A jump with no shift puts the
   old run's lists in too.
 
+When the old run meets a barrier later, the jump puts the value, the digits and the records'
+marks into the states up to the last page checkpoint before it only, and the run tests
+convergence again after it (RECONVERGE.md). The old run's later states then hold a marked
+list whose first cell is the same in both runs and whose later digits differ, so the
+convergence test walks every body that holds a mark in full (`iso::marked_head`).
+
 ## 6. Native writers
 
-- **BOX-MEMO** replays a call's assignments itself, so its replay runs no hook. A recording
-  during which the journal counted an event (`Globals::rs_events`) is flagged, and its replay
-  sees every register. Marks a recorded call made are not remade by its replay; the test then
-  finds a list marked in one state only and refuses.
+- **BOX-MEMO** replays a call's assignments itself, so its replay runs no hook. The recording
+  keeps what the hooks journaled during the call (`Globals::rs_log`, `regshift::Replay`): the
+  registers it saw, the values its `\global\advance`s gave, and the marked macros it left, each by
+  its control sequence and its marks' places. The replay journals the same and marks the macros
+  again, their values read from the digits it made (`rs_replayed`). A marked macro held some other
+  way than by a control sequence the replay defines sees its registers instead.
+
+  The key says which tokens the macros the call read held, not whether they were marked: the same
+  name typed by hand is no mark. A replay whose macros are not marked as the recording's were
+  sees every register, and marks nothing. `FLASHTEX_BOXMEMO=verify` compares the replay's journal
+  and marks with the normal path's (`rs_covers`).
+
+  (Until 2026-12-26 a replay of any call that touched a sparse `\count` saw every register. After an
+  edit that adds a picture on page ~130 of *Infinite Descent* the test accepted the shift on every
+  page it tried, and refused to converge each time because the next page replays such a call: the
+  run went on to the end, 445 pages. Measured: every refusal's record was an "every register" one.)
 - **Intrinsics** (D9): a read or a register command on a sparse `\count`, or a use of a marked
   list, abandons a recording (`flashtex_intr_abort`), as lineshift does for its marks.
 

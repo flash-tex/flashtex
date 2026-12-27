@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import FlashTeXAccessibility
+import FlashTeXEditorCore
 
 /// View > Command Palette… (⌘⇧P, mac-ui-redesign): every command of the
 /// accessibility command table (`AccessibilityCommand`, README-parity
@@ -89,6 +90,7 @@ enum CommandPaletteModel {
     /// Returns false for commands that cannot be run from the palette.
     @MainActor
     static func perform(_ command: AccessibilityCommand, model: ShellModel, openWindow: OpenWindowAction) -> Bool {
+        if let change = command.textChange, !model.mayChangeText(change) { return true } // TextCommands.swift
         switch command {
         case .editorPreferences:
             NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
@@ -97,6 +99,7 @@ enum CommandPaletteModel {
         case .newProject: model.scaffold.presentNewProject() // ProjectScaffoldViews.swift
         case .newWindow: openWindow(value: (model.windows ?? .shared).newWindow()) // ProjectWindows.swift
         case .newFile: model.scaffold.presentNewFile()
+        case .renameFile: model.scaffold.presentRename(model.activePath) // ProjectScaffoldViews.swift
         case .moveFile: model.scaffold.presentMove(model.activePath) // ProjectMove.swift
         case .projectFonts: model.projectFonts.present() // ProjectFonts.swift
         case .save: model.saveTexInteractive()
@@ -143,7 +146,7 @@ enum CommandPaletteModel {
         case .completion, .completionList, .toggleComment, .signatureHelp, .selectPreviewItemSource: return false
         case .goToMatching: model.goToMatching()
         case .goToDefinition: model.goToDefinition() // ShellModel+EditorNavigation.swift
-        case .goToSymbol: model.editorNavigation.symbolPickerShown = true
+        case .goToSymbol: model.presentSymbolPicker()
         case .goToLine: model.presentGoToLine()
         case .selectEnvironment: model.selectEnvironment()
         case .wrapInEnvironment: model.presentWrapInEnvironment()
@@ -160,14 +163,20 @@ enum CommandPaletteModel {
         case .unfold: EditorFoldAction.unfold()
         case .foldAll: EditorFoldAction.foldAll()
         case .unfoldAll: EditorFoldAction.unfoldAll()
-        case .nextDiagnostic: model.goToDiagnostic(forward: true)
-        case .previousDiagnostic: model.goToDiagnostic(forward: false)
+        case .nextTab: model.stepTab(forward: true)
+        case .previousTab: model.stepTab(forward: false)
+        case .nextDiagnostic: model.stepProblem(forward: true, panel: model.problemsPanel)
+        case .previousDiagnostic: model.stepProblem(forward: false, panel: model.problemsPanel)
         case .nextOccurrence: model.stepOccurrence(forward: true, panel: model.problemsPanel)
         case .previousOccurrence: model.stepOccurrence(forward: false, panel: model.problemsPanel)
         case .copyDiagnosticsAsText: _ = model.copyDiagnosticsAsText(panel: model.problemsPanel)
         case .revealCaretInPreview: model.revealCaretInPreview()
         case .accessibilityHelp: openWindow(id: AccessibilityHelpView.windowID)
         case .commandPalette: model.commandPaletteShown.toggle()
+        case .toggleProject: model.toggleSidebar(.project) // WorkspaceSplit.swift
+        case .toggleOutline: model.toggleSidebar(.outline)
+        case .togglePreview: model.togglePreview()
+        case .toggleDarkPreview: model.darkPreview.toggle()
         case .toggleProblems: model.problemsVisible.toggle()
         case .toggleCaptures: model.captureInboxVisible.toggle() // CaptureInbox.swift
         case .toggleVimKeybindings: EditorPreferences.shared.vimKeybindings.toggle() // VimMode.swift
@@ -230,7 +239,8 @@ struct PaletteEntry: Identifiable, Equatable {
         case file(path: String, open: Bool, from: String?)
         /// A section or label of `path`, a file of the project (open or not).
         case outline(DocumentOutline.Item, path: String)
-        case citation(name: String, detail: String, definedIn: String?)
+        /// An entry of the bibliography; `definedIn` is the file that has it.
+        case citation(name: String, definedIn: String?)
         /// `:N` / `:N:C` / `:+N` query: not a scope, a jump. #476 has no
         /// typed `:` prefix (colons are only in internal ids like `file:`).
         case lineJump
@@ -244,8 +254,10 @@ struct PaletteEntry: Identifiable, Equatable {
 
 struct CommandPalette: View {
     @Environment(ShellModel.self) var model
-    @Environment(\.openWindow) private var openWindow
-    @Environment(\.dismiss) private var dismiss
+    /// Takes the panel down (PalettePanel.swift).
+    private let dismiss: () -> Void
+    /// The window's own, for commands that open another window.
+    private let openWindow: OpenWindowAction?
     @State private var query = ""
     @State private var scope: PaletteScope = .all
     @State private var selected: String?
@@ -253,16 +265,23 @@ struct CommandPalette: View {
     /// Every project file's outline (#2798: only the active file's was
     /// searched, so a label in another chapter was "No Results").
     @State private var outlines: [ShellModel.SymbolOutline] = []
+    /// The project's bibliography, read off the main thread when it opens.
+    @State private var citations: [PaletteEntry] = []
     @FocusState private var fieldFocused: Bool
 
     static let identifier = "command.palette"
+
+    init(close: @escaping () -> Void = {}, windows: OpenWindowAction? = nil) {
+        dismiss = close
+        openWindow = windows
+    }
 
     var body: some View {
         let entries = filteredEntries()
         VStack(spacing: 0) {
             HStack(spacing: DS.Space.m) {
                 Image(systemName: "magnifyingglass").foregroundStyle(DS.Colors.textSecondary)
-                TextField("Search files, sections, labels and commands…", text: $query)
+                TextField("Search files, sections, labels, citations and commands…", text: $query)
                     .textFieldStyle(.plain).font(DS.Fonts.field)
                     .focused($fieldFocused)
                     .accessibilityLabel("Palette search")
@@ -313,8 +332,6 @@ struct CommandPalette: View {
             HStack(spacing: DS.Space.l) {
                 hint("↑↓", "choose"); hint("⇥", "scope"); hint("⏎", "open"); hint("esc", "close")
                 Spacer()
-                Text("Files, sections, labels, citations, and every command of Help > FlashTeX Accessibility Help.")
-                    .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textTertiary).lineLimit(1)
             }
             .padding(.horizontal, DS.Space.l).padding(.vertical, DS.Space.s)
         }
@@ -330,14 +347,60 @@ struct CommandPalette: View {
                 let all = await model.symbolPickerOutlinesOffMain()
                 guard !all.isEmpty else { return }
                 outlines = all
-                if selected == nil || !filteredEntries().contains(where: { $0.id == selected }) { selected = filteredEntries().first?.id }
+                keepSelection()
             }
+            model.folderFiles.follow(model.project.projectRoot) // ProjectFolderFiles.swift
+        }
+        .task(id: model.folderFiles.items.count) {
+            var sources = model.bibliographySources()
+            sources.declaredPaths += model.folderFiles.items.map(\.path).filter(BibScanner.isBibliographyPath)
+            let found = await Self.citationEntries(sources, indexed: model.completionMetadata?.citations ?? [])
+            guard !Task.isCancelled else { return }
+            citations = found
+            keepSelection()
         }
         .onChange(of: query) { _, _ in selected = filteredEntries().first?.id }
         .onChange(of: scope) { _, _ in selected = filteredEntries().first?.id }
     }
 
+    /// More rows arrived: the chosen one stays chosen if it is still listed.
+    private func keepSelection() {
+        let entries = filteredEntries()
+        if selected == nil || !entries.contains(where: { $0.id == selected }) { selected = entries.first?.id }
+    }
+
     // MARK: entries
+
+    /// The project folder's other files the editor can show.
+    static func folderEntries(_ paths: [String], besides listed: [PaletteEntry]) -> [PaletteEntry] {
+        let known = Set(listed.map(\.title))
+        return paths.filter { !known.contains($0) && !ProjectFolderFiles.opensElsewhere($0) }.map {
+            PaletteEntry(id: "folder:\($0)", title: $0, context: "not open", payload: .file(path: $0, open: false, from: nil))
+        }
+    }
+
+    /// Every entry of the project's `.bib` files, every `\bibitem` of its
+    /// open documents, then what only the project index knows.
+    static func citationEntries(_ sources: BibScanner.Sources, indexed: [Completion.Metadata.Item]) async -> [PaletteEntry] {
+        await Task.detached(priority: .userInitiated) {
+            var seen = Set<String>()
+            var out: [PaletteEntry] = []
+            func add(_ key: String, _ context: String, in path: String?) {
+                guard seen.insert(key).inserted else { return }
+                out.append(PaletteEntry(id: "cite:\(key)", title: key, context: context, payload: .citation(name: key, definedIn: path)))
+            }
+            for entry in BibScanner.entries(for: sources) {
+                add(entry.key, [entry.documentation, entry.path].compactMap { $0 }.joined(separator: " · "), in: entry.path)
+            }
+            for doc in sources.documents where !BibScanner.isBibliographyPath(doc.path) {
+                for item in CitationKeys.latexOccurrences(in: doc.text as NSString) where item.role == .bibitem {
+                    add(item.key, "\\bibitem · \(doc.path)", in: doc.path)
+                }
+            }
+            for item in indexed { add(item.name, item.definedIn ?? "", in: item.definedIn) }
+            return out
+        }.value
+    }
 
     /// Sections and labels of every file in `outlines`; a row of another
     /// file names it (`ch4.tex:17`), as citations name theirs.
@@ -379,19 +442,16 @@ struct CommandPalette: View {
                                         context: "included from \(n.from) — not open",
                                         payload: .file(path: name, open: false, from: n.from)))
             }
+            out += Self.folderEntries(model.folderFiles.items.map(\.path), besides: out)
         }
         out += Self.outlineEntries(outlines, activePath: model.activePath, scope: scope)
         if scope == .all || scope == .citations {
-            for item in model.completionMetadata?.citations ?? [] {
-                out.append(PaletteEntry(id: "cite:\(item.name)", title: item.name,
-                                        context: item.detail(noun: "defined", revision: model.completionMetadata?.revision ?? 0),
-                                        payload: .citation(name: item.name, detail: "", definedIn: item.definedIn)))
-            }
+            out += citations
         }
         if scope == .all || scope == .commands {
             for row in CommandPaletteModel.all {
                 out.append(PaletteEntry(id: "cmd:\(row.entry.title)", title: row.entry.title,
-                                        context: row.entry.menu + (row.entry.shortcuts.first.map { " · \($0)" } ?? ""),
+                                        context: row.entry.menu,
                                         payload: .command(row.id)))
             }
         }
@@ -445,7 +505,8 @@ struct CommandPalette: View {
                 dismiss(); return
             }
             dismiss()
-            // Run after the sheet is gone so panels and windows open over the main window.
+            // Run after the panel is gone so panels and windows open over the main window.
+            let model = model, openWindow = openWindow ?? EnvironmentValues().openWindow
             DispatchQueue.main.async { _ = CommandPaletteModel.perform(command, model: model, openWindow: openWindow) }
         case .file(let path, let open, let from):
             dismiss()
@@ -458,18 +519,18 @@ struct CommandPalette: View {
             dismiss()
             // An unopened file opens as a tab first (Go to Symbol's path).
             model.goToSymbol(SymbolPickerEntry(path: path, item: item, score: 0))
-        case .citation(_, _, let definedIn):
+        case .citation(let name, let definedIn):
             dismiss()
-            if let definedIn { model.switchOrNote(definedIn) }
+            if let definedIn { Task { await model.goToCitation(name, in: definedIn) } } else { model.goToCitation(name) }
         case .lineJump:
-            let q = query
+            let q = query, model = model
             dismiss()
             DispatchQueue.main.async { _ = CommandPaletteModel.performLineJump(q, model: model) }
         }
     }
 }
 
-private extension PaletteEntry {
+extension PaletteEntry {
     /// The Search Everywhere row anatomy for the AppKit results table.
     var resultRow: PaletteResultsView.Row {
         let icon: (name: String, color: NSColor)
@@ -478,7 +539,8 @@ private extension PaletteEntry {
         switch payload {
         case .command(let command):
             icon = ("command", DS.Palette.textSecondary)
-            shortcut = command.entry.shortcuts.first
+            // Only keys: commands without one list their menu path or a click there.
+            shortcut = command.entry.shortcuts.first.flatMap { $0.contains(" ") ? nil : $0 }
             hint = !CommandPaletteModel.isRunnable(command)
         case .file(let path, _, _):
             let style = FileTypeStyle.of(path: path)
@@ -501,13 +563,13 @@ private extension PaletteEntry {
         case .command(let command): return command.entry.helpLine + (CommandPaletteModel.isRunnable(command) ? "" : " Not runnable from the palette.")
         case .file(let path, let open, _): return "\(path), \(open ? "open" : "not open"); activate to show it"
         case .outline(let item, let path): return "\(item.command) \(item.title), \(path) line \(item.line); activate to select it"
-        case .citation(let name, _, _): return "citation \(name); activate to open its bibliography source"
+        case .citation(let name, _): return "citation \(name), \(context); activate to go to its entry"
         case .lineJump: return "\(title); activate to jump"
         }
     }
 }
 
-/// A shortcut spelling drawn as a key cap ("⌘⇧P", "Esc", "File > Export PDF…").
+/// A shortcut spelling drawn as a key cap ("⌘⇧P", "Esc", "File > Export > Export PDF…").
 struct KeyCap: View {
     let text: String
     init(_ text: String) { self.text = text }

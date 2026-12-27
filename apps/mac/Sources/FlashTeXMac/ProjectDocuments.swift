@@ -403,11 +403,37 @@ final class ProjectDocuments {
         for key in saveConflicts.keys where !open.contains(key) { saveConflicts.removeValue(forKey: key) }
     }
 
+    /// The old path of a file being moved or renamed, and for a moment after:
+    /// until the references to it are rewritten and read again, the Project
+    /// tree would list it as missing.
+    private(set) var movedAway: Set<String> = []
+    func moving(_ path: String) { movedAway.insert(path) }
+    func moveEnded(_ path: String, moved: Bool) {
+        guard moved else { movedAway.remove(path); return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2)) // the include tree is read again within one
+            self?.movedAway.remove(path)
+        }
+    }
+
     /// Status line from another file's operation (ProjectScaffold.swift).
     func noteStatus(_ line: String) { status = line; FlashTeXLog.write("project: " + line) }
 
+    /// The entry's file has another name now (Save As, a rename outside the
+    /// app): its tab follows, the same document with its ID and undo history.
+    func retargetEntry(to newPath: String) {
+        let entry = entryPath
+        guard newPath != entry, let i = model.documents.firstIndex(where: { $0.path == entry }),
+              !model.documents.contains(where: { $0.path != entry && $0.path.caseInsensitiveCompare(newPath) == .orderedSame }) else { return }
+        model.documents[i].path = newPath
+        if model.activePath == entry { model.activePath = newPath }
+        retarget(entry, to: newPath)
+    }
+
     /// Moves a member's metadata to its new path after a rename (ProjectScaffold.swift).
     func retarget(_ path: String, to newPath: String) {
+        if model.anchor?.path == path { model.anchor?.path = newPath } // the pinned capture destination, as the UI names it
+        model.bridge?.destinationRenamed(path, to: newPath) // and the one the companion sees
         model.editorDocumentIDs.move(path, to: newPath) // its undo history goes with it
         roles[newPath] = roles.removeValue(forKey: path)
         origins[newPath] = origins.removeValue(forKey: path)
@@ -425,8 +451,25 @@ final class ProjectDocuments {
         model.documents[i].path = newPath
         if model.activePath == path { model.activePath = newPath }
         retarget(path, to: newPath)
+        model.bridgeMemberRenamed(path, to: newPath)
         if saveConflicts[newPath]?.kind == .deletedExternally { saveConflicts[newPath] = nil } // it was not deleted: it moved
         armMemberWatchers()
+    }
+
+    /// Save As: the tab `path` goes on as `newPath`, just written with `text`
+    /// (`sha256`). `path` stays on disk and in the project, unopened.
+    func continueMember(_ path: String, as newPath: String, text: String, sha256: String) {
+        guard let i = model.documents.firstIndex(where: { $0.path == path }) else { return }
+        model.documents[i].path = newPath
+        if model.activePath == path { model.activePath = newPath }
+        retarget(path, to: newPath)
+        roles[newPath] = .opened // nothing includes it yet
+        baselines[newPath] = text
+        diskBaselines[newPath] = sha256
+        saveConflicts[newPath] = nil
+        armMemberWatchers()
+        armImplicitWatchers()
+        model.implicitFilesChanged() // the engine reads `path` from disk again
     }
 
     // MARK: membership view
@@ -521,6 +564,8 @@ final class ProjectDocuments {
         /// A diamond: the path was already reached through another reference
         /// (not scanned again, not a cycle).
         var duplicate = false
+        /// The file a missing reference names: `\input{one}` and `\input{one.tex}` are one.
+        var missingPath: String { MissingIncludeFix.path(for: reference.argument) ?? reference.argument }
     }
 
     struct Closure: Equatable {
@@ -534,6 +579,8 @@ final class ProjectDocuments {
         /// the root, in first-declared order (#3055: the Project list showed
         /// none of them).
         var bibliographies: [String] = []
+        /// The references to project files that don't exist.
+        var missing: [ClosureNode] { nodes.filter { if case .unresolvable(let why) = $0.state { why.hasPrefix("no such file") } else { false } } }
         var unresolvable: [ClosureNode] { nodes.filter { if case .unresolvable = $0.state { true } else { false } } }
     }
 
@@ -563,7 +610,7 @@ final class ProjectDocuments {
 
     /// Text a document contributes to discovery: the open buffer, else the
     /// rooted disk file. Nil when the text is not available.
-    nonisolated private static func discoveryText(for path: String, _ inputs: DiscoveryInputs) -> String? {
+    nonisolated static func discoveryText(for path: String, _ inputs: DiscoveryInputs) -> String? {
         if let text = inputs.texts[path] { return text }
         guard let root = inputs.root, case .file(let url) = Self.rootedFile(path, under: root),
               let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
@@ -787,7 +834,12 @@ final class ProjectDocuments {
         }
         for (path, url) in current where implicitWatchers[path]?.url != url {
             let watcher = implicitWatchers[path] ?? DocumentWatcher()
-            watcher.onChange = { [weak self] in self?.scheduleImplicitRecompile() }
+            watcher.onChange = { [weak self] in
+                // Opened since, it is the member watcher's: its first autosave
+                // is no outside change.
+                guard let self, !isOpen(path) else { return }
+                scheduleImplicitRecompile()
+            }
             watcher.watch(url)
             implicitWatchers[path] = watcher
         }
@@ -811,6 +863,7 @@ final class ProjectDocuments {
     /// the include tree was watched, so the preview kept the old layout and
     /// painted the new pixels into it until ⌘B.
     func watchGraphics(_ paths: Set<String>) {
+        model.folderFiles.use(paths) // the Project tree dims the figures no page shows
         let root = projectRoot
         for path in graphicsWatchers.keys where !paths.contains(path) || root == nil {
             graphicsWatchers.removeValue(forKey: path)?.stop()
@@ -1033,6 +1086,8 @@ final class ProjectDocuments {
     /// DocumentFiles): a clean member reloads in place when its file changes
     /// on disk, as the entry does. Members had none, so a `git checkout` or
     /// another editor left their tabs, and the compile, on the old text.
+    /// The last rename or move stopped only for captures it could not read.
+    @ObservationIgnored var unreadableCaptures = false
     @ObservationIgnored private var memberWatchers: [String: DocumentWatcher] = [:]
     /// `path`'s text on disk, when it is a readable UTF-8 file of the project.
     func diskText(of path: String) -> String? {
@@ -1064,9 +1119,9 @@ final class ProjectDocuments {
     /// `path`'s file was renamed outside the app (`mv c.tex c2.tex`) to
     /// `to`, still under the project root: the tab follows it, as the entry
     /// does (#2772: it was reported deleted and autosave paused), unsaved
-    /// edits and all. The active document's `\input`/`\include` of it is
-    /// rewritten (one undoable edit); another document's is named in the
-    /// note as now including a missing file (no tab switch under typing).
+    /// edits and all. Every open document's `\input`/`\include` of it is
+    /// rewritten (one undoable edit each, no tab switch); one that cannot be
+    /// is named in the note as including a missing file.
     @discardableResult
     func memberRenamedOnDisk(_ path: String, to: URL) -> Bool {
         guard path != entryPath, let root = projectRoot, isOpen(path) else { return false }
@@ -1076,15 +1131,14 @@ final class ProjectDocuments {
         let newPath = String(target.dropFirst(prefix.count))
         guard newPath != path, !isOpen(newPath), case .file = Self.rootedFile(newPath, under: root) else { return false }
         followRename(path, to: newPath)
-        // The active document's references are rewritten (one undoable edit);
-        // another tab is not switched to under the user's typing, so its
-        // reference is named instead.
         let edits = ReferenceRewrite.plan(oldPath: path, newPath: newPath, documents: model.documents)
-        let here = edits.filter { $0.path == model.activePath && !isDirty($0.path) }
-        let elsewhere = Set(edits.map(\.path)).subtracting(here.map(\.path)).sorted()
-        if !here.isEmpty { applyReferenceEdits(here) }
+        let here = edits.filter { edit in
+            guard let plan = edit.fileEdits(in: model.documents, at: edit.path) else { return false }
+            return model.editOpenDocument(plan, actionName: "Update References") == nil
+        }.map(\.path)
+        let elsewhere = Set(edits.map(\.path)).subtracting(here).sorted()
         status = "\(path) was renamed to \(newPath) on disk; its tab follows it"
-            + (here.isEmpty ? "" : "; the reference in \(model.activePath) is updated")
+            + (here.isEmpty ? "" : "; the reference in \(here.joined(separator: ", ")) is updated")
             + (elsewhere.isEmpty ? "" : "; \(elsewhere.joined(separator: ", ")) still include\(elsewhere.count == 1 ? "s" : "") \(path), now a missing file")
         model.captureNote = status.prefix(1).uppercased() + status.dropFirst() + "."
         FlashTeXLog.write("project: " + status)
@@ -1097,6 +1151,10 @@ final class ProjectDocuments {
     /// conflict). True when the buffer was replaced.
     @discardableResult
     func memberChangedOnDisk(_ path: String) -> Bool {
+        if model.isComposing(path) { // edited, if it is not cancelled
+            model.afterComposition(in: path) { [weak self] in self?.memberChangedOnDisk(path) }
+            return false
+        }
         guard path != entryPath, !isDirty(path), readOnlyNote(for: path) == nil, let root = projectRoot,
               let i = model.documents.firstIndex(where: { $0.path == path }),
               case .file(let url) = Self.rootedFile(path, under: root),
@@ -1105,7 +1163,8 @@ final class ProjectDocuments {
               size <= ProjectIncludes.maxDocumentBytes,
               let data = try? Data(contentsOf: url), let disk = String(exactUTF8: data) else { return false }
         diskBaselines[path] = SourceDigest.sha256Hex(data)
-        guard disk != model.documents[i].text else { return false } // our own save, or a touch
+        // By bytes: the same letters composed differently are another file.
+        guard !disk.sameBytes(as: model.documents[i].text) else { return false } // our own save, or a touch
         baselines[path] = disk
         saveConflicts[path] = nil
         if model.activePath == path { model.updateActiveText(disk) } else { model.documents[i].text = disk }
@@ -1126,7 +1185,7 @@ final class ProjectDocuments {
         guard path != entryPath else { return note(.refused("cannot detach the entry document \(path)")) }
         guard let doc = model.documents.first(where: { $0.path == path }) else { return note(.refused("\(path) is not open")) }
         if isDirty(path), !discardingEdits {
-            return note(.refused("\(path) has unsaved edits; save or discard them before detaching"))
+            return note(.refused("\(path) has unsaved edits; save or discard them before closing it"))
         }
         if model.activePath == path, case .refused(let why) = switchDocument(to: entryPath, passive: true) {
             return note(.refused("cannot detach \(path): \(why)"))
@@ -1161,10 +1220,10 @@ final class ProjectDocuments {
     /// editor, unless the app switches by itself (`passive`: a save or reload
     /// passing through another file, a closed tab).
     @discardableResult
-    func switchDocument(to path: String, passive: Bool = false) -> SwitchOutcome {
+    func switchDocument(to path: String, passive: Bool = false, keepsKeyboard: Bool = false) -> SwitchOutcome {
         prune()
         guard path != model.activePath else {
-            if !passive { model.revealEditor() }
+            if !passive { model.revealEditor(keyboard: !keepsKeyboard) }
             return .unchanged
         }
         guard isOpen(path) else { return .refused("\(path) is not open") }
@@ -1178,7 +1237,7 @@ final class ProjectDocuments {
         let restored = Self.clamp(carets[path] ?? NSRange(location: 0, length: 0), to: text)
         model.caretUTF16 = restored.location
         model.caretLengthUTF16 = restored.length
-        model.selection = .init(path: path, nsRange: restored, token: (model.selection?.token ?? 0) + 1, passive: passive)
+        model.selection = .init(path: path, nsRange: restored, token: (model.selection?.token ?? 0) + 1, restores: true, passive: passive, keepsKeyboard: keepsKeyboard)
         status = "editing \(path)"
         return .switched(to: path, restoredCaret: restored)
     }
@@ -1284,6 +1343,7 @@ final class ProjectDocuments {
             model.preserveDirtyText(current, at: url, reason: "save refused: file changed on disk")
             return noteSave(.conflict(c))
         case .failed(let why):
+            model.keepUnsavedText(model.documents.first(where: { $0.path == path })?.text ?? text, at: url)
             return noteSave(.failed(why))
         }
     }

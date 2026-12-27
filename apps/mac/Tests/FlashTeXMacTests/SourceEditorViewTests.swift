@@ -68,6 +68,7 @@ final class SourceEditorViewTests: XCTestCase {
                 documentID: model.editorDocumentIdentity, // as ContentView
                 marks: model.editorMarks,
                 onCaretChange: { model.caretUTF16 = $0 },
+                documentIdentity: model.editorDocumentIdentity, // as ContentView
                 onSelectionChange: { model.caretLengthUTF16 = $0.length },
                 onEditApplied: { edit, text in
                     probe.editApplied.append((edit, text))
@@ -190,6 +191,47 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(SourceEditorView.nativeText(of: tv).unicodeScalars.count, 3)
     }
 
+    /// With wrapping off the first letters of every line were under the line
+    /// numbers: when the editor opened, after a switch, and when the numbers
+    /// grew a digit.
+    func testWithoutWrappingLinesStartRightOfTheirNumbers() async throws {
+        let wrapping = EditorPreferences.shared.lineWrapping
+        EditorPreferences.shared.lineWrapping = false
+        defer { EditorPreferences.shared.lineWrapping = wrapping }
+        let long = "\\documentclass{article} " + String(repeating: "wide words ", count: 60) + "\n"
+        let model = ShellModel()
+        model.replaceProject(entryText: long)
+        let (window, tv) = try await host(model, probe: Probe())
+        defer { window.orderOut(nil) }
+        let clip = try XCTUnwrap(tv.enclosingScrollView?.contentView)
+        func check(_ what: String, line: UInt = #line) async throws {
+            try await waitUntil(what) { clip.contentInsets.left > 20 && clip.bounds.minX == -clip.contentInsets.left }
+            XCTAssertGreaterThan(tv.frame.width, clip.bounds.width, "the line is wider than the view", line: line)
+        }
+        try await check("the editor opens at column 1")
+        let narrow = clip.contentInsets.left
+        tv.insertText(String(repeating: "\n", count: 1_200), replacementRange: NSRange(location: (long as NSString).length, length: 0))
+        try await waitUntil("room for four digits") { clip.contentInsets.left > narrow }
+        try await check("the numbers grew")
+        clip.scroll(to: NSPoint(x: 200, y: 0))
+        model.replaceProject(entryText: long + "other\n", named: "other.tex")
+        try await waitUntil("the other document") { tv.string.hasSuffix("other\n") }
+        try await check("another document opens at column 1")
+    }
+
+    /// Every edit without a name of its own was "Insert Capture", spoken too.
+    func testAnEditThatIsNoCaptureIsNotNamedOne() async throws {
+        let model = ShellModel()
+        model.replaceProject(entryText: "one two\n")
+        let probe = Probe()
+        let (window, tv) = try await host(model, probe: probe)
+        defer { window.orderOut(nil) }
+        model.pendingEdit = .init(path: "main.tex", nsRange: NSRange(location: 4, length: 3), text: "three", token: 1)
+        try await waitUntil("the edit") { model.activeText == "one three\n" }
+        XCTAssertEqual(tv.undoManager?.undoActionName, "Edit")
+        XCTAssertEqual(probe.coordinator?.announcements.last, "Line 1, column 10")
+    }
+
     // MARK: VoiceOver
 
     func testEditorExposesLabelValueAndSelectedTextRangeAndAnnouncesCaretMoves() async throws {
@@ -202,7 +244,8 @@ final class SourceEditorViewTests: XCTestCase {
         var spoken: [String] = []
         co.announce = { spoken.append($0) }
 
-        XCTAssertEqual(tv.accessibilityLabel(), "LaTeX source")
+        XCTAssertEqual(tv.accessibilityLabel(), "LaTeX editor")
+        XCTAssertEqual(SourceEditorView.accessibilityName(file: "bib/references.bib", language: .bibtex, editable: false), "references.bib, BibTeX editor, read-only")
         XCTAssertEqual(tv.accessibilityRole(), .textArea)
         XCTAssertEqual(tv.accessibilityValue() as? String, model.activeText)
         XCTAssertEqual(tv.accessibilityNumberOfCharacters(), (model.activeText as NSString).length)
@@ -241,9 +284,9 @@ final class SourceEditorViewTests: XCTestCase {
 
         // A navigation selection announces immediately and is exposed to AX.
         model.selection = .init(path: "main.tex", nsRange: NSRange(location: 13, length: 6), token: 1)
-        try await waitUntil("navigation applied") { tv.selectedRange() == NSRange(location: 13, length: 6) }
-        XCTAssertEqual(spoken, ["Selected 6 characters, line 2 column 1 to 7"])
-        XCTAssertEqual(tv.accessibilitySelectedTextRange(), NSRange(location: 13, length: 6))
+        try await waitUntil("navigation applied") { tv.selectedRange() == NSRange(location: 13, length: 0) }
+        XCTAssertEqual(spoken, ["Line 2, column 1"])
+        XCTAssertEqual(tv.accessibilitySelectedTextRange(), NSRange(location: 13, length: 0))
         try await turn()
         XCTAssertEqual(spoken.count, 1, "the programmatic selection change is not announced twice")
     }
@@ -432,17 +475,16 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(tv.selectedRange(), NSRange(location: end + 2, length: 0))
         XCTAssertEqual(model.activeText, "alpha\nbeta\nxy")
         // Typing pauses: the newest navigation applies.
-        try await waitUntil("deferred navigation", timeout: 3) { tv.selectedRange() == NSRange(location: 0, length: 5) }
+        try await waitUntil("deferred navigation", timeout: 3) { tv.selectedRange() == NSRange(location: 0, length: 0) }
         XCTAssertNil(co.deferredSelection)
-        XCTAssertEqual(co.announcements.last, "Selected 5 characters, line 1 column 1 to 6")
+        XCTAssertEqual(co.announcements.last, "Line 1, column 1")
 
         // A navigation forward of the caret applies at once, even mid-typing.
         tv.setSelectedRange(NSRange(location: 0, length: 0))
         tv.insertText("z", replacementRange: NSRange(location: 0, length: 0))
         model.selection = .init(path: "main.tex", nsRange: NSRange(location: 7, length: 4), token: 2)
-        try await waitUntil("forward navigation") { tv.selectedRange() == NSRange(location: 7, length: 4) }
+        try await waitUntil("forward navigation") { tv.selectedRange() == NSRange(location: 7, length: 0) }
         XCTAssertNil(co.deferredSelection)
-        XCTAssertEqual((tv.string as NSString).substring(with: tv.selectedRange()), "beta")
 
         // A superseded deferred token is dropped: only the newest applies.
         tv.setSelectedRange(NSRange(location: 12, length: 0))
@@ -451,7 +493,7 @@ final class SourceEditorViewTests: XCTestCase {
         try await turn()
         XCTAssertEqual(co.deferredSelection?.token, 3)
         model.selection = .init(path: "main.tex", nsRange: NSRange(location: 2, length: 2), token: 4)
-        try await waitUntil("newest navigation", timeout: 3) { tv.selectedRange() == NSRange(location: 2, length: 2) }
+        try await waitUntil("newest navigation", timeout: 3) { tv.selectedRange() == NSRange(location: 2, length: 0) }
         XCTAssertNil(co.deferredSelection)
         XCTAssertEqual(co.appliedToken, 4)
     }
@@ -601,12 +643,13 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(model.editorRevision, base + 3)
         try await turn() // the keystrokes' event (and its by-event undo group) ends before the capture is approved
         let insert = "\n\\[ E = mc^2 \\]\n"
-        let edit = ShellModel.PendingEdit(path: "main.tex", nsRange: NSRange(location: at + 3, length: 0), text: insert, token: 1)
+        var edit = ShellModel.PendingEdit(path: "main.tex", nsRange: NSRange(location: at + 3, length: 0), text: insert, token: 1, actionName: ShellModel.PendingEdit.insertCapture)
+        edit.document = model.editorDocumentIdentity // what the model fills in
         model.pendingEdit = edit
         try await waitUntil("edit applied in the view") { tv.string.contains(insert) }
         let afterInsert = "\\begin{document}\nabc" + insert + "\\end{document}\n"
         XCTAssertEqual(tv.string, afterInsert)
-        XCTAssertEqual(tv.selectedRange(), NSRange(location: at + 3, length: (insert as NSString).length), "the insertion is selected")
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: at + 3 + (insert as NSString).length, length: 0), "a caret after the insertion")
         try await waitUntil("model told once") { probe.editApplied.count == 1 }
         XCTAssertEqual(probe.editApplied[0].0, edit)
         XCTAssertEqual(probe.editApplied[0].1, afterInsert)
@@ -614,7 +657,7 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(model.editorRevision, base + 4, "the insertion bumped the revision exactly once")
         XCTAssertNil(model.pendingEdit)
         XCTAssertEqual(undo.undoActionName, "Insert Capture")
-        XCTAssertEqual(probe.coordinator?.announcements.last, "Inserted capture. Selected 16 characters, line 2 column 4 to line 4 column 1")
+        XCTAssertEqual(probe.coordinator?.announcements.last, "Inserted capture. Line 4, column 1")
 
         // More typing after the capture is its own step.
         let tail = at + 3 + (insert as NSString).length
@@ -718,10 +761,10 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(tv.selectedRange().location, ("See \\ref{BadKey}.\n" as NSString).length)
         XCTAssertEqual(ctv.vim.mode, .visual, "Select Environment is a selection")
 
-        // Without vim a jump selects, as before.
+        // Without vim too: a selection would be replaced by the next key.
         ctv.applyVimPreference(false)
         model.selectInEditor(ref)
-        try await waitUntil("jump applied without vim") { tv.selectedRange() == ref }
+        try await waitUntil("jump applied without vim") { tv.selectedRange() == NSRange(location: ref.location, length: 0) }
     }
 
     /// An edit whose range no longer fits is refused explicitly (never
@@ -797,7 +840,7 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(model.activeText, after)
         XCTAssertEqual(model.editorRevision, editedRevision + 1)
         XCTAssertEqual(undo.undoActionName, "Insert Capture")
-        XCTAssertEqual(tv.selectedRange(), NSRange(location: 12, length: ("\\fakecapture{fixture-capture-1}" as NSString).length))
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 12 + ("\\fakecapture{fixture-capture-1}" as NSString).length, length: 0))
         try await waitUntil("confirmed") { model.bridgeCaptures.last?.state == .confirmed }
         XCTAssertEqual(bridge.transactionTrace, ["ledger", "receipt", "confirmed"], "adoption sent the receipt, no document_edit")
         XCTAssertEqual(bridge.durable?.text, after)
@@ -845,6 +888,53 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(probe.editApplied.count, 1)
         _ = store
         model.detachBridge()
+    }
+
+    /// #3204: a capture the editor refused, then more typing, then the bridge
+    /// attached again. The typing stays, the capture goes in once at its pin,
+    /// and one ⌘Z gives back exactly the text there was before attaching.
+    func testAttachingTheBridgeKeepsWhatWasTypedAndOneUndoRestoresIt() async throws {
+        let model = ShellModel()
+        model.autoCompile = false
+        let probe = Probe()
+        let (window, tv) = try await host(model, probe: probe)
+        defer { window.orderOut(nil) }
+        let store = try await ShellModelBridgeTests.attach(model)
+        defer { model.detachBridge() }
+        tv.setSelectedRange(NSRange(location: 5, length: 0))
+        model.pinAnchorAtCaret()
+        try await waitUntil("bridge destination") { model.bridgeDestination != nil }
+        _ = await model.submitCapture(image: try BridgeClientTests.fixtureCapture().image, captureId: "fixture-capture-1", instructions: "test")
+        let converted = await model.convertCapture(captureId: "fixture-capture-1")
+        let proposal = try XCTUnwrap(converted, model.captureNote ?? "")
+        let outcome = await model.approveBridgeProposal(proposal, latex: proposal.latex)
+        XCTAssertEqual(outcome, .inserted(byteOffset: 5))
+        model.editRefused(try XCTUnwrap(model.pendingEdit), reason: "test") // before the editor sees it
+        try await turn()
+        XCTAssertEqual(tv.string, "Hello FlashTeX.\n")
+
+        let end = (tv.string as NSString).length
+        tv.setSelectedRange(NSRange(location: end, length: 0))
+        tv.insertText("Typed since, naïve.\n", replacementRange: NSRange(location: end, length: 0))
+        let typed = "Hello FlashTeX.\nTyped since, naïve.\n"
+        XCTAssertEqual(model.activeText, typed)
+        try await turn()
+
+        _ = try await ShellModelBridgeTests.attach(model, store: store)
+        try await waitUntil("kept insertion") { probe.editApplied.count == 1 }
+        let after = "Hello\\fakecapture{fixture-capture-1} FlashTeX.\nTyped since, naïve.\n"
+        XCTAssertEqual(tv.string, after)
+        XCTAssertEqual(model.activeText, after)
+        try await waitUntil("settled") { model.bridge?.hasUnsettledInsertion == false && model.bridge?.durable?.text == after }
+        try await turn()
+
+        let undo = try XCTUnwrap(tv.undoManager)
+        undo.undo()
+        XCTAssertTrue(tv.string.utf8.elementsEqual(typed.utf8), "one undo gives back exactly what was there: \(tv.string.debugDescription)")
+        XCTAssertEqual(model.activeText, typed)
+        try await waitUntil("durable undo") { model.bridge?.durable?.text == typed }
+        XCTAssertNil(model.bridge?.ledgerError)
+        XCTAssertNil(model.pendingEdit)
     }
 
     // MARK: input methods (marked text)
@@ -908,13 +998,13 @@ final class SourceEditorViewTests: XCTestCase {
         try await turn()
         XCTAssertTrue(tv.hasMarkedText(), "syncing the view did not disturb the composition")
         XCTAssertEqual(tv.string, "ab漢字x\n")
-        XCTAssertNotEqual(tv.selectedRange(), NSRange(location: 0, length: 2))
+        XCTAssertNotEqual(tv.selectedRange().location, 0)
         tv.insertText("x", replacementRange: Self.noReplacement)
         XCTAssertEqual(model.activeText, "ab漢字x\n")
         try await turn()
         XCTAssertEqual(co.deferredSelection?.token, 1, "deferred until the typing pause, not dropped")
-        try await waitUntil("navigation after the composition", timeout: 3) { tv.selectedRange() == NSRange(location: 0, length: 2) }
-        XCTAssertEqual(co.announcements.last, "Selected 2 characters, line 1 column 1 to 3")
+        try await waitUntil("navigation after the composition", timeout: 3) { tv.selectedRange() == NSRange(location: 0, length: 0) }
+        XCTAssertEqual(co.announcements.last, "Line 1, column 1")
     }
 
     func testCompositionCancelDropsTheStepsAndClosesTheCompletionList() async throws {

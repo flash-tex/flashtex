@@ -487,7 +487,7 @@ survey and a rerun with looser line choice on glueflow, tikz4n and tikzcd-shaded
 | 13 | 2 | `help_line` (dsp03) | dead, fixed in §6 |
 | 6 | 4 | a glue component | not analysed |
 | 4 | 2 | the `.toc` read | real |
-| 4 | 4 | `pdf_char_used` lost a character (tikz4n) | real |
+| 4 | 4 | `pdf_char_used` lost a character (tikz4n) | converges since LAST-USE (below) |
 | 3 | 2 | `pdf_ptr` not covered | real |
 | 3 | 2 | `save_ptr` (group depth) | real |
 | 2 | 2 | C-part state (img) | not analysed |
@@ -505,7 +505,7 @@ lmodern-report 5, tikzcd-shaded-notes 3, framed-tikz-theorems 2.
 
 | Pages wasted | First difference | Verdict |
 |---:|---|---|
-| 718 | `pdf_char_used` lost a character (on `newline` reverts only: a small alphabet) | real |
+| 718 | `pdf_char_used` lost a character (on `newline` reverts only: a small alphabet) | converges since LAST-USE |
 | 391 | sparse register `\count294` (pgf's picture counter) | OBJ-RENUMBER.md §8, not built |
 | 104 | `pdf_ptr` not covered | real |
 | 96 | `OS_PENDING`: `pdf_ptr` | real |
@@ -571,10 +571,15 @@ sequence's name.
   print a newline at the same point. In product mode, box warnings and error messages also go
   to the terminal, which is where `term_offset` led the ranking (belief: the cause of each case
   was not traced).
-- **`pdf_char_used` lost a character: real.** The old future would leave out of the font
-  subset a character that only the new run used. Accepting it would need a record of each
-  character's last use. It matters mainly on the synthetic books with their small alphabet;
-  among the real documents only tikz4n showed it.
+- **`pdf_char_used` lost a character: converges since LAST-USE (`src/marks.rs`).** A set does
+  not say where else a character is used, so the old run's later sets could not be put right
+  for a character the new run no longer uses. The engine now keeps, as host state, the
+  characters each stretch between two checkpoints used. The jump takes a lost character out of
+  the old run's states from the convergence point up to its next use. The test still fails
+  where the journal cannot tell: over a stretch restored from the disk, which holds only the
+  journal's length, or when a later page's raw PDF shows the character and the display list
+  asked whether it had been used. This matters in books: a page number that loses its only 9
+  in some font kept every later page of *Infinite Descent* from converging.
 - **`\count294`: real in the sense of OBJ-RENUMBER.md §8.** It is pgf's picture serial, and it
   was decided earlier not to build it.
 - **The page total in a multi-pass compile ("of 47"): real.**

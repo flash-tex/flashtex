@@ -1,7 +1,7 @@
 import XCTest
 @testable import FlashTeXEditorCore
 
-/// File › Export Accessible PDF…'s rules (AccessiblePDF): the `flashtex
+/// File › Export › Export Accessible PDF…'s rules (AccessiblePDF): the `flashtex
 /// accessible` command line, what the paper says itself, and the headings;
 /// with FLASHTEX_COMPARE_CLI (and FLASHTEX_HOST), the command line itself.
 final class AccessiblePDFTests: XCTestCase {

@@ -515,6 +515,16 @@ benchmarks, an adversarial review and preview-renderer measurements, all dated
   decimation). The **budget drives the policy** (default 1 GB): a fixed dense-16 plus
   4-per-octave scheme measured 0.68–3.69 GiB over 1,000 checkpoints, so the spacing
   is derived from the budget, not fixed.
+- **Attention (lane INF-FIRST, 2026-12-26; `incr/attend.rs`, protocol `ATTEND`):** far from
+  the cursor there is no restart point inside a page, so the first key at a new place typesets
+  one or two pages before its own. Told where the caret or the visible page is, the idle host
+  typesets those pages first, with nothing changed: an ordinary incremental run from the restart
+  point a key there would take, which converges at the next page checkpoint after the caret. The
+  retention cursor moves there with it, so the budget holds as after an edit there. Nothing is
+  sent to the client; newer work stops the run and the complete run comes back as it was. It is
+  refused where the run would repeat a shell command, or a file has changed. It joins the old
+  run only for its whole future: with a barrier (§5.3) later in the document it is dropped, for
+  no compile stands behind it to finish the document, and a run that has joined goes to the end.
 
 ### 5.3 L3: restart and converge (D8)
 
@@ -651,6 +661,20 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
 - Re-typeset from the restart point up to the page being viewed, render it, then
   continue to convergence (or the end) in the background.
 - Later pages that aren't current yet are shown **marked stale**.
+- **An edit far past one not taken up yet** (lane INF-STARVE, 2026-12-27). A run for an
+  edit at one place cannot converge while the old run reads another changed file further on,
+  so typing in a second chapter made the engine typeset every page between the two: 170 pages
+  and 8.3 s on *Infinite Descent*, from page 272 to page 443. Rule (`Session::hold_back`):
+  where the edit typed now is `FAR_PAGES` (8) or more past the earliest change, in another
+  file, and the old run reads none of the earlier changed files from there on, the first pass
+  restarts beside it and is for it alone. The journal keeps the files left out as the old run
+  read them, so they are still changed files to the pass after it, which always runs and takes
+  them up; `DONE`, a save and the output files come after that pass. The first pass is
+  provisional, and `PAGES` marks every page from the earlier change on stale, also those the
+  first pass does not typeset. A stopped run on its way to such an edit is abandoned for it.
+  One that cannot be (nothing to go back to) goes on, but a newer key stops it every
+  `FAR_PAGES` pages and goes on from there. Two places in one file are not covered: the run
+  still goes from the first to the second.
 - **Edits before the document has converged: the provisional page** (lane COLD-TYPE,
   2026-12-14). Right after a first open the run is complete but not converged: it left its
   own outputs (`.aux`, `.toc`) for the next pass, which waits for the tools (`DONE`
@@ -664,12 +688,23 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   pages are **provisional**: the host sends them at once, and `PAGES` marks them stale from
   the first one on. The passes after it take up the changed files and replace them before
   `DONE`; if none runs before `DONE` (the tools are due first), the pages stay stale until
-  the follow-up compile sends them again. Such a compile may run one pass more than the
+  the follow-up compile sends them again. That is the host's list, for a client that wants
+  to know what may still change. **The Mac app marks a page stale only while it still shows
+  old text**: a page that the newest client compile has sent, or has listed as current, is
+  not dimmed, not counted in the status line and not "stale" to VoiceOver, whatever that
+  compile's later passes or its tools' follow-up list. A page not yet sent for the newest
+  edit, a stored page after a reopen and the old pages kept after a fatal error are marked
+  as before. So are the pages that the follow-up lists after an edit to a `.bib`: its
+  compile sends no page, and the follow-up is the first run to show the change.
+  A compile with a provisional pass may run one pass more than the
   `MAX_PASSES` cap, since the provisional pass takes nothing up. `DONE` and the output files
   are the later passes', so the final output equals a fresh compile's. The same holds for a
   stopped background pass the edit is ahead of: it is abandoned, as before, and the pages
   that pass had sent are re-sent by the passes after the provisional one, not by it (a
-  provisional pass with no edit to restart at re-sends them itself). Measured after the
+  provisional pass with no edit to restart at re-sends them itself). Where no pass is due
+  after it (it wrote back the `.aux` it read: a change undone after a stopped run had written
+  its own), one more pass re-sends those pages if any are owed; if none are, the first pass
+  was the last one: its pages are current and `DONE` says `provisional: false`. Measured after the
   change on the same document: 8 keys 150 ms apart, page 887 in 37 ms to 624 ms (p50
   238 ms); the final PDF and `.aux`, `.toc`, `.idx`, `.ind` match those of main's
   engine on the same keys byte for byte (the PDF's `/ID`, which hashes the output path,
@@ -1508,6 +1543,7 @@ by CI or by a named reference run. Lane runs are REPORTED evidence.
 | 2026-11-08 | **App: the editor keeps its flat text buffer**; a rope waits until the reference Mac measures a problem, since the remaining per-key memmove is at most about 0.3 ms on 3 MB (#2334) | Commander (kabir-claude), from evidence |
 | 2026-11-08 | **Today's engine-fix PRs land in the INTEGRATOR order** posted on #1319 ([issuecomment-6729723302](https://github.com/flash-tex/flashtex/issues/1319#issuecomment-6729723302)) | Commander (kabir-claude), from evidence |
 | 2026-12-26 | Subagent models move to the 5.6 generation: Opus 5.6 (high for technical work, medium for easier work), Sonnet 5.6 for docs, QA and search; no 5.5 model; Fable only as Fable 5.2. Supersedes the 2026-09-29 Opus 5.5 row | Owner |
+| 2026-12-26 | **A page looks stale only while it shows old text** (§5.4): the Mac app no longer dims, counts or announces as stale a page that the newest compile has sent or listed as current, though the host lists it as stale because a later pass may refine it. On *Infinite Descent* the edited page was marked for 7.2 s after the last key of a burst, although it had arrived 26 ms after that compile started. The host's messages do not change | Commander (kabir-claude) |
 
 | 2026-12-12 | **ADOPTED 2026-12-12 (agent ruling under owner delegation; owner may overrule). CROSS-ORACLE rule** (refinement of decision 3; review 2026-11-08 §8.3, open since review 2026-11-01). A board's old (v1) cell is CROSS-ORACLE when its baseline was measured against a different TeX Live tree from the board's oracle. Such a cell counts as green only while the new cell on the same row is 100 %, since old cannot exceed that. Otherwise the cell reads `missing`, and the row is not green, until v1 is re-measured on the board's tree. This applies from the LaTeX 2026-11-01 re-pin onward. The board tool does not enforce it yet; on the last all-green boards (review 2026-11-08) every CROSS-ORACLE row's new cell was 100 %, so no row would change | Agent ruling (parent session) under the owner's delegation of rulings; the owner may overrule |
 

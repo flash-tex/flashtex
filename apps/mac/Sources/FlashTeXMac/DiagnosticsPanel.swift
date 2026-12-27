@@ -42,6 +42,18 @@ final class DiagnosticsPanelState {
     func currentOccurrence(of group: EditorDiagnostics.Group) -> Int {
         min(max(occurrence[group.id] ?? 0, 0), max(group.count - 1, 0))
     }
+
+    /// The list goes from `old` to `new`: each group stays on the occurrence
+    /// it stood on, whatever its number is now. One that is gone leaves its
+    /// group at the same number.
+    func carryOccurrences(from old: ProblemsModel, to new: ProblemsModel) {
+        guard !occurrence.isEmpty else { return }
+        let carrier = new.carrying(from: old)
+        for (id, k) in occurrence where k > 0 {
+            guard let group = old.group(id: id), let now = carrier.occurrence(k, of: group), now != k else { continue }
+            occurrence[id] = now
+        }
+    }
 }
 
 struct DiagnosticsPanelFocusedKey: FocusedValueKey {
@@ -152,6 +164,9 @@ extension EditorDiagnostics {
             .joined(separator: "\n")
     }
 
+    /// `s` with its first letter in upper case, for a line of its own ("did you mean \\alpha?").
+    static func sentence(_ s: String) -> String { s.prefix(1).uppercased() + s.dropFirst() }
+
     /// Secondary label captions for the row hover (`.help`); nil when there
     /// are none. Primary labels are the diagnostic span itself.
     static func secondaryLabelHelp(_ d: RuntimeV1.Diagnostic) -> String? {
@@ -196,9 +211,10 @@ extension EditorDiagnostics {
                                  index: Int? = nil, total: Int? = nil,
                                  status: RuntimeV1.Status, explanation: String? = nil,
                                  lines: Lines) -> DiagnosticRowAccessibility {
-        let d = diagnostics[group.first]
+        let k = min(max(k, 0), group.count - 1)
+        let d = diagnostics[group.occurrences[k]]
         let info = groupInfo(group, occurrence: k, in: diagnostics, lines: lines)
-        let location = d.source == nil ? nil : occurrenceLocation(0, of: group, in: diagnostics, lines: lines)
+        let location = d.source == nil ? nil : occurrenceLocation(k, of: group, in: diagnostics, lines: lines)
         return DiagnosticRowAccessibility(d, index: index ?? group.first, total: total ?? diagnostics.count, status: status,
                                          explanation: explanation, group: info, location: location, gap: isGap(d))
     }
@@ -266,19 +282,34 @@ struct DiagnosticsAnnouncer: Equatable {
 // MARK: - Shell actions
 
 extension ShellModel {
-    /// Jumps to occurrence `k` of `group` and makes it the group's current
+    /// What the status bar says when a row's problem is not in the latest result.
+    static let problemGoneNote = "Your last edit changed or fixed that problem. The list is updating."
+
+    /// Occurrence `k` of `group`, a row of `shown`, in the latest result: the
+    /// one place every action on a row (jump, Fix…) gets its problem from.
+    /// The list may be up to `problemsListInterval` older than that result,
+    /// and its indices and offsets are its own compile's. nil when the
+    /// problem is gone; the status bar then says so.
+    func latest(_ k: Int, of group: EditorDiagnostics.Group, in shown: ProblemsModel) -> (group: EditorDiagnostics.Group, k: Int)? {
+        let found = engineV3Problems.occurrence(k, of: group, from: shown)
+        showLatestProblems()
+        guard let found, let now = engineV3Problems.group(id: group.id) else {
+            navigationNote = Self.problemGoneNote
+            return nil
+        }
+        return (now, found)
+    }
+
+    /// Jumps to occurrence `k` of `listed` and makes it the group's current
     /// occurrence (spoken as "k+1 of n" on the row) and the caret's current
     /// diagnostic for ⌘⇧] / ⌘⇧[. The footer names the occurrence.
-    func goToOccurrence(_ k: Int, of listed: EditorDiagnostics.Group, panel: DiagnosticsPanelState) {
-        let diags = displayedDiagnostics
-        // The panel's list may be up to `problemsListInterval` older than the
-        // diagnostics: its group's indices are found again by the group's identity.
-        let group = problems === engineV3Problems ? listed : engineV3Problems.group(id: listed.id) ?? listed
-        guard group.occurrences.indices.contains(k) else { return }
+    /// `shown`: the list the row is in (nil: the Problems panel's).
+    func goToOccurrence(_ k: Int, of listed: EditorDiagnostics.Group, panel: DiagnosticsPanelState, in shown: ProblemsModel? = nil) {
+        guard let (group, k) = latest(k, of: listed, in: shown ?? problems) else { return }
+        let result = engineV3Problems
         panel.selection = group.id
         panel.occurrence[group.id] = k
-        let index = group.occurrences[k]
-        let source = EditorDiagnostics.occurrence(k, of: group, in: diags)
+        let source = result.diagnostics[group.occurrences[k]].source
         // A problem inside a package input that is not open (a `.sty` next
         // to the entry, a `texinputs` mount, a resolved package): open it
         // first — read-only when it has no rooted file — then select the
@@ -286,8 +317,7 @@ extension ShellModel {
         if let source, !documents.contains(where: { $0.path == source.path }), packageInputs.contains(where: { $0.path == source.path }) {
             Task { @MainActor [weak self] in
                 guard let self, await self.openPackageInput(at: source.path) else { return }
-                self.navigate(to: source)
-                self.noteOccurrence(k, of: group, in: diags, index: index)
+                self.land(on: k, of: group, in: result)
             }
             return
         }
@@ -298,30 +328,73 @@ extension ShellModel {
                 guard let self else { return }
                 let opened = await self.openAndSwitch(source.path, role: .included(from: self.project.entryPath)) { self.navigationNote = $0 }
                 guard opened else { return }
-                self.navigate(to: source)
-                self.noteOccurrence(k, of: group, in: diags, index: index)
+                self.land(on: k, of: group, in: result)
             }
             return
         }
-        navigate(to: source)
-        noteOccurrence(k, of: group, in: diags, index: index)
+        land(on: k, of: group, in: result)
     }
 
-    private func noteOccurrence(_ k: Int, of group: EditorDiagnostics.Group, in diags: [RuntimeV1.Diagnostic], index: Int) {
-        if let source = markSource, let id = EditorDiagnostics.identity(resultID: source.id, index: index, in: source.result) {
+    /// Selects the text of occurrence `k` of `group` in `result`, from the
+    /// texts that result's offsets are in, and names it in the status bar.
+    private func land(on k: Int, of group: EditorDiagnostics.Group, in result: ProblemsModel) {
+        let source = result.diagnostics[group.occurrences[k]].source
+        navigateExactly(to: source, compiledText: source.flatMap { result.text(of: $0.path) })
+        // Opening the file took a moment: a compile may have finished meanwhile.
+        if let now = engineV3Problems.occurrence(k, of: group, from: result), let index = engineV3Problems.group(id: group.id)?.occurrences[now],
+           let marks = markSource, let id = EditorDiagnostics.identity(resultID: marks.id, index: index, in: marks.result) {
             currentDiagnosticID = id.key
         }
-        let label = EditorDiagnostics.occurrenceLabel(k, of: group, in: diags, texts: compiledDocuments)
+        let label = EditorDiagnostics.occurrenceLabel(k, of: group, in: result.diagnostics, lines: result.lines(over: problemTexts))
         navigationNote = (group.count > 1 ? "\(label) — " : "") + group.message
             + (navigationNote.map { " (" + $0 + ")" } ?? "")
+    }
+
+    /// The next (previous) problem in the list's order, over the whole
+    /// project: selects its row, goes to it, and says "3 of 12". Problems
+    /// without a place in the source are passed over.
+    func stepProblem(forward: Bool, panel: DiagnosticsPanelState) {
+        showLatestProblems()
+        let model = problems
+        var places: [(group: EditorDiagnostics.Group, k: Int)] = []
+        var current: Int?
+        for g in model.groups(problemsSeverityFilter) {
+            let standing = g.id == panel.selection ? panel.currentOccurrence(of: g) : nil
+            for k in g.occurrences.indices where model.diagnostics[g.occurrences[k]].source != nil {
+                if k == standing { current = places.count }
+                places.append((g, k))
+            }
+        }
+        guard !places.isEmpty else {
+            navigationNote = model.diagnostics.isEmpty ? "No problems." : "None of the listed problems has a place in the source."
+            return
+        }
+        let at = current.map { ($0 + (forward ? 1 : places.count - 1)) % places.count } ?? (forward ? 0 : places.count - 1)
+        goToOccurrence(places[at].k, of: places[at].group, panel: panel, in: model)
+        let (g, k) = places[at]
+        navigationNote = "Problem \(at + 1) of \(places.count): "
+            + EditorDiagnostics.occurrenceLocation(k, of: g, in: model.diagnostics, lines: problemsLines) + " — " + g.message
+    }
+
+    /// Goes to the error `compileSummary` names (the blank preview's button).
+    func goToMainError() {
+        guard let i = problems.mainError ?? problems.firstRecovered, let g = problems.groups.first(where: { $0.occurrences.contains(i) }),
+              let k = g.occurrences.firstIndex(of: i) else { return }
+        goToOccurrence(k, of: g, panel: problemsPanel)
+    }
+
+    /// "Fix…" on a row: the fix of the occurrence it shows, previewed.
+    func previewQuickFix(_ k: Int, of listed: EditorDiagnostics.Group, in shown: ProblemsModel) {
+        guard let (group, k) = latest(k, of: listed, in: shown) else { return }
+        previewQuickFix(diagnosticIndex: group.occurrences[k])
     }
 
     /// ⌘⌥] / ⌘⌥[: the next (previous) occurrence of the panel's selected
     /// group — else the group under the caret's current diagnostic, else
     /// the first group with more than one place — wrapping within the group.
     func stepOccurrence(forward: Bool, panel: DiagnosticsPanelState) {
-        let diags = displayedDiagnostics
-        let groups = EditorDiagnostics.groups(of: diags, documentOrder: documents.map(\.path))
+        showLatestProblems()
+        let groups = engineV3Problems.groups
         guard !groups.isEmpty else { navigationNote = "No diagnostics to step through."; return }
         let group: EditorDiagnostics.Group
         if let g = groups.first(where: { $0.id == panel.selection }) {
@@ -338,15 +411,13 @@ extension ShellModel {
         var k = (panel.occurrence[group.id] ?? 0) + (forward ? 1 : -1)
         if k >= group.count { k = 0 }
         if k < 0 { k = group.count - 1 }
-        goToOccurrence(k, of: group, panel: panel)
+        goToOccurrence(k, of: group, panel: panel, in: engineV3Problems)
         if group.count == 1 { navigationNote = "Only one place: " + (navigationNote ?? group.message) }
     }
 
     /// Return in the panel: the selected group's current occurrence.
     func goToSelectedOccurrence(panel: DiagnosticsPanelState) {
-        let diags = displayedDiagnostics
-        let groups = EditorDiagnostics.groups(of: diags, documentOrder: documents.map(\.path))
-        guard let g = groups.first(where: { $0.id == panel.selection }) else {
+        guard let g = problems.group(id: panel.selection) else {
             navigationNote = "Select a diagnostic first (↑/↓), then press Return."; return
         }
         goToOccurrence(panel.currentOccurrence(of: g), of: g, panel: panel)
@@ -363,14 +434,14 @@ extension ShellModel {
         let location = min(max(caretUTF16, 0), text.length)
         let length = min(max(caretLengthUTF16, 0), text.length - location)
         selection = .init(path: activePath, nsRange: NSRange(location: location, length: length),
-                          token: (selection?.token ?? 0) + 1, passive: true)
+                          token: (selection?.token ?? 0) + 1, restores: true, passive: true)
     }
 
     /// The clipboard text the panel copies (see `EditorDiagnostics.copyText`).
     func diagnosticsCopyText(panel: DiagnosticsPanelState?) -> String {
         let diags = displayedDiagnostics
         let groups = EditorDiagnostics.groups(of: diags, documentOrder: documents.map(\.path))
-        return EditorDiagnostics.copyText(groups: groups, selection: panel?.selection, in: diags, texts: compiledDocuments)
+        return EditorDiagnostics.copyText(groups: groups, selection: panel?.selection, in: diags, texts: problemTexts)
     }
 
     /// Edit > Copy Diagnostics as Text (⌘⌥C) and ⌘C on the focused list:
@@ -551,7 +622,7 @@ struct DiagnosticsListView: View {
             // says "Diagnostics, 3 errors, 1 warning" on landing; Return,
             // Esc and ⌘C (its text made when pressed) are the table's.
             ProblemsTable(model: model, problems: problems, groups: groups, filter: severityFilter, status: status,
-                          panel: panel, selection: panel.selection, revision: model.problemsRevision)
+                          panel: panel, selection: panel.selection, occurrence: panel.selection.flatMap { panel.occurrence[$0] }, revision: model.problemsRevision)
                 .background(DS.Colors.surfacePrimary)
                 .frame(minHeight: DS.Layout.diagnosticsListMinHeight, maxHeight: maxHeight)
         }
@@ -566,10 +637,15 @@ struct DiagnosticRow: View {
     let group: EditorDiagnostics.Group
     /// The group's diagnostics, in its order.
     let occurrences: [RuntimeV1.Diagnostic]
-    /// How many diagnostics the list has (VoiceOver: "3 of 40").
-    let total: Int
+    /// The list the row is in: with the group and an occurrence's number it
+    /// names the problem shown, which every action looks up in the latest result.
+    let problems: ProblemsModel
     let status: RuntimeV1.Status
     let panel: DiagnosticsPanelState
+    /// The rows' line labels, given by the table: read from the model here,
+    /// a new list would redraw every visible row at once.
+    var givenLines: EditorDiagnostics.Lines?
+    private var lines: EditorDiagnostics.Lines { givenLines ?? model.problemsLines }
 
     /// `group` over `occurrences` (indices 0 ..< count): what the label helpers read.
     private var local: EditorDiagnostics.Group {
@@ -582,6 +658,19 @@ struct DiagnosticRow: View {
         row(group, local: local, status: status)
     }
 
+    /// The Fix… link of the occurrence the row stands on.
+    var fixSlot: DiagnosticHelpFixSlot {
+        let k = panel.currentOccurrence(of: group)
+        return DiagnosticHelpFixSlot(diagnostic: occurrences[k], group: group, occurrence: k, problems: problems)
+    }
+
+    /// A click: opens the row and goes to the occurrence it stands on.
+    func open(in model: ShellModel) {
+        panel.select(group.id)
+        let k = panel.currentOccurrence(of: group)
+        if occurrences[k].source != nil { model.goToOccurrence(k, of: group, panel: panel, in: problems) }
+    }
+
     /// "3 of 12: main.tex line 41" for a group, "main.tex line 3" for one
     /// diagnostic when the compiled text is known (an author never thinks in
     /// bytes; "bytes a..<b" stays the fallback), "no source mapping" otherwise.
@@ -589,7 +678,7 @@ struct DiagnosticRow: View {
                           group: DiagnosticRowAccessibility.GroupInfo?) -> String {
         if g.count > 1 { return "\(k + 1) of \(g.count): \(group?.location ?? "no source")" }
         guard let src = d.source else { return "no source mapping" }
-        if let line = model.problemsLines.line(ofByte: src.startByte, in: src.path) {
+        if let line = lines.line(ofByte: src.startByte, in: src.path) {
             return "\(src.path) line \(line)"
         }
         return "\(src.path) bytes \(src.startByte)..<\(src.endByte)"
@@ -599,10 +688,11 @@ struct DiagnosticRow: View {
     private func row(_ g: EditorDiagnostics.Group, local lg: EditorDiagnostics.Group, status: RuntimeV1.Status) -> some View {
         let diags = occurrences // indexed by `lg`
         let k = panel.currentOccurrence(of: g)
-        let i = g.first
-        let d = diags[0]
+        // The occurrence the row stands on: its location, fix, notes and jump are all this one's.
+        let i = g.occurrences[k]
+        let d = diags[k]
         let selected = panel.selection == g.id
-        let group = EditorDiagnostics.groupInfo(lg, occurrence: k, in: diags, lines: model.problemsLines)
+        let group = EditorDiagnostics.groupInfo(lg, occurrence: k, in: diags, lines: lines)
         let gap = EditorDiagnostics.isGap(d) // FlashTeX gap, not an authoring error: grey puzzle piece
         // Whether Fix… can apply depends on the editor's text, which changes
         // with every key. Only a row whose diagnostic has a mechanical edit
@@ -615,8 +705,8 @@ struct DiagnosticRow: View {
         VStack(alignment: .leading, spacing: DS.Space.xxs) {
             // The IntelliJ row (F1): severity glyph, the human-readable
             // message, then the dimmed location at the trailing edge. Detail
-            // lines collapse under the selected row (§9) — selecting is the
-            // disclosure; Return / double-click jumps to the source.
+            // lines collapse under the selected row (§9): a click opens the
+            // row and goes to its source, as Return does.
             HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
                 Image(systemName: gap ? "puzzlepiece.extension" : d.severity == .error ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
                     .foregroundStyle(gap ? DS.Colors.textSecondary : d.severity == .error ? DS.Colors.severityError : DS.Colors.severityWarning)
@@ -627,8 +717,12 @@ struct DiagnosticRow: View {
                 Spacer(minLength: DS.Space.m)
                 // Row actions are JetBrains inline links, not bezelled push
                 // buttons (owner on #653: no glass/bezel controls).
-                if fixable {
-                    DiagnosticHelpFixSlot(diagnostic: d, index: i)
+                if d.code == EngineV3Explain.missingImageCode {
+                    InlineActionButton(title: "Choose Image…") { model.chooseImage(k, of: g, panel: panel, in: problems) }
+                        .help("Pick the image to use here; one outside the project is copied into it")
+                        .accessibilityIdentifier("problems.choose-image")
+                } else if fixable {
+                    fixSlot
                 } else {
                     MissingIncludeFixButton(diagnostic: d)
                 }
@@ -674,8 +768,8 @@ struct DiagnosticRow: View {
                 if g.count > 1 {
                     Menu("\(g.count) places") {
                         ForEach(0..<g.count, id: \.self) { j in
-                            Button(EditorDiagnostics.occurrenceLabel(j, of: lg, in: diags, lines: model.problemsLines)) {
-                                model.goToOccurrence(j, of: g, panel: panel)
+                            Button(EditorDiagnostics.occurrenceLabel(j, of: lg, in: diags, lines: lines)) {
+                                model.goToOccurrence(j, of: g, panel: panel, in: problems)
                             }
                             .disabled(EditorDiagnostics.occurrence(j, of: lg, in: diags) == nil)
                         }
@@ -694,34 +788,62 @@ struct DiagnosticRow: View {
                 VStack(alignment: .leading, spacing: DS.Space.xxs) {
                     if let notes = d.notes {
                         ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
-                            Text("= note: \(note)").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                            Text(note).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                         }
                     }
                     if let help = d.help?.message, !help.isEmpty {
-                        Text("= help: \(help)").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                        Text(EditorDiagnostics.sentence(help)).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                     }
-                    if let line = EditorDiagnostics.recoveryLine(recovery: d.recovery, status: status) {
-                        Text("↳ \(line)").font(DS.Fonts.secondary).foregroundStyle(d.recovery == nil ? DS.Colors.textTertiary : DS.Colors.textSecondary)
+                    if let recovery = d.recovery {
+                        Text(EditorDiagnostics.sentence(recovery)).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                     }
-                    WithheldUnderlineNote(index: i) // reads the editor's marks, which follow every key
+                    WithheldUnderlineNote(diagnostic: d, index: i, problems: problems) // reads the editor's marks, which follow every key
                 }
                 .padding(.leading, DS.Space.xxl)
             }
         }
         .frame(minHeight: DS.Row.problem - 2 * DS.Space.xxs)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { model.goToOccurrence(k, of: g, panel: panel) }
-        .simultaneousGesture(TapGesture().onEnded { panel.select(g.id) }) // a click selects, as in a List
+        .onTapGesture { open(in: model) }
         .contextMenu {
-            if d.source != nil { Button("Go to source") { model.goToOccurrence(k, of: g, panel: panel) } }
+            if d.source != nil { Button("Go to Source") { model.goToOccurrence(k, of: g, panel: panel, in: problems) } }
+            actions(d, of: g, occurrence: k, fixable: fixable)
+            Button("Copy") { panel.selection = g.id; model.copyDiagnosticsAsText(panel: panel) }
         }
         .controlSize(.small) // 30 TeX diagnostics must fit a 260 pt panel: small trailing controls, tight rows
         .modifier(SecondaryLabelHelp(text: secondaryHelp))
-        .accessibleDiagnostic(EditorDiagnostics.rowAccessibility(lg, occurrence: k, in: diags, index: i, total: total, status: status,
+        .accessibleDiagnostic(EditorDiagnostics.rowAccessibility(lg, occurrence: k, in: diags, index: g.first, total: problems.diagnostics.count,
+                                                                 status: .ok, // (its row says how the compile went on in its notes)
                                                                  explanation: nil,
-                                                                 lines: model.problemsLines)) {
-            model.goToOccurrence(k, of: g, panel: panel)
+                                                                 lines: lines)) {
+            model.goToOccurrence(k, of: g, panel: panel, in: problems)
         } // FlashTeXAccessibility: one spoken element, "Go to source" as the default action
+        .accessibilityActions { actions(d, of: g, occurrence: k, fixable: fixable) } // the row's links, which the one element hides
+    }
+
+    /// The row's links as named actions: VoiceOver's, and the context menu's.
+    @ViewBuilder
+    private func actions(_ d: RuntimeV1.Diagnostic, of g: EditorDiagnostics.Group, occurrence k: Int, fixable: Bool) -> some View {
+        if d.code == EngineV3Explain.missingImageCode {
+            Button("Choose Image…") { model.chooseImage(k, of: g, panel: panel, in: problems) }
+        } else if fixable {
+            Button("Fix…") { fixSlot.preview(in: model) }
+        }
+        if let fix = MissingIncludeFix.quickFix(for: d, projectRoot: model.project.projectRoot) {
+            Button("Create \(fix.path)") { Task { _ = await model.project.createMissingInclude(fix.argument, from: fix.from); model.navigationNote = model.project.status } }
+        }
+        if d.code == EngineV3Session.untrustedReadCode {
+            Button("Trust This Project") { model.engineV3.trustProject() }
+        }
+        ForEach(ProjectPackagesState.missingFiles(for: d, projectRoot: model.project.projectRoot), id: \.self) { file in
+            let name = (file as NSString).deletingPathExtension
+            Button("Create \(file)") { Task { await model.createPackageFile(named: name, class: file.hasSuffix(".cls")) } }
+            Button("Fetch \(name)…") { model.projectPackages.presentFetch([name]) }
+        }
+        if g.count > 1 {
+            Button("Next Place") { model.goToOccurrence((k + 1) % g.count, of: g, panel: panel, in: problems) }
+            Button("Previous Place") { model.goToOccurrence((k + g.count - 1) % g.count, of: g, panel: panel, in: problems) }
+        }
     }
 }
 
@@ -733,17 +855,19 @@ struct DiagnosticRow: View {
 struct DiagnosticHelpFixSlot: View {
     @Environment(ShellModel.self) private var model
     let diagnostic: RuntimeV1.Diagnostic
-    let index: Int
+    /// The occurrence shown (`diagnostic`) and the list it is in.
+    let group: EditorDiagnostics.Group
+    let occurrence: Int
+    let problems: ProblemsModel
+
+    func preview(in model: ShellModel) { model.previewQuickFix(occurrence, of: group, in: problems) }
 
     var body: some View {
-        if EditorDiagnostics.canApplyHelpReplacement(diagnostic, path: model.activePath, currentText: model.activeText,
+        // (the list may stay while the text above this problem moves it)
+        let now = model.engineV3Problems.current(occurrence, of: group, in: problems) ?? diagnostic
+        if EditorDiagnostics.canApplyHelpReplacement(now, path: model.activePath, currentText: model.activeText,
                                                      compiledRevision: model.fixCompiledRevision, editorRevision: model.editorRevision) {
-            InlineActionButton(title: "Fix…") {
-                // `index` is the panel list's, which may trail the diagnostics (`ShellModel.problemsList`).
-                let diags = model.displayedDiagnostics
-                let i = diags.indices.contains(index) && diags[index] == diagnostic ? index : diags.firstIndex(of: diagnostic)
-                if let i { model.previewQuickFix(diagnosticIndex: i) } else { model.navigationNote = "The list is updating: try Fix… again." }
-            }
+            InlineActionButton(title: "Fix…") { preview(in: model) }
                 .help(diagnostic.help?.message ?? "Preview a suggested fix")
         } else {
             MissingIncludeFixButton(diagnostic: diagnostic)
@@ -751,15 +875,52 @@ struct DiagnosticHelpFixSlot: View {
     }
 }
 
-/// "Create chapter.tex" for an `\include` of a missing file (ProjectScaffold.swift).
+/// For an `\include` of a missing file (ProjectScaffold.swift): "Use …" for
+/// each file of that name elsewhere in the project, then "Create chapter.tex".
 struct MissingIncludeFixButton: View {
     @Environment(ShellModel.self) private var model
     let diagnostic: RuntimeV1.Diagnostic
+    /// Nil until the project's folders have been read: Create alone would
+    /// invite a second, empty copy of a file that was moved.
+    @State private var choices: [MissingIncludeFix.Choice]?
 
     var body: some View {
-        if let fix = MissingIncludeFix.quickFix(for: diagnostic, projectRoot: model.project.projectRoot) {
-            InlineActionButton(title: "Create \(fix.path)") { Task { _ = await model.project.createMissingInclude(fix.argument, from: fix.from); model.navigationNote = model.project.status } }
-                .help("Create the empty file \(fix.path) under the project root and open it as included from \(fix.from)")
+        if let root = model.project.projectRoot, let fix = MissingIncludeFix.quickFix(for: diagnostic, projectRoot: root) {
+            HStack(spacing: DS.Space.m) {
+                let shown = choices ?? []
+                let uses = shown.filter { if case .use = $0 { true } else { false } }
+                if uses.count > 1 {
+                    Menu("\(uses.count) files with this name") { ForEach(uses, id: \.self) { button($0, fix) } }
+                        .menuStyle(.borderlessButton).fixedSize()
+                        .font(DS.Fonts.secondary)
+                } else {
+                    ForEach(uses, id: \.self) { link($0, fix) }
+                }
+                ForEach(shown.filter { !uses.contains($0) }, id: \.self) { link($0, fix) }
+            }
+            .task(id: diagnostic) {
+                let places = await Task.detached { MissingIncludeFix.places(for: fix, under: root) }.value
+                if !Task.isCancelled { choices = MissingIncludeFix.choices(for: fix, places: places) }
+            }
+        }
+    }
+
+    private func link(_ choice: MissingIncludeFix.Choice, _ fix: MissingIncludeFix.QuickFix) -> some View {
+        InlineActionButton(title: choice.title) { make(choice, fix) }.help(help(choice, fix))
+    }
+
+    private func button(_ choice: MissingIncludeFix.Choice, _ fix: MissingIncludeFix.QuickFix) -> some View {
+        Button(choice.title) { make(choice, fix) }.help(help(choice, fix))
+    }
+
+    private func make(_ choice: MissingIncludeFix.Choice, _ fix: MissingIncludeFix.QuickFix) {
+        Task { await model.project.resolveMissingInclude(fix, choice); model.navigationNote = model.project.status }
+    }
+
+    private func help(_ choice: MissingIncludeFix.Choice, _ fix: MissingIncludeFix.QuickFix) -> String {
+        switch choice {
+        case .use(let place): "Change the reference in \(fix.from) to \(place); no file is made or moved"
+        case .create(let path): "Create the empty file \(path) under the project root and open it as included from \(fix.from)"
         }
     }
 }
@@ -769,13 +930,19 @@ struct MissingIncludeFixButton: View {
 /// editor's marks follow every key.
 struct WithheldUnderlineNote: View {
     @Environment(ShellModel.self) private var model
+    let diagnostic: RuntimeV1.Diagnostic
     let index: Int
+    /// The list the row is in.
+    let problems: ProblemsModel
 
     var body: some View {
-        if let source = model.markSource,
+        // The marks are the latest result's: nothing to say while the list still shows an earlier one.
+        let latest = model.engineV3Problems
+        if latest.diagnostics.indices.contains(index), latest.look === problems.look || latest.diagnostics[index] == diagnostic,
+           let source = model.markSource,
            let id = EditorDiagnostics.identity(resultID: source.id, index: index, in: source.result),
            model.editorMarkReport.staleIdentities.contains(id) {
-            Text("underline withheld: span edited since the compile").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityWarning)
+            Text("This text has changed since the last compile.").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityWarning)
         }
     }
 }

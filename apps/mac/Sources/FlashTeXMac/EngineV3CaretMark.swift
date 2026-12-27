@@ -417,6 +417,7 @@ extension EngineV3Session {
     /// never trail the glyphs. (Before, typing waited for a 150 ms settle
     /// after the DONE: the glyphs showed first, the highlight caught up.)
     func scheduleCaretMark() {
+        attend.moved(self) // the host prepares where the caret is (EngineV3Attend.swift)
         guard view != nil, !caretMarkScheduled else { return }
         caretMarkScheduled = true
         DispatchQueue.main.async { [weak self] in

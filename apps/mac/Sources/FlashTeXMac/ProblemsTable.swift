@@ -25,6 +25,8 @@ struct ProblemsTable: NSViewRepresentable {
     let panel: DiagnosticsPanelState
     /// `panel.selection`, read by the panel's body so a change updates the table.
     let selection: String?
+    /// The occurrence the selected group stands on: its details are that one's.
+    let occurrence: Int?
     /// `ShellModel.problemsRevision`: the rows' model or line labels changed.
     let revision: Int
 
@@ -84,6 +86,8 @@ struct ProblemsTable: NSViewRepresentable {
         private var selectedHeight: CGFloat = ProblemsTable.rowHeight
         /// Set while the table's selection is set from the panel's (not the user's).
         private var syncing = false
+        /// The rows with a view still to be brought up to date (`updateRows`).
+        private var rowsToUpdate: [Int] = []
         private static let cellID = NSUserInterfaceItemIdentifier("problems.row")
 
         func show(_ next: ProblemsTable) {
@@ -103,9 +107,24 @@ struct ProblemsTable: NSViewRepresentable {
             if reload || row != selectedRow {
                 selectedHeight = row.map { measure(next, row: $0, width: table.bounds.width) } ?? ProblemsTable.rowHeight
             }
-            if reload {
+            if reload, let last, last.filter == next.filter, next.model.sinceLastEditNs < Self.typing {
+                let opened = [selectedRow, row]
                 selectedRow = row
+                table.noteNumberOfRowsChanged()
+                let changed = IndexSet(opened.compactMap { $0 }.filter(next.groups.indices.contains))
+                if !changed.isEmpty { table.noteHeightOfRows(withIndexesChanged: changed) }
+                let idle = rowsToUpdate.isEmpty
+                rowsToUpdate = []
+                table.enumerateAvailableRowViews { _, row in self.rowsToUpdate.append(row) } // (some wait just off screen)
+                if idle { updateRows() }
+            } else if reload {
+                selectedRow = row
+                rowsToUpdate = []
                 table.reloadData()
+            } else if row == selectedRow, let row, last?.occurrence != next.occurrence {
+                // Another occurrence's details in the open row.
+                let height = measure(next, row: row, width: table.bounds.width)
+                if height != selectedHeight { selectedHeight = height; table.noteHeightOfRows(withIndexesChanged: [row]) }
             } else if row != selectedRow {
                 // The selected row opens to its details, the last one closes.
                 var changed = IndexSet()
@@ -122,6 +141,25 @@ struct ProblemsTable: NSViewRepresentable {
             }
         }
 
+        /// An author who typed this recently may type on.
+        private static let typing: UInt64 = 5_000_000_000
+
+        /// Brings the rows up to date in their own views, one in each
+        /// turn of the run loop, so that a key waits for one row at most:
+        /// `reloadData` makes them all again, 30 to 90 ms. A row not reached
+        /// yet acts on the list it still shows.
+        private func updateRows() {
+            guard let t = shown, let table, let row = rowsToUpdate.first else { return }
+            rowsToUpdate.removeFirst()
+            if t.groups.indices.contains(row), let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? ProblemsRowCell {
+                cell.host.rootView = content(t, row: row)
+            }
+            guard !rowsToUpdate.isEmpty else { return }
+            RunLoop.main.add(Timer(timeInterval: 0.01, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateRows() }
+            }, forMode: .common)
+        }
+
         /// The height of row `row` opened (selected): its content at the table's width.
         private func measure(_ t: ProblemsTable, row: Int, width: CGFloat) -> CGFloat {
             let sizing = NSHostingController(rootView: content(t, row: row).fixedSize(horizontal: false, vertical: true))
@@ -131,8 +169,8 @@ struct ProblemsTable: NSViewRepresentable {
 
         private func content(_ t: ProblemsTable, row: Int) -> ProblemsRowContent {
             let g = t.groups[row], diags = t.problems.diagnostics
-            return ProblemsRowContent(row: DiagnosticRow(group: g, occurrences: g.occurrences.map { diags[$0] }, total: diags.count,
-                                                         status: t.status, panel: t.panel),
+            return ProblemsRowContent(row: DiagnosticRow(group: g, occurrences: g.occurrences.map { diags[$0] }, problems: t.problems,
+                                                         status: t.status, panel: t.panel, givenLines: t.model.problemsLines),
                                       model: t.model)
         }
 
@@ -211,7 +249,7 @@ final class ProblemsTableView: NSTableView {
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
-        case 36, 76: onReturn?() // Return, keypad Enter
+        case 36, 76: HeldKey.ignoreRepeats(of: event); onReturn?() // Return, keypad Enter
         case 53: onEscape?()
         default: super.keyDown(with: event)
         }

@@ -115,17 +115,11 @@ final class RenameSymbolTests: XCTestCase {
         XCTAssertEqual(m.editorNavigation.renamePlan?.summary, "3 occurrences in 2 files")
         XCTAssertTrue(m.editorNavigation.renameStatus.hasPrefix("Proposal: 3 occurrences in 2 files — one undoable edit per open document"))
         await m.applyRenameSymbol()
-        // Active document: one grouped pending edit (the editor applies it); the other open buffer is rewritten directly.
-        let edit = try! XCTUnwrap(m.pendingEdit)
-        XCTAssertEqual(edit.nsRange, NSRange(location: 12, length: 19))
-        XCTAssertEqual(edit.text, "\\Reals}{\\mathbb{R}}\n$\\Reals")
-        XCTAssertEqual(edit.caretAfter, 34, "#2726: the caret stays in the renamed \\R (offset 1 of \\Reals), not a selection of the span")
-        let doc = EditorNavigation.DocumentEdits(path: "x", ranges: [NSRange(location: 2, length: 2), NSRange(location: 10, length: 2)], replacement: "abcdef")
-        XCTAssertEqual([0, 2, 3, 4, 6, 10, 11, 12, 20].map(doc.caretAfter), [0, 2, 3, 8, 10, 14, 15, 20, 28])
+        XCTAssertEqual(m.activeText, "\\newcommand{\\Reals}{\\mathbb{R}}\n$\\Reals$")
         XCTAssertEqual(m.documents[1].text, "\\Reals and \\Rn")
         XCTAssertFalse(m.editorNavigation.renameShown)
         XCTAssertEqual(m.editorNavigation.renamesApplied, ["Rename \\R to Reals: 3"])
-        XCTAssertEqual(m.navigationNote, "Rename \\R to Reals: 2 of 2 buffers applied (⌘Z undoes the active document's edit).")
+        XCTAssertEqual(m.navigationNote, "Rename \\R to Reals: 2 of 2 buffers applied (⌘Z undoes it in each document).")
     }
 
     func testRenameLabelAcrossDocumentsAndRefusals() async {
@@ -137,7 +131,7 @@ final class RenameSymbolTests: XCTestCase {
         m.planRenameSymbol()
         XCTAssertEqual(m.editorNavigation.renamePlan?.summary, "4 occurrences in 2 files")
         await m.applyRenameSymbol()
-        XCTAssertEqual(m.pendingEdit?.text, "sec:intro}\nSee \\ref{sec:intro")
+        XCTAssertEqual(m.activeText, "\\section{A}\\label{sec:intro}\nSee \\ref{sec:intro}.")
         XCTAssertEqual(m.documents[1].text, "\\autoref{sec:intro} \\cref{sec:intro,sec:b}")
         // Not on a symbol / a built-in command: refused with a note, no sheet.
         m.caretUTF16 = 9 // inside "A"
@@ -181,12 +175,53 @@ final class RenameSymbolTests: XCTestCase {
         XCTAssertEqual(plan.unopened, ["ch1.tex", "ch3.tex"])
         XCTAssertTrue(m.editorNavigation.renameStatus.contains("2 of the files are not open and will open as tabs (ch1.tex, ch3.tex)"), m.editorNavigation.renameStatus)
         await m.applyRenameSymbol()
-        XCTAssertEqual(m.pendingEdit?.text, "ch:paging")
         let text = { (p: String) in m.documents.first { $0.path == p }?.text }
         XCTAssertEqual(text("ch1.tex"), "\\chapter{Intro}\nChapter~\\ref{ch:paging}.\n")
         XCTAssertEqual(text("ch3.tex"), "\\chapter{End}\nSee Chapter~\\ref{ch:paging} and \\ref{ch:other}.\n")
         XCTAssertEqual(m.activePath, "ch2.tex", "the edited document stays active")
-        XCTAssertEqual(m.navigationNote, "Rename ch:pages to ch:paging: 3 of 3 buffers applied (⌘Z undoes the active document's edit).")
+        XCTAssertTrue(m.activeText.contains("{ch:paging}") && !m.activeText.contains("{ch:pages}"), m.activeText)
+        XCTAssertEqual(m.navigationNote, "Rename ch:pages to ch:paging: 3 of 3 buffers applied (⌘Z undoes it in each document).")
+    }
+
+    /// Plan, change the name, Apply: the earlier name was written. A plan is
+    /// for the name it was made with.
+    func testChangingTheNameAfterPlanDropsThePlan() async {
+        let main = "\\section{A}\\label{sec:a}\nSee \\ref{sec:a}."
+        let m = model(main: main, ch: "\\ref{sec:a}")
+        m.caretUTF16 = 20
+        m.presentRenameSymbol()
+        m.editorNavigation.renameNewName = "sec:first"
+        m.planRenameSymbol()
+        XCTAssertNotNil(m.editorNavigation.renamePlan)
+        m.editorNavigation.renameNewName = "sec:second"
+        XCTAssertNil(m.editorNavigation.renamePlan, "Apply is disabled until the new name is planned")
+        XCTAssertEqual(m.editorNavigation.renameStatus, "The name changed: plan again.")
+        await m.applyRenameSymbol()
+        XCTAssertNil(m.pendingEdit)
+        XCTAssertEqual(m.documents.map(\.text), [main, "\\ref{sec:a}"], "nothing is written")
+        m.planRenameSymbol()
+        await m.applyRenameSymbol()
+        XCTAssertEqual(m.documents[1].text, "\\ref{sec:second}")
+    }
+
+    /// The project's text changed after Plan (Live Share, a file on disk):
+    /// Apply shows the new plan and writes nothing until it is applied.
+    func testApplyAfterTheTextChangedShowsTheNewPlanFirst() async {
+        let m = model(main: "\\section{A}\\label{sec:a}", ch: "\\ref{sec:a}")
+        m.caretUTF16 = 20
+        m.presentRenameSymbol()
+        m.editorNavigation.renameNewName = "sec:b"
+        m.planRenameSymbol()
+        let changed = "Longer text first \\ref{sec:a} and \\ref{sec:a}"
+        m.documents[1].text = changed
+        await m.applyRenameSymbol()
+        XCTAssertNil(m.pendingEdit)
+        XCTAssertEqual(m.documents[1].text, changed, "nothing is written")
+        XCTAssertTrue(m.editorNavigation.renameShown)
+        XCTAssertEqual(m.editorNavigation.renamePlan?.summary, "3 occurrences in 2 files")
+        XCTAssertTrue(m.editorNavigation.renameStatus.hasPrefix("The project changed since the plan"), m.editorNavigation.renameStatus)
+        await m.applyRenameSymbol()
+        XCTAssertEqual(m.documents[1].text, "Longer text first \\ref{sec:b} and \\ref{sec:b}")
     }
 
     /// #2741: Go to Definition and Go to Symbol search the include tree's

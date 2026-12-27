@@ -260,10 +260,9 @@ extension ShellModel {
         if let why = engineV3.exportRefusal() { reportExportFailure(why); return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
-        let job = (engineV3.mainFile as NSString).lastPathComponent.replacingOccurrences(of: ".tex", with: "")
         let chapter = ((engineV3.focus.chapters.first?.path ?? "chapter") as NSString).deletingPathExtension
             .replacingOccurrences(of: "/", with: "-")
-        panel.nameFieldStringValue = "\(job.isEmpty ? "document" : job)-\(chapter).pdf"
+        panel.nameFieldStringValue = "\(exportJobName)-\(chapter).pdf"
         panel.message = "Export the focused chapters only: the PDF pdflatex writes with \\includeonly"
         if let dir = exportDirectory { panel.directoryURL = dir } // this project's last export folder or its own, not another project's (#2829)
         guard panel.runModal() == .OK, let out = panel.url else { return }
@@ -306,29 +305,5 @@ struct FocusChapterBanner: View {
             .accessibilityLabel("Previewing \(shown) only")
             .accessibilityIdentifier("focus.banner")
         }
-    }
-}
-
-/// The title bar's focus toggle: on, the preview shows the active chapter
-/// only; off, the whole document. Disabled when the active file is not an
-/// `\include`d chapter and nothing is focused.
-struct FocusChapterTitleBarToggle: View {
-    @Environment(ShellModel.self) var model
-    @State private var hovering = false
-
-    var body: some View {
-        let focused = model.engineV3.focus.isActive
-        let chapter = focused ? nil : model.focusChapter(for: model.activePath)
-        Toggle(isOn: Binding(get: { focused }, set: { on in on ? model.focusPreview() : model.showWholeDocument() })) {
-            IconButtonLabel(icon: "scope", on: focused, hovering: hovering)
-        }
-        .toggleStyle(.button).buttonStyle(PressableStyle())
-        .disabled(!focused && chapter == nil)
-        .onHover { hovering = $0 }
-        .help(focused ? "Show the whole document in the preview"
-              : chapter.map { "Focus the preview on \($0.path) (\\includeonly{\($0.name)})" }
-              ?? "Focus the preview on a chapter: available in a file the document \\include's")
-        .accessibilityLabel(focused ? "Show whole document" : "Focus preview on this chapter")
-        .accessibilityIdentifier("toolbar.focus-chapter")
     }
 }

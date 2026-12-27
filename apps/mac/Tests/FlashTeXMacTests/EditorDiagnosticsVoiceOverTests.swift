@@ -57,10 +57,10 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
         XCTAssertEqual(EditorCaretDiagnostics.announcementSuffix([error, gap]),
                        "; Error: Undefined control sequence \\foo; Not implemented: \\mathbb is not supported in math mode")
         let content = EditorCaretDiagnostics.customContent([error, gap])
-        XCTAssertEqual(content.map(\.label), ["Error", "Recovery", "Not implemented", "Recovery"])
+        XCTAssertEqual(content.map(\.label), ["Error", "Recovery", "Not implemented"])
         XCTAssertEqual(content.map(\.value), ["Undefined control sequence \\foo", "recovery: ignored",
-                                              "\\mathbb is not supported in math mode", "no provisional rendering"])
-        XCTAssertEqual(content.map(\.importance), [.high, .default, .high, .default],
+                                              "\\mathbb is not supported in math mode"])
+        XCTAssertEqual(content.map(\.importance), [.high, .default, .high],
                        "the message is spoken with the element; the recovery line is there on request")
         var explained = error
         explained.explanation = "TeX does not know \\foo; define it or fix the spelling."
@@ -154,7 +154,7 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
         while Date() < deadline, co.marks.marks.count != 2 { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(co.marks.marks.count, 2)
         XCTAssertEqual(tv.diagnosticMarks().count, 2, "the view reads the painter's marks")
-        XCTAssertEqual(tv.accessibilityHelp(), "LaTeX source editor. Moving the selection announces the line and column, and any diagnostic under the insertion point.")
+        XCTAssertEqual(tv.accessibilityHelp(), "Moving the selection announces the line and column, and any diagnostic under the insertion point.")
         var spoken: [String] = []
         co.announce = { spoken.append($0) }
 
@@ -175,7 +175,7 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
         tv.setSelectedRange(NSRange(location: 33, length: 0))
         try await turn()
         XCTAssertEqual(spoken.last, "Line 4, column 4; Not implemented: \\mathbb is not supported in math mode")
-        XCTAssertEqual(tv.accessibilityCustomContent.map(\.label), ["Not implemented", "Recovery"])
+        XCTAssertEqual(tv.accessibilityCustomContent.map(\.label), ["Not implemented"], "it came with no recovery note")
 
         // A user selection announces its extent as before (the marks are in the rotor and the content).
         tv.setSelectedRange(NSRange(location: 9, length: 4))
@@ -184,19 +184,19 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
         XCTAssertEqual(tv.accessibilityCustomContent.map(\.label), ["Error", "Recovery"])
 
         // Navigation to a diagnostic ("Go to source", a panel row, the rotor)
-        // is a programmatic selection of its span: the message is spoken on arrival.
+        // puts the caret at its start: the message is spoken on arrival.
         tv.setSelectedRange(NSRange(location: 0, length: 0))
         try await turn()
         spoken = []
         model.navigate(to: .init(path: "main.tex", startByte: 30, endByte: 37))
         let navigated = Date().addingTimeInterval(10)
-        while Date() < navigated, tv.selectedRange() != NSRange(location: 30, length: 7) { try await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertEqual(tv.selectedRange(), NSRange(location: 30, length: 7))
-        XCTAssertEqual(spoken, ["Selected 7 characters, line 4 column 1 to 8; Not implemented: \\mathbb is not supported in math mode"])
-        // Navigating somewhere without a mark stays the plain extent.
+        while Date() < navigated, tv.selectedRange() != NSRange(location: 30, length: 0) { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 30, length: 0))
+        XCTAssertEqual(spoken, ["Line 4, column 1; Not implemented: \\mathbb is not supported in math mode"])
+        // Navigating somewhere without a mark stays the plain place.
         model.navigate(to: .init(path: "main.tex", startByte: 0, endByte: 4))
-        while Date() < navigated, tv.selectedRange() != NSRange(location: 0, length: 4) { try await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertEqual(spoken.last, "Selected 4 characters, line 1 column 1 to 5")
+        while Date() < navigated, tv.selectedRange() != NSRange(location: 0, length: 0) { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(spoken.last, "Line 1, column 1")
 
         // The Diagnostics rotor of the hosted view reads the same marks.
         let rotors = tv.accessibilityCustomRotors()

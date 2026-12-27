@@ -107,6 +107,7 @@ struct FindCommands: Commands {
                 // Across the project's files (ProjectSearchPanel.swift).
                 Button("Find in Project…") { model.projectSearch.present() }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
+                    .disabled(model.sheetIsOpen)
                 Divider()
                 Button("Find Next") { EditorFindAction.send(.nextMatch, showing: model) }
                     .keyboardShortcut("g", modifiers: [.command])

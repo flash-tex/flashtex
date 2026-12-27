@@ -65,7 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ProjectWindows.shared.entry(for: model)?.window?.makeKeyAndOrderFront(nil)
         let dirty = model.project.listing.filter(\.isDirty).map(\.path)
         let alert = NSAlert()
-        alert.messageText = "Save changes to \(model.documentURL == nil ? "the unsaved buffer" : dirty.joined(separator: ", "))?"
+        alert.messageText = "Save changes to \(model.documentURL == nil ? "“\(UntitledDocument.title)”" : dirty.joined(separator: ", "))?"
         alert.informativeText = "Your edits since the last save will be lost if you don't save."
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Don't Save")
@@ -205,7 +205,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// The app stays open without a window, as Mac document apps do.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// A click on the Dock icon with no project open brings a new document.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        !windows.reopenWithDocument()
+    }
 }
 
 @main
@@ -216,6 +222,8 @@ struct FlashTeXMacApp: App {
     @State private var windows = ProjectWindows.shared
     @StateObject private var nearby = NearbyState()
     @Environment(\.openWindow) private var openWindow
+
+    init() { ProjectWindows.ignoreSavedWindows() }
 
     var body: some Scene {
         // One window per project, by id; the app opens them itself
@@ -243,14 +251,15 @@ struct FlashTeXMacApp: App {
         }
         .windowResizability(.contentSize)
         Window("Accessibility Help", id: AccessibilityHelpView.windowID) {
-            AccessibilityHelpView() // FlashTeXAccessibility: focus order, VoiceOver notes, command table
+            AccessibilityHelpView(captionColor: DS.Colors.textSecondary) // FlashTeXAccessibility: focus order, VoiceOver notes, command table
         }
-        Settings { SettingsRootView().environment(windows.commandTarget(focused: nil)) } // EditorPreferences.swift (⌘,): Editor, Compile and Conversion tabs, applying live
+        Settings { SettingsRootView().environment(windows.commandTarget(focused: nil)) } // SettingsView.swift (⌘,)
     }
 
     /// Once per launch, with the first window's model: automation hooks,
     /// the companion, the update check.
     private func launch(model: ShellModel) {
+        windows.readRecents() // File > Open Recent
         nearby.attach(sink: windows.captures, destinations: windows.captures) // the frontmost project window (ProjectWindows.swift)
         TypingBench.shared.install(model: model)
         EngineV3Bench.startIfConfigured(model: model) // FLASHTEX_V3_BENCH (EngineV3Bench.swift)
@@ -340,6 +349,11 @@ struct ProjectCommands: Commands {
             // the Problems panel is the bottom diagnostics panel (ProblemsPanel.swift).
             Button("Command Palette…") { model.commandPaletteShown.toggle() }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(model.sheetIsOpen)
+            Divider()
+            Button("Toggle Project") { model.toggleSidebar(.project) } // WorkspaceSplit.swift
+            Button("Toggle Outline") { model.toggleSidebar(.outline) }
+            Button("Toggle Preview") { model.togglePreview() }
             Button("Toggle Problems") { model.problemsVisible.toggle() }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
             Button("Toggle Captures") { model.captureInboxVisible.toggle() } // CaptureInbox.swift
@@ -358,6 +372,7 @@ struct ProjectCommands: Commands {
                 .keyboardShortcut("9")
             Button("Fit Page") { model.previewFitPage() }
                 .keyboardShortcut("9", modifiers: [.command, .shift])
+            Button("Toggle Dark Preview") { model.darkPreview.toggle() } // the pages only; exports are unaffected
             Divider()
             // Editor text size: EditorPreferences.fontSize (8…36 pt).
             Button("Increase Editor Font Size") { model.increaseEditorFontSize() }
@@ -372,106 +387,118 @@ struct ProjectCommands: Commands {
         }
         CommandGroup(after: .pasteboard) {
             Divider()
-            Button("Re-indent Lines") { EditorIndentationAction.reindentLines() }
+            Button("Re-indent Lines") { model.changeText(.reindentLines) { EditorIndentationAction.reindentLines() } }
+                .disabled(model.sheetIsOpen)
                 .keyboardShortcut("i", modifiers: [.control])
-            Button("Re-indent Document") { EditorIndentationAction.reindentDocument() }
+            Button("Re-indent Document") { model.changeText(.reindentDocument) { EditorIndentationAction.reindentDocument() } }
+                .disabled(model.sheetIsOpen)
             Divider()
             // Wrap the selection in a command (ShellModel+EditorNavigation.swift):
             // \textbf / \emph / \underline, \mathbf / \mathit in math mode.
             // ⌘B is Compile (File), so bold takes ⌘⇧B.
-            Button("Bold") { model.wrapSelectionBold() }
+            Button("Bold") { model.changeText(.boldSelection) { model.wrapSelectionBold() } }
+                .disabled(model.sheetIsOpen)
                 .keyboardShortcut("b", modifiers: [.command, .shift])
-            Button("Emphasize") { model.wrapSelectionEmphasis() }
+            Button("Emphasize") { model.changeText(.emphasizeSelection) { model.wrapSelectionEmphasis() } }
+                .disabled(model.sheetIsOpen)
                 .keyboardShortcut("i")
-            Button("Underline") { model.wrapSelectionUnderline() }
+            Button("Underline") { model.changeText(.underlineSelection) { model.wrapSelectionUnderline() } }
+                .disabled(model.sheetIsOpen)
                 .keyboardShortcut("u")
-            Button("Wrap Selection in Command…") { model.presentWrapInCommand() }
+            Button("Wrap Selection in Command…") { model.changeText(.wrapInCommand) { model.presentWrapInCommand() } }
+                .disabled(model.sheetIsOpen)
                 .keyboardShortcut("w", modifiers: [.command, .option]) // ⌘⇧W is Wrap Selection in Environment (Navigate)
             Divider()
-            Button("Pin Insertion Point") { model.pinAnchorAtCaret() }
-                .keyboardShortcut("p", modifiers: [.command, .option]) // ⌘⇧P is the command palette (View)
-            Button("Open Capture Proposal…") { model.openProposalPanel() } // ⌘⇧I moved to View > Toggle Captures (mac-capture-fluid)
-            Button("Restore Discarded Buffer") { model.restoreDiscardedBuffer() }
-                .disabled(model.recoverableBuffer == nil)
-            Divider()
-            Button("Attach Capture Bridge") { model.attachDiscoveredBridge() }
-            Button("Detach Capture Bridge") { model.detachBridge() }
-                .disabled(!model.bridgeAttached)
-            Button("Submit Sample Capture…") { model.submitSampleCapturePanel() }
-                .keyboardShortcut("u", modifiers: [.command, .shift])
-                .disabled(!model.bridgeAttached)
-            Button("Convert Capture") { model.convertLatestCapture() } // ⌘G / ⌘⇧G are Find Next / Previous (EditorFind.swift)
-                .keyboardShortcut("g", modifiers: [.command, .option])
-                .disabled(model.latestConvertibleCapture == nil)
-            Button("Retry Bridge Receipt") { model.retryBridgeReceipt() }
-                .disabled(model.bridge?.pendingTransaction == nil)
-            Button("Retry Bridge Reconciliation") { Task { await model.retryBridgeReconciliation() } }
-                .disabled(!model.bridgeAttached)
-            Divider()
-            Button("Nearby Companion…") { openWindow(id: "nearby") }
-                .keyboardShortcut("n", modifiers: [.command, .shift])
+            Button("Restore Discarded Buffer") { model.changeText(.restoreDiscardedBuffer) { _ = model.restoreDiscardedBuffer() } }
+                .disabled(model.recoverableBuffer == nil || model.sheetIsOpen)
         }
         CommandGroup(replacing: .newItem) {
+            Button("New Document") { openWindow(value: windows.newWindow()) } // ProjectWindows.swift: an untitled document in its own window
+                .keyboardShortcut("n")
             Button("New Project…") { model.scaffold.presentNewProject() } // ProjectScaffoldViews.swift
                 .keyboardShortcut("n", modifiers: [.command, .option]) // ⌘⇧N is Nearby Companion
-            Button("New Window") { openWindow(value: windows.newWindow()) } // ProjectWindows.swift: an untitled document in its own window
-                .keyboardShortcut("n", modifiers: [.command, .control])
+                .disabled(model.sheetIsOpen)
             Button("New File…") { model.scaffold.presentNewFile() }
-                .keyboardShortcut("n")
+                .keyboardShortcut("n", modifiers: [.command, .control])
                 .disabled(model.project.projectRoot == nil)
-            Button("Move To…") { model.scaffold.presentMove(model.activePath) } // ProjectMove.swift (no key: the tree drags too)
-                .disabled(model.project.projectRoot == nil || model.activePath == model.menuEntryPath) // change-only mirror: `entryPath` reads `documents`
+                .disabled(model.sheetIsOpen)
             Button("Open LaTeX File…") { model.openTexPanel() } // also a project folder: its flashtex.toml names the entry (ProjectManifest.swift)
                 .keyboardShortcut("o")
+            OpenRecentMenu(windows: windows, model: model) // ProjectWindows.swift
             LiveShareMenuItems(model: model) // LiveShareViews.swift: Start/Join/Leave Live Share Session, while Settings > Live Share is on
-            // The project manifest (ProjectManifest.swift): writes the
-            // commented template next to the entry and opens it.
-            Button("Create flashtex.toml…") { Task { await model.manifest.createManifestInteractive() } }
-                .disabled(model.project.projectRoot == nil || model.manifest.exists)
-            // The project's `[fonts]` table as a sheet (ProjectFonts.swift).
-            Button("Project Fonts…") { model.projectFonts.present() }
-                .disabled(model.project.projectRoot == nil)
-            // Packages the compiler could not find (ProjectPackages.swift):
-            // the consent sheet, on demand; it also appears after a compile.
-            Button("Fetch Missing Packages…") { model.projectPackages.present() }
-                .disabled(model.project.projectRoot == nil)
+            Divider()
             Button("Save") { model.saveTexInteractive() }
                 .keyboardShortcut("s")
-            Button("Resolve On-Disk Conflict…") { model.resolveConflictPanel() }
-                .disabled(!model.canResolveDiskConflict) // the entry's conflict or the active member's
-            Button("Reload From Disk…") { model.reloadFromDiskInteractive() }
-                .disabled(model.documentURL == nil)
-            Button("Restore Unsaved Snapshot…") { model.restoreDirtySnapshotsInteractive() } // DirtySnapshots.swift
-                .disabled(model.files.offeredSnapshots.isEmpty)
             Button("Save As…") { model.saveTexAs() }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
+            Button("Reload From Disk…") { model.reloadFromDiskInteractive() }
+                .disabled(model.documentURL == nil || model.sheetIsOpen)
+            if model.canResolveDiskConflict { // the entry's conflict or the active member's
+                Button("Resolve On-Disk Conflict…") { model.resolveConflictPanel() }
+            }
+            if !model.files.offeredSnapshots.isEmpty {
+                Button("Restore Unsaved Snapshot…") { model.restoreDirtySnapshotsInteractive() } // DirtySnapshots.swift
+                    .disabled(model.sheetIsOpen)
+            }
+            Divider()
+            Button("Rename…") { model.scaffold.presentRename(model.activePath) } // ProjectScaffoldViews.swift
+                .disabled(model.project.projectRoot == nil || model.activePath == model.menuEntryPath)
+                .disabled(model.sheetIsOpen)
+            Button("Move To…") { model.scaffold.presentMove(model.activePath) } // ProjectMove.swift (no key: the tree drags too)
+                .disabled(model.project.projectRoot == nil || model.activePath == model.menuEntryPath) // change-only mirror: `entryPath` reads `documents`
+                .disabled(model.sheetIsOpen)
             Button("Show in Finder") { model.showActiveDocumentInFinder() } // RevealInFinder.swift
                 .keyboardShortcut("r", modifiers: [.command, .option])
                 .disabled(model.project.projectRoot == nil)
+            Menu("Project") {
+                // The project manifest (ProjectManifest.swift): writes the
+                // commented template next to the entry and opens it.
+                Button("Create flashtex.toml…") { Task { await model.manifest.createManifestInteractive() } }
+                    .disabled(model.project.projectRoot == nil || model.manifest.exists)
+                // The project's `[fonts]` table as a sheet (ProjectFonts.swift).
+                Button("Project Fonts…") { model.projectFonts.present() }
+                    .disabled(model.project.projectRoot == nil)
+                    .disabled(model.sheetIsOpen)
+                // Packages the compiler could not find (ProjectPackages.swift):
+                // the consent sheet, on demand; it also appears after a compile.
+                Button("Fetch Missing Packages…") { model.projectPackages.present() }
+                    .disabled(model.project.projectRoot == nil)
+                    .disabled(model.sheetIsOpen)
+            }
+            Menu("Captures") { CaptureMenuItems(model: model, openWindow: openWindow) }
             Divider()
-            // The app's one export route (ExactPDFExport.swift); File > Print…
-            // prints exactly these bytes.
-            Button("Export PDF…") { model.exportPDF() }
-                .keyboardShortcut("e", modifiers: [.command, .shift])
-                .disabled(!model.exportAvailable) // the engine's export (ShellModel.exportAvailable)
-            // The paper as a tagged PDF for screen readers (AccessiblePDFSheet.swift).
-            Button("Export Accessible PDF…") { model.exportAccessiblePDF() }
-                .disabled(!model.accessiblePDFAvailable)
-            // The paper to read on a screen (WebExportSheet.swift).
-            Button("Export as Web Page or E-Book…") { model.exportWebPage() }
-                .disabled(!model.webExportAvailable)
             // The editor's text against an earlier version, marked (CompareVersions.swift).
             Button("Compare With…") { model.compareWith() }
                 .disabled(!model.compareAvailable)
+                .disabled(model.sheetIsOpen)
             // The active file's earlier saved texts (VersionHistorySheet.swift).
             Button("Version History…") { model.showVersionHistory() }
                 .disabled(model.historyURL == nil)
+                .disabled(model.sheetIsOpen)
             // What TeX does not say before a paper goes out (ProofreadSheet.swift).
             Button("Check Before Submitting…") { model.checkBeforeSubmitting() }
                 .disabled(!model.proofreadAvailable)
-            // The paper's source as an archive for arXiv or a journal (PackageSubmission.swift).
-            Button("Package for Submission…") { model.packageForSubmission() }
-                .disabled(!model.packageAvailable)
+                .disabled(model.sheetIsOpen)
+            Menu("Export") {
+                // The PDF pdflatex would write (ExactPDFExport.swift); File >
+                // Print… prints exactly these bytes.
+                Button("Export PDF…") { model.exportPDF() }
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
+                    .disabled(!model.exportAvailable) // the engine's export (ShellModel.exportAvailable)
+                    .disabled(model.sheetIsOpen)
+                // The paper as a tagged PDF for screen readers (AccessiblePDFSheet.swift).
+                Button("Export Accessible PDF…") { model.exportAccessiblePDF() }
+                    .disabled(!model.accessiblePDFAvailable)
+                    .disabled(model.sheetIsOpen)
+                // The paper to read on a screen (WebExportSheet.swift).
+                Button("Export as Web Page or E-Book…") { model.exportWebPage() }
+                    .disabled(!model.webExportAvailable)
+                    .disabled(model.sheetIsOpen)
+                // The paper's source as an archive for arXiv or a journal (PackageSubmission.swift).
+                Button("Package for Submission…") { model.packageForSubmission() }
+                    .disabled(!model.packageAvailable)
+                    .disabled(model.sheetIsOpen)
+            }
             Divider()
             Button("Compile") { model.compileCommand() } // the engine (EngineV3Session)
                 .keyboardShortcut("b")
@@ -483,6 +510,37 @@ struct ProjectCommands: Commands {
                 .disabled(!model.engineV3Enabled)
             Button("Show TeX Log") { model.engineV3.showTeXLog() } // engine v3: the last compile's .log (gap A21)
                 .disabled(!model.engineV3Enabled)
+        }
+    }
+}
+
+/// File > Captures: drawings and photos from an iPad or iPhone.
+private struct CaptureMenuItems: View {
+    let model: ShellModel
+    let openWindow: OpenWindowAction
+
+    var body: some View {
+        Button("Nearby Companion…") { openWindow(id: "nearby") }
+            .keyboardShortcut("n", modifiers: [.command, .shift])
+        Button("Pin Insertion Point") { model.pinAnchorAtCaret() }
+            .keyboardShortcut("p", modifiers: [.command, .option]) // ⌘⇧P is the command palette (View)
+        Button("Convert Capture") { model.convertLatestCapture() } // ⌘G / ⌘⇧G are Find Next / Previous (EditorFind.swift)
+            .keyboardShortcut("g", modifiers: [.command, .option])
+            .disabled(model.latestConvertibleCapture == nil)
+        Button("Open Capture Proposal…") { model.openProposalPanel() }
+            .disabled(model.sheetIsOpen)
+        Button("Submit Sample Capture…") { model.submitSampleCapturePanel() }
+            .keyboardShortcut("u", modifiers: [.command, .shift])
+            .disabled(!model.bridgeAttached)
+        Divider()
+        if model.bridgeAttached {
+            Button("Turn Off Conversion") { model.detachBridge() }
+            Button("Check Capture Connection") { Task { await model.retryBridgeReconciliation() } }
+        } else {
+            Button("Turn On Conversion") { model.attachDiscoveredBridge() }
+        }
+        if model.bridge?.pendingTransaction != nil {
+            Button("Retry Capture Delivery") { model.retryBridgeReceipt() }
         }
     }
 }

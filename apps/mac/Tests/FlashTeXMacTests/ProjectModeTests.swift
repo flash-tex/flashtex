@@ -87,6 +87,14 @@ final class ProjectModeTests: XCTestCase {
             .sourceLine.contains("not saved in flashtex.toml"))
     }
 
+    /// The status bar names the mode only when it was chosen or needs a word.
+    func testTheDefaultModeIsNotShown() {
+        func mode(_ source: String) -> EngineV3Mode.Resolution { .init(mode: .classic, format: "pdflatex", source: source, warning: nil) }
+        XCTAssertFalse(ModeStatusItem.isShown(mode("default"), suggestion: nil))
+        XCTAssertTrue(ModeStatusItem.isShown(mode("flashtex.toml"), suggestion: nil))
+        XCTAssertTrue(ModeStatusItem.isShown(mode("default"), suggestion: UnicodeFontsNeed(kind: .command("setmainfont"), file: nil)))
+    }
+
     func testRealHelperWritesTheModeOnlyWhenAsked() async throws {
         guard let helper = DocumentFilesTests.realHelper else {
             throw XCTSkip("build crates/project-files (cargo build --release) or set FLASHTEX_PROJECT_FILES")

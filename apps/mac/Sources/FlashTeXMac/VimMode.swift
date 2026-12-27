@@ -226,7 +226,10 @@ final class VimMode {
     func willChangeText() {
         guard let manager = textView?.undoManager else { return }
         if insertUndoClosePending { closeInsertUndoGroup() }
-        guard isOn, mode == .insert else { return }
+        // A change that is not recorded (a project edit registers its own step)
+        // is not the session's. A group begun now would not open either, and
+        // would leave per-event grouping off: the next registration raises.
+        guard isOn, mode == .insert, manager.isUndoRegistrationEnabled else { return }
         if let open = insertUndoManager {
             // An undo inside the session (Edit ▸ Undo) closed the group;
             // the typing after it goes in a new one.
@@ -267,6 +270,10 @@ final class VimMode {
     private var pendingOperator: Operator?
     private var operatorCount: Int?
     private var pending: Pending = .none
+    /// The Mac's own clipboard (`"+`, `"*`) and search text (`/`, `?`, `*`,
+    /// `#`). Tests put private ones here: the shared ones are the user's.
+    var clipboard = NSPasteboard.general
+    var searchPasteboard = NSPasteboard(name: .find)
     private var register: Register?
     private var namedRegisters: [Character: Register] = [:]
     private var selectedRegister: Character?
@@ -773,9 +780,8 @@ final class VimMode {
         register = r
         if let reg = selectedRegister {
             if reg == "+" || reg == "*" {
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString(s, forType: .string)
+                clipboard.clearContents()
+                clipboard.setString(s, forType: .string)
             } else if reg.isLetter, reg.isUppercase {
                 // `"A` appends to `"a` (and the appended result becomes
                 // both `"a` and the unnamed register).
@@ -821,7 +827,7 @@ final class VimMode {
     private func registerForPaste() -> Register? {
         guard let reg = selectedRegister else { return register }
         if reg == "+" || reg == "*" {
-            guard let s = NSPasteboard.general.string(forType: .string) else { return nil }
+            guard let s = clipboard.string(forType: .string) else { return nil }
             return Register(text: s, linewise: Self.endsWithLineBreak(s))
         }
         // `"A` and `"a` are the same slot — uppercase only selects
@@ -922,6 +928,23 @@ final class VimMode {
         let c = caret
         if c > lineStart(c) { setCaret(c - 1) }
         preferredColumn = nil
+    }
+
+    /// The view is about to show another document. What was typed so far is an
+    /// undo step of this one, and the characters `R` overwrote are this one's.
+    func documentWillChange() {
+        closeInsertUndoGroup()
+        // Half a command (`d`, `"a`, `:%s/a/b/`) was for this text, and so is
+        // where the insert session began (`.` repeats the text from there).
+        resetPending()
+        commandLine = nil
+        insertStart = nil
+        recordingChange = false
+        recording = []
+        replaceStart = nil
+        replacedChars = []
+        if mode == .replace { mode = .normal }
+        publish()
     }
 
     // MARK: replace mode (`R`, #2789)
@@ -2592,9 +2615,8 @@ final class VimMode {
 
     /// The search term also becomes the find bar's (⌘G / Edit ▸ Find ▸ Find Next continue it).
     private func shareWithFindBar(_ pattern: String) {
-        let pb = NSPasteboard(name: .find)
-        pb.clearContents()
-        pb.setString(pattern, forType: .string)
+        searchPasteboard.clearContents()
+        searchPasteboard.setString(pattern, forType: .string)
     }
 
     // MARK: command line (`:` `/` `?`)

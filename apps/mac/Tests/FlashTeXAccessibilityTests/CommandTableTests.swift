@@ -76,6 +76,8 @@ final class CommandTableTests: XCTestCase {
     struct WiredItem: Equatable {
         var title: String
         var menu: String
+        /// The menu, and the submenu that holds the item ("File > Export").
+        var path: String
         /// README spelling ("⌘⇧K") or nil when the item has no key equivalent.
         var shortcut: String?
     }
@@ -93,10 +95,12 @@ final class CommandTableTests: XCTestCase {
     /// (`CommandMenu("Navigate")`) and the other `commandFiles`.
     func wiredItems() throws -> [WiredItem] {
         var out: [WiredItem] = []
+        var submenuViews: [(line: String, title: String)] = [] // Menu("Captures") { CaptureMenuItems(…) }
         for file in Self.commandFiles {
             var text = try String(contentsOf: Self.shellSources.appendingPathComponent(file), encoding: .utf8)
             if file != "FlashTeXMacApp.swift", let r = text.range(of: ": Commands {") { text = String(text[r.lowerBound...]) }
             var menu = "?"
+            var submenu: (title: String, end: String)?
             let lines = text.components(separatedBy: "\n")
             var i = 0
             while i < lines.count {
@@ -109,6 +113,12 @@ final class CommandTableTests: XCTestCase {
                 else if line.contains("CommandGroup(after: .sidebar)") || line.contains("CommandGroup(after: .toolbar)") { menu = "View" }
                 else if line.contains("CommandGroup(replacing: .help)") || line.contains("CommandGroup(after: .help)") { menu = "Help" }
                 else if line.contains(" Window(\"") || line.contains("WindowGroup(\"") { menu = "?" }
+                if let r = line.range(of: "Menu(\""), !line.contains("CommandMenu"), line.hasSuffix("{"), let q = line[r.upperBound...].firstIndex(of: "\"") {
+                    submenu = (String(line[r.upperBound..<q]), line.prefix { $0 == " " } + "}")
+                } else if line == submenu?.end { submenu = nil }
+                else if let r = line.range(of: "Menu(\""), let q = line.range(of: "\") { ", range: r.upperBound..<line.endIndex), let call = line[q.upperBound...].firstIndex(of: "(") {
+                    submenuViews.append(("struct \(line[q.upperBound..<call]): View {", String(line[r.upperBound..<q.lowerBound])))
+                } else if let view = submenuViews.first(where: { line.hasSuffix($0.line) }) { submenu = (view.title, "}") }
                 if let r = line.range(of: "Button(\""), let end = line.range(of: "\")", range: r.upperBound..<line.endIndex) {
                     let raw = String(line[r.upperBound..<end.lowerBound])
                     let title = raw.replacingOccurrences(of: "\\\\", with: "\\")
@@ -119,7 +129,7 @@ final class CommandTableTests: XCTestCase {
                         if let s = Self.spell(keyboardShortcutLine: lines[j]) { shortcut = s }
                         j += 1
                     }
-                    out.append(WiredItem(title: title, menu: menu, shortcut: shortcut))
+                    out.append(WiredItem(title: title, menu: menu, path: menu + (submenu.map { " > " + $0.title } ?? ""), shortcut: shortcut))
                 }
                 i += 1
             }
@@ -181,7 +191,7 @@ final class CommandTableTests: XCTestCase {
             if let key = w.shortcut {
                 XCTAssertEqual(e.shortcuts, [key], "\(e.command): shell key equivalent")
             } else {
-                XCTAssertEqual(e.shortcuts, ["\(w.menu) > \(item)"], "\(e.command): no key equivalent, so the README names the menu path")
+                XCTAssertEqual(e.shortcuts, ["\(w.path) > \(item)"], "\(e.command): no key equivalent, so the README names the menu path")
             }
             // "Requires" claims a .disabled() modifier and vice versa.
             let escaped = item.replacingOccurrences(of: "\\", with: "\\\\")
@@ -190,7 +200,8 @@ final class CommandTableTests: XCTestCase {
             let start = try XCTUnwrap(text.range(of: "Button(\"\(escaped)\")"))
             let tail = text[start.upperBound...]
             let next = tail.range(of: "Button(")?.lowerBound ?? tail.endIndex
-            let disabled = tail[..<next].contains(".disabled(")
+            // Grey under a sheet, as every command that changes text is, is no requirement of its own.
+            let disabled = tail[..<next].replacingOccurrences(of: ".disabled(model.sheetIsOpen)", with: "").contains(".disabled(")
             XCTAssertEqual(e.requires != nil, disabled, "\(e.command): help says requires \(e.requires ?? "nothing"), wiring \(disabled ? "has" : "has no") .disabled()")
         }
         // Every shell item with a key equivalent is in the table (menu items
@@ -219,7 +230,7 @@ final class CommandTableTests: XCTestCase {
         }
         XCTAssertEqual(AccessibilityCommand.helpLines.count, AccessibilityCommand.allCases.count)
         XCTAssertEqual(AccessibilityCommand.nextDiagnostic.entry.helpLine,
-                       "Next diagnostic — ⌘⇧] (Navigate): Selects the next diagnostic with a source in the active document (wrapping); refused if its span was edited since the compile. Requires a compile result.")
+                       "Next problem — ⌘' (Navigate): Goes to the next problem of the project in the Problems panel's order (wrapping), selects its row and says which of how many it is; problems without a place in the source are passed over. Requires a compile result.")
         XCTAssertEqual(AccessibilityCommand.completion.entry.shortcuts, ["Esc", "⌃Space"])
         XCTAssertEqual(AccessibilityCommand.helpLines, AccessibilityCommand.helpLines, "deterministic")
     }
@@ -334,6 +345,28 @@ final class CommandTableTests: XCTestCase {
         }
     }
 
+    /// The window's list is the command table's keys, each command once, and
+    /// `testMenuItemsMatchTheShellWiring` holds the table to the menus.
+    func testHelpListsEveryKeyboardShortcut() {
+        let groups = AccessibilityHelpView.shortcuts()
+        XCTAssertEqual(groups.map(\.menu), ["FlashTeX", "File", "Edit", "View", "Editor", "Navigate"])
+        let listed = Set(groups.flatMap(\.shortcuts).flatMap(\.keys))
+        XCTAssertEqual(listed, AccessibilityCommand.allShortcuts.filter { !$0.contains(" > ") && !$0.hasPrefix("Click") })
+        XCTAssertTrue(listed.isSuperset(of: ["⌘B", "⌘S", "⌘⇧P", "⌘⇧]"]))
+        XCTAssertEqual(AccessibilityHelpView.shortcuts(matching: "save as").flatMap(\.shortcuts).map(\.keys), [["⌘⇧S"]])
+        XCTAssertTrue(AccessibilityHelpView.shortcuts(matching: "no such command").isEmpty)
+    }
+
+    /// What a writer reads in the help window and the palette names nothing internal.
+    func testHelpTextHasNoInternalNames() {
+        let shown = AccessibilityHelpView.voiceOverNotes + AccessibilityCommand.entries.map(\.helpLine)
+        for text in shown {
+            for word in ["engine-v3", "ProjectDocuments", "nearby-v1", "capture_", "anchor", "byte count", "advertis"] {
+                XCTAssertFalse(text.localizedCaseInsensitiveContains(word), "“\(word)” in: \(text)")
+            }
+        }
+    }
+
     // MARK: panel focus order
 
     /// The panel tables list every interactive control of the panel views in
@@ -381,15 +414,15 @@ final class CommandTableTests: XCTestCase {
         }
         XCTAssertEqual(PanelFocusOrder.helpLines.count, 2)
         XCTAssertTrue(PanelFocusOrder.helpLines[1].hasPrefix("Nearby Companion (⌘⇧N): opens with focus on Show Pairing Code (Return)"), PanelFocusOrder.helpLines[1])
-        XCTAssertTrue(PanelFocusOrder.helpLines[1].contains("Advertise on the local network (switch) → "), PanelFocusOrder.helpLines[1])
-        XCTAssertTrue(PanelFocusOrder.helpLines[0].hasPrefix("Settings (⌘,): opens with focus on the font family pop-up. Tab order: Editor font family → "))
+        XCTAssertTrue(PanelFocusOrder.helpLines[1].contains("Allow nearby devices to connect (switch) → "), PanelFocusOrder.helpLines[1])
+        XCTAssertTrue(PanelFocusOrder.helpLines[0].hasPrefix("Settings (⌘,): opens with focus on the search field; the list of panes follows, then the selected pane. Tab order: Panes → "))
     }
 
     /// The text of the panel's SwiftUI view declarations: from the first view
     /// struct to the file's scene/commands types (which wire menu items, not
     /// panel controls).
     static func viewBody(of panel: PanelFocusOrder.Panel, in text: String) -> String {
-        let starts = ["struct EditorPreferencesView", "struct NearbyView"]
+        let starts = ["struct SettingsRootView", "struct NearbyView"]
         guard let start = starts.compactMap({ text.range(of: $0)?.lowerBound }).min() else { return text }
         let rest = text[start...]
         let end = rest.range(of: ": Scene {")?.lowerBound ?? rest.range(of: ": Commands {")?.lowerBound ?? rest.endIndex

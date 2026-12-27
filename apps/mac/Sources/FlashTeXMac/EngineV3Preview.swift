@@ -28,10 +28,11 @@ struct PreviewV3Pane: View {
         // Two children that each read their own state: a compile changes the
         // status line (and the stale count) on every keystroke, which must not
         // re-run the scroll view's update, and a caret-follow request or a
-        // zoom must not re-evaluate the status HUD (P5-KEYSTROKE-MAIN).
+        // zoom must not re-evaluate the notice (P5-KEYSTROKE-MAIN).
         ZStack(alignment: .bottomLeading) {
             PreviewV3Scroll()
-            PreviewV3StatusHUD()
+            PreviewBlankState()
+            PreviewV3Notice()
         }
         .onAppear { model.engineV3.start(model: model) }
     }
@@ -48,70 +49,160 @@ struct PreviewV3Scroll: View {
     }
 }
 
-/// The status line over the pages (PreviewV3Pane): trust, phase, errors, tools.
-private struct PreviewV3StatusHUD: View {
+/// What the pane says instead of pages when there are none to show: the
+/// first compile failed, or the engine is not running. Never a blank pane.
+struct PreviewBlankState: View {
     @Environment(ShellModel.self) var model
+    @Environment(\.colorScheme) private var colorScheme
+
+    enum Reason: Equatable {
+        case engineStopped(String)
+        /// `place`: where its error is ("Line 12"); nil when TeX named none.
+        case failed(file: String, error: String?, place: String?)
+    }
+
+    static func reason(phase: EngineV3Session.Phase, summary: CompileSummary) -> Reason? {
+        guard !summary.hasPages else { return nil }
+        if case .failed(let why) = phase { return .engineStopped(why) }
+        guard summary.state == .failed else { return nil }
+        let place = summary.mainError.flatMap { error in
+            error.path.map { path in
+                let file = (path as NSString).lastPathComponent == summary.mainFile ? nil : path
+                let line = error.line.map { "Line \($0)" }
+                return [file, line].compactMap { $0 }.joined(separator: ", ")
+            }
+        }
+        return .failed(file: summary.mainFile, error: summary.mainError?.message, place: place.map { $0.isEmpty ? summary.mainFile : $0 })
+    }
+
+    var body: some View {
+        // Pages on screen: nothing else is read, so nothing else redraws this.
+        if !model.chrome.hasResult, let reason = Self.reason(phase: model.engineV3.phase, summary: model.compileSummary) {
+            message(reason)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.colorScheme, model.darkPreview ? .dark : colorScheme) // readable on the dark preview's ground
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("preview.blank")
+        }
+    }
+
+    @ViewBuilder private func message(_ reason: Reason) -> some View {
+        switch reason {
+        case .engineStopped(let why):
+            ContentUnavailableView {
+                Label("The preview isn\u{2019}t running", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(why).textSelection(.enabled)
+            } actions: {
+                Button("Try Again") { model.compileCommand() }.ideSecondary()
+            }
+        case .failed(let file, let error, let place):
+            ContentUnavailableView {
+                Label("Couldn\u{2019}t typeset \(file)", systemImage: "xmark.octagon")
+            } description: {
+                Text(error ?? "TeX stopped without naming a problem. Its log may say why.").textSelection(.enabled)
+            } actions: {
+                if let place {
+                    Button("Go to \(place)") { model.goToMainError() }.ideDefault()
+                } else {
+                    Button("Open TeX Log") { model.engineV3.showTeXLog() }.ideSecondary()
+                }
+            }
+        }
+    }
+}
+
+/// A compile that ended without a result (Stop Compile, the stall bound, the
+/// host refusing it), which no Problems row says; nil otherwise.
+enum PreviewCompileEnd {
+    @MainActor static func text(_ session: EngineV3Session) -> String? {
+        guard !session.compiling else { return nil }
+        let note = session.statusNote
+        if note == EngineV3Session.userStoppedNote { return "The compile was stopped. Press \u{2318}B to compile again." }
+        if note.hasPrefix("stopped · ") { return session.firstError ?? note }
+        guard note.hasPrefix("error: ") else { return nil } // "error: <code> <message>"
+        let message = note.split(separator: " ", maxSplits: 2).dropFirst(2).first ?? ""
+        return "The compile did not start" + (message.isEmpty ? "." : ": \(message)")
+    }
+}
+
+/// The box over the pages' corner, only while there is something to do or
+/// wait for: trust, the engine starting, a long compile and its Stop, a
+/// stopped engine. How the compile went is the Problems panel's.
+private struct PreviewV3Notice: View {
+    @Environment(ShellModel.self) var model
+
+    /// The engine's phase as the box shows it; nil: nothing to say.
+    private enum Wait: Equatable { case starting(Date), long, stopped(String), ended(String) }
+
+    private func wait(_ session: EngineV3Session) -> Wait? {
+        switch session.phase {
+        case .idle: return nil
+        case .starting(let since): return .starting(since)
+        case .ready:
+            if session.compileRunningLong { return .long }
+            return PreviewCompileEnd.text(session).map(Wait.ended)
+        case .failed(let why): return model.chrome.hasResult ? .stopped(why) : nil // with no pages, PreviewBlankState says it
+        }
+    }
 
     var body: some View {
         let session = model.engineV3
-        VStack(alignment: .leading, spacing: 2) {
-            if !session.projectTrusted {
-                // Owner decision 9A: a downloaded project runs no shell commands until trusted.
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.shield")
-                    Text("This project came from another computer\(session.trustOtherCount > 0 ? ", with \(session.trustOtherCount) other downloaded file\(session.trustOtherCount == 1 ? "" : "s") in its folder that it can read" : ""), so it compiles with shell escape off and reads only its own folder, the TeX tree and the system fonts. Trust \(session.trustOtherCount > 0 ? "them" : "it") to compile as pdflatex does.")
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("Trust This Project") { session.trustProject() }
-                        .accessibilityIdentifier("engine-v3.trust")
-                }
-                .padding(.bottom, 4)
-            }
-            switch session.phase {
-            case .idle:
-                Text("Engine v3 preview: idle")
-            case .starting(let since):
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    TimelineView(.periodic(from: since, by: 0.5)) { ctx in
-                        Text("\(session.environmentNote) \(Int(ctx.date.timeIntervalSince(since)))s")
+        let wait = wait(session)
+        if !session.projectTrusted || wait != nil || model.previewDebugStatus {
+            VStack(alignment: .leading, spacing: DS.Space.xs) {
+                if !session.projectTrusted {
+                    // Owner decision 9A: a downloaded project runs no shell commands until trusted.
+                    HStack(spacing: DS.Space.m) {
+                        Image(systemName: "exclamationmark.shield")
+                        Text("This project came from another computer\(session.trustOtherCount > 0 ? ", with \(session.trustOtherCount) other downloaded file\(session.trustOtherCount == 1 ? "" : "s") in its folder that it can read" : ""), so it compiles with shell escape off and reads only its own folder, the TeX tree and the system fonts. Trust \(session.trustOtherCount > 0 ? "them" : "it") to compile as pdflatex does.")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Trust This Project") { session.trustProject() }
+                            .accessibilityIdentifier("engine-v3.trust")
                     }
                 }
-            case .ready:
-                Text(session.statusNote.isEmpty ? "Compiling \(session.mainFile)…" : "\(session.mainFile) · \(session.statusNote)")
-                if session.compileRunningLong {
-                    // A compile that runs long can always be ended (gap A15).
-                    HStack(spacing: 6) {
+                switch wait {
+                case .starting(let since):
+                    HStack(spacing: DS.Space.s) {
                         ProgressView().controlSize(.small)
-                        Text("Compiling…")
+                        TimelineView(.periodic(from: since, by: 0.5)) { ctx in
+                            Text("\(session.bundleProgressNote ?? session.environmentNote) \(Int(ctx.date.timeIntervalSince(since)))s")
+                        }
+                    }
+                case .long:
+                    // A compile that runs long can always be ended (gap A15).
+                    HStack(spacing: DS.Space.s) {
+                        ProgressView().controlSize(.small)
+                        Text("Compiling\u{2026}")
                         Button("Stop Compile") { session.stopCompile() }
                             .accessibilityIdentifier("engine-v3.stop-compile")
                     }
+                case .stopped(let why):
+                    HStack(spacing: DS.Space.m) {
+                        Text(why).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        Button("Try Again") { model.compileCommand() }
+                    }
+                case .ended(let note):
+                    Text(note).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                case nil:
+                    EmptyView()
                 }
-                if let e = session.firstError {
-                    Text(e).foregroundStyle(.red).lineLimit(3).textSelection(.enabled)
+                if model.previewDebugStatus {
+                    // The v2 pane's debug strip, as v3 has it (gap C25): host,
+                    // compiles, pages, latency and the environment note.
+                    if !session.statusNote.isEmpty { Text("\(session.mainFile) · \(session.statusNote)") }
+                    Text(session.debugLine)
+                        .foregroundStyle(DS.Colors.textSecondary).lineLimit(2).textSelection(.enabled)
+                        .accessibilityIdentifier("engine-v3.debug-status")
                 }
-                if session.errorCount + session.warningCount > 0 {
-                    Text("\(session.errorCount) error\(session.errorCount == 1 ? "" : "s"), \(session.warningCount) warning\(session.warningCount == 1 ? "" : "s")")
-                }
-                if let t = session.toolNote { // bibtex, biber, makeindex (protocol 3.2)
-                    Text(t).lineLimit(2)
-                }
-            case .failed(let why):
-                Text(why).foregroundStyle(.red)
             }
-            if model.previewDebugStatus {
-                // The v2 pane's debug strip, as v3 has it (gap C25): host,
-                // compiles, pages, latency and the environment note.
-                Text(session.debugLine)
-                    .foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
-                    .accessibilityIdentifier("engine-v3.debug-status")
-            }
+            .font(DS.Fonts.secondary)
+            .controlSize(.small)
+            .padding(DS.Space.m)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DS.Radius.panel))
+            .padding(DS.Space.m)
+            .accessibilityElement(children: .contain)
         }
-        .font(.caption)
-        .padding(6)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
-        .padding(8)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -489,16 +580,17 @@ final class EngineV3PageView: NSView {
         dimTimer = t
     }
 
+    /// An old page: a little faded, still easy to read.
+    static let staleOpacity: Float = 0.75
+
     private func setStaleLook(_ stale: Bool) {
         showsStaleLook = stale
-        guard (layer?.opacity ?? 1) != (stale ? 0.45 : 1) || (layer?.borderWidth ?? 0) != (stale ? 2 : 0) else { return }
+        guard (layer?.opacity ?? 1) != (stale ? Self.staleOpacity : 1) else { return }
         // No implicit animation: a fresh page shows at full opacity in the
         // frame that carries it, not over the default 0.25 s fade.
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        layer?.opacity = stale ? 0.45 : 1
-        layer?.borderWidth = stale ? 2 : 0
-        layer?.borderColor = stale ? NSColor.systemOrange.cgColor : nil
+        layer?.opacity = stale ? Self.staleOpacity : 1
     }
 
     deinit { dimTimer?.invalidate() }
@@ -525,6 +617,13 @@ final class EngineV3PagesView: NSView {
     /// The inputs of the last layout: page count/size revision, zoom, width,
     /// and the widest page then (bp).
     private var laidOut: (revision: Int, zoom: CGFloat, width: CGFloat, widest: Double)?
+    /// What the last layout made of the pane, and whether the pages were
+    /// shorter than it (the view then fills it).
+    private var laidFit: PaneFit?
+    private var fillsPane = false
+    /// The pages as last laid out: the widest, their heights together (both
+    /// at scale 1) and how many. `paneFit` reads them.
+    private var extent: (widest: Double, heights: Double, count: Int) = (612, 0, 0)
     /// The reading position of the last layout that had a width, held while
     /// the pane lays out without one (collapsed), for the next layout with a
     /// width to restore (its y; its x starts again at the pages' left edge).
@@ -581,7 +680,7 @@ final class EngineV3PagesView: NSView {
     /// now, not at the next scroll (#2579).
     override func viewDidUnhide() {
         super.viewDidUnhide()
-        if abs(available - (laidOut?.width ?? -1)) > 0.5 { relayout() } else { updateVisible() }
+        if paneChanged { relayout() } else { updateVisible() }
     }
 
     @objc func scrolled() { updateVisible() }
@@ -673,28 +772,30 @@ final class EngineV3PagesView: NSView {
     // MARK: reverse search (preview → source)
 
     override func mouseDown(with event: NSEvent) {
-        // Double-click: Fit Width, as on the v2 pane (gap C4); its first
-        // click has already done what a single click does.
-        if event.clickCount == 2 {
-            session?.model?.previewFitWidth()
-            return
-        }
+        // A double-click on a link or on text does what its first click did,
+        // once; anywhere else, where the first click does nothing, it is Fit Width.
+        let first = event.clickCount < 2
         let p = convert(event.locationInWindow, from: nil)
-        guard let session, let i = frames.firstIndex(where: { $0.contains(p) }) else { return super.mouseDown(with: event) }
+        guard let session, let i = frames.firstIndex(where: { $0.contains(p) }) else {
+            if event.clickCount == 2 { session?.model?.previewFitWidth(); return }
+            return super.mouseDown(with: event)
+        }
         let pagePoint = self.pagePoint(i, view: p)
         // A hyperref link takes the click (as on the v2 pane); elsewhere it reverse-searches.
         if let link = session.pages[i].flatMap({ EngineV3Links.hit($0.page, at: pagePoint) }) {
-            activate(link)
+            if first { activate(link) }
             return
         }
         guard let src = session.source(page: i, at: pagePoint) else {
+            if event.clickCount == 2 { session.model?.previewFitWidth(); return }
             session.model?.navigationNote = "Nothing here maps to the source."
             return
         }
+        guard first else { return }
         if let g = session.sourceIndex(page: i)?.hit(pagePoint) {
             flash(viewRect(page: i, g.cell))
         }
-        session.model?.navigateEngineV3(path: src.path, line: src.line, col: src.col)
+        session.model?.navigateEngineV3(path: src.path, line: src.line, col: src.col, click: session.clickedText(page: i, at: pagePoint))
     }
 
     // MARK: hyperref links (EngineV3Links.swift)
@@ -882,7 +983,7 @@ final class EngineV3PagesView: NSView {
     /// Page `i`'s view, when the pane holds one (near the visible area).
     func heldPageView(_ i: Int) -> EngineV3PageView? { pageViews[i] }
 
-    /// The clip view's frame changed. Same width: no new layout, but the
+    /// The clip view's frame changed. Same pane: no new layout, but the
     /// pages under the visible rect are held again (#2598). While the pane
     /// was collapsed (the narrow layout, a window squeezed under the
     /// minimum, a sidebar toggle) its visible rect was empty and every page
@@ -890,7 +991,7 @@ final class EngineV3PagesView: NSView {
     /// it out again and it stayed blank until a scroll, a zoom or an edit
     /// moved it. A compile at the same page sizes did not repaint it either.
     @objc func resized() {
-        if abs(available - (laidOut?.width ?? -1)) > 0.5 { relayout() } else { updateVisible(); publishFitPage() }
+        if paneChanged { relayout() } else { updateVisible(); publishFitPage() }
     }
 
     /// Whether a page under the visible rect has no view (the pane came
@@ -936,10 +1037,63 @@ final class EngineV3PagesView: NSView {
         return max((height - bar - 2 * margin) / pageHeight, 1)
     }
 
-    private var available: CGFloat { enclosingScrollView?.contentSize.width ?? bounds.width }
+    /// How the pages sit in a pane: the width they are fitted to, and the
+    /// room the view fills at least.
+    struct PaneFit: Equatable {
+        var width: CGFloat
+        var room: CGSize
+    }
+
+    /// Fits the pages to a pane without asking which scroll bars show now.
+    /// Always-visible bars take room, so a layout that read the room left
+    /// over decided whether the bars were needed, and that changed the room:
+    /// a page a little too tall for the pane got a bar, fitted the narrower
+    /// pane, lost the bar and was too tall again, until AppKit stopped the
+    /// app. `room(h, v)` is the pane less those bars; `content` is the size of
+    /// the pages fitted to a width.
+    nonisolated static func paneFit(room: (_ horizontal: Bool, _ vertical: Bool) -> CGSize, content: (CGFloat) -> CGSize) -> PaneFit {
+        let full = room(false, false), narrow = room(false, true).width
+        func withoutVerticalBar(_ width: CGFloat) -> PaneFit? {
+            let size = content(width), left = room(size.width > full.width + 0.5, false)
+            return size.height <= left.height + 0.5 ? PaneFit(width: width, room: left) : nil
+        }
+        if let fit = withoutVerticalBar(full.width) { return fit }
+        // Too tall at the whole width, but not beside a bar: that width, and no bar.
+        if narrow < full.width, let fit = withoutVerticalBar(narrow) { return fit }
+        return PaneFit(width: narrow, room: room(content(narrow).width > narrow + 0.5, true))
+    }
+
+    private var paneFit: PaneFit {
+        guard let scroll = enclosingScrollView else { return PaneFit(width: bounds.width, room: CGSize(width: bounds.width, height: 0)) }
+        guard scroll.autohidesScrollers else { return PaneFit(width: scroll.contentSize.width, room: scroll.contentSize) }
+        return Self.paneFit(room: { horizontal, vertical in
+            NSScrollView.contentSize(forFrameSize: scroll.frame.size,
+                                     horizontalScrollerClass: horizontal && scroll.hasHorizontalScroller ? NSScroller.self : nil,
+                                     verticalScrollerClass: vertical && scroll.hasVerticalScroller ? NSScroller.self : nil,
+                                     borderType: scroll.borderType, controlSize: .regular, scrollerStyle: scroll.scrollerStyle)
+        }, content: { width in
+            let scale = self.pageScale(self.fitScale(width, widest: self.extent.widest))
+            return CGSize(width: self.extent.widest * scale + 2 * self.margin,
+                          height: self.extent.heights * scale + 2 * self.margin + self.gap * CGFloat(self.extent.count - 1))
+        })
+    }
+
+    /// Whether the pane is another size to lay out for than the last time.
+    private var paneChanged: Bool {
+        guard let laidFit else { return true }
+        let fit = paneFit
+        return abs(fit.width - laidFit.width) > 0.5 || abs(fit.room.width - laidFit.room.width) > 0.5
+            || (fillsPane && abs(fit.room.height - laidFit.room.height) > 0.5)
+    }
+
+    /// The scale that fits the widest page to `width`, and the scale drawn at.
+    private func fitScale(_ width: CGFloat, widest: Double) -> Double { max(Self.fitFloor, Double((width - 2 * margin) / widest)) }
+    private func pageScale(_ fit: Double) -> Double {
+        Self.fixedPixelsPerPoint.map { $0 / Double(backingScale) } ?? fit * Double(PreviewZoom.clamped(zoom))
+    }
     /// The fit-to-width scale never goes below this.
     nonisolated static let fitFloor = 0.1
-    /// Whether a layout `available` wide had a real fit scale rather than
+    /// Whether a layout fitted to `available` had a real fit scale rather than
     /// `fitFloor`: room beside the two margins for the widest page at more
     /// than the floor. Over 2 × `margin` is not enough: up to 2 × `margin` +
     /// 0.1 × `widest` (68.4 pt for a 364 bp beamer slide, 93.2 pt for a
@@ -953,7 +1107,7 @@ final class EngineV3PagesView: NSView {
     /// Lays out again only when its inputs changed (SwiftUI's updateNSView).
     func update(revision: Int, zoom newZoom: CGFloat) {
         let z = PreviewZoom.clamped(newZoom)
-        if let l = laidOut, l.revision == revision, l.zoom == z, abs(l.width - available) <= 0.5 {
+        if let l = laidOut, l.revision == revision, l.zoom == z, !paneChanged {
             if missesVisiblePages { updateVisible() } // (#2598: any SwiftUI update repaints a pane left blank)
             return
         }
@@ -970,12 +1124,14 @@ final class EngineV3PagesView: NSView {
         let probe = MainThreadProbe.begin()
         defer { MainThreadProbe.end("v3.relayout", probe) }
         let n = session.pageCount
-        let avail = available
         // `pageSize`: a compiled page, or a stored one of an instant reopen.
         let widest = (0 ..< n).compactMap { session.pageSize($0).map { Double($0.width) } }.max() ?? 612
-        let fit = max(Self.fitFloor, Double((avail - 2 * margin) / widest))
+        extent = (widest, (0 ..< n).reduce(0) { $0 + Double(session.pageSize($1)?.height ?? CGFloat(widest * 1.294)) }, n)
+        let pane = paneFit
+        let avail = pane.width
+        let fit = fitScale(avail, widest: widest)
         let bs = backingScale
-        let newScale = Self.fixedPixelsPerPoint.map { $0 / Double(bs) } ?? fit * Double(PreviewZoom.clamped(zoom))
+        let newScale = pageScale(fit)
         let scaleChanged = abs(newScale - scale) > 1e-9
         // The page point under the anchor, and where it is in the viewport.
         // Kept on a scale change, and also when the pages above the anchor
@@ -1007,7 +1163,8 @@ final class EngineV3PagesView: NSView {
         }
         heldReading = Self.hadWidth(avail, widest: widest, margin: margin) ? nil : keep
         func px(_ v: CGFloat) -> CGFloat { (v * bs).rounded() / bs }
-        let width = max(avail, CGFloat(widest * newScale) + 2 * margin)
+        let pagesWidth = CGFloat(widest * newScale) + 2 * margin
+        let width = pagesWidth > pane.room.width + 0.5 ? pagesWidth : pane.room.width
         var y = margin
         var f: [CGRect] = []
         for i in 0 ..< n {
@@ -1017,7 +1174,10 @@ final class EngineV3PagesView: NSView {
             f.append(CGRect(x: px((width - w) / 2), y: px(y), width: w, height: h))
             y += h + gap
         }
-        let height = max(y + margin - gap, enclosingScrollView?.contentSize.height ?? 0)
+        let pagesHeight = y + margin - gap
+        fillsPane = pagesHeight <= pane.room.height + 0.5
+        let height = fillsPane ? pane.room.height : pagesHeight
+        laidFit = pane
         frames = f
         scale = newScale
         fitScale = fit

@@ -4,7 +4,7 @@
 mod common;
 
 use std::fs;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, symlink};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -141,10 +141,13 @@ fn lock_is_exclusive_across_handles_and_released_on_drop() {
     let a = ProjectRoot::open(t.root()).unwrap();
     let b = ProjectRoot::open(t.root()).unwrap();
     let held = a.lock().unwrap();
-    assert!(t.root().join(".flashtex/project.lock").is_file());
+    assert!(
+        !t.root().join(".flashtex").exists(),
+        "the lock leaves nothing in the project"
+    );
     let err = b.lock().unwrap_err();
     assert!(
-        matches!(&err, SaveError::Refused(Refused::LockUnavailable { lock_path }) if lock_path.ends_with(".flashtex/project.lock")),
+        matches!(&err, SaveError::Refused(Refused::LockUnavailable { lock_path }) if lock_path == t.root()),
         "{err:?}"
     );
     let err = b
@@ -213,6 +216,35 @@ fn durability_bytes_hash_and_identity_match_after_save() {
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(no_temp, ["file.tex"]);
+}
+
+/// A save renames over the file, which needs only its folder: a file marked
+/// read-only was replaced.
+#[test]
+fn a_read_only_file_is_not_replaced_until_it_is_writable() {
+    // SAFETY: `geteuid` has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root may write any file
+    }
+    let t = TempDir::new("read-only");
+    let root = ProjectRoot::open(t.root()).unwrap();
+    let file = t.root().join("a.tex");
+    fs::write(&file, "theirs").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+    for (expected, force) in [
+        (Expected::Hash(sha256(b"theirs")), false),
+        (Expected::Any, true),
+    ] {
+        let err = root
+            .save(&pp("a.tex"), b"mine", expected, force)
+            .unwrap_err();
+        assert!(err.to_string().contains("the file is read-only"), "{err}");
+        assert_eq!(fs::read(&file).unwrap(), b"theirs");
+    }
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    root.save(&pp("a.tex"), b"mine", Expected::Any, false)
+        .unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"mine");
 }
 
 #[test]
@@ -908,6 +940,22 @@ fn make_socket(dest: &std::path::Path) -> std::os::unix::net::UnixListener {
     listener
 }
 
+/// Where a directory cannot be locked, the lock file keeps two writers apart.
+#[test]
+fn the_lock_file_is_exclusive_too() {
+    let t = TempDir::new("lockfile");
+    let a = ProjectRoot::open(t.root()).unwrap();
+    let b = ProjectRoot::open(t.root()).unwrap();
+    let held = a.lock_with_file().unwrap();
+    assert!(t.root().join(".flashtex/project.lock").is_file());
+    assert!(matches!(
+        b.lock_with_file().unwrap_err(),
+        SaveError::Refused(Refused::LockUnavailable { .. })
+    ));
+    drop(held);
+    b.lock_with_file().unwrap();
+}
+
 #[test]
 fn special_files_are_refused_before_they_are_opened() {
     let t = TempDir::new("sock");
@@ -927,7 +975,7 @@ fn special_files_are_refused_before_they_are_opened() {
     fs::create_dir(t.root().join(".flashtex")).unwrap();
     let lock = t.root().join(".flashtex/project.lock");
     let listener = make_socket(&lock);
-    let err = root.lock().unwrap_err();
+    let err = root.lock_with_file().unwrap_err();
     assert!(
         matches!(&err, SaveError::Refused(Refused::NotARegularFile { component }) if component == "project.lock"),
         "{err:?}"
@@ -936,8 +984,11 @@ fn special_files_are_refused_before_they_are_opened() {
     fs::remove_file(&lock).unwrap();
     make_fifo(&lock);
     let r = t.root().to_path_buf();
-    let err = within(HANG_LIMIT, "ProjectRoot::lock on a FIFO", move || {
-        ProjectRoot::open(&r).unwrap().lock().map(|_| ())
+    let err = within(HANG_LIMIT, "ProjectRoot::lock_with_file on a FIFO", move || {
+        ProjectRoot::open(&r)
+            .unwrap()
+            .lock_with_file()
+            .map(|_| ())
     })
     .unwrap_err();
     assert!(

@@ -17,6 +17,33 @@ import FlashTeXProtocol
 // window the menus act on when no project window is key (`frontmost`), and
 // what the app reopens at its next launch (`restorable`).
 
+/// The system's recent documents, which the Dock's menu shows too.
+struct RecentDocuments {
+    var note: @MainActor (URL) -> Void
+    var urls: @MainActor () -> [URL]
+    var clear: @MainActor () -> Void
+
+    static let system = RecentDocuments(note: { NSDocumentController.shared.noteNewRecentDocumentURL($0) },
+                                        urls: { NSDocumentController.shared.recentDocumentURLs },
+                                        clear: { NSDocumentController.shared.clearRecentDocuments(nil) })
+}
+
+/// File > Open Recent.
+struct OpenRecentMenu: View {
+    let windows: ProjectWindows
+    let model: ShellModel
+
+    var body: some View {
+        Menu("Open Recent") {
+            ForEach(windows.recentDocuments, id: \.self) { url in
+                Button(ShellModel.windowTitle(for: url)) { windows.open(url, from: model) }
+            }
+            Divider()
+            Button("Clear Menu") { windows.clearRecents() }.disabled(windows.recentDocuments.isEmpty)
+        }
+    }
+}
+
 /// One project window's identity: the value of the app's `WindowGroup`.
 struct ProjectWindowID: Hashable, Codable, Sendable {
     var id = UUID()
@@ -37,7 +64,7 @@ extension FocusedValues {
 final class ProjectWindows {
     /// The app's windows (the App, AppDelegate and the menu commands);
     /// tests make their own.
-    static let shared = ProjectWindows(defaults: EngineV3.underTest ? nil : .standard)
+    static let shared = ProjectWindows(defaults: EngineV3.underTest ? nil : .standard, recents: EngineV3.underTest ? nil : .system)
 
     final class Entry {
         let id: ProjectWindowID
@@ -73,7 +100,29 @@ final class ProjectWindows {
     /// Where the restore list is kept (`restoreKey`); nil keeps none (tests).
     @ObservationIgnored let defaults: UserDefaults?
 
-    init(defaults: UserDefaults? = nil) { self.defaults = defaults }
+    /// The system's list of recent documents; nil keeps none (tests).
+    @ObservationIgnored let recents: RecentDocuments?
+    /// File > Open Recent. Changes only as a document opens or the menu is cleared.
+    private(set) var recentDocuments: [URL] = []
+
+    init(defaults: UserDefaults? = nil, recents: RecentDocuments? = nil) { self.defaults = defaults; self.recents = recents }
+
+    /// A document opened, or was saved under a new name.
+    func noteRecent(_ url: URL) {
+        recents?.note(url)
+        readRecents()
+    }
+
+    func clearRecents() {
+        recents?.clear()
+        readRecents()
+    }
+
+    /// Reads the system's list (also at launch).
+    func readRecents() {
+        guard let urls = recents?.urls(), urls != recentDocuments else { return }
+        recentDocuments = urls
+    }
 
     // MARK: the front window compiles first
 
@@ -283,12 +332,19 @@ final class ProjectWindows {
         saveRestorable()
     }
 
-    /// File › New Window: an untitled document in a window of its own. The
+    /// File › New Document: an untitled document in a window of its own. The
     /// id to show (`openWindow(value:)`).
     func newWindow() -> ProjectWindowID {
         let id = ProjectWindowID()
         adopt(makeModel(false), id: id)
         return id
+    }
+
+    /// Shows a new document if no project window is open; false: one is.
+    func reopenWithDocument() -> Bool {
+        guard entries.isEmpty, let showWindow else { return false }
+        showWindow(newWindow())
+        return true
     }
 
     /// The windows, the most recently key first.
@@ -440,7 +496,8 @@ final class ProjectWindows {
     /// The windows to reopen, the most recently key last (so it ends up in
     /// front): those with a file. An untitled buffer has nothing to reopen;
     /// its unsaved text was offered for saving when the app quit. Kept at
-    /// each open and close too, so a crash still reopens what was open.
+    /// each open and close and as tabs change too (`tabsChanged`), so a
+    /// crash still reopens what was open.
     var restorable: [Restorable] {
         if let restorableAtQuit { return restorableAtQuit }
         return byRecency.reversed().compactMap { e in
@@ -455,9 +512,28 @@ final class ProjectWindows {
 
     static let restoreKey = "FlashTeX.windows.open"
 
+    /// Restores still opening their tabs: until they are in, the list the
+    /// last run left stays, as what is open now is only part of it.
+    @ObservationIgnored private var restoring = 0
+    @ObservationIgnored private var tabsSave: Timer?
+
+    /// A window's tabs opened, closed or switched: the list is written a
+    /// second later, once for them all. Typing changes no tab and never comes here.
+    func tabsChanged() {
+        guard defaults != nil, tabsSave == nil, !terminating else { return }
+        let timer = Timer(timeInterval: 1, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.tabsSave = nil
+                self?.saveRestorable()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        tabsSave = timer
+    }
+
     /// Writes `restorable` to `defaults`.
     func saveRestorable() {
-        guard let defaults, let data = try? JSONEncoder().encode(restorable) else { return }
+        guard restoring == 0, let defaults, let data = try? JSONEncoder().encode(restorable) else { return }
         defaults.set(data, forKey: Self.restoreKey)
     }
 
@@ -524,6 +600,7 @@ final class ProjectWindows {
     func restore(_ list: [Restorable], first: ShellModel) {
         var into: ShellModel? = first
         var restored: [ShellModel] = []
+        restoring += 1
         defer { stagger(restored) }
         for r in list {
             let url = URL(fileURLWithPath: r.path)
@@ -540,15 +617,20 @@ final class ProjectWindows {
             // (one that is gone is left out), then the one it showed.
             if r.members?.isEmpty == false || r.activePath != nil {
                 let members = r.members ?? [], active = r.activePath
-                Task { @MainActor [weak model] in
-                    for p in members { guard let model else { return }; _ = await model.project.openDocument(p) }
+                model.engineV3.tabRestoredFor = model.documentURL
+                restoring += 1
+                Task { @MainActor [weak self, weak model] in
+                    for p in members { guard let model else { break }; _ = await model.project.openDocument(p) }
                     if let model, let active, active != model.activePath, model.project.isOpen(active) { model.project.switchDocument(to: active) }
+                    self?.restoring -= 1
+                    self?.saveRestorable()
                 }
             }
             if let frame = r.frame.map(NSRectFromString), frame.width > 0, frame.height > 0, let e = entry(for: model) {
                 if let w = e.window { w.setFrame(frame, display: true) } else { e.pendingFrame = frame }
             }
         }
+        restoring -= 1
         saveRestorable()
     }
 }
@@ -599,6 +681,19 @@ extension ShellModel {
         let folder = url.deletingLastPathComponent().lastPathComponent
         guard !folder.isEmpty, folder != "/" else { return url.lastPathComponent }
         return "\(url.lastPathComponent) — \(folder)"
+    }
+}
+
+extension ProjectWindows {
+    /// macOS brings back no windows at launch; the app reopens the last
+    /// projects itself. After a crash or a force quit, macOS restores the
+    /// windows it saved, and SwiftUI then opens no project window: with Nearby
+    /// Companion open the app came back with that window alone. Marking the
+    /// windows not restorable is not enough, as the saved state is still there.
+    /// Called before the app launches. The key is the one behind Xcode's
+    /// "Launch application without state restoration".
+    static func ignoreSavedWindows(in defaults: UserDefaults = .standard) {
+        defaults.register(defaults: ["ApplePersistenceIgnoreState": true])
     }
 }
 

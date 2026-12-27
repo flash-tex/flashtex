@@ -2,7 +2,7 @@ import XCTest
 import FlashTeXProtocol
 @testable import FlashTeXMac
 
-/// File › Project Fonts… (ProjectFonts.swift, docs/user/project-manifest.md
+/// File › Project › Project Fonts… (ProjectFonts.swift, docs/user/project-manifest.md
 /// `[fonts]`): the sheet's model reads the manifest's table, writes the
 /// selection through the helper's `set_fonts` rewrite and the rooted save,
 /// reads it back, sends it on the compile request, and writes nothing for
@@ -237,6 +237,15 @@ final class ProjectFontsTests: XCTestCase {
         model.manifest.refresh()
         XCTAssertEqual(model.manifest.requestFonts, .init(text: "Georgia", math: "STIX Two Math"))
         XCTAssertEqual(model.manifest.fontsByRole, ["text": "Georgia", "math": "STIX Two Math"])
+    }
+
+    // MARK: the samples
+
+    /// Each row's "Class default" sample is the face LaTeX uses there; every
+    /// row used to show the roman.
+    func testClassDefaultSamplesAreEachRolesOwnFace() {
+        let names = ProjectFontsState.Role.allCases.map { FontSamples.classDefaultFont($0, size: 12).fontName }
+        XCTAssertEqual(names, ["LMRoman10-Regular", "LatinModernMath-Regular", "LMSans10-Regular", "LMMono10-Regular"])
     }
 
     // MARK: the completion rows

@@ -17,13 +17,24 @@ final class ShellModel {
         var token = 0 // bump so the same range re-applies
         /// A command whose purpose is the selection (Select Environment).
         /// Every other one is a jump (a diagnostic, an outline row, reverse
-        /// sync, a restored tab): with vim on it leaves a caret at its start
-        /// in NORMAL mode, not a VISUAL selection that `u` would lowercase (#2718).
+        /// sync): `nsRange` is only shown, by a highlight that fades, and
+        /// nothing is selected, so the next key inserts instead of replacing.
         var selects = false
+        /// The user's own selection put back (a tab, Esc in a sheet). With vim
+        /// on it is a caret, not a VISUAL selection that `u` would lowercase (#2718).
+        var restores = false
+        /// Where a jump leaves the caret; nil: the start of `nsRange`.
+        var caret: Int?
         /// The app put the caret there by itself (a restored tab, Esc back
         /// from a sheet): a hidden editor stays hidden. Every other selection
         /// is a jump the user asked for, and shows the text (EditorVisibility.swift).
         var passive = false
+        /// Shown while the keyboard stays where it is: arrowing through the
+        /// project tree or the outline (`SidebarTree.onBrowse`).
+        var keepsKeyboard = false
+        /// What the fading highlight shows: where a jump went. The user's
+        /// own selection, put back, is news to nobody.
+        var highlight: NSRange? { restores ? nil : nsRange }
     }
 
     var documents: [RuntimeV1.Document] = [] {
@@ -38,12 +49,15 @@ final class ShellModel {
         didSet {
             guard activePath != oldValue else { return }
             navigationToken &+= 1; refreshDocumentMirror()
+            windows?.tabsChanged()
+            if pendingEdit != nil { refuseEditOfHiddenDocument() }
             if engineV3Enabled { engineV3.scheduleCaretMark() }
             projectPackages.caretMoved()
         }
     }
     /// Which open document is which, for the editor's undo history (EditorDocuments.swift).
     @ObservationIgnored var editorDocumentIDs = EditorDocumentIDs()
+    @ObservationIgnored let editorLink = EditorLink() // EditorDocuments.swift
     /// Bumped by every document switch and every `openAndSwitch` request, so a
     /// slow open only switches if nothing navigated after it was requested.
     @ObservationIgnored var navigationToken = 0
@@ -62,8 +76,15 @@ final class ShellModel {
     @ObservationIgnored var diagnosticAnnouncements: [String] = []
     var fixtureURL: URL?
     var loadError: String?
+    /// A sheet is open on the window: the commands that change text are greyed (TextCommands.swift).
+    var sheetIsOpen = false
+    /// Palette commands waiting for the palette's own sheet to close (`afterSheet`).
+    @ObservationIgnored var waitingForSheet: [@MainActor () -> Void] = []
     var selection: Selection? {
-        didSet { if let selection, !selection.passive { revealEditor() } } // EditorVisibility.swift
+        didSet {
+            guard let selection else { editorLink.forgetSelections(); return }
+            if !selection.passive { revealEditor(keyboard: !selection.keepsKeyboard) } // EditorVisibility.swift
+        }
     }
     var navigationNote: String?
     /// Why the last mode switch (ProjectMode.swift) was not made: shown as an
@@ -76,13 +97,20 @@ final class ShellModel {
     // Problems panel, its severity filter, and the command palette sheet.
     // The panel state is shared with the palette so Next/Previous
     // Occurrence work from there too (DiagnosticsPanel.swift).
-    var problemsVisible = true
+    /// Closed until asked for: the status bar's count opens it.
+    var problemsVisible = false
+    /// The sidebar gave its width to the preview in a narrow window
+    /// (WorkspaceSplit.swift); the rail's buttons bring it back (`sidebarForced`).
+    var sidebarYielded = false
+    var sidebarForced = false
     /// Below the width where editor and preview both fit, the preview
     /// collapses to a toggle instead of being crushed (design-principles §4).
     /// `narrowLayout` mirrors the split's available width; the toggle picks
     /// which column the narrow window shows.
     var narrowLayout = false
     var narrowPreviewShown = false
+    /// View > Toggle Preview hid the preview: the editor has its width.
+    var previewHidden = false
     /// The window's editor and preview columns (WorkspaceSplitPane), for `revealEditor()`.
     @ObservationIgnored weak var editorColumn: EditorPreviewSplitViewController?
     var problemsSeverityFilter: RuntimeV1.Severity?
@@ -159,6 +187,10 @@ final class ShellModel {
         didSet {
             if engineV3Enabled, !engineChoicePending, documentURL != oldValue, let at = engineV3OpenedAt { engineV3.projectChanged(model: self, openedAt: at) }
             if oldValue == nil, documentURL != nil { dropUntitledDraft() } // UntitledDrafts.swift: the buffer has a file now
+            if let documentURL, documentURL != oldValue {
+                windows?.noteRecent(documentURL) // File > Open Recent
+                caretFollow.documentOpened()
+            }
         }
     }
     /// When `replaceProject` began (engine-v3 open → pixels timing).
@@ -169,6 +201,10 @@ final class ShellModel {
     // Capture review / insertion (contract: "Capture and insertion").
     struct PendingEdit: Equatable {
         var path: String; var nsRange: NSRange; var text: String; var token: Int
+        /// The document `path` was when the edit was posted (EditorDocuments.swift;
+        /// `ShellModel.pendingEdit` fills it in). The editor applies the edit
+        /// to that document only, and only that document gets the result.
+        var document: String? = nil
         /// Editor revision `nsRange` was computed for; the editor refuses the
         /// edit if the buffer moved on (an IME commit, a keystroke) before it
         /// could apply it. nil: not bound (bridge-verified edits).
@@ -189,9 +225,14 @@ final class ShellModel {
         /// its last occurrence, and selecting that left thousands of
         /// characters selected (VISUAL in vim, #2726).
         var caretAfter: Int? = nil
+        /// Undo selects again what was selected when the edit was applied
+        /// (the Wrap commands act on a selection); else it leaves a caret.
+        var undoRestoresSelection = false
         /// The Edit menu's undo title ("Undo Edit Table"); nil keeps the
-        /// default ("Change Environment" for grouped edits, else "Insert Capture").
+        /// default ("Change Environment" for grouped edits, else "Edit").
         var actionName: String? = nil
+        /// The name of a capture's insertion, which VoiceOver is told of too.
+        static let insertCapture = "Insert Capture"
     }
     struct CaptureRefund: Equatable { var proposal: RuntimeV1.CaptureProposal; var anchorBefore: InsertionAnchor }
     var caretUTF16: Int = 0 {
@@ -199,6 +240,7 @@ final class ShellModel {
             guard caretUTF16 != oldValue else { return }
             caretFollow.noteCaretMove() // CaretFollow.swift: re-arms across a line/page boundary
             if engineV3Enabled { engineV3.scheduleCaretMark() } // the caret on the v3 page, outside SwiftUI (EngineV3CaretMark.swift)
+            if engineV3Enabled { engineV3.recheckHeldProblems() } // leaving a half-typed \begin{…} shows its problems (EngineV3ProblemHold.swift)
             projectPackages.caretMoved() // ProjectPackages.swift: leaving a half-typed \usepackage{…} shows its sheet
         }
     }
@@ -210,14 +252,23 @@ final class ShellModel {
     var proposals: [RuntimeV1.CaptureProposal] = []
     var reviewing: RuntimeV1.CaptureProposal?
     var pendingEdit: PendingEdit? {
-        didSet { if let pendingEdit, pendingEdit.showsEditor { revealEditor() } } // EditorVisibility.swift
+        didSet {
+            guard let edit = pendingEdit else { return }
+            if let old = oldValue, old.token != edit.token, editorLink.editor?.appliedEditToken != old.token {
+                // The editor never saw it. Next turn: the refusal can post an edit itself.
+                DispatchQueue.main.async { [weak self] in self?.editRefused(old, reason: "another edit was made before it was applied") }
+            }
+            if edit.document == nil, let id = openDocumentID(edit.path) { pendingEdit?.document = id }
+            if edit.showsEditor { revealEditor() } // EditorVisibility.swift
+        }
     }
     /// Tokens only ever grow: the editor remembers the last token it consumed,
     /// so a token that restarted at 1 after `pendingEdit` was cleared (an
     /// applied or refused edit) would never be applied.
     @ObservationIgnored private var editTokens = 0
     func nextEditToken() -> Int { editTokens += 1; return editTokens }
-    var captureNote: String?
+    var captureNote: String? { didSet { captureNoteSerial &+= 1 } }
+    @ObservationIgnored private(set) var captureNoteSerial = 0
     /// The save confirmation last shown in `captureNote` (file, exact text,
     /// when), so a disk-status probe that fails right after a save that landed
     /// does not replace it with "Could not check … on disk" (#831; set through
@@ -243,6 +294,9 @@ final class ShellModel {
     var bridgeCaptures: [BridgeSession.Capture] = []
     var bridgeDestination: TransferV1.Anchor?
     private(set) var bridge: BridgeSession?
+    /// The document each destination was pinned in, by destination ID, and
+    /// the path the bridge process knows it by (`followBridgePin`).
+    @ObservationIgnored var bridgePins: [String: (document: String, path: String)] = [:]
     /// `attachBridge` has started an attach that has not finished yet (the
     /// session is made in a task): `prepareCaptureInbox` starts no second one.
     @ObservationIgnored var bridgeAttachPending = false
@@ -250,6 +304,14 @@ final class ShellModel {
     /// of the project's files (`openBridgeLedger`).
     @ObservationIgnored var bridgeLedgerLaunch: LedgerLaunch?
     @ObservationIgnored var bridgeLedgerStores: [String: URL] = [:]
+    /// The ledger store of an unsaved document, by its ID: nothing on disk
+    /// names one, and a capture kept in it is found there when the bridge is
+    /// attached again.
+    @ObservationIgnored var bridgeUnsavedStore: (document: String, store: URL)?
+    /// The folder of the last bridge's stores, for a rename while none is attached.
+    @ObservationIgnored var bridgeStoreRoot: URL?
+    /// Stores still following a renamed file (`BridgeLedgerMoves.swift`); no ledger is opened before they have.
+    @ObservationIgnored var bridgeLedgerMoves: Task<Void, Never>?
     /// Deadline for each `capture_status` during restart reconciliation.
     var bridgeStatusTimeout: TimeInterval = 15
 
@@ -276,16 +338,16 @@ final class ShellModel {
     /// document" or "N open documents" and rescans when a document opens or
     /// closes, without reading `documents` (a keystroke reassigns it).
     private(set) var documentCount = 0
-    /// `project.entryPath`, change-only, for File > Move To…'s enabled state:
+    /// `project.entryPath`, change-only, for File > Rename… and Move To…'s enabled state:
     /// `entryPath` reads `documents`, so the App scene (every menu) was
     /// re-evaluated on every keystroke (P5-KEYSTROKE-MAIN).
     private(set) var menuEntryPath = "main.tex"
-    /// `engineV3Problems` for the Problems panel, assigned only when it is
-    /// another model, so a compile that changes nothing it lists does not
-    /// re-evaluate the panel's List (an AppKit table) while typing, and at
-    /// most every `problemsListInterval` (the last change always follows):
-    /// typing in a long book answers each key with a compile whose thousands
-    /// of rows all moved (EDITOR-FREEZE). The panel's actions find their rows
+    /// `engineV3Problems` for the Problems panel, assigned only when its rows
+    /// look different (`ProblemsModel.look`): each key's compile moves the
+    /// rows' offsets, and making the visible rows again for that held the
+    /// next key for 37 ms. Rows that do change are shown once the typing
+    /// pauses (`problemsListQuiet`), and at most every `problemsListInterval`
+    /// (the last change always follows). The panel's actions find their rows
     /// in `displayedDiagnostics` again by identity (`goToOccurrence`, `DiagnosticHelpFixSlot`).
     private(set) var problems: ProblemsModel = .empty
     /// The panel's rows (`problems.diagnostics`).
@@ -299,25 +361,40 @@ final class ShellModel {
     @ObservationIgnored private var problemsListAt: UInt64 = 0
     @ObservationIgnored private var problemsListPending = false
     static let problemsListInterval: Double = 0.5
+    static let problemsListQuiet: Double = 0.3
+    /// Nanoseconds since the last key (or other edit) in the editor.
+    var sinceLastEditNs: UInt64 { MonotonicClock.nowNs() &- engineV3.problemHold.lastEditNs }
+
+    /// The list shows the latest rows now, not at its next turn: an action on
+    /// a row is about to use them. Each group stays on the occurrence it
+    /// showed, which another compile may have numbered differently.
+    func showLatestProblems() {
+        let latest = engineV3Problems
+        guard problems.look !== latest.look else { return }
+        problemsPanel.carryOccurrences(from: problems, to: latest)
+        problemsLines = latest.lines(over: problemTexts)
+        problems = latest
+    }
 
     private func publishProblemsList() {
         let now = MonotonicClock.nowNs(), interval = UInt64(Self.problemsListInterval * 1e9)
         let latest = engineV3Problems
-        guard problems !== latest else { return }
-        // At once after a quiet spell, and when the list empties or fills.
-        if now &- problemsListAt >= interval || problems.diagnostics.isEmpty || latest.diagnostics.isEmpty {
+        guard problems.look !== latest.look else { return }
+        // Not while keys come; then at once after a quiet spell, and when the list empties or fills.
+        let sinceList = now &- problemsListAt, sinceEdit = sinceLastEditNs, quiet = UInt64(Self.problemsListQuiet * 1e9)
+        let listWait = sinceList >= interval || problems.diagnostics.isEmpty || latest.diagnostics.isEmpty ? 0 : interval - sinceList
+        let wait = max(listWait, sinceEdit >= quiet ? 0 : quiet - sinceEdit)
+        if wait == 0 {
             problemsListAt = now
-            problemsLines = latest.lines(over: compiledDocuments)
-            problems = latest
+            showLatestProblems()
             return
         }
         guard !problemsListPending else { return }
         problemsListPending = true
-        let timer = Timer(timeInterval: Double(problemsListAt &+ interval &- now) / 1e9, repeats: false) { [weak self] _ in
+        let timer = Timer(timeInterval: Double(wait) / 1e9, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.problemsListPending = false
-                self.problemsListAt = 0
                 self.publishProblemsList()
             }
         }
@@ -368,7 +445,7 @@ final class ShellModel {
     private func refreshDocumentMirror() {
         let has = !documents.isEmpty
         if toolbarHasDocument != has { toolbarHasDocument = has }
-        if documentCount != documents.count { documentCount = documents.count }
+        if documentCount != documents.count { documentCount = documents.count; windows?.tabsChanged() }
         let entry = documents.first?.path ?? activePath // ProjectDocuments.entryPath
         if menuEntryPath != entry { menuEntryPath = entry }
     }
@@ -398,19 +475,29 @@ final class ShellModel {
         // a document opened): not at each reply while typing.
         didSet {
             // (The labels also hold the unopened files' texts, ProblemsModel.unopenedTexts.)
-            if Set(problemsLines.texts.keys) != Set(compiledDocuments.keys).union(problems.unopenedTexts.keys) {
-                problemsLines = problems.lines(over: compiledDocuments)
+            if compiledDocuments.isEmpty { problemsHeld = false }
+            let texts = problemTexts
+            if Set(problemsLines.texts.keys) != Set(texts.keys).union(problems.unopenedTexts.keys) {
+                if problems.look === engineV3Problems.look { problems = engineV3Problems } // (the offsets nearest to `texts`)
+                problemsLines = problems.lines(over: texts)
             }
         }
     }
+
+    /// A newer compile's Problems are held back (EngineV3ProblemHold.swift):
+    /// the shown ones are an earlier compile's, in its texts.
+    private var problemsHeld = false
+    /// The texts the shown Problems' byte offsets refer to.
+    var problemTexts: [String: String] { problemsHeld ? engineV3Problems.texts : compiledDocuments }
 
     /// The engine's diagnostics of its last completed compile.
     var displayedDiagnostics: [RuntimeV1.Diagnostic] { engineV3Diagnostics }
     /// The engine-v3 preview's last completed compile's TeX errors and
     /// warnings (EngineV3Session: `DIAGNOSTIC` messages; diag-v1 later),
     /// shown in the Problems panel and the status bar while the flag is on.
-    /// The last v3 compile's outcome for the Problems line: `.failed` when
-    /// TeX produced no pages (the previous ones are kept), else nil.
+    /// The last compile's outcome, set with its rows: `.failed` when TeX
+    /// stopped or produced no pages (the previous ones are kept), `.ok` when
+    /// it went through, nil while there is no result (`compileSummary`).
     var engineV3ResultStatus: RuntimeV1.Status? {
         didSet { if engineV3ResultStatus != oldValue { refreshToolbarMirrors() } }
     }
@@ -450,7 +537,22 @@ final class ShellModel {
     private(set) var engineV3CompiledEditorRevision: Int?
     /// The revision a diagnostic's mechanical fix was computed against:
     /// "Fix…" and Tab apply it only while the editor is at that revision.
-    var fixCompiledRevision: Int? { engineV3CompiledEditorRevision }
+    /// (Never while a newer compile's rows are held: the shown ones are older.)
+    var fixCompiledRevision: Int? { problemsHeld ? nil : engineV3CompiledEditorRevision }
+
+    /// The text the rows' byte offsets in `path` are in. Not
+    /// `compiledDocuments`, which a DONE replaces before a long document's
+    /// rows are made: until then the rows are still an earlier compile's.
+    func problemsText(for path: String) -> String? { engineV3Problems.text(of: path) ?? compiledDocuments[path] }
+
+    /// Whether the rows' offsets in `path` are in the text the editor's
+    /// revision was compiled from (`fixCompiledRevision`): false between a
+    /// DONE and its rows, when an earlier compile's fix would edit the wrong
+    /// bytes. Read only once a fix is otherwise at hand: it compares the texts.
+    func problemsAreOfCompiledText(in path: String) -> Bool {
+        guard let compiled = compiledDocuments[path], let rows = engineV3Problems.text(of: path) else { return true }
+        return rows.sameBytes(as: compiled)
+    }
 
     /// What the editor marks (underlines, gutter, Error Lens, ⌘⇧]/[) are built
     /// from: the host's rows of the last completed compile as one result, with
@@ -539,6 +641,7 @@ final class ShellModel {
         bridge?.terminate()
         bridge = session
         bridgeDestination = nil
+        bridgePins = [:]
         bridgeCaptures = session?.captures ?? []
         bridgeStatus = session?.status ?? "no bridge attached"
     }
@@ -596,7 +699,7 @@ final class ShellModel {
             markPlanCache = (engineV3MarksRevision, path, plan)
         }
         return EditorDiagnostics.report(for: source.result, resultID: source.id, path: path,
-                                        compiledText: compiledDocuments[path], currentText: currentText, plan: plan)
+                                        compiledText: problemsText(for: path), currentText: currentText, plan: plan)
     }
     @ObservationIgnored private var markPlanCache: (revision: Int, path: String, plan: EditorDiagnostics.PathPlan)?
     @ObservationIgnored private var editorMarksCache: (key: EditorMarksKey, report: EditorDiagnostics.Report)?
@@ -615,7 +718,8 @@ final class ShellModel {
         guard diags.indices.contains(diagnosticIndex) else { navigationNote = "No fix for this diagnostic."; return }
         let d = diags[diagnosticIndex]
         guard EditorDiagnostics.canApplyHelpReplacement(d, path: activePath, currentText: activeText,
-                                                        compiledRevision: fixCompiledRevision, editorRevision: editorRevision) else {
+                                                        compiledRevision: fixCompiledRevision, editorRevision: editorRevision),
+              problemsAreOfCompiledText(in: activePath) else {
             navigationNote = "No fix for this diagnostic."; return
         }
         let compiled = compiledDocuments[activePath] ?? activeText
@@ -663,7 +767,7 @@ final class ShellModel {
             at: caretByte, in: diagnostics, path: activePath,
             currentText: activeText, compiledRevision: fixCompiledRevision,
             editorRevision: editorRevision
-        ) else { return nil }
+        ), problemsAreOfCompiledText(in: activePath) else { return nil }
         return fix == dismissedCaretFix ? nil : fix
     }
 
@@ -876,13 +980,22 @@ final class ShellModel {
     /// texts (EngineV3Session, at DONE): the baseline that the Problems panel's
     /// line labels and navigation rebase from, as an old result's request
     /// text was.
-    func setEngineV3CompiledDocuments(_ docs: [String: String]) {
+    /// `keepingProblems`: the shown Problems stay an earlier compile's, on its texts.
+    func setEngineV3CompiledDocuments(_ docs: [String: String], keepingProblems: Bool = false) {
         // The editor revision the compile's texts are, when the editor still
         // has them: a mechanical fix applies only then (`fixCompiledRevision`).
         let current = documents.allSatisfy { doc in docs[doc.path].map { $0.sameBytes(as: doc.text) } ?? true }
         engineV3CompiledEditorRevision = current ? editorRevision : nil
-        guard compiledDocuments != docs else { return }
+        guard compiledDocuments != docs || problemsHeld != keepingProblems else { return }
+        problemsHeld = keepingProblems
         compiledDocuments = docs
+        engineV3MarksRevision &+= 1
+    }
+
+    /// The held Problems are about to show: they are `compiledDocuments`'.
+    func showProblemsOfCompiledDocuments() {
+        guard problemsHeld else { return }
+        problemsHeld = false
         engineV3MarksRevision &+= 1
     }
 
@@ -1039,7 +1152,7 @@ final class ShellModel {
             }
             CFRunLoopWakeUp(CFRunLoopGetMain())
         }
-        let started = path == entry ? saveEntryTexInBackground(completion: next) : project.saveDocumentInBackground(path, completion: { _ in next() })
+        let started = path == entry ? saveEntryTexInBackground(autosave: true, completion: next) : project.saveDocumentInBackground(path, completion: { _ in next() })
         if !started { autosaveInBackground(rest, entry: entry, generation: generation) }
     }
 
@@ -1134,6 +1247,7 @@ final class ShellModel {
     /// now (and, after the host stopped, restarts).
     func compileCommand() {
         projectPackages.explicitRequest(compiling: true) // ProjectPackages.swift: ⌘B ends the typing grace period
+        engineV3.recheckHeldProblems(asked: true)
         engineV3.compileNow(model: self)
     }
 
@@ -1151,12 +1265,7 @@ final class ShellModel {
     func closeActiveTab() -> Bool {
         let path = activePath
         guard documents.count > 1, path != project.entryPath, documents.contains(where: { $0.path == path }) else { return false }
-        Task { @MainActor in
-            switch await project.detachDocument(path) {
-            case .refused(let why): captureNote = why
-            case .detached(let p): captureNote = "Detached \(p) — " + ProjectDocuments.detachScopeNote
-            }
-        }
+        closeTab(path)
         return true
     }
 
@@ -1176,8 +1285,12 @@ final class ShellModel {
     /// An unopened file the project reads changed on disk (ProjectDocuments'
     /// include watchers): the engine compiles again.
     func implicitFilesChanged() {
+        fileChanges += 1
         if engineV3Enabled { engineV3.compileNow(model: self, reason: "files") }
     }
+
+    /// Compiles asked for because files changed (tests count them).
+    @ObservationIgnored private(set) var fileChanges = 0
 
     /// Documents (path → text) the engine's last compile read.
     func setCompiledDocuments(_ docs: [String: String]) { compiledDocuments = docs }
@@ -1193,7 +1306,7 @@ final class ShellModel {
     /// Pins the current caret as the insertion destination (`destination_id`).
     func pinAnchorAtCaret() {
         guard let anchor = Insertion.makeAnchor(id: "mac-anchor-\(nextAnchorNumber)", path: activePath,
-                                                text: activeText, caretUTF16: caretUTF16, revision: editorRevision)
+                                                text: activeText, caretUTF16: caretUTF16, revision: editorRevision, document: editorDocumentIdentity)
         else { captureNote = "Caret position is not valid."; return }
         nextAnchorNumber += 1
         self.anchor = anchor
@@ -1278,8 +1391,14 @@ final class ShellModel {
             captureNote = "Capture \(proposal.captureId) belongs to the bridge; approve it through the bridge review."
             return .refused("bridge capture")
         }
-        guard let anchor else {
-            captureNote = "Pin an insertion point first (Edit > Pin Insertion Point)."; return .noAnchor
+        guard var anchor else {
+            captureNote = "Pin an insertion point first (File > Captures > Pin Insertion Point)."; return .noAnchor
+        }
+        if let document = anchor.document {
+            guard let path = editorDocumentIDs.path(of: document) else {
+                captureNote = "Anchor document \(anchor.path) is not open."; return .needsReselection("document closed")
+            }
+            anchor.path = path
         }
         guard let doc = documents.first(where: { $0.path == anchor.path }) else {
             captureNote = "Anchor document \(anchor.path) is not open."; return .needsReselection("document closed")
@@ -1310,13 +1429,14 @@ final class ShellModel {
         var reviewed = proposal
         reviewed.latex = latex
         pendingEdit = .init(path: anchor.path, nsRange: ns, text: insert, token: nextEditToken(),
-                            revision: editorRevision, captureRefund: .init(proposal: reviewed, anchorBefore: anchor))
+                            revision: editorRevision, captureRefund: .init(proposal: reviewed, anchorBefore: anchor),
+                            actionName: PendingEdit.insertCapture)
         appliedCaptureIDs.insert(proposal.captureId)
         proposals.removeAll { $0.captureId == proposal.captureId }
         reviewing = proposals.first
         // Keep the anchor after the inserted text so successive captures append in order.
         self.anchor = InsertionAnchor(id: anchor.id, path: anchor.path, byteOffset: byte + insert.utf8.count,
-                                      revision: editorRevision, contextAfter: anchor.contextAfter)
+                                      revision: editorRevision, contextAfter: anchor.contextAfter, document: anchor.document)
         captureNote = "Inserted \(proposal.captureId) at byte \(byte) (\(normalized.caret.label); undo with ⌘Z)."
             + (normalized.advisories.isEmpty ? "" : " " + normalized.advisories.joined(separator: " "))
         return .inserted(byteOffset: byte)
@@ -1334,8 +1454,9 @@ final class ShellModel {
             // is the path a refused capture insertion takes. navigationNote
             // alone only reaches the status bar, which is behind the modal
             // review sheet — the refusal looked like a dead Insert button.
-            navigationNote = "Edit not applied: \(reason)."
-            captureNote = "Nothing was inserted: \(reason)."
+            if bridgeInsertionRefused(edit, reason: reason) { return }
+            navigationNote = "Edit not applied to \(edit.path): \(reason)."
+            captureNote = "Nothing was inserted in \(edit.path): \(reason)."
             return
         }
         let id = refund.proposal.captureId
@@ -1351,12 +1472,13 @@ final class ShellModel {
     /// Called by the editor once it has applied a pending edit (with undo registered).
     func editApplied(_ edit: PendingEdit, newText: String) {
         if pendingEdit == edit { pendingEdit = nil }
-        updateEditorText(newText, of: editorDocumentIDs.id(for: edit.path)) // the edit's document, active still or not
+        // The edit's own document, active still or not; nothing when it was closed.
+        if let id = edit.document ?? openDocumentID(edit.path) { updateEditorText(newText, of: id) }
         reviewHistory.recordApplied(edit, editorRevision: editorRevision)
         // The insertion is the edit that bumped the revision; the anchor is exact for it.
         if let a = anchor, a.path == edit.path {
             anchor = InsertionAnchor(id: a.id, path: a.path, byteOffset: a.byteOffset,
-                                     revision: editorRevision, contextAfter: a.contextAfter)
+                                     revision: editorRevision, contextAfter: a.contextAfter, document: a.document)
         }
     }
 

@@ -678,6 +678,8 @@ impl Globals {
         self.bm_at_switch = false;
         self.bm_font_version = 0i32;
         self.bm_hyph_version = 0i32;
+        self.bm_in_ign = false;
+        self.bm_ign_stop = false;
         self.bm_span_cs = 0i32;
         self.bm_on = self.flashtex_bm_enabled();
         // §1968
@@ -1065,6 +1067,7 @@ impl Globals {
     /// @<Declare the routines of pdf\TeX's C parts
     // §1889
     pub fn pdf_mark_char(&mut self, mut f: internal_font_number, mut c: eight_bits) {
+        self.note_used_char(f, c);
         if (!self.pdf_char_marked(f, c)) {
             { let __v35 = (self.pdf_char_used[crate::ix::U((f) as usize)][crate::ix::U(((c / 8i32)) as usize)]).wrapping_add(self.pdf_char_bit(c)); self.pdf_char_used[crate::ix::U((f) as usize)][crate::ix::U(((c / 8i32)) as usize)] = __v35; }
         }

@@ -100,13 +100,26 @@ pub struct Rec {
     pub taints: Vec<Taint>,
     pub objs: Vec<u64>,
     pub regs: crate::regshift::Rec,
+    /// AUX-SHIFT's journal (`crate::auxread`): the keys of the flagged
+    /// names the interval saw, sorted, once each; the comparisons outcome
+    /// reads went into (`auxread::Out`, two words each); the flag sets the
+    /// interval tracked throughout (one per merged interval, without
+    /// repeats; empty or 0: nothing tracked); the set at the checkpoint.
+    pub names: Vec<u64>,
+    pub outs: Vec<u64>,
+    pub gens: Vec<u64>,
+    pub gen: u64,
 }
 crate::codec_struct!(Rec {
     here,
     marks,
     taints,
     objs,
-    regs
+    regs,
+    names,
+    outs,
+    gens,
+    gen
 });
 
 impl Rec {
@@ -123,6 +136,28 @@ impl Rec {
         objs.dedup();
         self.objs = objs;
         self.regs.absorb_journal(&mut other.regs);
+        let mut names = std::mem::take(&mut other.names);
+        names.append(&mut self.names);
+        names.sort_unstable();
+        names.dedup();
+        self.names = names;
+        let mut outs: Vec<[u64; 2]> = other
+            .outs
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .chain(self.outs.as_chunks::<2>().0)
+            .copied()
+            .collect();
+        outs.sort_unstable();
+        outs.dedup();
+        self.outs = outs.concat();
+        other.outs.clear();
+        for g in std::mem::take(&mut other.gens) {
+            if !self.gens.contains(&g) {
+                self.gens.push(g);
+            }
+        }
     }
 
     /// Hand this record's interval journals to `carry` (its checkpoint is
@@ -131,6 +166,13 @@ impl Rec {
         carry.here.append(&mut self.here);
         carry.objs.append(&mut self.objs);
         carry.regs.absorb_journal(&mut self.regs);
+        carry.names.append(&mut self.names);
+        carry.outs.append(&mut self.outs);
+        for g in std::mem::take(&mut self.gens) {
+            if !carry.gens.contains(&g) {
+                carry.gens.push(g);
+            }
+        }
     }
 }
 
@@ -336,6 +378,7 @@ fn with<R>(f: impl FnOnce(&mut St) -> R) -> R {
 /// A new job in this thread (`crate::pdftex::reset_state`).
 pub fn reset() {
     with(|s| *s = St::default());
+    crate::auxread::reset();
     OBJ_BELOW.with(|b| b.set(0));
 }
 
@@ -357,13 +400,32 @@ pub fn record(g: &Globals) -> Rec {
             sorted_distinct(std::mem::take(&mut s.objs))
         },
         regs: Default::default(),
+        names: Vec::new(),
+        outs: Vec::new(),
+        gens: Vec::new(),
+        gen: 0,
     })
+    .with_names(g)
+}
+
+impl Rec {
+    /// `record`'s AUX-SHIFT journal (`crate::auxread::take`).
+    fn with_names(mut self, g: &Globals) -> Rec {
+        let (names, outs, start, gen) = crate::auxread::take();
+        g.host.ax.forget();
+        self.names = names;
+        self.outs = outs;
+        self.gens = vec![start];
+        self.gen = gen;
+        self
+    }
 }
 
 /// The newest checkpoint was dropped as if never taken
 /// (`Globals::drop_checkpoint`): the journal entries `record` took for it
 /// go back in front of those made since.
-pub fn unrecord(mut here: Vec<LineRead>, mut objs: Vec<u64>) {
+pub fn unrecord(mut here: Vec<LineRead>, mut objs: Vec<u64>, aux: (Vec<u64>, Vec<u64>, u64)) {
+    crate::auxread::put_back(aux.0, aux.1, aux.2);
     with(|s| {
         s.taken -= here.len() as u64;
         here.append(&mut s.events);
@@ -418,6 +480,7 @@ pub fn restore(g: &mut Globals, r: &Rec) {
     (g.ls_taints, g.ls_taint_bits) = taint_state(&r.taints);
     g.ls_the_def = false;
     g.ls_def_reads = false;
+    crate::auxread::restore(g, r.gen);
 }
 
 /// The bit of [`Globals::ls_taint_bits`] for token-list location `p`.

@@ -190,7 +190,7 @@ extension ShellModel {
         let begin = NSRange(location: edits[0].range.location, length: (name as NSString).length)
         selection = .init(path: activePath, nsRange: begin, token: (selection?.token ?? 0) + 1)
         caretUTF16 = begin.location
-        caretLengthUTF16 = begin.length
+        caretLengthUTF16 = 0
         editorNavigation.changeShown = false
         navigationNote = "Changed environment to \\begin{\(name)}…\\end{\(name)} (undo with ⌘Z)."
     }

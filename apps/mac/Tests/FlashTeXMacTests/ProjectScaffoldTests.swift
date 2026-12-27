@@ -79,6 +79,43 @@ final class ProjectScaffoldTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("notes.md"), encoding: .utf8), "notes", "other files untouched")
     }
 
+    /// The box is ticked only where the line it adds would work.
+    func testNewFileTicksTheBoxOnlyWhereTheLineWorks() async throws {
+        let text = "% \\begin{document}\n\\documentclass{article}\n\\begin{document}\nHi.\n\\end{document}\n"
+        let body = (text as NSString).range(of: "Hi.").location
+        XCTAssertFalse(NewFilePath.isInBody(text, caretUTF16: 25))
+        XCTAssertTrue(NewFilePath.isInBody(text, caretUTF16: body))
+        XCTAssertFalse(NewFilePath.isInBody(text, caretUTF16: (text as NSString).length))
+        let folder = tmp.appendingPathComponent("tick")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try text.write(to: folder.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+        let m = ShellModel()
+        XCTAssertEqual(m.openTex(at: folder.appendingPathComponent("main.tex")), .opened)
+        for (caret, tex, sty) in [(25, false, true), (body, true, false)] {
+            m.caretUTF16 = caret
+            m.scaffold.presentNewFile()
+            m.scaffold.newFileName = "part"
+            XCTAssertEqual(m.scaffold.insertReference, tex, "\(caret)")
+            m.scaffold.newFileName = "mine.sty"
+            XCTAssertEqual(m.scaffold.insertReference, sty, "\(caret)")
+            m.scaffold.insertReference = true
+            m.scaffold.newFileName = "part"
+            XCTAssertTrue(m.scaffold.insertReference, "the user's own tick stays")
+        }
+        m.scaffold.newFileName = "refs.bib"
+        await m.scaffold.createFile()
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("refs.bib")).count, 0)
+        XCTAssertEqual(m.documents.first { $0.path == "main.tex" }?.text, text)
+        XCTAssertNil(m.pendingEdit)
+    }
+
+    func testTheArrowsChooseATemplate() {
+        XCTAssertEqual(TemplateChoice.neighbour(of: .blankArticle, .right), .articleWithSections)
+        XCTAssertEqual(TemplateChoice.neighbour(of: .blankArticle, .down), ProjectTemplate.allCases[4])
+        XCTAssertEqual(TemplateChoice.neighbour(of: .cv, .right), .cv)
+        XCTAssertEqual(TemplateChoice.neighbour(of: .blankArticle, .up), .blankArticle)
+    }
+
     func testNewProjectSheetCreatesOpensEntryAndShowsIncludeTree() async throws {
         let m = model()
         let state = m.scaffold
@@ -240,6 +277,8 @@ final class ProjectScaffoldTests: XCTestCase {
         XCTAssertEqual(NewFilePath.resolve("main.tex"), .failure(.isEntry))
         XCTAssertEqual(NewFilePath.resolve(""), .failure(.invalid("path is empty")))
         XCTAssertEqual(NewFilePath.resolve("dir/.tex"), .failure(.invalid("empty file name")))
+        XCTAssertEqual(NewFilePath.resolve("refs.bib"), .success("refs.bib"))
+        XCTAssertNil(NewFilePath.referenceCommand(for: "refs.bib"), "\\input cannot read one")
         XCTAssertEqual(NewFilePath.inputArgument(for: "sections/a.tex"), "sections/a")
         XCTAssertEqual(NewFilePath.referenceText(for: "sections/a.tex", into: "x\n", atByte: 2), "\\input{sections/a}")
         XCTAssertEqual(NewFilePath.referenceText(for: "a.tex", into: "xy", atByte: 1), "\n\\input{a}\n")
@@ -316,15 +355,16 @@ final class ProjectScaffoldTests: XCTestCase {
         await expect(unsaved.project.newFile("a", insertReference: false), .refused("cannot create a.tex: the entry document is not saved, so there is no project root; save it first (⌘S)"))
         unsaved.scaffold.presentNewFile()
         XCTAssertNil(unsaved.scaffold.sheet)
-        XCTAssertEqual(unsaved.navigationNote, "Save the entry document first (⌘S): a new file needs a project folder to live in.")
+        XCTAssertEqual(unsaved.navigationNote, "Save this document first (⌘S). A new file goes in its folder.")
     }
 
     func testNewFileWithoutReferenceSwitchesAtOnceAndTheSheetDefaultsFollowTheActiveDocument() async throws {
         let m = model()
         _ = try openProject(m)
+        m.caretUTF16 = (m.activeText as NSString).range(of: "Main.").location
         m.scaffold.presentNewFile()
         XCTAssertEqual(m.scaffold.sheet, .newFile)
-        XCTAssertTrue(m.scaffold.insertReference, "entry active: insert on by default")
+        XCTAssertTrue(m.scaffold.insertReference, "the caret is in the main file's body: insert on by default")
         await expect(m.project.newFile("appendix", insertReference: false), .created(path: "appendix.tex"))
         XCTAssertNil(m.pendingEdit)
         XCTAssertEqual(m.activePath, "appendix.tex")
@@ -419,26 +459,13 @@ final class ProjectScaffoldTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("ch/one.tex").path))
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("ch/uno.tex"), encoding: .utf8), "One.\n")
         XCTAssertEqual(m.documents.map(\.path), ["main.tex", "ch/uno.tex", "ch/two.tex"])
-        XCTAssertEqual(m.activePath, "main.tex", "the first referencing document is active for its edit")
+        XCTAssertEqual(m.activePath, "ch/uno.tex", "the tab on screen stays")
         guard m.project.listing.count > 1 else { return XCTFail("expected more than one listing entry, got \(m.project.listing.count)") }
         XCTAssertEqual(m.project.listing[1].role, .included(from: "main.tex"), "metadata followed the rename")
         XCTAssertFalse(m.project.isDirty("ch/uno.tex"))
-        // First edit: main.tex, one grouped replacement (posted once the editor
-        // has swapped its text after the switch).
-        try await eventually { m.pendingEdit != nil }
-        let first = try XCTUnwrap(m.pendingEdit)
-        XCTAssertEqual(first.path, "main.tex")
-        XCTAssertEqual(first.text, "ch/uno")
-        XCTAssertEqual(first.revision, m.editorRevision)
-        m.editApplied(first, newText: (m.activeText as NSString).replacingCharacters(in: first.nsRange, with: first.text))
-        XCTAssertEqual(m.activeText, "\\begin{document}\n\\input{ch/uno}\n\\input{ch/two}\n\\end{document}\n")
-        // Second edit: ch/two.tex after the switch.
-        try await eventually { m.activePath == "ch/two.tex" && m.pendingEdit?.path == "ch/two.tex" }
-        XCTAssertEqual(m.activePath, "ch/two.tex")
-        let second = try XCTUnwrap(m.pendingEdit)
-        XCTAssertEqual(second.path, "ch/two.tex")
-        m.editApplied(second, newText: (m.activeText as NSString).replacingCharacters(in: second.nsRange, with: second.text))
-        XCTAssertEqual(m.activeText, "Two, see \\input{ch/uno}.\n")
+        XCTAssertNil(m.pendingEdit)
+        XCTAssertEqual(m.documents[0].text, "\\begin{document}\n\\input{ch/uno}\n\\input{ch/two}\n\\end{document}\n")
+        XCTAssertEqual(m.documents[2].text, "Two, see \\input{ch/uno}.\n")
         XCTAssertEqual(m.project.discoverClosure().nodes.map(\.state), [.open, .open, .open])
         // The renamed member saves to its new file (disk baseline followed).
         m.project.switchDocument(to: "ch/uno.tex")
@@ -474,7 +501,7 @@ final class ProjectScaffoldTests: XCTestCase {
 
     func testNewProjectAndNewFileAreCommandsWithNonCollidingShortcuts() {
         XCTAssertEqual(AccessibilityCommand.newProject.entry.shortcuts, ["⌘⌥N"])
-        XCTAssertEqual(AccessibilityCommand.newFile.entry.shortcuts, ["⌘N"])
+        XCTAssertEqual(AccessibilityCommand.newFile.entry.shortcuts, ["⌃⌘N"])
         XCTAssertEqual(AccessibilityCommand.nearbyCompanion.entry.shortcuts, ["⌘⇧N"], "Nearby keeps ⌘⇧N")
         XCTAssertTrue(CommandPaletteModel.isRunnable(.newProject) && CommandPaletteModel.isRunnable(.newFile))
         XCTAssertEqual(CommandPaletteModel.rows(matching: "new project").first?.id, .newProject)

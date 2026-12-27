@@ -165,12 +165,8 @@ final class RealBridgeTests: XCTestCase {
         XCTAssertNil(RealHelperProcess.pid(commandLineContaining: "flashtex-bridge --store \(store.path)"), "detach leaves no bridge process (waited up to 10 s)")
     }
 
-    private func waitUntil(timeout: TimeInterval = 10, _ cond: () -> Bool) async throws {
-        let start = Date()
-        while !cond() {
-            if Date().timeIntervalSince(start) > timeout { throw XCTSkip("timeout") }
-            try await Task.sleep(nanoseconds: 30_000_000)
-        }
+    private func waitUntil(timeout: TimeInterval = 10, file: StaticString = #filePath, line: UInt = #line, _ cond: () -> Bool) async throws {
+        try await ShellModelBridgeTests.waitUntil(timeout: timeout, file: file, line: line, cond)
     }
 }
 

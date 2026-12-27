@@ -100,6 +100,49 @@ final class ProjectMoveTests: XCTestCase {
         XCTAssertEqual(ReferenceRewrite.planMove(oldPath: "none.tex", newPath: "x.tex", documents: docs), [])
     }
 
+    private func moved(_ old: String, _ new: String, _ text: String, _ packages: FileReferences.PackageFolders = .init()) -> String {
+        guard let e = ReferenceRewrite.planMove(oldPath: old, newPath: new, documents: [.init(path: "main.tex", text: text)], packages: packages).first else { return text }
+        return (text as NSString).replacingCharacters(in: e.nsRange, with: e.text)
+    }
+
+    func testPackageAndClassLinesFollowTheirFile() {
+        XCTAssertEqual(moved("refs.sty", "notes.sty", "\\usepackage{a,refs,b}\n\\RequirePackage[x={]}]{refs}[2024/01/01]\n\\usepackage{%\n  a, % refs, one\n  refs%\n}\n"),
+                       "\\usepackage{a,notes,b}\n\\RequirePackage[x={]}]{notes}[2024/01/01]\n\\usepackage{%\n  a, % refs, one\n  notes%\n}\n")
+        for command in ["documentclass", "LoadClass", "LoadClassWithOptions"] {
+            XCTAssertEqual(moved("thesis.cls", "tex/thesis.cls", "\\\(command)[11pt,\n a4paper]{thesis}\n"), "\\\(command)[11pt,\n a4paper]{tex/thesis}\n")
+        }
+        XCTAssertEqual(moved("styles/refs.sty", "refs.sty", "\\usepackage{styles/refs}\\usepackage{./styles/refs}"), "\\usepackage{refs}\\usepackage{./refs}")
+    }
+
+    /// Lines that load something else of that name stay as they are.
+    func testLinesThatLoadAnotherFileAreLeftAlone() {
+        func unchanged(_ old: String, _ new: String, _ text: String, line: UInt = #line) { XCTAssertEqual(moved(old, new, text), text, line: line) }
+        unchanged("styles/geometry.sty", "styles/page.sty", "\\usepackage{geometry}\n") // TeX's own
+        unchanged("article.sty", "a.sty", "\\documentclass{article}\n")
+        unchanged("refs.cls", "a.cls", "\\usepackage{refs}\n")
+        unchanged("refs.tex", "a.tex", "\\usepackage{refs}\n")
+        unchanged("refs.bib", "a.bib", "\\usepackage{refs}\n")
+        unchanged("refs.sty", "a.sty", "\\input{refs}\n\\bibliography{refs}\n% \\usepackage{refs}\n\\usepackage{refs2,myrefs}\n")
+        XCTAssertEqual(moved("refs.sty", "a.sty", "\\input{refs.sty}\n"), "\\input{a.sty}\n")
+    }
+
+    /// flashtex.toml's `texinputs` folders: found by name, unless an earlier place has one.
+    func testAPackageInATexinputsFolderIsFoundByItsName() {
+        var files: Set = ["styles/refs.sty"]
+        let packages = { FileReferences.PackageFolders(folders: ["styles", "more"], isFile: { [files] in files.contains($0) }) }
+        let line = "\\usepackage{refs}\n"
+        XCTAssertEqual(moved("styles/refs.sty", "styles/notes.sty", line, packages()), "\\usepackage{notes}\n")
+        XCTAssertEqual(moved("styles/refs.sty", "more/refs.sty", line, packages()), line)
+        XCTAssertEqual(moved("styles/refs.sty", "parts/refs.sty", line, packages()), "\\usepackage{parts/refs}\n")
+        files.insert("refs.sty")
+        XCTAssertEqual(moved("styles/refs.sty", "styles/notes.sty", line, packages()), line, "it loads the one at the root")
+    }
+
+    func testReferencesPastTheTwoHundredthAreUpdatedToo() {
+        let text = String(repeating: "\\includegraphics{x}\n", count: 300) + "\\input{one}\n"
+        XCTAssertTrue(moved("one.tex", "two.tex", text).hasSuffix("\\input{two}\n"))
+    }
+
     // MARK: pure: targets
 
     func testMoveTargetRefusesSelfDescendantSameFolderAndEntryName() {
@@ -166,7 +209,7 @@ final class ProjectMoveTests: XCTestCase {
 
         let outcome = await m.project.moveDocument("sections/a.tex", intoFolder: "chapters")
         XCTAssertEqual(outcome, .moved(from: "sections/a.tex", to: "chapters/a.tex", references: 3, open: ["main.tex"], onDisk: ["notes.tex"]))
-        XCTAssertEqual(m.project.status, "moved sections/a.tex → chapters/a.tex; 3 references updated in main.tex (⌘Z reverts the edit in each document; the file itself stays moved); on disk in notes.tex")
+        XCTAssertEqual(m.project.status, "moved sections/a.tex → chapters/a.tex; 3 references updated in main.tex; on disk in notes.tex. ⌘Z takes the move back.")
         // The file moved and the member followed it.
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("sections/a.tex").path))
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("chapters/a.tex"), encoding: .utf8), "A.\n")
@@ -175,22 +218,12 @@ final class ProjectMoveTests: XCTestCase {
         XCTAssertFalse(m.project.isDirty("chapters/a.tex"))
         // The closed closure document was rewritten on disk; the figure reference was left alone.
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("notes.tex"), encoding: .utf8), "See \\input{./chapters/a} and \\includegraphics{fig/x}.\n")
-        // The open referencing document gets one grouped, undoable edit
-        // (posted once the editor has swapped to it): both spellings rewritten.
-        XCTAssertEqual(m.activePath, "main.tex")
-        try await eventually { m.pendingEdit != nil }
-        let edit = try XCTUnwrap(m.pendingEdit)
-        XCTAssertEqual(edit.path, "main.tex")
-        XCTAssertEqual(edit.revision, m.editorRevision)
-        let before = m.activeText
-        m.editApplied(edit, newText: (m.activeText as NSString).replacingCharacters(in: edit.nsRange, with: edit.text))
-        XCTAssertEqual(m.activeText, "\\begin{document}\n\\input{chapters/a}\n\\input{chapters/a.tex}\n\\input{notes}\n\\end{document}\n")
-        XCTAssertNil(m.pendingEdit, "no further open document references it")
+        // The open referencing document's buffer has both spellings rewritten; the active tab stays.
+        XCTAssertEqual(m.activePath, "chapters/a.tex")
+        XCTAssertNil(m.pendingEdit)
+        XCTAssertEqual(m.documents[0].text, "\\begin{document}\n\\input{chapters/a}\n\\input{chapters/a.tex}\n\\input{notes}\n\\end{document}\n")
         XCTAssertEqual(m.project.discoverClosure().nodes.map(\.state), [.open, .open, .available, .open],
                        "main.tex resolves the moved file twice; notes.tex is still closed and its rewritten reference resolves too")
-        // Undo of that one edit (what ⌘Z does in the editor) restores the references exactly.
-        let reverted = (m.activeText as NSString).replacingCharacters(in: NSRange(location: edit.nsRange.location, length: (edit.text as NSString).length), with: before.substring(edit.nsRange))
-        XCTAssertEqual(reverted, before)
         // The moved member saves to its new file (disk baseline followed).
         m.project.switchDocument(to: "chapters/a.tex")
         m.updateActiveText("A, moved.\n")
@@ -212,15 +245,118 @@ final class ProjectMoveTests: XCTestCase {
         XCTAssertNil(m.scaffold.sheet)
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("a.tex"), encoding: .utf8), "A.\n")
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("sections/a.tex").path))
-        try await eventually { m.pendingEdit != nil }
-        let edit = try XCTUnwrap(m.pendingEdit)
-        XCTAssertEqual(edit.path, "main.tex")
-        m.editApplied(edit, newText: (m.activeText as NSString).replacingCharacters(in: edit.nsRange, with: edit.text))
         XCTAssertEqual(m.activeText, "\\begin{document}\n\\input{a}\n\\end{document}\n")
         // The entry is not movable from the sheet either.
         m.scaffold.presentMove("main.tex")
         XCTAssertNil(m.scaffold.sheet)
         XCTAssertEqual(m.navigationNote, "Cannot move main.tex: main.tex is the entry document")
+    }
+
+    /// `main.tex` (open) includes `sections/a`, and `one.tex` and `locked/two.tex`, which are not
+    /// open and refer to it too.
+    private func bookWithClosedReferences() throws -> (ShellModel, URL) {
+        let m = model()
+        let root = try openProject(m, main: "\\input{sections/a}\n\\input{one}\n\\input{locked/two}\n",
+                                   extra: ["sections/a.tex": "A.\n", "one.tex": "One \\input{sections/a}\n", "locked/two.tex": "Two \\input{sections/a}\n"])
+        return (m, root)
+    }
+
+    private func read(_ root: URL, _ path: String) -> String? { try? String(contentsOf: root.appendingPathComponent(path), encoding: .utf8) }
+
+    /// One rewrite that fails: the file stayed moved and the others stayed rewritten.
+    func testAMoveThatCannotFinishPutsEverythingBack() async throws {
+        let (m, root) = try bookWithClosedReferences()
+        let locked = root.appendingPathComponent("locked")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path) // an atomic write there fails
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+        let main = m.documents[0].text
+        let outcome = await m.project.moveDocument("sections/a.tex", intoFolder: "new/deep")
+        guard case .refused(let why) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertTrue(why.contains("the reference in locked/two.tex, line 1, could not be updated"), why)
+        XCTAssertTrue(why.hasSuffix("everything is as it was"), why)
+        XCTAssertEqual(read(root, "sections/a.tex"), "A.\n")
+        XCTAssertEqual(read(root, "one.tex"), "One \\input{sections/a}\n")
+        XCTAssertEqual(read(root, "locked/two.tex"), "Two \\input{sections/a}\n")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("new").path), "the folders made for it are gone")
+        XCTAssertEqual(m.documents[0].text, main)
+        XCTAssertNil(m.pendingEdit)
+    }
+
+    func testAMoveKeepsVersionsOfTheFilesItRewrites() async throws {
+        let recorder = VersionHistoryRecorder.shared
+        recorder.directoryOverride = tmp.appendingPathComponent("kept")
+        recorder.enabled = true
+        defer { recorder.directoryOverride = nil }
+        let (m, root) = try bookWithClosedReferences()
+        guard case .moved = await m.project.moveDocument("sections/a.tex", intoFolder: "chapters") else { return XCTFail(m.project.status) }
+        XCTAssertEqual(read(root, "one.tex"), "One \\input{chapters/a}\n")
+        for (path, word) in [("one.tex", "One"), ("locked/two.tex", "Two")] {
+            let history = recorder.history(for: root.appendingPathComponent(path))
+            let kept = await recorder.after { history.versions().compactMap { history.text($0) } }
+            XCTAssertEqual(kept, ["\(word) \\input{chapters/a}\n", "\(word) \\input{sections/a}\n"], path)
+        }
+    }
+
+    func testADropThatChangesOtherFilesAsksFirstAndNamesThem() async throws {
+        let (m, root) = try bookWithClosedReferences()
+        await m.scaffold.dropMove("sections/a.tex", intoFolder: "chapters")
+        XCTAssertEqual(m.scaffold.sheet, .move(path: "sections/a.tex"), "asked, not moved")
+        XCTAssertEqual(m.scaffold.moveTo, "chapters")
+        XCTAssertEqual(m.scaffold.references, .init(open: ["main.tex"], closed: ["one.tex", "locked/two.tex"]))
+        XCTAssertEqual(read(root, "sections/a.tex"), "A.\n")
+        XCTAssertEqual(read(root, "one.tex"), "One \\input{sections/a}\n")
+
+        // The files that would change are no longer the ones shown: asked again.
+        try "Nothing.\n".write(to: root.appendingPathComponent("one.tex"), atomically: true, encoding: .utf8)
+        await m.scaffold.move("sections/a.tex")
+        XCTAssertEqual(read(root, "sections/a.tex"), "A.\n", "not moved")
+        XCTAssertNotNil(m.scaffold.note)
+        XCTAssertEqual(m.scaffold.references.closed, ["locked/two.tex"])
+        await m.scaffold.move("sections/a.tex")
+        XCTAssertNil(m.scaffold.sheet)
+        XCTAssertEqual(read(root, "chapters/a.tex"), "A.\n")
+        XCTAssertEqual(read(root, "locked/two.tex"), "Two \\input{chapters/a}\n")
+    }
+
+    func testADropThatChangesNothingElseJustMoves() async throws {
+        let m = model()
+        let root = try openProject(m, main: "Text.\n", extra: ["loose.tex": "L.\n"])
+        await m.scaffold.dropMove("loose.tex", intoFolder: "chapters")
+        XCTAssertNil(m.scaffold.sheet)
+        XCTAssertEqual(read(root, "chapters/loose.tex"), "L.\n")
+    }
+
+    /// The document's ID (its undo history) goes with its file, and stays where it is when the move is refused.
+    func testTheDocumentIDFollowsAMoveAndSurvivesARefusedOne() async throws {
+        let (m, root) = try bookWithClosedReferences()
+        _ = await m.project.openDocument("sections/a.tex", role: .included(from: "main.tex"))
+        let moved = m.editorDocumentIDs.id(for: "sections/a.tex"), main = m.editorDocumentIDs.id(for: "main.tex")
+        let locked = root.appendingPathComponent("locked")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
+        _ = await m.project.moveDocument("sections/a.tex", intoFolder: "chapters")
+        XCTAssertEqual(m.editorDocumentIDs.path(of: moved), "sections/a.tex")
+        XCTAssertTrue(m.project.isOpen("sections/a.tex"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+        guard case .moved = await m.project.moveDocument("sections/a.tex", intoFolder: "chapters") else { return XCTFail(m.project.status) }
+        XCTAssertEqual(m.editorDocumentIDs.path(of: moved), "chapters/a.tex")
+        XCTAssertEqual(m.editorDocumentIDs.path(of: main), "main.tex")
+    }
+
+    /// Rename took only open documents: a closed file's `\\input` was left pointing at nothing.
+    func testRenameUpdatesClosedFilesOrChangesNothing() async throws {
+        let (m, root) = try bookWithClosedReferences()
+        let locked = root.appendingPathComponent("locked")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
+        guard case .refused(let why) = await m.project.renameDocument("sections/a.tex", to: "sections/b") else { return XCTFail("renamed") }
+        XCTAssertTrue(why.hasSuffix("everything is as it was"), why)
+        XCTAssertEqual(read(root, "sections/a.tex"), "A.\n")
+        XCTAssertEqual(read(root, "one.tex"), "One \\input{sections/a}\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+        let outcome = await m.project.renameDocument("sections/a.tex", to: "sections/b")
+        XCTAssertEqual(outcome, .renamed(from: "sections/a.tex", to: "sections/b.tex", references: 3))
+        XCTAssertEqual(read(root, "one.tex"), "One \\input{sections/b}\n")
+        XCTAssertEqual(read(root, "locked/two.tex"), "Two \\input{sections/b}\n")
+        XCTAssertEqual(m.documents[0].text, "\\input{sections/b}\n\\input{one}\n\\input{locked/two}\n")
     }
 
     func testMoveFileIsACommandWithoutAKeyEquivalent() {
@@ -229,8 +365,15 @@ final class ProjectMoveTests: XCTestCase {
         XCTAssertTrue(CommandPaletteModel.isRunnable(.moveFile))
         XCTAssertTrue(CommandPaletteModel.rows(matching: "move").map(\.id).contains(.moveFile))
     }
+
+    /// The status counts what was updated and names every file that was not.
+    func testTheMoveSummaryNamesFilesThatWereNotUpdated() {
+        var done = ProjectDocuments.Relocated(updated: .init(open: ["a.tex"], closed: []), count: 1, failed: ["b.tex (changed)"])
+        XCTAssertTrue(done.summary.hasPrefix("; 1 reference updated in a.tex"), done.summary)
+        XCTAssertTrue(done.summary.hasSuffix("; NOT updated, still the old name: b.tex (changed)"), done.summary)
+        done = .init(failed: ["b.tex (changed)"])
+        XCTAssertEqual(done.summary, "; NOT updated, still the old name: b.tex (changed)")
+        XCTAssertEqual(ProjectDocuments.Relocated().summary, "; no references to update")
+    }
 }
 
-private extension String {
-    func substring(_ range: NSRange) -> String { (self as NSString).substring(with: range) }
-}

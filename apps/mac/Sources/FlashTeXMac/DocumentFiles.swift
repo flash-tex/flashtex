@@ -75,6 +75,29 @@ final class DocumentFilesState {
     /// Moves at every write of `conflict` (a save's outcome, a probe's, a
     /// resolution): a background probe sent before it moved is stale (REVIEW-E #2285).
     @ObservationIgnored private(set) var conflictEpoch = 0
+    /// Why the last save of a file failed, by the file's path, until a save
+    /// of it is answered otherwise (`SaveFailureBanner`).
+    private(set) var saveFailures: [String: String] = [:]
+    func saveFailure(of url: URL) -> String? { saveFailures[url.standardizedFileURL.path] }
+    /// Another project is open: its files start afresh.
+    func forgetSaveFailures() { if !saveFailures.isEmpty { saveFailures = [:] } }
+    /// The open files a save cannot change now, and why (the tabs' lock).
+    private(set) var locks: [URL: String] = [:]
+    func refreshLocks(of urls: [URL]) async {
+        let found = await Task.detached(priority: .utility) {
+            urls.reduce(into: [URL: String]()) { $0[$1] = SaveFailure.lock($1) }
+        }.value
+        guard !Task.isCancelled, found != locks else { return }
+        locks = found
+    }
+
+    private func recorded(_ result: SaveResult, of url: URL) -> SaveResult {
+        let key = url.standardizedFileURL.path
+        if case .failed(let why) = result {
+            if saveFailures[key] != why { saveFailures[key] = why }
+        } else if saveFailures[key] != nil { saveFailures[key] = nil }
+        return result
+    }
     /// Durable unsaved-text snapshots found for the open project that still
     /// differ from disk (DirtySnapshots.swift); the UI offers Restore/Discard.
     var offeredSnapshots: [DirtySnapshot] = []
@@ -498,6 +521,11 @@ final class DocumentFilesState {
     /// the entry's conflict.
     func save(_ url: URL, text: String, expected: ProjectFilesV1.Expected, force: Bool, recordsState: Bool = true,
               lateReceipt: @escaping @MainActor (String) -> Void = { _ in }) -> SaveResult {
+        recorded(attemptSave(url, text: text, expected: expected, force: force, recordsState: recordsState, lateReceipt: lateReceipt), of: url)
+    }
+
+    private func attemptSave(_ url: URL, text: String, expected: ProjectFilesV1.Expected, force: Bool, recordsState: Bool,
+                             lateReceipt: @escaping @MainActor (String) -> Void) -> SaveResult {
         switch acquire(for: url) {
         case .direct(let reason):
             note(reason)
@@ -525,6 +553,7 @@ final class DocumentFilesState {
         switch result {
         case .success(.saved(let receipt)) where receipt.sha256 == sent:
             note("late save receipt for \(name): the text sent \(Int(helperTimeout)) s ago is on disk (verified hash)")
+            _ = recorded(.saved(sha256: sent), of: url)
             lateReceipt(sent)
         case .success(.saved(let receipt)):
             note("late save receipt for \(name) reports hash \(receipt.sha256.prefix(12)), not the text sent; buffer kept unsaved")
@@ -718,7 +747,7 @@ final class DocumentFilesState {
         let job = BackgroundRequest<ProjectFilesV1.SaveOutcome>(url: url, isSave: true, timeout: helperTimeout) { [weak self] outcome, sent in
             // Always answered, so no caller awaiting it (a member's ⌘S) hangs.
             guard let self else { return completion(.failed("the window closed before the save of \(name) was answered")) }
-            completion(saveResult(outcome, url: url, sent: sent, recordsState: recordsState && applies()))
+            completion(recorded(saveResult(outcome, url: url, sent: sent, recordsState: recordsState && applies()), of: url))
             onSaveSettledLate?() // a watcher check parked while this save was in flight runs now
         }
         backgroundSavesSent += 1
@@ -767,6 +796,24 @@ final class DocumentFilesState {
             self?.lateReplies.append("status \(name): \(Self.describe(result))")
             self?.note("late status reply for \(name) ignored")
         })
+    }
+
+    /// `manifest(for:entry:)` without holding the main thread, for a re-read
+    /// of a project that is open already. `completion` gets the result on main.
+    func manifestInBackground(for root: URL, entry: String,
+                              completion: @escaping @MainActor (Result<ProjectFilesV1.Manifest, ProjectManifest.Failure>) -> Void) {
+        let url = root.appendingPathComponent(ProjectManifest.fileName)
+        guard case .client(let client) = acquire(for: url) else { return completion(manifest(for: root, entry: entry)) }
+        let job = BackgroundRequest<ProjectFilesV1.Manifest>(url: url, isSave: false, timeout: helperTimeout) { [weak self] outcome, _ in
+            switch outcome {
+            case .reply(let m): completion(.success(m))
+            case .failed(let f): completion(.failure(.init(f.text)))
+            case .timedOut(let t): completion(.failure(.init("no reply from the project-files helper within \(String(format: "%.1f", t)) s")))
+            }
+            self?.onSaveSettledLate?() // a watcher check parked while this was in flight runs now
+        }
+        sendInBackground(job, client: client, prepare: { ("", { ProjectFilesV1.ManifestRequest(id: $0, entry: entry) }) },
+                         late: { [weak self] result, _ in self?.lateReplies.append("manifest: \(Self.describe(result))") })
     }
 
     /// Applies `job`'s outcome once it is due (`BackgroundJob.take`).
@@ -917,6 +964,10 @@ final class DocumentFilesState {
                 note("direct save of \(url.lastPathComponent) refused: the file is locked")
                 return .failed("\(url.lastPathComponent) is locked; unlock it in Finder (Get Info) to save")
             }
+            if replacing, SaveFailure.isReadOnly(url) {
+                note("direct save of \(url.lastPathComponent) refused: the file is read-only")
+                return .failed("the file is read-only")
+            }
             let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, replacing ? 0o600 : 0o666)
             guard fd >= 0 else { throw posixError(errno) }
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -946,8 +997,10 @@ final class DocumentFilesState {
             note("saved \(url.lastPathComponent) directly (no helper: best-effort conflict check, not locked)")
             return .saved(sha256: SourceDigest.sha256Hex(text))
         } catch {
-            note("direct save of \(url.lastPathComponent) failed: \(error.localizedDescription)")
-            return .failed(error.localizedDescription)
+            // Foundation's own sentence says only that it couldn't be saved.
+            let why = ((error as NSError).userInfo[NSUnderlyingErrorKey] as? Error)?.localizedDescription ?? error.localizedDescription
+            note("direct save of \(url.lastPathComponent) failed: \(why)")
+            return .failed(why)
         }
     }
 
@@ -1049,7 +1102,7 @@ extension ShellModel {
     /// Names the dirty documents for a Save/Discard prompt.
     var unsavedDocumentsDescription: String {
         let dirty = project.listing.filter(\.isDirty).map(\.path)
-        if documentURL == nil || dirty.isEmpty { return documentURL?.lastPathComponent ?? "the unsaved buffer" }
+        if documentURL == nil || dirty.isEmpty { return documentURL?.lastPathComponent ?? "the untitled document" }
         return dirty.joined(separator: ", ")
     }
 
@@ -1181,7 +1234,7 @@ extension ShellModel {
             let routes = discarding == nil ? nil : discardRecoveryRoutes
             guard adoptOpenedText(text, url: url, discarding: discarding) else { return .saveFailed }
             captureNote = "Opened \(url.lastPathComponent) (\(text.utf8.count) bytes)"
-                + (routes.map { "; discarded text kept: \($0)" } ?? (recoverableBuffer == nil ? "" : "; previous unsaved buffer kept (Edit > Restore Discarded Buffer)"))
+                + (routes.map { "; discarded text kept: \($0)" } ?? (recoverableBuffer == nil ? "" : "; the previous unsaved text is kept (Edit > Restore Discarded Buffer)"))
             // A snapshot kept by an earlier session (or an earlier discard) of
             // this file is offered, never applied: the disk text is what opened.
             files.offeredSnapshots = []
@@ -1219,6 +1272,7 @@ extension ShellModel {
         savedText = text
         noteVersion(url: url, text: text) // what it was before any edit made here (VersionHistorySheet.swift)
         files.conflict = nil
+        files.forgetSaveFailures()
         files.noteDiskState(.unchanged)
         watchOpenDocument() // DocumentWatcher.swift: live external-change detection
         manifest.refresh() // ProjectManifest.swift: the flashtex.toml governing this project, before the first compile
@@ -1285,9 +1339,10 @@ extension ShellModel {
     /// hashed there too; the outcome is applied on main, as `write` applies
     /// it, when it comes. Nothing when the window opened another document
     /// meanwhile. Returns whether a save was started; `completion` runs
-    /// after its outcome was applied.
+    /// after its outcome was applied. `autosave`: a failure is left to the
+    /// banner (`SaveFailureBanner`), not noted again at every typing pause.
     @discardableResult
-    func saveEntryTexInBackground(completion: @escaping @MainActor () -> Void = {}) -> Bool {
+    func saveEntryTexInBackground(autosave: Bool = false, completion: @escaping @MainActor () -> Void = {}) -> Bool {
         guard let url = documentURL, let entry = documents.first(where: { $0.path == project.entryPath }),
               !files.backgroundSaveInFlight(for: url) else { return false }
         let text = entry.text, baseline = savedText, generation = projectGeneration
@@ -1307,7 +1362,7 @@ extension ShellModel {
                 _ = applyEntrySave(again, url: url, text: text, recreated: true)
                 return
             }
-            _ = applyEntrySave(result, url: url, text: text, recreated: false)
+            _ = applyEntrySave(result, url: url, text: text, recreated: false, notesFailure: !autosave)
         }
         return true
     }
@@ -1402,21 +1457,69 @@ extension ShellModel {
         if !saveTex(), files.conflict != nil { resolveConflictPanel() }
     }
 
+    /// Save As… for the document in the editor: its own name, in its own folder.
     @discardableResult
     func saveTexAs() -> Bool {
+        let member = activePath != project.entryPath && project.projectRoot != nil ? activePath : nil
+        let own = member.flatMap { project.projectRoot?.appendingPathComponent($0) } ?? documentURL
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [Self.texType]
-        panel.nameFieldStringValue = documentURL?.lastPathComponent ?? "main.tex"
+        panel.allowedContentTypes = [own.flatMap { UTType(filenameExtension: $0.pathExtension) } ?? Self.texType]
+        panel.nameFieldStringValue = own?.lastPathComponent ?? "main.tex"
+        if let own { panel.directoryURL = own.deletingLastPathComponent() }
         guard panel.runModal() == .OK, let url = panel.url else { return false }
-        return saveTexAs(to: url)
+        let saved = member.map { saveMemberAs($0, to: url) } ?? saveTexAs(to: url)
+        if !saved { // the panel is gone: a footer note alone reads as saved
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "\(url.lastPathComponent) was not saved"
+            alert.informativeText = files.saveFailure(of: url).map(SaveFailure.plain) ?? captureNote ?? ""
+            alert.runModal()
+        }
+        return saved
+    }
+
+    /// Save As for the chapter `path` (or a `.bib`, a package): its text goes
+    /// to `url`, and the file it had keeps what was last saved there. In the
+    /// project's folder the tab goes on in the new file, as the main file's
+    /// does; elsewhere, or in a Live Share session, `url` is a copy, because a
+    /// tab can only be a file of the project.
+    @discardableResult
+    func saveMemberAs(_ path: String, to url: URL) -> Bool {
+        guard let root = project.projectRoot, let doc = documents.first(where: { $0.path == path }) else { return false }
+        if Self.sameFile(root.appendingPathComponent(path), url) {
+            switch project.saveDocumentNow(path) {
+            case .saved: captureNote = "Saved \(path)"; return true
+            case .conflict(let c): captureNote = c.summary
+            case .failed(let why): captureNote = "Save of \(path) failed: \(why)"
+            }
+            return false
+        }
+        if let open = documents.map(\.path).first(where: { Self.sameFile($0 == project.entryPath ? documentURL ?? root : root.appendingPathComponent($0), url) }) {
+            captureNote = "Save As refused: \(open) is open in this project; saving \(path) over it would replace that document on disk."
+            return false
+        }
+        // (`.any`: the panel already asked about a file that is there.)
+        guard case .saved(let sha) = files.save(url, text: doc.text, expected: .any, force: false, recordsState: false) else {
+            captureNote = "Save of \(url.lastPathComponent) failed: \(files.saveFailure(of: url) ?? files.status)"
+            return false
+        }
+        let at = files.binding(for: url)
+        let inside = at.root.path == root.resolvingSymlinksInPath().path && Self.sameFile(root.appendingPathComponent(at.path), url)
+        if inside, project.readOnlyNote(for: path) == nil, liveShare.link(for: path) == nil {
+            project.continueMember(path, as: at.path, text: doc.text, sha256: sha)
+            captureNote = "Saved \(at.path). \(path) is as it was last saved; files that include it still do."
+        } else {
+            captureNote = "Saved a copy as \(url.path). This tab is still \(path)."
+        }
+        return true
     }
 
     /// Save As to a chosen `url` (the panel's answer). Writes the entry buffer.
     /// With other project documents open it is refused when the destination is
     /// one of their files (the entry text would replace that member on disk) or
     /// lies in another directory (the project root, which the open members'
-    /// paths resolve against, would move out from under them). The entry keeps
-    /// its tab path, as for any Save As.
+    /// paths resolve against, would move out from under them). The entry's
+    /// tab takes the new file's name (`retargetEntry`).
     @discardableResult
     func saveTexAs(to url: URL) -> Bool {
         let members = documents.map(\.path).filter { $0 != project.entryPath }
@@ -1761,6 +1864,10 @@ extension ShellModel {
             // and Xcode do; nothing is lost (the buffer is the last save).
             // Before, a clean buffer got the conflict too, autosave stopped
             // behind it, and later typing never reached the disk (#2597).
+            if url == documentURL, isComposing(project.entryPath) { // edited, if it is not cancelled
+                afterComposition(in: project.entryPath) { [weak self] in Task { await self?.refreshDiskStatus() } }
+                return
+            }
             if url == documentURL, reloadCleanEntry(url) { return }
             files.conflict = DocumentConflict(url: url, kind: .modifiedExternally, ours: baselineSha256, theirs: sha256,
                                               size: bytes, mtimeUnixMs: mtimeUnixMs, viaHelper: viaHelper)
@@ -1828,9 +1935,9 @@ extension ShellModel {
         }
     }
 
-    /// Modal resolution of `files.conflict`: Overwrite / Reload / Keep Editing.
-    /// The reload is reviewed: the alert shows what the disk snapshot would
-    /// change and the import is pinned to exactly that snapshot.
+    /// Modal resolution of `files.conflict` (`ConflictPanel`): both texts,
+    /// Keep Editing, Reload or Keep Mine. The reload is pinned to exactly the
+    /// disk text shown.
     func resolveConflictPanel() {
         // A member with its own save conflict (active tab) resolves per document.
         if activePath != project.entryPath, project.saveConflict(for: activePath) != nil {
@@ -1846,68 +1953,42 @@ extension ShellModel {
             return
         }
         let review = prepareReload()
-        let alert = NSAlert()
-        alert.messageText = "\(conflict.url.lastPathComponent) changed on disk"
-        alert.informativeText = conflict.summary + "\n\n" + (review?.summary ?? (captureNote ?? "Nothing on disk to reload."))
-        alert.addButton(withTitle: "Overwrite")
-        alert.addButton(withTitle: "Reload")
-        alert.addButton(withTitle: "Keep Editing")
-        alert.buttons[1].isEnabled = review != nil
-        switch alert.runModal() {
-        case .alertFirstButtonReturn: overwriteOnDisk()
-        case .alertSecondButtonReturn:
+        var note = "Your edits can be brought back with Edit › Restore Discarded Buffer."
+        if let members = review?.discardedMembers, !members.isEmpty {
+            note += " It also takes away the unsaved edits to \(members.joined(separator: ", ")); File › Restore Unsaved Snapshot… brings those back."
+        }
+        switch ConflictPanel.ask(conflict, mine: entryText, disk: review?.diskText, reloadNote: note) {
+        case .keepMine: overwriteOnDisk()
+        case .reload:
             guard let review else { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 await confirmReload(review, dirty: review.bufferDirty ? .discard : .none)
             }
-        default: break
+        case .keepEditing: break
         }
     }
 
     /// Modal resolution of a member's save conflict
-    /// (`ProjectDocuments.saveConflict(for:)`): Overwrite writes its buffer
+    /// (`ProjectDocuments.saveConflict(for:)`): Keep Mine writes its buffer
     /// over the disk file, Reload takes the disk text (the unsaved edits kept
     /// as a snapshot first), Keep Editing leaves both as they are. Without
     /// it a member's conflict could never be resolved: every save and the
     /// quit flow's Save were refused until Don't Save.
     func resolveDocumentConflictPanel(_ path: String) {
-        guard let review = memberConflictReview(path) else { return }
-        let alert = NSAlert()
-        alert.messageText = "\(path) changed on disk"
-        alert.informativeText = review
-        alert.addButton(withTitle: "Overwrite")
-        alert.addButton(withTitle: "Reload")
-        alert.addButton(withTitle: "Keep Editing")
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
+        guard let conflict = project.saveConflict(for: path), let buffer = documents.first(where: { $0.path == path })?.text else { return }
+        switch ConflictPanel.ask(conflict, mine: buffer, disk: project.diskText(of: path),
+                                 reloadNote: "Your edits can be brought back with File › Restore Unsaved Snapshot….") {
+        case .keepMine:
             switch project.overwriteDocumentOnDisk(path) {
             case .saved(let p, _): captureNote = "Overwrote \(p) on disk"
             case .conflict(let c): captureNote = c.summary
             case .failed(let why): captureNote = "Overwrite of \(path) failed: \(why)"
             }
-        case .alertSecondButtonReturn:
+        case .reload:
             captureNote = project.reloadDocumentFromDisk(path).map { "Reload of \(path) refused: \($0)" } ?? "Reloaded \(path) from disk"
-        default: break
+        case .keepEditing: break
         }
-    }
-
-    /// The text of a member's conflict panel (Compare…, File › Resolve
-    /// On-Disk Conflict…): the conflict, then what a reload would change, as
-    /// the entry's panel shows (#2786: it showed the conflict alone).
-    func memberConflictReview(_ path: String) -> String? {
-        guard let conflict = project.saveConflict(for: path) else { return nil }
-        let buffer = documents.first(where: { $0.path == path })?.text ?? ""
-        let review: String
-        if let disk = project.diskText(of: path) {
-            let change = Self.lineChanges(from: buffer, to: disk)
-            review = Self.memberReloadSummary(path: path, buffer: buffer, disk: disk, dirty: project.isDirty(path))
-                + (buffer == disk ? "" : " Lines only on disk: \(change.added); only in your buffer: \(change.removed).")
-        } else {
-            review = "\(path) is not readable on disk as UTF-8, so there is nothing to reload."
-        }
-        return conflict.summary + "\n\n" + review
-            + "\n\nOverwrite replaces the file with your text. Reload replaces your text with the file's; your unsaved edits are kept (File › Restore Unsaved Snapshot…)."
     }
 
     /// File › Resolve On-Disk Conflict…: the entry's conflict, or the active
@@ -1947,19 +2028,50 @@ extension ShellModel {
         }
     }
 
+    /// After Save As, `flashtex.toml` and the chapters' `% !TEX root` lines may
+    /// still name the old main file. It still exists, so they are left alone
+    /// and the save's note says so. The chapters are read off the main thread.
+    private func noteFilesNaming(_ old: URL, afterSavingAs url: URL) {
+        let inputs = project.closureInputs(), manifest = self.manifest.currentSnapshot
+        guard let root = inputs.root else { return }
+        let main = old.standardizedFileURL.path
+        let settings = manifest?.manifest.project.entry.map {
+            (manifest?.manifestDir.map { URL(fileURLWithPath: $0) } ?? root).appendingPathComponent($0).standardizedFileURL.path == main
+        } ?? false
+        Task { [weak self] in
+            let chapters = await Task.detached {
+                ProjectDocuments.closureTexts(inputs).filter {
+                    $0.path != inputs.entryPath && ExternalOpen.texRoot($0.text, of: root.appendingPathComponent($0.path))?.path == main
+                }.count
+            }.value
+            let who = [chapters > 0 ? "\(chapters) chapter\(chapters == 1 ? "" : "s")" : nil, settings ? "flashtex.toml" : nil].compactMap { $0 }
+            guard let self, !who.isEmpty, documentURL == url, let saved = lastSaveConfirmation, saved.url == url, captureNote == saved.note else { return }
+            let one = chapters + (settings ? 1 : 0) == 1
+            noteSaveConfirmation("\(saved.note). \(who.joined(separator: " and ")) still use\(one ? "s" : "") \(old.lastPathComponent) as \(one ? "its" : "their") main file.", for: url)
+        }
+    }
+
     /// What a save of the entry's `text` to `url` did (`write`, the background autosave).
-    private func applyEntrySave(_ result: DocumentFilesState.SaveResult, url: URL, text: String, recreated: Bool) -> Bool {
+    private func applyEntrySave(_ result: DocumentFilesState.SaveResult, url: URL, text: String, recreated: Bool, notesFailure: Bool = true) -> Bool {
         switch result {
         case .saved:
-            let before = documentURL
+            let before = documentURL, entry = project.entryPath
             // Save As / a first save: no engine open of the new path before
             // its manifest is read (cleared by engineDocumentSaved).
-            if before?.standardizedFileURL != url.standardizedFileURL { engineChoicePending = true }
+            if before?.standardizedFileURL != url.standardizedFileURL {
+                engineChoicePending = true
+                // The entry is named by its file, as when it is opened. Left at
+                // the old name, that name's own file (and its unsaved snapshot)
+                // passed for this document.
+                project.retargetEntry(to: url.lastPathComponent)
+            }
             documentURL = url
             engineDocumentSaved(from: before) // EngineChoice.swift: Save As / first save reads the new project's manifest, records the file
             savedText = text
             noteSaveConfirmation("Saved \(url.lastPathComponent)" + (recreated ? " (recreated; it had been deleted on disk)" : ""), for: url)
+            if let before, before.standardizedFileURL != url.standardizedFileURL { noteFilesNaming(before, afterSavingAs: url) }
             bridgeSourceSaved(url: url, text: text)
+            bridgeEntryMoved(from: before, entry: entry)
             snapshotSaved(url: url, text: text)
             watchOpenDocument() // Save As moves the watch; a replaced inode is re-opened
             return true
@@ -1969,7 +2081,8 @@ extension ShellModel {
             if url == documentURL { preserveDirtyText(entryText, at: url, reason: "save refused: file changed on disk") }
             return false
         case .failed(let reason):
-            captureNote = "Save failed: \(reason)"
+            if notesFailure { captureNote = "Save failed: \(reason)" }
+            if url == documentURL { keepUnsavedText(entryText, at: url) }
             return false
         }
     }

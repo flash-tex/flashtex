@@ -273,8 +273,9 @@ final class EditLedgerClient {
 
     /// One private store per document under `<captures store>/documents/`:
     /// keyed by the SHA-256 of the file path for file-backed documents. An
-    /// unsaved buffer has no stable identity, so it gets a fresh store per
-    /// attach (its pending receipts cannot be recovered after a restart).
+    /// unsaved buffer has no stable identity, so it gets a fresh store, kept
+    /// while the app runs (`ShellModel.bridgeUnsavedStore`; its pending
+    /// receipts cannot be recovered after a restart).
     static func storeDirectory(under root: URL, documentURL: URL?) -> URL {
         let key = documentURL.map { "file-" + SourceDigest.sha256Hex($0.standardizedFileURL.path).prefix(32) }
             ?? "unsaved-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString.lowercased())"
@@ -288,8 +289,7 @@ final class EditLedgerClient {
     /// beside it too.
     static func storeDirectories(under root: URL, documentURL: URL?, path: String, isEntry: Bool) -> [URL] {
         let own = storeDirectory(under: root, documentURL: documentURL)
-        let beside = own.deletingLastPathComponent()
-            .appendingPathComponent(own.lastPathComponent + "-" + SourceDigest.sha256Hex(path).prefix(16))
+        let beside = memberStore(under: root, documentURL: documentURL, path: path)
         return isEntry ? [own, beside] : [beside]
     }
 }

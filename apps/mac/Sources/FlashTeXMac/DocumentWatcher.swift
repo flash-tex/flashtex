@@ -264,14 +264,11 @@ extension ShellModel {
         let before = documentURL
         // The entry's tab and the Project tree follow too (#2772: they kept
         // the old name while the title and saves had moved on).
-        if newPath != entry, !project.isOpen(newPath), let i = documents.firstIndex(where: { $0.path == entry }) {
-            documents[i].path = newPath
-            if activePath == entry { activePath = newPath }
-            project.retarget(entry, to: newPath)
-        }
+        project.retargetEntry(to: newPath)
         engineChoicePending = true
         documentURL = url
         engineDocumentSaved(from: before)
+        bridgeEntryMoved(from: before, entry: entry)
         captureNote = "\(old.lastPathComponent) was renamed to \(url.lastPathComponent) outside FlashTeX; it is saved under the new name."
         FlashTeXLog.write("files: \(old.lastPathComponent) renamed on disk to \(url.lastPathComponent); following it")
         watchOpenDocument()

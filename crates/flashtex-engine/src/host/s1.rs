@@ -49,16 +49,17 @@ use std::collections::HashMap;
 /// in a file of its own named by its hash ([`map_path`]), which the magic
 /// is followed by; v7: the side table's entries the same as at S₀ by place
 /// too (S₀ v16 holds them, `displaylist::SidePlaces`); v8 (lane fuzz-4): the
-/// forms its writer had emitted (`Head::forms`).
-pub const MAGIC: &[u8] = b"flashtex S1 v8";
+/// forms its writer had emitted (`Head::forms`); v9: the records hold the
+/// length of the used-character journal (`ExtRecord::marks`).
+pub const MAGIC: &[u8] = b"flashtex S1 v9";
 
 /// Lane REOPEN: a ladder's rung stored over the rung before it: the chunks
 /// that differ from that rung's, and its header as a difference from that
 /// rung's header ([`delta`]). After the magic: the rung before's page count
 /// (`File::base`), the font map's hash (as [`MAGIC`]'s), the header's hash,
 /// the difference; then the chunk lists, as an S₁ file's (v2: dense; v3:
-/// the header as S₁ v8's).
-pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v3";
+/// the header as S₁ v8's; v4: as v9's).
+pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v4";
 
 /// One step of a header stored as a difference ([`delta`]): copy `len`
 /// bytes from `off` in the header before (`lit` empty), or put `lit`.
@@ -68,11 +69,19 @@ pub type DeltaOp = (u64, u64, Vec<u8>);
 /// `new` by a rolling hash, each extended both ways as far as the bytes
 /// agree.
 pub fn delta(base: &[u8], new: &[u8]) -> Vec<DeltaOp> {
+    delta_unless(base, new, &|| false).expect("nothing stops it")
+}
+
+/// [`delta`], or `None` once `stop` holds: headers of 8-12 MB take some
+/// 20 ms, and a key must not wait for them.
+fn delta_unless(base: &[u8], new: &[u8], stop: &dyn Fn() -> bool) -> Option<Vec<DeltaOp>> {
+    // (between two looks at `stop`)
+    const LOOK: usize = 1 << 20;
     const B: usize = 64;
     const K: u64 = 0x100000001b3;
     let mut ops: Vec<DeltaOp> = vec![];
     if base.len() < B || new.len() < B {
-        return vec![(0, 0, new.to_vec())];
+        return Some(vec![(0, 0, new.to_vec())]);
     }
     let hash = |w: &[u8]| {
         w.iter()
@@ -81,11 +90,21 @@ pub fn delta(base: &[u8], new: &[u8]) -> Vec<DeltaOp> {
     let pow = (1..B).fold(1u64, |p, _| p.wrapping_mul(K));
     let mut at: HashMap<u64, usize> = HashMap::new();
     for o in (0..=base.len() - B).step_by(B) {
+        if o % LOOK == 0 && stop() {
+            return None;
+        }
         at.entry(hash(&base[o..o + B])).or_insert(o);
     }
     let (mut i, mut lit) = (0usize, 0usize);
     let mut h = hash(&new[..B]);
+    let mut look = 0;
     while i + B <= new.len() {
+        if i >= look {
+            if stop() {
+                return None;
+            }
+            look = i + LOOK;
+        }
         if let Some(&o0) = at.get(&h).filter(|&&o| base[o..o + B] == new[i..i + B]) {
             let (mut o, mut j, mut m) = (o0, i, B);
             while o + m < base.len() && j + m < new.len() && base[o + m] == new[j + m] {
@@ -118,7 +137,7 @@ pub fn delta(base: &[u8], new: &[u8]) -> Vec<DeltaOp> {
     if lit < new.len() {
         ops.push((0, 0, new[lit..].to_vec()));
     }
-    ops
+    Some(ops)
 }
 
 /// The bytes [`delta`]'s steps make over `base`.
@@ -668,18 +687,32 @@ fn region(g: &Globals, name: &str) -> std::ops::Range<usize> {
 /// Take S₁ out of the engine for writing (`super::s0write` writes it), on
 /// the engine's thread. `Err` says why there is none.
 pub fn prepare(g: &mut Globals, i: Input) -> Result<(S0Image, MapTable), String> {
-    prepare_with_head(g, i).map(|(img, _, map)| (img, map))
+    prepare_with_head(g, i, &|| false).map(|(img, _, map)| (img, map))
 }
 
+/// What [`prepare_with_head`] fails with when its `stop` held: a request
+/// came, and the save gives way to it (`resident::Engine::save_s1`).
+pub const GAVE_WAY: &str = "a request came";
+
+/// How many chunks it goes through between two looks at `stop`.
+const LOOK_EVERY: usize = 256;
+
 /// [`prepare`], with the header as encoded (a ladder's next rung is stored
-/// as a difference from it: `RungBase::head`) and the font map table it
+/// as a difference from it: `RungBase::head`), its hash and the font map table it
 /// names ([`MapTable`]), which the caller stores unless it is there.
 pub fn prepare_with_head(
     g: &mut Globals,
     i: Input,
-) -> Result<(S0Image, Vec<u8>, MapTable), String> {
+    stop: &dyn Fn() -> bool,
+) -> Result<(S0Image, (Vec<u8>, [u64; 2]), MapTable), String> {
+    // (nothing below changes the engine, so it can end at any of these)
+    let go_on = || match stop() {
+        true => Err(GAVE_WAY.to_string()),
+        false => Ok(()),
+    };
     let rec0 = g.record_of(i.s0_id)?;
     let mut rec = g.record_of(i.id)?;
+    go_on()?;
     if let Some(l) = i.lines {
         rec.lines.here = l.here;
         rec.lines.objs = l.objs;
@@ -710,6 +743,7 @@ pub fn prepare_with_head(
             let opens: Vec<&FileRead> = delta
                 .iter()
                 .filter(|r| r.path == *path && r.closed_at.is_none())
+                .map(|r| &**r)
                 .collect();
             // (the last is the open at S₁, unless that was open at S₀)
             let n = opens.len() - usize::from(!open_at_s0).min(opens.len());
@@ -731,6 +765,7 @@ pub fn prepare_with_head(
         i.clock,
         i.first_line,
     )?;
+    go_on()?;
     let mut key = key;
     key.files.extend(earlier);
     // An input file open at S₀ and closed by S₁ (the `.aux`, which S₀'s key
@@ -853,7 +888,9 @@ pub fn prepare_with_head(
         })
         .collect();
     let outs = j.outputs[rec0.reads.2..rec.reads.2].to_vec();
+    go_on()?;
     let s0 = S0Chunks::open(i.s0_file)?;
+    go_on()?;
     if key_tag(&s0.key) != key_tag(i.s0_key) {
         return Err("the stored S0 is another".into());
     }
@@ -915,6 +952,9 @@ pub fn prepare_with_head(
                 continue;
             }
             let (lo, hi) = (c * CHUNK_BYTES, (c + 1) * CHUNK_BYTES);
+            if c % LOOK_EVERY == 0 {
+                go_on()?;
+            }
             let d = bv.chunk(c);
             for off in (side_r.start.max(lo)..side_r.end.min(hi)).step_by(8) {
                 let v = u64::from_le_bytes(d[off - lo..off - lo + 8].try_into().unwrap());
@@ -928,6 +968,9 @@ pub fn prepare_with_head(
     let mut chunks: Vec<u32> = vec![];
     let mut buf = [0u8; CHUNK_BYTES];
     for c in 0..g.arena.chunks() {
+        if c % LOOK_EVERY == 0 {
+            go_on()?;
+        }
         if !g.arena.touched(c) {
             // Never written in this process: S₁ still holds it wherever the
             // S₀ file it extends holds other bytes, so that S₁ alone fixes
@@ -975,12 +1018,16 @@ pub fn prepare_with_head(
         }
     }
     let mut data = Scratch::zeroed(chunks.len() * CHUNK_BYTES);
-    for (to, &c) in data
+    for (n, (to, &c)) in data
         .as_chunks_mut::<CHUNK_BYTES>()
         .0
         .iter_mut()
         .zip(&chunks)
+        .enumerate()
     {
+        if n % LOOK_EVERY == 0 {
+            go_on()?;
+        }
         let c = c as usize;
         to.copy_from_slice(view.chunk(c));
         let (lo, hi) = (c * CHUNK_BYTES, (c + 1) * CHUNK_BYTES);
@@ -992,6 +1039,7 @@ pub fn prepare_with_head(
     }
     drop(view);
     drop(base_view);
+    go_on()?;
     let side_hash = side_hash(&side, &places, &name_hashes(&places));
     // (a rung over the one before: the entries that differ from that
     // rung's, removed ones as `SIDE_REMOVED`, and only their places)
@@ -1016,8 +1064,10 @@ pub fn prepare_with_head(
     } else {
         (side, places)
     };
+    go_on()?;
     // (the font map's table by hash, in a file of its own: `MapTable`)
     let map = MapTable::of(&rec.cstate.fonts.map.fms);
+    go_on()?;
     rec.cstate.fonts.map.fms = Default::default();
     // (as S₀'s: a process that opens S₁ has its own read-set, empty; the
     // run it took from S₀ is another, `Dorm::epoch` 0)
@@ -1048,14 +1098,17 @@ pub fn prepare_with_head(
     };
     let mut hb = vec![];
     head.enc(&mut hb);
+    go_on()?;
+    let hash = crate::persist::hash128(&hb);
+    go_on()?;
     let mut h = vec![];
     match &i.base {
         Some(b) => {
             RUNG_MAGIC.to_vec().enc(&mut h);
             (b.pages as u64).enc(&mut h);
             map.hash.enc(&mut h);
-            crate::persist::hash128(&hb).enc(&mut h);
-            self::delta(b.head, &hb).enc(&mut h);
+            hash.enc(&mut h);
+            delta_unless(b.head, &hb, stop).ok_or(GAVE_WAY)?.enc(&mut h);
         }
         None => {
             MAGIC.to_vec().enc(&mut h);
@@ -1103,7 +1156,7 @@ pub fn prepare_with_head(
             all: true,
             dense: true,
         },
-        hb,
+        (hb, hash),
         map,
     ))
 }
@@ -1217,12 +1270,19 @@ pub fn remove_ladder_after(s1: &std::path::Path, page: usize) {
 /// the rung before's, checked against its hash (lane mem-1: a host keeps
 /// none of them, 8-12 MB each on a 1,152-page book, and reads the one a
 /// save writes over).
-pub fn ladder_head(s1: &std::path::Path, page: usize) -> Result<Vec<u8>, String> {
+pub fn ladder_head(
+    s1: &std::path::Path,
+    page: usize,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
     let mut prev: Option<(usize, Vec<u8>)> = None;
     for (k, p) in ladder_files(s1) {
         if k > page {
             break;
+        }
+        if stop() {
+            return Err(GAVE_WAY.into());
         }
         let mut f = std::fs::File::open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         let mut n = [0u8; 8];
@@ -1603,6 +1663,7 @@ impl File {
         system::truncate_terminal(0);
         system::append_terminal(&h.terminal);
         crate::diag::truncate(0);
+        crate::marks::reset();
         let notes: Vec<std::sync::Arc<crate::diag::Note>> =
             h.notes.iter().cloned().map(std::sync::Arc::new).collect();
         crate::diag::append(&notes, 0);
@@ -1732,7 +1793,16 @@ impl File {
                 // the fill's own run has replaced them.)
                 opens: 0,
             };
-            if closed_at.is_none() && system::is_user_file(path) && !*written_before {
+            // (a file in an output directory elsewhere that is not as the
+            // run read it, or gone: its change has no known place)
+            let user = system::is_user_file(path);
+            if closed_at.is_none()
+                && !*written_before
+                && (user
+                    || system::keeps_content(path)
+                        && !open.contains(&path.as_str())
+                        && system::hash_logical(path).is_ok_and(|h| h == *hash))
+            {
                 let d = match now_of.get(path.as_str()) {
                     Some(d) => d.clone(),
                     None => {
@@ -1772,10 +1842,10 @@ impl File {
         let (nl, no) = prev.map_or((0, 0), |p| (p.head.lookups.len(), p.head.outs.len()));
         for f in reads {
             j.mark_seen(&f.path);
-            j.files_mut().push(f);
+            j.push_file(f);
         }
         for (name, fmt, must, found) in &h.lookups[nl..] {
-            j.lookups_mut().push(system::Lookup {
+            j.push_lookup(system::Lookup {
                 name: name.clone(),
                 format: crate::resolver::Format::all()[*fmt as usize],
                 must_exist: *must,
@@ -1869,6 +1939,20 @@ mod delta_tests {
         }
         assert_eq!(undelta(b"", &delta(b"", b"abc")).unwrap(), b"abc");
         assert_eq!(undelta(b"abc", &delta(b"abc", b"")).unwrap(), b"");
+        // (stopped at any look: nothing; there are looks in both passes)
+        let (base, new) = (vec![7u8; 3 << 20], vec![8u8; 3 << 20]);
+        let looks = std::cell::Cell::new(0);
+        let mut n = 0;
+        while super::delta_unless(&base, &new, &|| {
+            looks.set(looks.get() + 1);
+            looks.get() > n
+        })
+        .is_none()
+        {
+            assert_eq!(looks.replace(0), n + 1, "it ends at the look");
+            n += 1;
+        }
+        assert_eq!(n, 6, "one look a megabyte of each");
     }
 
     /// A rung file whose first word is not a header length its file can
@@ -1885,7 +1969,7 @@ mod delta_tests {
         let mut bytes = u64::MAX.to_le_bytes().to_vec();
         bytes.extend_from_slice(b"not a rung");
         std::fs::write(super::rung_path(&s1, 5), &bytes).unwrap();
-        let r = super::ladder_head(&s1, 5);
+        let r = super::ladder_head(&s1, 5, &|| false);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(r.is_err(), "{r:?}");
     }

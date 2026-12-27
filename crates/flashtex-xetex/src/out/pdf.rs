@@ -1118,33 +1118,9 @@ impl<'a> Writer<'a> {
         let [x0, y0, x1, y1] = b.dl.pdf_box;
         let mut d = Vec::new();
         if let Some(f) = &b.sup.dpx_form {
-            // dvipdfmx's: `pdf_dev_reset_color(1)`, the specials' bytes,
-            // its `q`s left open closed (`pdf_dev_grestore_to`); the box
-            // about the reference point, which `/Matrix` moves to the
-            // origin (`pdf_doc_make_xform`)
-            content.clear();
-            dpx_color(&mut content, &f.stroke, true);
-            dpx_color(&mut content, &f.fill, false);
-            // the colour stack's top where a colour special or dvipdfmx's
-            // own `Q` writes it (`pdf_dev_reset_color`), stroke then fill
-            let mut writes = b.sup.color_writes.iter().enumerate().peekable();
-            for o in &b.sup.dpx {
-                while let Some((_, w)) = writes.next_if(|&(k, _)| k < o.cw) {
-                    dpx_write(&mut content, w);
-                }
-                content.extend_from_slice(&o.bytes);
-            }
-            for (_, w) in writes {
-                dpx_write(&mut content, w);
-            }
-            let open = b
-                .sup
-                .dpx_saves
-                .len()
-                .saturating_sub(b.sup.dpx_restores.len());
-            for _ in 0..open {
-                content.extend_from_slice(b" Q");
-            }
+            // dvipdfmx's: the box about the reference point, which
+            // `/Matrix` moves to the origin (`pdf_doc_make_xform`)
+            content = dpx_form_content(b, f, None);
             let (ox, oy) = f.origin;
             let _ = write!(
                 Bytes(&mut d),
@@ -2152,8 +2128,12 @@ impl<'a> Writer<'a> {
                     }
                     c.extend_from_slice(b"Do Q\n");
                 }
-                Item::Unsupported(k) => {
-                    let Some(Some(raw)) = sup.raw.get(*k as usize) else {
+                Item::Unsupported(_) | Item::Shading { .. } | Item::SoftMask { .. } => {
+                    let raw = match it {
+                        Item::Unsupported(k) => sup.raw.get(*k as usize).and_then(Option::as_ref),
+                        _ => sup.item_ops.get(&idx),
+                    };
+                    let Some(raw) = raw else {
                         continue;
                     };
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
@@ -2163,12 +2143,18 @@ impl<'a> Writer<'a> {
                         c.extend_from_slice(b"q ");
                         write_matrix(&mut c, &off(raw.ctm));
                         c.extend_from_slice(b" cm\n");
+                        if let Some(m) = marks.as_deref_mut() {
+                            m.extend(raw_mark(it, &raw.ops, c.len(), idx));
+                        }
                         c.extend_from_slice(&raw.ops);
                         c.extend_from_slice(b"\nQ\n");
                     } else {
                         // the colours so far first, as the stream had them
                         sync!(true, true);
                         nl!();
+                        if let Some(m) = marks.as_deref_mut() {
+                            m.extend(raw_mark(it, &raw.ops, c.len(), idx));
+                        }
                         c.extend_from_slice(&raw.ops);
                         c.push(b'\n');
                         // it may set a colour (one the display list cannot
@@ -2758,12 +2744,16 @@ impl<'a> Writer<'a> {
             .map_err(|e| format!("{ps_name}: {e}"))?;
         let ff = self.alloc();
         self.stream(ff, b" /Subtype /Type1C", &conv.program, true);
+        // (type1.c: no `/CharSet` from PDF 2.0)
         let mut charset = Vec::new();
-        super::pdfobj::write_string(&conv.charset, &mut charset);
+        if self.doc.version < (2, 0) {
+            charset.extend_from_slice(b" /CharSet ");
+            super::pdfobj::write_string(&conv.charset, &mut charset);
+        }
         let fd = self.alloc();
         let p = |v: f64| super::num::p_dtoa(v, 8);
         let d = format!(
-            "<</Type /FontDescriptor /FontName /{base} /Flags {flags} /FontBBox [{} {} {} {}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV {} /FontFile3 {ff} 0 R /CharSet {}>>",
+            "<</Type /FontDescriptor /FontName /{base} /Flags {flags} /FontBBox [{} {} {} {}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV {} /FontFile3 {ff} 0 R{}>>",
             p(bbox[0]),
             p(bbox[1]),
             p(bbox[2]),
@@ -2975,11 +2965,15 @@ impl<'a> Writer<'a> {
         let info = FaceInfo::read(&r.program, 0);
         let ff = self.alloc();
         self.stream(ff, b" /Subtype /Type1C", &program, true);
+        // (type1c.c: no `/CharSet` from PDF 2.0)
         let mut cs = Vec::new();
-        super::pdfobj::write_string(&charset, &mut cs);
+        if self.doc.version < (2, 0) {
+            cs.extend_from_slice(b" /CharSet ");
+            super::pdfobj::write_string(&charset, &mut cs);
+        }
         let fd = self.alloc();
         let d = format!(
-            "<</Type /FontDescriptor /FontName /{base}{} /CharSet {} /FontFile3 {ff} 0 R>>",
+            "<</Type /FontDescriptor /FontName /{base}{}{} /FontFile3 {ff} 0 R>>",
             info.descriptor_entries(std_vw, false),
             String::from_utf8_lossy(&cs)
         );
@@ -3565,8 +3559,16 @@ fn outline_items(entries: &[Outline]) -> Vec<OlItem> {
 
 /// The file's first two lines: the version, and a comment of non-ASCII
 /// characters (in UTF-8).
-fn header((maj, min): (u32, u32)) -> Vec<u8> {
-    format!("%PDF-{maj}.{min}\n%\u{00d0}\u{00d4}\u{00c5}\u{00d8}\n").into_bytes()
+pub(crate) fn header((maj, min): (u32, u32)) -> Vec<u8> {
+    // (pdf_out_init: each as `'0' + n`, one byte: a minor version of 15
+    // is `?`)
+    let digit = |n: u32| b'0'.wrapping_add(n as u8) as char;
+    format!(
+        "%PDF-{}.{}\n%\u{00d0}\u{00d4}\u{00c5}\u{00d8}\n",
+        digit(maj),
+        digit(min)
+    )
+    .into_bytes()
 }
 
 /// The SHA-256 of the file up to its trailer, which the trailer's `/ID`
@@ -5056,13 +5058,63 @@ pub fn rule_geometry(p: &Page) -> Vec<[f64; 7]> {
         .collect()
 }
 
+/// The mark of item `item`, a shading or a soft mask written as the
+/// operators `ops` at offset `base`: its `sh` or `gs`.
+fn raw_mark(it: &Item, ops: &[u8], base: usize, item: usize) -> Option<Mark> {
+    let op: &[u8] = match it {
+        Item::Shading { .. } => b"sh",
+        Item::SoftMask { .. } => b"gs",
+        _ => return None,
+    };
+    let (at, _) = super::viewer::operators(ops)
+        .into_iter()
+        .find(|o| o.1 == op)?;
+    Some(Mark::place(base + at, item))
+}
+
+/// The content of form `b`, made only of specials' operators (`f`), as
+/// dvipdfmx writes it: `pdf_dev_reset_color(1)`, the specials' bytes, its
+/// `q`s left open closed (`pdf_dev_grestore_to`). Where it writes each
+/// item is noted in `marks`.
+fn dpx_form_content(
+    b: &Built,
+    f: &super::doc::DpxForm,
+    mut marks: Option<&mut Vec<Mark>>,
+) -> Vec<u8> {
+    let mut c = Vec::new();
+    dpx_color(&mut c, &f.stroke, true);
+    dpx_color(&mut c, &f.fill, false);
+    // the colour stack's top where a colour special or dvipdfmx's own `Q`
+    // writes it (`pdf_dev_reset_color`), stroke then fill
+    let mut writes = b.sup.color_writes.iter().enumerate().peekable();
+    let mut clip = false;
+    for o in &b.sup.dpx {
+        while let Some((_, w)) = writes.next_if(|&(k, _)| k < o.cw) {
+            dpx_write(&mut c, w);
+        }
+        if let Some(m) = marks.as_deref_mut() {
+            special_marks(&o.bytes, c.len(), &b.dl.items, o.start..o.end, &mut clip, m);
+        }
+        c.extend_from_slice(&o.bytes);
+    }
+    for (_, w) in writes {
+        dpx_write(&mut c, w);
+    }
+    let saves = b.sup.dpx_saves.len();
+    for _ in 0..saves.saturating_sub(b.sup.dpx_restores.len()) {
+        c.extend_from_slice(b" Q");
+    }
+    c
+}
+
 /// The marks of a special's bytes `bytes`, written at offset `base`, for
 /// the display-list items `range` it made: each path's and clip's
 /// painting operator, each image's and form's `Do`, matched in order
 /// (a painting operator after `W` or `W*` is a path and its clip, or a
 /// clip alone for `n`; `n` alone none). None unless the items are
 /// exactly those the bytes paint, so that a special that draws otherwise
-/// keeps the builder's positions. `clip`: a `W` or `W*` of an earlier
+/// keeps the builder's positions. Each shading's `sh` and each
+/// soft mask's `gs` likewise, by itself. `clip`: a `W` or `W*` of an earlier
 /// special not yet followed by its painting operator.
 fn special_marks(
     bytes: &[u8],
@@ -5072,12 +5124,14 @@ fn special_marks(
     clip: &mut bool,
     marks: &mut Vec<Mark>,
 ) {
-    // the items, each Path, Clip, Image or Form
-    let want: Vec<(usize, u8)> = range
+    // the items, each Path, Clip, Image or Form, and the others
+    let mut want: Vec<(usize, u8)> = range
         .filter_map(|i| match items.get(i)? {
             Item::Path(_) => Some((i, b'p')),
             Item::Clip(_) => Some((i, b'c')),
             Item::Image { .. } | Item::Form { .. } => Some((i, b'x')),
+            Item::Shading { .. } => Some((i, b's')),
+            Item::SoftMask { .. } => Some((i, b'm')),
             _ => None,
         })
         .collect();
@@ -5087,6 +5141,8 @@ fn special_marks(
         match op {
             b"W" | b"W*" => *clip = true,
             b"Do" => got.push((at, b'x')),
+            b"sh" => got.push((at, b's')),
+            b"gs" => got.push((at, b'm')),
             b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" | b"n" => {
                 if op != b"n" {
                     got.push((at, b'p'));
@@ -5098,11 +5154,18 @@ fn special_marks(
             _ => {}
         }
     }
+    for kind in [b's', b'm'] {
+        let count = |v: &[(usize, u8)]| v.iter().filter(|x| x.1 == kind).count();
+        if count(&got) != count(&want) {
+            got.retain(|x| x.1 != kind);
+            want.retain(|x| x.1 != kind);
+        }
+    }
     if got.len() != want.len() || got.iter().zip(&want).any(|(g, w)| g.1 != w.1) {
         return;
     }
     for ((at, k), (i, _)) in got.into_iter().zip(want) {
-        marks.push(if k == b'x' {
+        marks.push(if matches!(k, b'x' | b's' | b'm') {
             Mark::place(base + at, i)
         } else {
             Mark::paint(base + at, i)
@@ -5116,12 +5179,16 @@ fn special_marks(
 /// with each glyph's advance from the widths its PDF font is written
 /// with. Made when the page's frame is ([`place`]); a function of the page
 /// as built and of the document's fonts (about a millisecond for a page
-/// of 2,000 glyphs). A `pdf:bxobj` form written as the specials' bytes
-/// alone has none. (This writer has no CIDs of its own: a native glyph's
+/// of 2,000 glyphs). (This writer has no CIDs of its own: a native glyph's
 /// code in the stream is its glyph id, the width's index.)
 pub fn geometry(doc: &Doc, b: &Built) -> Seen {
-    if b.sup.dpx_form.is_some() {
-        return Seen::default();
+    if let Some(f) = &b.sup.dpx_form {
+        // (no glyphs; `/Matrix` moves its reference point to the origin)
+        let mut marks = Vec::new();
+        let c = dpx_form_content(b, f, Some(&mut marks));
+        let at = |v: f64| Fx::parse(n(-v, 3).as_bytes()).unwrap_or(Fx::ZERO);
+        let m = Mat::translate(at(f.origin.0), at(f.origin.1));
+        return super::viewer::read(&c, &marks, m, |_| Default::default());
     }
     let opts = Options {
         producer: String::new(),
@@ -5350,7 +5417,8 @@ fn code_width(r: &FontRes, code: u16, agl: &dyn Fn() -> Arc<Agl>) -> Fx {
 /// matrices the PDF's numbers make, and a stroked glyph's LINE_STATE
 /// width the PDF's `w`; each rule's RULE_GEOMETRY and rectangle, and a
 /// rule under a transformation (a path) as the PDF's `re` or line under
-/// its CTM; an image's or form's matrix the CTM of its `Do`. What the PDF
+/// its CTM; an image's, form's, shading's or soft mask's matrix the CTM
+/// it is drawn or set under. What the PDF
 /// does not draw from this stream keeps the builder's position
 /// ([`rule_geometry`] for a rule).
 pub fn place(page: &mut Page, seen: &Seen) {
@@ -5505,7 +5573,10 @@ pub fn place(page: &mut Page, seen: &Seen) {
                     h: clamp((hx - b).to_sp()) - top,
                 });
             }
-            Item::Image { id, .. } | Item::Form { id, .. } => {
+            Item::Image { .. }
+            | Item::Form { .. }
+            | Item::Shading { .. }
+            | Item::SoftMask { .. } => {
                 // the CTM the PDF draws it with
                 while placed.next_if(|g| g.item < idx).is_some() {}
                 let Some(s) = placed.next_if(|g| g.item == idx) else {
@@ -5514,8 +5585,11 @@ pub fn place(page: &mut Page, seen: &Seen) {
                 };
                 let matrix = ctm_index(page, &mut ctms, s.ctm);
                 items.push(match it {
-                    Item::Image { .. } => Item::Image { id, matrix },
-                    _ => Item::Form { id, matrix },
+                    Item::Image { id, .. } => Item::Image { id, matrix },
+                    Item::Form { id, .. } => Item::Form { id, matrix },
+                    Item::Shading { dict, .. } => Item::Shading { matrix, dict },
+                    Item::SoftMask { form, .. } => Item::SoftMask { form, matrix },
+                    other => other,
                 });
             }
             Item::Path(n) => {
@@ -7601,6 +7675,9 @@ mod tests {
         )));
         body.extend(special("pdf:code Q"));
         let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        // the reader draws the page whole: not under an alpha
+        let pdf_page = [super::super::page::PDF_PAGE_ALPHA.to_string()];
+        assert_eq!(built.dl.unsupported, pdf_page);
         doc.pages.push(std::sync::Arc::new(built));
         let opts = Options {
             producer: "test".into(),

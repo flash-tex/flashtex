@@ -23,7 +23,8 @@ import FlashTeXProtocol
 ///
 /// Replace (ShellModel+ProjectEdits.swift) goes through the same paths as
 /// Rename Symbol: one undoable edit per open document, files that are not
-/// open rewritten on disk only if they still hold the searched text.
+/// open rewritten on disk only if they still hold the searched text. Undo
+/// Replace takes the last one back in all of them.
 @Observable
 @MainActor
 final class ProjectSearchState {
@@ -43,8 +44,21 @@ final class ProjectSearchState {
     private(set) var unreadable: [String] = []
     /// The walk stopped at `ProjectSearchSources.maxFiles`.
     private(set) var fileCapReached = false
-    /// Matches left out of a replace (unticked), by `ProjectSearch.Hit.id`.
-    var excluded: Set<String> = []
+    /// Matches of the current results left out of a replace (unticked), by
+    /// `ProjectSearch.Hit.id`.
+    private(set) var excluded: Set<String> = []
+    /// The places unticked, by path, in the text they were found in. They
+    /// stay unticked when a search runs again, or for another query that
+    /// matches there.
+    @ObservationIgnored private var unticked: [String: (text: String, places: [NSRange])] = [:]
+    /// What Undo Replace takes back.
+    struct Replaced: Equatable {
+        /// The edits made, each on the text before them.
+        var files: [ProjectSearch.FileEdits]
+        var root: URL?
+    }
+    private(set) var lastReplace: Replaced?
+    var undoing = false
     /// The highlighted result row (`ProjectSearch.Hit.id`).
     var selected: String?
     /// The outcome of the last replace.
@@ -79,24 +93,66 @@ final class ProjectSearchState {
 
     func isChosen(_ hit: ProjectSearch.Hit) -> Bool { !excluded.contains(hit.id) }
 
-    func setChosen(_ id: String, _ chosen: Bool) {
-        if chosen { excluded.remove(id) } else { excluded.insert(id) }
+    func setChosen(_ hit: ProjectSearch.Hit, _ chosen: Bool) {
+        guard let file = results?.files.first(where: { $0.path == hit.path }) else { return }
+        setChosen([hit], in: file, chosen)
     }
 
-    func setChosen(file: ProjectSearch.FileResult, _ chosen: Bool) {
-        for hit in file.hits { setChosen(hit.id, chosen) }
+    func setChosen(file: ProjectSearch.FileResult, _ chosen: Bool) { setChosen(file.hits, in: file, chosen) }
+
+    private func setChosen(_ hits: [ProjectSearch.Hit], in file: ProjectSearch.FileResult, _ chosen: Bool) {
+        var places = unticked[file.path]?.places ?? []
+        if chosen {
+            excluded.subtract(hits.map(\.id))
+            places.removeAll { place in hits.contains { Self.meet(place, $0.range) } }
+        } else {
+            excluded.formUnion(hits.map(\.id))
+            places += hits.map(\.range)
+        }
+        unticked[file.path] = places.isEmpty ? nil : (file.text, places)
+    }
+
+    private static func meet(_ a: NSRange, _ b: NSRange) -> Bool { a == b || NSIntersectionRange(a, b).length > 0 }
+
+    /// The unticked places follow the edits the app made itself.
+    func carryUnticked(through edits: [ProjectSearch.FileEdits]) {
+        for edit in edits {
+            guard let old = unticked[edit.path], old.text.sameBytes(as: edit.text) else { continue }
+            unticked[edit.path] = (edit.applied(), old.places.map { NSRange(location: edit.caretAfter($0.location), length: $0.length) })
+        }
+    }
+
+    /// Unticks the matches of `found` that are at an unticked place. In a
+    /// file changed since, places inside the change are forgotten.
+    private func keepUnticked(in found: ProjectSearch.Results) {
+        excluded = []
+        for file in found.files {
+            guard var old = unticked[file.path] else { continue }
+            if !old.text.sameBytes(as: file.text), let change = VersionHistory.edit(from: old.text, to: file.text) {
+                let shift = (change.text as NSString).length - change.range.length
+                old = (file.text, old.places.compactMap { place in
+                    if NSMaxRange(place) <= change.range.location { return place }
+                    return place.location >= NSMaxRange(change.range) ? NSRange(location: place.location + shift, length: place.length) : nil
+                })
+                unticked[file.path] = old.places.isEmpty ? nil : old
+            }
+            for hit in file.hits where old.places.contains(where: { Self.meet($0, hit.range) }) { excluded.insert(hit.id) }
+        }
     }
 
     /// The menu / palette command: opens the sheet, prefilled with a
     /// one-line selection of the active document, and searches.
     func present() {
+        guard model.mayOpenSheet() else { return } // TextCommands.swift
         let text = model.activeText as NSString
         let location = min(model.caretUTF16, text.length)
         let length = min(model.caretLengthUTF16, text.length - location)
         if length > 0, length <= 200 {
             let selected = text.substring(with: NSRange(location: location, length: length))
             if !selected.contains("\n"), !selected.contains("\r") {
-                query = isRegex ? NSRegularExpression.escapedPattern(for: selected) : selected
+                let new = isRegex ? NSRegularExpression.escapedPattern(for: selected) : selected
+                if new != query { unticked = [:] }
+                query = new
             }
         }
         note = nil
@@ -147,7 +203,7 @@ final class ProjectSearchState {
         results = outcome.results
         unreadable = outcome.unreadable
         fileCapReached = outcome.fileCapReached
-        excluded = []
+        keepUnticked(in: outcome.results)
         let ids = Set(outcome.results.files.flatMap(\.hits).map(\.id))
         if selected == nil || !ids.contains(selected ?? "") { selected = outcome.results.files.first?.hits.first?.id }
         return outcome.results
@@ -181,10 +237,14 @@ final class ProjectSearchState {
         return parts.joined(separator: " ")
     }
 
-    func recordReplace(_ summary: String) {
+    func recordReplace(_ summary: String, changed: [ProjectSearch.FileEdits], root: URL?) {
         replacesApplied.append(summary)
         note = summary
+        carryUnticked(through: changed)
+        if !changed.isEmpty { lastReplace = Replaced(files: changed, root: root) }
     }
+
+    func setLastReplace(_ replace: Replaced?) { lastReplace = replace }
 }
 
 /// The cancellation flag a running search polls.
@@ -363,6 +423,9 @@ extension ShellModel {
 struct ProjectSearchSheet: View {
     @Environment(ShellModel.self) var model
     @FocusState private var focus: Field?
+    /// The replace asked about, because it changes files that are not open.
+    @State private var asked = ReplaceScope(matches: 0, files: 0, closed: 0)
+    @State private var asking = false
     static let identifier = "project.search"
 
     enum Field: Hashable { case query, replacement }
@@ -409,12 +472,17 @@ struct ProjectSearchSheet: View {
                         .accessibilityIdentifier(Self.identifier + ".replacement")
                         .onKeyPress(.escape) { state.shown = false; return .handled }
                     Button(state.replaceButtonTitle) {
-                        Task { await model.replaceInProject() }
+                        if let scope = model.replaceToConfirm { asked = scope; asking = true } else { Task { await model.replaceInProject() } }
                     }
                     .keyboardShortcut(.return, modifiers: [.command])
-                    .disabled(state.chosenCount == 0 || state.searching)
-                    .help("Replace the ticked matches (⌘Return). Open documents get one undoable edit each; files that are not open are rewritten on disk.")
+                    .disabled(state.chosenCount == 0 || state.searching || state.undoing)
+                    .help("Replace the ticked matches (⌘Return)")
                     .accessibilityIdentifier(Self.identifier + ".replace")
+                    .confirmationDialog(asked.title, isPresented: $asking) {
+                        Button("Replace") { Task { await model.replaceInProject() } }
+                    } message: {
+                        Text(asked.message)
+                    }
                 }
                 .padding(.horizontal, DS.Space.l).padding(.bottom, DS.Space.m)
             }
@@ -429,6 +497,12 @@ struct ProjectSearchSheet: View {
                     .accessibilityIdentifier(Self.identifier + ".status")
                 Spacer()
                 if state.searching { ProgressView().controlSize(.small).accessibilityLabel("Searching") }
+                if let last = state.lastReplace, last.root == model.project.projectRoot {
+                    Button("Undo Replace") { Task { await model.undoProjectReplace() } }
+                        .disabled(state.undoing || state.searching)
+                        .help("Put back the text the last Replace changed in \(last.files.count) file\(last.files.count == 1 ? "" : "s"), open or not")
+                        .accessibilityIdentifier(Self.identifier + ".undo")
+                }
                 Button("Close") { state.shown = false }.keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, DS.Space.l).padding(.vertical, DS.Space.m)
@@ -454,7 +528,7 @@ struct ProjectSearchSheet: View {
                                              replacement: state.replaceShown && state.isChosen(hit)
                                                 ? hit.replacement(for: state.replacement, isRegex: results.query.isRegex) : nil,
                                              replaceShown: state.replaceShown,
-                                             chosen: Binding(get: { state.isChosen(hit) }, set: { state.setChosen(hit.id, $0) }),
+                                             chosen: Binding(get: { state.isChosen(hit) }, set: { state.setChosen(hit, $0) }),
                                              open: { model.openSearchHit(hit) })
                                 .tag(hit.id)
                         }
@@ -469,7 +543,7 @@ struct ProjectSearchSheet: View {
                             Text(file.path).font(DS.Fonts.header).foregroundStyle(DS.Colors.textPrimary)
                             Text("\(file.hits.count)").font(DS.Fonts.monoSecondary).foregroundStyle(DS.Colors.textTertiary)
                         }
-                        .accessibilityElement(children: .combine)
+                        .accessibilityElement(children: state.replaceShown ? .contain : .combine) // the tick box stays reachable
                     }
                 }
             }
@@ -477,7 +551,7 @@ struct ProjectSearchSheet: View {
             .onKeyPress(.return) { model.openSelectedSearchHit(); return .handled }
             .onKeyPress(.space) {
                 guard state.replaceShown, let hit = state.selectedHit else { return .ignored }
-                state.setChosen(hit.id, !state.isChosen(hit))
+                state.setChosen(hit, !state.isChosen(hit))
                 return .handled
             }
             .accessibilityLabel("Find in project results: \(results.summary)")
@@ -498,7 +572,7 @@ struct ProjectSearchSheet: View {
 }
 
 /// One result: the line number, the line with the match highlighted, and in
-/// replace mode a checkbox and the replacement shown after the tinted match.
+/// replace mode a checkbox and what the match becomes ("main → central").
 struct ProjectSearchRow: View {
     let hit: ProjectSearch.Hit
     let replacement: String?
@@ -527,11 +601,13 @@ struct ProjectSearchRow: View {
         }
         .accessibilityElement(children: replaceShown ? .contain : .ignore)
         .accessibilityLabel(Self.spoken(hit, replacement: replacement))
+        .accessibilityAddTraits(replaceShown ? [] : .isButton)
         .accessibilityAction(named: "Open") { open() }
     }
 
     /// The line with the match on the selection tint; with a replacement,
-    /// the match on the error tint and the new text on the success tint.
+    /// the match struck through, an arrow and the new text, so old and new
+    /// are told apart without their tints too.
     static func preview(_ hit: ProjectSearch.Hit, replacement: String?) -> AttributedString {
         let ns = hit.preview as NSString
         let location = min(max(0, hit.previewMatchLocation), ns.length)
@@ -544,6 +620,12 @@ struct ProjectSearchRow: View {
         match.backgroundColor = matchTint
         out += match
         if let replacement {
+            out[out.index(out.endIndex, offsetByCharacters: -match.characters.count) ..< out.endIndex].strikethroughStyle = .single
+            if !replacement.isEmpty {
+                var arrow = AttributedString(" → ")
+                arrow.foregroundColor = DS.Colors.textSecondary
+                out += arrow
+            }
             var new = AttributedString(replacement)
             new.foregroundColor = DS.Colors.textPrimary
             let newTint: Color = DS.Colors.severitySuccess.opacity(0.25)

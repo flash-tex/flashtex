@@ -8,7 +8,15 @@ import FlashTeXProtocol
 struct EditorNavigationState: Equatable {
     var renameShown = false
     var renameSymbol: EditorNavigation.Symbol?
-    var renameNewName = ""
+    /// The name in the field. A plan is for one name only: changing the name
+    /// drops it, so Apply (and Return) can never write the earlier name.
+    var renameNewName = "" {
+        didSet {
+            guard renameNewName != oldValue, renamePlan != nil else { return }
+            renamePlan = nil
+            renameStatus = "The name changed: plan again."
+        }
+    }
     var renamePlan: EditorNavigation.RenamePlan?
     var renameStatus = ""
     var wrapShown = false
@@ -31,7 +39,6 @@ struct EditorNavigationState: Equatable {
 struct GoToLineCaret: Equatable {
     var caret: Int
     var length: Int
-    var selection: ShellModel.Selection?
 }
 
 /// One entry of the Go to Symbol picker: an outline item of one document.
@@ -45,13 +52,13 @@ struct SymbolPickerEntry: Identifiable, Equatable {
 extension ShellModel {
     // MARK: environments
 
-    /// Selects `ns` in the active document (the same `Selection` token the
+    /// Goes to `ns` in the active document, or selects it (the same `Selection` token the
     /// preview click uses, so the editor scrolls to it and keeps the keyboard).
     func selectInEditor(_ ns: NSRange, path: String? = nil, selects: Bool = false) {
         if let path, path != activePath, case .refused(let why) = project.switchDocument(to: path) { navigationNote = why; return }
         selection = .init(path: activePath, nsRange: ns, token: (selection?.token ?? 0) + 1, selects: selects)
         caretUTF16 = ns.location
-        caretLengthUTF16 = ns.length
+        caretLengthUTF16 = selects ? ns.length : 0
     }
 
     /// ⌘⇧A: select the innermost environment around the caret; when the
@@ -85,7 +92,8 @@ extension ShellModel {
         let sel = NSRange(location: min(caretUTF16, text.length), length: min(caretLengthUTF16, text.length - min(caretUTF16, text.length)))
         let wrap = EditorNavigation.wrap(selection: sel, in: text, environment: name, indentUnit: EditorPreferences.shared.indentString,
                                          rules: EditorPreferences.shared.environmentRules)
-        pendingEdit = .init(path: activePath, nsRange: wrap.range, text: wrap.replacement, token: nextEditToken(), revision: editorRevision)
+        pendingEdit = .init(path: activePath, nsRange: wrap.range, text: wrap.replacement, token: nextEditToken(), revision: editorRevision,
+                            caretAfter: wrap.selection.location, undoRestoresSelection: true) // at once: `selection` waits while keys were just typed
         // Applied after the edit lands (the view applies the pending edit first, then the newest selection).
         selection = .init(path: activePath, nsRange: wrap.selection, token: (selection?.token ?? 0) + 1)
         editorNavigation.wrapShown = false
@@ -128,7 +136,8 @@ extension ShellModel {
         let text = activeText as NSString
         let sel = NSRange(location: min(caretUTF16, text.length), length: min(caretLengthUTF16, text.length - min(caretUTF16, text.length)))
         let wrap = EditorNavigation.wrap(selection: sel, in: text, command: name)
-        var edit = PendingEdit(path: activePath, nsRange: wrap.range, text: wrap.replacement, token: nextEditToken(), revision: editorRevision)
+        var edit = PendingEdit(path: activePath, nsRange: wrap.range, text: wrap.replacement, token: nextEditToken(), revision: editorRevision,
+                               caretAfter: wrap.selection.location, undoRestoresSelection: true)
         edit.trackedCloser = EditorKeyHandling.programmaticCloser(in: wrap.replacement, insertedAt: wrap.range.location, caretUTF16: wrap.selection.location)
         pendingEdit = edit
         selection = .init(path: activePath, nsRange: wrap.selection, token: (selection?.token ?? 0) + 1)
@@ -202,46 +211,52 @@ extension ShellModel {
             editorNavigation.renameStatus = "No occurrence of \(symbol.displayName) in the project."; editorNavigation.renamePlan = nil; return
         }
         plan.unopened = plan.documents.compactMap { scope.unopened.contains($0.path) ? $0.path : nil }
-        plan.diskTexts = Dictionary(uniqueKeysWithValues: scope.documents.filter { plan.unopened.contains($0.path) }.map { ($0.path, $0.text) })
+        let planned = Set(plan.documents.map(\.path))
+        plan.texts = Dictionary(scope.documents.filter { planned.contains($0.path) }.map { ($0.path, $0.text) }, uniquingKeysWith: { first, _ in first })
         editorNavigation.renamePlan = plan
         let opens = plan.unopened.isEmpty ? "" : "; \(plan.unopened.count) of the files \(plan.unopened.count == 1 ? "is" : "are") not open and will open as tabs (\(plan.unopened.joined(separator: ", ")))"
         editorNavigation.renameStatus = "Proposal: \(plan.summary) — one undoable edit per open document\(opens). Nothing is changed until you click Apply."
     }
 
     /// Apply after review: one grouped undoable edit in the active buffer
-    /// and a direct replacement in the other open buffers.
+    /// and a direct replacement in the other open buffers. The rename is
+    /// planned again first: when the project no longer gives the plan on
+    /// screen, the new one is shown and nothing is changed.
     func applyRenameSymbol() async {
-        guard let plan = editorNavigation.renamePlan else { return }
+        guard let reviewed = editorNavigation.renamePlan else { return }
+        planRenameSymbol()
+        guard let plan = editorNavigation.renamePlan else { return } // refused now; the status says why
+        guard plan == reviewed else {
+            editorNavigation.renameStatus = "The project changed since the plan, so nothing was renamed. Check the new plan. " + editorNavigation.renameStatus
+            return
+        }
         let label = "Rename \(plan.symbol.displayName) to \(plan.newName)"
-        var applied = 0
-        var changedOnDisk: [String] = []
+        var applied = 0, occurrences = 0
+        var changed: [String] = [], refused: [String] = []
         for doc in plan.documents {
-            if let planned = plan.diskTexts[doc.path], !documents.contains(where: { $0.path == doc.path }) {
+            if !documents.contains(where: { $0.path == doc.path }) {
                 // A file of the include tree that was not open: it opens as
                 // a tab, and the rename goes into its buffer (saved like any
                 // edit) only if the file still holds the text planned on.
                 _ = await project.openDocument(doc.path, role: .included(from: project.entryPath))
-                guard let i = documents.firstIndex(where: { $0.path == doc.path }) else { continue }
-                if documents[i].text != planned { changedOnDisk.append(doc.path); continue }
             }
-            guard let i = documents.firstIndex(where: { $0.path == doc.path }) else { continue }
-            let text = documents[i].text as NSString
-            if doc.path == activePath {
-                guard let g = doc.grouped(in: text), pendingEdit == nil else { continue }
-                // The caret stays where it was, moved by the renames before it
-                // (#2726: the edit's whole span was left selected).
-                pendingEdit = .init(path: activePath, nsRange: g.range, text: g.text, token: nextEditToken(), revision: editorRevision,
-                                    caretAfter: doc.caretAfter(caretUTF16))
-                applied += 1
-            } else if let new = doc.applied(to: text) {
-                documents[i].text = new // an open non-active buffer (the next compile sends it)
-                scheduleAutosave() // `updateActiveText` does this for the active buffer only
-                applied += 1
-            }
+            guard let i = documents.firstIndex(where: { $0.path == doc.path }) else { refused.append("\(doc.path) (could not be opened)"); continue }
+            // Opening a file suspends: any buffer may have changed meanwhile.
+            guard let planned = plan.texts[doc.path], documents[i].text.sameBytes(as: planned) else { changed.append(doc.path); continue }
+            // The caret stays where it was, moved by the renames before it
+            // (#2726: the edit's whole span was left selected).
+            guard let edits = ProjectSearch.FileEdits.make(path: doc.path, text: documents[i].text, edits: doc.ranges.map {
+                .init(location: $0.location, length: $0.length, text: doc.replacement)
+            }) else { refused.append("\(doc.path) (the places to change could not be worked out)"); continue }
+            if let why = editOpenDocument(edits, actionName: "Rename Symbol") { refused.append("\(doc.path) (\(why))"); continue }
+            if doc.path == activePath { revealEditor() } // EditorVisibility.swift: an edit the user confirmed shows its text
+            applied += 1
+            occurrences += doc.ranges.count
         }
-        let skipped = changedOnDisk.isEmpty ? "" : " Not renamed in \(changedOnDisk.joined(separator: ", ")): changed on disk since the plan; plan again."
-        editorNavigation.renameStatus = "\(label): \(applied) of \(plan.documents.count) buffer\(plan.documents.count == 1 ? "" : "s") applied (⌘Z undoes the active document's edit).\(skipped)"
-        editorNavigation.renamesApplied.append("\(label): \(plan.count)")
+        let skipped = (changed.isEmpty ? "" : " Not renamed in \(changed.joined(separator: ", ")): changed since the plan; plan again.")
+            + (refused.isEmpty ? "" : " Not renamed in \(refused.joined(separator: ", ")).")
+        editorNavigation.renameStatus = "\(label): \(applied) of \(plan.documents.count) buffer\(plan.documents.count == 1 ? "" : "s") applied (⌘Z undoes it in each document).\(skipped)"
+        if occurrences > 0 { editorNavigation.renamesApplied.append("\(label): \(occurrences)") }
         editorNavigation.renamePlan = nil
         editorNavigation.renameShown = false
         navigationNote = editorNavigation.renameStatus
@@ -257,7 +272,7 @@ extension ShellModel {
         return nil
     }
 
-    /// ⌃⌘J / ⌘-click on `\foo`: select its definition (switching documents
+    /// ⌃⌘J / ⌘-click on `\foo`: go to its definition (switching documents
     /// when it lives in another open one); labels, citations, files and
     /// environments keep their existing routes (`goToMatching`).
     func goToDefinition() {
@@ -288,26 +303,40 @@ extension ShellModel {
 
     /// ⌃⌘J on a `\cite` key: its entry in the project's bibliography
     /// (`@article{key,`), the `.bib` opening as a tab (#2756: citations had
-    /// no route at all).
+    /// no route at all). The files are read off the main thread.
     func goToCitation(_ key: String) {
-        guard let entry = BibScanner.entries(for: bibliographySources()).first(where: { $0.key == key }) else {
-            navigationNote = "No entry \(key) in the project's bibliography files."
-            return
-        }
+        let sources = bibliographySources(), token = navigationToken
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            let opened = await self.openAndSwitch(entry.path, role: .opened) { self.navigationNote = $0 }
-            guard opened, self.activePath == entry.path else { return }
-            let ns = self.activeText as NSString
-            let pattern = "@[A-Za-z]+\\s*[{(]\\s*" + NSRegularExpression.escapedPattern(for: key) + "\\s*,"
-            guard let m = try? NSRegularExpression(pattern: pattern).firstMatch(in: self.activeText, range: NSRange(location: 0, length: ns.length)) else {
-                self.navigationNote = "\(entry.path) no longer has the entry \(key)."
+            let entry = await Task.detached(priority: .userInitiated) { BibScanner.entries(for: sources).first { $0.key == key } }.value
+            guard let self, self.navigationToken == token else { return } // went elsewhere meanwhile
+            guard let entry else {
+                self.navigationNote = "No entry \(key) in the project's bibliography files."
                 return
             }
-            self.selectInEditor(m.range)
-            let line = SourceEditorView.lineColumn(text: self.activeText, utf16: m.range.location)?.line ?? 0
-            self.navigationNote = "Bibliography entry \(key) at line \(line) in \(entry.path)."
+            await self.goToCitation(key, in: entry.path)
         }
+    }
+
+    /// Opens `path` at the entry of `key`: `@article{key,` in a `.bib`,
+    /// `\bibitem{key}` in a LaTeX file.
+    func goToCitation(_ key: String, in path: String) async {
+        let opened = await openAndSwitch(path, role: .opened) { navigationNote = $0 }
+        guard opened, activePath == path else { return }
+        let ns = activeText as NSString
+        let place: NSRange?
+        if BibScanner.isBibliographyPath(path) {
+            let pattern = "@[A-Za-z]+\\s*[{(]\\s*" + NSRegularExpression.escapedPattern(for: key) + "\\s*,"
+            place = (try? NSRegularExpression(pattern: pattern))?.firstMatch(in: activeText, range: NSRange(location: 0, length: ns.length))?.range
+        } else {
+            place = CitationKeys.latexOccurrences(in: ns).first { $0.role == .bibitem && $0.key == key }?.range
+        }
+        guard let place else {
+            navigationNote = "\(path) no longer has the entry \(key)."
+            return
+        }
+        selectInEditor(place)
+        let line = SourceEditorView.lineColumn(text: activeText, utf16: place.location)?.line ?? 0
+        navigationNote = "Bibliography entry \(key) at line \(line) in \(path)."
     }
 
     func goToDefinition(ofCommand name: String) {
@@ -331,7 +360,7 @@ extension ShellModel {
         return nil
     }
 
-    /// Opens the definition's file as a tab, then selects the definition in
+    /// Opens the definition's file as a tab, then goes to the definition in
     /// the text as opened (a buffer kept from an earlier session may differ
     /// from the disk).
     private func revealUnopened(_ hit: (path: String, definition: EditorNavigation.Definition), name: String, environment: Bool) {
@@ -412,11 +441,18 @@ extension ShellModel {
         }
     }
 
+    /// ⌘⇧T: the picker of headings, environments and labels.
+    func presentSymbolPicker() {
+        guard mayOpenSheet() else { return }
+        editorNavigation.symbolPickerShown = true
+    }
+
     // MARK: go to line
 
     /// ⌘L: open the Go to Line field, remembering the caret so Esc can restore it.
     func presentGoToLine() {
-        editorNavigation.goToLineRestore = GoToLineCaret(caret: caretUTF16, length: caretLengthUTF16, selection: selection)
+        guard mayOpenSheet() else { return }
+        editorNavigation.goToLineRestore = GoToLineCaret(caret: caretUTF16, length: caretLengthUTF16)
         editorNavigation.goToLineInput = ""
         editorNavigation.goToLineHint = EditorNavigation.emptyLineTargetHint
         editorNavigation.goToLineShown = true
@@ -463,9 +499,8 @@ extension ShellModel {
         if let saved {
             caretUTF16 = saved.caret
             caretLengthUTF16 = saved.length
-            if let sel = saved.selection {
-                selection = .init(path: sel.path, nsRange: sel.nsRange, token: (selection?.token ?? 0) + 1, passive: true)
-            }
+            selection = .init(path: activePath, nsRange: NSRange(location: saved.caret, length: saved.length),
+                              token: (selection?.token ?? 0) + 1, restores: true, passive: true)
         }
     }
 
@@ -498,9 +533,9 @@ struct EditorNavigationSheets: ViewModifier {
             .sheet(isPresented: Binding(get: { model.addCitation.shown }, set: { model.addCitation.shown = $0 })) { AddCitationSheet().environment(model) } // Editor > Add Citation… (AddCitation.swift)
             .sheet(isPresented: Binding(get: { model.compare.shown }, set: { if !$0 { model.compare.close() } })) { CompareSheet().environment(model) } // File > Compare With… (CompareVersions.swift)
             .sheet(isPresented: Binding(get: { model.proofread.shown }, set: { if !$0 { model.proofread.close() } })) { ProofreadSheet().environment(model) } // File > Check Before Submitting… (ProofreadSheet.swift)
-            .sheet(isPresented: Binding(get: { model.accessiblePDF.shown }, set: { if !$0 { model.accessiblePDF.close() } })) { AccessiblePDFSheet().environment(model) } // File > Export Accessible PDF… (AccessiblePDFSheet.swift)
-            .sheet(isPresented: Binding(get: { model.webExport.shown }, set: { if !$0 { model.webExport.close() } })) { WebExportSheet().environment(model) } // File > Export as Web Page or E-Book… (WebExportSheet.swift)
-            .sheet(isPresented: Binding(get: { model.submissionPackage.shown }, set: { if !$0 { model.submissionPackage.close() } })) { PackageSheet().environment(model) } // File > Package for Submission… (PackageSubmission.swift)
+            .sheet(isPresented: Binding(get: { model.accessiblePDF.shown }, set: { if !$0 { model.accessiblePDF.close() } })) { AccessiblePDFSheet().environment(model) } // File > Export > Export Accessible PDF… (AccessiblePDFSheet.swift)
+            .sheet(isPresented: Binding(get: { model.webExport.shown }, set: { if !$0 { model.webExport.close() } })) { WebExportSheet().environment(model) } // File > Export > Export as Web Page or E-Book… (WebExportSheet.swift)
+            .sheet(isPresented: Binding(get: { model.submissionPackage.shown }, set: { if !$0 { model.submissionPackage.close() } })) { PackageSheet().environment(model) } // File > Export > Package for Submission… (PackageSubmission.swift)
             .sheet(isPresented: Binding(get: { model.versionHistory.shown }, set: { if !$0 { model.versionHistory.close() } })) { VersionHistorySheet().environment(model) } // File > Version History… (VersionHistorySheet.swift)
             .sheet(isPresented: $model.editorNavigation.wrapShown) { WrapEnvironmentSheet().environment(model) }
             .sheet(isPresented: $model.editorNavigation.wrapCommandShown) { WrapCommandSheet().environment(model) }

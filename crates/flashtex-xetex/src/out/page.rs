@@ -28,7 +28,7 @@ use super::fonts::{
     FontDef, FontRef, Locate, NativeDef, TfmDef, VF_NESTING_MAX, XDV_FLAG_COLORED,
     XDV_FLAG_EMBOLDEN, XDV_FLAG_EXTEND, XDV_FLAG_SLANT, XDV_FLAG_VERTICAL,
 };
-use super::pdfobj::Obj;
+use super::pdfobj::{Dict, Obj};
 use super::vf::{is_warning_special, sqxfw, Cmd, Packet};
 use flashtex_display_list::page::{
     flags, paint, Color, Dest, Item, Link, LinkKind, Page, Path, RuleKind, Seg, StreamKind, Stroke,
@@ -51,6 +51,11 @@ pub trait Metrics {
         None
     }
 }
+
+/// An included PDF page is a form without a group (xdvipdfmx gives it
+/// none): PDF paints each of its objects with the alpha in effect, which a
+/// reader that draws the page whole cannot do (spec §4.9).
+pub const PDF_PAGE_ALPHA: &str = "an included PDF page under an alpha";
 
 /// The graphics state of the stream being built.
 #[derive(Clone, Debug)]
@@ -94,6 +99,8 @@ pub struct GState {
     pub told_tr: u8,
     /// The line state stroked glyphs use (spec §11.4), once told.
     pub told_line: Option<Stroke>,
+    /// A soft mask (an ExtGState's `/SMask`) is in effect.
+    pub soft_mask: bool,
 }
 
 impl GState {
@@ -121,7 +128,13 @@ impl GState {
             told_stroke_alpha: 1.0,
             told_tr: 0,
             told_line: None,
+            soft_mask: false,
         }
+    }
+
+    /// Whether something is painted here under an alpha other than 1.
+    pub fn has_alpha(&self) -> bool {
+        self.fill_alpha != 1.0 || self.stroke_alpha != 1.0
     }
 
     pub fn stroke_params(&self) -> Stroke {
@@ -184,6 +197,9 @@ pub struct Stream {
     pub form_ref: (f64, f64),
     /// A form's number in dvipdfmx's image cache.
     pub form_ximage: u32,
+    /// The `/ExtGState` resources given to the stream after the first
+    /// `gs` whose name it did not have yet ([`Builder::later_gstates`]).
+    pub later_gstates: Option<Vec<Obj>>,
 }
 
 impl Stream {
@@ -211,6 +227,7 @@ impl Stream {
             form_colors: (Vec::new(), Vec::new()),
             form_ref: (0.0, 0.0),
             form_ximage: 0,
+            later_gstates: None,
         }
     }
 
@@ -554,6 +571,13 @@ pub struct Builder<'a, M: Metrics> {
     /// all scale with it. `pdf:pagesize` lengths are magnified too, and
     /// an annotation's `width`/`height`/`depth` once more on top.
     pub mag: i32,
+    /// The page's XDV commands, and where the one after the command being
+    /// carried out starts ([`Builder::later_gstates`]).
+    pub(super) bytes: &'a [u8],
+    pub(super) next: usize,
+    /// What the rest of the page puts in dictionaries given by name
+    /// ([`Builder::read_later_puts`]).
+    pub(super) later_puts: Option<HashMap<Vec<u8>, Dict>>,
     pub r: Regs,
     pub stack: Vec<Regs>,
     pub font: Option<FontRef>,
@@ -628,7 +652,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         metrics: &'a M,
         mag: i32,
         page_no: u32,
-        bytes: &[u8],
+        bytes: &'a [u8],
     ) -> Result<Built, String> {
         Self::page_marked(doc, metrics, mag, page_no, bytes, Vec::new())
     }
@@ -639,7 +663,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         metrics: &'a M,
         mag: i32,
         page_no: u32,
-        bytes: &[u8],
+        bytes: &'a [u8],
         marks: Vec<(u32, u32, u16)>,
     ) -> Result<Built, String> {
         let mag = if mag > 0 { mag } else { 1000 };
@@ -654,6 +678,9 @@ impl<'a, M: Metrics> Builder<'a, M> {
             doc,
             metrics,
             mag,
+            bytes,
+            next: 0,
+            later_puts: None,
             r: Regs::default(),
             stack: Vec::new(),
             font: None,
@@ -931,6 +958,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
                     let s = b.get(i..i + k).ok_or("XDV special truncated")?;
                     i += k;
                     self.after_special = true;
+                    self.next = i;
                     self.next_pst = next_is_pst(&b[i..]);
                     self.special(s);
                     self.next_pst = false;
@@ -2059,6 +2087,14 @@ impl<'a, M: Metrics> Builder<'a, M> {
         if let Some(d) = dict {
             f.sup.form_dict.merge(&d);
         }
+        // A transparency group (pgf's `transparency group`): the reader
+        // composites it whole, then paints it with the alpha (spec §4.9).
+        let group = f.sup.form_dict.get(b"Group").map(|g| self.doc.deref(g));
+        if let Some(s) = group.and_then(Obj::as_dict).and_then(|g| g.get(b"S")) {
+            if self.doc.deref(s).as_name() == Some(b"Transparency") {
+                f.dl.flags |= flags::GROUP;
+            }
+        }
         // Made only of specials' operators: written as dvipdfmx writes it
         // (else as the display list reads it, without those bytes).
         // (after the colours forced at its start, `begin_form`, which
@@ -2139,6 +2175,49 @@ impl<'a, M: Metrics> Builder<'a, M> {
         id
     }
 
+    /// Whether form `id`, or one it draws, is `hit` in the graphics state it
+    /// is drawn in. What a transparency group draws is not (the group is
+    /// composited first); a form not made yet ([`Builder::reserve_form`])
+    /// may be.
+    fn form_inherits(&self, id: u32, depth: usize, hit: &dyn Fn(&Built) -> bool) -> bool {
+        if self.doc.is_reserved(id) {
+            return true;
+        }
+        let Some(f) = self.doc.forms.get((id as usize).wrapping_sub(1)) else {
+            return false;
+        };
+        f.dl.flags & flags::GROUP == 0
+            && (depth > 16
+                || hit(f)
+                || f.forms
+                    .iter()
+                    .any(|&g| self.form_inherits(g, depth + 1, hit)))
+    }
+
+    /// Why the reader cannot draw form `id` here as the PDF does, if it
+    /// cannot: an included PDF page under an alpha ([`PDF_PAGE_ALPHA`]), or
+    /// a soft mask in place of the one in effect (the reader's is a clip).
+    fn form_problem(&self, id: u32) -> Option<&'static str> {
+        let gs = &self.cur_ref().gs;
+        let pdf_page = |f: &Built| {
+            f.images.iter().any(|&i| {
+                let img = self.doc.images.get(i);
+                img.is_some_and(|i| i.kind == super::images::Kind::Pdf)
+            })
+        };
+        let mask = |f: &Built| {
+            let items = &mut f.dl.items.iter();
+            items.any(|i| matches!(i, Item::SoftMask { .. }))
+        };
+        if gs.has_alpha() && self.form_inherits(id, 0, &pdf_page) {
+            Some(PDF_PAGE_ALPHA)
+        } else if gs.soft_mask && self.form_inherits(id, 0, &mask) {
+            Some("a soft mask under another")
+        } else {
+            None
+        }
+    }
+
     /// Draw form `id` (its origin) at the current point.
     pub fn draw_form(&mut self, id: u32, extra: Mat) {
         let (x, y) = self.user_point();
@@ -2146,20 +2225,22 @@ impl<'a, M: Metrics> Builder<'a, M> {
         let m = extra
             .then(&Mat::translate(x, y))
             .then(&self.cur_ref().gs.ctm);
+        let problem = self.form_problem(id);
         let s = self.cur();
         // What the PDF has in effect here is what the items told (the PDF is
-        // written from them). A FORM inherits the colours and the text
-        // render mode (FORM_STATE: INCOMPLETE for a client without
-        // `form-state`), not the alphas or the glyphs' line state.
+        // written from them). A FORM inherits the alphas (spec §4.9), and
+        // the colours and the text render mode (FORM_STATE: INCOMPLETE for
+        // a client without `form-state`), not the glyphs' line state.
         let g = &s.gs;
         let black = Col::black();
-        let odd = g.told_fill_alpha != 1.0 || g.told_stroke_alpha != 1.0 || g.told_line.is_some();
         let other = g.told_fill != black || g.told_stroke != black || g.told_tr != 0;
-        if odd {
+        if g.told_line.is_some() {
             s.unsupported(
-                "a form drawn with an alpha or a line state other than a new page's".into(),
+                "a form drawn with a line state other than a new page's".into(),
                 None,
             );
+        } else if let Some(why) = problem {
+            s.unsupported(why.into(), None);
         } else if other {
             s.dl.flags |= flags::FORM_STATE;
         }
@@ -2245,7 +2326,7 @@ fn first_page_config(bytes: &[u8]) -> (i64, (f64, f64), super::doc::AskedVersion
     let mut grow = (0.0, 0.0);
     let mut version = (None, None);
     for s in super::special::scan_specials(bytes) {
-        let mut p = super::pdfobj::Parser::new(&s);
+        let mut p = super::pdfobj::Parser::new(s);
         let Some(w) = p.word() else { continue };
         let which = match w {
             b"pdf:majorversion" => Some(0),
@@ -2264,7 +2345,8 @@ fn first_page_config(bytes: &[u8]) -> (i64, (f64, f64), super::doc::AskedVersion
                 .take_while(|&(i, c)| c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+')))
                 .count();
             if let Ok(v) = t[..n].parse::<i64>() {
-                let v = u32::try_from(v).ok();
+                // (`(int)strtol(...)`)
+                let v = Some(v as i32);
                 if k == 0 {
                     version.0 = v;
                 } else {
@@ -2371,7 +2453,6 @@ fn strtol0(w: &[u8]) -> Option<i64> {
 fn page_size(doc: &mut Doc, bytes: &[u8], page_no: u32, mag: i32) -> (Fx, Fx) {
     use super::special::{paper_of, PaperOp};
     let ops: Vec<PaperOp> = super::special::scan_specials(bytes)
-        .iter()
         .flat_map(|s| paper_of(s, mag))
         .collect();
     let mut paper = doc
@@ -2726,16 +2807,20 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// The first page's `pdf:majorversion 2` and `pdf:minorversion 0` are
-    /// the version dvipdfmx has from the start (dvi.c's prescan of page 0),
-    /// which its `D` command gives Ghostscript as `%v` (TeX Live 2026 on
-    /// TL's psvectorian manual: PSTricks drawn by `-dCompatibilityLevel=2.0`,
-    /// `0.498047 g` where 1.7 draws `0.5 g`); the writer still writes 1.x.
-    /// On a later page, or as another version, they are not; a later
-    /// page's version is no version at all (TeX Live writes PDF 1.7 with
-    /// `pdf:minorversion 5` on page 2).
+    /// The first page's `pdf:majorversion` and `pdf:minorversion` are the
+    /// version dvipdfmx has from the start (dvi.c's prescan of page 0), the
+    /// writer's and the one its `D` command gives Ghostscript as `%v` (TeX
+    /// Live 2026 on TL's psvectorian manual: PSTricks drawn by
+    /// `-dCompatibilityLevel=2.0`, `0.498047 g` where 1.7 draws `0.5 g`).
+    /// On a later page they are no version at all (TeX Live writes PDF 1.7
+    /// with `pdf:minorversion 5` on page 2). A version outside 1.3 to 2.0
+    /// leaves pdfobj.c's 1 and `PDF_VERSION_DEFAULT` (15): TeX Live 2026
+    /// (`xetex -ini`, MacTeX, 2026-12-26) writes `%PDF-2.0` for 2 and 0,
+    /// `%PDF-1.9` for 1 and 9, `%PDF-1.5` for a minor 5 alone, and
+    /// `%PDF-1.?` for 2 and 1, 3 and 0, 1 and 2, a major 2 alone and a
+    /// minor 0 alone.
     #[test]
-    fn the_first_pages_pdf_2_0_is_the_filters_version() {
+    fn the_first_pages_version_is_the_documents() {
         let v = |specials: &[&str], page_no| {
             let mut doc = Doc::new();
             let mut body = Vec::new();
@@ -2746,15 +2831,28 @@ pub(crate) mod tests {
                 Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&special("x:none"))).unwrap();
             }
             Builder::page(&mut doc, &NoTfm, 1000, page_no, &page_bytes(&body)).unwrap();
-            (doc.filter_version(), doc.version)
+            assert_eq!(doc.filter_version(), doc.version);
+            doc.version
         };
         let two = ["x:none", "pdf:majorversion 2", "pdf:minorversion 0"];
-        assert_eq!(v(&two, 1), ((2, 0), (1, 4)));
-        assert_eq!(v(&two, 2), ((1, 7), (1, 7)));
-        assert_eq!(v(&["pdf:minorversion 5"], 1), ((1, 5), (1, 5)));
+        assert_eq!(v(&two, 1), (2, 0));
+        assert_eq!(v(&two, 2), (1, 7));
+        assert_eq!(v(&["pdf:minorversion 5"], 1), (1, 5));
+        assert_eq!(v(&["pdf:majorversion 1", "pdf:minorversion 9"], 1), (1, 9));
+        for bad in [
+            &["pdf:majorversion 2", "pdf:minorversion 1"][..],
+            &["pdf:majorversion 3", "pdf:minorversion 0"],
+            &["pdf:majorversion 1", "pdf:minorversion 2"],
+            &["pdf:majorversion 2"],
+            &["pdf:minorversion 0"],
+        ] {
+            assert_eq!(v(bad, 1), (1, 15), "{bad:?}");
+        }
+        assert!(super::super::pdf::header((1, 15)).starts_with(b"%PDF-1.?\n"));
+        assert!(super::super::pdf::header((2, 0)).starts_with(b"%PDF-2.0\n"));
         assert_eq!(
-            v(&["pdf:majorversion 2", "pdf:minorversion 1"], 1).0,
-            (1, 4)
+            super::super::eps::command_args("gs -dCompatibilityLevel=%v", "i", "o", (1, 15)),
+            ["gs", "-dCompatibilityLevel=2.5"]
         );
     }
 

@@ -141,7 +141,7 @@ final class ProjectDocumentsTests: XCTestCase {
         XCTAssertEqual(p.switchDocument(to: "main.tex"), .switched(to: "main.tex", restoredCaret: NSRange(location: 7, length: 4)))
         XCTAssertEqual(model.caretUTF16, 7)
         XCTAssertEqual(model.caretLengthUTF16, 4)
-        XCTAssertEqual(model.selection, .init(path: "main.tex", nsRange: NSRange(location: 7, length: 4), token: model.selection!.token))
+        XCTAssertEqual(model.selection, .init(path: "main.tex", nsRange: NSRange(location: 7, length: 4), token: model.selection!.token, restores: true))
         XCTAssertEqual(p.switchDocument(to: "main.tex"), .unchanged)
         XCTAssertEqual(p.switchDocument(to: "nope.tex"), .refused("nope.tex is not open"))
 
@@ -484,11 +484,6 @@ final class ProjectDocumentsTests: XCTestCase {
         XCTAssertEqual(DiskConflictBanner.reloadHelp(member: true),
                        "Replace this buffer with the file on disk; your edits stay recoverable (File › Restore Unsaved Snapshot…)")
 
-        // Compare…: what a reload would change, not the conflict alone.
-        let review = try XCTUnwrap(model.memberConflictReview("chapter.tex"))
-        XCTAssertTrue(review.contains("Reload chapter.tex: 10 → 30 bytes, 1 → 3 lines."), review)
-        XCTAssertTrue(review.contains("Lines only on disk: 3; only in your buffer: 1."), review)
-
         // Reload: the disk text, and the edits offered back.
         XCTAssertNil(p.reloadDocumentFromDisk("chapter.tex"))
         XCTAssertEqual(model.activeText, "Disk line one.\nDisk line two.\n")
@@ -506,7 +501,7 @@ final class ProjectDocumentsTests: XCTestCase {
 
     /// #2772: a member renamed outside the app (`mv chapter.tex part.tex`)
     /// is followed, unsaved edits and all, not reported deleted; the entry
-    /// that still includes the old name is named in the note.
+    /// that includes it gets the new name.
     func testAMemberRenamedOnDiskIsFollowedAndItsReferenceRewritten() async throws {
         let project = try TempProject()
         defer { project.remove() }
@@ -527,9 +522,11 @@ final class ProjectDocumentsTests: XCTestCase {
         XCTAssertTrue(p.isDirty("part.tex"))
         XCTAssertNil(p.saveConflict(for: "part.tex"), "not a deleted file")
         XCTAssertTrue(p.memberWatchedPaths.contains("part.tex"))
-        // main.tex is not the active tab: its `\\input{chapter}` is named, not edited under the typing.
-        XCTAssertNil(model.pendingEdit)
-        XCTAssertTrue(p.status.contains("main.tex still includes chapter.tex, now a missing file"), p.status)
+        // main.tex is not the active tab: its `\\input{chapter}` is updated there, no tab switch.
+        XCTAssertTrue(p.status.contains("the reference in main.tex is updated"), p.status)
+        let main = try XCTUnwrap(model.documents.first { $0.path == p.entryPath }?.text)
+        XCTAssertTrue(main.contains("{part}"), main)
+        XCTAssertFalse(main.contains("{chapter}"), main)
         guard case .saved = p.saveDocumentNow("part.tex") else { return XCTFail("save: \(p.status)") }
         XCTAssertEqual(try String(contentsOf: to, encoding: .utf8), "Chapter one, edited.\n")
         XCTAssertFalse(FileManager.default.fileExists(atPath: from.path), "the old name is not recreated")
@@ -712,12 +709,8 @@ final class ProjectDocumentsTests: XCTestCase {
         XCTAssertEqual(model.savedText, "\\begin{document}\nMain.\n\\input{chapter}\n\\end{document}\n", "the entry baseline is untouched")
     }
 
-    private func waitUntil(timeout: TimeInterval = 15, _ cond: () -> Bool) async throws {
-        let start = Date()
-        while !cond() {
-            if Date().timeIntervalSince(start) > timeout { throw XCTSkip("timeout") }
-            try await Task.sleep(nanoseconds: 30_000_000)
-        }
+    private func waitUntil(timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line, _ cond: () -> Bool) async throws {
+        try await ShellModelBridgeTests.waitUntil(timeout: timeout, file: file, line: line, cond)
     }
 
     // MARK: implicit include-closure compile (lane mac-includes-auto)

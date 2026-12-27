@@ -34,6 +34,14 @@ struct SourceEditorView: NSViewRepresentable {
     @Binding var text: String
     var selection: ShellModel.Selection?
     var pendingEdit: ShellModel.PendingEdit?
+    /// Whether the document with this ID is still open: a closed one's undo history is freed.
+    var isOpenDocument: (String) -> Bool = { _ in true }
+    /// The model's active document now, which an update made before a switch
+    /// does not know in `documentID`. nil: not known.
+    var activeDocument: () -> String? = { nil }
+    /// Lets the model edit the text in this view, and tells the view what was
+    /// edited while it showed another document (EditorDocuments.swift).
+    var editorLink: EditorLink?
     /// The document `text` is (ShellModel.editorDocumentIdentity: an ID of its
     /// own for every open document, kept by a reload, a rename and Save As).
     /// Each document has its own undo stack (#2745), and a whole-buffer reset
@@ -145,6 +153,8 @@ struct SourceEditorView: NSViewRepresentable {
     /// The preview's crop for a formula (its UTF-16 range in the buffer;
     /// EngineV3MathHover.swift); nil when it has none.
     var mathPreviewV3: (NSRange) -> CGImage? = { _ in nil }
+    /// The path of the file in the view, which VoiceOver names.
+    var file: String? = nil
     /// Vim `:` commands that need the app (`:w`, `:q`, `:e`, `:set nu`;
     /// VimMode.swift); returns a status message or nil. Nothing is wired by
     /// default: the command line then reports it as unavailable.
@@ -156,6 +166,20 @@ struct SourceEditorView: NSViewRepresentable {
     /// A navigation selection that would move the caret backwards is deferred
     /// while the last user edit is younger than this.
     static let typingGuardNs: UInt64 = 350_000_000
+
+    /// Tells the source editor from the window's other text views.
+    static let editorIdentifier = NSUserInterfaceItemIdentifier("source.editor")
+
+    /// What VoiceOver calls the editor: "references.bib, BibTeX editor, read-only".
+    static func accessibilityName(file: String?, language: SyntaxHighlighter.Language, editable: Bool) -> String {
+        let kind = switch language {
+        case .latex: "LaTeX editor"
+        case .bibtex: "BibTeX editor"
+        case .package: "LaTeX package editor"
+        case .toml: "TOML editor"
+        }
+        return [file.map { ($0 as NSString).lastPathComponent }, kind, editable ? nil : "read-only"].compactMap { $0 }.joined(separator: ", ")
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -181,11 +205,16 @@ struct SourceEditorView: NSViewRepresentable {
         tv.usesFindBar = true
         tv.isIncrementalSearchingEnabled = true
         tv.textContainerInset = NSSize(width: 8, height: 8)
-        tv.setAccessibilityLabel("LaTeX source") // FlashTeXAccessibility: VoiceOver names the editor
-        tv.setAccessibilityHelp("LaTeX source editor. Moving the selection announces the line and column, and any diagnostic under the insertion point.")
+        tv.identifier = Self.editorIdentifier
+        context.coordinator.nameEditor(tv)
+        tv.setAccessibilityHelp("Moving the selection announces the line and column, and any diagnostic under the insertion point.")
         tv.string = text
         context.coordinator.show(documentID, text: $text)
         context.coordinator.documentIdentity = documentIdentity
+        // Edits made while there was no editor (or before this one was made).
+        if let edits = editorLink?.takeHiddenEdits(of: documentID), !edits.isEmpty {
+            context.coordinator.registerUndo(from: nil, through: edits, to: text, in: tv)
+        }
         // A file opens at its start, not after the `string` setter's caret at the end (#2660).
         let caret = initialCaretUTF16() ?? 0
         if caret >= 0, caret <= (tv.string as NSString).length {
@@ -201,6 +230,7 @@ struct SourceEditorView: NSViewRepresentable {
         context.coordinator.syntax.attach(tv) // follows the storage from here on; paints the visible window
         context.coordinator.rebuildLexHazards(tv)
         context.coordinator.attach(scroll)
+        editorLink?.editor = context.coordinator
         context.coordinator.spelling.attach(tv) // LaTeX-aware spell checking (LaTeXSpellCheck.swift)
         context.coordinator.installIntelligence(on: scroll, lineNumbers: showLineNumbers)
         (tv as? CompletingTextView)?.installFolding() // EditorFolding.swift: TextKit-1 glyph hiding
@@ -218,6 +248,11 @@ struct SourceEditorView: NSViewRepresentable {
     /// passes (at every key and compile reply).
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
         CGSize(width: proposal.width ?? 400, height: proposal.height ?? 400)
+    }
+
+    /// A view taken down may live on for a while; edits go to the model from here on.
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        if let link = coordinator.parent.editorLink, link.editor === coordinator { link.editor = nil }
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
@@ -238,6 +273,7 @@ struct SourceEditorView: NSViewRepresentable {
         (tv as? CompletingTextView)?.projectPackageFiles = projectPackageFiles // `\usepackage{` offers the project's own .sty files first
         (tv as? CompletingTextView)?.packageDocuments = packageDocuments // their macros complete as "declared in mystyle.sty"
         if tv.isEditable != editable { tv.isEditable = editable }
+        co.nameEditor(tv)
         // `\setmainfont{` lists the families the engine's own index finds (Completion.swift `InstalledFonts`).
         (tv as? CompletingTextView)?.fontLister = { InstalledFonts.lister() }
         // The other open documents' macros complete as declared (Completion.declaredCommands); read when the list is requested.
@@ -253,7 +289,9 @@ struct SourceEditorView: NSViewRepresentable {
         if let m = projectIndexMetadata { _ = (tv as? CompletingTextView)?.accept(projectIndex: m) }
         // An edit posted together with a switch waits for the new document's
         // text, below: here it would go into the text of the previous one.
-        if let edit = pendingEdit, edit.token != co.appliedEditToken, documentID == co.lastDocumentID {
+        // So does one posted after a reload the view has not shown yet.
+        let sameText = documentID == co.lastDocumentID && text.sameBytes(as: co.lastKnownText)
+        if let edit = pendingEdit, edit.token != co.appliedEditToken, sameText, co.shows(edit) {
             // While marked text exists the storage is ahead of the model by the
             // composition: the edit's range would land inside it. Wait for the
             // commit (which updates the model and brings the next update here;
@@ -269,13 +307,12 @@ struct SourceEditorView: NSViewRepresentable {
         // composition; every sync waits for the commit (which updates the model
         // and brings the next update here).
         guard !co.awaitingEditDelivery, !tv.hasMarkedText() else { return }
-        // `tv.string` bridges a fresh copy and compares it character by character
-        // (Unicode-normalized) on every update. The coordinator keeps the exact
-        // String instance last exchanged with the text view; when the binding
-        // still holds that instance the comparison is a pointer check.
+        // `tv.string` bridges a fresh copy on every update. The coordinator keeps
+        // the String last exchanged with the text view to compare with instead.
         var textReset = false
         // Another document is a reset even when its text is the same (two empty files).
-        if documentID != co.lastDocumentID || text != co.lastKnownText {
+        // By bytes: another program can save the same letters composed differently.
+        if !sameText {
             // A document's undo stack holds ranges into the text it was
             // recorded on. When that text was replaced (a reload after an
             // outside change, or an edit while another tab was shown), the
@@ -286,6 +323,8 @@ struct SourceEditorView: NSViewRepresentable {
             // own stack current (`undoManager(for:)`; #2745: one stack for
             // every tab replayed one file's edit in another).
             let before = co.textBeforeReset(to: documentID)
+            let hiddenEdits = editorLink?.takeHiddenEdits(of: documentID) ?? []
+            if documentID != co.lastDocumentID, let completing = tv as? CompletingTextView, completing.isVimActive { completing.vim.documentWillChange() }
             co.show(documentID, text: $text)
             tv.breakUndoCoalescing() // typing coalesced so far stays a step of the text it was typed in
             co.programmaticChanges += 1
@@ -302,7 +341,7 @@ struct SourceEditorView: NSViewRepresentable {
             // nothing in this text. Kept, the painters' visible-window queries
             // (syntax colours, marks) laid out the new text down to that
             // offset before the selection scrolled to the caret (#2779).
-            if another { tv.scroll(.zero) }
+            if another { tv.scroll(NSPoint(x: -scroll.contentView.contentInsets.left, y: 0)) } // x = 0 is under the line numbers
             co.liveShare.suspended -= 1
             co.programmaticChanges -= 1
             co.lastKnownText = text
@@ -310,7 +349,7 @@ struct SourceEditorView: NSViewRepresentable {
             co.textWasReset()
             co.rebuildLexHazards(tv)
             textReset = true
-            if tv.allowsUndo, let before, before != text { co.registerResetUndo(restoring: before, in: tv) }
+            if tv.allowsUndo { co.registerUndo(from: before, through: hiddenEdits, to: text, in: tv) }
         } else {
             co.show(documentID, text: $text)
         }
@@ -333,13 +372,17 @@ struct SourceEditorView: NSViewRepresentable {
             co.refreshFoldGutter(rescan: true)
             co.scheduleFoldGutterRefresh()
         }
-        if let selection, selection.token != co.appliedToken {
-            co.appliedToken = selection.token
-            co.applySelection(selection, to: tv)
-        }
-        if let edit = pendingEdit, edit.token != co.appliedEditToken { // posted with the switch to this document
+        if let edit = pendingEdit, edit.token != co.appliedEditToken, co.shows(edit) {
+            // Posted with the switch to this document. A selection sent with
+            // it is in the text after the edit: the next update applies it.
             co.appliedEditToken = edit.token
             co.applyPendingEdit(edit, to: tv)
+            return
+        }
+        if let selection, selection.token != co.appliedToken {
+            co.appliedToken = selection.token
+            editorLink?.appliedSelection = selection.token
+            co.applySelection(selection, to: tv)
         }
     }
 
@@ -749,8 +792,22 @@ struct SourceEditorView: NSViewRepresentable {
 
         /// The view shows `document` from here on.
         func show(_ document: String?, text: Binding<String>) {
+            if document != lastDocumentID {
+                histories = histories.filter { parent.isOpenDocument($0.key) }
+                parent.editorLink?.prune(keeping: parent.isOpenDocument)
+                deferredSelection = nil // a jump still waiting was in the other document's text
+                deferredTimer?.invalidate()
+            }
             lastDocumentID = document
             shownText = text
+        }
+
+        /// Whether `edit` is for the document in the view, and that document
+        /// is still the active one: once another is, the model refuses the
+        /// edit (`refuseEditOfHiddenDocument`), so it must not be applied too.
+        func shows(_ edit: ShellModel.PendingEdit) -> Bool {
+            guard let shown = lastDocumentID else { return true }
+            return edit.document == shown && (parent.activeDocument() ?? shown) == shown
         }
 
         /// Before `document` replaces what the view shows: keeps the outgoing
@@ -773,28 +830,89 @@ struct SourceEditorView: NSViewRepresentable {
             return h.undo
         }
 
-        /// Undo of a reset of the shown document's text: the text before it
-        /// comes back as an ordinary edit (the model and autosave follow), the
-        /// caret kept where it is; the steps below it on the stack were
+        /// The undo steps for a text that replaces the shown document's:
+        /// `edits` were made while it was hidden, one step each. Any other
+        /// difference between `before` (nil: never shown) and `text` came from
+        /// the disk, or from a Live Share peer.
+        func registerUndo(from before: String?, through edits: [EditorLink.HiddenEdit], to text: String, in tv: NSTextView) {
+            var at = before ?? edits.first?.before ?? text
+            for edit in edits {
+                if !at.sameBytes(as: edit.before) { registerResetUndo(restoring: at, in: tv) }
+                if let move = edit.move, edit.before.sameBytes(as: edit.after) {
+                    if !move.replayed, let undo = tv.undoManager { move.register(on: undo) }
+                } else {
+                    registerResetUndo(restoring: edit.before, places: edit.places, name: edit.name, move: edit.move, in: tv)
+                }
+                at = edit.after
+            }
+            if !at.sameBytes(as: text) { registerResetUndo(restoring: at, in: tv) }
+        }
+
+        /// Undo of a change the text view's own undo does not record (a reset
+        /// of the shown document's text, or an edit across the project's
+        /// files): the text before it comes back as an ordinary edit (the
+        /// model and autosave follow); the steps below it on the stack were
         /// recorded against that text. Both directions are this step (the
-        /// replacement itself registers nothing), so redo goes forward again.
-        func registerResetUndo(restoring old: String, in tv: NSTextView) {
+        /// replacement itself registers nothing), so redo goes forward again:
+        /// `undoes` is which one. `places` is the change from the older text to
+        /// the newer; nil: the stretch they differ in.
+        ///
+        /// Only that stretch is replaced, and not by `insertText`, which
+        /// scrolls to the end of what it inserts: the whole text put back so
+        /// left the view at the end of the chapter. The caret stays in its
+        /// place in the text, and the view where it was unless none of the
+        /// change is on screen. `move`: the file move that goes with it.
+        private func registerResetUndo(restoring other: String, places: CompletingTextView.MultiPlaceStep? = nil, undoes: Bool = true,
+                                       name: String = "Reload from Disk", move: FileMove? = nil, in tv: NSTextView) {
             guard let undo = tv.undoManager else { return }
+            // A group of its own: several steps registered in one event would
+            // otherwise be one. (While undoing, the manager groups the redo.)
+            // Also with per-event grouping off: registering outside a group raises.
+            let ownGroup = undo.groupingLevel == 0 && !undo.isUndoing && !undo.isRedoing, byEvent = undo.groupsByEvent
+            if ownGroup { undo.groupsByEvent = false; undo.beginUndoGrouping() }
+            defer { if ownGroup { undo.endUndoGrouping(); undo.groupsByEvent = byEvent } }
             let document = lastDocumentID
             undo.registerUndo(withTarget: tv) { [weak self] tv in
-                guard let self, self.lastDocumentID == document else { return } // `old` is this document's text only
-                let now = tv.string
-                let caret = tv.selectedRange().location
-                let full = NSRange(location: 0, length: (now as NSString).length)
+                guard let self, self.lastDocumentID == document else { return } // `other` is this document's text only
                 tv.breakUndoCoalescing()
                 tv.undoManager?.disableUndoRegistration()
-                tv.insertText(old, replacementRange: full)
+                if tv.hasMarkedText() { tv.unmarkText(); tv.inputContext?.discardMarkedText() }
+                let now = tv.string
+                let caret = tv.selectedRange().location
+                var step = places
+                if let change = VersionHistory.edit(from: now, to: other) {
+                    let there = NSRange(location: change.range.location, length: (change.text as NSString).length)
+                    step = step ?? (undoes ? .init(ranges: [there], lengths: [change.range.length])
+                                           : .init(ranges: [change.range], lengths: [there.length]))
+                    self.pendingClosers = []
+                    if tv.shouldChangeText(in: change.range, replacementString: change.text) {
+                        tv.textStorage?.replaceCharacters(in: change.range, with: change.text)
+                        tv.didChangeText()
+                    }
+                }
                 tv.undoManager?.enableUndoRegistration()
                 tv.breakUndoCoalescing()
-                tv.setSelectedRange(NSRange(location: min(caret, (tv.string as NSString).length), length: 0))
-                self.registerResetUndo(restoring: now, in: tv) // the way back (redo while undoing)
+                if let step {
+                    let moved = undoes ? step.caretBefore(caret) : step.caretAfter(caret)
+                    tv.setSelectedRange(ProjectDocuments.clamp(NSRange(location: moved, length: 0), to: tv.string))
+                    self.showNearest(of: undoes ? step.ranges : step.replacements, in: tv)
+                }
+                self.registerResetUndo(restoring: now, places: step, undoes: !undoes, name: name, move: move, in: tv) // the way back (redo while undoing)
+                move?.replay(undone: undoes)
             }
-            undo.setActionName("Reload from Disk")
+            undo.setActionName(name)
+        }
+
+        /// Scrolls to the nearest of `places` when none of them is on screen.
+        private func showNearest(of places: [NSRange], in tv: NSTextView) {
+            guard let lm = tv.layoutManager, let container = tv.textContainer, tv.window != nil, !tv.visibleRect.isEmpty else { return }
+            let origin = tv.textContainerOrigin
+            let glyphs = lm.glyphRange(forBoundingRect: tv.visibleRect.offsetBy(dx: -origin.x, dy: -origin.y), in: container)
+            let seen = lm.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            func distance(_ r: NSRange) -> Int { max(0, r.location - NSMaxRange(seen) + 1, seen.location - NSMaxRange(r)) }
+            guard let nearest = places.min(by: { distance($0) < distance($1) }), distance(nearest) > 0 else { return }
+            (tv as? CompletingTextView)?.folds.unfoldCovering(nearest)
+            tv.scrollRangeToVisible(nearest)
         }
 
         /// The String instance last set on, or read from, the text view.
@@ -942,6 +1060,7 @@ struct SourceEditorView: NSViewRepresentable {
         private weak var scrollView: NSScrollView?
         private var boundsObserver: NSObjectProtocol?
         private var frameObserver: NSObjectProtocol?
+        private var insetObserver: NSKeyValueObservation?
 
         init(_ parent: SourceEditorView) {
             self.parent = parent
@@ -949,8 +1068,9 @@ struct SourceEditorView: NSViewRepresentable {
             lastKnownText = parent.text
             // A recreated view must not replay the last navigation (that would
             // move the caret back to an old target); a pending edit is applied
-            // because the model is still waiting for `onEditApplied`.
-            appliedToken = parent.selection?.token ?? 0
+            // because the model is still waiting for `onEditApplied`, and so is
+            // a place asked for before any editor existed (`EditorLink`).
+            appliedToken = parent.editorLink?.appliedSelection ?? parent.selection?.token ?? 0
             super.init()
             announce = { [weak self] message in self?.post(message) }
         }
@@ -966,6 +1086,7 @@ struct SourceEditorView: NSViewRepresentable {
 
         func attach(_ scroll: NSScrollView) {
             scrollView = scroll
+            keepColumnOneClear(of: scroll)
             if let tv = scroll.documentView as? NSTextView { observeStorage(of: tv) }
             scroll.contentView.postsBoundsChangedNotifications = true
             boundsObserver = NotificationCenter.default.addObserver(
@@ -1003,6 +1124,32 @@ struct SourceEditorView: NSViewRepresentable {
             ) { [weak self] _ in
                 MainActor.assumeIsolated { self?.syntax.scrolled() }
             }
+        }
+
+        /// The line numbers lie over the clip view, which insets the text by
+        /// their width. With wrapping off, AppKit left the text where it was
+        /// when they appeared or grew, its first letters under them.
+        private func keepColumnOneClear(of scroll: NSScrollView) {
+            var inset = scroll.contentView.contentInsets.left
+            insetObserver = scroll.contentView.observe(\.contentInsets) { [weak scroll] clip, _ in
+                MainActor.assumeIsolated {
+                    let now = clip.contentInsets.left, atStart = clip.bounds.minX <= 0.5 - inset
+                    defer { inset = now }
+                    guard now != inset, atStart, clip.bounds.minX != -now else { return }
+                    clip.scroll(to: NSPoint(x: -now, y: clip.bounds.minY))
+                    scroll?.reflectScrolledClipView(clip)
+                }
+            }
+        }
+
+        private var named: (file: String?, language: SyntaxHighlighter.Language, editable: Bool)?
+
+        /// Names the editor after the file in it, when that changed.
+        func nameEditor(_ tv: NSTextView) {
+            let name = (file: parent.file, language: parent.language, editable: parent.editable)
+            if let named, named == name { return }
+            named = name
+            tv.setAccessibilityLabel(SourceEditorView.accessibilityName(file: name.file, language: name.language, editable: name.editable))
         }
 
         var textView: NSTextView? { scrollView?.documentView as? NSTextView }
@@ -1243,8 +1390,10 @@ struct SourceEditorView: NSViewRepresentable {
             }
         }
 
-        /// Above this many UTF-16 units the fold rescan runs off the main thread.
-        static let foldScanOffMainUTF16 = 100_000
+        /// Above this many UTF-16 units the fold rescan runs off the main
+        /// thread: a scan of a 57 KB chapter held it 5 to 10 ms, a quarter
+        /// second after a key, in the way of the next one.
+        static let foldScanOffMainUTF16 = 10_000
 
         /// A long document's whole-buffer region scan (every environment pair
         /// and the outline) runs off the main thread: it ran here when typing
@@ -1325,7 +1474,7 @@ struct SourceEditorView: NSViewRepresentable {
         // MARK: pending edit (one undo step)
 
         func applyPendingEdit(_ edit: ShellModel.PendingEdit, to tv: NSTextView) {
-            let ns = edit.nsRange
+            var ns = edit.nsRange, text = edit.text
             // The range was computed for one editor revision: a buffer that
             // moved on since (an IME commit, a keystroke) makes it meaningless.
             // Refuse explicitly rather than insert at a shifted offset or report
@@ -1339,6 +1488,7 @@ struct SourceEditorView: NSViewRepresentable {
                 return
             }
             let len = tv.textStorage?.length ?? 0
+            let base = lastKnownText
             if !edit.groupedEdits.isEmpty {
                 for e in edit.groupedEdits {
                     guard e.range.location >= 0, NSMaxRange(e.range) <= len else {
@@ -1347,45 +1497,50 @@ struct SourceEditorView: NSViewRepresentable {
                     }
                 }
                 let selection = parent.selection?.nsRange ?? NSRange(location: edit.nsRange.location, length: (edit.text as NSString).length)
-                applyLineEdits(edit.groupedEdits, to: tv, actionName: edit.actionName ?? "Change Environment", selection: selection, pushBinding: false)
-                awaitingEditDelivery = true
-                let s = lastKnownText
-                let onEditApplied = parent.onEditApplied
-                DispatchQueue.main.async { [weak self] in
-                    self?.awaitingEditDelivery = false
-                    onEditApplied(edit, s)
-                }
+                applyLineEdits(edit.groupedEdits, to: tv, actionName: edit.actionName ?? "Change Environment", selection: selection, pushBinding: false, marksStep: true)
+                deliver(edit, over: base)
                 return
             }
             guard ns.location >= 0, NSMaxRange(ns) <= len else {
                 refuse("range \(ns.location)..<\(NSMaxRange(ns)) is outside the buffer (\(tv.textStorage?.length ?? 0) UTF-16 units)")
                 return
             }
+            // The whole document again (the bridge's own copy): only what
+            // differs, or undoing it would lose the caret's place.
+            if len > 0, ns == NSRange(location: 0, length: len), let change = VersionHistory.edit(from: base, to: text) { (ns, text) = change }
             var applied = false
             do {
                 tv.breakUndoCoalescing() // preceding typing stays its own undo step
-                if tv.shouldChangeText(in: ns, replacementString: edit.text) {
+                // Undo and redo leave a caret: the text view's own undo selects
+                // what it puts back, for the next key to replace.
+                let completing = tv as? CompletingTextView
+                completing?.blockStepPending = true
+                completing?.blockStepSelection = edit.undoRestoresSelection ? tv.selectedRange() : nil
+                defer {
+                    completing?.blockStepPending = false
+                    completing?.blockStepSelection = nil
+                }
+                if tv.shouldChangeText(in: ns, replacementString: text) {
                     programmaticChanges += 1
-                    tv.textStorage?.replaceCharacters(in: ns, with: edit.text)
+                    let written = edit.written(over: base as NSString) // PendingEditCaret.swift
+                    tv.textStorage?.replaceCharacters(in: ns, with: text)
                     tv.didChangeText() // registers undo, fires textDidChange
-                    tv.undoManager?.setActionName(edit.actionName ?? "Insert Capture")
+                    tv.undoManager?.setActionName(edit.actionName ?? "Edit")
                     tv.breakUndoCoalescing() // following typing starts a new step
-                    let inserted = NSRange(location: ns.location, length: (edit.text as NSString).length)
-                    // With vim on, a selection is VISUAL mode, where `u` lowercases
-                    // it instead of undoing (#2718: Move to… rewrote
-                    // `\input{MyChapters/part}` and `u` made it `mychapters`). The
-                    // caret goes to the start of the edit; the find indicator
-                    // still shows what changed.
+                    // A caret after the new text, never a selection: the next key
+                    // replaced a whole inserted capture. The find indicator shows
+                    // what changed. With vim on, in NORMAL mode, the caret goes to
+                    // the start of the edit (#2718).
                     if let caret = edit.caretAfter {
                         let len = tv.textStorage?.length ?? 0
                         tv.setSelectedRange(NSRange(location: min(max(caret, 0), len), length: 0))
                     } else if (tv as? CompletingTextView)?.isVimActive == true {
-                        tv.setSelectedRange(NSRange(location: inserted.location, length: 0))
+                        tv.setSelectedRange(NSRange(location: written.location, length: 0))
                     } else {
-                        tv.setSelectedRange(inserted)
+                        tv.setSelectedRange(NSRange(location: NSMaxRange(written), length: 0))
                     }
-                    tv.scrollRangeToVisible(inserted)
-                    tv.showFindIndicator(for: inserted)
+                    tv.scrollRangeToVisible(written)
+                    tv.showFindIndicator(for: written)
                     if !tv.isHiddenOrHasHiddenAncestor { tv.window?.makeFirstResponder(tv) } // EditorVisibility.swift
                     programmaticChanges -= 1
                     applied = true
@@ -1397,15 +1552,59 @@ struct SourceEditorView: NSViewRepresentable {
             // The edit's own placeholder closer (`\textbf{|}`) overtypes like a hand-typed pair's.
             pendingClosers = edit.trackedCloser.map { $0 < (s as NSString).length ? [$0] : [] } ?? []
             refreshBraceHighlight(tv)
-            announceNow(text: s, range: tv.selectedRange(), prefix: "Inserted capture. ")
-            // The model is updated outside the SwiftUI view update; `editApplied`
-            // bumps the revision and reaches the bridge/ledger through
-            // `updateActiveText` exactly once.
+            announceNow(text: s, range: tv.selectedRange(), prefix: edit.actionName == ShellModel.PendingEdit.insertCapture ? "Inserted capture. " : "")
+            deliver(edit, over: base)
+        }
+
+        /// Tells the model of an applied edit, outside the SwiftUI view update;
+        /// `editApplied` bumps the revision and reaches the bridge/ledger
+        /// through `updateActiveText` exactly once. `base` is the text the
+        /// edit was made in.
+        /// Applies `plan`, which was made on the text in the view, now, as one
+        /// undo step. The view neither scrolls nor takes the keyboard. Nil when
+        /// done, else why not (`ShellModel.editOpenDocument`).
+        func apply(_ plan: ProjectSearch.FileEdits, actionName: String, move: FileMove? = nil) -> String? {
+            guard let tv = textView, let change = plan.grouped() else { return "there is nothing to change" }
+            let selection = tv.selectedRange()
+            let start = plan.caretAfter(selection.location), end = max(start, plan.caretAfter(NSMaxRange(selection)))
+            // Not part of what is being typed in Vim's insert mode.
+            if let completing = tv as? CompletingTextView, completing.isVimActive { completing.vim.closeInsertUndoGroup() }
+            pendingClosers = []
+            // The text view's own step would select everything from the first
+            // change to the last when undone, for the next key to replace.
+            tv.undoManager?.disableUndoRegistration()
+            applyLineEdits([.init(range: change.range, replacement: change.text)], to: tv, actionName: actionName,
+                           selection: NSRange(location: start, length: end - start))
+            tv.undoManager?.enableUndoRegistration()
+            guard lastKnownText.sameBytes(as: plan.applied()) else { return "the editor did not take the change" }
+            registerResetUndo(restoring: plan.text, places: .init(plan.edits), name: actionName, move: move, in: tv)
+            return nil
+        }
+
+        /// A move of the shown file, as a step after what was typed so far.
+        func register(_ move: FileMove) {
+            guard let tv = textView, tv.allowsUndo, let undo = tv.undoManager else { return }
+            if let completing = tv as? CompletingTextView, completing.isVimActive { completing.vim.closeInsertUndoGroup() }
+            tv.breakUndoCoalescing()
+            move.register(on: undo)
+        }
+
+        private func deliver(_ edit: ShellModel.PendingEdit, over base: String) {
             awaitingEditDelivery = true
-            let onEditApplied = parent.onEditApplied
-            DispatchQueue.main.async { [weak self] in
-                self?.awaitingEditDelivery = false
-                onEditApplied(edit, s)
+            let onEditApplied = parent.onEditApplied, onEditRefused = parent.onEditRefused, model = shownText
+            DispatchQueue.main.async { // keeps self until then: a closed editor's edit is delivered too
+                self.awaitingEditDelivery = false
+                // Until now the view kept its document (no update passes while
+                // awaiting), so `lastKnownText` is the edit plus any key typed
+                // since. The model must still hold the text before the edit,
+                // or that one (the key was sent). Any other text is newer (a
+                // reload), or the document was closed: it stands.
+                let current = model.wrappedValue
+                if current.sameBytes(as: base) || current.sameBytes(as: self.lastKnownText) {
+                    onEditApplied(edit, self.lastKnownText)
+                } else {
+                    onEditRefused(edit, "the document changed before the edit reached it")
+                }
             }
         }
 
@@ -1428,18 +1627,18 @@ struct SourceEditorView: NSViewRepresentable {
             deferredTimer?.invalidate()
             (tv as? CompletingTextView)?.folds.unfoldCovering(range) // Find / go-to-definition / diagnostics / preview reveal
             programmaticChanges += 1
-            // A jump with vim on lands in NORMAL mode at the range's start;
-            // the find indicator still shows the range (#2718: Next
-            // Diagnostic left `\ref{BadKey}` in VISUAL and `u` lowercased it).
-            let vimJump = !selection.selects && (tv as? CompletingTextView)?.isVimActive == true
-            tv.setSelectedRange(vimJump ? NSRange(location: range.location, length: 0) : range)
+            // A jump leaves a caret (a click on the page selected a letter,
+            // and the next key replaced it); the find indicator shows the range.
+            let vim = (tv as? CompletingTextView)?.isVimActive == true
+            let caret = min(max(selection.caret ?? range.location, 0), tv.textStorage?.length ?? 0)
+            tv.setSelectedRange(selection.selects || selection.restores && !vim ? range : NSRange(location: caret, length: 0))
             tv.scrollRangeToVisible(range) // scrolls only when the range is off screen
-            tv.showFindIndicator(for: range)
-            if !tv.isHiddenOrHasHiddenAncestor { tv.window?.makeFirstResponder(tv) } // EditorVisibility.swift
+            if let highlight = selection.highlight { tv.showFindIndicator(for: highlight) }
+            if !selection.keepsKeyboard, !tv.isHiddenOrHasHiddenAncestor { tv.window?.makeFirstResponder(tv) } // EditorVisibility.swift
             programmaticChanges -= 1
-            // Navigation ("Go to source", a panel row, the rotor) selects the
+            // Navigation ("Go to source", a panel row, the rotor) goes to the
             // diagnostic's span: the marks at its start are spoken on arrival.
-            announceNow(text: currentText(of: tv), range: range, prefix: "",
+            announceNow(text: currentText(of: tv), range: tv.selectedRange(), prefix: "",
                         suffix: matchSuffix(in: tv) + diagnosticSuffix(at: range.location))
         }
 

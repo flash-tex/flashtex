@@ -22,7 +22,8 @@ struct ProblemsPanel: View {
         // (ShellModel); `displayedDiagnostics` reads `result`, which every
         // reply replaces, and this panel's List re-laid out with each one.
         let problems = model.problems, diags = problems.diagnostics
-        let (errors, warnings, gaps) = problems.counts // made with the rows (ProblemsModel)
+        let summary = model.compileSummary // what the status bar and the preview say too
+        let (errors, warnings, gaps) = (summary.errors, summary.warnings, summary.gaps)
         VStack(spacing: 0) {
             HStack(spacing: DS.Space.m) {
                 Text("Problems").font(DS.Fonts.base.weight(.semibold)).foregroundStyle(DS.Colors.textPrimary)
@@ -40,10 +41,8 @@ struct ProblemsPanel: View {
                         .help("Commands, packages or environments FlashTeX does not implement yet — not mistakes in the source")
                         .accessibilityLabel("\(gaps) not implemented")
                 }
-                if diags.isEmpty { Text("none").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary) }
-                if let status = model.resultStatus, status != .ok {
-                    Text(status == .recovered ? "recovered: preview shown with provisional rendering" : "compile failed: the previous preview is kept")
-                        .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityWarning).lineLimit(1)
+                if summary.state == .failed, let line = summary.line {
+                    Text(line).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
                 }
                 Spacer()
                 // JetBrains-style quiet filter chips, not a stock segmented
@@ -63,12 +62,12 @@ struct ProblemsPanel: View {
             .frame(height: DS.Row.toolWindowHeader)
             .background(DS.Colors.surfacePrimary)
             if diags.isEmpty {
-                ContentUnavailableView {
-                    Label("No problems", systemImage: "checkmark.circle")
-                } description: {
-                    Text(model.resultStatus == nil ? "Compile results list their diagnostics here; the preview is never hidden by them." : "The last compile reported no diagnostics.")
+                nothingListed(summary)
+            } else if let hidden = problems.emptyFilterText(model.problemsSeverityFilter) {
+                quietLine("\(hidden.title). \(hidden.detail)") {
+                    InlineActionButton(title: "Show All") { model.problemsSeverityFilter = nil }
+                        .accessibilityIdentifier("problems.show-all")
                 }
-                .frame(maxWidth: .infinity, minHeight: DS.Layout.diagnosticsListMinHeight, maxHeight: .infinity)
             } else {
                 problemsList(problems)
             }
@@ -77,6 +76,34 @@ struct ProblemsPanel: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Problems")
         .accessibilityIdentifier(Self.identifier)
+    }
+
+    /// The panel without a row: only a finished compile says there are no problems.
+    @ViewBuilder
+    private func nothingListed(_ summary: CompileSummary) -> some View {
+        switch summary.state {
+        case .notCompiled:
+            quietLine("Not compiled yet. Press ⌘B to compile \(summary.mainFile).")
+        case .compiling:
+            quietLine("Compiling \(summary.mainFile)…")
+        case .succeeded:
+            quietLine("No problems")
+        case .failed:
+            quietLine("TeX stopped without naming a problem. Its log may say why.") {
+                InlineActionButton(title: "Open TeX Log") { model.engineV3.showTeXLog() }
+            }
+        }
+    }
+
+    /// What the panel says in place of rows: one line where the first row would be.
+    private func quietLine(_ text: String, @ViewBuilder action: () -> some View = { EmptyView() }) -> some View {
+        HStack(spacing: DS.Space.m) {
+            Text(text).font(DS.Fonts.base).foregroundStyle(DS.Colors.textSecondary)
+            action()
+        }
+        .frame(minHeight: DS.Row.problem)
+        .padding(.horizontal, DS.Space.l)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func problemsList(_ problems: ProblemsModel) -> some View {

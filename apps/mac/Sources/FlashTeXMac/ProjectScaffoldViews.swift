@@ -16,6 +16,7 @@ final class ProjectScaffoldState {
         case rename(path: String)
         case move(path: String)
         case delete(path: String)
+        case missingFile(MissingIncludeFix.QuickFix, places: [String], from: [String])
         var id: String {
             switch self {
             case .newProject: "new-project"
@@ -23,6 +24,7 @@ final class ProjectScaffoldState {
             case .rename(let p): "rename:" + p
             case .move(let p): "move:" + p
             case .delete(let p): "delete:" + p
+            case .missingFile(let fix, _, _): "missing:" + fix.path
             }
         }
     }
@@ -33,12 +35,26 @@ final class ProjectScaffoldState {
     var projectName = "Untitled"
     var template: ProjectTemplate = .articleWithSections
     var newFileName = ""
-    var insertReference = true
+    /// Where the caret was when New File… opened: in the main file, in its body.
+    private var caretInMainFile = false
+    private var caretInBody = false
+    /// The box in New File…: ticked where the line would work (`\input` in
+    /// the body, `\usepackage` above it) until the user says otherwise.
+    var insertReference: Bool {
+        get { insertChoice ?? (caretInMainFile && (NewFilePath.referenceCommand(for: newFilePath ?? "")?.hasPrefix("\\usepackage") == true) != caretInBody) }
+        set { insertChoice = newValue }
+    }
+    private var insertChoice: Bool?
+    private var newFilePath: String? { try? NewFilePath.resolve(newFileName).get() }
     var renameTo = ""
     /// Destination folder of the Move to… sheet (rooted; empty = the root).
     var moveTo = ""
+    /// The files that refer to the file being renamed or moved, as the sheet names them.
+    private(set) var references = ProjectDocuments.MoveReferences()
     /// Last refusal / outcome, shown in the sheet.
-    var note: String?
+    var note: String? { didSet { offersAnyway = false } }
+    /// The refusal was for captures that can't be read: Rename/Move Anyway leaves them behind.
+    private(set) var offersAnyway = false
 
     /// Chooses the project folder (an NSOpenPanel in the app; tests inject a URL).
     @ObservationIgnored var chooseFolder: () -> URL? = {
@@ -64,7 +80,9 @@ final class ProjectScaffoldState {
             ? "The folder already contains these template files. Replacing them overwrites their content; other files in the folder are left alone."
             : "\(open.joined(separator: ", ")) \(open.count == 1 ? "is" : "are") open in this window: replacing overwrites \(open.count == 1 ? "it" : "them") with the template. "
                 + "The current text is kept as a snapshot (File > Restore Unsaved Snapshot…). Other files in the folder are left alone."
-        alert.addButton(withTitle: "Replace")
+        let replace = alert.addButton(withTitle: "Replace")
+        replace.hasDestructiveAction = true
+        replace.keyEquivalent = "" // never the default: Return replaces nothing
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
     }
@@ -109,28 +127,77 @@ final class ProjectScaffoldState {
 
     init(model: ShellModel) { self.model = model }
 
-    func presentNewProject() { note = nil; sheet = .newProject }
+    func presentNewProject() {
+        note = nil
+        if folder == nil { folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first }
+        sheet = .newProject
+    }
 
     func presentNewFile() {
         guard model.project.projectRoot != nil else {
-            model.navigationNote = "Save the entry document first (⌘S): a new file needs a project folder to live in."
+            model.navigationNote = "Save this document first (⌘S). A new file goes in its folder."
             return
         }
         note = nil
         newFileName = ""
-        insertReference = model.activePath == model.project.entryPath
+        insertChoice = nil
+        caretInMainFile = model.activePath == model.project.entryPath
+        caretInBody = caretInMainFile && NewFilePath.isInBody(model.activeText, caretUTF16: model.caretUTF16)
         sheet = .newFile
     }
 
     func presentRename(_ path: String) {
         if let why = model.project.changeRefusal(for: path) { model.navigationNote = "Cannot rename \(path): \(why)"; return }
-        note = nil; renameTo = path; sheet = .rename(path: path)
+        note = nil; renameTo = path; references = model.project.references(to: path, changing: .name); sheet = .rename(path: path)
     }
 
     /// Move to… (the keyboard route to what dragging a row does; ProjectMove.swift).
-    func presentMove(_ path: String) {
+    func presentMove(_ path: String, intoFolder folder: String? = nil) {
         if let why = model.project.changeRefusal(for: path) { model.navigationNote = "Cannot move \(path): \(why)"; return }
-        note = nil; moveTo = MoveTarget.folder(of: path); sheet = .move(path: path)
+        note = nil; moveTo = folder ?? MoveTarget.folder(of: path)
+        references = model.project.references(to: path, changing: .folder)
+        sheet = .move(path: path)
+    }
+
+    /// A row dropped on another folder: moved at once when no other file
+    /// refers to it, else the Move to… sheet asks first and names the files
+    /// that would change.
+    func dropMove(_ path: String, intoFolder folder: String) async {
+        guard model.project.references(to: path, changing: .folder).isEmpty else { presentMove(path, intoFolder: folder); return }
+        let outcome = await model.project.moveDocument(path, intoFolder: folder, reviewed: .init())
+        if case .refused(let why) = outcome, model.project.unreadableCaptures { // the sheet has Move Anyway
+            presentMove(path, intoFolder: folder)
+            refused(why)
+            return
+        }
+        model.navigationNote = model.project.status
+    }
+
+    /// Tests give the window's own Undo (`ProjectDocuments.offerUndo`).
+    @ObservationIgnored var undoManager: UndoManager?
+
+    /// The tree's "missing, create" row: makes the file at once when the
+    /// project has no other of its name, else asks which one was meant.
+    func openMissingFile(_ argument: String, from: String) async {
+        if let root = model.project.projectRoot, let fix = MissingIncludeFix.quickFix(for: argument, from: from, projectRoot: root) {
+            let places = await Task.detached { MissingIncludeFix.places(for: fix, under: root) }.value
+            if !places.isEmpty {
+                // Every file that loads it, once each.
+                var files = [from]
+                for n in model.project.discoverClosure().missing where n.missingPath == fix.path && !files.contains(n.from) { files.append(n.from) }
+                note = nil
+                sheet = .missingFile(fix, places: places, from: files)
+                return
+            }
+        }
+        _ = await model.project.createMissingInclude(argument, from: from) // or says why it can't
+        model.navigationNote = model.project.status
+    }
+
+    func resolveMissingFile(_ fix: MissingIncludeFix.QuickFix, _ choice: MissingIncludeFix.Choice, in files: [String]) async {
+        sheet = nil
+        await model.project.resolveMissingInclude(fix, choice, in: files)
+        model.navigationNote = model.project.status
     }
 
     func presentDelete(_ path: String) {
@@ -221,18 +288,28 @@ final class ProjectScaffoldState {
         }
     }
 
-    func rename(_ path: String) async {
-        switch await model.project.renameDocument(path, to: renameTo) {
+    func rename(_ path: String, leavingCaptures: Bool = false) async {
+        switch await model.project.renameDocument(path, to: renameTo, reviewed: references, leavingCaptures: leavingCaptures) {
         case .renamed: sheet = nil; model.navigationNote = model.project.status
-        case .refused(let why): note = why
+        case .refused(let why):
+            refused(why)
+            references = model.project.references(to: path, changing: .name)
         }
     }
 
-    func move(_ path: String) async {
-        switch await model.project.moveDocument(path, intoFolder: moveTo) {
+    func move(_ path: String, leavingCaptures: Bool = false) async {
+        let outcome = await model.project.moveDocument(path, intoFolder: moveTo, reviewed: references, leavingCaptures: leavingCaptures)
+        switch outcome {
         case .moved: sheet = nil; model.navigationNote = model.project.status
-        case .refused(let why): note = why
+        case .refused(let why):
+            refused(why)
+            references = model.project.references(to: path, changing: .folder)
         }
+    }
+
+    private func refused(_ why: String) {
+        note = why
+        offersAnyway = model.project.unreadableCaptures
     }
 
     func delete(_ path: String) async {
@@ -269,6 +346,7 @@ struct ProjectScaffoldSheets: ViewModifier {
             case .rename(let path): RenameSheet(path: path)
             case .move(let path): MoveSheet(path: path)
             case .delete(let path): DeleteSheet(path: path)
+            case .missingFile(let fix, let places, let files): MissingFileSheet(fix: fix, places: places, files: files)
             }
         }
     }
@@ -294,7 +372,7 @@ struct NewProjectSheet: View {
                     Text("Folder")
                     HStack {
                         Text(state.folder?.path ?? "No folder chosen").lineLimit(1).truncationMode(.middle)
-                            .foregroundStyle(state.folder == nil ? .secondary : .primary)
+                            .foregroundStyle(state.folder == nil ? DS.Colors.textSecondary : DS.Colors.textPrimary)
                         Spacer()
                         Button("Choose…") { if let url = state.chooseFolder() { state.folder = url } }
                             .accessibilityIdentifier("project.new.folder")
@@ -304,26 +382,15 @@ struct NewProjectSheet: View {
                     Text("Name")
                     TextField("Project name", text: $state.projectName)
                         .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Project name")
                         .accessibilityIdentifier("project.new.name")
                 }
-                GridRow {
-                    Text("Template").gridColumnAlignment(.leading)
-                    Picker("Template", selection: $state.template) {
-                        // Each radio option speaks its name AND description:
-                        // the summary below the picker describes only the
-                        // selected template, so without this VoiceOver hears
-                        // just "Blank article" with no hint what it creates.
-                        ForEach(ProjectTemplate.allCases) { Text($0.title).tag($0).accessibilityLabel($0.accessibilityLabel) }
-                    }
-                    .pickerStyle(.radioGroup)
-                    .labelsHidden()
-                    .accessibilityIdentifier("project.new.template")
-                }
             }
-            Text(state.template.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TemplateChoice(template: $state.template)
+            Text(state.template.summary).font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
             if let folder = state.folder {
                 Text("Creates \(folder.appendingPathComponent(state.projectName.trimmingCharacters(in: .whitespacesAndNewlines)).path)/\(state.template.files(projectName: state.projectName).map(\.path).joined(separator: ", "))")
-                    .font(.caption2).foregroundStyle(.tertiary).lineLimit(2).truncationMode(.middle)
+                    .font(.caption2).foregroundStyle(DS.Colors.textTertiary).lineLimit(2).truncationMode(.middle)
             }
             if let note = state.note { Text(note).font(.callout).foregroundStyle(DS.Colors.severityWarning).fixedSize(horizontal: false, vertical: true) }
             HStack {
@@ -369,7 +436,7 @@ struct NewFileSheet: View {
         let resolved = NewFilePath.resolve(state.newFileName)
         VStack(alignment: .leading, spacing: DS.Space.l) {
             Text("New File").font(.title2.bold())
-            Text("In \(model.project.projectRoot?.path ?? "the project folder")").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            Text("In \(model.project.projectRoot?.path ?? "the project folder")").font(.caption).foregroundStyle(DS.Colors.textSecondary).lineLimit(1).truncationMode(.middle)
             TextField("Name (e.g. sections/results)", text: $state.newFileName)
                 .textFieldStyle(.roundedBorder)
                 .focused($nameFocused)
@@ -380,12 +447,14 @@ struct NewFileSheet: View {
                 // A `.sty`/`.cls` name gets the ltclass template (ProjectScaffold.swift `PackageTemplate`).
                 Text(PackageTemplate.kind(of: path) == nil ? "Creates \(path)"
                      : "Creates \(path) with a \(PackageTemplate.kind(of: path) == .package ? "package" : "class") template (\\NeedsTeXFormat, \\Provides…, \\ProcessOptions)")
-                    .font(.caption).foregroundStyle(.secondary)
-            case .failure(let f): Text(state.newFileName.isEmpty ? "A .tex, .sty or .cls name, subfolders allowed, inside the project folder." : f.text).font(.caption).foregroundStyle(state.newFileName.isEmpty ? Color.secondary : DS.Colors.severityWarning)
+                    .font(.caption).foregroundStyle(DS.Colors.textSecondary)
+            case .failure(let f): Text(state.newFileName.isEmpty ? "A .tex, .bib, .sty or .cls name, subfolders allowed, inside the project folder." : f.text).font(.caption).foregroundStyle(state.newFileName.isEmpty ? Color.secondary : DS.Colors.severityWarning)
             }
             // `\usepackage{…}` for a new package; nothing to insert for a class.
             if case .success(let path) = resolved, PackageTemplate.kind(of: path) == .documentClass {
-                Text("A class is named by the document's \\documentclass; nothing is inserted.").font(.caption).foregroundStyle(.secondary)
+                Text("A class is named by the document's \\documentclass; nothing is inserted.").font(.caption).foregroundStyle(DS.Colors.textSecondary)
+            } else if case .success(let path) = resolved, NewFilePath.isBibliography(path) {
+                Text("Name it in the document with \\bibliography or \\addbibresource; nothing is inserted.").font(.caption).foregroundStyle(DS.Colors.textSecondary)
             } else {
                 Toggle("Insert \({ if case .success(let p) = resolved, PackageTemplate.kind(of: p) == .package { return "\\usepackage{…}" } else { return "\\input{…}" } }()) at the caret in \(model.activePath)", isOn: $state.insertReference)
                     .accessibilityIdentifier("project.newfile.insert")
@@ -412,25 +481,28 @@ struct RenameSheet: View {
 
     var body: some View {
         @Bindable var state = model.scaffold
-        let resolved = NewFilePath.resolve(state.renameTo)
-        let references = ReferenceRewrite.plan(oldPath: path, newPath: (try? resolved.get()) ?? path, documents: model.documents)
+        let resolved = NewFilePath.resolve(state.renameTo, renaming: path)
         VStack(alignment: .leading, spacing: DS.Space.l) {
             Text("Rename \(path)").font(.title2.bold())
             TextField("New name", text: $state.renameTo)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("project.rename.name")
             switch resolved {
-            case .success(let p) where p == path: Text("Same name.").font(.caption).foregroundStyle(.secondary)
+            case .success(let p) where p == path: Text("Same name.").font(.caption).foregroundStyle(DS.Colors.textSecondary)
             case .success(let p):
-                let n = references.reduce(0) { $0 + $1.count }
-                Text("Moves the file to \(p)" + (n == 0 ? "; no open document references it." : "; rewrites \(n) \\input/\\include reference\(n == 1 ? "" : "s") in \(references.map(\.path).joined(separator: ", ")) (one undoable edit each)."))
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("Renames the file to \(p)" + state.references.sentence)
+                    .font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
             case .failure(let f): Text(f.text).font(.caption).foregroundStyle(DS.Colors.severityWarning)
             }
             if let note = state.note { Text(note).font(.callout).foregroundStyle(DS.Colors.severityWarning).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 Spacer()
                 Button("Cancel") { state.sheet = nil }.keyboardShortcut(.cancelAction)
+                if state.offersAnyway {
+                    Button("Rename Anyway") { Task { await state.rename(path, leavingCaptures: true) } }
+                        .help("Renames the file and leaves the captures in their folder")
+                        .accessibilityIdentifier("project.rename.anyway")
+                }
                 Button("Rename") { Task { await state.rename(path) } }
                     .keyboardShortcut(.defaultAction)
                     .disabled({ if case .success(let p) = resolved, p != path { false } else { true } }())
@@ -451,7 +523,6 @@ struct MoveSheet: View {
     var body: some View {
         @Bindable var state = model.scaffold
         let resolved = MoveTarget.resolve(path: path, intoFolder: state.moveTo)
-        let references = ReferenceRewrite.planMove(oldPath: path, newPath: (try? resolved.get()) ?? path, documents: model.documents)
         VStack(alignment: .leading, spacing: DS.Space.l) {
             Text("Move \(path)").font(.title2.bold())
             TextField("Folder (empty for the project root)", text: $state.moveTo)
@@ -460,19 +531,58 @@ struct MoveSheet: View {
                 .onSubmit { if case .success = resolved { Task { await state.move(path) } } }
             switch resolved {
             case .success(let p):
-                let n = references.reduce(0) { $0 + $1.count }
-                Text("Moves the file to \(p)" + (n == 0 ? "; no open document references it." : "; rewrites \(n) reference\(n == 1 ? "" : "s") in \(references.map(\.path).joined(separator: ", ")) (one undoable edit each).") + " Closed documents of the include tree are rewritten on disk.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("Moves the file to \(p)" + state.references.sentence(undoneTogether: true))
+                    .font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
             case .failure(let f): Text(f.text).font(.caption).foregroundStyle(DS.Colors.severityWarning)
             }
             if let note = state.note { Text(note).font(.callout).foregroundStyle(DS.Colors.severityWarning).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 Spacer()
                 Button("Cancel") { state.sheet = nil }.keyboardShortcut(.cancelAction)
+                if state.offersAnyway {
+                    Button("Move Anyway") { Task { await state.move(path, leavingCaptures: true) } }
+                        .help("Moves the file and leaves the captures in their folder")
+                        .accessibilityIdentifier("project.move.anyway")
+                }
                 Button("Move") { Task { await state.move(path) } }
                     .keyboardShortcut(.defaultAction)
                     .disabled({ if case .success = resolved { false } else { true } }())
                     .accessibilityIdentifier("project.move.apply")
+            }
+        }
+        .padding(DS.Space.xl)
+        .frame(width: DS.Layout.settingsWidth)
+    }
+}
+
+/// Which file a missing `\input` meant: one of that name elsewhere, or a new one.
+struct MissingFileSheet: View {
+    @Environment(ShellModel.self) var model
+    let fix: MissingIncludeFix.QuickFix
+    let places: [String]
+    /// The files whose references "Use" changes.
+    let files: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DS.Space.l) {
+            Text("\(fix.path) is missing").font(.title2.bold())
+            Text("Use changes the reference in \(files.joined(separator: ", ")) and leaves the file where it is.")
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: DS.Space.m) {
+                    ForEach(places, id: \.self) { place in
+                        let choice = MissingIncludeFix.Choice.use(place)
+                        InlineActionButton(title: choice.title) { Task { await model.scaffold.resolveMissingFile(fix, choice, in: files) } }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button(MissingIncludeFix.Choice.create(fix.path).title) { Task { await model.scaffold.resolveMissingFile(fix, .create(fix.path), in: files) } }
+                    .accessibilityIdentifier("project.missing.create")
+                Spacer()
+                Button("Cancel") { model.scaffold.sheet = nil }.keyboardShortcut(.cancelAction)
             }
         }
         .padding(DS.Space.xl)
@@ -494,8 +604,7 @@ struct DeleteSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel") { state.sheet = nil }.keyboardShortcut(.cancelAction)
-                Button("Move to Trash") { Task { await state.delete(path) } }
-                    .keyboardShortcut(.defaultAction)
+                Button("Move to Trash", role: .destructive) { Task { await state.delete(path) } } // never the default: Return deletes nothing
                     .accessibilityIdentifier("project.delete.apply")
             }
         }

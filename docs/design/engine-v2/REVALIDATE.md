@@ -57,9 +57,10 @@ comparison has two parts.
      eqtb, so every control sequence l3 defines as it goes (`\__file_seen_...`, `\l__file_*`) is
      compared, along with every macro, register, box and token list.
 
-   One difference from convergence: where `same_words` accepts the new run's extra shipped
-   characters (`char_or`, which a jump ORs into the old states), the comparison fails instead. The
-   old states after P1 are kept as they are.
+   One difference from convergence: where `same_words` finds characters only one of the two runs
+   has shipped (`marks::Changed`, which a jump carries into the old states), the comparison fails
+   instead. The old states after P1 are kept as they are, with their journal of used characters, so
+   the two runs must also have used the same characters between P0 and P1.
 
 If both parts are equal, the run is abandoned (`Globals::reattach_pending`, the pending branch
 back in place) and the compile restarts at **P2**, exactly as an ordinary restart there would
@@ -304,3 +305,59 @@ revalidated).
 
 **Outside a host session** (`FLASHTEX_BOXMEMO=on` on the command line, a developer mode) nothing
 redoes the run. Such a read after a replay still differs from a run with BOX-MEMO off.
+
+## 9. Revision 5: the first key far from the last one (lane INF-FIRST, 2026-12-26)
+
+The first key typed at a place in *Infinite Descent* (592 pages) that nothing was typed near
+before restarted up to 17 pages before its own page. A checkpoint near the edit was there each
+time: the revalidation that would have let the run restart from it failed, for two reasons that
+were not differences between the runs.
+
+- **P0 a page before the read's page.** Far from the retention cursor one page checkpoint in
+  `far` = 2 is kept (DESIGN.md §5.2), so for one parity P0 lies a page before the page whose
+  shipout precedes the read of the chapter's size. A read point "after page *n*" (§6.2) comes
+  after page *n*'s own shipout; the probe gave up at that shipout ("past the old run's read
+  point"). It now waits for the read point through page *n* and gives up at page *n* + 1.
+- **`link(hold_head)`.** Like `link(temp_head)` it is dead between two commands and was still
+  walked as a list of nodes. After a page it most often points at the last template of the
+  running head's alignment (`fire_up` nulls it, the output routine's `\halign` sets it): token
+  cells, whose source positions in the display list's side table are what the memory held before
+  (tokens are given none). The states were the same and the comparison failed with "a node's
+  source position differs". `iso.rs` (`roots`) gives, use by use, why nothing reads it before
+  writing it. The convergence test shares the comparison, so it converges sooner too.
+
+With only those two, P0 stayed a page early for one parity, and every key in such a chapter
+typeset that page before the comparison (on the ×2 book's modular-arithmetic chapter 572 M
+instructions a key instead of 316 M; before, the failed first key had left checkpoints there).
+Retention (`thin`) now keeps the page checkpoint just before each read point, as it keeps the
+read point: the two are used together. It does not depend on the parity any more.
+
+Tests: `a_far_revalidation_starts_at_the_page_before_the_read` (both parities) and
+`a_running_heads_template_on_a_scratch_head_does_not_hold_convergence`.
+
+## 10. The comparison after the run (lane INF-STEADY, 2026-12-26)
+
+On a book whose chapters are read with `\include`, every keystroke made the comparison of §2
+before it restarted near the edit: a restore to P0, the window to P1, the comparison and the old
+run back, all before the edited page. Typing in one place makes the same comparison with the same
+answer each time.
+
+**The rule.** When the last keystroke's comparison held for the same P0 and P1, the next one
+restarts at P2 at once, sends the edited page, and makes the comparison when its first pass is
+complete, before the compile is reported done (`Session::owed`, `compare_owed`). It does so only
+where all of these hold (`Session::trusts`); otherwise the comparison comes first, as before:
+
+- P1 is a read point (§6.2) with no page between P0 and P1, so no shipped page is in question;
+- the edit changes no file's line count (§7 takes the window's lines from the comparison);
+- the window read no file that this pass takes as an earlier run read it;
+- no other window's comparison is still owed.
+
+**When it fails.** The size or the date shows after all. The pages from P0 on are made again by a
+pass that restarts there, before the compile is done, so the finished compile is still a scratch
+run's. The edited page may have been sent once from the old state by then, and is sent again. The
+next keystroke compares first.
+
+**A stopped run.** What it owes stays owed while the run is kept, and is dropped with a run that
+is abandoned.
+
+Test: `a_comparison_after_the_run_finds_a_size_that_shows_after_all`.

@@ -316,18 +316,49 @@ enum NewFilePath {
         }
     }
 
-    /// `raw` normalized to a rooted `.tex` path — or a `.sty`/`.cls` path
-    /// when the name says so (a package or class file gets its template,
-    /// `PackageTemplate`); any other extension is completed with `.tex`.
+    /// `raw` normalized to a rooted `.tex` path — or a `.bib`, `.sty` or
+    /// `.cls` path when the name says so (a package or class file gets its
+    /// template, `PackageTemplate`); any other extension is completed with `.tex`.
     static func resolve(_ raw: String) -> Result<String, Failure> {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let path: String
         do { path = try ProjectIncludes.normalize(trimmed) }
         catch { return .failure(.invalid("\(error)")) }
-        let withExt = path.hasSuffix(".tex") || PackageTemplate.kind(of: path) != nil ? path : path + ".tex"
+        let withExt = path.hasSuffix(".tex") || isBibliography(path) || PackageTemplate.kind(of: path) != nil ? path : path + ".tex"
         if withExt == ProjectTemplate.entryPath { return .failure(.isEntry) }
-        if withExt.split(separator: "/").last.map({ $0 == ".tex" || $0 == ".sty" || $0 == ".cls" }) ?? true { return .failure(.invalid("empty file name")) }
+        if withExt.split(separator: "/").last.map({ [".tex", ".bib", ".sty", ".cls"].contains($0) }) ?? true { return .failure(.invalid("empty file name")) }
         return .success(withExt)
+    }
+
+    static func isBibliography(_ path: String) -> Bool { (path as NSString).pathExtension.lowercased() == "bib" }
+
+    /// Whether a line added at `caret` lands in the body of a main file:
+    /// after its `\begin{document}`, before `\end{document}`. The first of
+    /// each that is not in a comment counts, as TeX reads them.
+    static func isInBody(_ text: String, caretUTF16 caret: Int) -> Bool {
+        let ns = text as NSString
+        func position(of command: String) -> NSRange {
+            ns.range(of: "(?m)^(?:[^%\\n\\\\]|\\\\[^\\n])*?\\\\\(command)\\s*\\{document\\}", options: .regularExpression)
+        }
+        let begin = position(of: "begin")
+        guard begin.location != NSNotFound, caret >= NSMaxRange(begin) else { return false }
+        let end = position(of: "end")
+        return end.location == NSNotFound || caret <= NSMaxRange(end) - ("\\end{document}" as NSString).length
+    }
+
+    /// The path `raw` gives the file at `old`: a name typed without an
+    /// extension keeps the file's own; one typed with another is used as it
+    /// is. Only letters count as an extension, so `chapter.2` has none.
+    static func resolve(_ raw: String, renaming old: String) -> Result<String, Failure> {
+        let path: String
+        do { path = try ProjectIncludes.normalize(raw.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        catch { return .failure(.invalid("\(error)")) }
+        let name = (path as NSString).lastPathComponent
+        let typed = (name as NSString).pathExtension, own = (old as NSString).pathExtension
+        if name.hasPrefix("."), typed.isEmpty { return .failure(.invalid("empty file name")) } // ".bib"
+        let hasExtension = !typed.isEmpty && typed.allSatisfy(\.isLetter)
+        let withExt = hasExtension || own.isEmpty ? path : path + "." + own
+        return withExt == ProjectTemplate.entryPath ? .failure(.isEntry) : .success(withExt)
     }
 
     /// The `\input` argument for a rooted `.tex` path (`sections/a.tex` → `sections/a`).
@@ -339,8 +370,9 @@ enum NewFilePath {
     /// it: `\input{sections/a}` for a `.tex` file, `\usepackage{mystyle}`
     /// for a `.sty` (the compiler resolves it by name next to the entry),
     /// nil for a `.cls` — a class is named by `\documentclass`, which the
-    /// document already has.
+    /// document already has — and for a `.bib`, which `\input` cannot read.
     static func referenceCommand(for path: String, kind: ProjectIncludes.Kind = .input) -> String? {
+        if isBibliography(path) { return nil }
         switch PackageTemplate.kind(of: path) {
         case .package: return "\\usepackage{\(PackageTemplate.name(of: path))}"
         case .documentClass: return nil
@@ -455,7 +487,10 @@ enum MissingIncludeFix {
     static let prefix = "included file not found: looked for '"
 
     /// The requested name, or nil when `message` is not that diagnostic.
-    static func requested(from message: String) -> String? {
+    static func requested(from shown: String) -> String? {
+        // Best effort adds its note to a message (EngineV3ErrorPolicy.swift).
+        let note = EngineV3ErrorPolicy.recoveredNote(engine: "") + ")" // whichever engine it names
+        let message = shown.hasSuffix(note) ? shown.range(of: " (", options: .backwards).map { String(shown[..<$0.lowerBound]) } ?? shown : shown
         // TeX's wording under the engine-v3 preview (`latex/file-not-found`):
         // LaTeX Error: File `chap.tex' not found.
         if let file = ProjectPackagesState.texMissingFile(in: message) {
@@ -484,10 +519,57 @@ enum MissingIncludeFix {
     /// compiler's missing-include error, the name is rooted, the file does
     /// not exist under `projectRoot`, and the diagnostic names its source.
     static func quickFix(for d: RuntimeV1.Diagnostic, projectRoot: URL?) -> QuickFix? {
-        guard let root = projectRoot, let argument = requested(from: d.message), let path = path(for: argument),
+        guard let argument = requested(from: d.message) else { return nil }
+        return quickFix(for: argument, from: d.source?.path ?? ProjectTemplate.entryPath, projectRoot: projectRoot)
+    }
+
+    /// The same for `\input{argument}` in the file `from`.
+    static func quickFix(for argument: String, from: String, projectRoot: URL?) -> QuickFix? {
+        guard let root = projectRoot, let path = path(for: argument),
               case .file(let url) = ProjectDocuments.rootedFile(path, under: root),
               !FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return QuickFix(argument: argument, path: path, from: d.source?.path ?? ProjectTemplate.entryPath)
+        return QuickFix(argument: argument, path: path, from: from)
+    }
+
+    /// What to offer for a missing file, in order: a file of that name that
+    /// is elsewhere in the project (moved, or its move undone in the text
+    /// only), then a new one.
+    enum Choice: Equatable, Hashable {
+        case use(String)
+        case create(String)
+
+        var title: String {
+            switch self {
+            case .use(let path): "Use \(path)"
+            case .create(let path): "Create \(path)"
+            }
+        }
+    }
+
+    static func choices(for fix: QuickFix, places: [String]) -> [Choice] {
+        places.map(Choice.use) + [.create(fix.path)]
+    }
+
+    /// The other files of the project with the missing file's name, in path
+    /// order. Reads folders, at most `visitLimit` entries: call it off the main thread.
+    static func places(for fix: QuickFix, under root: URL, visitLimit: Int = 20_000) -> [String] {
+        let name = (fix.path as NSString).lastPathComponent
+        let base = root.resolvingSymlinksInPath().path
+        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey],
+                                                          options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
+        var found: [String] = [], visited = 0
+        for case let url as URL in walker {
+            visited += 1
+            if visited > visitLimit { break }
+            let full = url.resolvingSymlinksInPath().path
+            guard full.hasPrefix(base + "/") else { continue }
+            let path = String(full.dropFirst(base.count + 1))
+            if ProjectSearchSources.skippedTopFolders.contains(path) { walker.skipDescendants(); continue }
+            guard url.lastPathComponent == name, path != fix.path, path != fix.from,
+                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+            found.append(path)
+        }
+        return found.sorted()
     }
 
     /// The rooted `.tex` file "Create …" would write for `argument`
@@ -554,7 +636,11 @@ extension ProjectDocuments {
     }
 
     /// The rooted URL a new member would be written to, or why not.
-    struct Refusal: Error, Equatable { var why: String }
+    struct Refusal: Error, Equatable {
+        var why: String
+        /// Only captures that cannot be read are in the way: the user may go on without them.
+        var unreadableCaptures = false
+    }
 
     /// Also the destination check of a move (ProjectMove.swift).
     func newFileURL(_ path: String) -> Result<URL, Refusal> {
@@ -595,7 +681,7 @@ extension ProjectDocuments {
         if FileManager.default.fileExists(atPath: url.path) { return noteCreate(.refused("cannot create \(path): it already exists (open it instead)")) }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try text.write(to: url, atomically: true, encoding: .utf8)
+            try Data(text.utf8).write(to: url, options: .withoutOverwriting) // a file made since the check above stays
         } catch {
             return noteCreate(.refused("cannot create \(path): \(error.localizedDescription)"))
         }
@@ -662,6 +748,46 @@ extension ProjectDocuments {
         return outcome
     }
 
+    /// Makes the choice for a missing file and says what happened (`status`).
+    /// `documents`: the files whose references change (`fix.from` when nil).
+    func resolveMissingInclude(_ fix: MissingIncludeFix.QuickFix, _ choice: MissingIncludeFix.Choice, in documents: [String]? = nil) async {
+        switch choice {
+        case .create: _ = await createMissingInclude(fix.argument, from: fix.from)
+        case .use(let place): await pointReferences(from: documents ?? [fix.from], to: place, insteadOf: fix.path)
+        }
+    }
+
+    /// Changes the references in `documents` to the missing file `path` so
+    /// they name `place`: one undoable edit each. No file is made or moved.
+    private func pointReferences(from documents: [String], to place: String, insteadOf path: String) async {
+        var changed: [String] = [], refused: [String] = []
+        for document in documents {
+            if let why = await pointReferences(in: document, to: place, insteadOf: path) {
+                refused.append("\(document) still refers to \(path): \(why)")
+            } else {
+                changed.append(document)
+            }
+        }
+        if !changed.isEmpty {
+            refused.insert("\(changed.joined(separator: ", ")) now refer\(changed.count == 1 ? "s" : "") to \(place) (⌘Z there undoes it)", at: 0)
+        }
+        noteStatus(refused.joined(separator: "; "))
+        guard !changed.isEmpty else { return }
+        if model.engineV3Enabled { model.engineV3.compileNow(model: model, reason: "files") }
+    }
+
+    /// Nil when done, else why not.
+    private func pointReferences(in document: String, to place: String, insteadOf path: String) async -> String? {
+        guard let root = projectRoot, case .file(let url) = Self.rootedFile(place, under: root),
+              FileManager.default.fileExists(atPath: url.path) else { return "\(place) is no longer there" }
+        // Opened, so that the edit can be undone.
+        if !isOpen(document), case .refused(let why) = await openDocument(document) { return why }
+        let open = model.documents.filter { $0.path == document }
+        guard let edit = ReferenceRewrite.planMove(oldPath: path, newPath: place, documents: open).first,
+              let plan = edit.fileEdits(in: open, at: document) else { return "the reference is no longer in the text" }
+        return model.editOpenDocument(plan, actionName: "Update Reference")
+    }
+
     // MARK: rename / delete
 
     enum RenameOutcome: Equatable {
@@ -679,51 +805,24 @@ extension ProjectDocuments {
         return nil
     }
 
-    /// Rename…: moves the file, retargets the open member, and posts one
-    /// undoable `\input`/`\include` rewrite per open document that
-    /// references it (the active document first; the others after the
-    /// editor has applied the previous one). Refused when the member is
-    /// open with unsaved edits, when the destination exists, or when any
-    /// referencing document has unsaved edits of its own (`ReferenceRewrite`
-    /// edits its buffer, so its baseline must be its file).
-    func renameDocument(_ path: String, to rawNewPath: String) async -> RenameOutcome {
+    /// Rename…: the file and every reference to it, by Move's route
+    /// (`relocate`, ProjectMove.swift): open documents get one undoable edit
+    /// each, closed ones of the include tree are rewritten on disk, and a
+    /// rename that cannot finish changes nothing. `reviewed`: the files the
+    /// user was shown.
+    func renameDocument(_ path: String, to rawNewPath: String, reviewed: MoveReferences? = nil, leavingCaptures: Bool = false) async -> RenameOutcome {
+        unreadableCaptures = false
         if let why = changeRefusal(for: path) { return noteRename(.refused("cannot rename \(path): \(why)")) }
-        guard isOpen(path) || projectRoot != nil else { return noteRename(.refused("cannot rename \(path): no project root")) }
         let newPath: String
-        switch NewFilePath.resolve(rawNewPath) {
+        switch NewFilePath.resolve(rawNewPath, renaming: path) {
         case .success(let p): newPath = p
         case .failure(let f): return noteRename(.refused("cannot rename \(path): \(f.text)"))
         }
         if newPath == path { return noteRename(.refused("cannot rename \(path): same name")) }
-        if isOpen(newPath) { return noteRename(.refused("cannot rename \(path): \(newPath) is open")) }
-        guard let root = projectRoot else { return noteRename(.refused("cannot rename \(path): no project root")) }
-        let from: URL, to: URL
-        switch (Self.rootedFile(path, under: root), newFileURL(newPath)) {
-        case (.file(let f), .success(let t)): from = f; to = t
-        case (.refused(let why), _): return noteRename(.refused("cannot rename \(path): \(why)"))
-        case (_, .failure(let r)): return noteRename(.refused("cannot rename \(path): \(r.why)"))
+        switch await relocate(path, to: newPath, reviewed: reviewed, leavingCaptures: leavingCaptures) {
+        case .success(let r): return noteRename(.renamed(from: path, to: newPath, references: r.count), r)
+        case .failure(let refusal): return noteRename(.refused("cannot rename \(path): \(refusal.why)"))
         }
-        guard FileManager.default.fileExists(atPath: from.path) else { return noteRename(.refused("cannot rename \(path): no such file under the project root")) }
-        if FileManager.default.fileExists(atPath: to.path) { return noteRename(.refused("cannot rename \(path): \(newPath) already exists")) }
-        let edits = ReferenceRewrite.plan(oldPath: path, newPath: newPath, documents: model.documents)
-        if let dirty = edits.first(where: { $0.path != entryPath && isDirty($0.path) }) ?? edits.first(where: { $0.path == entryPath && isDirty($0.path) }) {
-            return noteRename(.refused("cannot rename \(path): \(dirty.path) references it and has unsaved edits; save it first"))
-        }
-        if model.pendingEdit != nil { return noteRename(.refused("cannot rename \(path): an edit is still pending in the editor")) }
-        do {
-            try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try FileManager.default.moveItem(at: from, to: to)
-        } catch {
-            return noteRename(.refused("cannot rename \(path): \(error.localizedDescription)"))
-        }
-        // The open member follows its file (same text, same baseline).
-        if let i = model.documents.firstIndex(where: { $0.path == path }) {
-            model.documents[i].path = newPath
-            if model.activePath == path { model.activePath = newPath }
-            retarget(path, to: newPath)
-        }
-        applyReferenceEdits(edits)
-        return noteRename(.renamed(from: path, to: newPath, references: edits.reduce(0) { $0 + $1.count }))
     }
 
     enum DeleteOutcome: Equatable {
@@ -748,45 +847,6 @@ extension ProjectDocuments {
         return noteDelete(.trashed(path: path))
     }
 
-    // MARK: reviewed edits, one document at a time
-
-    /// Posts `edits` to the editor one document at a time: the first one
-    /// after switching to its document, the next after the editor reports
-    /// the previous one applied (or refused — then the rest are dropped and
-    /// the status says which document still holds the old reference).
-    func applyReferenceEdits(_ edits: [ReferenceRewrite.DocumentEdit]) {
-        // The active document first, so the visible buffer changes at once.
-        let ordered = edits.sorted { a, _ in a.path == model.activePath }
-        applyNext(ordered)
-    }
-
-    private func applyNext(_ edits: [ReferenceRewrite.DocumentEdit]) {
-        guard let edit = edits.first else { return }
-        let rest = Array(edits.dropFirst())
-        if model.activePath != edit.path {
-            if case .refused(let why) = switchDocument(to: edit.path) {
-                noteStatus("reference rewrite in \(edit.path) not applied: \(why)"); return
-            }
-            // The editor swaps its text on the next view update; post the edit after it.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-                MainActor.assumeIsolated { self?.postReferenceEdit(edit, then: rest) }
-            }
-            return
-        }
-        postReferenceEdit(edit, then: rest)
-    }
-
-    private func postReferenceEdit(_ edit: ReferenceRewrite.DocumentEdit, then rest: [ReferenceRewrite.DocumentEdit]) {
-        guard let doc = model.documents.first(where: { $0.path == edit.path }),
-              let r = doc.text.rangeOfUTF8(start: edit.byteRange.lowerBound, end: edit.byteRange.upperBound),
-              String(doc.text[r]).sameBytes(as: edit.before) else {
-            noteStatus("reference rewrite in \(edit.path) not applied: the text changed"); return
-        }
-        model.pendingEdit = .init(path: edit.path, nsRange: NSRange(r, in: doc.text), text: edit.text,
-                                  token: model.nextEditToken(), revision: model.editorRevision)
-        if !rest.isEmpty { afterPendingEdit { [weak self] in self?.applyNext(rest) } }
-    }
-
     /// Runs `action` once the editor has consumed the current `pendingEdit`
     /// (applied or refused). Observation-based, so no polling.
     func afterPendingEdit(_ action: @escaping @MainActor () -> Void) {
@@ -807,9 +867,9 @@ extension ProjectDocuments {
         return o
     }
 
-    private func noteRename(_ o: RenameOutcome) -> RenameOutcome {
+    private func noteRename(_ o: RenameOutcome, _ done: Relocated = .init()) -> RenameOutcome {
         switch o {
-        case .renamed(let f, let t, let n): noteStatus("renamed \(f) to \(t)" + (n == 0 ? "" : "; \(n) reference\(n == 1 ? "" : "s") rewritten (undo with ⌘Z)"))
+        case .renamed(let f, let t, _): noteStatus("renamed \(f) to \(t)" + done.summary)
         case .refused(let why): noteStatus(why)
         }
         return o
