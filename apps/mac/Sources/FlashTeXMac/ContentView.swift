@@ -473,9 +473,10 @@ struct PreviewHUD: View {
         .overlay(RoundedRectangle(cornerRadius: DS.Radius.panel).strokeBorder(DS.Colors.componentBorder, lineWidth: DS.Size.hairline))
         .shadow(color: .black.opacity(DS.Preview.hudShadowOpacity), radius: DS.Preview.pageShadowRadius)
         .padding(DS.Space.l)
-        .opacity(visible ? 1 : 0)
+        // Only the opacity is animated: with the spinner's space animated too,
+        // every frame of the fade is a layout on the main thread, at each key.
+        .animation(DS.Motion.quick) { $0.opacity(visible ? 1 : 0) }
         .allowsHitTesting(visible)
-        .animation(DS.Motion.quick, value: visible)
         .accessibilityHidden(!visible)
         // The linger timer is a real pending Task for as long as it runs;
         // under XCTest that outlives the surface being captured and makes
