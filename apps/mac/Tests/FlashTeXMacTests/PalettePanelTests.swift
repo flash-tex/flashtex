@@ -97,6 +97,20 @@ final class PalettePanelTests: XCTestCase {
         XCTAssertEqual(pressed, 1)
     }
 
+    func testEveryTextFileOfTheFolderIsListedOnce() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("palette-files-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("notes"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["main.tex", "refs.bib", "notes/todo.txt", "plot.png"] { try "x".write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        let files = ProjectFolderFiles()
+        files.follow(root)
+        await files.settled()
+        let open = PaletteEntry(id: "file:main.tex", title: "main.tex", context: "open", payload: .file(path: "main.tex", open: true, from: nil))
+        let rows = CommandPalette.folderEntries(files.items.map(\.path), besides: [open])
+        XCTAssertEqual(Set(rows.map(\.title)), ["refs.bib", "notes/todo.txt"], "not the open file again, nor a figure")
+        XCTAssertEqual(rows.first?.payload, .file(path: rows[0].title, open: false, from: nil))
+    }
+
     func testCitationsAreListedAndOpenTheirEntry() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("palette-cites-\(UUID().uuidString)")

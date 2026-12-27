@@ -343,10 +343,15 @@ struct CommandPalette: View {
                 outlines = all
                 keepSelection()
             }
-            Task { @MainActor in
-                citations = await Self.citationEntries(model.bibliographySources(), indexed: model.completionMetadata?.citations ?? [])
-                keepSelection()
-            }
+            model.folderFiles.follow(model.project.projectRoot) // ProjectFolderFiles.swift
+        }
+        .task(id: model.folderFiles.items.count) {
+            var sources = model.bibliographySources()
+            sources.declaredPaths += model.folderFiles.items.map(\.path).filter(BibScanner.isBibliographyPath)
+            let found = await Self.citationEntries(sources, indexed: model.completionMetadata?.citations ?? [])
+            guard !Task.isCancelled else { return }
+            citations = found
+            keepSelection()
         }
         .onChange(of: query) { _, _ in selected = filteredEntries().first?.id }
         .onChange(of: scope) { _, _ in selected = filteredEntries().first?.id }
@@ -359,6 +364,14 @@ struct CommandPalette: View {
     }
 
     // MARK: entries
+
+    /// The project folder's other files the editor can show.
+    static func folderEntries(_ paths: [String], besides listed: [PaletteEntry]) -> [PaletteEntry] {
+        let known = Set(listed.map(\.title))
+        return paths.filter { !known.contains($0) && !ProjectFolderFiles.opensElsewhere($0) }.map {
+            PaletteEntry(id: "folder:\($0)", title: $0, context: "not open", payload: .file(path: $0, open: false, from: nil))
+        }
+    }
 
     /// Every entry of the project's `.bib` files, every `\bibitem` of its
     /// open documents, then what only the project index knows.
@@ -423,6 +436,7 @@ struct CommandPalette: View {
                                         context: "included from \(n.from) — not open",
                                         payload: .file(path: name, open: false, from: n.from)))
             }
+            out += Self.folderEntries(model.folderFiles.items.map(\.path), besides: out)
         }
         out += Self.outlineEntries(outlines, activePath: model.activePath, scope: scope)
         if scope == .all || scope == .citations {
