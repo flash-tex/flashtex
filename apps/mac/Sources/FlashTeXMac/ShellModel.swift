@@ -303,7 +303,7 @@ final class ShellModel {
     /// document" or "N open documents" and rescans when a document opens or
     /// closes, without reading `documents` (a keystroke reassigns it).
     private(set) var documentCount = 0
-    /// `project.entryPath`, change-only, for File > Move To…'s enabled state:
+    /// `project.entryPath`, change-only, for File > Rename… and Move To…'s enabled state:
     /// `entryPath` reads `documents`, so the App scene (every menu) was
     /// re-evaluated on every keystroke (P5-KEYSTROKE-MAIN).
     private(set) var menuEntryPath = "main.tex"

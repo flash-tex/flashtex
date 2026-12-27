@@ -794,15 +794,52 @@ struct DiagnosticHelpFixSlot: View {
     }
 }
 
-/// "Create chapter.tex" for an `\include` of a missing file (ProjectScaffold.swift).
+/// For an `\include` of a missing file (ProjectScaffold.swift): "Use …" for
+/// each file of that name elsewhere in the project, then "Create chapter.tex".
 struct MissingIncludeFixButton: View {
     @Environment(ShellModel.self) private var model
     let diagnostic: RuntimeV1.Diagnostic
+    /// Nil until the project's folders have been read: Create alone would
+    /// invite a second, empty copy of a file that was moved.
+    @State private var choices: [MissingIncludeFix.Choice]?
 
     var body: some View {
-        if let fix = MissingIncludeFix.quickFix(for: diagnostic, projectRoot: model.project.projectRoot) {
-            InlineActionButton(title: "Create \(fix.path)") { Task { _ = await model.project.createMissingInclude(fix.argument, from: fix.from); model.navigationNote = model.project.status } }
-                .help("Create the empty file \(fix.path) under the project root and open it as included from \(fix.from)")
+        if let root = model.project.projectRoot, let fix = MissingIncludeFix.quickFix(for: diagnostic, projectRoot: root) {
+            HStack(spacing: DS.Space.m) {
+                let shown = choices ?? []
+                let uses = shown.filter { if case .use = $0 { true } else { false } }
+                if uses.count > 1 {
+                    Menu("\(uses.count) files with this name") { ForEach(uses, id: \.self) { button($0, fix) } }
+                        .menuStyle(.borderlessButton).fixedSize()
+                        .font(DS.Fonts.secondary)
+                } else {
+                    ForEach(uses, id: \.self) { link($0, fix) }
+                }
+                ForEach(shown.filter { !uses.contains($0) }, id: \.self) { link($0, fix) }
+            }
+            .task(id: diagnostic) {
+                let places = await Task.detached { MissingIncludeFix.places(for: fix, under: root) }.value
+                if !Task.isCancelled { choices = MissingIncludeFix.choices(for: fix, places: places) }
+            }
+        }
+    }
+
+    private func link(_ choice: MissingIncludeFix.Choice, _ fix: MissingIncludeFix.QuickFix) -> some View {
+        InlineActionButton(title: choice.title) { make(choice, fix) }.help(help(choice, fix))
+    }
+
+    private func button(_ choice: MissingIncludeFix.Choice, _ fix: MissingIncludeFix.QuickFix) -> some View {
+        Button(choice.title) { make(choice, fix) }.help(help(choice, fix))
+    }
+
+    private func make(_ choice: MissingIncludeFix.Choice, _ fix: MissingIncludeFix.QuickFix) {
+        Task { await model.project.resolveMissingInclude(fix, choice); model.navigationNote = model.project.status }
+    }
+
+    private func help(_ choice: MissingIncludeFix.Choice, _ fix: MissingIncludeFix.QuickFix) -> String {
+        switch choice {
+        case .use(let place): "Change the reference in \(fix.from) to \(place); no file is made or moved"
+        case .create(let path): "Create the empty file \(path) under the project root and open it as included from \(fix.from)"
         }
     }
 }

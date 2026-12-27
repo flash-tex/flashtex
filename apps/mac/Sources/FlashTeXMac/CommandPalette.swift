@@ -97,6 +97,7 @@ enum CommandPaletteModel {
         case .newProject: model.scaffold.presentNewProject() // ProjectScaffoldViews.swift
         case .newWindow: openWindow(value: (model.windows ?? .shared).newWindow()) // ProjectWindows.swift
         case .newFile: model.scaffold.presentNewFile()
+        case .renameFile: model.scaffold.presentRename(model.activePath) // ProjectScaffoldViews.swift
         case .moveFile: model.scaffold.presentMove(model.activePath) // ProjectMove.swift
         case .projectFonts: model.projectFonts.present() // ProjectFonts.swift
         case .save: model.saveTexInteractive()

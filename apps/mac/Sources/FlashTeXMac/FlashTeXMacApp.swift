@@ -419,6 +419,8 @@ struct ProjectCommands: Commands {
             Button("New File…") { model.scaffold.presentNewFile() }
                 .keyboardShortcut("n")
                 .disabled(model.project.projectRoot == nil)
+            Button("Rename…") { model.scaffold.presentRename(model.activePath) } // ProjectScaffoldViews.swift
+                .disabled(model.project.projectRoot == nil || model.activePath == model.menuEntryPath)
             Button("Move To…") { model.scaffold.presentMove(model.activePath) } // ProjectMove.swift (no key: the tree drags too)
                 .disabled(model.project.projectRoot == nil || model.activePath == model.menuEntryPath) // change-only mirror: `entryPath` reads `documents`
             Button("Open LaTeX File…") { model.openTexPanel() } // also a project folder: its flashtex.toml names the entry (ProjectManifest.swift)

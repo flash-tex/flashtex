@@ -470,7 +470,10 @@ enum MissingIncludeFix {
     static let prefix = "included file not found: looked for '"
 
     /// The requested name, or nil when `message` is not that diagnostic.
-    static func requested(from message: String) -> String? {
+    static func requested(from shown: String) -> String? {
+        // Best effort adds its note to a message (EngineV3ErrorPolicy.swift).
+        let note = EngineV3ErrorPolicy.recoveredNote(engine: "") + ")" // whichever engine it names
+        let message = shown.hasSuffix(note) ? shown.range(of: " (", options: .backwards).map { String(shown[..<$0.lowerBound]) } ?? shown : shown
         // TeX's wording under the engine-v3 preview (`latex/file-not-found`):
         // LaTeX Error: File `chap.tex' not found.
         if let file = ProjectPackagesState.texMissingFile(in: message) {
@@ -503,6 +506,47 @@ enum MissingIncludeFix {
               case .file(let url) = ProjectDocuments.rootedFile(path, under: root),
               !FileManager.default.fileExists(atPath: url.path) else { return nil }
         return QuickFix(argument: argument, path: path, from: d.source?.path ?? ProjectTemplate.entryPath)
+    }
+
+    /// What to offer for a missing file, in order: a file of that name that
+    /// is elsewhere in the project (moved, or its move undone in the text
+    /// only), then a new one.
+    enum Choice: Equatable, Hashable {
+        case use(String)
+        case create(String)
+
+        var title: String {
+            switch self {
+            case .use(let path): "Use \(path)"
+            case .create(let path): "Create \(path)"
+            }
+        }
+    }
+
+    static func choices(for fix: QuickFix, places: [String]) -> [Choice] {
+        places.map(Choice.use) + [.create(fix.path)]
+    }
+
+    /// The other files of the project with the missing file's name, in path
+    /// order. Reads folders, at most `visitLimit` entries: call it off the main thread.
+    static func places(for fix: QuickFix, under root: URL, visitLimit: Int = 20_000) -> [String] {
+        let name = (fix.path as NSString).lastPathComponent
+        let base = root.resolvingSymlinksInPath().path
+        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey],
+                                                          options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
+        var found: [String] = [], visited = 0
+        for case let url as URL in walker {
+            visited += 1
+            if visited > visitLimit { break }
+            let full = url.resolvingSymlinksInPath().path
+            guard full.hasPrefix(base + "/") else { continue }
+            let path = String(full.dropFirst(base.count + 1))
+            if ProjectSearchSources.skippedTopFolders.contains(path) { walker.skipDescendants(); continue }
+            guard url.lastPathComponent == name, path != fix.path, path != fix.from,
+                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+            found.append(path)
+        }
+        return found.sorted()
     }
 
     /// The rooted `.tex` file "Create …" would write for `argument`
@@ -610,7 +654,7 @@ extension ProjectDocuments {
         if FileManager.default.fileExists(atPath: url.path) { return noteCreate(.refused("cannot create \(path): it already exists (open it instead)")) }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try text.write(to: url, atomically: true, encoding: .utf8)
+            try Data(text.utf8).write(to: url, options: .withoutOverwriting) // a file made since the check above stays
         } catch {
             return noteCreate(.refused("cannot create \(path): \(error.localizedDescription)"))
         }
@@ -675,6 +719,30 @@ extension ProjectDocuments {
         switchDocument(to: created)
         if model.engineV3Enabled { model.engineV3.compileNow(model: model, reason: "files") }
         return outcome
+    }
+
+    /// Makes the choice for a missing file and says what happened (`status`).
+    func resolveMissingInclude(_ fix: MissingIncludeFix.QuickFix, _ choice: MissingIncludeFix.Choice) async {
+        switch choice {
+        case .create: _ = await createMissingInclude(fix.argument, from: fix.from)
+        case .use(let place): await pointReferences(from: fix.from, to: place, insteadOf: fix.path)
+        }
+    }
+
+    /// Changes the references in `document` to the missing file `path` so
+    /// they name `place`: one undoable edit. No file is made or moved.
+    private func pointReferences(from document: String, to place: String, insteadOf path: String) async {
+        func refuse(_ why: String) { noteStatus("\(document) still refers to \(path): \(why)") }
+        guard let root = projectRoot, case .file(let url) = Self.rootedFile(place, under: root),
+              FileManager.default.fileExists(atPath: url.path) else { return refuse("\(place) is no longer there") }
+        // Opened, so that the edit can be undone.
+        if !isOpen(document), case .refused(let why) = await openDocument(document) { return refuse(why) }
+        let open = model.documents.filter { $0.path == document }
+        guard let edit = ReferenceRewrite.planMove(oldPath: path, newPath: place, documents: open).first,
+              let plan = edit.fileEdits(in: open, at: document) else { return refuse("the reference is no longer in the text") }
+        if let why = model.editOpenDocument(plan, actionName: "Update Reference") { return refuse(why) }
+        noteStatus("\(document) now refers to \(place) (⌘Z there undoes it)")
+        if model.engineV3Enabled { model.engineV3.compileNow(model: model, reason: "files") }
     }
 
     // MARK: rename / delete

@@ -6,7 +6,7 @@ import Foundation
 /// "Accessibility help" list; the test target checks it against the README.
 public enum AccessibilityCommand: String, CaseIterable, Equatable {
     case editorPreferences, checkForUpdates
-    case openLaTeXFile, newProject, newWindow, newFile, moveFile, projectFonts, save, saveAs, close, showInFinder
+    case openLaTeXFile, newProject, newWindow, newFile, renameFile, moveFile, projectFonts, save, saveAs, close, showInFinder
     case compile, stopCompile
     case exportPDF, exportAccessiblePDF, exportWebPage, printDocument, printSource, compareWith, versionHistory, checkBeforeSubmitting, packageForSubmission
     case pinInsertionPoint, openCaptureProposal, submitSampleCapture, convertCapture, nearbyCompanion
@@ -71,6 +71,11 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Opens the New File sheet (also the sidebar's + button and the project row's context menu): a rooted .tex name, subfolders allowed, never above the project root; “Insert \\input at the caret” (on by default while the entry document is active) posts one undoable edit, then the new file opens in a tab.",
                          requires: "a saved entry document (a project root)",
                          menuItem: "New File…")
+        case .renameFile:
+            return Entry(command: self, title: "Rename file", shortcuts: ["File > Rename…"], menu: "File",
+                         description: "Opens the Rename sheet for the active document (also “Rename…” in a project row's context menu): a rooted name, subfolders allowed, never above the project root; the file keeps its extension unless another is typed. References are rewritten as by Move To…: one undoable edit per open document, closed documents of the include tree on disk. Refused for the entry document, with unsaved edits, or onto an existing file.",
+                         requires: "a saved entry document (a project root) and an active document that is not the entry",
+                         menuItem: "Rename…")
         case .moveFile:
             return Entry(command: self, title: "Move file", shortcuts: ["File > Move To…"], menu: "File",
                          description: "Opens the Move to… sheet for the active document (also “Move to…” in a project row's context menu; dragging a row onto another row moves it into that row's folder, onto the tree's empty space to the project root): a rooted folder, never above the project root; every \\input, \\include, \\includegraphics, \\bibliography, \\addbibresource and \\lstinputlisting that resolved to the file is rewritten — one undoable edit per open document, closed documents of the include tree on disk. Refused for the entry document, with unsaved edits, or onto an existing file.",
