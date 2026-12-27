@@ -3225,13 +3225,12 @@ fn a_key_far_after_an_unsettled_edit_does_not_begin_at_it() {
     }
 }
 
-/// A file written on every page and read back on the next ones (beamer's
-/// `.vrb`): the pages after an edit are the last run's where the file holds
-/// what that run read there, and are typeset again where it does not. Every
-/// compile's pages and files are those of a compile from scratch, a restart
-/// from a page the last run was joined at included.
+/// A file written again and again and read back (beamer's `.vrb`): a key
+/// starts beside the letter typed, with what the file held there put back,
+/// not before the first of its instances. Every compile's pages and files
+/// are those of a compile from scratch, after a stopped one too.
 #[test]
-fn a_file_written_and_read_back_does_not_keep_the_old_pages_out() {
+fn a_key_restarts_between_two_instances_of_a_file() {
     if !texlive() {
         eprintln!("skipped: no TeX Live");
         return;
@@ -3254,20 +3253,25 @@ fn a_file_written_and_read_back_does_not_keep_the_old_pages_out() {
     let one = edit(&doc, "Slide 5.", "Slide 5 x.");
     let kept = edit(&one, "Kept on 5 here", "Kept on 5 there");
     let late = edit(&kept, "Slide 6 again.", "Slide 6 again x.");
-    let texts = [
-        doc.clone(),
-        doc.clone(),
-        one.clone(),
-        edit(&one, "Slide 5 x.", "Slide 5 xy."),
-        kept,
-        late.clone(),
-        edit(&late, "Slide 5 at last.", "Slide 5 at last x."),
-        doc.clone(),
+    let last = edit(&late, "Slide 5 at last.", "Slide 5 at last x.");
+    // (each text, and whether its compile is stopped at its first page)
+    let steps = [
+        (doc.clone(), false),
+        (doc.clone(), false),
+        (one.clone(), false),
+        (edit(&one, "Slide 5 x.", "Slide 5 xy."), false),
+        (kept, false),
+        (late.clone(), false),
+        (last.clone(), true),
+        (edit(&last, "Slide 20 again.", "Slide 20 again x."), false),
+        (late.clone(), true),
+        (last, false),
+        (doc.clone(), false),
     ];
     let dir = scratch("read-back");
     let (proj, out) = project(&dir, &doc);
     let files = || ["pdf", "aux", "vrb"].map(|e| std::fs::read(format!("{out}/main.{e}")).ok());
-    let run = |inproc: &str, texts: &[&String], log: &Path| {
+    let run = |inproc: &str, steps: &[(String, bool)], log: &Path| {
         let _ = std::fs::remove_dir_all(&out);
         let env = [
             ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
@@ -3278,41 +3282,50 @@ fn a_file_written_and_read_back_does_not_keep_the_old_pages_out() {
         let mut c = Client::connect(&h.sock).unwrap();
         let mut held = HeldPages { pages: vec![] };
         let mut got = vec![];
-        for (k, text) in texts.iter().enumerate() {
+        for (k, (text, stop)) in steps.iter().enumerate() {
             std::fs::write(proj.join("main.tex"), text).unwrap();
             let before = std::fs::read_to_string(log).unwrap_or_default().len();
             let id = k as i64 + 1;
             let mut r = request(id, &proj, &out);
             r.incremental = true;
             c.compile(&r).unwrap();
-            let (ev, done) = events(&mut c, id);
-            assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
-            held.apply(&ev, &done);
+            if *stop {
+                while held.one(&c.next_event().unwrap().unwrap()).is_none() {}
+                c.cancel(id).unwrap();
+                for e in events(&mut c, id).0 {
+                    held.one(&e);
+                }
+            } else {
+                let (ev, done) = events(&mut c, id);
+                assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+                held.apply(&ev, &done);
+            }
             let notes = std::fs::read_to_string(log).unwrap_or_default();
-            got.push((held.pages.clone(), files(), notes[before..].to_string()));
+            let from = notes[before..].lines().find_map(|l| {
+                let (_, l) = l.strip_prefix("[conv] start ")?.split_once("page ")?;
+                l.split(',').next()?.parse::<usize>().ok()
+            });
+            got.push((held.pages.clone(), files(), from));
         }
         c.bye().unwrap();
         drop(h);
         got
     };
-    let got = run(
-        "1",
-        &texts.iter().collect::<Vec<_>>(),
-        &dir.join("host.err"),
-    );
-    for (k, text) in texts.iter().enumerate().skip(1) {
-        let want = run("0", &[text, text, text], &dir.join("fresh.err"));
+    let got = run("1", &steps, &dir.join("host.err"));
+    for (k, (text, stop)) in steps.iter().enumerate().skip(2) {
+        let from = got[k].2;
+        assert!(from >= Some(11), "compile {} from page {from:?}", k + 1);
+        if *stop {
+            continue;
+        }
+        let want = run(
+            "0",
+            &[(); 3].map(|()| (text.clone(), false)),
+            &dir.join("fresh.err"),
+        );
         let (g, w) = (&got[k], want.last().unwrap());
         assert!(g.0 == w.0, "compile {}: the pages differ", k + 1);
         assert!(g.1 == w.1, "compile {}: the files differ", k + 1);
-    }
-    for k in 2..texts.len() {
-        assert!(
-            got[k].2.contains("[conv] jumped at page"),
-            "compile {} typeset to the end: {}",
-            k + 1,
-            got[k].2
-        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
