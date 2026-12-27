@@ -105,9 +105,11 @@ struct DocumentTab: View {
                     }
                 }
                 .padding(.leading, DS.Space.l)
-                .padding(.trailing, doc.role == .entry ? DS.Space.l : DS.Space.xxs)
+                // Room for the close button, on the main file's tab too (it
+                // has none), so the gaps between the names are all the same.
+                .padding(.trailing, DS.Space.xxs + DS.Size.inlineIconButton + DS.Space.xs)
                 .overlay(alignment: .trailing) {
-                    if doc.isDirty, doc.role == .entry { modifiedDot.padding(.trailing, DS.Space.xxs) }
+                    if doc.isDirty, doc.role == .entry { modifiedDot.frame(width: DS.Size.toolbarButton) }
                 }
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -116,6 +118,8 @@ struct DocumentTab: View {
             .accessibilityLabel("\(doc.path)\(doc.role == .entry ? ", main file" : "")\(doc.isDirty ? ", edited" : "")\(locked == nil ? "" : ", locked")")
             .accessibilityAddTraits(active ? .isSelected : [])
             .help(Self.tooltip(doc) + (locked.map { " · can't be changed: \($0)" } ?? ""))
+        }
+        .overlay(alignment: .trailing) {
             if doc.role != .entry {
                 Button { model.closeTab(doc.path) } label: {
                     // Not DS.Fonts.header: a bare icon glyph in a fixed
@@ -133,7 +137,6 @@ struct DocumentTab: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(.trailing, DS.Space.s)
                 .help("Close \(doc.path); it stays in the project")
                 .accessibilityLabel("Close \(doc.path)")
             }
