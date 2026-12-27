@@ -9985,6 +9985,9 @@ impl Session {
             && stale_command.is_none()
             && outputs_changed.is_none()
         {
+            // (no run takes the fixed inputs: what the last one wrote since it
+            // read them is a change for the passes after this, `dirty`)
+            self.fixed_inputs.clear();
             self.fixed_created.clear();
             self.stopped_base = false;
             // (the status the run kept ended with: an unchanged compile of

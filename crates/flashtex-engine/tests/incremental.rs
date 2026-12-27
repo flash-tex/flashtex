@@ -15856,6 +15856,44 @@ fn a_far_revalidation_starts_at_the_page_before_the_read() {
     }
 }
 
+/// A label typed, the pass that takes up its `.aux` stopped before it ships a
+/// page, and then a compile that finds nothing changed (a key typed and taken
+/// back): that compile runs the pass. It took the `.aux` as the last run had
+/// read it, was told that nothing changed, and left `??` where the reference
+/// belongs until the next edit (lane WRONG-PAGES).
+#[test]
+fn an_unchanged_compile_runs_the_pass_a_stopped_one_owes() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let env = [("FLASHTEX_PROVISIONAL", "1")];
+    // (stopped after pages too, the third chapter's `.aux` half written at
+    // the last: those pages are owed, and the compile is not "unchanged")
+    for (at, mode) in [
+        ("2 0", "\"unchanged\""),
+        ("2 3", "\"incremental\""),
+        ("2 18", "\"incremental\""),
+    ] {
+        let name = format!("owed-pass-{}", at.replace(' ', "-"));
+        let (mut h, dir, ch3) = attend_host(&e, &name, 0, &env);
+        let reference = dir.with_extension("ref");
+        copy_dir(&dir, &reference);
+        let p = "Chapter 3 paragraph 9 with";
+        let text = ch3.replacen(p, &format!("\\label{{p9}}Page \\pageref{{p9}}. {p}"), 1);
+        for d in [&dir, &reference] {
+            std::fs::write(d.join("ch3.tex"), &text).unwrap();
+        }
+        let r = h.cmd(&format!("compile-interrupt {at}"));
+        assert!(r.contains("\"preempted\":true"), "not interrupted: {r}");
+        let r = h.cmd("compile");
+        assert_eq!(field(&r, "mode"), mode, "{at}: {r}");
+        check_against(&e, &dir, &reference, &r, at);
+        let aux = |d: &Path| std::fs::read_to_string(d.join("ch3.aux")).unwrap();
+        assert_eq!(aux(&dir), aux(&reference), "{at}: ch3.aux");
+    }
+}
+
 /// `Session::attend`: the place is typeset again with nothing changed, its
 /// output stays, and the first key there restarts on its own page, not up to
 /// two before. Newer work may stop it anywhere, or come after it.
