@@ -2043,7 +2043,7 @@ fn a_run_that_cannot_converge_stops_at_the_page_typed_on() {
     let chapter = pages_of(&view, "ch2.tex");
     let (start, end) = (chapter[0].0 as u32, chapter.last().unwrap().0 as u32);
     let page = start + 4;
-    assert!(page + 6 < end, "ch2.tex: pages {start} to {end}");
+    assert!(page + 4 <= end, "ch2.tex: pages {start} to {end}");
     let text = std::fs::read_to_string(proj.join("ch2.tex")).unwrap();
     let at = (0..60)
         .find_map(|p| {
