@@ -322,6 +322,19 @@ fn char_proc(g: &Glyph, charwidth: f64) -> Vec<u8> {
     s
 }
 
+/// The display list's bitmap program of PK file `pk` (spec §5.1.1): the
+/// pdfTeX engine's, each glyph where [`char_proc`] puts it. pdfTeX's
+/// `writepk` has the rows' reference point at the bottom of its pixel,
+/// xdvipdfmx at the top: its glyphs are one pixel lower.
+pub fn bitmap_program(pk: Vec<u8>) -> Option<Vec<u8>> {
+    let program = flashtex_engine::pdftex::writet3::type3_bitmap_program(pk)?;
+    let mut t = flashtex_display_list::resource::Type3Bitmaps::decode(&program).ok()?;
+    for g in t.glyphs.iter_mut().filter(|g| g.width > 0) {
+        g.lly -= 1;
+    }
+    Some(t.encode())
+}
+
 /// `pk_char2name`.
 fn char_name(code: u8) -> Vec<u8> {
     format!("x{code:02X}").into_bytes()
@@ -451,6 +464,22 @@ mod tests {
     /// xdvipdfmx 20260317's (TL2026) `-z0` procedures for the same glyphs
     /// at 6pt (`\font\x=ccr6`), the bitmap bytes as hex.
     const WANT: &str = include_str!("testdata/ccr6-type3.txt");
+
+    /// The preview's glyphs are the PDF's: the same bitmap, size and place.
+    #[test]
+    fn the_bitmap_program_is_where_the_pdf_has_it() {
+        let used: BTreeSet<u16> = "Dae,gx'=[-W".bytes().map(u16::from).collect();
+        let pdf = load(PK, &used, 6.0, None).unwrap();
+        let program = bitmap_program(PK.to_vec()).unwrap();
+        let t = flashtex_display_list::resource::Type3Bitmaps::decode(&program).unwrap();
+        for (code, _, proc) in &pdf.procs {
+            let g = t.glyphs.iter().find(|g| g.code == *code).unwrap();
+            let cm = format!("\n{} 0 0 {} {} {} cm\n", g.width, g.height, g.llx, g.lly);
+            let proc = String::from_utf8_lossy(proc);
+            assert!(proc.contains(&cm), "{code}: {cm} in {}", &proc[..60]);
+        }
+        assert_eq!(pdf.procs.len(), used.len());
+    }
 
     #[test]
     fn type3_glyphs_are_xdvipdfmx_s() {

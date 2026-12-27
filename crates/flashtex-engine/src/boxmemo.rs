@@ -213,6 +213,12 @@ pub const DEFAULT_NAMES: &[&str] = &[
     // `\colorlet`s and a `\color`, whose `\aftergroup\reset@color` and
     // trailing `\ignorespaces` a recording now takes (§18.2, §18.3)
     "\\beamer@usebeamercolor",
+    // LaTeX's maths fonts for a size and a maths version (`\glb@settings`
+    // calls it at every change of size): 33 names built and looked up, for
+    // assignments only. amsmath's `\text` with a formula in it changes the
+    // size four times (BOX-MEMO.md §22).
+    "mv@normal",
+    "mv@bold",
 ];
 
 /// The environments offered as spans (§19) when `FLASHTEX_BOXMEMO_SPANS`
@@ -265,6 +271,8 @@ pub struct Stats {
     /// [`Meaning::Token`]), BOX-MEMO.md §17.
     pub k3_written_first: u64,
     pub k3_tokens: u64,
+    /// Hits with a counter moved ([`Moved`]).
+    pub moved: u64,
     /// Span offers not recorded because their place's recordings were
     /// not replayed (§19.15).
     pub fruitless: u64,
@@ -730,6 +738,129 @@ enum Meaning {
     /// `skipping`). There its meaning matters only in being one of
     /// [`token_matters`]'s or not (BOX-MEMO.md §17).
     Token,
+    /// A macro that is not `\outer`, whichever: `\csname` and `\ifcsname`
+    /// found it defined, `\noexpand` kept it from expanding, or a `\let`
+    /// copied it ([`Rec::copies_of`]; the replay's `\let` copies what is
+    /// there, [`Val::LetCs`]). BOX-MEMO.md §17.
+    AnyMacro,
+}
+
+/// A `\let` of the call gave a control sequence the macro another held at
+/// the call (pgf's `\pgfinterruptpath` keeps `\pgfsyssoftpath@lastmoveto`
+/// so, and puts it back). Which macro that is becomes part of the key only
+/// when the copy is read ([`Globals::bm_note_copied`], BOX-MEMO.md §17).
+/// [`Rec::copies_of`]'s key: control sequence `p` holding list `e`. (Not
+/// `p` alone: pgf copies hundreds of macros in turn to the same few names.)
+fn copy_key(p: i32, e: i32) -> u64 {
+    (p as u64) << 32 | e as u32 as u64
+}
+
+/// What the source of such a copy held at the call: its meaning, and the
+/// digits REG-SHIFT follows in it.
+type Held = (Meaning, Option<Vec<crate::regshift::Place>>);
+
+/// An entry replayed where sparse `\count`s its call only advances, or
+/// prints into digits REG-SHIFT follows, hold other values than its key says
+/// (pgf's picture serial after a picture more or less before the call):
+/// BOX-MEMO.md §17.
+struct Moved {
+    /// The registers, with what is added to each.
+    by: Vec<(i32, i32)>,
+    /// The operations of [`Entry::fast`] that change, by index.
+    fast: Vec<(usize, Op)>,
+}
+
+/// The operations of `ops` that change where the registers are moved `by`;
+/// `None` where one cannot be moved.
+fn moved_ops(
+    ops: &[Op],
+    rs: &crate::regshift::Replay,
+    by: &[(i32, i32)],
+) -> Option<Vec<(usize, Op)>> {
+    use crate::regshift::moved_list;
+    let made: Vec<_> = (rs.made().iter())
+        .filter(|(_, m)| m.iter().any(|x| by.iter().any(|b| b.0 == x.1)))
+        .collect();
+    // (a list several operations share is moved for all of them)
+    let mut shared: HashMap<u32, List> = HashMap::new();
+    for o in ops {
+        if let Op::Def { p, v, .. } = o {
+            if let Some((_, places)) = made.iter().find(|m| m.0 == *p) {
+                match v {
+                    Val::FreshList(_) => {}
+                    Val::Shared(i, l) => {
+                        shared.insert(*i, moved_list(l, places, by)?.into());
+                    }
+                    _ => return None,
+                }
+            }
+        }
+    }
+    let mut out = vec![];
+    for (i, o) in ops.iter().enumerate() {
+        let new = match o {
+            Op::Sa { t: 0, n, v, kind } => {
+                let Some(b) = by.iter().find(|b| b.0 == *n) else {
+                    continue;
+                };
+                let Val::Word(v) = v else {
+                    return None;
+                };
+                Op::Sa {
+                    t: 0,
+                    n: *n,
+                    v: Val::Word(v.checked_add(b.1)?),
+                    kind: *kind,
+                }
+            }
+            Op::Def { p, t, v, kind } => {
+                let v = match v {
+                    Val::Shared(i, _) => match shared.get(i) {
+                        Some(l) => Val::Shared(*i, l.clone()),
+                        None => continue,
+                    },
+                    Val::FreshList(l) => match made.iter().find(|m| m.0 == *p) {
+                        Some((_, places)) => Val::FreshList(moved_list(l, places, by)?.into()),
+                        None => continue,
+                    },
+                    _ => continue,
+                };
+                Op::Def {
+                    p: *p,
+                    t: *t,
+                    v,
+                    kind: *kind,
+                }
+            }
+            _ => continue,
+        };
+        out.push((i, new));
+    }
+    Some(out)
+}
+
+/// Whether two operations define the same macro but for its digits.
+fn same_but_digits(a: &Op, b: &Op) -> bool {
+    let (Op::Def { v: x, .. }, Op::Def { v: y, .. }) = (a, b) else {
+        return false;
+    };
+    let (Val::FreshList(l) | Val::Shared(_, l), Val::FreshList(m) | Val::Shared(_, m)) = (x, y)
+    else {
+        return false;
+    };
+    let digit = |t: &i32| crate::regshift::is_digit(*t);
+    let same =
+        l.len() == m.len() && (l.iter().zip(m.iter())).all(|(t, u)| t == u || digit(t) && digit(u));
+    let mut c = b.clone();
+    if let Op::Def { v, .. } = &mut c {
+        *v = x.clone();
+    }
+    same && same_op(a, &c)
+}
+
+/// Whether `(t, e)` is a meaning that [`Meaning::AnyMacro`] stands for.
+fn any_macro(t: i32, e: i32) -> bool {
+    (CALL..k::outer_call).contains(&t) && e != 0
 }
 
 /// Whether a control sequence read only as a token ([`Meaning::Token`])
@@ -1324,6 +1455,17 @@ struct Rec {
     /// (By location: a name `id_lookup` finds at `p` is `text(p)`'s, the
     /// same at every look-up, so `(p, name)` pairs are told by `p`.)
     k3_names: IntSet,
+    /// Those `k3` holds a [`Meaning::AnyMacro`] for.
+    k3_any: IntSet,
+    /// Those of `sources` whose meaning at the call `k3` holds: they or a
+    /// copy of them were read.
+    k3_copied: IntSet,
+    /// The sources of [`Rec::copies_of`], with what each held at the call:
+    /// none while it holds it still (`bm_keep_source`).
+    sources: HashMap<i32, Option<Held>, IntHash>,
+    /// The sources of the copies of macros from before the call that a
+    /// `\let` of it made ([`copy_key`]).
+    copies_of: HashMap<u64, Vec<i32>, IntHash>,
     absent: Vec<Vec<i32>>,
     voids: Vec<i32>,
     kr: Vec<(RegId, Vec<i32>)>,
@@ -1397,8 +1539,10 @@ struct Rec {
     ends_graf: bool,
     /// [`Entry::mag_set`].
     mag_set: Option<i32>,
-    /// Verifying the entry of this index (of `store[cs]`).
+    /// Verifying the entry of this index (of `store[cs]`), its registers
+    /// moved by these ([`Moved::by`]).
     verify: Option<usize>,
+    moved: Vec<(i32, i32)>,
     /// The stack shadows it lowered at its start, and its levels then
     /// (`crate::stackpeak`); the peaks, once it ended.
     pk_saved: crate::stackpeak::Marks,
@@ -1534,9 +1678,10 @@ struct Fruit {
 
 /// The recording's hot state, outside `ST`'s `RefCell` borrow: the body's
 /// input level, and what it has done with each control sequence (`seen[p]
-/// - stamp`, one of [`SEEN_READ`], [`SEEN_TOKEN`], [`SEEN_WRITTEN`]; any
-/// other value: nothing yet), so that `get_next`'s hook costs a load and a
-/// compare. `stamp` moves on by 4 at each recording.
+/// - stamp`, one of [`SEEN_READ`], [`SEEN_TOKEN`], [`SEEN_WRITTEN`],
+/// [`SEEN_COPY`], [`SEEN_MACRO`]; any other value: nothing yet), so that
+/// `get_next`'s hook costs a load and a compare. `stamp` moves on by 8 at
+/// each recording.
 ///
 /// It is the engine's (`Globals::host`, outside the word space, which no
 /// checkpoint restores, as no restore touched the thread's copy it was
@@ -1575,6 +1720,18 @@ const SEEN_TOKEN: u32 = 1;
 /// `p` was assigned before anything read its meaning: what it held is in
 /// `Fast::pre`, and not in the key.
 const SEEN_WRITTEN: u32 = 2;
+/// ... and a `\let` of the call gave it a copy of a macro from before the
+/// call ([`Rec::copies_of`]): written too.
+const SEEN_COPY: u32 = 3;
+/// `p` was read only for the macro it holds: K3 has [`Meaning::AnyMacro`]
+/// (which says what [`Meaning::Token`] does too).
+const SEEN_MACRO: u32 = 4;
+
+/// Whether `d` is a mark of a control sequence the recording assigned
+/// (`d` is any other number, mostly a large one, where it did nothing).
+fn written(d: u32) -> bool {
+    d == SEEN_WRITTEN || d == SEEN_COPY
+}
 
 /// A key by location (`bm_key_by_loc`): each location and its values.
 type KeyByLoc = Vec<(i32, Vec<i32>)>;
@@ -2898,6 +3055,16 @@ impl Seen {
         ok
     }
 
+    /// What `p` holding `t` and `e` was found equal to since.
+    fn body(&self, p: i32, t: i32, e: i32) -> Option<std::rc::Rc<[i32]>> {
+        let s = self.at.get(p as usize)?;
+        if s.e == e && s.t == t {
+            s.body.clone()
+        } else {
+            None
+        }
+    }
+
     /// `p` holding `t` and `e` was just found equal to `toks` (`mem_len`:
     /// the size of `mem`, for the bits).
     fn note(&mut self, p: i32, t: i32, e: i32, toks: &std::rc::Rc<[i32]>, mem_len: usize) {
@@ -3649,11 +3816,19 @@ impl Globals {
         let w = self.bm_eq(p).hh();
         let (t, e) = (w.b0(), w.rh());
         if (CALL..=LONG_OUTER_CALL).contains(&t) && e != 0 {
+            // (found before, and its list not freed since: §12.4's entries,
+            // which tell an offer so, save the recording the copy)
+            if let Some(toks) = with_seen(self, |s| s.body(p, t, e)) {
+                return Some(Meaning::Macro(t, toks));
+            }
             let mut v = vec![];
             if !self.bm_tokens(self.bm_link(e), &mut v) {
                 return None;
             }
-            return Some(Meaning::Macro(t, intern_tokens(v)));
+            let toks = intern_tokens(v);
+            with_seen(self, |s| s.note(p, t, e, &toks, self.mem.len()));
+            SEEN_ANY.with(|a| a.set(true));
+            return Some(Meaning::Macro(t, toks));
         }
         if (t == REGISTER || t == TOKS_REGISTER) && e > LO_MEM_STAT_MAX {
             let st = self.mem[e as usize].hh().b0() / 16;
@@ -3684,6 +3859,10 @@ impl Globals {
     fn bm_meaning_is_in(&self, seen: &mut Seen, p: i32, m: &Meaning) -> bool {
         if let Meaning::Token = m {
             return !token_matters(self.bm_eq(p).hh().b0());
+        }
+        if let Meaning::AnyMacro = m {
+            let w = self.bm_eq(p).hh();
+            return any_macro(w.b0(), w.rh());
         }
         if let Meaning::Name(n) = m {
             // A location of the hash's chains holds the name `id_lookup`
@@ -4642,19 +4821,22 @@ impl Globals {
         if spanning {
             ST.with(|s| s.borrow_mut().span_lines = None);
         }
-        let (found, partial, fits, no_room) = ST.with(|s| {
+        let (found, partial, fits, no_room, mut moves) = ST.with(|s| {
             let s = s.borrow();
             let (Some(v), Some(ix)) = (
                 s.store.get(&cs),
                 s.index.get(&cs).and_then(|ix| ix.get(&hash)),
             ) else {
-                return (None, None, vec![], false);
+                return (None, None, vec![], false, vec![]);
             };
             let mut best: Option<(u64, usize)> = None;
             let mut partial = None;
             // (a span's variants whose key holds but for the file, which is
             // read after: §19)
             let mut fits: Vec<(u64, usize)> = vec![];
+            // (those whose key holds but for counters that can be moved: taken
+            // where no whole key holds)
+            let mut moves: Vec<(u64, usize, Moved)> = vec![];
             let mut no_room = false;
             let mut k2_seen: Vec<(*const i32, bool)> = vec![];
             for (i, e) in ix.iter().map(|&i| (i, &v[i])) {
@@ -4695,6 +4877,7 @@ impl Globals {
                 if !k2_ok {
                     continue;
                 }
+                let mut by = vec![];
                 let rest_ok = e.absent.iter().all(|n| match self.bm_find_cs(n) {
                     None => true,
                     Some(p) => self.bm_eq(p).hh().b0() == k::undefined_cs,
@@ -4702,7 +4885,7 @@ impl Globals {
                     && e.kr.iter().all(|(r, v)| {
                         let ok = self.bm_reg_is(*r, v);
                         debug_assert_eq!(ok, self.bm_reg_value(*r) == *v);
-                        ok
+                        ok || self.bm_reg_moved(e, *r, v).map(|b| by.push(b)).is_some()
                     })
                     && e.kb
                         .iter()
@@ -4726,6 +4909,17 @@ impl Globals {
                     && self.cap_room_ok(&e.cap)
                     && self.sys_obj_ptr + e.new_objs as i32 <= k::sup_obj_tab_size
                     && self.bm_new_cs_placeable(&e.new_cs);
+                if rest_ok && !by.is_empty() {
+                    if let Some(fast) = moved_ops(&e.fast, &e.rs, &by) {
+                        if (m != Mode::Verify || moved_ops(&e.ops, &e.rs, &by).is_some())
+                            && self.bm_marked_same(e)
+                        {
+                            moves.push((e.last_used, i, Moved { by, fast }));
+                            continue;
+                        }
+                    }
+                }
+                let rest_ok = rest_ok && by.is_empty();
                 if rest_ok && spanning {
                     fits.push((e.last_used, i));
                 } else if rest_ok {
@@ -4734,7 +4928,13 @@ impl Globals {
                     partial = Some((e.last_used, i));
                 }
             }
-            (best.map(|b| b.1), partial.map(|p| p.1), fits, no_room)
+            (
+                best.map(|b| b.1),
+                partial.map(|p| p.1),
+                fits,
+                no_room,
+                moves,
+            )
         });
         let (found, partial) = if spanning {
             match self.bm_span_pick(cs, fits) {
@@ -4744,6 +4944,18 @@ impl Globals {
         } else {
             (found, partial)
         };
+        let mut moved = None;
+        let found = found.or_else(|| {
+            let i = if spanning {
+                let fits = moves.iter().map(|x| (x.0, x.1)).collect();
+                self.bm_span_pick(cs, fits).ok()?
+            } else {
+                moves.iter().max_by_key(|x| x.0)?.1
+            };
+            let at = moves.iter().position(|x| x.1 == i)?;
+            moved = Some(moves.swap_remove(at).2);
+            Some(i)
+        });
         // (an entry kept back only by its room on the stacks is its own
         // reason, `Room`: the call runs for real, and is recorded again
         // with the room it takes from here)
@@ -4787,7 +4999,11 @@ impl Globals {
                     }
                 });
                 let (k2, k4) = (self.bm_k2(), k4_now);
-                return self.bm_start(cs, call, spanning, scanner, k1, ctx, k2, k4, Some(i));
+                self.bm_start(cs, call, spanning, scanner, k1, ctx, k2, k4, Some(i));
+                if let Some(m) = moved {
+                    self.bm_with_rec(|r| r.moved = m.by);
+                }
+                return;
             }
             // (the normal path would stop with `TeX capacity exceeded`: let
             // it)
@@ -4801,7 +5017,7 @@ impl Globals {
             if ctx.ign && ST.with(|s| s.borrow().store[&cs][i].commanded) {
                 self.bm_ign_stop = true;
             }
-            if let Some(t) = self.bm_replay(cs, i) {
+            if let Some(t) = self.bm_replay(cs, i, moved) {
                 self.cur_tok = t;
                 self.back_input();
             }
@@ -5043,6 +5259,10 @@ impl Globals {
             k3_marked: vec![],
             k3_tokens: IntSet::default(),
             k3_names: IntSet::default(),
+            k3_any: IntSet::default(),
+            k3_copied: IntSet::default(),
+            sources: HashMap::default(),
+            copies_of: HashMap::default(),
             absent: vec![],
             voids: vec![],
             kr: vec![],
@@ -5077,6 +5297,7 @@ impl Globals {
             ends_graf: false,
             mag_set: None,
             verify,
+            moved: vec![],
         };
         // the macro's own meaning is part of K1; mark it seen
         let base = self.input_ptr;
@@ -5087,10 +5308,10 @@ impl Globals {
             f.start_specs = start_specs;
             f.base = base;
             f.span_f = span_f;
-            f.stamp = f.stamp.wrapping_add(4);
+            f.stamp = f.stamp.wrapping_add(8);
             if f.stamp == 0 || f.seen.len() < size {
                 f.seen = vec![0; size];
-                f.stamp = 4;
+                f.stamp = 8;
             }
             let st = f.stamp;
             f.seen[call as usize] = st + SEEN_READ;
@@ -5103,6 +5324,7 @@ impl Globals {
             s.rec = Some(rec);
         });
         self.rs_log();
+        self.bm_weak = false;
         self.bm_rec_on = true;
     }
 
@@ -5328,12 +5550,15 @@ impl Globals {
 
     /// [`bm_note_cs`](Self::bm_note_cs) once `seen[p] - stamp` is `d`.
     fn bm_note_cs_seen(&mut self, p: i32, token: bool, d: u32) {
-        if d == SEEN_READ || (d == SEEN_TOKEN && token) {
+        if d == SEEN_READ || (token && (d == SEEN_TOKEN || d == SEEN_MACRO)) {
             return;
         }
         let w = self.bm_eq(p).hh();
         let (t, e) = (w.b0(), w.rh());
-        if d == SEEN_WRITTEN {
+        if written(d) {
+            if d == SEEN_COPY && !token {
+                self.bm_note_copied(p, (t, e));
+            }
             // the call's own value, unless it is the one from before
             let back = self.host.bm.pre.get(&p).is_some_and(|x| *x == (t, e));
             if !back {
@@ -5341,7 +5566,7 @@ impl Globals {
             }
         }
         if token && !token_matters(t) {
-            if d == SEEN_WRITTEN {
+            if written(d) {
                 // what `p` held before the call is back (an `\\endgroup`),
                 // but the call's own value is still saved in a group of it:
                 // `p` stays [`SEEN_WRITTEN`], so a later read finds the
@@ -5370,7 +5595,125 @@ impl Globals {
                 self.bm_with_rec(|r| {
                     r.k3_marked.extend(marked.map(|m| (p, m)));
                     r.k3.push((p, m));
+                    // (a copy of it needs no more, whatever `p` holds then)
+                    if r.sources.contains_key(&p) {
+                        r.k3_copied.insert(p);
+                    }
                 });
+            }
+            None => self.bm_abort("SparseMeaning"),
+        }
+    }
+
+    /// The recording asks of control sequence `p` only that it holds a macro
+    /// ([`Meaning::AnyMacro`]); any other meaning is read in full.
+    fn bm_note_any_macro(&mut self, p: i32) {
+        if !Self::bm_is_cs(p) {
+            return;
+        }
+        let w = self.bm_eq(p).hh();
+        let word = (w.b0(), w.rh());
+        if !any_macro(word.0, word.1) {
+            return self.bm_note_cs(p, false);
+        }
+        let f = &self.host.bm;
+        let d = f.seen[p as usize].wrapping_sub(f.stamp);
+        if d == SEEN_READ || d == SEEN_MACRO {
+            return;
+        }
+        if !written(d) {
+            self.bm_set_seen(p, SEEN_MACRO);
+        } else if f.pre.get(&p) != Some(&word) {
+            return;
+        }
+        self.bm_with_rec(|r| {
+            if r.k3_any.insert(p) {
+                r.k3.push((p, Meaning::AnyMacro));
+            }
+        });
+    }
+
+    /// The recording reads in full `p`, which holds `word` since the call
+    /// assigned it: where that is a copy a `\let` made of a macro from
+    /// before the call, that macro's meaning is an input now.
+    fn bm_note_copied(&mut self, p: i32, word: (i32, i32)) {
+        let copies: Vec<(i32, Option<Held>)> = self
+            .bm_with_rec(|r| {
+                let held = r.copies_of.get(&copy_key(p, word.1)).into_iter().flatten();
+                held.filter(|c| r.k3_copied.insert(**c))
+                    .map(|c| (*c, r.sources.get(c).cloned().flatten()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (src, held) in copies {
+            // (not kept aside: `src` still holds it)
+            let Some((m, marked)) = held.or_else(|| self.bm_held(src)) else {
+                return self.bm_abort("SparseMeaning");
+            };
+            self.bm_with_rec(|r| {
+                r.k3_marked.extend(marked.map(|m| (src, m)));
+                r.k3.push((src, m));
+            });
+        }
+    }
+
+    /// What control sequence `src` holds, by value.
+    fn bm_held(&self, src: i32) -> Option<Held> {
+        Some((self.bm_meaning(src)?, self.rs_marks_of(src)))
+    }
+
+    /// The macros from before the call that a `\let` giving `word` copies
+    /// from the control sequence just read (`bm_val`'s source); none when
+    /// the key holds its meaning already, or it is the call's own.
+    fn bm_let_copies(&mut self, word: (i32, i32)) -> Vec<i32> {
+        let src = self.cur_cs;
+        if src == 0 || !any_macro(word.0, word.1) || self.bm_info(word.1) == 0 {
+            return vec![];
+        }
+        let w = self.bm_eq(src).hh();
+        if (w.b0(), w.rh()) != word {
+            return vec![];
+        }
+        let f = &self.host.bm;
+        let d = f.seen[src as usize].wrapping_sub(f.stamp);
+        if d == SEEN_READ {
+            return vec![];
+        }
+        let first = !written(d);
+        let before = first || f.pre.get(&src) == Some(&word);
+        let mut copies: Vec<i32> = vec![];
+        if d == SEEN_COPY {
+            copies = self
+                .bm_with_rec(|r| r.copies_of.get(&copy_key(src, word.1)).cloned())
+                .flatten()
+                .unwrap_or_default();
+        }
+        if before {
+            // Its meaning is kept when the call first assigns `src`
+            // (`bm_note_cs_write`). Assigned already, and back since (an
+            // `\endgroup`): now, before it is assigned again.
+            let known = self.bm_with_rec(|r| {
+                let known = r.sources.contains_key(&src);
+                if !known {
+                    r.sources.insert(src, None);
+                }
+                known || first
+            });
+            if known == Some(false) {
+                self.bm_keep_source(src);
+            }
+            copies.push(src);
+        }
+        copies
+    }
+
+    /// Keep what `src`, of [`Rec::sources`], held at the call, and holds
+    /// still.
+    #[cold]
+    fn bm_keep_source(&mut self, src: i32) {
+        match self.bm_held(src) {
+            Some(h) => {
+                self.bm_with_rec(|r| r.sources.insert(src, Some(h)));
             }
             None => self.bm_abort("SparseMeaning"),
         }
@@ -5398,13 +5741,18 @@ impl Globals {
         if d == SEEN_READ {
             return;
         }
-        if d != SEEN_WRITTEN {
+        if !written(d) {
             f.written_first += 1;
+            // (what a `\let` copied from it, if one did, before it goes)
+            if self.bm_with_rec(|r| matches!(r.sources.get(&p), Some(None))) == Some(true) {
+                self.bm_keep_source(p);
+            }
         }
+        let f = &mut self.host.bm;
         if fin {
             f.seen[p as usize] = st + SEEN_WRITTEN;
             f.pre.remove(&p);
-        } else if d != SEEN_WRITTEN {
+        } else if !written(d) {
             f.seen[p as usize] = st + SEEN_WRITTEN;
             f.pre.insert(p, (w.b0(), w.rh()));
         }
@@ -5522,14 +5870,20 @@ impl Globals {
     /// place ([5] [6] [7]) read it so during a recording too, and give
     /// every other token to `get_next` (changes/boxmemo.ch; [5] and [7]
     /// run a copy of their loop during a recording, so that the one
-    /// outside it is as it was).
+    /// outside it is as it was). All three look only at the token
+    /// (`matching`, `intr_weak`), so a control sequence the key holds as a
+    /// token ([`SEEN_TOKEN`], [`SEEN_MACRO`]) passes as one it holds in
+    /// full does.
     #[inline(always)]
     pub fn flashtex_bm_quiet(&self, t: i32) -> bool {
         let f = &self.host.bm;
         self.input_ptr >= f.base
             && (t < k::cs_token_flag || {
                 let p = t - k::cs_token_flag;
-                f.seen.get(p as usize) == Some(&f.stamp) && self.bm_eq(p).hh_b0() != k::top_bot_mark
+                (f.seen.get(p as usize)).is_some_and(|&s| {
+                    let d = s.wrapping_sub(f.stamp);
+                    d == SEEN_READ || d == SEEN_TOKEN || d == SEEN_MACRO
+                }) && self.bm_eq(p).hh_b0() != k::top_bot_mark
             })
     }
 
@@ -5564,6 +5918,11 @@ impl Globals {
             if d == SEEN_READ {
                 return;
             }
+            // `\noexpand`'s token, as it is taken and as it comes back
+            // (`dont_expand`, tex.web §358), and what a `\let` copies
+            if self.bm_weak || (self.cur_cmd == k::relax && self.cur_chr == k::no_expand_flag) {
+                return self.bm_note_any_macro(p);
+            }
             // `get_next`'s callers that look only at the token: those that
             // set `intr_weak` (changes/intrinsics.ch: `get_r_token`, and
             // `scan_toks` reading a parameter text or a body it does not
@@ -5581,9 +5940,12 @@ impl Globals {
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_read(&mut self, p: i32) {
-        // a name not found is noted by `flashtex_bm_id`
-        if p != UNDEFINED_CS {
+        // a name not found is noted by `flashtex_bm_id`; the names ask only
+        // whether `p` is defined
+        if p < k::single_base {
             self.bm_note_cs(p, false);
+        } else if p != UNDEFINED_CS {
+            self.bm_note_any_macro(p);
         }
     }
 
@@ -5603,7 +5965,9 @@ impl Globals {
                     r.k3_names.insert(p);
                 });
             }
-            return self.bm_note_cs(p, false);
+            // (the look-up tells only whether it is defined: its callers that
+            // go on to use the meaning read it, `flashtex_bm_next`)
+            return self.bm_note_any_macro(p);
         }
         let name: Vec<i32> = (j..j + l).map(|i| self.buffer[i as usize]).collect();
         self.bm_with_rec(|r| {
@@ -5908,7 +6272,25 @@ impl Globals {
         // (`bm_note_reg_write`); after a global assignment, or one at the
         // call's level, later reads find the call's own value.
         if Self::bm_is_cs(p) {
+            let copies = self.bm_let_copies((t, e));
             self.bm_note_cs_write(p, global || outer);
+            if !copies.is_empty() {
+                // (a later read of `p` must come to `bm_note_cs_seen`)
+                self.bm_set_seen(p, SEEN_COPY);
+                self.bm_with_rec(|r| {
+                    // (each once: two names copied to each other in turn
+                    // would double the list each time; what a source held
+                    // at the call is one meaning. A copy that is gone stays
+                    // here: a list of the call's own made where that one
+                    // was freed only keys more than it must)
+                    let held = r.copies_of.entry(copy_key(p, e)).or_default();
+                    for c in copies {
+                        if !held.contains(&c) {
+                            held.push(c);
+                        }
+                    }
+                });
+            }
         } else if global || outer {
             if Self::bm_is_register(p) {
                 self.bm_with_rec(|r| r.gwritten.insert(RegId::Eqtb(p).key()));
@@ -7224,9 +7606,9 @@ impl Globals {
             })
         });
         if let Some(i) = rec.verify {
-            let (cs, scanner) = (rec.cs, rec.scanner);
+            let (cs, scanner, by) = (rec.cs, rec.scanner, rec.moved.clone());
             self.bm_verified(rec, i, last_badness, &frag, trailer, &span);
-            return self.bm_verify_full(cs, i, scanner);
+            return self.bm_verify_full(cs, i, scanner, by);
         }
         self.bm_commit(rec, last_badness, frag, aux, trailer, span);
     }
@@ -7770,8 +8152,20 @@ impl Globals {
                     rec.ops.len()
                 ));
             }
+            let moved: HashMap<usize, Op> = (!rec.moved.is_empty())
+                .then(|| moved_ops(&e.ops, &e.rs, &rec.moved))
+                .flatten()
+                .into_iter()
+                .flatten()
+                .collect();
             for (j, (a, b)) in e.ops.iter().zip(&rec.ops).enumerate() {
-                if !same_op(a, b) {
+                let (a, inner) = match moved.get(&j) {
+                    Some(m) => (m, false),
+                    None => (a, !rec.moved.is_empty()),
+                };
+                // (a moved entry's macros that the call does not leave keep
+                // the recording's digits: nothing reads them)
+                if !same_op(a, b) && !(inner && same_but_digits(a, b)) {
                     diffs.push(format!("op {j}: recorded {a:?} normal path {b:?}"));
                     break;
                 }
@@ -7924,7 +8318,7 @@ impl Globals {
     /// its state N, restore the admission point C, replay, and compare the
     /// replay's state with N by the convergence test's comparison. The run
     /// goes on from the replay.
-    fn bm_verify_full(&mut self, cs: i32, i: usize, scanner: i32) {
+    fn bm_verify_full(&mut self, cs: i32, i: usize, scanner: i32, by: Vec<(i32, i32)>) {
         let Some(fv) = FULL.with(|f| f.borrow_mut().take()) else {
             return;
         };
@@ -7952,7 +8346,13 @@ impl Globals {
             let normal = self.record_of(n)?.lines.regs;
             self.restore(fv.ck)?;
             // `macro_call`'s exit, which the normal path ran
-            self.bm_replay(cs, i);
+            let moved = ST.with(|s| {
+                let s = s.borrow();
+                let e = s.store.get(&cs)?.get(i).filter(|_| !by.is_empty())?;
+                let fast = moved_ops(&e.fast, &e.rs, &by)?;
+                Some(Moved { by, fast })
+            });
+            self.bm_replay(cs, i, moved);
             self.scanner_status = scanner;
             self.warning_index = fv.warn;
             pop_used_up(self);
@@ -8871,7 +9271,8 @@ impl Globals {
     /// follows where they did when it was recorded (the key holds their
     /// tokens, which do not say it).
     fn bm_marked_same(&self, e: &Entry) -> bool {
-        let read = |m: &Meaning| !matches!(m, Meaning::Token | Meaning::Name(_));
+        let read =
+            |m: &Meaning| !matches!(m, Meaning::Token | Meaning::AnyMacro | Meaning::Name(_));
         let mut then = e.k3_marked.iter();
         let mut now = (e.k3.iter())
             .filter(|(_, m)| read(m))
@@ -8879,9 +9280,25 @@ impl Globals {
         now.all(|x| then.next() == Some(&x)) && then.next().is_none()
     }
 
-    /// Replay entry `i` of `cs`; its trailer token, if any, for the caller
+    /// Where register `r` holds another value than entry `e`'s key says
+    /// (`was`): what to add to the entry's values of it, if that is all the
+    /// difference makes ([`crate::regshift::Replay::carries`]). A macro from
+    /// before the call that holds digits of `r` keeps its own, so an entry
+    /// that read one cannot be moved.
+    fn bm_reg_moved(&self, e: &Entry, r: RegId, was: &[i32]) -> Option<(i32, i32)> {
+        let (RegId::Sa(0, n), &[was]) = (r, was) else {
+            return None;
+        };
+        let &[now] = &self.bm_reg_value(r)[..] else {
+            return None;
+        };
+        let read = e.k3_marked.iter().any(|m| m.1.iter().any(|x| x.1 == n));
+        (!read && e.rs.carries(n, was, now)).then_some((n, now - was))
+    }
+
+    /// Replay entry `i` of `cs`, its counters `moved`; its trailer token, if any, for the caller
     /// to back up (`main_control` then runs it).
-    fn bm_replay(&mut self, cs: i32, i: usize) -> Option<i32> {
+    fn bm_replay(&mut self, cs: i32, i: usize, mut moved: Option<Moved>) -> Option<i32> {
         let t0 = std::time::Instant::now();
         // Take the entry's operations (an entry is never replayed inside
         // itself: a replay runs no recorded hook).
@@ -8903,7 +9320,11 @@ impl Globals {
                 std::mem::take(&mut e.rs_locs),
             ))
         });
-        let (ops, last_badness, rs_locs) = taken?;
+        let (mut ops, last_badness, rs_locs) = taken?;
+        // (the operations of moved counters in their place, until the end)
+        for (j, o) in moved.iter_mut().flat_map(|m| &mut m.fast) {
+            std::mem::swap(&mut ops[*j], o);
+        }
         // the stack marks the normal path would raise from here
         // (`crate::stackpeak`; an offer checked it would not overflow)
         let peaks = ST.with(|s| s.borrow().store[&cs][i].peaks);
@@ -8999,7 +9420,10 @@ impl Globals {
             let s = s.borrow();
             if let Some(e) = s.store.get(&cs).and_then(|v| v.get(i)) {
                 crate::lineshift::renote(&e.obj_notes);
-                self.rs_replayed(&e.rs, marked_same);
+                match &moved {
+                    Some(m) => self.rs_replayed(&e.rs.moved(&m.by), marked_same),
+                    None => self.rs_replayed(&e.rs, marked_same),
+                }
             }
         });
         // a span (§19): its paragraph, its nodes' positions, where it left
@@ -9145,6 +9569,9 @@ impl Globals {
                 None => self.bm_span_forward(*n, end),
             }
         }
+        for (j, o) in moved.iter_mut().flat_map(|m| &mut m.fast) {
+            std::mem::swap(&mut ops[*j], o);
+        }
         let n = ops.len() as u64;
         let clear_save_tail = ST.with(|s| {
             let mut s = s.borrow_mut();
@@ -9157,6 +9584,7 @@ impl Globals {
                 span = e.span.is_some();
             }
             s.stats.hits += 1;
+            s.stats.moved += u64::from(moved.is_some());
             s.stats.span_hits += u64::from(span);
             s.stats.replayed_ops += n;
             clear
@@ -9166,8 +9594,9 @@ impl Globals {
         }
         if debug() {
             eprintln!(
-                "boxmemo: replayed \\{} ({n} ops) in {:?}",
+                "boxmemo: replayed \\{} ({n} ops{}) in {:?}",
                 self.cs_name_string(cs),
+                if moved.is_some() { ", moved" } else { "" },
                 t0.elapsed()
             );
         }

@@ -579,6 +579,9 @@ final class ProjectDocuments {
         /// the root, in first-declared order (#3055: the Project list showed
         /// none of them).
         var bibliographies: [String] = []
+        /// The project's own packages and classes that the document loads, by
+        /// name with the extension, also through one another.
+        var packages: [String] = []
         /// The references to project files that don't exist.
         var missing: [ClosureNode] { nodes.filter { if case .unresolvable(let why) = $0.state { why.hasPrefix("no such file") } else { false } } }
         var unresolvable: [ClosureNode] { nodes.filter { if case .unresolvable = $0.state { true } else { false } } }
@@ -650,9 +653,21 @@ final class ProjectDocuments {
                 closure.bibliographies.append(bib)
             }
         }
+        /// The project's own packages and classes, also those they load.
+        func notePackages(in text: String) {
+            guard ["\\usepackage", "\\RequirePackage", "\\documentclass", "\\LoadClass"].contains(where: text.contains) else { return }
+            for r in FileReferences.scan(text) {
+                guard r.literal, let ext = FileReferences.packageCommands[r.command],
+                      let name = try? ProjectIncludes.normalize(r.argument + "." + ext), !closure.packages.contains(name),
+                      let loaded = discoveryText(for: name, inputs) else { continue }
+                closure.packages.append(name)
+                notePackages(in: loaded)
+            }
+        }
         func visit(_ path: String, depth: Int) {
             guard depth <= maxDepth, let text = discoveryText(for: path, inputs) else { return }
             noteBibliographies(in: text)
+            notePackages(in: text)
             for d in resolve(ProjectIncludes.scan(text), inputs) {
                 var node = ClosureNode(reference: d.reference, from: path, depth: depth, candidates: d.candidates,
                                        resolvedPath: d.resolvedPath, state: d.state)
@@ -834,7 +849,12 @@ final class ProjectDocuments {
         }
         for (path, url) in current where implicitWatchers[path]?.url != url {
             let watcher = implicitWatchers[path] ?? DocumentWatcher()
-            watcher.onChange = { [weak self] in self?.scheduleImplicitRecompile() }
+            watcher.onChange = { [weak self] in
+                // Opened since, it is the member watcher's: its first autosave
+                // is no outside change.
+                guard let self, !isOpen(path) else { return }
+                scheduleImplicitRecompile()
+            }
             watcher.watch(url)
             implicitWatchers[path] = watcher
         }

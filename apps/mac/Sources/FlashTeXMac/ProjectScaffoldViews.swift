@@ -531,8 +531,10 @@ struct MoveSheet: View {
                 .onSubmit { if case .success = resolved { Task { await state.move(path) } } }
             switch resolved {
             case .success(let p):
-                Text("Moves the file to \(p)" + state.references.sentence(undoneTogether: true))
+                Text("Moves the file to \(p)" + state.references.sentence)
                     .font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
+            case .failure(.sameFolder): // as the sheet opens: nothing is wrong
+                Text("It is in this folder now. Type another one.").font(.caption).foregroundStyle(DS.Colors.textSecondary)
             case .failure(let f): Text(f.text).font(.caption).foregroundStyle(DS.Colors.severityWarning)
             }
             if let note = state.note { Text(note).font(.callout).foregroundStyle(DS.Colors.severityWarning).fixedSize(horizontal: false, vertical: true) }

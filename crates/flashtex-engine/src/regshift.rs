@@ -227,6 +227,71 @@ impl Replay {
             + 12 * self.range.len()
             + self.made.iter().map(|m| 32 + 12 * m.1.len()).sum::<usize>()
     }
+
+    /// Whether the call, which found `old` in register `r`, does the same
+    /// where it finds `now`, all its values of `r` and the digits it marks
+    /// moved by the difference (REG-SHIFT.md §2, with T_r below them all):
+    /// it only advances `r` or prints it into marked digits, and no value
+    /// changes its number of digits.
+    pub fn carries(&self, r: i32, old: i32, now: i32) -> bool {
+        if self.seen.contains(&ALL) || self.seen.contains(&r) {
+            return false;
+        }
+        let Some(by) = now.checked_sub(old) else {
+            return false;
+        };
+        let n = ndigits(old);
+        let ok = |v: i32| {
+            v > 0 && ndigits(v) == n && v.checked_add(by).is_some_and(|w| w > 0 && ndigits(w) == n)
+        };
+        let mut advanced = self.range.iter().filter(|x| x.0 == r);
+        ok(old) && advanced.all(|x| ok(x.1) && ok(x.2))
+    }
+
+    /// The marked macros the call leaves.
+    pub fn made(&self) -> &[MarkedCs] {
+        &self.made
+    }
+
+    /// The journal of the call replayed with registers moved `by` (register,
+    /// difference); the marks are read from the digits it makes.
+    pub fn moved(&self, by: &[(i32, i32)]) -> Replay {
+        let mut m = self.clone();
+        for x in &mut m.range {
+            if let Some((_, d)) = by.iter().find(|b| b.0 == x.0) {
+                x.1 += d;
+                x.2 += d;
+            }
+        }
+        m
+    }
+}
+
+/// `list` with the digits at the marks of the registers in `by` moved;
+/// `None` where it holds no such digits.
+pub fn moved_list(list: &[i32], places: &[Place], by: &[(i32, i32)]) -> Option<Vec<i32>> {
+    let mut l = list.to_vec();
+    for &(off, reg, len) in places {
+        let Some((_, d)) = by.iter().find(|b| b.0 == reg) else {
+            continue;
+        };
+        let at = l.get_mut(off as usize..(off + len) as usize)?;
+        let mut val = 0i32;
+        for &t in at.iter() {
+            let c = t - digit_token(0);
+            if !(0..=9).contains(&c) {
+                return None;
+            }
+            val = val.checked_mul(10)?.checked_add(c)?;
+        }
+        let to = val.checked_add(*d).filter(|&v| v > 0)?;
+        let to = digit_tokens(to);
+        if val <= 0 || ndigits(val) != len || to.len() != at.len() {
+            return None;
+        }
+        at.copy_from_slice(&to);
+    }
+    Some(l)
 }
 
 impl Fast {
@@ -411,6 +476,11 @@ pub fn ndigits(v: i32) -> i32 {
         x /= 10;
     }
     n
+}
+
+/// Whether `t` is a digit's token, as `\the` makes it.
+pub fn is_digit(t: i32) -> bool {
+    (digit_token(0)..=digit_token(9)).contains(&t)
 }
 
 /// `other_char` token of decimal digit `d`.

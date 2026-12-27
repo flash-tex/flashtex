@@ -1656,6 +1656,204 @@ fn a_register_value_an_endgroup_brings_back_is_keyed() {
 }
 
 #[test]
+fn a_macro_only_saved_or_named_is_not_keyed() {
+    // pgf: a picture keeps `\pgfsyssoftpath@lastmoveto` by a `\let`, puts it
+    // back by another, and names the node it defines by `\noexpand` and
+    // `\csname`. Which macros they held is not an input, and the call leaves
+    // each document's own `\last` there
+    let s = check(
+        "macro-saved",
+        &[
+            RESERVED,
+            "\\def\\measure#1{\\begingroup\\let\\kept\\last \\gdef\\last{own}\\setbox0\\hbox{\\vrule width #1}\
+             \\global\\dimen1=\\wd0 \\global\\let\\last\\kept \
+             \\edef\\set{\\noexpand\\gdef\\expandafter\\noexpand\\csname node\\endcsname}\\set{#1}\\endgroup}\n\
+             \\def\\go#1{\\def\\last{#1}\\def\\node{before #1}\\measure{2pt}\\show\\message{[\\last,\\node]}}\n\
+             \\go{a}\\go{b}\\go{c}\\go{d}\\end\n",
+        ]
+        .concat(),
+    );
+    assert!(stat(&s, "hits") >= 3, "{s}");
+}
+
+#[test]
+fn macros_copied_to_each_other_in_turn_are_kept_once() {
+    // forty rounds: a list of copies that doubled at each would never end
+    let s = check(
+        "macro-copied-in-turn",
+        &[
+            RESERVED,
+            "\\count5=0 \\def\\turn{\\let\\a\\b \\let\\b\\a \\advance\\count5 by 1 \\ifnum\\count5<40 \\let\\next\\turn \\else\\let\\next\\relax \\fi\\next}\n\
+             \\def\\measure#1{\\begingroup\\count5=0 \\def\\a{}\\turn\\setbox0\\hbox{\\vrule width \\a}\\global\\dimen1=\\wd0 \\endgroup}\n\
+             \\def\\go#1{\\def\\b{#1pt}\\measure{2pt}\\show}\n\
+             \\go1\\go1\\go2\\go2\\go1\\end\n",
+        ]
+        .concat(),
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn a_saved_macro_that_is_read_is_keyed() {
+    let width = |w: &str| format!("\\setbox0\\hbox{{\\vrule width {w}}}\\global\\dimen1=\\wd0 ");
+    for (i, body) in [
+        format!("\\let\\kept\\last {}", width("\\kept")),
+        // a copy of the copy, whose own source changed since
+        format!(
+            "\\let\\kept\\last \\let\\again\\kept \\def\\kept{{9pt}}{}",
+            width("\\again")
+        ),
+        // put back, then read
+        format!(
+            "\\let\\kept\\last \\def\\last{{9pt}}\\let\\last\\kept {}",
+            width("\\last")
+        ),
+        // the copy comes back at an `\endgroup`
+        format!(
+            "\\let\\kept\\last \\begingroup\\def\\kept{{9pt}}\\endgroup{}",
+            width("\\kept")
+        ),
+        // the source read, then assigned, before the copy is read
+        format!(
+            "\\let\\kept\\last {}\\def\\last{{9pt}}{}",
+            width("\\last"),
+            width("\\kept")
+        ),
+        // assigned another copy, then put back by an `\endgroup`
+        format!(
+            "\\let\\kept\\last \\begingroup\\let\\last\\two\\let\\again\\last\\endgroup{}",
+            width("\\kept")
+        ),
+        // the name of the copy was read before
+        format!("\\kept\\let\\kept\\last {}", width("\\kept")),
+        // compared, not expanded
+        format!(
+            "\\let\\kept\\last \\ifx\\kept\\two {}\\else{}\\fi",
+            width("3pt"),
+            width("4pt")
+        ),
+        format!("\\edef\\x{{\\noexpand\\last}}{}", width("\\x")),
+        width("\\csname last\\endcsname"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let s = check(
+            &format!("macro-saved-read-{i}"),
+            &[
+                RESERVED,
+                &format!(
+                    "\\def\\kept{{}}\\def\\two{{2pt}}\\def\\measure{{\\begingroup{body}\\endgroup}}\n\
+                     \\def\\go#1{{\\def\\last{{#1pt}}\\measure\\show}}\n\
+                     \\go1\\go1\\go2\\go2\\go1\\end\n"
+                ),
+            ]
+            .concat(),
+        );
+        assert!(stat(&s, "hits") >= 2, "{i}: {s}");
+    }
+}
+
+/// `\measure`, as pgf numbers its pictures, then `more` with the new name
+/// in `\id`: the calls replayed with the number moved, of four at 10, 11,
+/// 12, 40 and two around 99 and 100.
+fn numbered(tag: &str, more: &str) -> (u64, String) {
+    let s = check(
+        &format!("numbered-{tag}"),
+        &[
+            RESERVED,
+            "\\countdef\\serial=300 \\countdef\\other=301 \\serial=10 \\def\\held{}\\def\\last{}\\def\\old{pid11}\n\
+             \\def\\measure{\\begingroup\\global\\advance\\serial by 1 \\edef\\id{pid\\the\\serial}\
+             \\xdef\\last{\\id}\\ifx\\last\\id\\else\\errmessage{bad}\\fi\\setbox0\\hbox{\\vrule width 2pt}\
+             \\global\\dimen1=\\wd0 ",
+            more,
+            "\\endgroup}\n\
+             \\def\\after{\\show\\message{[\\the\\serial,\\meaning\\last,\\meaning\\held]}}\n\
+             \\measure\\after\\measure\\after\\measure\\after\\global\\serial=40 \\measure\\after\n\
+             \\serial=98 \\measure\\after\\measure\\after\\edef\\x{\\last}\\message{\\x}\\end\n",
+        ]
+        .concat(),
+    );
+    (stat(&s, "moved"), s)
+}
+
+#[test]
+fn a_call_that_only_numbers_something_replays_at_another_number() {
+    // 11, 12, 40 and 98 (whose number after it is 99); 99 becomes 100
+    let (n, s) = numbered("plain", "");
+    assert_eq!(n, 4, "{s}");
+    // the name copied again, and by a `\let`
+    let (n, s) = numbered("copied", "\\xdef\\held{\\last}");
+    assert_eq!(n, 4, "{s}");
+    numbered("let", "\\global\\let\\held\\last ");
+    // twice in one call
+    let (n, s) = numbered(
+        "twice",
+        "\\global\\advance\\serial by 1 \\edef\\id{(\\the\\serial)}\\xdef\\held{\\id}",
+    );
+    assert_eq!(n, 3, "{s}");
+}
+
+#[test]
+fn a_call_that_reads_its_number_never_replays_at_another() {
+    for (tag, more) in [
+        ("tested", "\\ifnum\\serial>11 \\global\\dimen1=3pt \\fi"),
+        (
+            "typeset",
+            "\\setbox0\\hbox{\\the\\serial}\\global\\dimen1=\\wd0 ",
+        ),
+        ("compared", "\\ifx\\last\\old \\global\\dimen1=3pt \\fi"),
+        (
+            "named",
+            "\\expandafter\\gdef\\csname at\\id\\endcsname{}\\global\\dimen1=3pt ",
+        ),
+        (
+            "copied-number",
+            "\\global\\other=\\serial \\global\\dimen1=\\other sp ",
+        ),
+        ("local", "\\advance\\serial by 1 "),
+        ("printed", "\\message{\\last}"),
+    ] {
+        let (n, s) = numbered(tag, more);
+        assert_eq!(n, 0, "{tag}: {s}");
+    }
+    // a name from before the call, which keeps its own number
+    let s = check(
+        "numbered-before",
+        &[
+            RESERVED,
+            "\\countdef\\serial=300 \\serial=10 \\edef\\kept{pid\\the\\serial}\n\
+             \\def\\measure{\\begingroup\\global\\advance\\serial by 1 \\xdef\\last{\\kept}\
+             \\setbox0\\hbox{\\vrule width 2pt}\\global\\dimen1=\\wd0 \\endgroup}\n\
+             \\def\\after{\\show\\message{[\\the\\serial,\\meaning\\last]}}\n\
+             \\measure\\after\\measure\\after\\measure\\after\\end\n",
+        ]
+        .concat(),
+    );
+    assert_eq!(stat(&s, "moved"), 0, "{s}");
+}
+
+#[test]
+fn a_saved_name_that_is_no_macro_now_is_a_miss() {
+    // kept, put back and named as above, but `\last` holds a macro, then a
+    // primitive, a character, nothing, and a macro again
+    check(
+        "macro-saved-kind",
+        &[
+            RESERVED,
+            "\\def\\measure{\\begingroup\\let\\kept\\last \\gdef\\last{own}\\setbox0\\hbox{\\vrule width 2pt}\
+             \\global\\dimen1=\\wd0 \\global\\let\\last\\kept \\endgroup\
+             \\begingroup\\edef\\x{\\noexpand\\last}\\ifcsname last\\endcsname\\setbox0\\hbox{\\vrule width 5pt}\
+             \\global\\dimen2=\\wd0 \\fi\\endgroup}\n\
+             \\def\\after{\\show\\message{[\\meaning\\last,\\the\\dimen2]}\\dimen2=0pt }\n\
+             \\def\\last{a}\\measure\\after\\let\\last\\relax\\measure\\after\\let\\last=x\\measure\\after\
+             \\let\\last\\nothing\\measure\\after\\def\\last{b}\\measure\\after\\end\n",
+        ]
+        .concat(),
+    );
+}
+
+#[test]
 fn an_argument_that_turns_outer_is_a_miss() {
     // `\x`, an argument of `\set` inside the call, is read only as a token:
     // the key holds that it is not `\outer` (nor `#`, `&`, `\if`, `\fi`).

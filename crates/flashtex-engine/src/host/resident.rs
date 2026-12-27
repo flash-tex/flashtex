@@ -682,27 +682,57 @@ fn adopt_s1(
     }
 }
 
+/// The fonts a page or form uses, each `/F<f>` with its key, and the forms
+/// it draws.
+type Uses = (Vec<(u32, [u8; 32])>, Vec<u32>);
+
+/// What the kept pages, in order, and their forms use.
+struct KeptFonts {
+    pages: Vec<Uses>,
+    forms: std::collections::HashMap<u32, Uses>,
+}
+
+impl KeptFonts {
+    /// The fonts of the first `n` pages and of the forms those draw, which
+    /// the open checks the writer still makes (`Globals::dl_fonts_hold`):
+    /// one only a later page uses may not be loaded at the last rung (lane
+    /// reopen-fix).
+    fn before(&self, n: usize) -> Vec<(u32, [u8; 32])> {
+        let mut fonts = vec![];
+        let mut seen = std::collections::HashSet::new();
+        let mut todo: Vec<&Uses> = self.pages.iter().take(n).collect();
+        while let Some((f, forms)) = todo.pop() {
+            fonts.extend(f);
+            todo.extend(
+                forms
+                    .iter()
+                    .filter(|&&i| seen.insert(i))
+                    .filter_map(|i| self.forms.get(i)),
+            );
+        }
+        fonts.sort_unstable();
+        fonts.dedup();
+        fonts
+    }
+}
+
 /// Lane REOPEN-2: put the pages kept with the ladder (`k`) in the host's
 /// cache, with the forms, fonts and images they use, and send them to the
 /// compile's client, the viewport's (`v`) first, stale until the open
 /// confirms them (`confirm_kept_pages`); a run that ships a page again
 /// replaces it as usual. `None`: a font or image the writer cannot take
-/// (nothing is sent). Else the fonts the pages and forms use, each with its
-/// key (`/F<f>`), which the open checks the writer still makes
-/// (`Globals::dl_fonts_hold`).
+/// (nothing is sent). Else the fonts the pages and forms use, those of the
+/// pages before the last rung for the open to check (`KeptFonts::before`).
 fn show_kept_pages(
     live: &Rc<RefCell<Live>>,
     k: super::pages::Kept,
     v: Option<usize>,
-) -> Option<Vec<(u32, [u8; 32])>> {
-    let mut used: Vec<(u32, [u8; 32])> = k
-        .pages
-        .iter()
-        .chain(&k.forms)
-        .flat_map(|e| e.fonts.iter().copied())
-        .collect();
-    used.sort_unstable();
-    used.dedup();
+) -> Option<KeptFonts> {
+    let uses = |e: &Emitted| (e.fonts.clone(), e.forms.clone());
+    let used = KeptFonts {
+        pages: k.pages.iter().map(uses).collect(),
+        forms: k.forms.iter().map(|e| (e.index, uses(e))).collect(),
+    };
     for (key, f) in &k.fonts {
         if !displaylist::restore_font_res(key, f) {
             eprintln!("flashtex-host: no kept pages: a font the writer cannot take");
@@ -757,25 +787,20 @@ fn show_kept_pages(
 
 /// Lane REOPEN-2 (`incr::Session::set_kept_pages`): the open loaded the
 /// ladder up to page `at.0` (pages shipped before its last rung), whose
-/// frames hash to `at.1`: when those are the kept pages' (`kept`: their
-/// count and frames hash), the pages `show_kept_pages` sent are current.
+/// frames hash to `at.1`: when the kept pages' (`kept`) begin with those,
+/// the pages before it that `show_kept_pages` sent are current.
 /// `false`: not those; they stay stale, and the fills ship the pages.
 fn confirm_kept_pages(
     live: &Rc<RefCell<Live>>,
-    kept: (usize, [u64; 2]),
+    kept: &[super::pages::Frame],
     at: (usize, [u64; 2]),
 ) -> bool {
-    if kept != at {
+    if !super::pages::frames_hold(kept, at) {
         if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
             eprintln!(
-                "flashtex-host: kept pages stale: kept before page {}, the ladder loaded {}{}",
-                kept.0,
+                "flashtex-host: kept pages stale: {} kept, the ladder loaded {} of another run",
+                kept.len(),
                 at.0,
-                if kept.0 == at.0 {
-                    " of another run"
-                } else {
-                    ""
-                }
             );
         }
         return false;
@@ -789,15 +814,13 @@ fn confirm_kept_pages(
     true
 }
 
-/// Lane REOPEN-2: keep the host's pages before the ladder's last rung (page
-/// `l`), with the forms, fonts and images they use and the writer's names
-/// (`super::pages`), beside S₁'s `p1`; or say why not and remove those
-/// kept before.
+/// Lane REOPEN-2: keep the host's pages, with the forms, fonts and images
+/// they use and the writer's names (`super::pages`), beside S₁'s `p1`; or
+/// say why not and remove those kept before.
 fn save_pages(
     live: &RefCell<Live>,
     session: &incr::Session,
     p1: &std::path::Path,
-    l: usize,
     s0_data: Option<[u64; 2]>,
     lean: bool,
     waiting: &dyn Fn() -> bool,
@@ -809,9 +832,10 @@ fn save_pages(
     let Some(s0_data) = s0_data else {
         return refuse("no S0 file");
     };
-    if session.is_paused() || session.pages.len() < l {
+    if session.is_paused() {
         return refuse("the run is not complete");
     }
+    let l = session.pages.len();
     // (kept pages a reopen showed and did not confirm are still the host's
     // until the fills ship the pages again: never kept under this run's
     // frames, which a later reopen would confirm them by -- an idle save
@@ -875,12 +899,11 @@ fn save_pages(
         return refuse("no writer");
     };
     drop(live);
-    let frames = super::pages::frames_hash(
-        &session.pages[..l]
-            .iter()
-            .map(|p| (p.frame, p.frame_len))
-            .collect::<Vec<_>>(),
-    );
+    let frames = session
+        .pages
+        .iter()
+        .map(|p| (p.frame, p.frame_len))
+        .collect();
     let save = super::pages::Save {
         s0_data,
         pages: l,
@@ -1845,15 +1868,16 @@ impl Engine {
                 }
                 let k = h.pages()?;
                 displaylist::restore_names(h.names)?;
-                Ok((h.pages, h.frames, k))
+                Ok((h.frames, k))
             });
             let trace = std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some();
             match kept {
-                Ok((n, frames, k)) => {
+                Ok((frames, k)) => {
                     if let Some(fonts) = show_kept_pages(&self.live, k, stop_at.map(|s| s - 1)) {
                         if trace {
                             eprintln!(
-                                "flashtex-host: kept pages: {n} shown in {:.1} ms",
+                                "flashtex-host: kept pages: {} shown in {:.1} ms",
+                                frames.len(),
                                 t_kept.elapsed().as_secs_f64() * 1e3
                             );
                         }
@@ -1861,8 +1885,8 @@ impl Engine {
                         // (lane INCR-AUDIT-3: and their fonts' keys are
                         // the ones the writer makes from the font files now)
                         doc.session.set_kept_pages(Some(Box::new(move |at, now, g| {
-                            g.dl_fonts_hold(&fonts)
-                                && confirm_kept_pages(&live, (n, frames), (at, now))
+                            g.dl_fonts_hold(&fonts.before(at))
+                                && confirm_kept_pages(&live, &frames, (at, now))
                         })));
                     }
                 }
@@ -2471,7 +2495,10 @@ impl Engine {
         doc.s0_when_idle = !save && (preamble || retaken || doc.s0_when_idle);
         // S₁ at the viewport once the host is idle (a stopped run is not
         // saved: `prepare_s1` says so, and the next compile asks again)
-        doc.s1_when_idle = self.cfg.s0_cache.is_some() && doc.viewport.is_some();
+        // (without a viewport too: the app sends none while its view is at
+        // the first page, and the ladder and the kept pages are for a
+        // reopen anywhere)
+        doc.s1_when_idle = self.cfg.s0_cache.is_some();
         doc.sigs_when_idle = self.cfg.s0_cache.is_some() && !stopped;
         doc.sigs_tries = 8;
         if save {
@@ -2664,10 +2691,12 @@ impl Engine {
         let Some(doc) = self.doc.as_mut() else {
             return true;
         };
-        let (Some(p0), Some(v)) = (path, doc.viewport) else {
+        let Some(p0) = path else {
             doc.s1_when_idle = false;
             return true;
         };
+        // (none: the view is at the first page, near which no S₁ is stored)
+        let v = doc.viewport.unwrap_or(0);
         let p1 = p0.with_extension("s1");
         // (S₁ is taken over the stored S₀: the one this process writes, first)
         // (the writer needs seconds on a busy Mac; nothing is changed yet)
@@ -2806,6 +2835,12 @@ impl Engine {
             return give_way(doc, kept);
         }
         if let Some(n) = spacing {
+            // Lane REOPEN-2: the pages as the host has them, for a reopen to
+            // send at once those before the last rung it loads. Before the
+            // rungs, which take seconds on a book (lane reopen-fix): a host
+            // ended while it wrote them left the pages of the save before,
+            // and the reopen typeset every page again.
+            save_pages(&self.live, &doc.session, &p1, s0_data, lean, waiting);
             let from = kept.last().map_or(0, |r| r.0);
             let mut targets: Vec<usize> = (1..)
                 .map(|i| i * n)
@@ -2921,11 +2956,17 @@ impl Engine {
                 r.2 = Vec::new();
             }
             doc.ladder = kept;
-            // Lane REOPEN-2: the pages before the last rung, as the host
-            // has them, for a reopen to send at once
-            match doc.ladder.last().map(|r| r.0) {
-                Some(l) => save_pages(&self.live, &doc.session, &p1, l, s0_data, lean, waiting),
-                None => super::pages::remove(&p1),
+            if doc.ladder.is_empty() {
+                // (after the write asked for above, or instead of it)
+                let (at, key) = (p1.clone(), super::pages::manifest_path(&p1));
+                super::s0write::submit_work(
+                    &key.to_string_lossy(),
+                    Box::new(move |_| {
+                        super::pages::remove(&at);
+                        Ok((0, 0))
+                    }),
+                    Box::new(|_, _| {}),
+                );
             }
         } else {
             super::pages::remove(&p1);

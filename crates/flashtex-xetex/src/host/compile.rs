@@ -16,7 +16,8 @@ use super::spare::{self, Inputs, Key, Spares, Started};
 use flashtex_display_list::diag::Diag;
 use flashtex_display_list::json::{obj, s as js, Json};
 use flashtex_display_list::page::{
-    flags, item_ops, op, without_shadings, without_soft_masks, Item, Page, StreamKind,
+    flags, item_ops, op, without_patterns, without_shading_patterns, without_shadings,
+    without_soft_masks, Item, Page, StreamKind,
 };
 use flashtex_display_list::resource::Font;
 use flashtex_display_list::{frame, kind};
@@ -270,6 +271,10 @@ pub struct Accept {
     pub shading: bool,
     /// `soft-mask` (spec §4.10): SOFT_MASK items, likewise.
     pub soft_mask: bool,
+    /// `pattern` (spec §4.11): FILL_PATTERN items, likewise.
+    pub pattern: bool,
+    /// `shading-pattern` (spec §4.11): FILL_PATTERN of a mesh shading.
+    pub shading_pattern: bool,
     /// `alpha` (spec §11.3): FILL_ALPHA and STROKE_ALPHA alone, for a
     /// reader that takes no other part of `color-spaces` (the app).
     pub alpha: bool,
@@ -1064,6 +1069,11 @@ fn adapt(
     }
     if !accept.soft_mask {
         kept = without_soft_masks(sk, kept.as_deref().unwrap_or(body)).or(kept);
+    }
+    if !accept.pattern {
+        kept = without_patterns(sk, kept.as_deref().unwrap_or(body)).or(kept);
+    } else if !accept.shading_pattern {
+        kept = without_shading_patterns(sk, kept.as_deref().unwrap_or(body)).or(kept);
     }
     adapt_items(kept.as_deref().unwrap_or(body), sk, accept, fonts, images).or(kept)
 }

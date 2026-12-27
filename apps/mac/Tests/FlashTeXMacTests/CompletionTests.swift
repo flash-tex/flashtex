@@ -2234,7 +2234,7 @@ final class CompletionTests: XCTestCase {
         try await waitUntil("popup") { tv.session != nil }
         XCTAssertEqual(tv.session?.selected?.insertText, "\\section")
         let pane = tv.completionPopup.documentation
-        XCTAssertEqual(pane.title, "\\section{...}{…}")
+        XCTAssertEqual(pane.title, "\\section{...}")
         XCTAssertTrue(pane.body.hasPrefix("\\section{title}: a numbered section heading. \\section* is unnumbered. Command · "), pane.body)
         key(tv, "\u{1B}", code: 53)
         tv.string = "x \\textsl"

@@ -256,7 +256,7 @@ extension ShellModel {
             return
         }
         // A conflict recorded on the old name moves with the file: left there,
-        // Keep Mine would write the old name and point the window back at it
+        // Overwrite File would write the old name and point the window back at it
         // (#2772 review). The recheck below settles it under the new name.
         if let conflict = files.conflict, conflict.url.standardizedFileURL.path == old.standardizedFileURL.path {
             files.conflict?.url = url

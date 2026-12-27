@@ -13,7 +13,7 @@ import FlashTeXProtocol
 /// `FileManager.moveItem` route (there is no helper request for renames or
 /// moves; the durable ledger follows through `retarget`), and the same
 /// edits in open documents (by `applyProjectEdits`, Replace in Project's
-/// route). ⌘Z takes a move back whole (ProjectMoveUndo.swift). What is new: the reference scan covers the
+/// route). ⌘Z takes either back whole (ProjectMoveUndo.swift). What is new: the reference scan covers the
 /// file-taking commands (`FileReferences.commands`), so figures,
 /// bibliographies, packages and classes move too, and documents on disk that
 /// are in the include closure, or are the project's packages, but not open are rewritten on disk: named before the move, kept in Version
@@ -430,22 +430,12 @@ extension ProjectDocuments {
         }
 
         /// The end of the sheets' "Moves the file to …".
-        @MainActor var sentence: String { sentence(undoneTogether: false) }
-
-        /// `undoneTogether`: a move, which ⌘Z takes back whole (`FileMove`);
-        /// after a rename it takes back a document's own edit only.
-        @MainActor func sentence(undoneTogether: Bool) -> String {
-            guard !isEmpty else { return undoneTogether ? "; no other file refers to it. ⌘Z moves it back." : "; no other file refers to it." }
+        var sentence: String {
+            guard !isEmpty else { return "; no other file refers to it. ⌘Z takes it back." }
             var parts: [String] = []
-            if !open.isEmpty { parts.append(open.joined(separator: ", ") + (undoneTogether ? "" : " (open; ⌘Z undoes the edit there)")) }
-            if !closed.isEmpty, undoneTogether {
-                parts.append("\(closed.joined(separator: ", ")) (not open; changed on disk)")
-            } else if !closed.isEmpty {
-                let earlier = VersionHistoryRecorder.shared.enabled ? "with the earlier text kept in Version History" : "which ⌘Z does not undo"
-                parts.append("\(closed.joined(separator: ", ")) (not open; changed on disk, \(earlier))")
-            }
-            return (parts.isEmpty ? "" : " and updates the references to it in " + parts.joined(separator: " and ")) + "."
-                + (undoneTogether ? " ⌘Z takes all of it back." : "")
+            if !open.isEmpty { parts.append(open.joined(separator: ", ")) }
+            if !closed.isEmpty { parts.append("\(closed.joined(separator: ", ")) (not open; changed on disk)") }
+            return (parts.isEmpty ? "" : " and updates the references to it in " + parts.joined(separator: " and ")) + ". ⌘Z takes all of it back."
                 + (skipped.isEmpty ? "" : " Not updated: \(skipped.joined(separator: ", ")). Change the name there yourself.")
         }
     }
@@ -482,15 +472,13 @@ extension ProjectDocuments {
         var failed: [String] = []
         /// The folders of captures that could not be read and did not go along.
         var capturesLeft: [String] = []
-        /// A move: ⌘Z takes back the file with them (`FileMove`).
-        var undoneTogether = false
 
         /// The end of the status line, for Move and Rename.
         var summary: String {
             var line = ""
             if count > 0 {
                 line += "; \(count) reference\(count == 1 ? "" : "s") updated"
-                if !updated.open.isEmpty { line += " in \(updated.open.joined(separator: ", "))" + (undoneTogether ? "" : " (⌘Z reverts the edit in each document; the file itself stays moved)") }
+                if !updated.open.isEmpty { line += " in \(updated.open.joined(separator: ", "))" }
                 if !updated.closed.isEmpty { line += (updated.open.isEmpty ? " " : "; ") + "on disk in \(updated.closed.joined(separator: ", "))" }
             } else if failed.isEmpty {
                 line += "; no references to update"
@@ -529,7 +517,7 @@ extension ProjectDocuments {
         let move = projectRoot.map { FileMove(from: path, to: newPath, root: $0, project: self) }
         switch await relocate(path, to: newPath, reviewed: reviewed, leavingCaptures: leavingCaptures, move: move) {
         case .success(let r):
-            if let move { offerUndo(of: move) }
+            if let move { offerUndo(of: move, edited: r.updated.open) }
             return noteMove(.moved(from: path, to: newPath, references: r.count, open: r.updated.open, onDisk: r.updated.closed), r)
         case .failure(let refusal): return noteMove(.refused("cannot move \(path): \(refusal.why)"))
         }
@@ -540,7 +528,7 @@ extension ProjectDocuments {
     /// and checked first; then the disk, which can fail and is put back; then
     /// the buffers, which cannot. `move`: the documents' edits are undone
     /// together with it; a move being undone does not mind their unsaved edits.
-    func relocate(_ path: String, to newPath: String, reviewed: MoveReferences?, leavingCaptures: Bool, move: FileMove? = nil) async -> Result<Relocated, Refusal> {
+    func relocate(_ path: String, to newPath: String, reviewed: MoveReferences?, leavingCaptures: Bool, move: FileMove?) async -> Result<Relocated, Refusal> {
         func refuse(_ why: String) -> Result<Relocated, Refusal> { .failure(Refusal(why: why)) }
         if isOpen(newPath) { return refuse("\(newPath) is open") }
         // A capture waiting for the file goes with it, or neither moves (#3208).
@@ -615,7 +603,7 @@ extension ProjectDocuments {
         let landed = zip(openPlans, edits).filter { outcome.changed.contains($0.0.path) }
         return .success(.init(updated: .init(open: landed.map(\.0.path), closed: diskPlans.map(\.path)),
                               count: (landed.map(\.1) + diskEdits).reduce(0) { $0 + $1.count }, failed: outcome.skipped + skipped,
-                              capturesLeft: ledgers.left.map(\.path), undoneTogether: move != nil))
+                              capturesLeft: ledgers.left.map(\.path)))
     }
 
     /// The disk half: the file, then `plans` (each kept in Version History
