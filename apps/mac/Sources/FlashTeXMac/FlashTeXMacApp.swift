@@ -372,27 +372,33 @@ struct ProjectCommands: Commands {
         }
         CommandGroup(after: .pasteboard) {
             Divider()
-            Button("Re-indent Lines") { EditorIndentationAction.reindentLines() }
+            Button("Re-indent Lines") { model.changeText(.reindentLines) { EditorIndentationAction.reindentLines() } }
+                .disabled(model.sheetIsOpen)
                 .keyboardShortcut("i", modifiers: [.control])
-            Button("Re-indent Document") { EditorIndentationAction.reindentDocument() }
+            Button("Re-indent Document") { model.changeText(.reindentDocument) { EditorIndentationAction.reindentDocument() } }
+                .disabled(model.sheetIsOpen)
             Divider()
             // Wrap the selection in a command (ShellModel+EditorNavigation.swift):
             // \textbf / \emph / \underline, \mathbf / \mathit in math mode.
             // ⌘B is Compile (File), so bold takes ⌘⇧B.
-            Button("Bold") { model.wrapSelectionBold() }
+            Button("Bold") { model.changeText(.boldSelection) { model.wrapSelectionBold() } }
+                .disabled(model.sheetIsOpen)
                 .keyboardShortcut("b", modifiers: [.command, .shift])
-            Button("Emphasize") { model.wrapSelectionEmphasis() }
+            Button("Emphasize") { model.changeText(.emphasizeSelection) { model.wrapSelectionEmphasis() } }
+                .disabled(model.sheetIsOpen)
                 .keyboardShortcut("i")
-            Button("Underline") { model.wrapSelectionUnderline() }
+            Button("Underline") { model.changeText(.underlineSelection) { model.wrapSelectionUnderline() } }
+                .disabled(model.sheetIsOpen)
                 .keyboardShortcut("u")
-            Button("Wrap Selection in Command…") { model.presentWrapInCommand() }
+            Button("Wrap Selection in Command…") { model.changeText(.wrapInCommand) { model.presentWrapInCommand() } }
+                .disabled(model.sheetIsOpen)
                 .keyboardShortcut("w", modifiers: [.command, .option]) // ⌘⇧W is Wrap Selection in Environment (Navigate)
             Divider()
             Button("Pin Insertion Point") { model.pinAnchorAtCaret() }
                 .keyboardShortcut("p", modifiers: [.command, .option]) // ⌘⇧P is the command palette (View)
             Button("Open Capture Proposal…") { model.openProposalPanel() } // ⌘⇧I moved to View > Toggle Captures (mac-capture-fluid)
-            Button("Restore Discarded Buffer") { model.restoreDiscardedBuffer() }
-                .disabled(model.recoverableBuffer == nil)
+            Button("Restore Discarded Buffer") { model.changeText(.restoreDiscardedBuffer) { _ = model.restoreDiscardedBuffer() } }
+                .disabled(model.recoverableBuffer == nil || model.sheetIsOpen)
             Divider()
             Button("Attach Capture Bridge") { model.attachDiscoveredBridge() }
             Button("Detach Capture Bridge") { model.detachBridge() }
@@ -440,9 +446,9 @@ struct ProjectCommands: Commands {
             Button("Resolve On-Disk Conflict…") { model.resolveConflictPanel() }
                 .disabled(!model.canResolveDiskConflict) // the entry's conflict or the active member's
             Button("Reload From Disk…") { model.reloadFromDiskInteractive() }
-                .disabled(model.documentURL == nil)
+                .disabled(model.documentURL == nil || model.sheetIsOpen)
             Button("Restore Unsaved Snapshot…") { model.restoreDirtySnapshotsInteractive() } // DirtySnapshots.swift
-                .disabled(model.files.offeredSnapshots.isEmpty)
+                .disabled(model.files.offeredSnapshots.isEmpty || model.sheetIsOpen)
             Button("Save As…") { model.saveTexAs() }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
             Button("Show in Finder") { model.showActiveDocumentInFinder() } // RevealInFinder.swift

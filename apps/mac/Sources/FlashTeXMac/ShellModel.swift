@@ -75,6 +75,10 @@ final class ShellModel {
     @ObservationIgnored var diagnosticAnnouncements: [String] = []
     var fixtureURL: URL?
     var loadError: String?
+    /// A sheet is open on the window: the commands that change text are greyed (TextCommands.swift).
+    var sheetIsOpen = false
+    /// Palette commands waiting for the palette's own sheet to close (`afterSheet`).
+    @ObservationIgnored var waitingForSheet: [@MainActor () -> Void] = []
     var selection: Selection? {
         didSet { if let selection, !selection.passive { revealEditor(keyboard: !selection.keepsKeyboard) } } // EditorVisibility.swift
     }
