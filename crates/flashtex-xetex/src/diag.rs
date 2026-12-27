@@ -250,6 +250,15 @@ impl DiagState {
         }
     }
 
+    /// The definition sites, to put back in this engine.
+    pub fn defs(&self) -> Defs {
+        Defs(self.defs.clone())
+    }
+
+    pub fn set_defs(&mut self, d: Defs) {
+        self.defs = d.0;
+    }
+
     /// Whether no definition site is known (a new engine).
     pub fn no_sites(&self) -> bool {
         self.defs.is_empty()
@@ -290,6 +299,9 @@ pub fn shifted(v: &[Arc<Note>], shift: i64, lines: &[Shift]) -> Vec<Arc<Note>> {
         })
         .collect()
 }
+
+/// [`DiagState::defs`], of the engine whose files they name by number.
+pub struct Defs(HashMap<i32, Def>);
 
 /// Where line `line` of `file` is after `lines`.
 fn line_moved(file: &[u8], line: i32, lines: &[Shift]) -> i32 {
