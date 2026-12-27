@@ -1168,8 +1168,8 @@ final class CompletionTests: XCTestCase {
         XCTAssertTrue(knuth.detail.contains("@article"), knuth.detail)
         XCTAssertTrue(knuth.detail.contains("refs.bib"), knuth.detail)
         XCTAssertEqual(knuth.detail, "@article · refs.bib")
-        XCTAssertEqual(knuth.documentation, "Literate Programming", "the title is the doc line, protective braces stripped")
-        XCTAssertEqual(CompletionPopup.displayedDocumentation(for: knuth), "Literate Programming")
+        XCTAssertEqual(knuth.documentation, "Knuth 1984 · Literate Programming", "protective braces stripped")
+        XCTAssertEqual(CompletionPopup.displayedDocumentation(for: knuth), "Knuth 1984 · Literate Programming")
         // The whole file with no prefix: the second entry has no title, so author + year is its line.
         let all = Completion.suggestions(in: "\\cite{", caretUTF16: 6, metadata: nil,
                                          bibliographyEntries: BibScanner.entries(for: req.bibliography!))
@@ -1239,6 +1239,149 @@ final class CompletionTests: XCTestCase {
         XCTAssertEqual(out[2].detail, "@book · refs.bib")
         XCTAssertEqual(out[2].documentation, "Kernighan and Ritchie 1978")
         XCTAssertNil(out[0].documentation)
+    }
+
+    /// Citation rows say who, when and what, whatever the record leaves out
+    /// and however its names and accents are written.
+    @MainActor
+    func testCitationRowsShowAuthorYearAndTitle() {
+        func line(_ fields: String) -> String? {
+            BibScanner.records(in: "@book{k, \(fields)}").first.flatMap { BibScanner.Entry(record: $0, path: "r.bib").documentation }
+        }
+        XCTAssertEqual(line(#"author = {Knuth, Donald E.}, title = {The {\TeX}book}, year = 1984"#), "Knuth 1984 · The TeXbook")
+        XCTAssertEqual(line(#"author = {Kurt G{\"o}del}, title = {\"{U}ber formal unentscheidbare S\"atze}, year = 1931"#),
+                       "Gödel 1931 · Über formal unentscheidbare Sätze")
+        XCTAssertEqual(line(#"author = {Erd{\H o}s, Paul and R{\'e}nyi, Alfr\'{e}d}, title = {On random graphs}, date = {1959-12}"#),
+                       "Erdős and Rényi 1959 · On random graphs")
+        XCTAssertEqual(line(#"author = {Paul Erd\H os}, title = {G{\"{\i}} \& {\o}re}"#), "Erdős · Gï & øre")
+        XCTAssertEqual(line(#"author = {Vaswani, A. and Shazeer, N. and Parmar, N.}, year = 2017"#), "Vaswani et al. 2017")
+        XCTAssertEqual(line(#"author = {Vaswani, Ashish and others}, year = 2017"#), "Vaswani et al. 2017")
+        XCTAssertEqual(line(#"author = {{Barnes and Noble}}, title = {Catalogue}"#), "Barnes and Noble · Catalogue")
+        XCTAssertEqual(line(#"editor = {van der Berg, Jan}, title = {The $\alpha$ rule}"#), "van der Berg · The α rule")
+        XCTAssertEqual(line(#"organization = {{World Health Organization}}, year = 2020"#), "World Health Organization 2020")
+        XCTAssertEqual(line(#"title = {Only a title}"#), "Only a title")
+        XCTAssertNil(line(#"note = {nothing to show}"#))
+        let row = Completion.Suggestion(label: "k", insertText: "k}", kind: .citation, detail: "@book · r.bib", documentation: "Knuth 1984 · The TeXbook")
+        XCTAssertEqual(CompletionPopup.spokenLabel(row), "k, citation, Knuth 1984 · The TeXbook, @book · r.bib")
+    }
+
+    // MARK: where the list and the argument help go
+
+    /// Wherever the line is on whichever display, both panels are on that
+    /// display and cover neither the line nor each other.
+    func testTheListAndTheHelpNeverOverlapTheLineOrEachOther() throws {
+        let list = NSSize(width: 480, height: 24 * 12 + 62), helpWidth: CGFloat = 560
+        for visible in [NSRect(x: 0, y: 70, width: 1440, height: 800), NSRect(x: -1920, y: 300, width: 1920, height: 1055),
+                        NSRect(x: 0, y: 0, width: 1024, height: 620)] {
+            for y in stride(from: visible.minY, through: visible.maxY - 18, by: 7) {
+                for x in [visible.minX, visible.midX, visible.maxX - 1] {
+                    let line = NSRect(x: x, y: y, width: 0, height: 18)
+                    let row = NSRect(x: visible.minX, y: y, width: visible.width, height: 18)
+                    let place = PopupPlacement(line: line, visible: visible)
+                    for rows in [1, 12] {
+                        for kept in [nil, PopupPlacement.Side.above, .below] {
+                            let l = place.list(rows: rows, rowHeight: 24, extra: 62, width: list.width, keeping: kept).frame
+                            for height in [CGFloat(43), 71] {
+                                let h = try XCTUnwrap(place.help(size: NSSize(width: helpWidth, height: height), x: x - 6, avoiding: l, keeping: kept)).frame
+                                XCTAssertTrue(visible.contains(l) && visible.contains(h), "on screen: \(l) \(h) in \(visible)")
+                                XCTAssertFalse(l.intersects(h) || l.intersects(row) || h.intersects(row), "\(l) \(h) line \(row)")
+                            }
+                            let alone = try XCTUnwrap(place.help(size: NSSize(width: helpWidth, height: 71), x: x - 6, avoiding: nil, keeping: kept)).frame
+                            XCTAssertFalse(alone.intersects(row))
+                        }
+                    }
+                }
+            }
+        }
+        // The usual place: the list under the line, the help over it.
+        let mid = PopupPlacement(line: NSRect(x: 100, y: 500, width: 0, height: 18), visible: NSRect(x: 0, y: 0, width: 1440, height: 900))
+        let l = mid.list(rows: 3, rowHeight: 24, extra: 62, width: 480, keeping: nil)
+        XCTAssertEqual(l.side, .below)
+        XCTAssertEqual(mid.help(size: NSSize(width: 560, height: 43), x: 94, avoiding: l.frame, keeping: nil)?.side, .above)
+        // An open list stays on its side while typing shortens it.
+        let low = PopupPlacement(line: NSRect(x: 100, y: 200, width: 0, height: 18), visible: mid.visible)
+        XCTAssertEqual(low.list(rows: 12, rowHeight: 24, extra: 62, width: 480, keeping: nil).side, .above)
+        XCTAssertEqual(low.list(rows: 2, rowHeight: 24, extra: 62, width: 480, keeping: .above).side, .above)
+    }
+
+    private static let laptop = PopupPlacement.Display(frame: NSRect(x: 0, y: 0, width: 1440, height: 900),
+                                                       visible: NSRect(x: 0, y: 70, width: 1440, height: 805))
+    private static let external = PopupPlacement.Display(frame: NSRect(x: 1440, y: -200, width: 1920, height: 1080),
+                                                         visible: NSRect(x: 1440, y: -200, width: 1920, height: 1055))
+
+    private func panels(_ place: PopupPlacement) throws -> (list: NSRect, help: NSRect) {
+        let list = place.list(rows: 12, rowHeight: 24, extra: 62, width: 480, keeping: nil).frame
+        let help = try XCTUnwrap(place.help(size: NSSize(width: 560, height: 71), x: place.line.minX - 6, avoiding: list, keeping: nil)).frame
+        XCTAssertFalse(list.intersects(help), "\(list) \(help)")
+        for f in [list, help] { XCTAssertTrue(f.minY >= place.line.maxY || f.maxY <= place.line.minY, "\(f) covers \(place.line)") }
+        return (list, help)
+    }
+
+    /// On a second display the panels stay on it, also when most of the window
+    /// is on the first.
+    func testThePanelsGoOnTheSecondDisplayWhenTheCaretIsThere() throws {
+        let displays = [Self.laptop, Self.external]
+        for own in displays {
+            for line in [NSRect(x: 1450, y: 400, width: 0, height: 18), NSRect(x: 3350, y: -190, width: 0, height: 18),
+                         NSRect(x: 2000, y: 830, width: 0, height: 18)] {
+                let (list, help) = try panels(PopupPlacement(line: line, own: own, displays: displays))
+                XCTAssertTrue(Self.external.visible.contains(list) && Self.external.visible.contains(help), "\(list) \(help) for \(line)")
+            }
+        }
+        // …and on the first when the caret is there.
+        let (list, help) = try panels(PopupPlacement(line: NSRect(x: 1430, y: 400, width: 0, height: 18), own: Self.external, displays: displays))
+        XCTAssertTrue(Self.laptop.visible.contains(list) && Self.laptop.visible.contains(help), "\(list) \(help)")
+    }
+
+    /// A window hanging over an edge of its display: the panels stay on the
+    /// display, even when the caret is past the edge or behind the Dock.
+    func testThePanelsStayOnScreenWhenTheWindowHangsOverTheEdge() throws {
+        for (x, y) in [(1500, 400), (1440, 400), (-80, 400), (300, -60), (300, 40), (300, 880), (1500, -60)] as [(CGFloat, CGFloat)] {
+            let line = NSRect(x: x, y: y, width: 0, height: 18)
+            let (list, help) = try panels(PopupPlacement(line: line, own: Self.laptop, displays: [Self.laptop]))
+            XCTAssertTrue(Self.laptop.visible.contains(list) && Self.laptop.visible.contains(help), "\(list) \(help) for \(line)")
+        }
+        // A window on no display keeps the usual places beside its line.
+        let line = NSRect(x: -30_000, y: -29_800, width: 0, height: 18)
+        let (list, help) = try panels(PopupPlacement(line: line, own: nil, displays: [Self.laptop]))
+        XCTAssertEqual(list.maxY, line.minY - 2)
+        XCTAssertEqual(help.minY, line.maxY + 4)
+    }
+
+    /// `\cite{` in the real editor: the help and the list are up together and
+    /// apart; Tab inserts the chosen row, and with the list closed Tab is the
+    /// editor's again. In Vim's insert mode the list takes Tab the same way.
+    @MainActor
+    func testTabInsertsTheChosenRowAndTheHelpStaysClearOfTheList() async throws {
+        HostedWindowSupport.prepare() // non-activating: hosted windows must never pull the app forward
+        let window = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        let scroll = CompletingTextView.scrollable()
+        scroll.frame = window.contentView!.bounds
+        window.contentView!.addSubview(scroll)
+        let tv = try XCTUnwrap(scroll.documentView as? CompletingTextView)
+        window.orderFrontRegardless() // never makeKey
+        window.makeFirstResponder(tv)
+        defer { window.orderOut(nil) }
+        for vim in [false, true] {
+            tv.vimEnabledOverride = vim
+            tv.string = "\\bibitem{knope} \\bibitem{knuth} "
+            tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+            if vim { key(tv, "a", code: 0) }
+            for ch in "\\cite{k" { key(tv, String(ch), code: 0) }
+            try await waitUntil("list") { tv.session != nil }
+            XCTAssertTrue(tv.isSignatureHelpVisible)
+            let line = tv.firstRect(forCharacterRange: tv.selectedRange(), actualRange: nil)
+            let list = tv.completionPopup.frame, help = tv.signatureHelpPanel.frame
+            XCTAssertFalse(list.intersects(help), "\(list) \(help)")
+            for f in [list, help] { XCTAssertTrue(f.minY >= line.maxY || f.maxY <= line.minY, "\(f) covers \(line)") }
+            key(tv, "\u{F701}", code: 125)
+            let chosen = try XCTUnwrap(tv.session?.selected?.label)
+            key(tv, "\t", code: 48)
+            XCTAssertNil(tv.session)
+            XCTAssertTrue(tv.string.hasSuffix("\\cite{" + chosen + "}"), tv.string)
+            key(tv, "\t", code: 48)
+            XCTAssertTrue(tv.string.hasSuffix("}\t"), "no list: Tab is the editor's")
+        }
     }
 
     // MARK: cancellation and stale refusal
@@ -1506,9 +1649,8 @@ final class CompletionTests: XCTestCase {
         // Esc with no list open is AppKit's `complete:` binding: it opens the list.
         key(tv, "\u{1B}", code: 53)
         try await waitUntil("popup via Esc") { tv.session != nil }
-        // Tab chooses the next candidate (never inserts a tab); Enter inserts; ← closes (the caret leaves the token).
-        key(tv, "\t", code: 48)
-        XCTAssertEqual(tv.string, "\\begin{document}\nx \\su", "Tab moved the choice, the text is untouched")
+        // ↓ and ⇧Tab choose; Enter inserts; ← closes (the caret leaves the token).
+        key(tv, "\u{F701}", code: 125)
         XCTAssertEqual(tv.session?.selected?.label, suItems[1])
         key(tv, "\t", code: 48, flags: .shift)
         XCTAssertEqual(tv.session?.selected?.label, suItems[0])
@@ -1579,16 +1721,16 @@ final class CompletionTests: XCTestCase {
         key(tv, "\u{1B}", code: 53)
     }
 
-    /// Keyboard-only traversal of the open list: Tab / ⇧Tab walk the rows
-    /// (wrapping) exactly like ↓ / ↑ while the editor keeps first responder,
-    /// its caret and its text; Return inserts the walked-to candidate. What
+    /// Keyboard-only traversal of the open list: ↓ and ↑ (or ⇧Tab) walk the
+    /// rows (wrapping) while the editor keeps first responder, its caret and
+    /// its text; Return inserts the walked-to candidate. What
     /// VoiceOver reads is read back through NSAccessibility from the real
     /// popup: the table is "Completions" with the shared help text (which
-    /// names Tab and Shift-Tab), each row's cell describes "candidate, kind,
+    /// says Tab inserts), each row's cell describes "candidate, kind,
     /// origin", the selected row follows the choice, and the announcement for
     /// the choice leads with "n of m".
     @MainActor
-    func testTabAndShiftTabTraverseTheListWithVoiceOverLabels() async throws {
+    func testKeyboardTraversesTheListWithVoiceOverLabels() async throws {
         HostedWindowSupport.prepare() // non-activating: hosted windows must never pull the app forward
         let window = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
         let scroll = CompletingTextView.scrollable()
@@ -1614,14 +1756,14 @@ final class CompletionTests: XCTestCase {
         let table = popup.accessibilityTable
         XCTAssertEqual(table.accessibilityLabel(), CompletionAccessibility.listLabel)
         XCTAssertEqual(table.accessibilityHelp(), CompletionAccessibility.listHelp)
-        XCTAssertTrue(CompletionAccessibility.listHelp.contains("Tab and Shift-Tab choose"), CompletionAccessibility.listHelp)
+        XCTAssertTrue(CompletionAccessibility.listHelp.contains("Tab or Return inserts"), CompletionAccessibility.listHelp)
         XCTAssertTrue(AccessibilityCommand.completionList.entry.shortcuts.contains("Tab"))
         XCTAssertTrue(AccessibilityCommand.completionList.entry.shortcuts.contains("⇧Tab"))
 
-        // Tab walks down and wraps to the top; ⇧Tab walks up and wraps to the bottom.
+        // ↓ walks down and wraps to the top; ⇧Tab walks up and wraps to the bottom.
         var walked: [String] = []
         for _ in 0..<labels.count {
-            key(tv, "\t", code: 48)
+            key(tv, "\u{F701}", code: 125)
             walked.append(try XCTUnwrap(tv.session?.selected?.label))
         }
         XCTAssertEqual(walked, Array(labels[1...]) + [labels[0]])
