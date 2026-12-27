@@ -50,6 +50,7 @@ final class ShellModel {
     }
     /// Which open document is which, for the editor's undo history (EditorDocuments.swift).
     @ObservationIgnored var editorDocumentIDs = EditorDocumentIDs()
+    @ObservationIgnored let editorLink = EditorLink() // EditorDocuments.swift
     /// Bumped by every document switch and every `openAndSwitch` request, so a
     /// slow open only switches if nothing navigated after it was requested.
     @ObservationIgnored var navigationToken = 0
@@ -222,6 +223,10 @@ final class ShellModel {
     var pendingEdit: PendingEdit? {
         didSet {
             guard let edit = pendingEdit else { return }
+            if let old = oldValue, old.token != edit.token, editorLink.editor?.appliedEditToken != old.token {
+                // The editor never saw it. Next turn: the refusal can post an edit itself.
+                DispatchQueue.main.async { [weak self] in self?.editRefused(old, reason: "another edit was made before it was applied") }
+            }
             if edit.document == nil, let id = openDocumentID(edit.path) { pendingEdit?.document = id }
             if edit.showsEditor { revealEditor() } // EditorVisibility.swift
         }
@@ -257,6 +262,9 @@ final class ShellModel {
     var bridgeCaptures: [BridgeSession.Capture] = []
     var bridgeDestination: TransferV1.Anchor?
     private(set) var bridge: BridgeSession?
+    /// The document each destination was pinned in, by destination ID, and
+    /// the path the bridge process knows it by (`followBridgePin`).
+    @ObservationIgnored var bridgePins: [String: (document: String, path: String)] = [:]
     /// `attachBridge` has started an attach that has not finished yet (the
     /// session is made in a task): `prepareCaptureInbox` starts no second one.
     @ObservationIgnored var bridgeAttachPending = false
@@ -264,6 +272,10 @@ final class ShellModel {
     /// of the project's files (`openBridgeLedger`).
     @ObservationIgnored var bridgeLedgerLaunch: LedgerLaunch?
     @ObservationIgnored var bridgeLedgerStores: [String: URL] = [:]
+    /// The ledger store of an unsaved document, by its ID: nothing on disk
+    /// names one, and a capture kept in it is found there when the bridge is
+    /// attached again.
+    @ObservationIgnored var bridgeUnsavedStore: (document: String, store: URL)?
     /// Deadline for each `capture_status` during restart reconciliation.
     var bridgeStatusTimeout: TimeInterval = 15
 
@@ -578,6 +590,7 @@ final class ShellModel {
         bridge?.terminate()
         bridge = session
         bridgeDestination = nil
+        bridgePins = [:]
         bridgeCaptures = session?.captures ?? []
         bridgeStatus = session?.status ?? "no bridge attached"
     }
@@ -1233,7 +1246,7 @@ final class ShellModel {
     /// Pins the current caret as the insertion destination (`destination_id`).
     func pinAnchorAtCaret() {
         guard let anchor = Insertion.makeAnchor(id: "mac-anchor-\(nextAnchorNumber)", path: activePath,
-                                                text: activeText, caretUTF16: caretUTF16, revision: editorRevision)
+                                                text: activeText, caretUTF16: caretUTF16, revision: editorRevision, document: editorDocumentIdentity)
         else { captureNote = "Caret position is not valid."; return }
         nextAnchorNumber += 1
         self.anchor = anchor
@@ -1318,8 +1331,14 @@ final class ShellModel {
             captureNote = "Capture \(proposal.captureId) belongs to the bridge; approve it through the bridge review."
             return .refused("bridge capture")
         }
-        guard let anchor else {
+        guard var anchor else {
             captureNote = "Pin an insertion point first (Edit > Pin Insertion Point)."; return .noAnchor
+        }
+        if let document = anchor.document {
+            guard let path = editorDocumentIDs.path(of: document) else {
+                captureNote = "Anchor document \(anchor.path) is not open."; return .needsReselection("document closed")
+            }
+            anchor.path = path
         }
         guard let doc = documents.first(where: { $0.path == anchor.path }) else {
             captureNote = "Anchor document \(anchor.path) is not open."; return .needsReselection("document closed")
@@ -1356,7 +1375,7 @@ final class ShellModel {
         reviewing = proposals.first
         // Keep the anchor after the inserted text so successive captures append in order.
         self.anchor = InsertionAnchor(id: anchor.id, path: anchor.path, byteOffset: byte + insert.utf8.count,
-                                      revision: editorRevision, contextAfter: anchor.contextAfter)
+                                      revision: editorRevision, contextAfter: anchor.contextAfter, document: anchor.document)
         captureNote = "Inserted \(proposal.captureId) at byte \(byte) (\(normalized.caret.label); undo with ⌘Z)."
             + (normalized.advisories.isEmpty ? "" : " " + normalized.advisories.joined(separator: " "))
         return .inserted(byteOffset: byte)
@@ -1374,8 +1393,9 @@ final class ShellModel {
             // is the path a refused capture insertion takes. navigationNote
             // alone only reaches the status bar, which is behind the modal
             // review sheet — the refusal looked like a dead Insert button.
-            navigationNote = "Edit not applied: \(reason)."
-            captureNote = "Nothing was inserted: \(reason)."
+            if bridgeInsertionRefused(edit, reason: reason) { return }
+            navigationNote = "Edit not applied to \(edit.path): \(reason)."
+            captureNote = "Nothing was inserted in \(edit.path): \(reason)."
             return
         }
         let id = refund.proposal.captureId
@@ -1397,7 +1417,7 @@ final class ShellModel {
         // The insertion is the edit that bumped the revision; the anchor is exact for it.
         if let a = anchor, a.path == edit.path {
             anchor = InsertionAnchor(id: a.id, path: a.path, byteOffset: a.byteOffset,
-                                     revision: editorRevision, contextAfter: a.contextAfter)
+                                     revision: editorRevision, contextAfter: a.contextAfter, document: a.document)
         }
     }
 
