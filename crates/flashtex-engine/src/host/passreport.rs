@@ -211,6 +211,7 @@ fn read_state(j: &ReadLog) -> State {
 fn inputs(j: &ReadLog) -> impl Iterator<Item = &FileRead> {
     j.files
         .iter()
+        .map(|f| &**f)
         .filter(|f| f.closed_at.is_none_or(|n| n == u64::MAX) && !f.written_before)
         .filter(|f| !j.scratch(&f.path))
 }
@@ -304,9 +305,9 @@ mod tests {
         std::fs::write(&aux, "one").unwrap();
         std::fs::write(&vrb, "new").unwrap();
         let mut j = ReadLog::default();
-        j.files_mut().push(read(&aux, b"one"));
+        j.push_file(read(&aux, b"one"));
         // (written by the run, then read: not an input)
-        j.files_mut().push(FileRead {
+        j.push_file(FileRead {
             written_before: true,
             ..read(&vrb, b"old")
         });
@@ -318,7 +319,7 @@ mod tests {
         assert_ne!(read_state(&j), disk_state(&read_state(&j)));
         // A name that found nothing, and finds what the run wrote now.
         let toc = d.join("a.toc").to_string_lossy().into_owned();
-        j.lookups_mut().push(Lookup {
+        j.push_lookup(Lookup {
             name: toc.clone(),
             format: crate::resolver::Format::Tex,
             must_exist: Some(false),

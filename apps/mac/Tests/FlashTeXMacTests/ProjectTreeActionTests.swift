@@ -225,6 +225,11 @@ final class ProjectTreeActionTests: XCTestCase {
             if new.hasSuffix(".bib") { // each line keeps its way of naming it
                 expected["notes.tex"] = "\\addbibresource{\(new)}\n\\bibliography{other,\(new.dropLast(4))}\n"
             }
+            if new == "home.sty" { // open: its own name follows as an edit there
+                XCTAssertEqual(text("home.sty"), "\\ProvidesPackage{home}\n")
+                guard case .saved = model.project.saveDocumentNow("home.sty") else { return XCTFail("home.sty was not saved") }
+                expected[new] = "\\ProvidesPackage{home}\n"
+            }
             XCTAssertEqual(try disk(), expected, "\(old) renamed to \(typed)")
             model.flushChrome()
         }
@@ -259,12 +264,54 @@ final class ProjectTreeActionTests: XCTestCase {
         XCTAssertEqual(model.scaffold.sheet, .move(path: "house.sty"), "asked before anything moves")
         model.scaffold.sheet = nil
 
+        model.scaffold.presentRename("house.sty")
+        XCTAssertEqual(model.scaffold.references, .init(open: ["main.tex", "house.sty"], closed: ["extra.sty"]), "its own name for itself too")
+        model.scaffold.sheet = nil
+
         let wrong = await model.project.renameDocument("house.sty", to: "house.tex")
         XCTAssertEqual(wrong, .refused("cannot rename house.sty: it is loaded as a package or class by main.tex, extra.sty, which needs the .sty extension"))
         let outcome = await model.project.renameDocument("house.sty", to: "home")
-        XCTAssertEqual(outcome, .renamed(from: "house.sty", to: "home.sty", references: 2))
+        XCTAssertEqual(outcome, .renamed(from: "house.sty", to: "home.sty", references: 3))
         XCTAssertEqual(text("main.tex"), "\\usepackage{amsmath, home}\n" + main)
+        XCTAssertEqual(text("home.sty"), "\\ProvidesPackage{home}\n")
         XCTAssertEqual(try disk()["extra.sty"], "\\RequirePackage{amsmath,home}\n\\input{house}\n")
+    }
+
+    /// The tree went on listing the old name, nothing compiled, and
+    /// `\ProvidesPackage` kept the old name.
+    func testRenamingAClosedPackageUpdatesItsOwnNameTheTreeAndThePreview() async throws {
+        try write("house.sty", "% \\ProvidesPackage{house}\n\\ProvidesPackage{house}[2024/01/01 house]\n")
+        model.manifest.reader = { root, _ in
+            let files = ["house.sty", "home.sty"].filter { FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path) }
+                .map { #"{"path":"\#($0)","kind":"package","texinput":null,"origin":null,"text":"","sha256":"ab","bytes":0}"# }.joined(separator: ",")
+            let json = #"{"path":null,"exists":false,"manifest_dir":null,"manifest":{"project":{"entry":null,"texinputs":[],"output":null},"fonts":{"text":null,"math":null,"mono":null,"sans":null},"packages":{"source":"ctan","fetch":"ask","pin":{},"path":{}},"library":null},"warnings":[],"texinputs":[],"files":[\#(files)],"diagnostics":[],"template":""}"#
+            do { return .success(try JSONDecoder().decode(ProjectFilesV1.Manifest.self, from: Data(json.utf8))) } catch { return .failure(.init("\(error)")) }
+        }
+        model.manifest.refresh()
+        XCTAssertEqual(model.manifest.rows.map(\.path), ["house.sty"], model.manifest.status)
+        model.autoCompile = true
+        let compiles = model.fileChanges
+        model.scaffold.presentRename("house.sty")
+        XCTAssertEqual(model.scaffold.references.closed, ["house.sty"])
+        model.scaffold.renameTo = "home"
+        await model.scaffold.rename("house.sty")
+        XCTAssertNil(model.scaffold.sheet, model.scaffold.note ?? "")
+        XCTAssertEqual(try disk()["home.sty"], "% \\ProvidesPackage{house}\n\\ProvidesPackage{home}[2024/01/01 house]\n")
+        XCTAssertNil(try disk()["house.sty"])
+        XCTAssertEqual(model.manifest.rows.map(\.path), ["home.sty"])
+        model.flushChrome()
+        XCTAssertEqual(model.chrome.packageInputs.map(\.path), ["home.sty"], "the tree's list")
+        XCTAssertEqual(model.fileChanges, compiles + 1)
+
+        // A move keeps the name, so the file itself is left as it is.
+        XCTAssertTrue(model.project.references(to: "home.sty", changing: .folder).isEmpty)
+        // A name that is not the file's stays: \ProvidesExplPackage{other}.
+        for (command, ext) in FileReferences.nameCommands {
+            let text = "\\\(command){old}\\\(command){older}"
+            let edit = ReferenceRewrite.planMove(oldPath: "old.\(ext)", newPath: "new.\(ext)", documents: [.init(path: "old.\(ext)", text: text), .init(path: "x.\(ext)", text: text)])
+            XCTAssertEqual(edit.map(\.path), ["old.\(ext)"])
+            XCTAssertEqual(edit.first?.text, "new")
+        }
     }
 
     /// A closed chapter in Latin-1 kept the old name and nothing said so. It is

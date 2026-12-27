@@ -153,30 +153,130 @@ final class FindInProjectTests: XCTestCase {
         XCTAssertEqual(m.navigationNote, state.note)
     }
 
-    /// With versions off, a replace in files that are not open is for good:
-    /// the sheet asks first, and says how many.
-    func testReplaceAsksAboutFilesItWouldChangeForGood() async throws {
+    /// Replace asks first when it would change files that are not open, and
+    /// says how many.
+    func testReplaceAsksAboutFilesThatAreNotOpen() async throws {
         let (m, _) = try alphaProject()
-        let enabled = VersionHistoryRecorder.shared.enabled
-        defer { VersionHistoryRecorder.shared.enabled = enabled }
         let state = m.projectSearch
         state.query = "alpha"
         state.replaceShown = true
         state.replacement = "gamma"
         let found = await state.searchNow()
-        XCTAssertEqual(found?.files.map(\.path).sorted(), ["ch1.tex", "main.tex", "refs.bib"])
-        VersionHistoryRecorder.shared.enabled = true
-        XCTAssertEqual(m.filesReplacedForGood, 0, "Version History keeps their text")
-        VersionHistoryRecorder.shared.enabled = false
-        XCTAssertEqual(m.filesReplacedForGood, 2)
+        let scope = try XCTUnwrap(m.replaceToConfirm)
+        XCTAssertEqual(scope, .init(matches: 5, files: 3, closed: 2))
+        XCTAssertEqual(scope.title, "Replace 5 matches in 3 files?")
+        XCTAssertEqual(scope.message, "2 of them aren't open, so they are saved to disk at once. Undo Replace in this window puts every file back, until you replace again or quit.")
         let bib = try XCTUnwrap(found?.files.first { $0.path == "refs.bib" })
         state.setChosen(file: bib, false)
-        XCTAssertEqual(m.filesReplacedForGood, 1, "an unticked file is not changed")
+        XCTAssertEqual(m.replaceToConfirm?.closed, 1, "an unticked file is not changed")
         _ = await m.project.openDocument("ch1.tex")
-        XCTAssertEqual(m.filesReplacedForGood, 0, "⌘Z works in an open one")
-        XCTAssertEqual(ProjectSearchSheet.forGoodTitle(1), "Replace in 1 file that isn't open?")
-        XCTAssertEqual(ProjectSearchSheet.forGoodTitle(3), "Replace in 3 files that aren't open?")
-        XCTAssertTrue(ProjectSearchSheet.forGoodMessage(3).contains("can't be undone"))
+        XCTAssertNil(m.replaceToConfirm, "every file is open")
+    }
+
+    /// One Undo Replace puts back every file, open, closed, or opened since,
+    /// byte for byte, also where matches touched and were deleted.
+    func testUndoReplacePutsEveryFileBack() async throws {
+        let main = "\\documentclass{article}\n\\begin{document}\nxx one x\n\\end{document}\n"
+        let (m, root) = try project(["main.tex": main, "a.tex": "xxx two\r\nx é 𝛼x\n", "b.tex": "three x\n", "c.tex": "four xx"])
+        _ = await m.project.openDocument("b.tex")
+        m.activePath = "main.tex"
+        let state = m.projectSearch
+        state.query = "x"
+        state.replacement = ""
+        _ = await state.searchNow()
+        await m.replaceInProject()
+        XCTAssertEqual(disk(root, "a.tex"), " two\r\n é 𝛼\n")
+        XCTAssertEqual(disk(root, "c.tex"), "four ")
+        XCTAssertEqual(m.documents.first { $0.path == "b.tex" }?.text, "three \n")
+        XCTAssertNotNil(state.lastReplace)
+        _ = await m.project.openDocument("c.tex") // open now, closed when it was replaced
+
+        await m.undoProjectReplace()
+        XCTAssertEqual(m.documents.first { $0.path == "main.tex" }?.text, main)
+        XCTAssertEqual(m.documents.first { $0.path == "b.tex" }?.text, "three x\n")
+        XCTAssertEqual(m.documents.first { $0.path == "c.tex" }?.text, "four xx")
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("a.tex")), Data("xxx two\r\nx é 𝛼x\n".utf8))
+        XCTAssertEqual(state.note, "The replacement was undone in all 4 files.")
+        XCTAssertNil(state.lastReplace)
+    }
+
+    /// A file edited since the Replace, and one that cannot be written, are
+    /// left as they are and named; the second goes back on another try.
+    func testUndoReplaceLeavesChangedAndReadOnlyFilesAlone() async throws {
+        let (m, root) = try project(["main.tex": "\\begin{document}x\\end{document}\n", "a.tex": "x a\n", "b.tex": "x b\n", "c.tex": "x c\n"])
+        let state = m.projectSearch
+        state.query = "x"
+        state.replacement = "y"
+        _ = await state.searchNow()
+        await m.replaceInProject()
+        try "y a, then edited\n".write(to: root.appendingPathComponent("a.tex"), atomically: true, encoding: .utf8)
+        let b = root.appendingPathComponent("b.tex").path
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: b)
+        await m.undoProjectReplace()
+        XCTAssertEqual(disk(root, "a.tex"), "y a, then edited\n", "never overwritten")
+        XCTAssertEqual(disk(root, "b.tex"), "y b\n")
+        XCTAssertEqual(disk(root, "c.tex"), "x c\n")
+        XCTAssertEqual(state.note, "Put back 2 of 4 files. Still replaced: a.tex (changed on disk since); b.tex (it is read-only).")
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: b)
+        await m.undoProjectReplace()
+        XCTAssertEqual(disk(root, "b.tex"), "x b\n")
+        XCTAssertEqual(disk(root, "a.tex"), "y a, then edited\n")
+    }
+
+    /// Replace never writes over a read-only file.
+    func testReplaceLeavesAReadOnlyFileAlone() async throws {
+        let (m, root) = try project(["main.tex": "x\n", "a.tex": "x a\n"])
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: root.appendingPathComponent("a.tex").path)
+        let state = m.projectSearch
+        state.query = "x"
+        state.replacement = "y"
+        _ = await state.searchNow()
+        await m.replaceInProject()
+        XCTAssertEqual(disk(root, "a.tex"), "x a\n")
+        XCTAssertEqual(state.lastReplace?.files.map(\.path), ["main.tex"])
+        XCTAssertTrue(state.note?.hasSuffix("Skipped: a.tex (it is read-only).") == true, state.note ?? "nil")
+    }
+
+    /// What was unticked stays unticked when the search runs again: after
+    /// the other matches were replaced, an edit above it, or an option change.
+    func testUntickedMatchesStayUnticked() async throws {
+        let m = ShellModel()
+        m.documents = [.init(path: "main.tex", text: "cat Cat cat\ncat\n")]
+        m.activePath = "main.tex"
+        let state = m.projectSearch
+        state.query = "cat"
+        state.replacement = "tiger"
+        _ = await state.searchNow()
+        state.setChosen(state.hits[2], false)
+        _ = await state.searchNow()
+        XCTAssertEqual(state.hits.map(state.isChosen), [true, true, false, true])
+        state.matchCase = true
+        _ = await state.searchNow()
+        XCTAssertEqual(state.hits.map(state.isChosen), [true, false, true])
+        await m.replaceInProject()
+        XCTAssertEqual(m.activeText, "tiger Cat cat\ntiger\n")
+        _ = await state.searchNow()
+        XCTAssertEqual(state.hits.map(state.isChosen), [false])
+        m.documents[0].text = "% new\n" + m.activeText
+        _ = await state.searchNow()
+        XCTAssertEqual(state.hits.map(state.isChosen), [false], "moved with its text")
+        m.documents[0].text = "% " + m.activeText + "cat\n"
+        _ = await state.searchNow()
+        XCTAssertEqual(state.hits.map(state.isChosen), [true, true], "an edit around it: ticked again, as anything new is")
+    }
+
+    func testAReplacementsPreviewTellsOldFromNew() async throws {
+        let m = ShellModel()
+        m.documents = [.init(path: "main.tex", text: "eq:main}")]
+        m.activePath = "main.tex"
+        let state = m.projectSearch
+        state.query = "main"
+        _ = await state.searchNow()
+        let hit = try XCTUnwrap(state.hits.first)
+        let row = ProjectSearchRow.preview(hit, replacement: "central")
+        XCTAssertEqual(String(row.characters), "eq:main → central}")
+        XCTAssertEqual(row.runs.filter { $0.strikethroughStyle != nil }.map { String(row[$0.range].characters) }, ["main"])
+        XCTAssertEqual(String(ProjectSearchRow.preview(hit, replacement: "").characters), "eq:main}")
     }
 
     func testReplaceSkipsFilesThatChangedSinceTheSearch() async throws {

@@ -121,6 +121,7 @@ ignore_dir_p (const_string dirname)
    packed index with a cache.  */
 char *flashtex_lsr_cache_dir = NULL;
 char *flashtex_lsr_cache_salt = NULL;
+void (*flashtex_lsr_cache_used) (const char *file, int wrote) = NULL;
 
 #ifdef PACKED_DB
 #if !defined (_WIN32)
@@ -325,21 +326,30 @@ packed_load (packed_seg *seg, const_string path, const struct stat *st)
   if (!file)
     return false;
   fd = open (file, O_RDONLY);
-  free (file);
-  if (fd < 0)
+  if (fd < 0) {
+    free (file);
     return false;
+  }
   if (fstat (fd, &cs) != 0 || cs.st_size <= 0) {
     close (fd);
+    free (file);
     return false;
   }
   image = mmap (NULL, (size_t) cs.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
   close (fd);
-  if (image == MAP_FAILED)
-    return false;
-  if (!packed_attach (seg, image, (size_t) cs.st_size, st)) {
-    munmap (image, (size_t) cs.st_size);
+  if (image == MAP_FAILED) {
+    free (file);
     return false;
   }
+  if (!packed_attach (seg, image, (size_t) cs.st_size, st)) {
+    munmap (image, (size_t) cs.st_size);
+    free (file);
+    return false;
+  }
+  /* FlashTeX change (2026-12-27): see db.h.  */
+  if (flashtex_lsr_cache_used)
+    flashtex_lsr_cache_used (file, 0);
+  free (file);
   return true;
 }
 
@@ -383,6 +393,8 @@ packed_store (packed_seg *seg, const_string path, const struct stat *st,
     if (!ok)
       unlink (tmp);
   }
+  if (ok && flashtex_lsr_cache_used)
+    flashtex_lsr_cache_used (file, 1);
   free (tmp);
   free (file);
   if (!ok)
