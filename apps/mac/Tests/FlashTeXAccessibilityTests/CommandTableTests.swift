@@ -95,6 +95,7 @@ final class CommandTableTests: XCTestCase {
     /// (`CommandMenu("Navigate")`) and the other `commandFiles`.
     func wiredItems() throws -> [WiredItem] {
         var out: [WiredItem] = []
+        var submenuViews: [(line: String, title: String)] = [] // Menu("Captures") { CaptureMenuItems(…) }
         for file in Self.commandFiles {
             var text = try String(contentsOf: Self.shellSources.appendingPathComponent(file), encoding: .utf8)
             if file != "FlashTeXMacApp.swift", let r = text.range(of: ": Commands {") { text = String(text[r.lowerBound...]) }
@@ -115,6 +116,9 @@ final class CommandTableTests: XCTestCase {
                 if let r = line.range(of: "Menu(\""), !line.contains("CommandMenu"), line.hasSuffix("{"), let q = line[r.upperBound...].firstIndex(of: "\"") {
                     submenu = (String(line[r.upperBound..<q]), line.prefix { $0 == " " } + "}")
                 } else if line == submenu?.end { submenu = nil }
+                else if let r = line.range(of: "Menu(\""), let q = line.range(of: "\") { ", range: r.upperBound..<line.endIndex), let call = line[q.upperBound...].firstIndex(of: "(") {
+                    submenuViews.append(("struct \(line[q.upperBound..<call]): View {", String(line[r.upperBound..<q.lowerBound])))
+                } else if let view = submenuViews.first(where: { line.hasSuffix($0.line) }) { submenu = (view.title, "}") }
                 if let r = line.range(of: "Button(\""), let end = line.range(of: "\")", range: r.upperBound..<line.endIndex) {
                     let raw = String(line[r.upperBound..<end.lowerBound])
                     let title = raw.replacingOccurrences(of: "\\\\", with: "\\")
