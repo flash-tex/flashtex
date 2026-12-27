@@ -262,6 +262,64 @@ fn compile_and_check(
     report
 }
 
+/// Pages a compile typeset, those it went on live to the end with too.
+fn typeset_pages(report: &str) -> usize {
+    ["rerun_pages", "tail_pages"]
+        .iter()
+        .map(|k| field(report, k).parse::<usize>().unwrap())
+        .sum()
+}
+
+/// The app's layout: the project in `root`/src, the output directory beside
+/// it, `root`/out, named by its absolute path.
+fn out_flag(root: &Path) -> String {
+    format!("-output-directory={}", root.join("out").display())
+}
+
+/// Compile in the app's layout (`out_flag`) and compare the outputs with
+/// scratch runs on a copy.
+fn beside_and_check(e: &Env, h: &mut Host, root: &Path, what: &str) -> String {
+    // (a directory whose name is as long: the log breaks its lines at 79)
+    let name = root.file_name().unwrap().to_str().unwrap();
+    let other: String = format!("ref-{name}").chars().take(name.len()).collect();
+    assert_ne!(name, other);
+    let scratch = root.with_file_name(&other);
+    copy_dir(root, &scratch);
+    let r = h.cmd("compile");
+    let mut seen = vec![];
+    for _ in 0..5 {
+        seen.push(dir_state(&scratch.join("out")));
+        let mut c = Command::new(e.fmt.join("pdftex"));
+        c.arg(out_flag(&scratch))
+            .args(ARGS)
+            .current_dir(scratch.join("src"));
+        engine_env(&mut c, e);
+        c.env("FLASHTEX_PREVIEW", "1");
+        c.stdin(Stdio::null()).stdout(Stdio::null());
+        c.status().unwrap();
+        if seen.contains(&dir_state(&scratch.join("out"))) {
+            break;
+        }
+    }
+    for ext in ["pdf", "aux", "log"] {
+        let read = |dir: &Path| {
+            let b = std::fs::read(dir.join(format!("out/doc.{ext}"))).unwrap();
+            if ext == "log" {
+                // (the directory's name may be broken over two lines)
+                let t = String::from_utf8(strict_log(&b)).unwrap().replace('\n', "");
+                t.replace(&other, name).into_bytes()
+            } else {
+                b
+            }
+        };
+        assert!(
+            read(root) == read(&scratch),
+            "{what}: doc.{ext} differs from a scratch run\n{r}"
+        );
+    }
+    r
+}
+
 /// Run the reference chain in `reference` (a copy of the directory the
 /// compile should be equal to a from-scratch run on) and compare `dir`'s
 /// outputs with it.
@@ -12831,6 +12889,74 @@ fn a_run_converges_again_after_a_barrier() {
                 "{what}: no convergence past page 20: {r}"
             );
         }
+    }
+}
+
+/// RECONVERGE: a follow-up pass converges again after a barrier when the
+/// output directory is an absolute path outside the project, as the app's
+/// is. The edit on page 30 changes the `.toc`, which decides whether page 2
+/// or page 3 places two destinations: the second pass starts at page 1,
+/// renumbers them, and page 20 links to one by its number (the barrier). The
+/// `.toc`'s old content was kept for files in the project only, so its change
+/// had no known place, and the pass typeset the document to its end.
+#[test]
+fn a_follow_up_pass_converges_again_beside_the_project() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |edit: bool| {
+        let mut s = String::from(
+            "\\pdfobjcompresslevel=0\n\\documentclass{article}\n\\pdftrailerid{}\n\
+             \\begin{document}\n\\gdef\\where{2}\\tableofcontents\n",
+        );
+        for p in 1..=40 {
+            if p == 2 || p == 3 {
+                s.push_str(&format!(
+                    "\\ifnum\\where={p} \\pdfdest num 7 xyz\\pdfdest num 9 xyz\\fi\n"
+                ));
+            }
+            if p == 4 {
+                s.push_str("\\gdef\\where{0}\\pdfdest num 8 xyz\n");
+            }
+            s.push_str(&para(p, "lorem"));
+            if p == 20 {
+                s.push_str("A \\pdfstartlink goto num 7 link\\pdfendlink.\n\n");
+            }
+            if p == 30 {
+                let on = if edit { 3 } else { 2 };
+                s.push_str(&format!(
+                    "\\addtocontents{{toc}}{{\\protect\\gdef\\protect\\where{{{on}}}}}\n"
+                ));
+            }
+            s.push_str("\\newpage\n");
+        }
+        s + "\\end{document}\n"
+    };
+    let root = e.dir.join("again-beside");
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("src");
+    for d in [&dir, &root.join("out")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let mut h = Host::start_engine(&e, &dir, &[], &[&out_flag(&root)], UNTIMED, Stdio::null());
+    for (edit, what) in [
+        (false, "settle"),
+        (false, "settle again"),
+        (true, "the edit"),
+        (false, "moved back"),
+        (true, "the edit again"),
+    ] {
+        std::fs::write(dir.join("doc.tex"), doc(edit)).unwrap();
+        let r = beside_and_check(&e, &mut h, &root, what);
+        if what.starts_with("settle") {
+            continue;
+        }
+        let n = typeset_pages(&r);
+        assert!(
+            r.contains("\"reconverged\":[[19,21]]") && n < 20,
+            "{what}: {n} pages typeset: {r}"
+        );
     }
 }
 
