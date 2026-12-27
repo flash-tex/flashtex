@@ -1020,6 +1020,34 @@ fn images_replaced_in_place() {
     check("images", &steps);
 }
 
+/// A key that stops a run before it converged leaves the last complete run
+/// whole: the next key's run converges with its pages. (The first edit moves
+/// every page after it, so its run cannot converge before it is stopped.)
+#[test]
+fn a_cancelled_compile_keeps_the_old_pages() {
+    let mut body = String::new();
+    for i in 1..=60 {
+        body.push_str(&format!(
+            "\\section{{Part {i}}}\n{}",
+            filler(&format!("S{i}"), 4)
+        ));
+    }
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\begin{{document}}\n{body}\\end{{document}}\n"
+    );
+    let moved = doc.replacen("S3 1.", "S3 1.\n\nOne.\n\nTwo.\n\nThree.\n\n", 1);
+    let steps = vec![
+        step(vec![w("main.tex", &doc)]),
+        Step {
+            ops: vec![w("main.tex", &moved)],
+            cancel_ms: Some(20),
+            ..Step::default()
+        },
+        step(vec![w("main.tex", doc.replacen("S3 1.", "S3 2.", 1))]),
+    ];
+    check_noting("cancel-old-pages", &steps, &["[conv] jumped at page"]);
+}
+
 /// Compiles cancelled mid-run, at several points, with the next edits
 /// early and late, and an undo at the end.
 #[test]

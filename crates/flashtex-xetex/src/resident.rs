@@ -1561,6 +1561,10 @@ impl Engine {
         }
         let before = (self.journal.clone(), self.opens.clone());
         let mut conv: Option<crate::conv::Old> = None;
+        // the last complete run's page checkpoints after the restart point,
+        // while its later state is kept as a branch (`conv`): a run
+        // cancelled before it converges puts them back
+        let mut later_pages: Vec<PageCk> = vec![];
         // the convergence measurement: the edits and what changed
         // (no test where a jump could save fewer than two pages,
         // `conv::Globals::conv_test`: then nothing is kept for one)
@@ -1697,6 +1701,7 @@ impl Engine {
                                         old_terminal: Arc::new(self.terminal.clone()),
                                         old_notes: Arc::new(self.notes.clone()),
                                         jumped: None,
+                                        joined_files: vec![],
                                         refused: None,
                                         from_reads,
                                         pages: old,
@@ -1748,10 +1753,14 @@ impl Engine {
                             }
                         }
                     }
-                    // the checkpoints after the one restored are gone
-                    match start {
-                        Start::Page(i) => self.pages.truncate(i + 1),
-                        _ => self.pages.clear(),
+                    // the checkpoints after the one restored are gone (or
+                    // with the old run's branch)
+                    let after = self.pages.split_off(match start {
+                        Start::Page(i) => i + 1,
+                        _ => 0,
+                    });
+                    if conv.is_some() {
+                        later_pages = after;
                     }
                     break;
                 }
@@ -1986,7 +1995,9 @@ impl Engine {
         let mut restored_files = vec![];
         let mut catalog_dirs = None;
         let mut miss_catalog = None;
-        if let Some(r) = g.host.resident.take() {
+        // (`conv::Old::joined_files` of a run cancelled after its jump)
+        let mut joined = None;
+        if let Some(mut r) = g.host.resident.take() {
             self.fonts = Some(r.fonts);
             catalog_dirs = r.catalog_dirs;
             miss_catalog = r.miss_catalog;
@@ -2014,11 +2025,46 @@ impl Engine {
                         eprintln!("[conv] run: {}", c.summary());
                     }
                 }
-                if let Some(b) = c.branch {
-                    g.arena.drop_branch(b);
+                match c.branch {
+                    // cancelled before it converged: the last complete run
+                    // stands whole, so that the next edit's run can converge
+                    // with it (without it, no run would until one had typeset
+                    // the document to its end with no key pressed)
+                    Some(b) if rep.cancelled => match g.arena.reattach(b) {
+                        Ok(()) => {
+                            g.host.dl.set_tables(c.tables);
+                            self.pages.append(&mut later_pages);
+                            // (its log too, which `guard_out` leaves: a jump
+                            // to its pages goes on from it)
+                            for (p, d) in c.old_files {
+                                if r.guard.iter().all(|(q, _)| *q != p) {
+                                    r.guard.push((p, Some(d.to_vec())));
+                                }
+                            }
+                        }
+                        Err(e) => eprintln!("flashtex-host-unicode: the old run is lost: {e}"),
+                    },
+                    Some(b) => g.arena.drop_branch(b),
+                    None => {}
+                }
+                if rep.cancelled && c.jumped.is_some() {
+                    joined = Some(c.joined_files);
                 }
             }
-            if rep.cancelled {
+            if let Some(files) = &joined {
+                // Cancelled after it converged: the old run's pages are this
+                // run's, and it is kept as a complete one is. What it had not
+                // written again yet of its output files is the old run's.
+                let others = r.guard.iter().filter_map(|(p, d)| Some((p, d.as_ref()?)));
+                let others = others.filter(|(p, _)| files.iter().all(|f| f.0 != **p));
+                for (p, d) in files.iter().map(|(p, d)| (p, d)).chain(others) {
+                    let Ok(now) = std::fs::read(p) else { continue };
+                    if d.len() > now.len() && d.starts_with(&now) {
+                        let _ = std::fs::write(p, d);
+                        restored_files.push(p.clone());
+                    }
+                }
+            } else if rep.cancelled {
                 // the output files as the last complete run left them
                 for (p, d) in r.guard {
                     let _ = match d {
@@ -2029,10 +2075,11 @@ impl Engine {
                 }
             }
         }
-        if rep.cancelled && start.in_body() {
-            // the checkpoints of the last complete run up to the restart
-            // point stand (the files are its own again); this run's later
-            // ones and its journal do not
+        // (a run that was cancelled and leaves the last complete one)
+        let undone = rep.cancelled && start.in_body() && joined.is_none();
+        if undone {
+            // the checkpoints of the last complete run stand (the files are
+            // its own again); this run's and its journal do not
             new_pages.clear();
             (self.journal, opens) = before;
             if let Some(t) = texts_before {
@@ -2083,7 +2130,7 @@ impl Engine {
         self.opens = opens;
         // (the page checkpoints' records are cut from the last complete
         // run's terminal)
-        if !(rep.cancelled && start.in_body()) {
+        if !undone {
             self.terminal = rep.terminal.clone();
             self.notes = rep.notes.clone();
         }
@@ -2127,7 +2174,7 @@ impl Engine {
         }
         if self.s0.is_some() {
             self.pages.extend(new_pages);
-            if !(rep.cancelled && start.in_body()) {
+            if !undone {
                 self.journal = journal;
                 self.regs = Arc::new(std::mem::take(&mut g_regs));
             }

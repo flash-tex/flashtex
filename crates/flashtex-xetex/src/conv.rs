@@ -108,6 +108,9 @@ pub struct Old {
     pub old_notes: Arc<Vec<Arc<flashtex_engine::diag::Note>>>,
     /// Where the jump went: (the claim's page, the page it went on from).
     pub jumped: Option<(usize, usize)>,
+    /// The output files as the jump wrote them: this run's bytes up to the
+    /// convergence point, then the old run's to its end.
+    pub joined_files: Vec<(String, Vec<u8>)>,
     /// Why the claim's jump was not made, if it was not.
     pub refused: Option<String>,
     /// The read journal's lengths at the restore target (files, lookups,
@@ -698,6 +701,7 @@ impl Globals {
         let raises: Vec<(CheckpointId, [u64; 2])> =
             c.pages[i + 1..=j].iter().map(|p| (p.id, p.warns)).collect();
         let branch = c.branch.take().expect("checked");
+        c.joined_files = contents.clone();
 
         // ---- from here on the state changes: a failure ends the run ----
         let t_jump = Instant::now();
