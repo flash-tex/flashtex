@@ -449,7 +449,7 @@ pub struct Running {
     /// tool), which a cancel kills (`proc.rs`).
     pub group: Option<u32>,
     /// The in-process run going now (`inproc`): a cancel sets its flag.
-    pub stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub stop: Option<std::sync::Arc<std::sync::atomic::AtomicU8>>,
     /// The sequence number of the newest `COMPILE` received: an older one
     /// not started yet is superseded.
     pub newest: u64,
@@ -699,6 +699,7 @@ pub fn run_once(
             t0,
             spares.retention(),
             held,
+            pass,
         );
     }
     // an export is a run of its own: it neither takes nor ends the spare
@@ -844,6 +845,7 @@ fn run_in_process(
     t0: Instant,
     retention: crate::ckpt::Retention,
     held: &mut Held,
+    pass: usize,
 ) -> Result<RunResult, String> {
     let stop = super::inproc::cancel_flag();
     {
@@ -878,6 +880,7 @@ fn run_in_process(
         // a child's `FLASHTEX_DISPLAY_LIST_FONT_FORMATS` (`font_formats`)
         font_formats: Some(job.font_formats.clone()),
         cancel: stop,
+        first_pass: pass == 1,
         retention,
         preview: !job.export,
         // (an export is a run of its own: no persisted S₀)

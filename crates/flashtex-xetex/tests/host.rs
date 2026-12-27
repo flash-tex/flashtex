@@ -2494,6 +2494,57 @@ fn a_cancelled_compile_leaves_the_next_one_incremental() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Keys that come faster than their page is typeset: a newer compile does
+/// not stop the one before it until the page typed on is out (here a page
+/// that takes some 100 ms, and a key 30 ms after the last one).
+#[test]
+fn a_newer_key_does_not_stop_the_page_typed_on() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("typed-page");
+    let para = "Words and more words that fill the page, again and again. ".repeat(9);
+    let body: String = (1..=60).map(|i| format!("P{i} {para}\n\n")).collect();
+    let slow = "\\count255=0 \\loop\\ifnum\\count255<300000 \\advance\\count255 by 1 \\repeat ";
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\begin{{document}}\n{}\\end{{document}}\n",
+        body.replacen("P20 ", &format!("P20 {slow}"), 1)
+    );
+    let sub = dir.join("run");
+    let (proj, out) = project(&sub, &doc);
+    let h = start_with(&sub, &[], &sub.join("host.err"));
+    let mut c = Client::connect(&h.sock).unwrap();
+    let send = |c: &mut Client, id: i64, text: &str| {
+        let mut r = request(id, &proj, &out);
+        r.buffers = vec![("main.tex".into(), text.to_string())];
+        c.compile(&r).unwrap();
+    };
+    let pages = |ev: &[Event]| -> Vec<Vec<u8>> {
+        let page = |e: &Event| match e {
+            Event::Page(p) => Some(p.encode()),
+            _ => None,
+        };
+        ev.iter().filter_map(page).collect()
+    };
+    send(&mut c, 1, &doc);
+    let before = pages(&events(&mut c, 1).0);
+    send(&mut c, 2, &doc.replacen("P20 ", "P20 a", 1));
+    std::thread::sleep(Duration::from_millis(30));
+    send(&mut c, 3, &doc.replacen("P20 ", "P20 ab", 1));
+    let (shown, done) = events(&mut c, 2);
+    assert_eq!(done.str_field("status"), Some("cancelled"), "{done:?}");
+    assert!(
+        pages(&shown).iter().any(|p| !before.contains(p)),
+        "the page typed on did not come: {done:?}"
+    );
+    let (_, done) = events(&mut c, 3);
+    assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+    c.bye().unwrap();
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An edit saved while a compile runs, and that compile cancelled: the next
 /// compile sees the edit (`resident`'s `texts` are the files as they were
 /// before a run read them, and a cancelled run puts back the last complete

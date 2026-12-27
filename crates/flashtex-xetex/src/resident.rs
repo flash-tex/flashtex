@@ -62,7 +62,7 @@ use flashtex_engine::system::{ReadLog, StatSig};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
 /// The payload a resident engine's run unwinds with when the program ends:
@@ -129,10 +129,95 @@ impl Fonts for Unkept {
     }
 }
 
+/// [`Spec::cancel`]: newer work waits; the run stops once the page typed on
+/// is out ([`Typed`]).
+pub const SUPERSEDED: u8 = 1;
+/// [`Spec::cancel`]: the run stops at its next poll.
+pub const STOPPED: u8 = 2;
+
+/// The most pages a run ships past the text typed, none changed, before
+/// newer work may stop it (the pdfTeX engine's `incr::PROTECT_PAGES`).
+const PROTECT_PAGES: usize = 3;
+
+/// Where the text of a compile differs from the compile's before it: until
+/// a changed page is out from there, newer work does not stop the run (the
+/// pdfTeX engine's `Obs::protect_edit`). Stopped at every key, the runs of a
+/// page slower to typeset than the keys come showed nothing until a pause.
+pub(crate) struct Typed {
+    path: String,
+    /// The first byte that differs.
+    at: u64,
+    /// A page was sent that the client did not hold.
+    pub(crate) changed: bool,
+    /// Pages shipped since the run read the text there.
+    past: usize,
+}
+
+impl Typed {
+    fn between(
+        old: &HashMap<String, Arc<Vec<u8>>>,
+        new: &HashMap<String, Arc<Vec<u8>>>,
+    ) -> Option<Typed> {
+        new.iter().find_map(|(p, n)| {
+            let o = old.get(p).filter(|o| o != &n)?;
+            Some(Typed {
+                path: p.clone(),
+                at: common_prefix(o, n) as u64,
+                changed: false,
+                past: 0,
+            })
+        })
+    }
+}
+
+impl Globals {
+    /// Newer work may stop the run from here on.
+    pub(crate) fn typed_out(&mut self) {
+        if let Some(r) = self.host.resident.as_mut() {
+            r.typed = None;
+        }
+    }
+
+    /// A page was shipped, `rec` the state after it: the page typed on, or
+    /// far enough past it.
+    pub(crate) fn typed_page(&mut self, rec: &crate::ckpt::Record) {
+        let Some(t) = self.host.resident.as_mut().and_then(|r| r.typed.as_mut()) else {
+            return;
+        };
+        if t.past == 0 {
+            let open = rec.files.iter().find_map(|f| match &f.stream {
+                system::Stream::In { path, offset } if *path == t.path => Some(*offset),
+                _ => None,
+            });
+            let read = match open {
+                Some(o) => o > t.at,
+                // (closed since: `FileRead::closed_at`)
+                None => {
+                    let mut closed = false;
+                    flashtex_engine::system::with_reads(0, |f| {
+                        closed |= f.path == t.path && f.closed_at.is_some();
+                    });
+                    closed
+                }
+            };
+            if !read {
+                t.changed = false;
+                return;
+            }
+        }
+        t.past += 1;
+        if t.changed || t.past >= PROTECT_PAGES {
+            self.typed_out();
+        }
+    }
+}
+
 /// What a resident engine's run is (`Host::resident`).
 pub struct Resident {
-    /// Set by the host: the run stops at its next poll.
-    pub cancel: Arc<AtomicBool>,
+    /// Set by the host: [`SUPERSEDED`] or [`STOPPED`].
+    pub cancel: Arc<AtomicU8>,
+    /// Until the page typed on is out.
+    pub(crate) typed: Option<Typed>,
     /// The format directory, searched first (a child's `TEXFORMATS=DIR:`).
     format_dir: Option<PathBuf>,
     /// Keep the point where the format is loaded.
@@ -283,7 +368,8 @@ impl Globals {
     #[inline]
     pub fn resident_poll(&mut self) {
         if let Some(r) = self.host.resident.as_ref() {
-            if r.cancel.load(Ordering::Relaxed) {
+            let how = r.cancel.load(Ordering::Relaxed);
+            if how == STOPPED || how == SUPERSEDED && r.typed.is_none() {
                 std::panic::resume_unwind(Box::new(Cancelled));
             }
         }
@@ -430,8 +516,10 @@ pub struct Spec {
     /// The font formats whose programs travel in the display list (`None`:
     /// all).
     pub font_formats: Option<HashSet<String>>,
-    /// The host sets it to stop the run.
-    pub cancel: Arc<AtomicBool>,
+    /// The host sets it to stop the run ([`SUPERSEDED`], [`STOPPED`]).
+    pub cancel: Arc<AtomicU8>,
+    /// The compile's first pass: the one that shows what was typed.
+    pub first_pass: bool,
     /// How much of the checkpoints is kept (the connection's performance
     /// mode: Low Memory's budget is tight).
     pub retention: crate::ckpt::Retention,
@@ -528,6 +616,9 @@ pub struct Engine {
     opens: Vec<String>,
     /// The user's input files as the last run read them.
     texts: HashMap<String, Arc<Vec<u8>>>,
+    /// Those as the last compile was given them, cancelled or not (where
+    /// the user types: [`Typed`]).
+    asked: HashMap<String, Arc<Vec<u8>>>,
     /// The last run's terminal: a page checkpoint keeps its length only.
     terminal: Vec<u8>,
     /// The last run's notes (`crate::diag`), as `terminal`.
@@ -685,6 +776,7 @@ impl Engine {
             regs: Arc::default(),
             opens: vec![],
             texts: HashMap::new(),
+            asked: HashMap::new(),
             terminal: vec![],
             notes: vec![],
             clock,
@@ -1492,7 +1584,11 @@ impl Engine {
         // a run that goes on inside a file reads on in the text compared
         // here, not in what a save made of the file since (the next compile
         // finds that); the files the runs wrote are the disk's
-        flashtex_engine::system::serve_texts(self.served(texts_then.as_ref()));
+        let served = self.served(texts_then.as_ref());
+        // (from the last compile's text, a cancelled one's too)
+        let typed = Typed::between(&self.asked, &served).filter(|_| spec.first_pass);
+        self.asked.clone_from(&served);
+        flashtex_engine::system::serve_texts(served);
         let (mut start, mut s0_note) = self.start_for(&key, &line, dl_on, texts_then.as_ref());
         if s0_note.is_none() {
             s0_note = opened_note;
@@ -1528,6 +1624,7 @@ impl Engine {
         // the last complete run, which a cancelled one leaves as it was.
         let mut guard = Resident {
             cancel: spec.cancel.clone(),
+            typed: None,
             format_dir: None,
             keep_point: false,
             point: None,
@@ -1830,6 +1927,7 @@ impl Engine {
         let record = want_s0 || want_pages;
         let resident = Box::new(Resident {
             cancel: spec.cancel.clone(),
+            typed,
             format_dir: spec.format_dir.clone(),
             keep_point: self.keep_point && start == Start::Fresh,
             point: None,
