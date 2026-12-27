@@ -293,4 +293,9 @@ final class ProjectFolderFilesTests: XCTestCase {
                        ["main.tex": "main.tex", "chapters/intro.tex": "intro.tex", "a/x/notes.tex": "a/x/notes.tex",
                         "b/x/notes.tex": "b/x/notes.tex", "old/main.tex": "old/main.tex"])
     }
+
+    func testALongTabTitleKeepsItsStartAndItsEnd() {
+        XCTAssertEqual(DocumentTab.shortened("chapters/introduction.tex"), "chapters/introduction.tex")
+        XCTAssertEqual(DocumentTab.shortened("proof-of-the-main-theorem-with-every-lemma-spelled-out.tex"), "proof-of-the-mai\u{2026}spelled-out.tex")
+    }
 }
