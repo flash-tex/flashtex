@@ -734,19 +734,21 @@ pub(crate) fn toks_scope<R>(f: impl FnOnce() -> R) -> R {
 ///   with another address is a conflict (`pair`), as the full walk's own
 ///   pairing of it would make it;
 /// * a body with a differing word: the full walk covers the word, this one
-///   does not. Only a body's first cell can differ: TeX writes no other
-///   cell of a token list while anything refers to it (it makes a new list
-///   for every new text: `scan_toks`, `the_toks`, `str_toks`; shares a
-///   list by its first cell, whose reference count it changes; and frees a
-///   list only when its count runs out, which an entry left out, the same
-///   word in both states, rules out). A differing first cell the walk did
-///   not cover fails this walk, so the full walk decides;
+///   does not. Its first cell, the reference count, differs where a run
+///   shared the list or stopped sharing it. Another cell differs where a
+///   run defined the macro twice: the second text goes into the cells the
+///   first one's list freed, which can be the list R's entry points at. The
+///   entry's word is R's again (its chunk counts as written by neither run:
+///   the logs hold the words that changed), and the text is new. A
+///   differing first cell the walk did not cover, and a differing cell in
+///   any body left out (`left_out_holds`), fail this walk, so the full walk
+///   decides;
 /// * the dead-cell rule (`garbage`) for every other differing word: the
 ///   cells the walk covers are the full walk's but for the bodies' (a
 ///   token list points at no node, nor into another list), and the cells
 ///   it leaves unreached can make more cells live, never fewer, so a word
-///   dead here is dead in the full walk too. (On the late page a leaked
-///   token cell is dead at every keystroke.)
+///   dead here and in no body left out is dead in the full walk too. (On
+///   the late page a leaked token cell is dead at every keystroke.)
 ///
 /// Every other root is walked as in full: glue specifications and shapes
 /// in `eqtb` (below `hi_mem_min`, shared with nodes), box registers, the
@@ -3921,6 +3923,39 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
         h
     }
 
+    /// Whether the body of a macro `toks_first`'s walk left out has one of
+    /// `cells`, which differ between the states and which the walk reached
+    /// in neither. The new state's lists answer for both: a body starts at
+    /// the same cell in both, so the first of its cells that differs is in
+    /// both lists.
+    fn left_out_holds(&self, cells: &[i32]) -> bool {
+        let Some(heads) = &self.left_out else {
+            return false;
+        };
+        let mut want = vec![0u64; heads.len()];
+        for &p in cells {
+            set(&mut want, p);
+        }
+        // (no list is longer than the region: a loop is no text)
+        let mut left = MEM_TOP as usize;
+        for (w, &bits) in heads.iter().enumerate() {
+            let mut bits = bits;
+            while bits != 0 {
+                let head = (w * 64) as i32 + bits.trailing_zeros() as i32;
+                bits &= bits - 1;
+                let mut q = rh(self.n.mem(head));
+                while Self::in_mem(q) && q != 0 {
+                    if bit(&want, q) || left == 0 {
+                        return true;
+                    }
+                    left -= 1;
+                    q = rh(self.n.mem(q));
+                }
+            }
+        }
+        false
+    }
+
     /// The save stack, group by group as `show_save_groups` reads it:
     /// above each group's boundary its restore entries, below it e-TeX's
     /// saved line and the group's own saved words.
@@ -4695,6 +4730,9 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
         // (`toks_first`: the one-word region of either state, where the
         // bodies left out lie)
         let toks_from = w.o.hi_mem_min.min(w.n.hi_mem_min);
+        // (... and the differing cells there that look dead in both, which
+        // the cells of a body left out do too)
+        let mut unreached: Vec<i32> = vec![];
         for &p in bad_mem {
             let p = p as i32;
             // (a word past the walk's range: nothing explains it)
@@ -4714,6 +4752,9 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
                 ));
             }
             if !(ok_o && ok_n) && dead_rule {
+                if w.toks_only && !ok_o && !ok_n && p >= toks_from {
+                    unreached.push(p);
+                }
                 if !ok_o {
                     if dead_o.is_none() {
                         dead_o = Some(match free_o {
@@ -4760,6 +4801,10 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
                     if ok_o { "new" } else { "old" }
                 ));
             }
+        }
+        if !unreached.is_empty() && w.left_out_holds(&unreached) {
+            w.toks_failed();
+            return Err("the text of a macro the walk left out differs".into());
         }
         DEAD_CELLS.with(|c| c.set(n_dead));
         Ok(w.nodes)

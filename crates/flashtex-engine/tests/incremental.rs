@@ -3789,6 +3789,63 @@ fn a_convergence_test_leaves_out_the_unchanged_macro_bodies() {
     );
 }
 
+/// A macro defined more than once on a page: the last text can go into the
+/// cells an earlier definition freed, and the macro's `eqtb` entry then
+/// holds the word it held before the page, whatever the text (#3211). The
+/// walk that leaves out the bodies of such entries (`iso::toks_first`) must
+/// not hold when the edit changes that text: a later page typesets it. Then
+/// a label an edit moves to the next page, moved back and again, whose
+/// `.aux` entry later pages typeset. `FLASHTEX_TOKS_WALK=check` aborts the
+/// host if the walk without the bodies holds where the full one does not.
+#[test]
+fn a_macro_text_in_the_cells_of_an_earlier_one_is_compared() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |at_9: &str, moved: bool| -> String {
+        let mut s =
+            String::from("\\documentclass{article}\n\\gdef\\mine{abc}\n\\begin{document}\n");
+        for p in 1..=20 {
+            if p == 9 {
+                s.push_str(at_9);
+            }
+            if p == 12 + usize::from(moved) {
+                s.push_str("\\label{m}");
+            }
+            s.push_str(&para(p, "lorem"));
+            if p == 3 || p == 16 {
+                s.push_str("Mine: \\mine, on page \\pageref{m}.\n\n");
+            }
+            s.push_str("\\newpage\n");
+        }
+        s + "\\end{document}\n"
+    };
+    let earlier = "\\gdef\\mine{xyz}";
+    let texts =
+        |n: usize, last: &str| format!("{}\\gdef\\mine{{{last}}}%\n", earlier.repeat(n - 1));
+    let mut cases: Vec<(String, [String; 2])> = (1..=4)
+        .map(|n| {
+            let docs = ["uvw", "uvx"].map(|last| doc(&texts(n, last), false));
+            (format!("{n} definitions"), docs)
+        })
+        .collect();
+    cases.push(("a label".into(), [doc("", false), doc("", true)]));
+    for walk in ["on", "check"] {
+        for (what, [one, two]) in &cases {
+            let what = format!("{what}, walk {walk}");
+            let dir = e.dir.join("macro-text");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let env = [("FLASHTEX_TIMED_S", "0"), ("FLASHTEX_TOKS_WALK", walk)];
+            let mut h = Host::start_env(&e, &dir, &env);
+            for text in [one, one, two, one, two] {
+                compile_and_check(&e, &mut h, &dir, &[("doc.tex", text)], &what);
+            }
+        }
+    }
+}
+
 /// BEAMER-V3: a form (`\pdfxform`) is shipped after the page that first
 /// refers to it, which flushes its box and deletes (and nulls) its
 /// attribute and resource token lists; `pdf_mem` keeps the box pointer,
