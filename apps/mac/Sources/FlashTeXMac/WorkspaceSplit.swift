@@ -295,7 +295,10 @@ final class CenterSplitViewController: ThinSplitViewController {
         if collapsed { heightCap?.isActive = false }
         problemsItem.isCollapsed = collapsed
         placed = false // sized to its rows as it opens
-        if !collapsed { heightCap?.isActive = true }
+        if !collapsed {
+            heightCap?.isActive = true
+            place() // opening it again runs no `viewDidLayout`
+        }
     }
 
     /// The height the panel's rows want now; asked only when it opens.
@@ -312,6 +315,10 @@ final class CenterSplitViewController: ThinSplitViewController {
     private var placed = false
     override func viewDidLayout() {
         super.viewDidLayout()
+        place()
+    }
+
+    private func place() {
         guard !placed, view.bounds.height > 0, !problemsItem.isCollapsed else { return }
         placed = true
         guard fitsContent else { return }
