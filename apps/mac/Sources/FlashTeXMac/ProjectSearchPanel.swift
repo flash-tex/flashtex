@@ -143,6 +143,7 @@ final class ProjectSearchState {
     /// The menu / palette command: opens the sheet, prefilled with a
     /// one-line selection of the active document, and searches.
     func present() {
+        guard model.mayOpenSheet() else { return } // TextCommands.swift
         let text = model.activeText as NSString
         let location = min(model.caretUTF16, text.length)
         let length = min(model.caretLengthUTF16, text.length - location)
