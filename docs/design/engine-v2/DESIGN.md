@@ -477,6 +477,10 @@ benchmarks, an adversarial review and preview-renderer measurements, all dated
   instructions). A later edit or preemption that would have used a skipped segment point
   restarts from the previous checkpoint, which is always valid. Independently reviewed;
   every soundness sweep 0 bad.
+- **Before an edited line in a box (2026-12-27):** `build_page` does not run while a
+  `\vbox` is being made, so a long boxed proof has no segment checkpoint inside. A
+  keystroke's run takes one as it reads the line before the edited one there
+  (`Layer::before_edited`), and the next key restarts at that line, not before the box.
 - **Mechanism (measured 2026-09-29, `docs/evidence/snapshot-bench-2026-09-29/`):**
   software copy-on-write, specifically **(b3)**:
   - All mutable arenas live in **one flat word space** with a dirty bitmap. Reads

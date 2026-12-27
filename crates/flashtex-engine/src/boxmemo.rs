@@ -9919,7 +9919,7 @@ impl Globals {
         if self.arena.extra.is_some() {
             SPAN_FORWARD.with(|c| c.set(true));
             for _ in 0..n {
-                self.maybe_request_timed_checkpoint();
+                self.maybe_request_timed_checkpoint(None);
             }
             SPAN_FORWARD.with(|c| c.set(false));
         }

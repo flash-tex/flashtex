@@ -302,6 +302,11 @@ pub trait Observer {
     fn take_held_timed(&mut self, _g: &mut Globals) -> bool {
         true
     }
+    /// A checkpoint before an edited line inside a box is due
+    /// (`Layer::before_edited`): whether to take it.
+    fn take_boxed(&mut self, _g: &mut Globals) -> bool {
+        false
+    }
     /// Newer work may wait ([`REQ_PREEMPT`]): whether the observer would
     /// stop the run at a segment checkpoint taken here (it then takes one).
     fn stops_now(&mut self, _g: &mut Globals) -> bool {
@@ -745,6 +750,14 @@ pub struct Layer {
     /// (`Observer::take_held_segment`; `crate::incr`: an edit's run until its
     /// edited page has shipped).
     pub segment_hold: bool,
+    /// Where the lines before a keystroke's edited ones begin (file,
+    /// offset; `crate::incr` sets them for its first pass). As such a line
+    /// is read while a vertical box is being made (`in_vertical_box`), one
+    /// checkpoint at the first command after it, unless the last is less
+    /// than `segment_s` old: `build_page`, whose end is where a segment
+    /// checkpoint is taken, does not run there, so that a key late in a
+    /// long boxed proof typeset the whole of it before its own line again.
+    pub before_edited: Vec<(String, u64)>,
     /// A whole read of one of the user's files in the body
     /// (`note_value_read`) since the last `Point::FileRead`: the next
     /// `build_page` takes one.
@@ -780,6 +793,12 @@ impl Layer {
                 .last_checkpoint
                 .max(self.timed_held_at)
                 .is_some_and(|t| t.elapsed().as_secs_f64() >= self.timed_s)
+    }
+
+    /// Whether `segment_s` has passed since the last checkpoint.
+    fn segment_due(&self) -> bool {
+        self.last_checkpoint
+            .is_some_and(|t| t.elapsed().as_secs_f64() >= self.segment_s)
     }
 }
 
@@ -2851,10 +2870,15 @@ impl Globals {
                 // than `dense` pages from the cursor only page checkpoints
                 // stay), taking it saved its chunks, sealed and packed its
                 // log, and merged it, for nothing (lane COLD-FIRST-2).
-                let take = !self.layer().segment_hold
+                let timed = self.layer().timed_due();
+                let take = (timed && !self.layer().segment_hold)
                     || match self.layer().observer.take() {
                         Some(mut obs) => {
-                            let t = obs.take_held_timed(self);
+                            let t = if timed {
+                                obs.take_held_timed(self)
+                            } else {
+                                obs.take_boxed(self)
+                            };
                             self.layer().observer = Some(obs);
                             t
                         }
@@ -2862,7 +2886,7 @@ impl Globals {
                     };
                 if take {
                     self.hook_checkpoint(Point::Timed);
-                } else {
+                } else if timed {
                     // (the next one is due `timed_s` from now)
                     let l = self.layer();
                     l.stats.timed_held += 1;
@@ -3289,7 +3313,8 @@ impl Globals {
         .is_some()
     }
 
-    pub fn maybe_request_timed_checkpoint(&mut self) {
+    /// Before a line is read, from `f` (`None`: read already, by a replay).
+    pub fn maybe_request_timed_checkpoint(&mut self, f: Option<&mut system::AlphaFile>) {
         // A line of the main file, in the preamble: a checkpoint once it is
         // used up (`Point::PreambleLine`)
         if self.in_open == 1 && self.in_preamble() {
@@ -3304,13 +3329,35 @@ impl Globals {
         let span = crate::boxmemo::span_recording(self);
         let l = self.layer();
         l.lines += 1;
-        if !span && l.timed_due() {
+        if !span && (l.timed_due() || f.is_some_and(|f| self.boxed_point_due(f))) {
             self.ckpt_request = REQ_TIMED;
             return;
         }
         if self.ckpt_request == 0 && self.layer().preamble_line_pending {
             self.ckpt_request = REQ_PREAMBLE_LINE;
         }
+    }
+
+    /// The line about to be read from `f` is the one before an edited line,
+    /// inside a box (`Layer::before_edited`).
+    fn boxed_point_due(&mut self, f: &mut system::AlphaFile) -> bool {
+        let l = self.layer();
+        if l.before_edited.is_empty() || !l.segment_due() || !self.in_vertical_box() {
+            return false;
+        }
+        let at = f.read_offset();
+        self.layer()
+            .before_edited
+            .iter()
+            .any(|(p, o)| Some(*o) == at && Some(p.as_str()) == f.opened_path())
+    }
+
+    /// Whether a `\vbox` (or `\vtop`, `\vcenter`, an insertion) is being
+    /// made: some level of the nest is in internal vertical mode.
+    fn in_vertical_box(&self) -> bool {
+        let internal = -crate::generated::consts::vmode;
+        self.cur_list.mode_field as i32 == internal
+            || (1..self.nest_ptr).any(|k| self.nest[k as usize].mode_field as i32 == internal)
     }
 
     /// From `pdf_write_obj` (`dl_obj`): a raw object (`\pdfobj`) was
