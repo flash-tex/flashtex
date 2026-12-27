@@ -1516,6 +1516,8 @@ struct Said {
     term: Vec<u8>,
     selector: i32,
     history: i32,
+    /// `history` after it: a print may be the run's first warning.
+    history1: i32,
     /// `file_offset` and `term_offset` at the start (-1: any but 0) and at
     /// the end.
     at: (i32, i32),
@@ -8278,7 +8280,11 @@ impl Globals {
             Some("Unbalanced")
         } else if end.strings != start.strings && !self.bm_strings_are_new_names(&start, &end) {
             Some("NewCs")
-        } else if end.errors != start.errors {
+        } else if end.errors != start.errors
+            && !(said.is_some()
+                && end.errors == (start.errors.0, k::warning_issued)
+                && start.errors.1 == k::spotless)
+        {
             Some("Error")
         } else if !self.bm_streams_closed() && self.bm_with_rec(|r| r.files.is_some()) == Some(true)
         {
@@ -10558,7 +10564,8 @@ impl Globals {
             log,
             term,
             selector: sel0,
-            history: self.history,
+            history: start.errors.1,
+            history1: self.history,
             notes,
             warnings: w1 - w0,
         }))
@@ -10807,6 +10814,7 @@ impl Globals {
             crate::system::wr_char(&mut self.term_out, b);
         }
         (self.file_offset, self.term_offset) = t.after;
+        self.history = t.history1;
         let notes: Vec<_> = (t.notes.into_iter())
             .map(|(mut n, at)| {
                 (n.at, n.end) = (n.at + from, n.end + from);

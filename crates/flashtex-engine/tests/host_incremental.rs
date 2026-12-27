@@ -14333,7 +14333,7 @@ fn a_macros_picture_put_back_reports_its_missing_character_again() {
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(&out).unwrap();
     let main = "main.tex";
-    let text = "\\documentclass{article}\n\\newcommand\\wrap[1]{(#1)}\n\
+    let text = "\\documentclass{article}\n\\newcommand\\wrap[1]{#1}\n\
                 \\newenvironment{pic}{\\setbox0\\hbox\\bgroup}{\\egroup\\leavevmode\\box0 }\n\
                 \\begin{document}\nTyped here.\n\n\\wrap{%\n\\begin{pic}\n\
                 \\tracinglostchars1 \\nullfont ;\\vrule width9pt\n\\end{pic}\n}\n\\end{document}\n";
