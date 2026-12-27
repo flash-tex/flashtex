@@ -635,6 +635,7 @@ struct OutlineSection: View {
                 iconColor: severalFiles && here && item.kind == .section ? .controlAccentColor
                     : kind == .theorems ? DS.Palette.typePurple : OutlineItemStyle.nsColor(item),
                 title: title,
+                truncation: .byTruncatingTail,
                 trailing: here ? "\(item.line)" : nil,
                 indent: indent,
                 tooltip: tooltip(item) + (severalFiles ? " of \(entry.path)" : ""),
