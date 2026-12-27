@@ -226,7 +226,10 @@ final class VimMode {
     func willChangeText() {
         guard let manager = textView?.undoManager else { return }
         if insertUndoClosePending { closeInsertUndoGroup() }
-        guard isOn, mode == .insert else { return }
+        // A change that is not recorded (a project edit registers its own step)
+        // is not the session's. A group begun now would not open either, and
+        // would leave per-event grouping off: the next registration raises.
+        guard isOn, mode == .insert, manager.isUndoRegistrationEnabled else { return }
         if let open = insertUndoManager {
             // An undo inside the session (Edit ▸ Undo) closed the group;
             // the typing after it goes in a new one.
