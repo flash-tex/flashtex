@@ -114,6 +114,76 @@ final class FileWorkTests: XCTestCase {
         XCTAssertEqual(first.activePath, "one.tex")
     }
 
+    /// At launch a window whose disk is slow does not hold the app; its file
+    /// opens when it is read, and what was typed meanwhile stays where it was.
+    func testAWindowOnASlowDiskReopensLater() async throws {
+        let file = try write("main.tex", "On disk.\n")
+        let (windows, first) = makeWindows()
+        first.files.policy = slow
+        windows.restore([.init(path: file.path)], first: first)
+        XCTAssertTrue(first.holdsNothing)
+        first.updateActiveText("Typed meanwhile.\n")
+        let work = try await shown(in: first)
+        XCTAssertEqual(work.title, "Opening main.tex…")
+        try Data().write(to: gate)
+        for _ in 0 ..< 500 where windows.entries.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(windows.entries.map(\.model.activeText), ["Typed meanwhile.\n", "On disk.\n"])
+        XCTAssertTrue(windows.frontmost === first, "the window you type in stays in front")
+    }
+
+    func testANewProjectOpensWithoutTakingTypedText() async throws {
+        let (windows, first) = makeWindows()
+        first.files.policy = slow
+        let state = first.scaffold
+        state.presentNewProject()
+        state.folder = dir
+        state.projectName = "paper"
+        let creating = Task { await state.createProjectAndOpen(in: windows) }
+        _ = try await shown(in: first)
+        XCTAssertNil(state.sheet)
+        first.updateActiveText("Typed meanwhile.\n")
+        try Data().write(to: gate)
+        await creating.value
+        XCTAssertEqual(first.activeText, "Typed meanwhile.\n")
+        XCTAssertEqual(windows.entries.count, 2)
+        XCTAssertTrue(windows.entries.last?.model.captureNote?.hasPrefix("Created ") == true)
+    }
+
+    // MARK: Reload From Disk
+
+    func testAReloadNeverReplacesWhatWasTypedMeanwhile() async throws {
+        let main = try write("main.tex", "One.\n"), chapter = try write("one.tex", "Chapter.\n")
+        let model = ShellModel(startup: .untitledDocument, launchHooks: false)
+        model.files.policy = helper()
+        XCTAssertEqual(model.openTex(at: main), .opened)
+        try "Two.\n".write(to: main, atomically: true, encoding: .utf8)
+        model.files.policy = slow
+        let reloading = Task { await model.reloadInBackground { _ in XCTFail("nothing to ask about"); return true } }
+        _ = try await shown(in: model)
+        model.updateActiveText("One.\nTyped.\n")
+        try Data().write(to: gate)
+        await reloading.value
+        XCTAssertEqual(model.activeText, "One.\nTyped.\n")
+
+        // Nothing typed meanwhile: asked, and the file as it is on disk.
+        var asked: String?
+        await model.reloadInBackground { asked = $0.diskText; return true }
+        XCTAssertEqual(asked, "Two.\n")
+        XCTAssertEqual(model.activeText, "Two.\n", model.captureNote ?? "")
+        XCTAssertEqual(model.recoverableBuffer?.text, "One.\nTyped.\n")
+        XCTAssertFalse(model.isDirty)
+
+        // A chapter.
+        _ = await model.project.openDocument("one.tex")
+        model.project.switchDocument(to: "one.tex")
+        try "Chapter, changed.\n".write(to: chapter, atomically: true, encoding: .utf8)
+        await model.project.reloadDocumentInBackground("one.tex") { _ in false }
+        XCTAssertEqual(model.activeText, "Chapter.\n", "Cancel")
+        await model.project.reloadDocumentInBackground("one.tex") { _ in true }
+        XCTAssertEqual(model.activeText, "Chapter, changed.\n")
+        XCTAssertFalse(model.project.isDirty("one.tex"))
+    }
+
     func testAFileAskedForTwiceOpensOnce() async throws {
         let main = try write("main.tex", "Main.\n")
         _ = try write("one.tex", "Chapter one.\n")

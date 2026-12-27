@@ -219,7 +219,52 @@ final class ProjectScaffoldState {
     /// respected: `dirty` is what the sheet's Save/Discard decision chose).
     @discardableResult
     func createProject(dirty: ShellModel.DirtyDisposition = .none) -> NewProjectOutcome {
-        guard let folder else { note = "Choose a folder first."; return .refused("no folder") }
+        switch writeProject(dirty: dirty) {
+        case .stopped(let outcome): return outcome
+        case .written(let created, let keptOpen):
+            let (outcome, opened) = model.openForUser(created.entry, dirty: dirty) // this window, or a new one (ProjectWindows.swift)
+            switch outcome {
+            case .opened:
+                sheet = nil
+                showCreated(created, keptOpen: keptOpen, in: opened)
+                return .opened(created.entry)
+            case .blockedByUnsavedEdits:
+                note = "The files were written, but the current buffer has unsaved edits. Save or discard it, then open \(created.entry.path) with ⌘O."
+                return .refused("unsaved edits")
+            case .saveFailed, .readFailed:
+                note = model.captureNote ?? "could not open the new main.tex"
+                return .refused(note!)
+            }
+        }
+    }
+
+    /// The sheet's Create, with project windows: the sheet goes once the
+    /// files are written, and main.tex opens as File > Open would, without
+    /// holding the app while it is read (FileWork.swift).
+    func createProjectAndOpen(in windows: ProjectWindows) async {
+        guard sheet != nil, // (clicked twice)
+              case .written(let created, let keptOpen) = writeProject(dirty: .none) else { return }
+        sheet = nil
+        guard let opened = await windows.openWhenRead(created.entry, from: model), let shown = opened.model else { return } // its note says why
+        if case .failed = opened.result { return }
+        showCreated(created, keptOpen: keptOpen, in: shown)
+    }
+
+    /// Says what was written, and opens the include tree (in the sidebar
+    /// already, by discovery) so every member compiles and gets a tab.
+    private func showCreated(_ created: ProjectScaffold.Created, keptOpen: [String], in opened: ShellModel) {
+        opened.captureNote = "Created \(created.written.count) file\(created.written.count == 1 ? "" : "s") in \(created.root.lastPathComponent): " + created.written.joined(separator: ", ")
+            + (keptOpen.isEmpty ? "" : "; the previous text of \(keptOpen.joined(separator: ", ")) is kept (File > Restore Unsaved Snapshot…)")
+        // (Weak: a window closed before the task runs must not be kept or trap.)
+        Task { [weak opened] in await opened?.project.openDiscoveredIncludes() }
+    }
+
+    private enum Writing { case written(ProjectScaffold.Created, keptOpen: [String]), stopped(NewProjectOutcome) }
+
+    /// Checks, asks about files that are there already, and writes the
+    /// template; a refusal is in the sheet's `note`.
+    private func writeProject(dirty: ShellModel.DirtyDisposition) -> Writing {
+        guard let folder else { note = "Choose a folder first."; return .stopped(.refused("no folder")) }
         var overwrite = false
         var keptOpen: [String] = []
         let name = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -234,18 +279,18 @@ final class ProjectScaffoldState {
             guard dirty == .saveFirst else {
                 note = "Not created: \(model.unsavedDocumentsDescription) has unsaved edits and the project would be written into its folder. "
                     + "Save or discard them first, or choose another folder or name."
-                return .refused("open with unsaved edits")
+                return .stopped(.refused("open with unsaved edits"))
             }
             if case .refused = model.authorizeProjectReplacement(.saveFirst, before: "creating the project") {
                 note = "Not created: " + (model.captureNote ?? "the unsaved edits could not be saved.")
-                return .refused("save failed")
+                return .stopped(.refused("save failed"))
             }
         }
         if !conflicts.isEmpty {
             // A template file that is open in this window (clean by now): its
             // current text is kept before it is overwritten.
             let open = openFiles(conflicts, under: root)
-            guard askOverwrite(conflicts, open: open) else { note = "Not created: \(conflicts.joined(separator: ", ")) kept."; return .cancelled }
+            guard askOverwrite(conflicts, open: open) else { note = "Not created: \(conflicts.joined(separator: ", ")) kept."; return .stopped(.cancelled) }
             for rel in open {
                 let url = root.appendingPathComponent(rel)
                 guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else { continue }
@@ -253,7 +298,7 @@ final class ProjectScaffoldState {
                                              reason: "its text before New Project replaced it")
                 guard model.dirtySnapshots.write(snapshot) != nil else {
                     note = "Not created: the current text of \(rel) could not be kept (\(model.dirtySnapshots.lastError ?? "snapshot store not writable"))."
-                    return .refused("snapshot not kept")
+                    return .stopped(.refused("snapshot not kept"))
                 }
                 keptOpen.append(rel)
             }
@@ -262,26 +307,8 @@ final class ProjectScaffoldState {
         switch ProjectScaffold.create(in: folder, name: projectName, template: template, overwrite: overwrite) {
         case .failure(let f):
             note = f.text
-            return .refused(f.text)
-        case .success(let created):
-            let (outcome, opened) = model.openForUser(created.entry, dirty: dirty) // this window, or a new one (ProjectWindows.swift)
-            switch outcome {
-            case .opened:
-                sheet = nil
-                opened.captureNote = "Created \(created.written.count) file\(created.written.count == 1 ? "" : "s") in \(created.root.lastPathComponent): " + created.written.joined(separator: ", ")
-                    + (keptOpen.isEmpty ? "" : "; the previous text of \(keptOpen.joined(separator: ", ")) is kept (File > Restore Unsaved Snapshot…)")
-                // The include tree is in the sidebar already (discovery); open
-                // it so every member compiles and gets a tab.
-                // (Weak: a window closed before the task runs must not be kept or trap.)
-                Task { [weak opened] in await opened?.project.openDiscoveredIncludes() }
-                return .opened(created.entry)
-            case .blockedByUnsavedEdits:
-                note = "The files were written, but the current buffer has unsaved edits. Save or discard it, then open \(created.entry.path) with ⌘O."
-                return .refused("unsaved edits")
-            case .saveFailed, .readFailed:
-                note = model.captureNote ?? "could not open the new main.tex"
-                return .refused(note!)
-            }
+            return .stopped(.refused(f.text))
+        case .success(let created): return .written(created, keptOpen: keptOpen)
         }
     }
 
@@ -415,7 +442,8 @@ struct NewProjectSheet: View {
         let state = model.scaffold
         // With windows the project opens in a new window (ProjectWindows.swift):
         // nothing here is replaced, so there is nothing to save first.
-        guard model.hasUnsavedDocuments, model.windows == nil else { state.createProject(); return }
+        if let windows = model.windows { Task { await state.createProjectAndOpen(in: windows) }; return }
+        guard model.hasUnsavedDocuments else { state.createProject(); return }
         let alert = NSAlert()
         alert.messageText = "Save changes to \(model.unsavedDocumentsDescription) before creating the project?"
         alert.informativeText = "Discarded text stays recoverable: \(model.discardRecoveryRoutes)"

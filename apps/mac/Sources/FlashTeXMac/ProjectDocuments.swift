@@ -962,6 +962,7 @@ final class ProjectDocuments {
     /// own includes.
     @discardableResult
     func openDiscoveredIncludes() async -> [OpenOutcome] {
+        let model = model // unowned: its window may close while the disk is read
         var outcomes: [OpenOutcome] = []
         var report = OpenReport()
         var attempted: Set<String> = []
@@ -999,6 +1000,7 @@ final class ProjectDocuments {
     /// the rooted candidates in TeX order (`name.tex`, then `name`): an open
     /// member wins, else the first candidate that exists.
     func openInclude(_ argument: String, role: ProjectDocument.Role? = nil) async -> OpenOutcome {
+        let model = model // unowned: its window may close while the disk is read
         let candidates: [String]
         do { candidates = try ProjectIncludes.candidates(for: argument) }
         catch { return note(.refused("\(argument): \(error)")) }
@@ -1022,6 +1024,7 @@ final class ProjectDocuments {
     /// root. Appends to `ShellModel.documents` (entry stays
     /// first; open order is stable) and records the dirty baseline.
     func openDocument(_ rawPath: String, role: ProjectDocument.Role = .opened) async -> OpenOutcome {
+        let model = model // unowned: its window may close while the disk is read
         prune()
         let path: String
         do { path = try ProjectIncludes.normalize(rawPath) }
@@ -1219,6 +1222,7 @@ final class ProjectDocuments {
     /// in `detachedBuffers` (never lost silently) but the detach is refused
     /// unless `discardingEdits` says so.
     func detachDocument(_ path: String, discardingEdits: Bool = false) async -> DetachOutcome {
+        let model = model // unowned: its window may close while the disk is read
         prune()
         guard path != entryPath else { return note(.refused("cannot detach the entry document \(path)")) }
         guard let doc = model.documents.first(where: { $0.path == path }) else { return note(.refused("\(path) is not open")) }
@@ -1418,7 +1422,8 @@ final class ProjectDocuments {
     /// (File > Restore Unsaved Snapshot…); when they cannot be kept nothing
     /// is replaced. Switches to `path` (the editor shows the reloaded text).
     /// Returns nil on success, else why nothing was reloaded.
-    func reloadDocumentFromDisk(_ path: String) -> String? {
+    /// `found`: what is on disk, read already (`reloadDocumentInBackground`).
+    func reloadDocumentFromDisk(_ path: String, found: (text: String, sha256: String)? = nil) -> String? {
         prune()
         guard path != entryPath else { return "\(path) is the entry document; use Reload (ShellModel.reloadFromDisk)" }
         if let why = readOnlyNote(for: path) { return why }
@@ -1429,11 +1434,11 @@ final class ProjectDocuments {
         case .file(let u): url = u
         case .refused(let why): return "cannot reload \(path): \(why)"
         }
-        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int, size > ProjectIncludes.maxDocumentBytes {
-            return "cannot reload \(path): \(size) bytes exceeds the \(ProjectIncludes.maxDocumentBytes)-byte document limit"
+        let disk: String, sha256: String
+        switch found.map(Result.success) ?? Self.memberOnDisk(path, under: root) {
+        case .success(let file): (disk, sha256) = file
+        case .failure(let f): return "cannot reload \(path): \(f.why)"
         }
-        guard let data = try? Data(contentsOf: url) else { return "cannot reload \(path): it is not on disk" }
-        guard let disk = String(exactUTF8: data) else { return "cannot reload \(path): not readable as UTF-8" }
         let wasDirty = isDirty(path)
         if wasDirty, case .failed(let why) = model.preserveDiscardedText(doc.text, at: url, reason: "discarded by a reload of \(path) from disk") {
             return "not reloaded: the unsaved edits to \(path) could not be kept (\(why))"
@@ -1441,16 +1446,53 @@ final class ProjectDocuments {
         if model.activePath != path, case .refused(let why) = switchDocument(to: path, passive: true) { return "cannot reload \(path): \(why)" }
         // The baseline first: the buffer that arrives is then clean.
         baselines[path] = disk
-        diskBaselines[path] = SourceDigest.sha256Hex(data)
+        diskBaselines[path] = sha256
         saveConflicts[path] = nil
         model.updateActiveText(disk)
         // A member has no session buffer to restore (the entry's Edit ›
         // Restore Discarded Buffer): its discarded edits are offered right
         // away, so File › Restore Unsaved Snapshot… brings them back (#2786).
         if wasDirty { model.offerDirtySnapshot(for: url, currentText: disk) }
-        status = "reloaded \(path) from disk (\(data.count) bytes)"
+        status = "reloaded \(path) from disk (\(disk.utf8.count) bytes)"
         FlashTeXLog.write("project: " + status)
         return nil
+    }
+
+    /// `reloadDocumentFromDisk`, with the file read off the main thread
+    /// (FileWork.swift), and read again once `ask` has shown what would
+    /// change. What is typed meanwhile is never replaced.
+    func reloadDocumentInBackground(_ path: String, ask: ((_ disk: String) -> Bool)? = nil) async {
+        let model = model // unowned: its window may close while the disk is read
+        guard let root = projectRoot, !model.fileWork.isReloading else { return }
+        model.fileWork.isReloading = true
+        // An autosave due meanwhile would write over the version asked for.
+        defer { model.fileWork.isReloading = false; model.autosaveWhatIsLeft() }
+        let name = (path as NSString).lastPathComponent
+        func read() async -> (text: String, sha256: String)? {
+            let revision = model.editorRevision, generation = model.projectGeneration
+            await model.saveSettled(of: path)
+            let found = await model.fileWork.run("Reading \(name) from disk…", helper: model.files.helperCommand) { _ in Self.memberOnDisk(path, under: root) }
+            guard let found else { model.captureNote = "Stopped reloading \(name)."; return nil }
+            guard model.projectGeneration == generation, isOpen(path), !model.engineV3.ended else { return nil }
+            guard model.activePath == path, model.editorRevision == revision else {
+                model.captureNote = "\(name) was not reloaded: the text here changed, or you went to another tab, while it was being read."
+                return nil
+            }
+            switch found {
+            case .success(let file): return file
+            case .failure(let f): model.captureNote = "Reload of \(path) refused: \(f.why)"; return nil
+            }
+        }
+        if ask == nil { model.cancelPendingAutosave() }
+        guard var file = await read() else { return }
+        if let ask {
+            guard ask(file.text) else { return }
+            model.cancelPendingAutosave()
+            guard let again = await read() else { return }
+            guard again.sha256 == file.sha256 else { model.captureNote = "\(name) changed again on disk, so it was not reloaded. Reload it to see the change."; return }
+            file = again
+        }
+        model.captureNote = reloadDocumentFromDisk(path, found: file).map { "Reload of \(path) refused: \($0)" } ?? "Reloaded \(path) from disk"
     }
 
     private func noteSave(_ outcome: SaveOutcome) -> SaveOutcome {

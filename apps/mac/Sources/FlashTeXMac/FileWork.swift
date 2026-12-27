@@ -31,6 +31,8 @@ final class FileWork {
     @ObservationIgnored private var lastID = 0
     /// A Save As is on its way (`ShellModel.saveAsInBackground`): one at a time.
     @ObservationIgnored var isSavingAs = false
+    /// Reload From Disk is on its way (`ShellModel.reloadInBackground`): one at a time.
+    @ObservationIgnored var isReloading = false
 
     /// Runs `work` off the main thread and returns what it found; nil when
     /// it was cancelled first. `work` may wait, and asks the helper through
@@ -179,6 +181,37 @@ final class FileWait: @unchecked Sendable {
         return ask(at: root.standardizedFileURL.resolvingSymlinksInPath(), timeout: 10) { ProjectFilesV1.ManifestRequest(id: $0, entry: entry) }
             .mapError { .init($0.reason) }
     }
+}
+
+extension FileWait {
+    /// For a launch, which has nothing to show yet: `work` on each item side
+    /// by side, off the main thread, which waits here for `patience` at most.
+    /// nil for what has not answered by then: given up, to be asked for again
+    /// by `FileWork.run`.
+    static func soon<Item: Sendable, Found: Sendable>(_ items: [Item], helper: DocumentFilesState.HelperCommand, patience: TimeInterval = 1,
+                                                      _ work: @escaping @Sendable (Item, FileWait) -> Found) -> [Found?] {
+        let answers = Answers<Found>(count: items.count), all = DispatchGroup()
+        let waits = items.map { item in
+            let wait = FileWait(helper: helper), i = answers.next()
+            DispatchQueue.global(qos: .userInitiated).async(group: all) { answers.give(work(item, wait), at: i) }
+            return wait
+        }
+        _ = all.wait(timeout: .now() + patience)
+        let found = answers.close()
+        for wait in waits { wait.cancel() }
+        return found
+    }
+}
+
+/// The answers of `FileWait.soon`; those after `close` are dropped.
+private final class Answers<Found>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var found: [Found?]
+    private var asked = 0, closed = false
+    init(count: Int) { found = Array(repeating: nil, count: count) }
+    func next() -> Int { lock.withLock { defer { asked += 1 }; return asked } }
+    func give(_ answer: Found, at i: Int) { lock.withLock { if !closed { found[i] = answer } } }
+    func close() -> [Found?] { lock.withLock { closed = true; return found } }
 }
 
 /// What opening a project needs from the disk, read before anything in a

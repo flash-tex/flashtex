@@ -1206,6 +1206,12 @@ final class ShellModel {
         return task
     }
 
+    /// Returns once no save of `path` is on its way.
+    func saveSettled(of path: String) async {
+        await savesInFlight[path]?.task.value
+        await files.backgroundRequestsSettled()
+    }
+
     /// Performs a pending autosave immediately instead of waiting out
     /// `autosaveInterval` (real time is suppressed under XCTest, see
     /// `autosaveSuppressedUnderTest`, so tests exercise the write through
