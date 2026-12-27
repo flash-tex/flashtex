@@ -64,8 +64,7 @@ or, at a site that names its rows (realdocs.json `kinds`):
                                             the run so stopped was kept without a restart point near
                                             the place, and every later key began at the chapter's
                                             start, about 30 pages and 1.3 s each. No compile after the
-                                            first may re-typeset more than STRAY_PAGES pages; up to the
-                                            site's `known_strays` that do are a known miss. No clock is
+                                            first may re-typeset more than STRAY_PAGES pages. No clock is
                                             gated
   words@burst@SITE                          words typed, every key as soon as the one before brought a
                                             page: a key always waits. Judged as stop@, and no compile
@@ -723,15 +722,14 @@ def typing_row(d, name, ph):
 
 def typed_fields(d, name, ph, dones, first):
     """stop@SITE and words@burst@SITE: the pages each compile after the first re-typeset (the first may find
-    the place cold) and the site's known miss; for stop@, how many compiles were stopped after they had
+    the place cold); for stop@, how many compiles were stopped after they had
     rejoined the old run; for words@burst@, how many pages each one the next key stopped had typeset past the
     edited page (that key was sent as soon as the compile brought a page). A row is for its last count."""
     if not name.startswith(('stop@', 'words@')):
         return {}
-    site = REAL['docs'].get(d['doc'], {}).get('sites', {}).get(name.rpartition('@')[2], {})
     later = [x for x in dones if x.get('id') != first and x.get('rerun_pages') is not None]
     stopped = [x for x in later if x.get('status') == 'cancelled']
-    out = dict(after_first=[x['rerun_pages'] for x in later], known_strays=site.get('known_strays', 0))
+    out = dict(after_first=[x['rerun_pages'] for x in later])
     if name.startswith('stop@'):
         return dict(out, stopped_rejoined=sum(1 for x in stopped if x.get('converged_at') is not None))
     page = ph['summary']['edited_page']  # (0-based; `restart_page` counts the pages before the restart point)
@@ -831,10 +829,8 @@ def verdict(rows, baseline):
         if 'after_first' in r:
             strays = [p for p in r['after_first'] if p > STRAY_PAGES]
             said = f"{len(strays)} of {len(r['after_first'])} compiles after the first re-typeset over {STRAY_PAGES} pages ({strays})"
-            if len(strays) > r['known_strays']:
+            if strays:
                 why.append(said + ': typing here goes back, or never rejoins the old run')
-            elif strays:
-                r['warning'] = f"KNOWN MISS: {said}; fails past {r['known_strays']}"
             if r.get('stopped_rejoined') == 0:
                 why.append('no compile was stopped after it had rejoined the old run: the row tested nothing')
         if 'past_edit' in r:

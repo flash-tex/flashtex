@@ -362,12 +362,11 @@ class RealDocTests(unittest.TestCase):
         for seen in ([4, 3, 3, 32, 31, 31, 31, 31], [7, 7, 7, 7, 33, 33, 33, 33]):  # what the two stuck builds did
             self.assertIn('typing here goes back', self.stopped(seen)[0][0])
 
-    def test_one_runaway_compile_is_mains_known_miss(self):
-        fails, row = self.stopped([3, 1, 3, 732, 3, 3, 3, 3], ms=1400.0)
-        self.assertEqual(fails, [])
-        self.assertIn('KNOWN MISS: 1 of 7 compiles after the first re-typeset over 10 pages ([732]); fails past 1', row['warning'])
-        self.assertEqual(self.stopped([3, 1, 3, 732, 3, 3, 3, 3], ms=1400.0, gate='wall')[0], [])  # no clock gated
-        self.assertEqual(len(self.stopped([3, 1, 3, 732, 3, 11, 3, 3])[0]), 1)
+    def test_one_runaway_compile_fails(self):  # main before #3192
+        self.assertIn('1 of 7 compiles after the first re-typeset over 10 pages ([732])', self.stopped([3, 1, 3, 732, 3, 3, 3, 3])[0][0])
+
+    def test_no_clock_is_gated(self):
+        self.assertEqual(self.stopped([3] * 8, ms=1400.0, gate='wall')[0], [])
 
     def test_a_stop_row_that_stopped_nothing_after_it_rejoined_fails(self):
         self.assertIn('tested nothing', self.stopped([7] * 8, rejoined=0)[0][0])
