@@ -33,7 +33,7 @@ final class CaptureInboxTests: XCTestCase {
         XCTAssertEqual(s(nil, attached: false), .received(note: "Received. Turn on conversion above to get its LaTeX"))
         XCTAssertEqual(s(nil).label, "received")
         XCTAssertEqual(s(.received).label, "saved")
-        XCTAssertTrue(s(.received, conv: false).detail!.contains("Preferences"))
+        XCTAssertTrue(s(.received, conv: false).detail!.contains("Settings"))
         XCTAssertEqual(s(.converting), .converting)
         XCTAssertEqual(s(.proposed), .proposalReady)
         XCTAssertEqual(s(.received, queued: true), .proposalReady, "a queued proposal wins over the bridge's row")
