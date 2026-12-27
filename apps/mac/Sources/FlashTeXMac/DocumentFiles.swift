@@ -1639,9 +1639,9 @@ extension ShellModel {
         return .saved
     }
 
-    /// What was typed while Save As was waiting: its autosave may have come
-    /// and gone before the new file was the document's, so it is armed again.
-    private func autosaveWhatIsLeft() {
+    /// What was typed while Save As or a reload was waiting: its autosave may
+    /// have come and gone, or been held, so it is armed again.
+    func autosaveWhatIsLeft() {
         if project.anyDirty { scheduleAutosave() }
     }
 
@@ -1820,8 +1820,14 @@ extension ShellModel {
     /// a `captureNote`) when there is nothing readable on disk. Never changes
     /// the buffer.
     func prepareReload() -> ReloadReview? {
-        guard let url = files.conflict?.url ?? documentURL else { captureNote = "No file to reload."; return nil }
-        switch files.read(url) {
+        guard let url = reloadURL else { captureNote = "No file to reload."; return nil }
+        return prepareReload(of: url, as: files.read(url))
+    }
+
+    private var reloadURL: URL? { files.conflict?.url ?? documentURL }
+
+    private func prepareReload(of url: URL, as found: DocumentFilesState.ReadResult) -> ReloadReview? {
+        switch found {
         case .missing:
             captureNote = "Nothing to reload: \(url.lastPathComponent) does not exist on disk."
             return nil
@@ -1839,10 +1845,10 @@ extension ShellModel {
     /// Applies a reviewed reload. A dirty buffer is replaced only with
     /// `.discard` (kept in `recoverableBuffer`); `.saveFirst` is refused
     /// because a file you are about to reload is not one to save over. The
-    /// file is re-read directly and refused if it no longer hashes to the
+    /// file is re-read directly (`ready`: it was, off the main thread) and refused if it no longer hashes to the
     /// reviewed snapshot.
     @discardableResult
-    func confirmReload(_ review: ReloadReview, dirty: DirtyDisposition = .none) async -> OpenOutcome {
+    func confirmReload(_ review: ReloadReview, dirty: DirtyDisposition = .none, ready: ProjectOnDisk? = nil) async -> OpenOutcome {
         var discarding: RecoverableBuffer?
         // A reload replaces the whole project (every member's edits).
         if hasUnsavedDocuments {
@@ -1857,7 +1863,43 @@ extension ShellModel {
                 discarding = RecoverableBuffer(url: documentURL, text: entryText)
             }
         }
-        return directReload(review, discarding: discarding)
+        return directReload(review, discarding: discarding, ready: ready)
+    }
+
+    /// The main file as it is on disk, read off the main thread
+    /// (FileWork.swift). nil, with a note, when it was cancelled or this
+    /// window went on meanwhile: what was typed since is never replaced.
+    private func readForReload() async -> ProjectOnDisk? {
+        guard let url = reloadURL else { captureNote = "No file to reload."; return nil }
+        let name = url.lastPathComponent, revision = editorRevision, generation = projectGeneration
+        await saveSettled(of: project.entryPath)
+        let read = await fileWork.run("Reading \(name) from disk…", helper: files.helperCommand) { ProjectOnDisk.read(url, $0) }
+        guard case .success(let ready)? = read else { captureNote = "Stopped reloading \(name)."; return nil }
+        guard projectGeneration == generation, reloadURL == url, !engineV3.ended else { return nil }
+        guard editorRevision == revision else {
+            captureNote = "\(name) was not reloaded: the text here changed while it was being read."
+            return nil
+        }
+        return ready
+    }
+
+    /// Reloads the main file: `ask` shows what would change (nil: the banner's
+    /// Reload, which is the answer already) and the file is read once more
+    /// after it, as it may have changed again.
+    func reloadInBackground(ask: ((ReloadReview) -> Bool)? = nil) async {
+        guard !fileWork.isReloading else { return }
+        fileWork.isReloading = true
+        // An autosave due meanwhile would write over the version asked for.
+        defer { fileWork.isReloading = false; autosaveWhatIsLeft() }
+        if ask == nil { cancelPendingAutosave() }
+        guard var ready = await readForReload(), let review = prepareReload(of: ready.url, as: files.adopt(ready)) else { return }
+        if let ask {
+            guard ask(review) else { return }
+            cancelPendingAutosave()
+            guard let again = await readForReload() else { return }
+            ready = again
+        }
+        await confirmReload(review, dirty: hasUnsavedDocuments ? .discard : .none, ready: ready)
     }
 
     /// Reviewed reload without a modal: `prepareReload()` then `confirmReload`.
@@ -1886,9 +1928,9 @@ extension ShellModel {
         return directReload(review, discarding: dirtyNow ? RecoverableBuffer(url: documentURL, text: entryText) : nil)
     }
 
-    private func directReload(_ review: ReloadReview, discarding: RecoverableBuffer?) -> OpenOutcome {
+    private func directReload(_ review: ReloadReview, discarding: RecoverableBuffer?, ready: ProjectOnDisk? = nil) -> OpenOutcome {
         let url = review.url
-        switch files.read(url) {
+        switch ready.map(files.adopt) ?? files.read(url) {
         case .text(let text):
             guard SourceDigest.sha256Hex(text) == review.diskSha256 else {
                 captureNote = "\(url.lastPathComponent) changed again after the reload was reviewed; nothing replaced. Review again."
@@ -1896,7 +1938,7 @@ extension ShellModel {
                 return .readFailed
             }
             let routes = discarding == nil ? nil : discardRecoveryRoutes
-            guard adoptOpenedText(text, url: url, discarding: discarding) else { return .saveFailed }
+            guard adoptOpenedText(text, url: url, discarding: discarding, manifest: ready?.manifest) else { return .saveFailed }
             captureNote = "Reloaded \(url.lastPathComponent) from disk"
                 + (routes.map { "; discarded text kept: \($0)." } ?? (recoverableBuffer == nil ? "." : "; previous buffer kept (Edit > Restore Discarded Buffer)."))
             return .opened
@@ -1925,26 +1967,28 @@ extension ShellModel {
         // main.tex, with the member's size, and the reload closed every tab).
         if activePath != project.entryPath {
             let path = activePath
-            guard let disk = project.diskText(of: path) else { captureNote = "Cannot reload \(path): it is not readable on disk as UTF-8."; return }
-            let alert = NSAlert()
-            alert.messageText = "Reload \((path as NSString).lastPathComponent) from disk?"
-            alert.informativeText = Self.memberReloadSummary(path: path, buffer: activeText, disk: disk, dirty: project.isDirty(path))
-            alert.addButton(withTitle: "Reload")
-            alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
-            captureNote = project.reloadDocumentFromDisk(path).map { "Reload of \(path) refused: \($0)" } ?? "Reloaded \(path) from disk"
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await project.reloadDocumentInBackground(path) { disk in
+                    let alert = NSAlert()
+                    alert.messageText = "Reload \((path as NSString).lastPathComponent) from disk?"
+                    alert.informativeText = Self.memberReloadSummary(path: path, buffer: self.activeText, disk: disk, dirty: self.project.isDirty(path))
+                    alert.addButton(withTitle: "Reload")
+                    alert.addButton(withTitle: "Cancel")
+                    return alert.runModal() == .alertFirstButtonReturn
+                }
+            }
             return
         }
-        guard let review = prepareReload() else { return }
-        let alert = NSAlert()
-        alert.messageText = "Reload \(review.url.lastPathComponent) from disk?"
-        alert.informativeText = review.summary
-        alert.addButton(withTitle: "Reload")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            await confirmReload(review, dirty: review.bufferDirty ? .discard : .none)
+            await self?.reloadInBackground { review in
+                let alert = NSAlert()
+                alert.messageText = "Reload \(review.url.lastPathComponent) from disk?"
+                alert.informativeText = review.summary
+                alert.addButton(withTitle: "Reload")
+                alert.addButton(withTitle: "Cancel")
+                return alert.runModal() == .alertFirstButtonReturn
+            }
         }
     }
 
@@ -2128,13 +2172,10 @@ extension ShellModel {
     func reloadTheirsFromDisk() {
         guard activePath == project.entryPath else {
             let path = activePath
-            captureNote = project.reloadDocumentFromDisk(path).map { "Reload of \(path) refused: \($0)" } ?? "Reloaded \(path) from disk"
+            Task { @MainActor [weak self] in await self?.project.reloadDocumentInBackground(path) }
             return
         }
-        Task { @MainActor [weak self] in
-            guard let self, let review = prepareReload() else { return }
-            await confirmReload(review, dirty: review.bufferDirty ? .discard : .none)
-        }
+        Task { @MainActor [weak self] in await self?.reloadInBackground() }
     }
 
     /// Modal resolution of `files.conflict` (`ConflictPanel`): both texts,
