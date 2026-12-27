@@ -6056,6 +6056,8 @@ pub struct Session {
     attend_newer: Option<std::rc::Rc<dyn Fn() -> bool>>,
     /// One of its runs went past the pages it was for (`Session::attend_for`).
     attend_ran_on: bool,
+    /// Its last run read the caret's line on the last page it was for.
+    attend_read_last: bool,
     /// The pages before the first one an abandoned run shipped, while
     /// `reemit_pages` is set: a READ-REVALIDATE jump to there or earlier
     /// ships them all again, one past it would leave some.
@@ -6321,6 +6323,7 @@ impl Session {
             attended: None,
             attend_newer: None,
             attend_ran_on: false,
+            attend_read_last: false,
             reemit_after: 0,
             reemit_waits: (0, 0),
             anchor_saved: None,

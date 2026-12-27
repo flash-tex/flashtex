@@ -54,6 +54,8 @@ struct Preparing {
     /// Its instructions at the last checkpoint before the caret: what the
     /// key saves by starting there.
     saved: std::cell::Cell<u64>,
+    /// How many pages were out then.
+    page: std::cell::Cell<usize>,
     /// It has not read the caret's line yet.
     before: std::cell::Cell<bool>,
 }
@@ -100,8 +102,8 @@ impl Session {
     }
 
     /// `attend`, where the newer work `stop` sees may be a key at `place`
-    /// (`its_key`): it waits for the run's end where that is
-    /// quicker (`Preparing::worth`).
+    /// (`its_key`): it waits for the run's end where
+    /// that is quicker (`Preparing::worth`).
     pub fn attend_for(
         &mut self,
         place: &Place,
@@ -127,6 +129,38 @@ impl Session {
             }
             Err(why) => return Ok(Attended::No(why)),
         };
+        let done = self.attend_run(place, r, to, t0, &stop, its_key)?;
+        let Attended::Prepared { from, .. } = done else {
+            return Ok(done);
+        };
+        // The caret's line was read on the last page: its paragraph may be on
+        // the next one, which a key there typesets too. The key does not wait
+        // for that: the calls recorded so far (`crate::boxmemo`) are its own.
+        let next = (self.attend_read_last && !stop())
+            .then(|| to.checked_sub(1).and_then(|i| self.pages.get(i)?.ckpt))
+            .flatten();
+        if let Some(r) = next {
+            if let Ok(end) = self.attend_end(r, to + 1) {
+                let never = std::rc::Rc::new(|| false);
+                let next = self.attend_run(place, r, end, t0, &stop, never)?;
+                if let Attended::Prepared { to, .. } = next {
+                    return Ok(Attended::Prepared { from, to });
+                }
+            }
+        }
+        Ok(done)
+    }
+
+    /// `attend_for`'s run from the checkpoint `r` up to page `to`.
+    fn attend_run(
+        &mut self,
+        place: &Place,
+        r: CheckpointId,
+        to: usize,
+        t0: Instant,
+        stop: &std::rc::Rc<dyn Fn() -> bool>,
+        its_key: std::rc::Rc<dyn Fn() -> bool>,
+    ) -> Result<Attended, String> {
         let from = self.ck_pages.get(&r).copied().unwrap_or(0);
 
         // What an abandoned run must leave as it was.
@@ -160,11 +194,12 @@ impl Session {
             i0.zip(crate::os::thread_counts())
                 .map_or(0, |(a, b)| b.0 - a.0)
         };
-        let (caret, o) = (self.caret_edit(place), on.clone());
+        let (caret, o, read) = (self.caret_edit(place), on.clone(), on.clone());
         let caret: Vec<Edit> = caret.into_iter().collect();
-        let progress = move |_: usize, _: usize, g: &mut Globals| {
+        let progress = move |_: usize, pages: usize, g: &mut Globals| {
             o.before.set(reads_before(g, &caret));
             if o.before.get() {
+                o.page.set(pages);
                 o.saved.set(done());
             }
         };
@@ -178,6 +213,7 @@ impl Session {
             let worth = || waits.unwrap_or_else(|| on.worth(done(), pages, to - from));
             s1() && !(its_key() && worth())
         };
+        self.attend_read_last = false;
         let callbacks = (
             self.preempt
                 .replace(std::rc::Rc::new(move |_, pages| stops(pages))),
@@ -208,6 +244,7 @@ impl Session {
         self.attend_to = None;
         self.attend_newer = None;
         self.attend_ran_on |= ran_on.get();
+        self.attend_read_last = read.page.get() + 1 >= to;
         let rep = rep?;
         if rep.paused {
             self.abandon_paused(false)?;
@@ -319,7 +356,6 @@ impl Session {
             .filter_map(|(i, p)| p.ckpt.map(|c| (c, i + 1)))
             .collect();
         let from = *self.ck_pages.get(&r).ok_or("no page count")?;
-        let last = self.pages.iter().rev().find_map(|p| p.ckpt);
         let g = self.g.as_mut().ok_or("no engine")?;
         let ids = g.checkpoints();
         let at = ids.iter().position(|&i| i == r).ok_or("dropped")?;
@@ -344,6 +380,23 @@ impl Session {
             Place::Caret { .. } => from + 1,
             Place::Page(v) => v + 1,
         };
+        Ok(Some((r, self.attend_end(r, least)?)))
+    }
+
+    /// The page count of the first page checkpoint after `r` with at least
+    /// `least` pages before it, if the pages up to it can be typeset again.
+    fn attend_end(&mut self, r: CheckpointId, least: usize) -> Result<usize, String> {
+        let counts: HashMap<CheckpointId, usize> = self
+            .pages
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.ckpt.map(|c| (c, i + 1)))
+            .collect();
+        let from = *self.ck_pages.get(&r).ok_or("no page count")?;
+        let last = self.pages.iter().rev().find_map(|p| p.ckpt);
+        let g = self.g.as_mut().ok_or("no engine")?;
+        let ids = g.checkpoints();
+        let at = ids.iter().position(|&i| i == r).ok_or("dropped")?;
         let (to, end) = ids[at + 1..]
             .iter()
             .filter_map(|id| counts.get(id).map(|&n| (n, *id)))
@@ -365,7 +418,7 @@ impl Session {
         if let Some(why) = g.later_outputs_changed(r) {
             return Err(why);
         }
-        Ok(Some((r, to)))
+        Ok(to)
     }
 
     /// Where a key at the caret restarts: the restart point the ordinary
