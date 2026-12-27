@@ -141,10 +141,13 @@ fn lock_is_exclusive_across_handles_and_released_on_drop() {
     let a = ProjectRoot::open(t.root()).unwrap();
     let b = ProjectRoot::open(t.root()).unwrap();
     let held = a.lock().unwrap();
-    assert!(t.root().join(".flashtex/project.lock").is_file());
+    assert!(
+        !t.root().join(".flashtex").exists(),
+        "the lock leaves nothing in the project"
+    );
     let err = b.lock().unwrap_err();
     assert!(
-        matches!(&err, SaveError::Refused(Refused::LockUnavailable { lock_path }) if lock_path.ends_with(".flashtex/project.lock")),
+        matches!(&err, SaveError::Refused(Refused::LockUnavailable { lock_path }) if lock_path == t.root()),
         "{err:?}"
     );
     let err = b
@@ -908,6 +911,22 @@ fn make_socket(dest: &std::path::Path) -> std::os::unix::net::UnixListener {
     listener
 }
 
+/// Where a directory cannot be locked, the lock file keeps two writers apart.
+#[test]
+fn the_lock_file_is_exclusive_too() {
+    let t = TempDir::new("lockfile");
+    let a = ProjectRoot::open(t.root()).unwrap();
+    let b = ProjectRoot::open(t.root()).unwrap();
+    let held = a.lock_with_file().unwrap();
+    assert!(t.root().join(".flashtex/project.lock").is_file());
+    assert!(matches!(
+        b.lock_with_file().unwrap_err(),
+        SaveError::Refused(Refused::LockUnavailable { .. })
+    ));
+    drop(held);
+    b.lock_with_file().unwrap();
+}
+
 #[test]
 fn special_files_are_refused_before_they_are_opened() {
     let t = TempDir::new("sock");
@@ -927,7 +946,7 @@ fn special_files_are_refused_before_they_are_opened() {
     fs::create_dir(t.root().join(".flashtex")).unwrap();
     let lock = t.root().join(".flashtex/project.lock");
     let listener = make_socket(&lock);
-    let err = root.lock().unwrap_err();
+    let err = root.lock_with_file().unwrap_err();
     assert!(
         matches!(&err, SaveError::Refused(Refused::NotARegularFile { component }) if component == "project.lock"),
         "{err:?}"
@@ -936,8 +955,11 @@ fn special_files_are_refused_before_they_are_opened() {
     fs::remove_file(&lock).unwrap();
     make_fifo(&lock);
     let r = t.root().to_path_buf();
-    let err = within(HANG_LIMIT, "ProjectRoot::lock on a FIFO", move || {
-        ProjectRoot::open(&r).unwrap().lock().map(|_| ())
+    let err = within(HANG_LIMIT, "ProjectRoot::lock_with_file on a FIFO", move || {
+        ProjectRoot::open(&r)
+            .unwrap()
+            .lock_with_file()
+            .map(|_| ())
     })
     .unwrap_err();
     assert!(

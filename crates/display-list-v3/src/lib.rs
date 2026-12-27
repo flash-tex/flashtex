@@ -103,6 +103,11 @@ pub const RESOLVE_CAPABILITY: &str = "resolve-v1";
 /// `HELLO` and `PROFILE` reply carry the effective knobs.
 pub const PROFILE_CAPABILITY: &str = "profile-v1";
 
+/// Host capability for `ATTEND` (spec §6.10): the client says where the
+/// caret and the visible page are before a key is typed there, and the host
+/// prepares the restart that key needs while it is idle.
+pub const ATTEND_CAPABILITY: &str = "attend-v1";
+
 /// The `HELLO` `accept` entry and host capability for `SPAN_SHIFT` (spec
 /// §5.3.1): an edit that moves every later line of a file by the same
 /// amount is one shift, not a `SOURCES` re-declaring every later span.
@@ -121,6 +126,9 @@ pub mod kind {
     pub const LOCATE: u8 = 0x06;
     /// `profile-v1` (capability-gated, spec §6.9): choose a performance mode.
     pub const C_PROFILE: u8 = 0x07;
+    /// `attend-v1` (capability-gated, spec §6.10): where the user is. (0x08
+    /// is the app's `TRIM`, `trim-v1`.)
+    pub const ATTEND: u8 = 0x09;
     // host -> client
     pub const HELLO: u8 = 0x41;
     pub const STARTED: u8 = 0x42;
@@ -173,6 +181,7 @@ pub mod kind {
             RESOLVE => "resolve",
             LOCATE => "locate",
             C_PROFILE => "client-profile",
+            ATTEND => "attend",
             HELLO => "hello",
             STARTED => "started",
             FONT => "font",

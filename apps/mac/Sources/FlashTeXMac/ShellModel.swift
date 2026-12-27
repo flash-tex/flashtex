@@ -211,6 +211,9 @@ final class ShellModel {
         /// its last occurrence, and selecting that left thousands of
         /// characters selected (VISUAL in vim, #2726).
         var caretAfter: Int? = nil
+        /// Undo selects again what was selected when the edit was applied
+        /// (the Wrap commands act on a selection); else it leaves a caret.
+        var undoRestoresSelection = false
         /// The Edit menu's undo title ("Undo Edit Table"); nil keeps the
         /// default ("Change Environment" for grouped edits, else "Insert Capture").
         var actionName: String? = nil
