@@ -67,19 +67,48 @@ final class CloseTabTests: XCTestCase {
 
         prefs.autosave = true
         await edit("Two\n")
-        await m.closeTab("ch1.tex", ask: { _, _ in XCTFail("autosave is on"); return .cancel }).value
+        _ = await m.closeTab("ch1.tex", ask: { _, _ in XCTFail("autosave is on"); return .cancel }).value
         XCTAssertEqual(m.documents.map(\.path), ["main.tex"])
         XCTAssertEqual(try String(contentsOf: ch1, encoding: .utf8), "Two\n")
 
         prefs.autosave = false
         await edit("Three\n")
-        await m.closeTab("ch1.tex", ask: { _, _ in .cancel }).value
+        _ = await m.closeTab("ch1.tex", ask: { _, _ in .cancel }).value
         XCTAssertEqual(m.activePath, "ch1.tex")
         XCTAssertEqual(m.activeText, "Three\n")
-        await m.closeTab("ch1.tex", ask: { _, _ in .dontSave }).value
+        _ = await m.closeTab("ch1.tex", ask: { _, _ in .dontSave }).value
         XCTAssertEqual(m.documents.map(\.path), ["main.tex"])
         XCTAssertEqual(try String(contentsOf: ch1, encoding: .utf8), "Two\n")
         XCTAssertEqual(m.project.detachedBuffers["ch1.tex"], "Three\n", "kept, not lost")
+    }
+
+    /// main.tex and one.tex, two.tex, three.tex open beside it, all three edited.
+    private func editedTabs() async throws -> ShellModel {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("close-several-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        for name in ["main", "one", "two", "three"] {
+            try "\(name)\n".write(to: root.appendingPathComponent(name + ".tex"), atomically: true, encoding: .utf8)
+        }
+        let m = ShellModel()
+        XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        for name in ["one.tex", "two.tex", "three.tex"] {
+            _ = await m.project.openDocument(name)
+            m.project.switchDocument(to: name)
+            m.updateActiveText("Edited.\n")
+        }
+        return m
+    }
+
+    func testCancelStopsCloseOthers() async throws {
+        let prefs = EditorPreferences.shared, autosave = prefs.autosave
+        defer { prefs.autosave = autosave }
+        prefs.autosave = false
+        let m = try await editedTabs()
+        var asked: [String] = []
+        await m.closeOtherTabs(than: "main.tex", ask: { _, path in asked.append(path); return .cancel }).value
+        XCTAssertEqual(asked, ["one.tex"], "one Cancel, no more questions")
+        XCTAssertEqual(m.documents.count, 4)
     }
 
     /// #3047: File › Close from the menu closed the whole window (and with
