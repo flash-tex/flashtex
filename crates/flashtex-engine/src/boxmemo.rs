@@ -266,6 +266,8 @@ pub struct Stats {
     /// [`Meaning::Token`]), BOX-MEMO.md §17.
     pub k3_written_first: u64,
     pub k3_tokens: u64,
+    /// Hits with a counter moved ([`Moved`]).
+    pub moved: u64,
     /// Span offers not recorded because their place's recordings were
     /// not replayed (§19.15).
     pub fruitless: u64,
@@ -753,6 +755,86 @@ struct MacroCopy {
 /// What a [`MacroCopy`]'s source held at the call: its meaning, and the
 /// digits REG-SHIFT follows in it.
 type Held = (Meaning, Option<Vec<crate::regshift::Place>>);
+
+/// An entry replayed where sparse `\count`s its call only advances, or
+/// prints into digits REG-SHIFT follows, hold other values than its key says
+/// (pgf's picture serial after a picture more or less before the call):
+/// BOX-MEMO.md §17.
+struct Moved {
+    /// The registers, with what is added to each.
+    by: Vec<(i32, i32)>,
+    /// The operations of [`Entry::fast`] that change, by index.
+    fast: Vec<(usize, Op)>,
+}
+
+/// The operations of `ops` that change where the registers are moved `by`;
+/// `None` where one cannot be moved.
+fn moved_ops(
+    ops: &[Op],
+    rs: &crate::regshift::Replay,
+    by: &[(i32, i32)],
+) -> Option<Vec<(usize, Op)>> {
+    use crate::regshift::moved_list;
+    let made: Vec<_> = (rs.made().iter())
+        .filter(|(_, m)| m.iter().any(|x| by.iter().any(|b| b.0 == x.1)))
+        .collect();
+    // (a list several operations share is moved for all of them)
+    let mut shared: HashMap<u32, List> = HashMap::new();
+    for o in ops {
+        if let Op::Def { p, v, .. } = o {
+            if let Some((_, places)) = made.iter().find(|m| m.0 == *p) {
+                match v {
+                    Val::FreshList(_) => {}
+                    Val::Shared(i, l) => {
+                        shared.insert(*i, moved_list(l, places, by)?.into());
+                    }
+                    _ => return None,
+                }
+            }
+        }
+    }
+    let mut out = vec![];
+    for (i, o) in ops.iter().enumerate() {
+        let new = match o {
+            Op::Sa { t: 0, n, v, kind } => {
+                let Some(b) = by.iter().find(|b| b.0 == *n) else {
+                    continue;
+                };
+                let Val::Word(v) = v else {
+                    return None;
+                };
+                Op::Sa {
+                    t: 0,
+                    n: *n,
+                    v: Val::Word(v.checked_add(b.1)?),
+                    kind: *kind,
+                }
+            }
+            Op::Def { p, t, v, kind } => {
+                let v = match v {
+                    Val::Shared(i, _) => match shared.get(i) {
+                        Some(l) => Val::Shared(*i, l.clone()),
+                        None => continue,
+                    },
+                    Val::FreshList(l) => match made.iter().find(|m| m.0 == *p) {
+                        Some((_, places)) => Val::FreshList(moved_list(l, places, by)?.into()),
+                        None => continue,
+                    },
+                    _ => continue,
+                };
+                Op::Def {
+                    p: *p,
+                    t: *t,
+                    v,
+                    kind: *kind,
+                }
+            }
+            _ => continue,
+        };
+        out.push((i, new));
+    }
+    Some(out)
+}
 
 /// Whether `(t, e)` is a meaning that [`Meaning::AnyMacro`] stands for.
 fn any_macro(t: i32, e: i32) -> bool {
@@ -1435,8 +1517,10 @@ struct Rec {
     ends_graf: bool,
     /// [`Entry::mag_set`].
     mag_set: Option<i32>,
-    /// Verifying the entry of this index (of `store[cs]`).
+    /// Verifying the entry of this index (of `store[cs]`), its registers
+    /// moved by these ([`Moved::by`]).
     verify: Option<usize>,
+    moved: Vec<(i32, i32)>,
     /// The stack shadows it lowered at its start, and its levels then
     /// (`crate::stackpeak`); the peaks, once it ended.
     pk_saved: crate::stackpeak::Marks,
@@ -4693,19 +4777,22 @@ impl Globals {
         if spanning {
             ST.with(|s| s.borrow_mut().span_lines = None);
         }
-        let (found, partial, fits, no_room) = ST.with(|s| {
+        let (found, partial, fits, no_room, mut moves) = ST.with(|s| {
             let s = s.borrow();
             let (Some(v), Some(ix)) = (
                 s.store.get(&cs),
                 s.index.get(&cs).and_then(|ix| ix.get(&hash)),
             ) else {
-                return (None, None, vec![], false);
+                return (None, None, vec![], false, vec![]);
             };
             let mut best: Option<(u64, usize)> = None;
             let mut partial = None;
             // (a span's variants whose key holds but for the file, which is
             // read after: §19)
             let mut fits: Vec<(u64, usize)> = vec![];
+            // (those whose key holds but for counters that can be moved: taken
+            // where no whole key holds)
+            let mut moves: Vec<(u64, usize, Moved)> = vec![];
             let mut no_room = false;
             let mut k2_seen: Vec<(*const i32, bool)> = vec![];
             for (i, e) in ix.iter().map(|&i| (i, &v[i])) {
@@ -4746,6 +4833,7 @@ impl Globals {
                 if !k2_ok {
                     continue;
                 }
+                let mut by = vec![];
                 let rest_ok = e.absent.iter().all(|n| match self.bm_find_cs(n) {
                     None => true,
                     Some(p) => self.bm_eq(p).hh().b0() == k::undefined_cs,
@@ -4753,7 +4841,7 @@ impl Globals {
                     && e.kr.iter().all(|(r, v)| {
                         let ok = self.bm_reg_is(*r, v);
                         debug_assert_eq!(ok, self.bm_reg_value(*r) == *v);
-                        ok
+                        ok || self.bm_reg_moved(e, *r, v).map(|b| by.push(b)).is_some()
                     })
                     && e.kb
                         .iter()
@@ -4777,6 +4865,17 @@ impl Globals {
                     && self.cap_room_ok(&e.cap)
                     && self.sys_obj_ptr + e.new_objs as i32 <= k::sup_obj_tab_size
                     && self.bm_new_cs_placeable(&e.new_cs);
+                if rest_ok && !by.is_empty() {
+                    if let Some(fast) = moved_ops(&e.fast, &e.rs, &by) {
+                        if (m != Mode::Verify || moved_ops(&e.ops, &e.rs, &by).is_some())
+                            && self.bm_marked_same(e)
+                        {
+                            moves.push((e.last_used, i, Moved { by, fast }));
+                            continue;
+                        }
+                    }
+                }
+                let rest_ok = rest_ok && by.is_empty();
                 if rest_ok && spanning {
                     fits.push((e.last_used, i));
                 } else if rest_ok {
@@ -4785,7 +4884,13 @@ impl Globals {
                     partial = Some((e.last_used, i));
                 }
             }
-            (best.map(|b| b.1), partial.map(|p| p.1), fits, no_room)
+            (
+                best.map(|b| b.1),
+                partial.map(|p| p.1),
+                fits,
+                no_room,
+                moves,
+            )
         });
         let (found, partial) = if spanning {
             match self.bm_span_pick(cs, fits) {
@@ -4795,6 +4900,18 @@ impl Globals {
         } else {
             (found, partial)
         };
+        let mut moved = None;
+        let found = found.or_else(|| {
+            let i = if spanning {
+                let fits = moves.iter().map(|x| (x.0, x.1)).collect();
+                self.bm_span_pick(cs, fits).ok()?
+            } else {
+                moves.iter().max_by_key(|x| x.0)?.1
+            };
+            let at = moves.iter().position(|x| x.1 == i)?;
+            moved = Some(moves.swap_remove(at).2);
+            Some(i)
+        });
         // (an entry kept back only by its room on the stacks is its own
         // reason, `Room`: the call runs for real, and is recorded again
         // with the room it takes from here)
@@ -4838,7 +4955,11 @@ impl Globals {
                     }
                 });
                 let (k2, k4) = (self.bm_k2(), k4_now);
-                return self.bm_start(cs, call, spanning, scanner, k1, ctx, k2, k4, Some(i));
+                self.bm_start(cs, call, spanning, scanner, k1, ctx, k2, k4, Some(i));
+                if let Some(m) = moved {
+                    self.bm_with_rec(|r| r.moved = m.by);
+                }
+                return;
             }
             // (the normal path would stop with `TeX capacity exceeded`: let
             // it)
@@ -4852,7 +4973,7 @@ impl Globals {
             if ctx.ign && ST.with(|s| s.borrow().store[&cs][i].commanded) {
                 self.bm_ign_stop = true;
             }
-            if let Some(t) = self.bm_replay(cs, i) {
+            if let Some(t) = self.bm_replay(cs, i, moved) {
                 self.cur_tok = t;
                 self.back_input();
             }
@@ -5132,6 +5253,7 @@ impl Globals {
             ends_graf: false,
             mag_set: None,
             verify,
+            moved: vec![],
         };
         // the macro's own meaning is part of K1; mark it seen
         let base = self.input_ptr;
@@ -7434,9 +7556,9 @@ impl Globals {
             })
         });
         if let Some(i) = rec.verify {
-            let (cs, scanner) = (rec.cs, rec.scanner);
+            let (cs, scanner, by) = (rec.cs, rec.scanner, rec.moved.clone());
             self.bm_verified(rec, i, last_badness, &frag, trailer, &span);
-            return self.bm_verify_full(cs, i, scanner);
+            return self.bm_verify_full(cs, i, scanner, by);
         }
         self.bm_commit(rec, last_badness, frag, aux, trailer, span);
     }
@@ -7980,7 +8102,14 @@ impl Globals {
                     rec.ops.len()
                 ));
             }
+            let moved: HashMap<usize, Op> = (!rec.moved.is_empty())
+                .then(|| moved_ops(&e.ops, &e.rs, &rec.moved))
+                .flatten()
+                .into_iter()
+                .flatten()
+                .collect();
             for (j, (a, b)) in e.ops.iter().zip(&rec.ops).enumerate() {
+                let a = moved.get(&j).unwrap_or(a);
                 if !same_op(a, b) {
                     diffs.push(format!("op {j}: recorded {a:?} normal path {b:?}"));
                     break;
@@ -8134,7 +8263,7 @@ impl Globals {
     /// its state N, restore the admission point C, replay, and compare the
     /// replay's state with N by the convergence test's comparison. The run
     /// goes on from the replay.
-    fn bm_verify_full(&mut self, cs: i32, i: usize, scanner: i32) {
+    fn bm_verify_full(&mut self, cs: i32, i: usize, scanner: i32, by: Vec<(i32, i32)>) {
         let Some(fv) = FULL.with(|f| f.borrow_mut().take()) else {
             return;
         };
@@ -8162,7 +8291,13 @@ impl Globals {
             let normal = self.record_of(n)?.lines.regs;
             self.restore(fv.ck)?;
             // `macro_call`'s exit, which the normal path ran
-            self.bm_replay(cs, i);
+            let moved = ST.with(|s| {
+                let s = s.borrow();
+                let e = s.store.get(&cs)?.get(i).filter(|_| !by.is_empty())?;
+                let fast = moved_ops(&e.fast, &e.rs, &by)?;
+                Some(Moved { by, fast })
+            });
+            self.bm_replay(cs, i, moved);
             self.scanner_status = scanner;
             self.warning_index = fv.warn;
             pop_used_up(self);
@@ -9090,9 +9225,25 @@ impl Globals {
         now.all(|x| then.next() == Some(&x)) && then.next().is_none()
     }
 
-    /// Replay entry `i` of `cs`; its trailer token, if any, for the caller
+    /// Where register `r` holds another value than entry `e`'s key says
+    /// (`was`): what to add to the entry's values of it, if that is all the
+    /// difference makes ([`crate::regshift::Replay::carries`]). A macro from
+    /// before the call that holds digits of `r` keeps its own, so an entry
+    /// that read one cannot be moved.
+    fn bm_reg_moved(&self, e: &Entry, r: RegId, was: &[i32]) -> Option<(i32, i32)> {
+        let (RegId::Sa(0, n), &[was]) = (r, was) else {
+            return None;
+        };
+        let &[now] = &self.bm_reg_value(r)[..] else {
+            return None;
+        };
+        let read = e.k3_marked.iter().any(|m| m.1.iter().any(|x| x.1 == n));
+        (!read && e.rs.carries(n, was, now)).then_some((n, now - was))
+    }
+
+    /// Replay entry `i` of `cs`, its counters `moved`; its trailer token, if any, for the caller
     /// to back up (`main_control` then runs it).
-    fn bm_replay(&mut self, cs: i32, i: usize) -> Option<i32> {
+    fn bm_replay(&mut self, cs: i32, i: usize, mut moved: Option<Moved>) -> Option<i32> {
         let t0 = std::time::Instant::now();
         // Take the entry's operations (an entry is never replayed inside
         // itself: a replay runs no recorded hook).
@@ -9114,7 +9265,11 @@ impl Globals {
                 std::mem::take(&mut e.rs_locs),
             ))
         });
-        let (ops, last_badness, rs_locs) = taken?;
+        let (mut ops, last_badness, rs_locs) = taken?;
+        // (the operations of moved counters in their place, until the end)
+        for (j, o) in moved.iter_mut().flat_map(|m| &mut m.fast) {
+            std::mem::swap(&mut ops[*j], o);
+        }
         // the stack marks the normal path would raise from here
         // (`crate::stackpeak`; an offer checked it would not overflow)
         let peaks = ST.with(|s| s.borrow().store[&cs][i].peaks);
@@ -9210,7 +9365,10 @@ impl Globals {
             let s = s.borrow();
             if let Some(e) = s.store.get(&cs).and_then(|v| v.get(i)) {
                 crate::lineshift::renote(&e.obj_notes);
-                self.rs_replayed(&e.rs, marked_same);
+                match &moved {
+                    Some(m) => self.rs_replayed(&e.rs.moved(&m.by), marked_same),
+                    None => self.rs_replayed(&e.rs, marked_same),
+                }
             }
         });
         // a span (§19): its paragraph, its nodes' positions, where it left
@@ -9356,6 +9514,9 @@ impl Globals {
                 None => self.bm_span_forward(*n, end),
             }
         }
+        for (j, o) in moved.iter_mut().flat_map(|m| &mut m.fast) {
+            std::mem::swap(&mut ops[*j], o);
+        }
         let n = ops.len() as u64;
         let clear_save_tail = ST.with(|s| {
             let mut s = s.borrow_mut();
@@ -9368,6 +9529,7 @@ impl Globals {
                 span = e.span.is_some();
             }
             s.stats.hits += 1;
+            s.stats.moved += u64::from(moved.is_some());
             s.stats.span_hits += u64::from(span);
             s.stats.replayed_ops += n;
             clear
@@ -9377,8 +9539,9 @@ impl Globals {
         }
         if debug() {
             eprintln!(
-                "boxmemo: replayed \\{} ({n} ops) in {:?}",
+                "boxmemo: replayed \\{} ({n} ops{}) in {:?}",
                 self.cs_name_string(cs),
+                if moved.is_some() { ", moved" } else { "" },
                 t0.elapsed()
             );
         }

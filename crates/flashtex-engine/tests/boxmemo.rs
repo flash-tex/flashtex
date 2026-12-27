@@ -1754,6 +1754,85 @@ fn a_saved_macro_that_is_read_is_keyed() {
     }
 }
 
+/// `\measure`, as pgf numbers its pictures, then `more` with the new name
+/// in `\id`: the calls replayed with the number moved, of four at 10, 11,
+/// 12, 40 and two around 99 and 100.
+fn numbered(tag: &str, more: &str) -> (u64, String) {
+    let s = check(
+        &format!("numbered-{tag}"),
+        &[
+            RESERVED,
+            "\\countdef\\serial=300 \\countdef\\other=301 \\serial=10 \\def\\held{}\\def\\last{}\\def\\old{pid11}\n\
+             \\def\\measure{\\begingroup\\global\\advance\\serial by 1 \\edef\\id{pid\\the\\serial}\
+             \\xdef\\last{\\id}\\ifx\\last\\id\\else\\errmessage{bad}\\fi\\setbox0\\hbox{\\vrule width 2pt}\
+             \\global\\dimen1=\\wd0 ",
+            more,
+            "\\endgroup}\n\
+             \\def\\after{\\show\\message{[\\the\\serial,\\meaning\\last,\\meaning\\held]}}\n\
+             \\measure\\after\\measure\\after\\measure\\after\\global\\serial=40 \\measure\\after\n\
+             \\serial=98 \\measure\\after\\measure\\after\\edef\\x{\\last}\\message{\\x}\\end\n",
+        ]
+        .concat(),
+    );
+    (stat(&s, "moved"), s)
+}
+
+#[test]
+fn a_call_that_only_numbers_something_replays_at_another_number() {
+    // 11, 12, 40 and 98 (whose number after it is 99); 99 becomes 100
+    let (n, s) = numbered("plain", "");
+    assert_eq!(n, 4, "{s}");
+    // the name copied again, and by a `\let`
+    let (n, s) = numbered("copied", "\\xdef\\held{\\last}");
+    assert_eq!(n, 4, "{s}");
+    numbered("let", "\\global\\let\\held\\last ");
+    // twice in one call
+    let (n, s) = numbered(
+        "twice",
+        "\\global\\advance\\serial by 1 \\edef\\id{(\\the\\serial)}\\xdef\\held{\\id}",
+    );
+    assert_eq!(n, 3, "{s}");
+}
+
+#[test]
+fn a_call_that_reads_its_number_never_replays_at_another() {
+    for (tag, more) in [
+        ("tested", "\\ifnum\\serial>11 \\global\\dimen1=3pt \\fi"),
+        (
+            "typeset",
+            "\\setbox0\\hbox{\\the\\serial}\\global\\dimen1=\\wd0 ",
+        ),
+        ("compared", "\\ifx\\last\\old \\global\\dimen1=3pt \\fi"),
+        (
+            "named",
+            "\\expandafter\\gdef\\csname at\\id\\endcsname{}\\global\\dimen1=3pt ",
+        ),
+        (
+            "copied-number",
+            "\\global\\other=\\serial \\global\\dimen1=\\other sp ",
+        ),
+        ("local", "\\advance\\serial by 1 "),
+        ("printed", "\\message{\\last}"),
+    ] {
+        let (n, s) = numbered(tag, more);
+        assert_eq!(n, 0, "{tag}: {s}");
+    }
+    // a name from before the call, which keeps its own number
+    let s = check(
+        "numbered-before",
+        &[
+            RESERVED,
+            "\\countdef\\serial=300 \\serial=10 \\edef\\kept{pid\\the\\serial}\n\
+             \\def\\measure{\\begingroup\\global\\advance\\serial by 1 \\xdef\\last{\\kept}\
+             \\setbox0\\hbox{\\vrule width 2pt}\\global\\dimen1=\\wd0 \\endgroup}\n\
+             \\def\\after{\\show\\message{[\\the\\serial,\\meaning\\last]}}\n\
+             \\measure\\after\\measure\\after\\measure\\after\\end\n",
+        ]
+        .concat(),
+    );
+    assert_eq!(stat(&s, "moved"), 0, "{s}");
+}
+
 #[test]
 fn a_saved_name_that_is_no_macro_now_is_a_miss() {
     // kept, put back and named as above, but `\last` holds a macro, then a

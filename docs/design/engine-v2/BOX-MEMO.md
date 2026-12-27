@@ -1262,6 +1262,24 @@ can only key more than it must. After a global assignment, or one at the call's 
 find the call's own value, as before. Tests: `a_register_a_group_assigns_first_is_not_keyed`,
 `a_register_value_an_endgroup_brings_back_is_keyed`.
 
+**Moved counters** (lane INF-PAGE, 2026-12-26). pgf numbers its pictures, so one picture more or less
+on the page (a frame that now breaks across it is drawn again) changed the key of every frame below,
+by that number alone. An entry whose key fails only in sparse `\count`s is now replayed with them
+moved (`Moved`), where REG-SHIFT's journal of the call (REG-SHIFT.md §2, §6) says it only advances
+the register, prints it into marked digits, or copies and compares those. That note's §7 is the
+argument: each such step gives the moved result. Here every value the call has of the register moves
+by the same amount, so four things are asked (`Replay::carries`, `bm_reg_moved`, `moved_ops`):
+- the call does not see the register otherwise, and its own values keep their number of digits;
+- it read no macro from before the call that holds digits of the register (that one keeps its own);
+- the macros it read are marked as they were at the recording;
+- each macro it leaves with such digits was made in the call from its tokens, not by a `\let`.
+
+The replay adds the difference to the register's assignments and to the marked digits, and journals
+the moved values. An entry whose whole key holds is always preferred. `FLASHTEX_BOXMEMO=verify`
+compares moved replays with the normal path as it does any other. Tests:
+`a_call_that_only_numbers_something_replays_at_another_number`,
+`a_call_that_reads_its_number_never_replays_at_another`.
+
 **Tokens read in place.** changes/throughput.ch's token loops read without `get_next`:
 - [4] `pass_text`;
 - [5] a delimited argument;
