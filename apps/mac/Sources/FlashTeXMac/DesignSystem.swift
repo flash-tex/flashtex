@@ -707,6 +707,7 @@ enum DS {
 private struct KeyboardFocusRing: ViewModifier {
     let cornerRadius: CGFloat
     let inside: Bool
+    var shown = true
     @Environment(\.isFocused) private var isFocused
 
     func body(content: Content) -> some View {
@@ -715,7 +716,7 @@ private struct KeyboardFocusRing: ViewModifier {
             // Where the system draws a ring itself, it falls on the same line.
             .contentShape(.focusEffect, shape)
             .overlay {
-                if isFocused {
+                if isFocused, shown {
                     shape.inset(by: -DS.Size.focusRing).strokeBorder(DS.Colors.focus, lineWidth: DS.Size.focusRing)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
@@ -781,6 +782,9 @@ extension View {
 /// reinventing it.
 struct PressableStyle: ButtonStyle {
     var cornerRadius: CGFloat = DS.Radius.tab
+    /// False for the buttons of a group that takes the keyboard as one (all
+    /// of them read its focus), except the one the arrow keys are on.
+    var focusRing = true
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -790,7 +794,7 @@ struct PressableStyle: ButtonStyle {
                         .fill(DS.Colors.textPrimary.opacity(DS.State.pressedOpacity))
                 }
             }
-            .modifier(KeyboardFocusRing(cornerRadius: cornerRadius, inside: true))
+            .modifier(KeyboardFocusRing(cornerRadius: cornerRadius, inside: true, shown: focusRing))
     }
 }
 

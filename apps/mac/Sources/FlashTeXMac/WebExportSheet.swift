@@ -231,7 +231,7 @@ struct WebExportSheet: View {
     var body: some View {
         let state = model.webExport
         VStack(alignment: .leading, spacing: DS.Space.l) {
-            Text("Export as Web Page or E-Book").font(DS.Fonts.header)
+            Text("Export as Web Page or E-Book").font(.title2.bold())
             if let refusal = state.refusal {
                 AccessiblePDFNote(refusal)
                 HStack {
