@@ -178,7 +178,13 @@ impl Session {
         // does going past `to` without converging: a barrier later in the
         // document (a command, a clock read) keeps it from that
         // (`Obs::keep_old`).
-        let most = to - from + 1;
+        // (after a reopen, up to the stored rung after `to`: `to` is one
+        // too, 50 pages on, and its state need not be this run's again)
+        let most = match self.s1_open {
+            Some(_) => self.attend_end(r, to + 1).unwrap_or(to),
+            None => to,
+        } - from
+            + 1;
         let i0 = crate::os::thread_counts();
         // (not in a document where such a run has gone past `to`: the key
         // would wait for nothing)
@@ -208,7 +214,7 @@ impl Session {
                 return true;
             }
             let worth = || waits.unwrap_or_else(|| on.worth(done(), pages, to - from));
-            s1() && !(its_key() && worth())
+            s1() && !(its_key() && pages <= to - from && worth())
         };
         self.attend_read_last = false;
         let callbacks = (
@@ -291,7 +297,9 @@ impl Session {
         if self.paused.is_some() || self.unfinished || self.g.is_none() || self.journal.is_none() {
             return no("no complete run");
         }
-        if self.s0.is_none() || self.s1_open.is_some() {
+        // (a reopen that showed its kept pages fills nothing in: its stored
+        // rungs stand for the history before each, `s1_open` for good)
+        if self.s0.is_none() || self.s1_fills_pending() {
             return no("the run's history is not whole");
         }
         if self.force_cold.is_some()
@@ -345,6 +353,11 @@ impl Session {
         };
         if self.attended == Some(r) {
             return Ok(None);
+        }
+        // (before the first stored rung, where a key runs from S₀ too and
+        // keeps nothing of the old run: `compile_pass_once`)
+        if self.s1_open.is_some() && self.s0.as_ref().is_some_and(|s| s.id == r) {
+            return Err("nothing is stored before the page".into());
         }
         let counts: HashMap<CheckpointId, usize> = self
             .pages
