@@ -36,6 +36,20 @@ final class ProjectFolderFilesTests: XCTestCase {
                             folder: m.folderFiles.items, figures: m.folderFiles.figuresUsed, movedAway: m.project.movedAway)
     }
 
+    /// A package the document loads looked just like one nothing loads.
+    func testAPackageTheDocumentLoadsIsNotDimmed() async throws {
+        try write(["main.tex": "\\documentclass{house}\n\\input{setup}\\begin{document}\\end{document}\n", "setup.tex": "\\usepackage{amsmath, mystyle}\n",
+                   "house.cls": "", "mystyle.sty": "\\RequirePackage{inner,far}\n", "inner.sty": "\\RequirePackage{mystyle}\n", "unused.sty": ""])
+        let m = ShellModel()
+        m.files.policy = .disabled(reason: "test: direct")
+        XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        let closure = m.project.discoverClosure()
+        XCTAssertEqual(Set(closure.packages), ["house.cls", "mystyle.sty", "inner.sty"])
+        let packages = ["house.cls", "mystyle.sty", "inner.sty", "unused.sty"].map { ProjectManifest.Row(path: $0, kind: "package") }
+        let rows = ProjectSection.rows(listing: m.project.listing, kinds: m.documentKinds, closure: closure, packages: packages, activePath: m.activePath)
+        XCTAssertEqual(rows.filter(\.dimmed).map(\.title), ["unused.sty"])
+    }
+
     func testUnusedFilesAndFiguresAreListedDimmed() async throws {
         try write(["main.tex": "\\begin{document}\\input{ch/one}\\end{document}\n", "ch/one.tex": "One.\n", "ch/old.tex": "Old.\n",
                    "figures/a.png": "x", "figures/b.png": "x", "notes.txt": "n", "main.aux": "", ".hidden": "", "build/out.tex": "", "main.pdf": ""])

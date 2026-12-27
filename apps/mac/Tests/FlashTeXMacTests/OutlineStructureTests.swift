@@ -31,6 +31,15 @@ final class OutlineStructureTests: XCTestCase {
         let frames = DocumentOutline.scan(text).filter { $0.kind == .environment && $0.title == "frame" }
         XCTAssertEqual(frames.map(\.caption), ["Graph 58", "Code \\& more", "The long title", nil, "Late"])
         XCTAssertEqual(frames.first?.displayTitle, "frame: Graph 58")
+
+        // The caret's slide is the current place, not the part it is in.
+        let deck = "\\begin{frame}\\titlepage\\end{frame}\n\\section{Part}\n\\begin{frame}{One}\nText\n\\end{frame}\nBetween\n"
+        let items = DocumentOutline.scan(deck)
+        func at(_ s: String) -> Int { (deck as NSString).range(of: s).location }
+        XCTAssertEqual(DocumentOutline.current(at: at("Text"), in: items)?.name, "One")
+        XCTAssertEqual(DocumentOutline.breadcrumb(at: at("Text"), in: items).map { $0.name ?? $0.title }, ["Part", "One"])
+        XCTAssertEqual(DocumentOutline.current(at: at("Between"), in: items)?.title, "Part")
+        XCTAssertEqual(DocumentOutline.current(at: 0, in: items)?.name, "Title page")
     }
 
     /// #2766: a heading whose title holds a braced group (`\optmark{…}`,

@@ -45,18 +45,25 @@ final class ProblemsModel: @unchecked Sendable {
     let unresolvedPackages: [String]
     /// The files the rows are in.
     let paths: Set<String>
+    /// Two models with the same `look` list the same rows with the same words
+    /// and line numbers: at most their byte offsets differ, as they do after
+    /// every key typed. The list on screen then stays as it is.
+    let look: Look
+    final class Look: Sendable {}
     /// A group's place in `groups` by its id.
     private let positions: [String: Int]
 
+    /// `last`: the model before this one, whose `look` this one takes when its rows look the same.
     init(diagnostics: [RuntimeV1.Diagnostic], texts: [String: String], documentOrder: [String],
-         unopenedTexts: [String: String] = [:]) {
+         unopenedTexts: [String: String] = [:], last: ProblemsModel? = nil) {
         self.diagnostics = diagnostics
         self.texts = texts
         self.unopenedTexts = unopenedTexts
         self.documentOrder = documentOrder
         let paths = Set(diagnostics.compactMap { $0.source?.path })
         self.paths = paths
-        lines = EditorDiagnostics.Lines(indexing: texts.merging(unopenedTexts) { open, _ in open }, paths: paths)
+        let lines = EditorDiagnostics.Lines(indexing: texts.merging(unopenedTexts) { open, _ in open }, paths: paths)
+        self.lines = lines
         let groups = EditorDiagnostics.groups(of: diagnostics, documentOrder: documentOrder)
         self.groups = groups
         errorGroups = groups.filter { $0.severity == .error }
@@ -70,6 +77,41 @@ final class ProblemsModel: @unchecked Sendable {
         firstRecovered = hasErrors ? nil : diagnostics.firstIndex { EngineV3ErrorPolicy.isRecovered(message: $0.message) }
         unresolvedPackages = ProjectPackagesState.unresolvedNames(in: diagnostics)
         positions = Dictionary(groups.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let same = last.map { last in
+            last.groups == groups && last.diagnostics.elementsEqual(diagnostics) { Self.looksSame($0, in: last.lines, $1, in: lines) }
+        }
+        look = same == true ? last!.look : Look()
+    }
+
+    /// Whether a row shows the same for `a` as for `b`.
+    private static func looksSame(_ a: RuntimeV1.Diagnostic, in aLines: EditorDiagnostics.Lines,
+                                  _ b: RuntimeV1.Diagnostic, in bLines: EditorDiagnostics.Lines) -> Bool {
+        func sameLine(_ a: RuntimeV1.SourceRange, _ b: RuntimeV1.SourceRange) -> Bool {
+            let line = aLines.line(ofByte: a.startByte, in: a.path)
+            // (without a line the row names the bytes)
+            return a.path == b.path && line == bLines.line(ofByte: b.startByte, in: b.path) && (line != nil || a == b)
+        }
+        switch (a.source, b.source) {
+        case (nil, nil): break
+        case (let x?, let y?): guard sameLine(x, y) else { return false }
+        default: return false
+        }
+        // The offsets of its labels and its fix are read from the latest model (`current`).
+        func words(_ d: RuntimeV1.Diagnostic) -> RuntimeV1.Diagnostic {
+            var d = d
+            d.source = nil
+            d.labels = d.labels?.map { .init(source: .init(path: $0.source.path, startByte: 0, endByte: 0), text: $0.text, primary: $0.primary) }
+            d.help?.replacement?.startByte = 0
+            d.help?.replacement?.endByte = 0
+            return d
+        }
+        return words(a) == words(b)
+    }
+
+    /// Occurrence `k` of `group`, a row of `shown`, as this model has it;
+    /// nil when this model's rows do not look like `shown`'s.
+    func current(_ k: Int, of group: EditorDiagnostics.Group, in shown: ProblemsModel) -> RuntimeV1.Diagnostic? {
+        look === shown.look ? diagnostics[group.occurrences[k]] : nil
     }
 
     static let empty = ProblemsModel(diagnostics: [], texts: [:], documentOrder: [])
@@ -125,7 +167,8 @@ final class ProblemsModel: @unchecked Sendable {
         func occurrence(_ k: Int, of group: EditorDiagnostics.Group) -> Int? {
             guard group.occurrences.indices.contains(k) else { return nil }
             guard let now = new.group(id: group.id) else { return nil }
-            if old === new { return now.occurrences.indices.contains(k) ? k : nil }
+            // (the same rows on the same lines, moved by an edit: the same places)
+            if old.look === new.look { return now.occurrences.indices.contains(k) ? k : nil }
             guard old.diagnostics.indices.contains(group.occurrences[k]) else { return nil }
             let was = old.diagnostics[group.occurrences[k]].source
             var target = was // an unsourced row stays one

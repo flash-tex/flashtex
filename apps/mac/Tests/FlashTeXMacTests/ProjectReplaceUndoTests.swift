@@ -36,6 +36,8 @@ final class ProjectReplaceUndoTests: XCTestCase {
         try text.write(to: root.appendingPathComponent(path), atomically: true, encoding: .utf8)
     }
 
+    private func exists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path) }
+
     private func open() async throws -> (ShellModel, NSTextView) {
         HostedWindowSupport.prepare()
         let model = ShellModel(launchHooks: false)
@@ -641,10 +643,9 @@ final class ProjectReplaceUndoTests: XCTestCase {
         model.scaffold.undoManager = tree
         let main = try XCTUnwrap(text("main.tex", model)), moved = "parts/one.tex"
         let mainMoved = main.replacingOccurrences(of: "chapters/one", with: "parts/one")
-        func exists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path) }
         func assertAt(_ path: String, _ what: String, line: UInt = #line) async throws {
             let other = path == one ? moved : one
-            try await waitUntil(what) { exists(path) && !exists(other) && self.text("main.tex", model) == (path == self.one ? main : mainMoved) }
+            try await waitUntil(what) { self.exists(path) && !self.exists(other) && self.text("main.tex", model) == (path == self.one ? main : mainMoved) }
             try await turn()
             XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8), oneText, what, line: line)
             XCTAssertEqual(text(path, model), oneText, what, line: line)
@@ -721,8 +722,8 @@ final class ProjectReplaceUndoTests: XCTestCase {
 
     /// A file that three open chapters include is renamed while the user
     /// clicks between tabs. Every chapter gets the new name, on disk too, the
-    /// tab stays where the user put it, and one Undo in each chapter takes
-    /// back that chapter's own line and nothing typed before it.
+    /// tab stays where the user put it, and one Undo in any chapter takes the
+    /// rename back in all of them and nothing typed before it.
     func testARenameWhileSwitchingTabsUpdatesEveryChapterAndStaysOnTheUsersTab() async throws {
         let (model, tv, chapters) = try await openChaptersIncludingOneFile(3)
         for c in chapters {
@@ -754,33 +755,130 @@ final class ProjectReplaceUndoTests: XCTestCase {
         for c in chapters {
             try await show(c, model, tv)
             tv.undoManager?.undo()
-            try await turn()
-            XCTAssertEqual(text(c, model), before[c], "one Undo in \(c)")
+            try await waitUntil("one Undo in \(c)") { chapters.allSatisfy { self.text($0, model) == before[$0] } }
             tv.undoManager?.redo()
-            try await turn()
-            XCTAssertEqual(text(c, model), after[c], "and Redo")
+            try await waitUntil("and Redo") { chapters.allSatisfy { self.text($0, model) == after[$0] } }
+            try await waitUntil("the file too") { self.exists("shared.tex") && !self.exists("s1.tex") }
         }
         XCTAssertEqual(text("aother.tex", model), "\\chapter{Other}\nOTHER text, never edited.\n")
     }
 
-    /// Undo in one chapter after a rename: that chapter has the old name
-    /// again, the others and the file keep the new one. Redo puts it right.
-    func testUndoingARenameInOneChapterLeavesTheOthersRenamed() async throws {
+    /// Undo in one chapter after a rename put back that chapter's line and
+    /// left the file its new name. It is the whole rename now, once: the next
+    /// Undo, in any file, is of what was typed before it.
+    func testUndoTakesARenameBackWholeAndOnceFromAnyFileOrTheTree() async throws {
         let (model, tv, chapters) = try await openChaptersIncludingOneFile(3)
-        _ = await model.project.renameDocument("s1.tex", to: "shared.tex")
-        let old = { (c: String) in "\\chapter{\(c)}\n\\input{s1}\nOnly in \(c).\n" }
-        let new = { (c: String) in old(c).replacingOccurrences(of: "{s1}", with: "{shared}") }
-        try await show("c2.tex", model, tv)
-        XCTAssertEqual(tv.undoManager?.undoActionName, "Update References")
+        let tree = UndoManager()
+        model.scaffold.undoManager = tree
+        for c in chapters {
+            try await show(c, model, tv)
+            try await type("Typed.\n", tv)
+        }
+        try await save(model)
+        try await show("s1.tex", model, tv)
+        let part = try XCTUnwrap(text("s1.tex", model))
+        func at(_ name: String, _ what: String, line: UInt = #line) async throws {
+            let other = name == "s1" ? "shared" : "s1"
+            let wanted = chapters.map { "\\chapter{\($0)}\n\\input{\(name)}\nOnly in \($0).\nTyped.\n" }
+            try await waitUntil(what) { self.exists(name + ".tex") && !self.exists(other + ".tex") && chapters.map { self.text($0, model) } == wanted }
+            try await turn()
+            XCTAssertEqual(chapters.map { text($0, model) }, wanted, what, line: line)
+            XCTAssertEqual(text(name + ".tex", model), part, what, line: line)
+        }
+        func rename() async throws {
+            let outcome = await model.project.renameDocument("s1.tex", to: "shared.tex")
+            XCTAssertEqual(outcome, .renamed(from: "s1.tex", to: "shared.tex", references: 3))
+            XCTAssertTrue(model.project.status.hasSuffix(". \u{2318}Z takes the rename back."), model.project.status)
+            try await at("shared", "renamed")
+        }
+
+        // In the renamed file, then in a chapter that was hidden all along.
+        try await rename()
+        XCTAssertEqual(tv.undoManager?.undoActionName, "Rename to shared.tex")
         tv.undoManager?.undo()
+        try await at("s1", "undone in the renamed file")
+        XCTAssertFalse(tree.canUndo)
+        try await show("c1.tex", model, tv)
+        if #available(macOS 15, *) {
+            XCTAssertNotEqual(tv.undoManager?.undoActionName, "Rename to shared.tex", "undone already")
+            tv.undoManager?.redo()
+            try await at("shared", "redone in a chapter")
+            tv.undoManager?.undo()
+            try await at("s1", "and undone there")
+        }
+
+        // In the tree, with one chapter on screen and another shown since the rename.
+        try await rename()
+        try await show("c3.tex", model, tv)
+        try await show("c2.tex", model, tv)
+        XCTAssertEqual(tv.undoManager?.undoActionName, "Rename to shared.tex")
+        tree.undo()
+        try await at("s1", "undone in the tree")
+        tree.redo()
+        try await at("shared", "redone in the tree")
+        tree.undo()
+        try await at("s1", "undone in the tree again")
+        if #available(macOS 15, *) {
+            for c in ["c2.tex", "c3.tex"] {
+                try await show(c, model, tv)
+                tv.undoManager?.undo()
+                try await turn()
+                XCTAssertEqual(text(c, model), "\\chapter{\(c)}\n\\input{s1}\nOnly in \(c).\n", "the typing before the rename")
+                XCTAssertTrue(exists("s1.tex") && !exists("shared.tex"), "the file stays")
+                tv.undoManager?.redo()
+                try await turn()
+            }
+        }
+
+        // Typed after the rename: that goes first, the rename next.
+        try await rename()
+        try await type("More.\n", tv)
+        tv.undoManager?.undo()
+        try await at("shared", "only the typing")
+        // The old name is taken: the chapter keeps the name that has a file.
+        try write("s1.tex", "Another file.\n")
+        tv.undoManager?.undo()
+        try await waitUntil("refused") { model.navigationNote?.hasPrefix("shared.tex keeps its name: ") == true && self.text("c3.tex", model)?.contains("input{shared}") == true }
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("s1.tex"), encoding: .utf8), "Another file.\n")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("shared.tex"), encoding: .utf8), part)
+        try FileManager.default.removeItem(at: root.appendingPathComponent("s1.tex"))
+        tv.undoManager?.undo()
+        try await at("s1", "undone once there is room")
+    }
+
+    /// A package's own `\ProvidesPackage` goes back with its name, wherever
+    /// Undo is pressed, though nothing was saved since the rename.
+    func testUndoOfAPackageRenamePutsItsOwnNameBack() async throws {
+        let autosave = EditorPreferences.shared.autosave
+        EditorPreferences.shared.autosave = false
+        defer { EditorPreferences.shared.autosave = autosave }
+        let own = { (name: String) in "\\ProvidesPackage{\(name)}\n" }
+        try write("house.sty", own("house"))
+        try write(one, "\\usepackage{house}\n")
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        for pressed in ["home.sty", one] {
+            try await show("house.sty", model, tv)
+            _ = await model.project.renameDocument("house.sty", to: "home")
+            XCTAssertEqual(text("home.sty", model), own("home"))
+            try await show(pressed, model, tv)
+            tv.undoManager?.undo()
+            try await waitUntil("undone in \(pressed): \(model.project.status)") { self.exists("house.sty") && !self.exists("home.sty") }
+            try await turn()
+            XCTAssertEqual(text("house.sty", model), own("house"), pressed)
+            XCTAssertEqual(text(one, model), "\\usepackage{house}\n", pressed)
+            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("house.sty"), encoding: .utf8), own("house"), pressed)
+        }
+
+        // Refused: the package goes on calling itself what the file is called.
+        try await show("house.sty", model, tv)
+        _ = await model.project.renameDocument("house.sty", to: "home")
+        try write("house.sty", "taken\n")
+        tv.undoManager?.undo()
+        try await waitUntil("refused") { model.navigationNote?.hasPrefix("home.sty keeps its name: ") == true }
         try await turn()
-        XCTAssertEqual(chapters.map { text($0, model) }, [new("c1.tex"), old("c2.tex"), new("c3.tex")])
-        XCTAssertFalse(tv.undoManager?.canUndo ?? true, "one step")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("shared.tex").path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("s1.tex").path))
-        tv.undoManager?.redo()
-        try await turn()
-        XCTAssertEqual(chapters.map { text($0, model) }, chapters.map(new))
+        XCTAssertEqual(text("home.sty", model), own("home"))
+        XCTAssertEqual(text(one, model), "\\usepackage{home}\n")
     }
 
     /// Unsaved text. A rename is refused and leaves it alone; a replace, and
