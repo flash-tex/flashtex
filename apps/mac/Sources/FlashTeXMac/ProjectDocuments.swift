@@ -962,6 +962,7 @@ final class ProjectDocuments {
     /// own includes.
     @discardableResult
     func openDiscoveredIncludes() async -> [OpenOutcome] {
+        let model = model // unowned: its window may close while the disk is read
         var outcomes: [OpenOutcome] = []
         var report = OpenReport()
         var attempted: Set<String> = []
@@ -999,6 +1000,7 @@ final class ProjectDocuments {
     /// the rooted candidates in TeX order (`name.tex`, then `name`): an open
     /// member wins, else the first candidate that exists.
     func openInclude(_ argument: String, role: ProjectDocument.Role? = nil) async -> OpenOutcome {
+        let model = model // unowned: its window may close while the disk is read
         let candidates: [String]
         do { candidates = try ProjectIncludes.candidates(for: argument) }
         catch { return note(.refused("\(argument): \(error)")) }
@@ -1022,6 +1024,7 @@ final class ProjectDocuments {
     /// root. Appends to `ShellModel.documents` (entry stays
     /// first; open order is stable) and records the dirty baseline.
     func openDocument(_ rawPath: String, role: ProjectDocument.Role = .opened) async -> OpenOutcome {
+        let model = model // unowned: its window may close while the disk is read
         prune()
         let path: String
         do { path = try ProjectIncludes.normalize(rawPath) }
@@ -1212,6 +1215,7 @@ final class ProjectDocuments {
     /// in `detachedBuffers` (never lost silently) but the detach is refused
     /// unless `discardingEdits` says so.
     func detachDocument(_ path: String, discardingEdits: Bool = false) async -> DetachOutcome {
+        let model = model // unowned: its window may close while the disk is read
         prune()
         guard path != entryPath else { return note(.refused("cannot detach the entry document \(path)")) }
         guard let doc = model.documents.first(where: { $0.path == path }) else { return note(.refused("\(path) is not open")) }
@@ -1451,6 +1455,7 @@ final class ProjectDocuments {
     /// (FileWork.swift), and read again once `ask` has shown what would
     /// change. What is typed meanwhile is never replaced.
     func reloadDocumentInBackground(_ path: String, ask: ((_ disk: String) -> Bool)? = nil) async {
+        let model = model // unowned: its window may close while the disk is read
         guard let root = projectRoot, !model.fileWork.isReloading else { return }
         model.fileWork.isReloading = true
         // An autosave due meanwhile would write over the version asked for.
