@@ -844,9 +844,10 @@ struct SourceEditorView: NSViewRepresentable {
             guard let undo = tv.undoManager else { return }
             // A group of its own: several steps registered in one event would
             // otherwise be one. (While undoing, the manager groups the redo.)
-            let ownGroup = undo.groupsByEvent && undo.groupingLevel == 0 && !undo.isUndoing && !undo.isRedoing
+            // Also with per-event grouping off: registering outside a group raises.
+            let ownGroup = undo.groupingLevel == 0 && !undo.isUndoing && !undo.isRedoing, byEvent = undo.groupsByEvent
             if ownGroup { undo.groupsByEvent = false; undo.beginUndoGrouping() }
-            defer { if ownGroup { undo.endUndoGrouping(); undo.groupsByEvent = true } }
+            defer { if ownGroup { undo.endUndoGrouping(); undo.groupsByEvent = byEvent } }
             let document = lastDocumentID
             undo.registerUndo(withTarget: tv) { [weak self] tv in
                 guard let self, self.lastDocumentID == document else { return } // `other` is this document's text only

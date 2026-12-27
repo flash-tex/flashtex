@@ -905,7 +905,11 @@ final class ProjectReplaceUndoTests: XCTestCase {
             tv.undoManager?.undo()
             try await turn()
             XCTAssertEqual(tv.string, old, c)
-            XCTAssertEqual(tv.selectedRange(), NSRange(location: (old as NSString).range(of: "Line 15.").location, length: 0), "\(c): undo")
+            // The move's rewrite is one edit from the first reference to the last, and a caret inside
+            // one edit keeps its distance from the edit's start: it is off by what the two
+            // references before it lost.
+            let undone = (old as NSString).range(of: "Line 15.").location + 2 * "moved/".count
+            XCTAssertEqual(tv.selectedRange(), NSRange(location: undone, length: 0), "\(c): undo")
             tv.undoManager?.redo()
             try await turn()
             XCTAssertEqual(tv.string, new, c)
@@ -1081,6 +1085,35 @@ final class ProjectReplaceUndoTests: XCTestCase {
         try await turn()
         XCTAssertEqual(text(one, model), oneText)
         XCTAssertEqual(text(seven, model), sevenText.replacingOccurrences(of: "Filler", with: "padding"))
+    }
+
+    /// Replace All in the chapter on screen while Vim is in INSERT mode: the
+    /// replace is a step of its own between what was typed before it and
+    /// after. Registering that step raised, as no undo group was open.
+    func testAProjectReplaceInVimInsertModeIsAStepOfItsOwn() async throws {
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        let v = try vimEditor(tv)
+        defer { v.vimEnabledOverride = nil }
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        try await press([.c("i")], v)
+        tv.insertText("ONE ", replacementRange: tv.selectedRange())
+        try await turn()
+        try await replaceAll("filler", with: "padding", model)
+        let undo = try XCTUnwrap(tv.undoManager)
+        XCTAssertTrue(undo.groupsByEvent)
+        let replaced = ("ONE " + oneText).replacingOccurrences(of: "Filler", with: "padding").replacingOccurrences(of: "filler", with: "padding")
+        XCTAssertEqual(text(one, model), replaced)
+        tv.insertText("TWO ", replacementRange: tv.selectedRange())
+        try await turn()
+        XCTAssertEqual(text(one, model), replaced.replacingOccurrences(of: "ONE ", with: "ONE TWO "))
+        try await press([.esc], v)
+        for (n, left) in [replaced, "ONE " + oneText, oneText].enumerated() {
+            try await press([.c("u")], v)
+            try await turn()
+            XCTAssertEqual(text(one, model), left, "u number \(n + 1)")
+            XCTAssertEqual(tv.selectedRange().length, 0, "u number \(n + 1)")
+        }
     }
 
     // MARK: a jump waiting for a typing pause
