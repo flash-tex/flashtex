@@ -51,6 +51,36 @@ struct Rule {
     refused: Option<&'static str>,
 }
 
+impl Rule {
+    /// Its name in [`Memory`].
+    fn key(&self) -> String {
+        format!("{}:{}", self.tool, self.file)
+    }
+}
+
+/// Why `r` is to run now, if it is; `have`: its outputs are there.
+fn reason(r: &Rule, memory: &Memory, have: bool) -> Option<&'static str> {
+    match memory.last.get(&r.key()) {
+        None if have => Some("first run"),
+        Some(s) if *s != r.state => Some("its sources changed"),
+        _ if !have => Some("its output is missing"),
+        _ => None,
+    }
+}
+
+/// Whether [`after_compile`] would run a tool now. (Not one whose program
+/// is still to be fetched: the passes go on without it.)
+pub fn due(job: &Job, auto: bool, programs: &Programs, memory: &Memory) -> bool {
+    auto && rules(job).iter().any(|r| {
+        r.refused.is_none()
+            && r.missing.is_empty()
+            && reason(r, memory, outputs_state(job, &r.outputs).is_some()).is_some()
+            && (super::proc::builtin(r.tool)
+                || program(programs, r.tool).is_some()
+                || (r.tool == "makeglossaries" && makeglossaries(programs).is_some()))
+    })
+}
+
 /// The hash of a rule's outputs as they are, or `None` when there is none.
 fn outputs_state(job: &Job, outputs: &[String]) -> Option<[u8; 32]> {
     let mut h = vec![];
@@ -518,19 +548,14 @@ pub fn after_compile(
         if running.lock().unwrap().cancelled {
             break;
         }
-        let key = format!("{}:{}", r.tool, r.file);
+        let key = r.key();
         // Through the capped, handle-checked reader: a `.bbl` that is a
         // FIFO, a device or a link out of the project is missing, never
         // opened blocking or read without limit (REVIEW-SEC2 on #2403).
         let have = outputs_state(job, &r.outputs);
-        let reason = match memory.last.get(&key) {
-            None if have.is_none() => Some("its output is missing"),
-            None => Some("first run"),
-            Some(s) if *s != r.state => Some("its sources changed"),
-            Some(_) if have.is_none() => Some("its output is missing"),
-            Some(_) => None,
+        let Some(reason) = reason(&r, memory, have.is_some()) else {
+            continue;
         };
-        let Some(reason) = reason else { continue };
         let skip = |why: &str, memory: &mut Memory| {
             if memory.said.get(&key) == Some(&r.state) {
                 return;
