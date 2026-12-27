@@ -2161,7 +2161,7 @@ fn a_slow_page_after_the_one_typed_on_holds_no_key() {
     let slow = after + text[after..].find("\n\n").unwrap() + 2;
     text.insert_str(
         slow,
-        "\\count255=0 \\loop\\setbox0\\hbox{x}\\advance\\count255 by 1 \\ifnum\\count255<2000000 \\repeat\n",
+        "\\count255=0 \\loop\\setbox0\\hbox{x}\\advance\\count255 by 1 \\ifnum\\count255<500000 \\repeat\n",
     );
     std::fs::write(proj.join("ch2.tex"), &text).unwrap();
     for id in 2..=3 {
@@ -2180,13 +2180,17 @@ fn a_slow_page_after_the_one_typed_on_holds_no_key() {
     };
     // (the second key: once the first one's page is out)
     c.compile(&key(10)).unwrap();
-    let (mut next, mut typeset) = (true, None);
+    let (mut next, mut after) = (true, None);
     loop {
         match c.next_event().unwrap().expect("host closed the connection") {
             Event::Page(p) if p.index == page && std::mem::take(&mut next) => {
                 c.compile(&key(11)).unwrap()
             }
-            Event::Done(d) if d.int_field("id") == Some(10) => typeset = d.int_field("rerun_pages"),
+            Event::Done(d) if d.int_field("id") == Some(10) => {
+                let field = |k| d.int_field(k).unwrap_or(0);
+                let last = field("restart_page") + field("typeset_pages");
+                after = Some(last - (page as i64 + 1));
+            }
             Event::Done(d) if d.int_field("id") == Some(11) => {
                 assert_eq!(d.str_field("status"), Some("ok"), "{d}");
                 break;
@@ -2195,11 +2199,10 @@ fn a_slow_page_after_the_one_typed_on_holds_no_key() {
             _ => {}
         }
     }
-    // (the way, its page, and what comes before the slow page's end)
-    let typeset = typeset.expect("the first key's pages");
+    let after = after.expect("the first key's DONE");
     assert!(
-        (5..=7).contains(&typeset),
-        "the first key's run went on for {typeset} pages from page {start}"
+        after <= 1,
+        "the first key's run typeset {after} pages after the one typed on"
     );
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
