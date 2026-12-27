@@ -2490,6 +2490,123 @@ fn jump_between_chapters(out: &str, one_file: bool) {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A deck of slides in one file, with a label typed on a slide in its middle
+/// (the slides after it never converge: the `.aux` is another one): a letter
+/// near the start, one near the end and one between, each as soon as the last
+/// one shows. Each compile starts near its own slide (a 118-slide deck
+/// typeset the 80 slides up to the letter near the end, and that letter and
+/// the next waited 1.4 s), and the last one's end is a from-scratch
+/// compile's.
+#[test]
+fn jumps_in_a_deck_start_beside_the_letter_typed() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    const NEAR: i64 = 10;
+    let base = common::fresh_dir("flashtex-host-deck");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let mut deck = String::from("\\documentclass{beamer}\n\\begin{document}\n");
+    for n in 1..=55 {
+        deck += &format!(
+            "\\begin{{frame}}{{Frame {n}}}\nSome words of frame {n} on both of its slides, \
+             enough of them for a line or two.\n\\pause\n\nWhat frame {n} says at its end \
+             comes on the second slide alone.\n\\end{{frame}}\n"
+        );
+    }
+    std::fs::write(proj.join("main.tex"), deck + "\\end{document}\n").unwrap();
+    let (host, scratch) = (start_host("deck"), start_host("decks"));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let text = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    let keys = [(38, "\\label{typed}"), (2, "x"), (50, "y"), (18, "w")];
+    let place = |frame: usize| {
+        let at = text.find(&format!("What frame {frame} says")).unwrap() + "What".len();
+        let line = text[..at].matches('\n').count() as u32 + 1;
+        let page = page_of_line(&view, line, "main.tex").expect("a line on one slide");
+        (at as u64, page)
+    };
+    let places: Vec<(u64, u32)> = keys.iter().map(|&(frame, _)| place(frame)).collect();
+    let first = id + 1;
+    let key = |k: usize| {
+        let mut r = req(first + k as i64, &proj, &out, "main.tex");
+        // (further on by what the keys before it put in before it)
+        let before = keys[..k].iter().zip(&places);
+        let along: usize = before
+            .filter(|(_, (at, _))| *at < places[k].0)
+            .map(|((_, t), _)| t.len())
+            .sum();
+        r.viewport = Some(places[k].1);
+        r.edits = vec![Edit {
+            path: "main.tex".into(),
+            offset: places[k].0 + along as u64,
+            delete: 0,
+            insert: keys[k].1.into(),
+        }];
+        r
+    };
+    c.compile(&key(0)).unwrap();
+    let (mut sent, mut started) = (0, 0);
+    let last = loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Started(j) => started = (j.int_field("id").unwrap() - first) as usize,
+            Event::Font(f) => {
+                view.fonts.insert(f.id, f.key);
+            }
+            Event::Sources(s) => {
+                view.files.extend(s.files);
+                view.spans
+                    .extend(s.spans.into_iter().map(|(i, f, l)| (i, (f, l))));
+            }
+            Event::Page(p) => {
+                let index = p.index;
+                view.page_fonts.insert(index, view.fonts.clone());
+                view.pages.insert(index, p);
+                if started == sent && index == places[sent].1 && sent + 1 < keys.len() {
+                    sent += 1;
+                    c.compile(&key(sent)).unwrap();
+                }
+            }
+            Event::Done(d) => {
+                let k = (d.int_field("id").unwrap() - first) as usize;
+                if k + 1 == keys.len() {
+                    break d;
+                }
+                let from = d.int_field("restart_page").unwrap();
+                let n = d.int_field("typeset_pages").unwrap();
+                let page = places[k].1 as i64;
+                assert!(
+                    (page - from).abs() <= NEAR && n <= 2 * NEAR,
+                    "key {k}: began at page {from} and typeset {n} for page {page}: {d}"
+                );
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    };
+    assert_eq!(last.str_field("status"), Some("ok"), "{last}");
+    view.count = last.int_field("pages").unwrap() as usize;
+    let count = view.count;
+    view.pages.retain(|&i, _| (i as usize) < count);
+    let (p2, o2) = snapshot(&base, &proj, &out, "typed");
+    compare_with_scratch(
+        &scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", "typed",
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// While a paragraph typed in the first chapter waits for the pass after the
 /// one for letters typed in the seventh, an export has both, and a host that
 /// ends then leaves nothing that a reopen would take for the document.
