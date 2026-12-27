@@ -371,7 +371,7 @@ struct NewProjectSheet: View {
                 GridRow {
                     Text("Folder")
                     HStack {
-                        Text(state.folder?.path ?? "No folder chosen").lineLimit(1).truncationMode(.middle)
+                        Text(state.folder.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "No folder chosen").lineLimit(1).truncationMode(.middle)
                             .foregroundStyle(state.folder == nil ? DS.Colors.textSecondary : DS.Colors.textPrimary)
                         Spacer()
                         Button("Choose…") { if let url = state.chooseFolder() { state.folder = url } }
@@ -388,8 +388,8 @@ struct NewProjectSheet: View {
             }
             TemplateChoice(template: $state.template)
             Text(state.template.summary).font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
-            if let folder = state.folder {
-                Text("Creates \(folder.appendingPathComponent(state.projectName.trimmingCharacters(in: .whitespacesAndNewlines)).path)/\(state.template.files(projectName: state.projectName).map(\.path).joined(separator: ", "))")
+            if state.folder != nil {
+                Text("Creates \(state.projectName.trimmingCharacters(in: .whitespacesAndNewlines))/ with \(state.template.files(projectName: state.projectName).map(\.path).joined(separator: ", "))")
                     .font(.caption2).foregroundStyle(DS.Colors.textTertiary).lineLimit(2).truncationMode(.middle)
             }
             if let note = state.note { Text(note).font(.callout).foregroundStyle(DS.Colors.severityWarning).fixedSize(horizontal: false, vertical: true) }
@@ -436,7 +436,7 @@ struct NewFileSheet: View {
         let resolved = NewFilePath.resolve(state.newFileName)
         VStack(alignment: .leading, spacing: DS.Space.l) {
             Text("New File").font(.title2.bold())
-            Text("In \(model.project.projectRoot?.path ?? "the project folder")").font(.caption).foregroundStyle(DS.Colors.textSecondary).lineLimit(1).truncationMode(.middle)
+            Text("In \(model.project.projectRoot.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "the project folder")").font(.caption).foregroundStyle(DS.Colors.textSecondary).lineLimit(1).truncationMode(.middle)
             TextField("Name (e.g. sections/results)", text: $state.newFileName)
                 .textFieldStyle(.roundedBorder)
                 .focused($nameFocused)

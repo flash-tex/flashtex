@@ -435,7 +435,7 @@ struct CommandPalette: View {
         if scope == .all || scope == .files {
             for doc in model.chrome.listing {
                 out.append(PaletteEntry(id: "file:\(doc.path)", title: doc.path,
-                                        context: doc.role == .entry ? "entry document" : "open",
+                                        context: doc.role == .entry ? "main file" : "open",
                                         payload: .file(path: doc.path, open: true, from: nil)))
             }
             for n in model.chrome.closure.nodes where n.state == .available {
