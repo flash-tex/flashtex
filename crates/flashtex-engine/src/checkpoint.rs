@@ -3260,6 +3260,9 @@ impl Globals {
         }
         let l = self.layer();
         if l.want_aux_point && l.aux_point.is_none() && l.s0.is_none() {
+            // (a run from before the arm point: this is the open it waits
+            // for, not the next one, an `\include`'s `.aux`)
+            l.aux_at_arm = false;
             l.aux_path = Some(path.to_string());
             self.ckpt_request = REQ_AUX;
         } else if l.want_aux_point && l.aux_at_arm {

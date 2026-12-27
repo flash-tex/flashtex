@@ -3356,6 +3356,73 @@ fn typing_during_the_first_compile_settles_as_a_scratch_compile() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A new document with an `\include`d chapter, then a label in the root file
+/// and one in the chapter. The pass after the first label restarts where
+/// `\document` starts, since the `.aux` has another length. It left the wait
+/// for the `.aux`'s open on, so the anchor moved to the open that
+/// `\end{document}` makes in a later pass, at a checkpoint the next pass gave
+/// up: "checkpoint N has no host record", and the compile failed (lane
+/// WRONG-PAGES).
+#[test]
+fn a_label_in_a_new_document_and_one_in_its_chapter_compile() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-new-labels");
+    let (proj, p2) = (base.join("proj"), base.join("scratch"));
+    // the texts typed: in the edits alone, as the app sends them
+    let mut texts = BTreeMap::from([
+        (
+            "main.tex",
+            "\\documentclass{article}\n\\begin{document}\n\\include{ch}\n\nWords.\n\\end{document}\n".to_string(),
+        ),
+        ("ch.tex", "Some words.\n".to_string()),
+    ]);
+    let write = |dir: &Path, texts: &BTreeMap<&str, String>| {
+        std::fs::create_dir_all(dir).unwrap();
+        for (f, t) in texts {
+            std::fs::write(dir.join(f), t).unwrap();
+        }
+    };
+    write(&proj, &texts);
+    let host = start_host("new-labels");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &proj, "main.tex"));
+    let at = texts["main.tex"].find("Words").unwrap();
+    for (id, path, at, insert) in [
+        (2, "main.tex", at, "A\\label{one}.\n\n"),
+        (3, "ch.tex", 0, "\\label{two}"),
+        (4, "ch.tex", 0, "More. "),
+    ] {
+        texts.get_mut(path).unwrap().insert_str(at, insert);
+        let mut r = req(id, &proj, &proj, "main.tex");
+        r.edits = vec![Edit {
+            path: path.into(),
+            offset: at as u64,
+            delete: 0,
+            insert: insert.into(),
+        }];
+        let o = compile(&mut c, &mut view, &r);
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    }
+    let _ = c.bye();
+    write(&p2, &texts);
+    let scratch = start_host("new-labels-scratch");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &proj,
+        &p2,
+        &p2,
+        "main.tex",
+        "new labels",
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// LIVE-30MS, TYPING-50MS: typing faster than the edited page arrives must
 /// not starve the preview. No incremental compile is stopped by newer work
 /// before its changed page: each sends it even when superseded (then stops,
