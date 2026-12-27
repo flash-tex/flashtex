@@ -323,10 +323,27 @@ class RealDocTests(unittest.TestCase):
 
     def test_the_stop_row_runs_only_where_it_is_named(self):
         stop = {n: a for n, a, _ in t7.real_phases('infdesc-x2') if 'typed-' in n}
-        self.assertEqual(list(stop), ['stop@typed-variables'])  # (none of a site's usual rows, which would warm the place)
+        self.assertEqual(list(stop), ['stop@typed-variables', 'words@burst@typed-functions'])  # (none of a site's usual rows, which would warm the place)
         args = stop['stop@typed-variables']
         self.assertEqual(args[args.index('--line') + 1], '537')  # the owner's
         self.assertEqual(args[args.index('--stop-rejoined') + 1], t7.HOST_STDERR)
+
+    def words(self, past, reruns=None, gate='hosted'):
+        """words@burst@typed-functions' verdict: the edited page is 135 (0-based), key k's compile restarts there and
+        typesets past[k] pages after it."""
+        n = len(past)
+        dones = [dict(id=20 + k, restart_page=135, typeset_pages=1 + p, rerun_pages=(reruns or {}).get(k, p + 2),
+                      status='cancelled' if k < n - 1 else 'ok') for k, p in enumerate(past)]
+        ks = [dict(key=k, edited_page_ms=5.0, first_page_ms=5.0, done_ms=5.0, complete=True, by=20 + k) for k in range(n)]
+        d = dict(doc='infdesc-x2', pages=1152, rss_peak=1, real=dict(target_ms=20.0, oracle_pages=1152, gate=gate),
+                 phases={'words@burst@typed-functions': dict(keys=ks, dones=dones, summary=dict(edited_page=135), load=[1, 1])})
+        return t7.verdict(t7.summarise([d]), None)
+
+    def test_a_compile_that_goes_on_past_the_edited_page_while_a_key_waits_fails(self):
+        self.assertEqual(self.words([4, 0, 1, 0, 1, 3]), [])  # (the first is cold; the last has no key waiting)
+        self.assertIn('2 of 4 compiles went on over 1 page past the edited one ([3, 2])', self.words([3, 3, 0, 2, 0, 3])[0])
+        self.assertIn('typing here goes back', self.words([0, 0, 0, 0], reruns={3: 21})[0])
+        self.assertIn('tested nothing', self.words([3, 3])[0])
 
     def stopped(self, reruns, rejoined=4, ms=5.0, gate='hosted'):
         """stop@typed-variables' verdict and row: key k's compile re-typeset reruns[k] pages; the last `rejoined`

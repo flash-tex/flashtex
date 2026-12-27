@@ -4,7 +4,8 @@
 #
 #   1. T7's real-document rows at infdesc-x2's late page in the second copy (site x2-late, the
 #      owner's page 883; the 1,152-page heavy benchmark);
-#      and stop@typed-variables: words typed where typing stuck in the app (t7.py), pages only;
+#      and words typed where typing stuck in the app (t7.py: stop@typed-variables,
+#      words@burst@typed-functions), pages only;
 #   2. the app's stall gate: EngineV3RealDocTypingTests (the whole app on a real host types into
 #      that page during and after the first compile).
 #
@@ -128,8 +129,8 @@ if [[ $T7 == 1 ]]; then
   if [[ $STRICT == 1 ]]; then
     args+=(--sites x2-late --phases typing@50ms@site)
   elif [[ $GATE == hosted ]]; then
-    # (stop@typed-variables first: words typed where nothing was typed near before, t7.py)
-    args+=(--sites typed-variables,x2-late --gate hosted --phases stop@site,letter@site,typing@150ms@site --keys 8)
+    # (the typed- sites first: words typed where nothing was typed near before, t7.py)
+    args+=(--sites typed-variables,typed-functions,x2-late --gate hosted --phases stop@site,words@burst@site,letter@site,typing@150ms@site --keys 8)
   else
     args+=(--sites x2-late --gate "$GATE" --phases letter@site,typing@150ms@site --keys 8)
   fi
@@ -139,7 +140,7 @@ if [[ $T7 == 1 ]]; then
   # Where instructions are counted, stop@ has a host of its own: it needs the engine's trace, which costs
   # a settled key up to 100 M instructions.
   [[ $STRICT == 1 || $GATE == hosted ]] ||
-    t7 --engine realdoc --docs infdesc-x2 --sites typed-variables --gate "$GATE" --phases stop@site --out "$INCR_BENCH_DIR/t7-stop-out"
+    t7 --engine realdoc --docs infdesc-x2 --sites typed-variables,typed-functions --gate "$GATE" --phases stop@site,words@burst@site --out "$INCR_BENCH_DIR/t7-stop-out"
 fi
 if [[ $APP == 1 ]]; then
   if [[ -z "${FLASHTEX_HOST:-}" ]]; then

@@ -67,6 +67,12 @@ or, at a site that names its rows (realdocs.json `kinds`):
                                             first may re-typeset more than STRAY_PAGES pages; up to the
                                             site's `known_strays` that do are a known miss. No clock is
                                             gated
+  words@burst@SITE                          words typed, every key as soon as the one before brought a
+                                            page: a key always waits. Judged as stop@, and no compile
+                                            after the first may typeset more than PAST_EDIT pages past
+                                            the edited one (lane inf-speed, 2026-12-26: a host that went
+                                            on for four gave 7 of 24 keys 50 ms apart a page of their
+                                            own at functions, line 317)
 
 Their target is DESIGN.md §1.2's for the slowest supported Mac (owner, 2026-10-06): key -> preview
 commit <= 20 ms p95 for keys 50 ms apart on 1,000-page documents and on Infinite Descent x2
@@ -184,10 +190,12 @@ REAL_KINDS = [('letter@site', ['--kind', 'letter']), ('typing@50ms@site', ['--ki
               ('typing@150ms@site', ['--kind', 'letter', '--interval-ms', '150'])]
 HOST_STDERR = '{host stderr}'  # dl3-keys --stop-rejoined's LOG, known when the host runs
 # at a site that names them (`kinds`), in place of REAL_KINDS
-STOP_KINDS = [('stop@site', ['--kind', 'words', '--burst', '--stop-rejoined', HOST_STDERR])]
+TYPED_KINDS = [('stop@site', ['--kind', 'words', '--burst', '--stop-rejoined', HOST_STDERR]),
+               ('words@burst@site', ['--kind', 'words', '--burst'])]
 STOP_KEYS, STRAY_PAGES = 8, 10
+WORDS_KEYS, PAST_EDIT = 12, 1
 PHASE_NAMES = (['open'] + [p for p, _ in BODY_PHASES] + [p for p, _ in TYPING_PHASES] + [PREAMBLE[0], 'reopen']
-               + [k for k, _ in REAL_KINDS + STOP_KINDS])
+               + [k for k, _ in REAL_KINDS + TYPED_KINDS])
 REAL_SPEC = os.path.join(S, 'realdocs.json')
 REAL = json.load(open(REAL_SPEC)) if os.path.exists(REAL_SPEC) else dict(target_ms=20.0, docs={})
 # §1.2: the host's share of the edit gate (decision 1), the preamble row
@@ -482,7 +490,7 @@ def located(args, lines):
 
 def is_typing(name):
     """A continuous-typing phase (typing@Nms, and a real document's typing@50ms@SITE)."""
-    return name.startswith(('typing@', 'stop@'))
+    return name.startswith(('typing@', 'stop@', 'words@'))
 
 
 def real_phases(doc, sites=None):
@@ -498,7 +506,7 @@ def real_phases(doc, sites=None):
         # as the app compiles a trusted project: makeindex, bibtex, biber run, and each compile lasts
         # until their follow-ups settle (without them infdesc-x2 has no index: 1,140 pages, not 1,152)
         where += ['--external-tools', 'auto']
-        kinds = [k for k in STOP_KINDS if k[0].split('@')[0] in s['kinds']] if 'kinds' in s else REAL_KINDS
+        kinds = [k for k in TYPED_KINDS if k[0].split('@')[0] in s['kinds']] if 'kinds' in s else REAL_KINDS
         for kind, args in kinds:
             out.append((kind.replace('@site', '@' + site), args + where, kind))
     return out
@@ -563,7 +571,7 @@ def run_phases(a, eng, doc, out, i, res):
             if kind not in a.phases:
                 continue
             res['order'].append(name)
-            n = STOP_KEYS if name.startswith('stop@') else a.preamble if name == 'preamble' else a.typing_keys if is_typing(name) else a.keys
+            n = STOP_KEYS if name.startswith('stop@') else WORDS_KEYS if name.startswith('words@') else a.preamble if name == 'preamble' else a.typing_keys if is_typing(name) else a.keys
             l0 = load1()
             t = time.time()
             # (a preamble edit goes into the main file; the others into a book's chapter)
@@ -694,22 +702,27 @@ def typing_row(d, name, ph):
              if isinstance((x.get('stages') or {}).get('queue'), (int, float))]
     return dict(doc=d['doc'], edit=name, metric='edited page (host share), typing', target=target_of(d),
                 gated=True, n=n, **real_fields(d), missing=n - len(lat), ms=stats(lat), not_own=len(ks) - own,
-                sent_late=late, **stop_fields(d, name, dones, first),
+                sent_late=late, **typed_fields(d, name, ph, dones, first),
                 queue=stats(queue), off_cpu=stats([x for x in map(off_cpu, painters) if x is not None]),
                 cancelled=sum(1 for x in dones if x.get('status') == 'cancelled'),
                 load=ph['load'], pages=d.get('pages'), rss=d.get('rss_peak'))
 
 
-def stop_fields(d, name, dones, first):
-    """stop@SITE: the pages each compile after the first re-typeset (the first may find the place cold),
-    how many compiles were stopped after they had rejoined the old run, which is what the row is for, and
-    the site's known miss."""
-    if not name.startswith('stop@'):
+def typed_fields(d, name, ph, dones, first):
+    """stop@SITE and words@burst@SITE: the pages each compile after the first re-typeset (the first may find
+    the place cold) and the site's known miss; for stop@, how many compiles were stopped after they had
+    rejoined the old run; for words@burst@, how many pages each one the next key stopped had typeset past the
+    edited page (that key was sent as soon as the compile brought a page). A row is for its last count."""
+    if not name.startswith(('stop@', 'words@')):
         return {}
-    site = REAL['docs'].get(d['doc'], {}).get('sites', {}).get(name.partition('@')[2], {})
-    return dict(after_first=[x['rerun_pages'] for x in dones if x.get('id') != first and x.get('rerun_pages') is not None],
-                stopped_rejoined=sum(1 for x in dones if x.get('status') == 'cancelled' and x.get('converged_at') is not None),
-                known_strays=site.get('known_strays', 0))
+    site = REAL['docs'].get(d['doc'], {}).get('sites', {}).get(name.rpartition('@')[2], {})
+    later = [x for x in dones if x.get('id') != first and x.get('rerun_pages') is not None]
+    stopped = [x for x in later if x.get('status') == 'cancelled']
+    out = dict(after_first=[x['rerun_pages'] for x in later], known_strays=site.get('known_strays', 0))
+    if name.startswith('stop@'):
+        return dict(out, stopped_rejoined=sum(1 for x in stopped if x.get('converged_at') is not None))
+    page = ph['summary']['edited_page']  # (0-based; `restart_page` counts the pages before the restart point)
+    return dict(out, past_edit=[max(0, x['restart_page'] + x['typeset_pages'] - page - 1) for x in stopped])
 
 
 def real_fields(d, hosts=()):
@@ -809,8 +822,15 @@ def verdict(rows, baseline):
                 why.append(said + ': typing here goes back, or never rejoins the old run')
             elif strays:
                 r['warning'] = f"KNOWN MISS: {said}; fails past {r['known_strays']}"
-            if not r['stopped_rejoined']:
+            if r.get('stopped_rejoined') == 0:
                 why.append('no compile was stopped after it had rejoined the old run: the row tested nothing')
+        if 'past_edit' in r:
+            over = [p for p in r['past_edit'] if p > PAST_EDIT]
+            if over:
+                why.append(f"{len(over)} of {len(r['past_edit'])} compiles went on over {PAST_EDIT} page past the edited one ({over}) "
+                           'while a key waited')
+            if not r['past_edit']:
+                why.append('no compile was stopped by the next key: the row tested nothing')
         name, val = gated_stat(r['ms'])
         r['stat'] = name
         hosted = r.get('real') and r.get('gate') in ('hosted', 'counted')
