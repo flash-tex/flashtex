@@ -1464,12 +1464,18 @@ impl Globals {
 
     /// The host record of checkpoint `id`.
     pub fn record_of(&mut self, id: CheckpointId) -> Result<ExtRecord, String> {
+        self.record(id).cloned()
+    }
+
+    /// [`Self::record_of`], borrowed: a search looks at about ten of them at
+    /// every keystroke, and a copy is most of what each look costs.
+    pub fn record(&mut self, id: CheckpointId) -> Result<&ExtRecord, String> {
         self.layer()
             .records
             .iter()
             .rev()
             .find(|(i, _)| *i == id)
-            .map(|(_, r)| r.clone())
+            .map(|(_, r)| r)
             .ok_or_else(|| format!("checkpoint {id} has no host record"))
     }
 
