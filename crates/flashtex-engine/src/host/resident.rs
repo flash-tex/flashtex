@@ -1722,6 +1722,10 @@ impl Engine {
                         rep.pages = r2.pages;
                         rep.converged_at = r2.converged_at;
                         rep.dead_cells = r2.dead_cells;
+                        // (the comparison left for after the page: made now)
+                        if rep.revalidated_after {
+                            rep.revalidated = r2.revalidated;
+                        }
                         rep.rerun_pages = r2.rerun_pages;
                         rep.paused = r2.paused;
                         rep.preempted = r2.preempted;
