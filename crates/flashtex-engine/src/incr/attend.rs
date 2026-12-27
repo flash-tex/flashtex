@@ -44,12 +44,36 @@ impl Place {
 /// A key this many bytes from the prepared caret is typed there.
 const NEAR: u64 = 80;
 
-/// A preparation this far on (instructions) ends before a key typed at its
-/// place, rather than being dropped for the key's own run over the same
-/// pages. A first key costs 0.2 to 3 G instructions unprepared and about
-/// 0.1 to 0.2 G prepared (*Infinite Descent*): below this the key loses by
-/// waiting.
-pub(super) const WORTH_ENDING: u64 = 200_000_000;
+/// What a preparation does after its last page: the comparison with the run
+/// it repeats, the end of the document, retention (instructions).
+const AFTER_PAGES: u64 = 200_000_000;
+
+/// How far a preparation is, for a key at its place that may wait for it.
+#[derive(Default)]
+struct Preparing {
+    /// Its instructions at the last checkpoint before the caret: what the
+    /// key saves by starting there.
+    saved: std::cell::Cell<u64>,
+    /// It has not read the caret's line yet.
+    before: std::cell::Cell<bool>,
+}
+
+impl Preparing {
+    /// Whether the key gains by waiting: what is left of the run, `done`
+    /// instructions and `pages` of `all` pages on, is less than what the key
+    /// then starts after. (A run that is still before the caret saves more
+    /// than it has done.) Where all is read at once (a caret in the argument
+    /// of a macro around pages), nothing is saved.
+    fn worth(&self, done: u64, pages: usize, all: usize) -> bool {
+        let saved = match self.before.get() {
+            true => done,
+            false => self.saved.get(),
+        };
+        let halves = 2 * all.saturating_sub(pages) as u64;
+        let left = done / (2 * pages as u64 + 1) * halves.saturating_sub(1);
+        saved > left + AFTER_PAGES
+    }
+}
 
 /// What [`Session::attend`] did.
 #[derive(Clone, Debug, PartialEq)]
@@ -76,7 +100,8 @@ impl Session {
     }
 
     /// `attend`, where the newer work `stop` sees may be a key at `place`
-    /// (`its_key`): it waits for a run that has done `Options::attend_worth`.
+    /// (`its_key`): it waits for the run's end where that is
+    /// quicker (`Preparing::worth`).
     pub fn attend_for(
         &mut self,
         place: &Place,
@@ -126,7 +151,23 @@ impl Session {
         let i0 = crate::os::thread_counts();
         // (not in a document where such a run has gone past `to`: the key
         // would wait for nothing)
-        let (ends, least) = (!self.attend_ran_on, self.opts.attend_worth);
+        let waits = self
+            .opts
+            .attend_waits
+            .or(self.attend_ran_on.then_some(false));
+        let on = std::rc::Rc::new(Preparing::default());
+        let done = move || {
+            i0.zip(crate::os::thread_counts())
+                .map_or(0, |(a, b)| b.0 - a.0)
+        };
+        let (caret, o) = (self.caret_edit(place), on.clone());
+        let caret: Vec<Edit> = caret.into_iter().collect();
+        let progress = move |_: usize, _: usize, g: &mut Globals| {
+            o.before.set(reads_before(g, &caret));
+            if o.before.get() {
+                o.saved.set(done());
+            }
+        };
         let ran_on = std::rc::Rc::new(std::cell::Cell::new(false));
         let (s1, over) = (stop.clone(), ran_on.clone());
         let stops = move |pages: usize| {
@@ -134,18 +175,15 @@ impl Session {
                 over.set(true);
                 return true;
             }
-            let worth = || {
-                let done = i0.zip(crate::os::thread_counts()).map(|(a, b)| b.0 - a.0);
-                done.is_some_and(|n| n >= least)
-            };
-            s1() && !(ends && its_key() && worth())
+            let worth = || waits.unwrap_or_else(|| on.worth(done(), pages, to - from));
+            s1() && !(its_key() && worth())
         };
         let callbacks = (
             self.preempt
                 .replace(std::rc::Rc::new(move |_, pages| stops(pages))),
             self.cancel.take(),
             self.painted.take(),
-            self.progress.take(),
+            self.progress.replace(std::rc::Rc::new(progress)),
             // (no page is waited for: nothing was typed)
             self.focus.take(),
         );

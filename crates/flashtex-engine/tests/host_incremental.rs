@@ -13323,7 +13323,7 @@ fn a_key_during_the_preparation_of_its_place() {
             .collect();
     let at = |i: usize| (text.find(&format!("Paragraph {i} ")).unwrap() + 3) as u64;
     let scratch = start_host("attk-s");
-    for (name, worth) in [("waits", "0"), ("stops", "1000000000000")] {
+    for (name, waits) in [("waits", "1"), ("stops", "0")] {
         let (proj, out) = (base.join(name), base.join(format!("{name}-out")));
         std::fs::create_dir_all(&proj).unwrap();
         std::fs::create_dir_all(&out).unwrap();
@@ -13332,7 +13332,7 @@ fn a_key_during_the_preparation_of_its_place() {
             ("FLASHTEX_DENSE", "1"),
             ("FLASHTEX_FAR", "4"),
             ("FLASHTEX_SEGMENT_S", "0"),
-            ("FLASHTEX_ATTEND_WORTH", worth),
+            ("FLASHTEX_ATTEND_WAITS", waits),
         ];
         let host = start_host_env(&format!("attk-{name}"), &far);
         let mut c = Client::connect(&host.1).unwrap();

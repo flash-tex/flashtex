@@ -1773,7 +1773,7 @@ impl Engine {
             let c = conn.clone();
             let last = std::cell::Cell::new((0usize, None::<Instant>));
             std::rc::Rc::new(
-                move |pass: usize, pages: usize, g: &crate::generated::Globals| {
+                move |pass: usize, pages: usize, g: &mut crate::generated::Globals| {
                     let (last_pass, at) = last.get();
                     if pass != last_pass || at.is_none_or(|t| t.elapsed().as_millis() >= 250) {
                         last.set((pass, Some(Instant::now())));

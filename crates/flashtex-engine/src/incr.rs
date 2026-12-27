@@ -206,9 +206,10 @@ pub struct Options {
     /// keeps (`Obs::take_held_segment`; FLASHTEX_SEGMENT_HOLD=0 takes them
     /// all).
     pub segment_hold: bool,
-    /// Instructions after which a preparation ends before a key typed at its
-    /// place (`Session::attend_for`; FLASHTEX_ATTEND_WORTH, for tests).
-    pub attend_worth: u64,
+    /// A key typed at a place being prepared waits for that always, or never
+    /// (FLASHTEX_ATTEND_WAITS=1 or 0, for tests), not where it gains by it
+    /// (`Session::attend_for`).
+    pub attend_waits: Option<bool>,
     /// Test convergence after each page of an incremental run.
     pub converge: bool,
     /// Print what differs at each convergence test to stderr.
@@ -251,9 +252,7 @@ impl Default for Options {
                 Err(_) => Some(DEFAULT_PREAMBLE_LINE_S),
             },
             segment_hold: std::env::var("FLASHTEX_SEGMENT_HOLD").map_or(true, |v| v != "0"),
-            attend_worth: (std::env::var("FLASHTEX_ATTEND_WORTH").ok())
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(attend::WORTH_ENDING),
+            attend_waits: (std::env::var("FLASHTEX_ATTEND_WAITS").ok()).map(|v| v != "0"),
             converge: true,
             debug: std::env::var_os("FLASHTEX_INCR_DEBUG").is_some(),
             relabel: std::env::var_os("FLASHTEX_NO_RELABEL").is_none(),
@@ -934,7 +933,7 @@ pub type KeptPages = Box<dyn FnMut(usize, [u64; 2], &mut Globals) -> bool>;
 /// A heartbeat: (pass, pages the run shipped, the engine's state to read
 /// the file it is in from), at every page and segment checkpoint (the
 /// host's `progress-v1`, spec §6.8). It never stops a run and only reads.
-pub type Progress = std::rc::Rc<dyn Fn(usize, usize, &Globals)>;
+pub type Progress = std::rc::Rc<dyn Fn(usize, usize, &mut Globals)>;
 
 /// A convergence test stopped by newer work (`Obs::test`).
 const PREEMPTED: &str = "preempted during the test";
@@ -981,30 +980,7 @@ impl Obs {
     /// keystroke, MEM-FOOTPRINT). A level reading an edited file at or
     /// before the edit's first byte says so.
     fn before_the_edit(&self, g: &mut Globals) -> bool {
-        let mut before = false;
-        for j in 1..=g.in_open.max(0) {
-            let Some(path) = crate::lineshift::level_file(g, j).map(str::to_string) else {
-                continue;
-            };
-            let Some(at) = self
-                .edits
-                .iter()
-                .filter(|e| e.path == path)
-                .map(|e| e.prefix)
-                .min()
-            else {
-                continue;
-            };
-            match g
-                .input_file
-                .get_mut(j as usize - 1)
-                .and_then(|f| f.read_offset())
-            {
-                Some(off) if off <= at => before = true,
-                _ => return false,
-            }
-        }
-        before
+        reads_before(g, &self.edits)
     }
 
     /// Retention in the middle of a run (a long run would otherwise hold
@@ -5242,6 +5218,30 @@ fn position_only(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
             idx_new == Some(-1) && old_ptr >= 0 && new_ptr >= 0
         }
     }
+}
+
+/// The run reads a file of `edits`, and at or before the first byte of each
+/// in the files it reads ([`Obs::before_the_edit`]).
+fn reads_before(g: &mut Globals, edits: &[Edit]) -> bool {
+    let mut before = false;
+    for j in 1..=g.in_open.max(0) {
+        let Some(path) = crate::lineshift::level_file(g, j).map(str::to_string) else {
+            continue;
+        };
+        let its = edits.iter().filter(|e| e.path == path);
+        let Some(at) = its.map(|e| e.prefix).min() else {
+            continue;
+        };
+        match g
+            .input_file
+            .get_mut(j as usize - 1)
+            .and_then(|f| f.read_offset())
+        {
+            Some(off) if off <= at => before = true,
+            _ => return false,
+        }
+    }
+    before
 }
 
 impl Observer for Obs {
