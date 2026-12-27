@@ -11,9 +11,12 @@ import FlashTeXProtocol
 /// the whole design is about *not* moving the preview more than necessary:
 ///
 /// - **When.** A follow is considered after a text edit, after the recompiled
-///   preview lands, and after a caret move; never per keystroke. Every trigger
-///   restarts one debounce timer (`CaretFollow.debounceInterval`), so a burst
-///   of typing produces exactly one follow, after the typist stops.
+///   preview lands, and after a caret move; never per keystroke. An edit and
+///   a caret move restart one debounce timer (`CaretFollow.debounceInterval`),
+///   so a burst of typing produces exactly one follow, after the typist stops.
+///   A page landing starts it but never restarts it: the pages of a long
+///   compile come closer together than the interval, and a click elsewhere
+///   meanwhile was followed only once they paused.
 /// - **Whether.** `decide` scrolls only when the caret's target is outside the
 ///   viewport's comfort band (`visibleMargin` from each edge: off-screen "or
 ///   nearly so"). A target already on screen is left exactly where it is —
@@ -258,6 +261,7 @@ final class CaretFollowController {
         case .recompile, .caretMove:
             guard isArmed else { skippedDisarmed += 1; return }
         }
+        if reason == .recompile, pending != nil { return } // the one waiting sees this page too
         cancel()
         if reason == .explicit { fire(reason); return } // ⌘⇧J is an instruction: scrolls now, preference or not
         guard CaretFollow.isEnabled else { return }

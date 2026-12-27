@@ -736,6 +736,21 @@ mod kpse {
     use std::ffi::{c_char, c_int, c_void, CStr, CString};
     use std::path::{Path, PathBuf};
 
+    /// kpathsea mapped ls-R's index from the cache file `file`, or wrote it
+    /// (`wrote`): `cachetidy` keeps what is in use and removes the old ones.
+    #[cfg(feature = "distribution")]
+    extern "C" fn lsr_used(file: *const c_char, wrote: c_int) {
+        // SAFETY: db.c's file name, NUL-terminated, for this call.
+        let file = unsafe { CStr::from_ptr(file) };
+        let Ok(file) = file.to_str().map(Path::new) else {
+            return;
+        };
+        crate::cachetidy::in_use(file);
+        if let Some(cache) = file.ancestors().nth(2).filter(|_| wrote != 0) {
+            crate::cachetidy::after_write(cache);
+        }
+    }
+
     /// Where kpathsea keeps ls-R's packed index (db.c, `packed_build`):
     /// `<format cache>/lsr`, beside the font maps' cache (DESIGN.md §4.4),
     /// or none when the format cache is off. Set once, before the first
@@ -754,7 +769,9 @@ mod kpse {
                             (CString::new(d.to_string_lossy().as_bytes()), salt)
                         {
                             // SAFETY: the C side copies both strings.
-                            unsafe { flashtex_kpse_set_lsr_cache(c.as_ptr(), s.as_ptr()) };
+                            unsafe {
+                                flashtex_kpse_set_lsr_cache(c.as_ptr(), s.as_ptr(), lsr_used)
+                            };
                         }
                     }
                 }
@@ -792,7 +809,12 @@ mod kpse {
         fn flashtex_kpse_missfont_settle(k: *mut c_void, bytes: *const c_char, n: usize) -> c_int;
         fn flashtex_kpse_missfont_run(k: *mut c_void);
         fn flashtex_kpse_format(k: *mut c_void, name: *const c_char) -> c_int;
-        fn flashtex_kpse_set_lsr_cache(dir: *const c_char, salt: *const c_char);
+        #[cfg(feature = "distribution")]
+        fn flashtex_kpse_set_lsr_cache(
+            dir: *const c_char,
+            salt: *const c_char,
+            used: extern "C" fn(*const c_char, c_int),
+        );
         fn flashtex_kpse_find(k: *mut c_void, name: *const c_char, format: c_int) -> *mut c_char;
         fn flashtex_kpse_var_value(k: *mut c_void, var: *const c_char) -> *mut c_char;
         fn flashtex_kpse_var_value_prog(

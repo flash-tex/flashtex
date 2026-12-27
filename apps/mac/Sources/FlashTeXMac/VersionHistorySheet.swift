@@ -292,7 +292,8 @@ final class VersionHistoryState {
         } else {
             let back = !outcome.onDisk.isEmpty ? "The text it replaced is in Version History."
                 : path == model.activePath ? "⌘Z takes it back." : "⌘Z in that file takes it back."
-            model.captureNote = "Restored \(path) as it was \(Self.when(v.date)). \(back)"
+            // Gone once the caret moves, as ⌘Z does: then it may no longer be true.
+            model.navigationNote = "Restored \(path) as it was \(Self.when(v.date)). \(back)"
             close()
         }
     }

@@ -174,8 +174,8 @@ final class VersionHistorySheetTests: XCTestCase {
         XCTAssertFalse(state.shown)
         XCTAssertEqual(m.documents.first { $0.path == "part.tex" }?.text, "A part.\n")
         XCTAssertEqual(try String(contentsOf: part, encoding: .utf8), "A longer part.\n", "an edit of the buffer, not of the disk")
-        XCTAssertEqual(m.captureNote?.contains("⌘Z"), true)
-        XCTAssertEqual(m.captureNote?.contains("is in Version History"), false)
+        XCTAssertEqual(m.navigationNote?.contains("⌘Z"), true)
+        XCTAssertEqual(m.navigationNote?.contains("is in Version History"), false)
         XCTAssertFalse(ProjectDocuments.MoveReferences(closed: ["part.tex"]).sentence.contains("Version History"))
     }
 
@@ -216,7 +216,7 @@ final class VersionHistorySheetTests: XCTestCase {
         await state.restore()
         XCTAssertEqual(m.documents.first { $0.path == "old.tex" }?.text, "A.\n")
         XCTAssertEqual(m.activeText, main)
-        XCTAssertEqual(m.captureNote?.hasSuffix("⌘Z in that file takes it back."), true)
+        XCTAssertEqual(m.navigationNote?.hasSuffix("⌘Z in that file takes it back."), true)
     }
 
     func testForgettingDeletesTheVersionsOnly() async throws {
