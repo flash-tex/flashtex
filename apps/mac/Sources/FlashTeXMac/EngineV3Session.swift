@@ -423,6 +423,16 @@ final class EngineV3Session {
     /// (`EngineV3PagesView.relayout`). Until then the compile sends it as
     /// its `viewport`.
     @ObservationIgnored var restoreScrollPage: Int?
+    /// Where the open document was left (ReadingPlaces.swift), until its
+    /// first compile is done, you scroll the preview or you edit.
+    @ObservationIgnored var lastPlace: ReadingPlaces.Place?
+    /// The page to remember for the next open; nil before any page came.
+    var pageInView: Int? { pageCount > 0 ? restoreScrollPage ?? visiblePage : nil }
+    /// You scrolled or edited: the preview no longer goes back to an earlier page.
+    func forgetLastPlace() {
+        lastPlace = nil
+        restoreScrollPage = nil
+    }
     @ObservationIgnored let latency = EngineV3Latency()
     /// What the reader thread may rasterise immediately (pages on screen, at which scale).
     @ObservationIgnored let rasterPlan = EngineV3RasterPlan()
@@ -2677,6 +2687,10 @@ final class EngineV3Session {
                 }
                 if compileFatal, compileID != auxRecoveryID, let model { recoverFromPoisonedAuxiliaryFiles(model: model) }
                 if stale.isEmpty { snapshot = nil } // the compile's pages replaced the stored ones
+                if status != "cancelled" {
+                    lastPlace = nil
+                    if let page = restoreScrollPage, page >= pageCount { restoreScrollPage = nil } // the document is shorter now
+                }
                 // (pages TeX made recovering from errors are a document's too; a stopped run's are not all there)
                 if status == "ok" || (status == "error" && !compileFatal), compileID >= lastSentID { scheduleSnapshotSave() }
                 if let model {
@@ -2783,7 +2797,12 @@ final class EngineV3Session {
         }
         openKey = key
         guard pages.isEmpty, let key, let root = model.project.projectRoot,
-              let found = EngineV3Snapshot.loadDocuments(projectKey: key, documents: model.documents.map { ($0.path, $0.text) }) else { snapshot = nil; return }
+              let found = EngineV3Snapshot.loadDocuments(projectKey: key, documents: model.documents.map { ($0.path, $0.text) }) else {
+            snapshot = nil
+            // No stored pages: the compile's page is scrolled to when it comes.
+            if pages.isEmpty, let page = lastPlace?.page, page > 0 { restoreScrollPage = page }
+            return
+        }
         showStored(found)
         restoreCaret(found.0, model: model)
         validateStored(found, root: root)
@@ -2796,6 +2815,7 @@ final class EngineV3Session {
     /// brought back (`tabRestoredFor`): the snapshot is as old as the last
     /// compile, the window list as the last tab change.
     func restoreCaret(_ s: EngineV3Snapshot, model: ShellModel) {
+        if let lastPlace, lastPlace.saved >= s.savedAt { return } // it has the newer caret, already shown
         guard let path = s.caretPath, let at = s.caretUTF16,
               let doc = model.documents.first(where: { $0.path == path }), at <= doc.text.utf16.count else { return }
         if path != model.activePath {
@@ -2842,7 +2862,8 @@ final class EngineV3Session {
         pageCount = found.0.pages.count
         // where the user was: scrolled to at the first layout with a width,
         // and the open's compile typesets it first (`viewport`)
-        if let v = found.0.visiblePage, v > 0, v < pageCount { restoreScrollPage = v }
+        let newer = lastPlace.flatMap { $0.saved >= found.0.savedAt ? $0.page : nil }
+        if let v = newer ?? found.0.visiblePage, v < pageCount { restoreScrollPage = v > 0 ? v : nil }
         markStale([])
         layoutRevision &+= 1
         view?.relayout()

@@ -1081,6 +1081,9 @@ final class ProjectDocuments {
         baselines[path] = text
         diskBaselines[path] = diskSHA256
         saveConflicts[path] = nil // a fresh disk baseline supersedes it
+        if origin == .disk, carets[path] == nil, let root = projectRoot, let place = model.windows?.places?[root.appendingPathComponent(path)] {
+            carets[path] = NSRange(location: place.caret(in: text), length: 0) // where you left it (ReadingPlaces.swift)
+        }
         detachedBuffers.removeValue(forKey: path)
         model.log("project: opened \(path) (\(text.utf8.count) bytes, \(origin)) — \(model.documents.count) documents")
         // Unsaved text kept for this member by an earlier session or detach is
@@ -1210,6 +1213,7 @@ final class ProjectDocuments {
             // Session memory plus a durable snapshot.
             if let root = projectRoot { model.preserveDirtyText(doc.text, at: root.appendingPathComponent(path), reason: "detached from the project with unsaved edits") }
         }
+        model.windows?.places?.noteClosing(path, text: doc.text, in: model)
         model.documents.removeAll { $0.path == path }
         model.editorDocumentIDs.close(path)
         armMemberWatchers()
