@@ -309,8 +309,8 @@ public final class DL3RenderImage: @unchecked Sendable {
     /// pv-images p5 and p16, runs 43750699156 and 43755355440: `.high` for
     /// every image put p11's 16-bit image 120 px apart).
     let interpolation: CGInterpolationQuality
-    /// `.pdf`: the page as a form, for one with a `/Group` that paints with
-    /// patterns.
+    /// `.pdf`: the page as a form, for one that cannot be drawn by itself
+    /// (`paintsFromPageSpace`).
     let form: DL3PageIsland.Form?
     init(key: String, payload: Payload, document: CGPDFDocument? = nil, cost: Int = 0, group: Bool = false,
          interpolation: CGInterpolationQuality = .default, form: DL3PageIsland.Form? = nil) {
@@ -384,16 +384,18 @@ public final class DL3RenderImage: @unchecked Sendable {
             // the IMAGE's matrix they land elsewhere (arXiv 2201.06128v1
             // p12: cairo's gradients on the A320 figure, 4,192 px at 1x;
             // with each /Matrix taken back through the placement, the same
-            // pixels). So such a page is drawn as a form, from a PDF that
-            // places it as this one does (`DL3PageIsland.Form`).
+            // pixels). The soft masks of any form's ExtGStates likewise
+            // (slides' fades: beamertheme-mirage's manual, 45,755 px at 2x).
+            // So such a page is drawn as a form, from a PDF that places it
+            // as this one does (`DL3PageIsland.Form`).
             let group = info["group"]?.bool ?? false
             let box = pdfBox(info, page: page)
             let rotate = Int(info["rotate"]?.int ?? Int64(page.rotationAngle))
             var form: DL3PageIsland.Form?
-            if group, paintsWithPatterns(page) {
-                form = DL3PageIsland.Form(page, box: box, matrix: formMatrix(box: box, rotate: rotate))
+            if paintsFromPageSpace(page, group: group) {
+                form = DL3PageIsland.Form(page, box: box, matrix: formMatrix(box: box, rotate: rotate), group: group)
                 guard form != nil else {
-                    return .failure(DL3Error("\(file): page \(info["page"]?.int ?? 1) paints with patterns and cannot be copied"))
+                    return .failure(DL3Error("\(file): page \(info["page"]?.int ?? 1) paints with patterns or soft masks and cannot be copied"))
                 }
             }
             let size = (try? FileManager.default.attributesOfItem(atPath: file)[.size] as? Int) ?? 0
@@ -405,12 +407,14 @@ public final class DL3RenderImage: @unchecked Sendable {
     }
 
     /// Whether the page's resources, or those of a form XObject it draws,
-    /// hold a /Pattern (a page's /Resources may come from its /Parent).
-    static func paintsWithPatterns(_ page: CGPDFPage) -> Bool {
+    /// hold what Core Graphics places from the space of the page that draws
+    /// the form: a soft mask, or a pattern where the form has a /Group (a
+    /// page's /Resources may come from its /Parent).
+    static func paintsFromPageSpace(_ page: CGPDFPage, group: Bool) -> Bool {
         guard var node = page.dictionary else { return false }
         for _ in 0 ..< 32 {
             var res: CGPDFDictionaryRef?
-            if CGPDFDictionaryGetDictionary(node, "Resources", &res), let res { return resourcesHavePatterns(res, depth: 0) }
+            if CGPDFDictionaryGetDictionary(node, "Resources", &res), let res { return resourcesHave(res, patterns: group, depth: 0) }
             var parent: CGPDFDictionaryRef?
             guard CGPDFDictionaryGetDictionary(node, "Parent", &parent), let parent else { return false }
             node = parent
@@ -418,9 +422,18 @@ public final class DL3RenderImage: @unchecked Sendable {
         return false
     }
 
-    static func resourcesHavePatterns(_ res: CGPDFDictionaryRef, depth: Int) -> Bool {
-        var patterns: CGPDFDictionaryRef?
-        if CGPDFDictionaryGetDictionary(res, "Pattern", &patterns), let patterns, CGPDFDictionaryGetCount(patterns) > 0 { return true }
+    static func resourcesHave(_ res: CGPDFDictionaryRef, patterns: Bool, depth: Int) -> Bool {
+        var named: CGPDFDictionaryRef?
+        if patterns, CGPDFDictionaryGetDictionary(res, "Pattern", &named), let named, CGPDFDictionaryGetCount(named) > 0 { return true }
+        var states: CGPDFDictionaryRef?, masked = false
+        if CGPDFDictionaryGetDictionary(res, "ExtGState", &states), let states {
+            CGPDFDictionaryApplyBlock(states, { _, object, _ in
+                var state: CGPDFDictionaryRef?, mask: CGPDFDictionaryRef?
+                masked = CGPDFObjectGetValue(object, .dictionary, &state) && state.map { CGPDFDictionaryGetDictionary($0, "SMask", &mask) } ?? false
+                return !masked
+            }, nil)
+        }
+        if masked { return true }
         var xobjects: CGPDFDictionaryRef?
         guard CGPDFDictionaryGetDictionary(res, "XObject", &xobjects), let xobjects else { return false }
         guard depth < 16 else { return true } // (deeper than any real figure: say yes)
@@ -430,7 +443,7 @@ public final class DL3RenderImage: @unchecked Sendable {
             guard CGPDFObjectGetValue(object, .stream, &stream), let stream, let dict = CGPDFStreamGetDictionary(stream) else { return true }
             var inner: CGPDFDictionaryRef?
             if CGPDFDictionaryGetDictionary(dict, "Resources", &inner), let inner, inner != res,
-               resourcesHavePatterns(inner, depth: depth + 1) {
+               resourcesHave(inner, patterns: patterns, depth: depth + 1) {
                 found = true
                 return false
             }
@@ -1344,7 +1357,7 @@ public enum DL3Renderer {
                             place = ctx.ctm.concatenating(base.inverted())
                             ctx.concatenate(place.inverted())
                         }
-                        island = form.placed(place, prefix: prefix)
+                        island = form.placed(place, prefix: prefix, alphas: alphas)
                     } else if !prefix.isEmpty || alphas != nil {
                         island = DL3PageIsland.page(pdfPage, key: img.key, prefix: prefix, alphas: alphas)
                     }
