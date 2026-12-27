@@ -134,7 +134,7 @@ final class MissingFileChoicesTests: XCTestCase {
         model.files.detachHelper()
         model = ShellModel()
         XCTAssertEqual(model.openTex(at: root.appendingPathComponent("main.tex")), .opened)
-        let rows = WorkspaceSidebar.rows(listing: [], kinds: DocumentKinds(), closure: model.project.discoverClosure(), activePath: "main.tex")
+        let rows = ProjectSection.rows(listing: [], kinds: model.documentKinds, closure: model.project.discoverClosure(), activePath: "main.tex")
             .filter { $0.id.hasPrefix("missing:") }
         XCTAssertEqual(rows.map(\.title), ["chapters/one.tex — missing, create"])
         XCTAssertEqual(rows.first?.accessibilityLabel, "chapters/one.tex, missing, included from notes.tex and 1 more place; activate to create it")
