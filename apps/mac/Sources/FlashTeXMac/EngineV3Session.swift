@@ -853,11 +853,15 @@ final class EngineV3Session {
     /// The compile id of the tool cycle running: from its first TOOL `run`
     /// to its `settled`, or until a newer client compile starts (a cycle a
     /// newer compile superseded may never settle), or the host restarts.
-    @ObservationIgnored private(set) var toolsCycleID: Int?
+    /// Observed: the status bar says the document is still compiling (ShellChrome).
+    private(set) var toolsCycleID: Int?
     /// The newest client compile (not a tools follow-up) whose STARTED came.
     @ObservationIgnored private var newestClientStartedID = 0
     /// Bibtex, biber or makeindex, and the compiles they cause, run (silent phases are normal).
     var toolsRunning: Bool { toolsCycleID != nil }
+    /// What the status bar says of the tools: `toolNote`, else that TeX
+    /// compiles again with what they wrote, until the last of those passes.
+    var toolsStatus: String? { toolNote ?? (toolsRunning ? "Compiling again\u{2026}" : nil) }
     /// Send times of the compiles not yet answered by a DONE (Stop Compile:
     /// measured from the oldest; typing's superseded compiles are answered).
     @ObservationIgnored private var unanswered: [Int: UInt64] = [:]
@@ -973,7 +977,7 @@ final class EngineV3Session {
 
     private func restart(_ why: String) {
         heldDuringExport = false // the restart sends every document again
-        typesettingID = nil; toolsCycleID = nil; unanswered = [:]; newestClientStartedID = 0 // the stall bound's view of the old host
+        typesettingID = nil; if toolsCycleID != nil { toolsCycleID = nil }; unanswered = [:]; newestClientStartedID = 0 // the stall bound's view of the old host
         finishExport(.failure(.failed("the preview engine stopped (\(why))")))
         connection = nil
         host?.terminate()
@@ -2379,7 +2383,7 @@ final class EngineV3Session {
             // it neither holds the stall bound off, nor replaces the current
             // cycle's rows, nor shows as running.
             guard id >= newestClientStartedID else { break }
-            toolsCycleID = max(toolsCycleID ?? id, id)
+            if toolsCycleID ?? -1 < id { toolsCycleID = id }
             if id != toolCycleID { toolCycleID = id; toolDiagnostics = [] } // a new cycle's runs replace the last one's rows
             toolNote = "Running \(name)\(file)…"
         case "done":
