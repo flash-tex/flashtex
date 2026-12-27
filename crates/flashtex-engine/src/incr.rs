@@ -11553,9 +11553,11 @@ impl Session {
             // The edit it is protected to is the newest one, which it has
             // not read (`paused_vs_changes`): protected to its first edit
             // still, it went one page on at every key and never came to the
-            // page typed on.
+            // page typed on. (Not where this compile only goes on after the
+            // page it was asked for: with that page out, the run was held
+            // for PROTECT_PAGES more, and every key waited for those.)
             o.painted_before = o.painted.as_ref().map_or(0, |p| p());
-            if self.focus.is_some() && (o.shown.is_some() || self.focus != o.focus) {
+            if self.focus.is_some() && self.focus != o.focus {
                 o.aim(
                     self.focus.clone(),
                     self.journal.as_ref(),
