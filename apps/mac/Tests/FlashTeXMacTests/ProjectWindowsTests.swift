@@ -279,6 +279,55 @@ final class ProjectWindowsTests: XCTestCase {
         XCTAssertEqual(reopened.activePath, "intro.tex", "showing the one it showed")
     }
 
+    /// After a crash only the entry file came back: the list was written
+    /// before the tabs opened, and a restart wrote it again without them.
+    func testACrashKeepsTheTabs() async throws {
+        let a = try write("a/main.tex", Self.document("\\input{intro}"))
+        try write("a/intro.tex", "Intro.\n")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let run1 = makeWindows(defaults: defaults)
+        let model = run1.model(for: ProjectWindowID())
+        run1.open(a, from: model)
+        _ = await model.project.openDocument("intro.tex")
+        model.project.switchDocument(to: "intro.tex")
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        // It ends here, without quitting.
+        let crashed = ProjectWindows(defaults: defaults).savedRestorable()
+        XCTAssertEqual(crashed.first?.members, ["intro.tex"])
+        XCTAssertEqual(crashed.first?.activePath, "intro.tex")
+
+        run1.beginTerminating() // the same list, whatever was saved before
+        let whole = run1.savedRestorable()
+        let run2 = makeWindows(defaults: defaults)
+        run2.restore(whole, first: run2.model(for: ProjectWindowID()))
+        XCTAssertEqual(run2.savedRestorable().first?.members, ["intro.tex"], "a crash while the tabs reopen loses none")
+    }
+
+    /// The stored pages remember the tab of the last compile. They showed it
+    /// again after the window list had brought back the tab shown at Quit.
+    func testTheStoredPagesLeaveTheTabARestartBroughtBack() async throws {
+        var env = EnvironmentOverride()
+        env.set("FLASHTEX_V3_CACHE", dir.appendingPathComponent("cache").path)
+        defer { env.restore() }
+        let a = try write("a/main.tex", Self.document("\\input{c1}"))
+        try write("a/c1.tex", "\\input{s1}\n")
+        try write("a/s1.tex", "Section.\n")
+        let windows = makeWindows()
+        let model = windows.model(for: ProjectWindowID())
+        windows.restore([.init(path: a.path, members: ["c1.tex", "s1.tex"], activePath: "s1.tex")], first: model)
+        let deadline = Date().addingTimeInterval(10)
+        while model.activePath != "s1.tex", Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(model.activePath, "s1.tex")
+        // Compiled last while c1.tex was shown.
+        EngineV3Snapshot.save(projectKey: try XCTUnwrap(EngineV3Snapshot.key(for: model)), main: "main.tex",
+                              documents: EngineV3Snapshot.hashes(model.documents.map { ($0.path, $0.text) }), inputs: [:],
+                              sizes: [CGSize(width: 612, height: 792)], pages: [:], forms: [:], pixelsPerPoint: 1, dark: false,
+                              caret: (path: "c1.tex", utf16: 3))
+        model.engineV3.showSnapshot(model: model)
+        XCTAssertEqual(model.engineV3.pageCount, 1, "the stored pages are on screen")
+        XCTAssertEqual(model.activePath, "s1.tex")
+    }
+
     func testClosingEveryWindowLeavesNothingToReopen() throws {
         let a = try write("main.tex", Self.document("A"))
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

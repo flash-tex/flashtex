@@ -273,8 +273,11 @@ function pdf_char_marked(@!f:internal_font_number;@!c:eight_bits):boolean;
 begin pdf_char_marked:=odd(pdf_char_used[f,c div 8] div pdf_char_bit(c));
 end;
 @#
+procedure note_used_char(@!f:internal_font_number;@!c:eight_bits); external;
+  {the character is used here, marked already or not: src/marks.rs}
+@#
 procedure pdf_mark_char(@!f:internal_font_number;@!c:eight_bits);
-begin if not pdf_char_marked(f,c) then
+begin note_used_char(f,c); if not pdf_char_marked(f,c) then
   pdf_char_used[f,c div 8]:=pdf_char_used[f,c div 8]+pdf_char_bit(c);
 end;
 @#

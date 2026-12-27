@@ -7,8 +7,8 @@
 //! root is ever opened for writing. Each walked directory's `..` is compared
 //! by device/inode with the handle it was opened from.
 //!
-//! Saves are serialized by an advisory `flock(LOCK_EX)` on
-//! `<root>/.flashtex/project.lock`, held across hash check, temp write, fsync,
+//! Saves are serialized by an advisory `flock(LOCK_EX)` on the root directory
+//! itself (nothing is left in the project), held across hash check, temp write, fsync,
 //! rename and directory fsync. See the README for the exact concurrency
 //! contract: writers that do not take the lock are out of contract; their
 //! interference is *detected* (pre-rename re-verification and post-rename
@@ -25,7 +25,7 @@ use crate::path::ProjectPath;
 use crate::sha256::{Digest, hex, sha256};
 use crate::sys;
 
-/// Relative path of the per-project lock file.
+/// Relative path of the lock file used where a directory cannot be locked.
 pub const LOCK_FILE: &str = ".flashtex/project.lock";
 
 /// Largest file `read` will load unless the caller passes a smaller limit.
@@ -565,9 +565,30 @@ impl ProjectRoot {
         Ok(Some((text, read)))
     }
 
-    /// Takes the per-project lock (`<root>/.flashtex/project.lock`) without
-    /// blocking. `Refused::LockUnavailable` if any other open handle holds it.
+    /// Takes the per-project lock without blocking: an advisory lock on the
+    /// root directory itself, so no file appears in the project.
+    /// `Refused::LockUnavailable` if any other open handle holds it.
     pub fn lock(&self) -> Result<ProjectLock<'_>, SaveError> {
+        // Opened anew: a lock belongs to one open of the directory, so a
+        // second `lock` through this same handle is refused too.
+        let dir = sys::open_at(&self.dir, ".", sys::O_RDONLY | sys::O_DIRECTORY, 0)?;
+        match sys::try_lock_exclusive(&dir) {
+            Ok(true) => Ok(ProjectLock {
+                root: self,
+                file: dir,
+            }),
+            Ok(false) => Err(refused(Refused::LockUnavailable {
+                lock_path: self.path.clone(),
+            })),
+            // Some network volumes lock only files opened for writing.
+            Err(_) => self.lock_with_file(),
+        }
+    }
+
+    /// [`ProjectRoot::lock`] where the volume cannot lock a directory: on
+    /// `<root>/.flashtex/project.lock`, created if missing. Public for tests.
+    #[doc(hidden)]
+    pub fn lock_with_file(&self) -> Result<ProjectLock<'_>, SaveError> {
         let lock_path = ProjectPath::normalize(LOCK_FILE).expect("constant lock path");
         let dir = self.walk(&lock_path, true)?;
         let name = lock_path.file_name();
