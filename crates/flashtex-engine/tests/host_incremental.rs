@@ -2517,6 +2517,8 @@ fn an_export_and_a_reopen_have_an_edit_that_still_waits() {
         }
         if round == 0 {
             let waiting = export(&mut c, &mut id);
+            // (a new client: this one's view missed what came above)
+            c = Client::connect(&host.1).unwrap();
             view = settle(&mut c, &mut id);
             assert!(
                 waiting == export(&mut c, &mut id),
