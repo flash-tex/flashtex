@@ -32,6 +32,9 @@ final class ShellModel {
         /// Shown while the keyboard stays where it is: arrowing through the
         /// project tree or the outline (`SidebarTree.onBrowse`).
         var keepsKeyboard = false
+        /// What the fading highlight shows: where a jump went. The user's
+        /// own selection, put back, is news to nobody.
+        var highlight: NSRange? { restores ? nil : nsRange }
     }
 
     var documents: [RuntimeV1.Document] = [] {
