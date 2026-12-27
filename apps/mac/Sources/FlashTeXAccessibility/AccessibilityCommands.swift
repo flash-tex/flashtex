@@ -46,9 +46,13 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
             self.description = description; self.requires = requires; self.menuItem = menuItem
         }
 
-        /// One line for a help list: "Next diagnostic — ⌘⇧] (Navigate): …".
+        /// What the palette and the help window call it: the menu item's own
+        /// name, so that one command has one name on screen.
+        public var name: String { menuItem ?? title }
+
+        /// One line for a help list: "Next Problem — ⌘' (Navigate): …".
         public var helpLine: String {
-            "\(title) — \(shortcuts.joined(separator: " or ")) (\(menu)): \(description)"
+            "\(name) — \(shortcuts.joined(separator: " or ")) (\(menu)): \(description)"
                 + (requires.map { " Requires \($0)." } ?? "")
         }
     }
@@ -105,7 +109,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          requires: "a saved entry document (a project root)",
                          menuItem: "Show in Finder")
         case .compile:
-            return Entry(command: self, title: "Compile now", shortcuts: ["⌘B"], menu: "File / toolbar",
+            return Entry(command: self, title: "Compile now", shortcuts: ["⌘B"], menu: "File",
                          description: "Compiles the current buffers now (and restarts the engine after it stopped); with auto-compile on, edits also compile as they are typed.",
                          requires: "the engine running",
                          menuItem: "Compile")
@@ -250,21 +254,21 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Restores the editor font to the default 13 pt (the Settings font-size preference).",
                          menuItem: "Reset Editor Font Size")
         case .completion:
-            return Entry(command: self, title: "Completion popup", shortcuts: ["Esc", "⌃Space"], menu: "Editor",
+            return Entry(command: self, title: "Completion Popup", shortcuts: ["Esc", "⌃Space"], menu: "Editor",
                          description: "Lists supported commands, \\end{…} for open environments, labels, citation keys and document words for the token at the caret; the list never takes the keyboard from the editor.")
         case .completionList:
-            return Entry(command: self, title: "Completion list keys", shortcuts: ["↑", "↓", "Tab", "⇧Tab", "Page Up", "Page Down", "Home", "End", "Return"], menu: "Editor",
+            return Entry(command: self, title: "Completion List Keys", shortcuts: ["↑", "↓", "Tab", "⇧Tab", "Page Up", "Page Down", "Home", "End", "Return"], menu: "Editor",
                          description: "While the completion list is open: ↑/↓ choose the candidate (⇧Tab also moves up; wrapping; VoiceOver announces “n of m: candidate, kind, origin”), Page Up/Page Down move by a screenful of rows and Home/End go to the first/last row (never wrapping), Tab, Return or Enter inserts it over the typed token, Esc closes without inserting; typing narrows the list and any other caret move closes it.",
                          requires: "an open completion list")
         case .signatureHelp:
-            return Entry(command: self, title: "Signature help", shortcuts: ["⌘⇧Space"], menu: "Editor",
+            return Entry(command: self, title: "Signature Help", shortcuts: ["⌘⇧Space"], menu: "Editor",
                          description: "Shows the signature of the command whose argument the caret is in; also opens on `{`/`[` typed after a command name. `}`, Esc, or leaving the argument closes it.")
         case .toggleVimKeybindings:
             return Entry(command: self, title: "Toggle Vim keybindings", shortcuts: ["⌃⌘V"], menu: "View",
                          description: "Switches the source editor's modal Vim emulation (normal/insert/visual modes, motions, operators, text objects, registers, marks, `/` search and `:` commands) on or off; the same as the Settings switch. A Vim status line at the bottom of the editor pane shows -- NORMAL -- / -- INSERT -- / -- VISUAL -- and the `:` command line.",
                          menuItem: "Toggle Vim Keybindings")
         case .toggleComment:
-            return Entry(command: self, title: "Toggle comment", shortcuts: ["⌘/"], menu: "Editor",
+            return Entry(command: self, title: "Toggle Comment", shortcuts: ["⌘/"], menu: "Editor",
                          description: "Toggles a `% ` line comment on every line the selection touches: all commented lines are uncommented, otherwise the non-blank lines are commented; one undo step.")
         case .duplicateLine:
             return Entry(command: self, title: "Duplicate Line", shortcuts: ["⌥⇧↓"], menu: "Editor",
@@ -434,11 +438,11 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Opens the Accessibility Help window: focus order, what VoiceOver reads in each pane, and every command in this table.",
                          menuItem: "FlashTeX Accessibility Help")
         case .selectPreviewItemSource:
-            return Entry(command: self, title: "Go to the source of a preview item", shortcuts: ["Click preview text"], menu: "Preview",
+            return Entry(command: self, title: "Go to the Source of a Preview Item", shortcuts: ["Click preview text"], menu: "Preview",
                          description: "Puts the caret at the item's source in the editor; with VoiceOver, use the “Go to source” action on the item.",
                          requires: "a compile result")
         case .editorPreferences:
-            return Entry(command: self, title: "Settings window", shortcuts: ["⌘,"], menu: "FlashTeX",
+            return Entry(command: self, title: "Settings", shortcuts: ["⌘,"], menu: "FlashTeX",
                          description: "Opens the editor preferences (the system Settings item): font family and size, wrapping, tab width and indent style, appearance, auto-close braces, completion list, Restore Defaults; Tab walks the controls top to bottom, ⌘W closes and the editor keeps the keyboard.")
         case .checkForUpdates:
             return Entry(command: self, title: "Check for updates", shortcuts: ["FlashTeX > Check for Updates…"], menu: "FlashTeX",

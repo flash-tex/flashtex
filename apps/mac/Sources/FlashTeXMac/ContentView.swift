@@ -604,7 +604,7 @@ struct StatusBar: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .help("Errors, warnings and commands FlashTeX does not support yet. Click to show or hide the Problems panel (⌘⇧M)")
+                .help("Errors, warnings, and what the document uses that is not supported. Click to show or hide the Problems panel (⌘⇧M)")
                 .accessibilityHint("Shows or hides the Problems panel")
             }
         }

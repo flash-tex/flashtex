@@ -30,7 +30,7 @@ public struct AccessibleEditorModel: Equatable {
         public var severity: RuntimeV1.Severity
         public var message: String
         public var recovery: String?
-        /// The word spoken for the severity ("Not implemented" for a FlashTeX
+        /// The word spoken for the severity ("Not supported" for a FlashTeX
         /// gap, which the shell decides); nil speaks "Error" / "Warning".
         public var spokenSeverity: String?
         public init(nsRange: NSRange, severity: RuntimeV1.Severity, message: String, recovery: String?,

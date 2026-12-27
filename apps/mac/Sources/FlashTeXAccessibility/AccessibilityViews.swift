@@ -335,7 +335,7 @@ public struct DiagnosticRowAccessibility: Equatable {
     public static let noSourceHint = "No source mapping; listed only."
     public static let goToSourceAction = PreviewAccessibility.goToSourceAction
     /// Spoken in place of "Error"/"Warning" for a FlashTeX gap.
-    public static let gapWord = "Not implemented"
+    public static let gapWord = "Not supported"
 
     /// A grouped row (identical diagnostics folded into one row by the
     /// shell's `EditorDiagnostics.groups`): how many places share the
@@ -371,8 +371,8 @@ public struct DiagnosticRowAccessibility: Equatable {
     ///   - location: where a single-place row's diagnostic is ("main.tex
     ///     line 41"), spoken after the message so the line is never only in
     ///     the dimmed trailing text; ignored when `group` speaks its own.
-    ///   - gap: a FlashTeX gap (not implemented yet), which the visible row
-    ///     shows only as a grey puzzle piece: spoken as "Not implemented"
+    ///   - gap: something that is not supported, which the visible row
+    ///     shows only as a grey puzzle piece: spoken as "Not supported"
     ///     in place of the severity word.
     public init(_ diagnostic: RuntimeV1.Diagnostic, index: Int, total: Int, status: RuntimeV1.Status,
                 explanation: String? = nil, group: GroupInfo? = nil, location: String? = nil, gap: Bool = false) {
@@ -510,12 +510,12 @@ public struct AccessibilityHelpView: View {
         let term = search.trimmingCharacters(in: .whitespaces)
         var out: [(menu: String, shortcuts: [Shortcut])] = []
         for group in menus {
-            let menu = group.menu == "File / toolbar" ? "File" : group.menu
+            let menu = group.menu
             let found = group.entries.compactMap { e -> Shortcut? in
                 let keys = e.shortcuts.filter { !$0.contains(" > ") && !$0.hasPrefix("Click") }
                 guard !keys.isEmpty else { return nil }
-                guard term.isEmpty || ([e.title, menu] + keys).contains(where: { $0.localizedCaseInsensitiveContains(term) }) else { return nil }
-                return Shortcut(command: e.command, title: e.title, keys: keys)
+                guard term.isEmpty || ([e.name, e.title, menu] + keys).contains(where: { $0.localizedCaseInsensitiveContains(term) }) else { return nil }
+                return Shortcut(command: e.command, title: e.name, keys: keys)
             }
             guard !found.isEmpty else { continue }
             if let i = out.firstIndex(where: { $0.menu == menu }) { out[i].shortcuts += found } else { out.append((menu, found)) }

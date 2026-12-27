@@ -405,10 +405,10 @@ struct CommandPalette: View {
     }
 
     /// Sections and labels of every file in `outlines`; a row of another
-    /// file names it (`ch4.tex:17`), as citations name theirs.
+    /// file names it (`ch4.tex line 17`), as citations name theirs.
     static func outlineEntries(_ outlines: [ShellModel.SymbolOutline], activePath: String, scope: PaletteScope) -> [PaletteEntry] {
         var out: [PaletteEntry] = []
-        func place(_ path: String, _ line: Int) -> String { path == activePath ? "line \(line)" : "\(path):\(line)" }
+        func place(_ path: String, _ line: Int) -> String { PaletteResultsView.Row.place(path, line: line, inFront: activePath) }
         if scope == .all || scope == .sections {
             for o in outlines {
                 for item in o.items where item.kind == .section {
@@ -452,7 +452,7 @@ struct CommandPalette: View {
         }
         if scope == .all || scope == .commands {
             for row in CommandPaletteModel.all {
-                out.append(PaletteEntry(id: "cmd:\(row.entry.title)", title: row.entry.title,
+                out.append(PaletteEntry(id: "cmd:\(row.entry.title)", title: row.entry.name,
                                         context: row.entry.menu,
                                         payload: .command(row.id)))
             }
@@ -503,7 +503,7 @@ struct CommandPalette: View {
         case .command(let command):
             guard CommandPaletteModel.isRunnable(command) else {
                 let e = command.entry
-                model.navigationNote = "\(e.title) is a key inside the \(e.menu.lowercased()); see Help > FlashTeX Accessibility Help."
+                model.navigationNote = "\(e.name) is a key inside the \(e.menu.lowercased()); see Help > FlashTeX Accessibility Help."
                 dismiss(); return
             }
             dismiss()

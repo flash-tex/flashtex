@@ -3,7 +3,7 @@ import FlashTeXProtocol
 @testable import FlashTeXAccessibility
 
 /// A single-place diagnostics row speaks where it is after the message
-/// ("…, main.tex line 41") and a FlashTeX gap speaks "Not implemented"
+/// ("…, main.tex line 41") and a FlashTeX gap speaks "Not supported"
 /// instead of the severity word — what the visible row conveys only by the
 /// dimmed trailing text and the grey puzzle glyph (ux-diagnostics-panel-voiceover).
 final class DiagnosticRowLocationTests: XCTestCase {
@@ -36,9 +36,9 @@ final class DiagnosticRowLocationTests: XCTestCase {
     }
 
     func testGapSpeaksNotImplementedInsteadOfTheSeverity() {
-        XCTAssertEqual(DiagnosticRowAccessibility.gapWord, "Not implemented")
+        XCTAssertEqual(DiagnosticRowAccessibility.gapWord, "Not supported")
         let row = DiagnosticRowAccessibility(gap, index: 2, total: 3, status: .recovered, location: "main.tex line 4", gap: true)
-        XCTAssertEqual(row.label, "Diagnostic 3 of 3: Not implemented: \\mathbb is not supported in math mode, main.tex line 4")
+        XCTAssertEqual(row.label, "Diagnostic 3 of 3: Not supported: \\mathbb is not supported in math mode, main.tex line 4")
         XCTAssertEqual(row.value, "no provisional rendering; main.tex bytes 30 to 37")
         // The flag is the shell's decision; the same diagnostic without it speaks its severity.
         XCTAssertEqual(DiagnosticRowAccessibility(gap, index: 2, total: 3, status: .recovered, location: "main.tex line 4").label,

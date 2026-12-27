@@ -15,7 +15,7 @@ text says so.
 │ Outline     │ gutter │ source              │                        │
 │ Problems    │        │                     │                        │
 ├─────────────┴─────────────────────────────┴────────────────────────┤
-│ Problems panel (⌘⇧M): errors / warnings / not implemented           │
+│ Problems panel (⌘⇧M): errors / warnings / not supported             │
 ├──────────────────────────────────────────────────────────────────────┤
 │ status bar: § Introduction · 31 ms · Classic · 2 ⚠                   │
 └──────────────────────────────────────────────────────────────────────┘
@@ -280,7 +280,7 @@ without leaving the app, or open an existing `.tex` file.
   caret is not on a matchable command (user macros: *Go to definition*
   below).
 - **Gutter**: line numbers, a red or orange dot on lines with an error or
-  warning, a grey dot for "not implemented" gaps. Inline underlines mark the
+  warning, a grey dot for something that is not supported. Inline underlines mark the
   exact span (red dotted = error, orange = warning); hovering shows the
   message. After you edit, underlines that overlap the edit are dropped, never
   drawn under the wrong text.
