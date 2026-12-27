@@ -238,7 +238,7 @@ final class EngineV3PackagesTests: XCTestCase {
         let s = m.engineV3
         let state = m.projectPackages
         try await EngineV3TestHost.awaitReady(s)
-        try await waitUntil("the sheet", timeout: 60) { state.shown }
+        try await waitUntil("the banner", timeout: 60) { state.bannerShown }
         let row = try XCTUnwrap(m.engineV3Diagnostics.first { ProjectPackagesState.texMissingFile(in: $0.message) == "fxpkgtest.sty" },
                                 "\(m.engineV3Diagnostics.map(\.message))")
         // DiagnosticsListView's condition for the row's "Create fxpkgtest.sty" and "Fetch fxpkgtest…".
@@ -269,6 +269,47 @@ final class EngineV3PackagesTests: XCTestCase {
         XCTAssertEqual(s.pageCount, 1)
         let copy = try XCTUnwrap(s.projectCopy)
         XCTAssertTrue(try String(contentsOf: copy.appendingPathComponent("fxpkgtest.sty"), encoding: .utf8).contains("\\fxmarker"))
+    }
+
+    /// The banner names the file pdfLaTeX says is missing. `missing` is what
+    /// pdfTeX 1.40.29 of TeX Live 2026 wrote to the log for the same document
+    /// (`! LaTeX Error: File `…' not found.`, its line breaks taken out);
+    /// `offered` is nil where that file is no package or class to fetch.
+    func testTheMissingFileIsTheOnePdfLaTeXReports() async throws {
+        try EngineV3TestHost.require()
+        let long = "fxaverylongpackagenamethatmakesthewholelinewraparoundatseventynine"
+        let cases: [(preamble: String, body: String, missing: String, offered: String?)] = [
+            ("\\documentclass{article}\\usepackage{fxmissing}", "x", "fxmissing.sty", "fxmissing"),
+            ("\\documentclass{article}\\usepackage{amsmath,fxone,fxtwo}", "x", "fxone.sty", "fxone"), // TeX stops at the first
+            ("\\documentclass{article}\\usepackage[a=b]{fx-opt_x.y}", "x", "fx-opt_x.y.sty", "fx-opt_x.y"),
+            ("\\documentclass{article}\\usepackage{localpkg}", "x", "fxinner.sty", "fxinner"), // what a found package loads
+            ("\\documentclass{fxthesis}", "x", "fxthesis.cls", "fxthesis"),
+            ("\\documentclass{article}\\usepackage{\(long)}", "x", "\(long).sty", long), // broken over two lines in the log
+            ("\\documentclass{article}\\usepackage{sub/fxdir}", "x", "sub/fxdir.sty", nil),
+            ("\\documentclass{article}", "\\input{fxchapter}x", "fxchapter.tex", nil),
+        ]
+        for c in cases {
+            let root = try dir("oracle")
+            try write("\\ProvidesPackage{localpkg}\n\\RequirePackage{fxinner}\n", to: root.appendingPathComponent("localpkg.sty"))
+            let main = root.appendingPathComponent("main.tex")
+            try write("\(c.preamble)\n\\begin{document}\n\(c.body)\n\\end{document}\n", to: main)
+            files.append(main)
+            let m = ShellModel()
+            defer { m.engineV3.stop() }
+            m.projectPackages.offlineResolver = { _, names, _ in .success(Self.reply(packages: names.map(Self.notCached))) }
+            XCTAssertEqual(m.openTex(at: main, dirty: .discard), .opened)
+            m.engineV3Enabled = true
+            try await EngineV3TestHost.awaitReady(m.engineV3)
+            try await waitUntil("\(c.missing) in Problems") { !m.engineV3Diagnostics.isEmpty }
+            XCTAssertEqual(m.engineV3Diagnostics.compactMap { ProjectPackagesState.texMissingFile(in: $0.message) }, [c.missing])
+            if let offered = c.offered {
+                try await waitUntil("the banner for \(c.missing)", timeout: 10) { m.projectPackages.bannerShown }
+                XCTAssertEqual(m.projectPackages.offers.map(\.name), [offered])
+            } else {
+                try await Task.sleep(nanoseconds: 200_000_000)
+                XCTAssertFalse(m.projectPackages.bannerShown, c.missing)
+            }
+        }
     }
 
     /// The REAL helper, end to end: flashtex.toml is read by it, the pins
@@ -308,7 +349,7 @@ final class EngineV3PackagesTests: XCTestCase {
         XCTAssertEqual(state.engineV3Preparations, 1)
         XCTAssertEqual(state.engineV3Failures, 0, state.status)
         XCTAssertEqual(state.engineV3Documents().map(\.path), ["packages/mylib/mylib.sty"])
-        try await waitUntil("the pin's offer", timeout: 10) { state.shown }
+        try await waitUntil("the pin's offer", timeout: 10) { state.bannerShown }
         XCTAssertEqual(state.offers.map(\.name), ["lipsum"])
         XCTAssertFalse(state.offers[0].lookedUp, "the source was not asked")
         XCTAssertTrue(state.unavailable.isEmpty, "a request to the missing archive would have made it unavailable: \(state.unavailable)")
@@ -494,14 +535,14 @@ final class EngineV3PackagesTests: XCTestCase {
             return .success(Self.reply(packages: p))
         }
         state.noteCompileResult(diagnostics: [Self.texMissing("myprivateclass.cls"), Self.texMissing("mytypo.sty")])
-        try await waitUntil("the sheet", timeout: 5) { state.shown }
+        try await waitUntil("the banner", timeout: 5) { state.bannerShown }
         XCTAssertEqual(offline, [["myprivateclass", "mytypo"]])
         XCTAssertTrue(online.isEmpty, "nothing left the machine: \(online)")
         XCTAssertEqual(state.offers.map(\.name), ["myprivateclass", "mytypo"])
         XCTAssertTrue(state.offers.allSatisfy { !$0.lookedUp && $0.version == nil })
         XCTAssertEqual(state.offers[0].sourceLabel, "CTAN")
         // The same compile result again: not asked again.
-        state.noteCompileResult(diagnostics: [Self.texMissing("mytypo.sty")])
+        state.noteCompileResult(diagnostics: [Self.texMissing("myprivateclass.cls"), Self.texMissing("mytypo.sty")])
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertTrue(online.isEmpty)
 
