@@ -68,6 +68,7 @@ final class SourceEditorViewTests: XCTestCase {
                 documentID: model.editorDocumentIdentity, // as ContentView
                 marks: model.editorMarks,
                 onCaretChange: { model.caretUTF16 = $0 },
+                documentIdentity: model.editorDocumentIdentity, // as ContentView
                 onSelectionChange: { model.caretLengthUTF16 = $0.length },
                 onEditApplied: { edit, text in
                     probe.editApplied.append((edit, text))
