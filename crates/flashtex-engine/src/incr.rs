@@ -10194,6 +10194,7 @@ impl Session {
         // one goes on from `P2` at once and compares when its run is
         // complete (`compare_owed`), after the edited page instead of
         // before it (REVALIDATE.md §10).
+        let p0 = r;
         let (r, probe, trusted) = match probe {
             Some(pr) if arm.is_none() && self.trusts(&pr, &fixed) => {
                 let p2 = pr.p2;
@@ -10212,7 +10213,8 @@ impl Session {
             probe => (r, probe, false),
         };
         if let Some(from) = self.held_from.take() {
-            if from != r {
+            // (from `P0`, it may well go on from a later `P2`)
+            if from != r && from != p0 {
                 let why = format!("the typed edit's pass at {r}, not {from}");
                 return self.cold(t0, stop_at, Some(why));
             }
