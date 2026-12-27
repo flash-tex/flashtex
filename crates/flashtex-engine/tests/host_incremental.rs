@@ -2030,19 +2030,24 @@ fn a_run_that_cannot_converge_stops_at_the_page_typed_on() {
         return;
     }
     // (off: every edit restarts where LaTeX took the chapter's length)
-    type_paragraphs("off");
-    type_paragraphs("on");
+    type_paragraphs("off", 0);
+    // (the page the client asks for: the one typed on, or one near it, as
+    // where the app's preview shows the end of the page before or is
+    // scrolled on)
+    for ahead in [0, -1, 1, 3] {
+        type_paragraphs("on", ahead);
+    }
 }
 
-fn type_paragraphs(revalidate: &str) {
-    let base = common::fresh_dir(&format!("flashtex-host-vain-{revalidate}"));
+fn type_paragraphs(revalidate: &str, ahead: i32) {
+    let base = common::fresh_dir(&format!("flashtex-host-vain-{revalidate}{ahead}"));
     let _ = std::fs::remove_dir_all(&base);
     let (proj, out) = (base.join("proj"), base.join("out"));
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(&out).unwrap();
     write_book(&proj, 3);
     let host = start_host_env(
-        &format!("va{revalidate}"),
+        &format!("va{revalidate}{ahead}"),
         &[("FLASHTEX_REVALIDATE", revalidate)],
     );
     let mut c = Client::connect(&host.1).unwrap();
@@ -2064,7 +2069,7 @@ fn type_paragraphs(revalidate: &str) {
         .expect("a paragraph on the page");
     let request = |k: i64| {
         let mut r = req(10 + k, &proj, &out, "main.tex");
-        r.viewport = Some(page);
+        r.viewport = Some((page as i32 + ahead) as u32);
         r.edits = vec![Edit {
             path: "ch2.tex".into(),
             offset: at,
@@ -2103,7 +2108,7 @@ fn type_paragraphs(revalidate: &str) {
     let stopped = &runs[2..KEYS as usize - 1];
     assert!(
         stopped.iter().all(|&(on, after)| on == 1 && after <= 1),
-        "revalidation {revalidate}: (times the page typed on was sent, pages typeset after it): {runs:?}"
+        "revalidation {revalidate}, asked for page {ahead:+}: (times the page typed on was sent, pages typeset after it): {runs:?}"
     );
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
