@@ -3185,11 +3185,18 @@ impl Arena {
     /// `font_info` past the fonts (3.4 MB), on every format load. The host's
     /// idle trim calls it, on the engine thread. The bytes given back.
     pub fn release_zero_pages(&mut self) -> usize {
+        self.release_zero_pages_unless(&|| false).unwrap_or(0)
+    }
+
+    /// [`Arena::release_zero_pages`], looking every 1 MB of the space
+    /// whether to `stop`: `None` if it did (the pages given back so far are,
+    /// and another call goes on to the rest).
+    pub fn release_zero_pages_unless(&mut self, stop: &dyn Fn() -> bool) -> Option<usize> {
         let page = os::page_size();
         self.materialize();
         let c = self.core();
         if page < CHUNK_BYTES || !page.is_multiple_of(CHUNK_BYTES) {
-            return 0;
+            return Some(0);
         }
         let per = page / CHUNK_BYTES;
         // whole pages of the space only
@@ -3197,7 +3204,7 @@ impl Arena {
         let lo = base.next_multiple_of(page);
         let hi = (base + c.bytes) / page * page;
         if hi <= lo {
-            return 0;
+            return Some(0);
         }
         // address `a` of the space as a pointer, from the mapping's own
         // pointer, not an integer (strict provenance, as `chunk_ptr`)
@@ -3207,7 +3214,7 @@ impl Arena {
         // Only resident pages are read: reading one given back earlier (or
         // never written) would bring a page in again.
         let Some(res) = crate::memstat::resident_pages(at(lo) as *const u8, hi - lo) else {
-            return 0;
+            return Some(0);
         };
         let zero = |pg: usize| -> bool {
             let c0 = first_chunk + pg * per;
@@ -3220,14 +3227,23 @@ impl Arena {
             w.iter().all(|&x| x == 0)
         };
         let mut given = 0;
+        let every = ((1 << 20) / page).max(1);
+        let mut look = 0;
         let mut pg = 0;
         while pg < npages {
+            if pg >= look {
+                if stop() {
+                    ZERO_RELEASED.fetch_add(given as u64, std::sync::atomic::Ordering::Relaxed);
+                    return None;
+                }
+                look = pg + every;
+            }
             if !zero(pg) {
                 pg += 1;
                 continue;
             }
             let start = pg;
-            while pg < npages && zero(pg) {
+            while pg < npages && pg < look && zero(pg) {
                 pg += 1;
             }
             let (p, len) = (at(lo + start * page), (pg - start) * page);
@@ -3239,7 +3255,7 @@ impl Arena {
             }
         }
         ZERO_RELEASED.fetch_add(given as u64, std::sync::atomic::Ordering::Relaxed);
-        given
+        Some(given)
     }
 
     /// Put a persisted space's pages into this fresh arena (no checkpoints)
@@ -5271,7 +5287,21 @@ mod tests {
         let before = arr.to_vec();
         let page = os::page_size();
         let r0 = crate::memstat::resident(arr.as_ptr() as *const u8, words * 8);
-        let given = a.release_zero_pages();
+        // (told to stop once a part is given back: the rest goes at the next
+        // call)
+        let held = || crate::memstat::resident(arr.as_ptr() as *const u8, words * 8);
+        let stopped = a.release_zero_pages_unless(&|| held() < r0);
+        let r01 = held();
+        // (not read in between: a read brings a page back in)
+        let rest = a.release_zero_pages();
+        let given = match (r0, r01) {
+            (Some(x), Some(y)) if cfg!(unix) && !cfg!(miri) => {
+                assert_eq!(stopped, None, "it stopped");
+                assert!(y < x && rest > 0, "a part first: {x} -> {y}, then {rest}");
+                x - y + rest
+            }
+            _ => stopped.unwrap_or(0) + rest,
+        };
         let r1 = crate::memstat::resident(arr.as_ptr() as *const u8, words * 8);
         // (Miri cannot say which pages are resident, `mincore`: nothing is
         // given back there, and the rest is checked all the same)
