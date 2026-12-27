@@ -33,6 +33,8 @@
 
 pub mod arena;
 #[cfg(not(feature = "tex82"))]
+pub mod argcopy;
+#[cfg(not(feature = "tex82"))]
 pub mod auxread;
 #[cfg(all(feature = "bibtex", not(feature = "tex82")))]
 pub mod bibtex;

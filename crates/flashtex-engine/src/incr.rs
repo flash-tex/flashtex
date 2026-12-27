@@ -914,6 +914,16 @@ pub type Preempt = std::rc::Rc<dyn Fn(usize, usize) -> bool>;
 /// (`Session::set_painted`).
 pub type Painted = std::rc::Rc<dyn Fn() -> usize>;
 
+/// The user is typing (`Session::set_next_key`).
+pub struct NextKey {
+    /// The next key is not likely before this,
+    pub soonest: Instant,
+    /// nor after this.
+    pub latest: Instant,
+    /// The user has gone elsewhere since.
+    pub gone: Box<dyn Fn() -> bool>,
+}
+
 /// A pass begins whose pages are provisional (`Session::set_on_provisional`).
 /// `Some(n)`: so are the pages from `n` on that it does not typeset, which
 /// come before it and lack an edit it left for later (`Session::hold_back`).
@@ -5949,6 +5959,10 @@ pub struct Session {
     cancel: Option<Preempt>,
     /// `set_painted`.
     painted: Option<Painted>,
+    /// `set_next_key`.
+    next_key: Option<NextKey>,
+    /// How long the jump and the document's end take: the longest lately.
+    end_takes: std::time::Duration,
     /// `set_protect_edit` (default on).
     protect_edit: bool,
     /// The pages before the restart point from which a key's run went
@@ -6295,6 +6309,8 @@ impl Session {
             preempt: None,
             cancel: None,
             painted: None,
+            next_key: None,
+            end_takes: std::time::Duration::from_millis(30),
             protect_edit: true,
             vain_from: None,
             focus: None,
@@ -7515,6 +7531,30 @@ impl Session {
     /// hosted M1 at Infinite Descent x2's late page, lane TYPING-50MS).
     pub fn set_painted(&mut self, p: Option<Painted>) {
         self.painted = p;
+    }
+
+    /// The user is typing: a run that converged after the edited page, and
+    /// would not be over by the next key (`end_takes`), waits for that key
+    /// first. No key can stop the rest for milliseconds, and the key makes it
+    /// void (the jump, the document's end with the PDF's: 26 of 144 keys at a
+    /// usual pace waited 8 ms on average, inf-speed's six places in the app,
+    /// 2026-12-27). A run that would be over goes on: the key after a whole
+    /// run costs some 15 M instructions less.
+    pub fn set_next_key(&mut self, k: Option<NextKey>) {
+        self.next_key = k;
+    }
+
+    /// `set_next_key`'s wait, if this run is to make one. Whether newer work
+    /// waits (`stop`).
+    fn wait_for_key(&mut self, stop: &mut dyn FnMut() -> bool) -> bool {
+        match &self.next_key {
+            Some(k) if Instant::now() + self.end_takes > k.soonest => {
+                // (one slow end is forgotten after some keys)
+                self.end_takes = self.end_takes * 15 / 16;
+                crate::checkpoint::wait_for_hint(k.latest, &k.gone, stop)
+            }
+            _ => stop(),
+        }
     }
 
     /// The client cancelled the compile (`c(pass, pages)` says so): a run
@@ -12786,6 +12826,7 @@ impl Session {
         // compile settles or abandons it).
         let mut obs = obs;
         let mut adopt = None;
+        let mut goes_on = None;
         if let Some((_, old)) = obs.converged {
             let g = self.g.as_mut().unwrap();
             // (newer work stops it only where it may stop the run at a
@@ -12800,7 +12841,17 @@ impl Session {
                 // there too: the jump itself cannot be stopped, and takes
                 // milliseconds on a long document, which the next keystroke
                 // waited; lane T7-LAST12)
-                Some(a) if !stop() => adopt = Some(a),
+                // (while the user types, it waits for the next key first)
+                Some(a)
+                    if !(if obs.first_incremental {
+                        self.wait_for_key(&mut stop)
+                    } else {
+                        stop()
+                    }) =>
+                {
+                    adopt = Some(a);
+                    goes_on = Some(Instant::now());
+                }
                 _ => {
                     obs.converged = None;
                     obs.preempted = true;
@@ -13361,6 +13412,9 @@ impl Session {
                 .take()
                 .and_then(|o| o.into_any().downcast::<Obs>().ok())
                 .ok_or("the run lost its observer")?;
+            if let Some(t) = goes_on.filter(|_| st != STOPPED) {
+                self.end_takes = t.elapsed().max(self.end_takes * 15 / 16);
+            }
             if st == STOPPED {
                 // preempted: `finish` completes it (`after_run` with this
                 // observer), or the next compile settles it

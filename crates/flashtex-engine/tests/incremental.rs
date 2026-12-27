@@ -9669,6 +9669,55 @@ fn a_key_does_not_wait_for_the_comparison_after_the_run() {
     }
 }
 
+/// While the user types, a run that has typeset its page and converged goes
+/// on to the jump and the document's end, which no key can stop, only if it
+/// will be over by the next key; else it waits for that key, which then
+/// finds it stopped. The compile after the last key equals a scratch run.
+#[test]
+fn a_run_that_would_not_be_over_by_the_next_key_waits_for_it() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("next-key");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = |typed: usize| -> String {
+        let mut t = String::from("\\documentclass{article}\n\\begin{document}\n");
+        for i in 0..80 {
+            t += &format!(
+                "Paragraph {i} with{} a few words, and enough of them to fill some lines of \
+                 the page, so that the document ships several pages and the run after a key \
+                 converges long before its end.\n\n",
+                "x".repeat(if i == 20 { typed } else { 0 })
+            );
+        }
+        t + "\\end{document}\n"
+    };
+    std::fs::write(dir.join("doc.tex"), text(0)).unwrap();
+    let mut h = Host::start(&e, &dir);
+    let reference = dir.with_extension("ref");
+    for _ in 0..3 {
+        copy_dir(&dir, &reference);
+        let r = h.cmd("compile");
+        check_against(&e, &dir, &reference, &r, "settle");
+    }
+    copy_dir(&dir, &reference);
+    for (typed, due, stops) in [(1, 60_000, "false"), (2, 0, "true"), (3, 0, "true")] {
+        std::fs::write(dir.join("doc.tex"), text(typed)).unwrap();
+        let r = h.cmd(&format!("compile-key-due {due}"));
+        assert_eq!(
+            field(&r, "preempted"),
+            stops,
+            "the next key in {due} ms: {r}"
+        );
+    }
+    std::fs::write(dir.join("doc.tex"), text(4)).unwrap();
+    std::fs::copy(dir.join("doc.tex"), reference.join("doc.tex")).unwrap();
+    let r = h.cmd("compile");
+    check_against(&e, &dir, &reference, &r, "the last key");
+}
+
 /// READ-REVALIDATE's comparison after the run and AUX-SHIFT: a page added
 /// after the window keeps its checkpoints, and the second pass puts the new
 /// page count into their states. The comparison refuses such a state, so
