@@ -540,7 +540,7 @@ final class BridgeRecoveryTests: XCTestCase {
         let outcome = await model.approveBridgeProposal(proposal, latex: proposal.latex)
         XCTAssertEqual(outcome, .refused("ledger"))
         XCTAssertNil(model.pendingEdit, "nothing is applied while the durable store is unusable")
-        XCTAssertTrue(model.captureNote?.contains("Edit ledger unusable") == true, model.captureNote ?? "")
+        XCTAssertTrue(model.captureNote?.contains("nothing inserted") == true, model.captureNote ?? "")
         XCTAssertEqual(try Data(contentsOf: record), Data("{not json".utf8), "a broken store is never overwritten")
         model.detachBridge()
 
@@ -603,7 +603,7 @@ final class BridgeRecoveryTests: XCTestCase {
         // Bridge-side error that is not a missing/conflicting record, and a garbage reply (no answer
         // within the deadline): transactions untouched, evidence kept, retry offered.
         XCTAssertTrue(bridge.reconciliationIncomplete)
-        XCTAssertTrue(model.captureNote?.contains("Reconciliation incomplete") == true, model.captureNote ?? "")
+        XCTAssertTrue(model.captureNote?.contains("still unconfirmed") == true, model.captureNote ?? "")
         let st = try await bridge.ledger!.status()
         XCTAssertEqual(st.pendingReceipts.count, 3, "no transaction was confirmed or dropped")
         for tx in st.pendingReceipts { XCTAssertNotNil(tx.documentBefore, "snapshot retained for \(tx.edit.captureId)") }
@@ -1297,7 +1297,7 @@ final class BridgeRecoveryTests: XCTestCase {
             XCTAssertEqual(uncertain.state, .uncertain, uncertain.note)
             XCTAssertTrue(uncertain.note.contains("resubmit with the same capture ID"), uncertain.note)
             XCTAssertEqual(model.bridgeCaptures.last?.state, .uncertain, "visible to the shell")
-            XCTAssertTrue(model.captureNote?.contains("Capture submit failed") == true, model.captureNote ?? "")
+            XCTAssertTrue(model.captureNote?.contains("could not be added") == true, model.captureNote ?? "")
             try await waitForRelaunch(bridge, .bridge, count: 1)
             XCTAssertEqual(model.bridgeDestination, pinned, "destination restored: the resubmission binds to the same target")
             XCTAssertEqual(bridge.capture("fixture-capture-1")?.state, .uncertain, "the relaunch does not guess")
