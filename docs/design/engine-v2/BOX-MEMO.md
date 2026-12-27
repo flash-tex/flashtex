@@ -3203,11 +3203,13 @@ A replay needs the same `selector` and `history`, and the same place in the outp
 `term_offset`), or, where the text begins with a new line, any place but the first. The notes for the host
 (`crate::diag`) are given again too, with their places in the terminal's text moved and the source positions
 of a box's first and last characters by file and line (§19.4). Refused as before: an error, a command run,
-a span in a token list, a report on the span's first line (the key holds that line only from the span on),
+a report in a token list's span (its trace shows the levels below; what makes no
+note, as TikZ's "Missing character: There is no ; in font nullfont!", is kept), a report on the span's first line (the key holds that line only from the span on),
 and one whose trace names a macro defined in the project (its place may move).
 
 Tests: `a_table_whose_cells_assign_a_million_times_is_replayed` (tests/boxmemo.rs),
-`a_table_put_back_prints_its_box_reports_again` (tests/host_incremental.rs).
+`a_table_put_back_prints_its_box_reports_again` and
+`a_macros_picture_put_back_reports_its_missing_character_again` (tests/host_incremental.rs).
 
 ## 33. A macro's picture has the place of its call (2026-12-27)
 
@@ -3252,3 +3254,14 @@ Tests: `a_picture_that_reads_a_data_file_is_keyed_by_what_it_holds`,
 `a_picture_with_a_link_target_is_replayed_until_a_page_has_the_name` (tests/boxmemo.rs),
 `a_picture_that_reads_data_is_put_back_while_the_data_stays` and
 `a_figure_whose_picture_prints_is_drawn_again_once_the_stream_is_a_file` (tests/host_incremental.rs).
+
+## 35. Pictures whose text is scanned again (2026-12-27)
+
+TikZ's `babel` library reads each node's text with `\scantokens`, which a recording refused. A span may
+now run it: the pseudo file is made and closed inside the span, `\everyeof`, `\newlinechar` and the
+category codes are in every key (K2), and its lines' text comes from tokens the key holds. What is left of
+it is the buffer's `last` and high mark, which `SpanEnd` keeps. The nodes made there have SyncTeX tag 0.
+Refused still: `\inputlineno` in it (`LineShift`), and `\tracingscantokens`. A macro's own recording runs
+none.
+
+Test: `a_picture_that_scans_its_text_again_is_replayed` (tests/boxmemo.rs).

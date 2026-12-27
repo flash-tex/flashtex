@@ -10519,7 +10519,7 @@ impl Globals {
             Some((s.line0, s.toks.is_some()))
         })??;
         // (a token list's: the notes show the levels below it)
-        if toks {
+        if toks && !crate::diag::notes_from(n0).is_empty() {
             return None;
         }
         let log = self.log_file.written(l0, l1)?;
