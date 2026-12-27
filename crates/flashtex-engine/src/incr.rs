@@ -4019,15 +4019,35 @@ fn is_scratch(j: &ReadLog, path: &str) -> bool {
             .any(|p| undotted(p) == name && j.scratch(p))
 }
 
+/// The last bytes of a few paths, to pass over most of a book's thousands of
+/// reads (fonts, chapters) without hashing them: `undotted` and
+/// `system::out_key` change only what is before a path's last byte.
+struct LastBytes([bool; 256]);
+
+impl LastBytes {
+    fn of<'a>(paths: impl Iterator<Item = &'a String>) -> LastBytes {
+        let mut t = [false; 256];
+        for b in paths.filter_map(|p| p.as_bytes().last()) {
+            t[*b as usize] = true;
+        }
+        LastBytes(t)
+    }
+
+    fn may_have(&self, path: &str) -> bool {
+        path.as_bytes().last().is_none_or(|b| self.0[*b as usize])
+    }
+}
+
 /// The files a run read and has opened for output since (the `.aux` it
 /// reads at `\begin{document}` and rewrites): an unfinished run's version
 /// of them is its own partial output.
 fn own_outputs(j: &ReadLog) -> Vec<String> {
     let outs: std::collections::HashSet<&str> = j.outputs.iter().map(|p| undotted(p)).collect();
+    let ends = LastBytes::of(j.outputs.iter());
     let mut v: Vec<String> = j
         .files
         .iter()
-        .filter(|f| !f.written_before && outs.contains(undotted(&f.path)))
+        .filter(|f| !f.written_before && ends.may_have(&f.path) && outs.contains(undotted(&f.path)))
         .map(|f| f.path.clone())
         .collect();
     v.sort();
@@ -5852,13 +5872,31 @@ fn truncate_journal(
     out.dirs = j
         .dirs
         .iter()
-        .map(|(d, _)| {
-            let s = checked.iter().find(|(x, _)| x == d).map(|(_, s)| *s);
-            (d.clone(), s.unwrap_or_default())
+        .enumerate()
+        .map(|(i, (d, _))| {
+            // (the check went through the same list: mostly the same place)
+            let at = checked.get(i).filter(|(x, _)| x == d);
+            let s = at.or_else(|| checked.iter().find(|(x, _)| x == d));
+            (d.clone(), s.map(|(_, s)| *s).unwrap_or_default())
         })
         .collect();
     out
 }
+
+/// The last look at every file the journal lists (`Session::changes`), for
+/// the next one to ask only about what changed since (`fswatch::Asked`).
+struct FilesAsked {
+    asked: crate::fswatch::Asked,
+    /// The files it was about, less those S₀'s key covered (`key_cover`).
+    files: std::sync::Arc<Vec<std::sync::Arc<system::FileRead>>>,
+    cover: (usize, Vec<String>),
+    /// Those not as the journal had them, by index: asked about every time.
+    stale: Vec<usize>,
+}
+
+/// So many files newer than the last look at them all (`FilesAsked`) ask
+/// for another.
+const FILES_ASKED_NEW: usize = 512;
 
 /// One document's resident engine with L2-L4.
 pub struct Session {
@@ -6078,6 +6116,9 @@ pub struct Session {
     /// the check that started the current pass (`dirs_checked`, which
     /// `truncate_journal` gives the run's journal).
     dirs_seen: Vec<(String, StatSig)>,
+    /// What taking `dirs_seen` asked, where `lookup_dirs` were as recorded.
+    dirs_asked: Option<crate::fswatch::Asked>,
+    files_asked: Option<FilesAsked>,
     dirs_checked: Vec<(String, StatSig)>,
     /// What S₀'s key covers of the journal: the files read before S₀,
     /// less the input files open there.
@@ -6304,6 +6345,8 @@ impl Session {
             changed_lookup_last: None,
             line_shifts: vec![],
             dirs_seen: vec![],
+            dirs_asked: None,
+            files_asked: None,
             dirs_checked: vec![],
             key_cover: (0, vec![]),
             baseline: vec![],
@@ -10287,14 +10330,32 @@ impl Session {
         // (A file the run writes and reads back over and over is looked at
         // once: within the racy window each look is a `stat`.)
         let mut written: HashMap<&str, Option<StatSig>> = HashMap::new();
+        let cover = (key_files, key_open);
+        let held = self
+            .files_asked
+            .take()
+            .filter(|h| h.cover == cover && h.asked.holds());
+        let recording = held.is_none().then(crate::fswatch::record);
+        let (key_files, key_open) = &cover;
+        let mut asks = 0;
         let stale: Vec<usize> = j
             .files
             .iter()
             .enumerate()
             // S₀'s key checked the files read before it, except those still
             // open there (only their prefix is keyed).
-            .filter(|(i, f)| *i >= key_files || key_open.contains(&f.path))
-            .filter(|(_, f)| {
+            .filter(|(i, f)| i >= key_files || key_open.contains(&f.path))
+            .filter(|(i, f)| {
+                let as_it_was = held.as_ref().is_some_and(|h| {
+                    h.files
+                        .get(*i)
+                        .is_some_and(|g| std::sync::Arc::ptr_eq(g, f))
+                        && h.stale.binary_search(i).is_err()
+                });
+                if as_it_was {
+                    return false;
+                }
+                asks += 1;
                 let sig = || crate::fswatch::sig(&f.path);
                 let now = match f.written_before {
                     true => *written.entry(f.path.as_str()).or_insert_with(sig),
@@ -10304,6 +10365,15 @@ impl Session {
             })
             .map(|(i, _)| i)
             .collect();
+        self.files_asked = match recording {
+            Some(r) => r.finish().map(|asked| FilesAsked {
+                asked,
+                files: j.files.clone(),
+                cover,
+                stale: stale.clone(),
+            }),
+            None => held.filter(|_| asks < FILES_ASKED_NEW),
+        };
         let mut own: HashMap<String, bool> = HashMap::new();
         for &i in &stale {
             let p = &j.files[i].path;
@@ -10418,16 +10488,36 @@ impl Session {
         let mut bad = None;
         let mut bad_last = None;
         // (before the lookups below: an answer is never older than these)
-        let seen: Vec<(String, StatSig)> = j
-            .dirs
-            .iter()
-            .map(|(d, _)| (d.clone(), system::dep_sig(d).unwrap_or_default()))
-            .collect();
-        let dirs_same = !self.lookup_dirs.is_empty()
-            && self
-                .lookup_dirs
+        // (what `dirs_seen` holds, where nothing it was taken from changed
+        // since and it is still about these directories)
+        let same_dirs = |seen: &[(String, StatSig)]| {
+            seen.len() == j.dirs.len()
+                && seen.iter().zip(&j.dirs).all(|(s, d)| s.0 == d.0)
+                && self.lookup_dirs.len() <= seen.len()
+                && self.lookup_dirs.iter().zip(seen).all(|(l, s)| l == s)
+        };
+        let dirs_held = self
+            .dirs_asked
+            .take()
+            .filter(|a| same_dirs(&self.dirs_seen) && a.holds());
+        let (seen, dirs_same) = if dirs_held.is_some() {
+            self.dirs_asked = dirs_held;
+            (std::mem::take(&mut self.dirs_seen), true)
+        } else {
+            let recording = crate::fswatch::record();
+            let seen: Vec<(String, StatSig)> = j
+                .dirs
                 .iter()
-                .all(|(d, s)| system::dep_sig(d).as_ref() == Some(s));
+                .map(|(d, _)| (d.clone(), system::dep_sig(d).unwrap_or_default()))
+                .collect();
+            let same = !self.lookup_dirs.is_empty()
+                && self
+                    .lookup_dirs
+                    .iter()
+                    .all(|(d, s)| system::dep_sig(d).as_ref() == Some(s));
+            self.dirs_asked = recording.finish().filter(|a| same && !a.racy);
+            (seen, same)
+        };
         if !dirs_same && std::env::var_os("FLASHTEX_FSWATCH_DEBUG").is_some() {
             for (d, s) in &self.lookup_dirs {
                 let n = system::dep_sig(d);
@@ -10552,7 +10642,8 @@ impl Session {
             .iter()
             .map(|o| (system::out_key(o), false))
             .collect();
-        for f in j.files.iter() {
+        let ends = LastBytes::of(j.outputs[..n].iter());
+        for f in j.files.iter().filter(|f| ends.may_have(&f.path)) {
             if let Some(r) = read.get_mut(&*system::out_key_of(&f.path)) {
                 *r = true;
             }
