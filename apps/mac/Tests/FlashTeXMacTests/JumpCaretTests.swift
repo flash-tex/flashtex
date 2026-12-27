@@ -137,6 +137,8 @@ final class JumpCaretTests: XCTestCase {
             XCTAssertNotEqual(model.selection?.token, token, "the click on \(c.on) jumped")
             try await pause()
             XCTAssertEqual(tv.selectedRange().length, 0, "\(c.on)[\(c.letter)]: nothing is selected")
+            let before = (tv.string as NSString).substring(to: tv.selectedRange().location).components(separatedBy: "\n")
+            XCTAssertEqual(model.navigationNote, "main.tex:\(before.count):\(before.last!.count + 1)", "\(c.on)[\(c.letter)]: the status bar says where the caret is")
             let typed = try await type()
             XCTAssertEqual(typed, Self.text.replacingOccurrences(of: bare, with: c.lands.replacingOccurrences(of: "|", with: "Z")),
                            "a click \(c.side) across \(c.on)[\(c.letter)]")
@@ -235,6 +237,7 @@ final class JumpCaretTests: XCTestCase {
         let jumps: [(String, String, () -> Void)] = [
             ("a problem", "beta", { self.model.navigate(to: .init(path: "main.tex", startByte: beta, endByte: beta + 4)) }),
             ("an outline row", "\\section", { self.model.reveal(outlineItem: self.model.outline.first { $0.title == "Quartz" }!) }),
+            ("Go to Symbol", "\\section", { self.model.goToSymbol(.init(path: "main.tex", item: self.model.outline.first { $0.title == "Quartz" }!, score: 0)) }),
             ("Go to Line", "Alpha", { self.model.editorNavigation.goToLineInput = "5"; _ = self.model.applyGoToLine() }),
             ("Go to Definition", "\\newcommand", { self.model.goToDefinition(ofCommand: "hello") }),
             ("Go to Matching", "\\label", { caret("\\ref"); self.model.goToMatching() }),
@@ -243,6 +246,7 @@ final class JumpCaretTests: XCTestCase {
             let token = model.selection?.token
             jump()
             XCTAssertNotEqual(model.selection?.token, token, name)
+            XCTAssertNotNil(model.selection?.highlight, "\(name) shows where it went")
             XCTAssertEqual(model.caretLengthUTF16, 0, "\(name): Bold would wrap what looks unselected")
             try await pause()
             XCTAssertEqual(tv.selectedRange(), NSRange(location: ns.range(of: lands).location, length: 0), name)
@@ -267,9 +271,11 @@ final class JumpCaretTests: XCTestCase {
         model.cancelGoToLine()
         try await pause()
         XCTAssertEqual(tv.selectedRange(), own, "Esc in Go to Line")
+        XCTAssertNil(model.selection?.highlight, "no highlight flashes over the user's own selection")
         model.returnKeyboardToEditor()
         try await pause()
         XCTAssertEqual(tv.selectedRange(), own, "Esc in Problems")
+        XCTAssertNil(model.selection?.highlight)
     }
 }
 

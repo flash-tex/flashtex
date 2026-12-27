@@ -606,7 +606,7 @@ final class SourceEditorViewTests: XCTestCase {
         try await waitUntil("edit applied in the view") { tv.string.contains(insert) }
         let afterInsert = "\\begin{document}\nabc" + insert + "\\end{document}\n"
         XCTAssertEqual(tv.string, afterInsert)
-        XCTAssertEqual(tv.selectedRange(), NSRange(location: at + 3, length: (insert as NSString).length), "the insertion is selected")
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: at + 3 + (insert as NSString).length, length: 0), "a caret after the insertion")
         try await waitUntil("model told once") { probe.editApplied.count == 1 }
         XCTAssertEqual(probe.editApplied[0].0, edit)
         XCTAssertEqual(probe.editApplied[0].1, afterInsert)
@@ -614,7 +614,7 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(model.editorRevision, base + 4, "the insertion bumped the revision exactly once")
         XCTAssertNil(model.pendingEdit)
         XCTAssertEqual(undo.undoActionName, "Insert Capture")
-        XCTAssertEqual(probe.coordinator?.announcements.last, "Inserted capture. Selected 16 characters, line 2 column 4 to line 4 column 1")
+        XCTAssertEqual(probe.coordinator?.announcements.last, "Inserted capture. Line 4, column 1")
 
         // More typing after the capture is its own step.
         let tail = at + 3 + (insert as NSString).length
@@ -797,7 +797,7 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(model.activeText, after)
         XCTAssertEqual(model.editorRevision, editedRevision + 1)
         XCTAssertEqual(undo.undoActionName, "Insert Capture")
-        XCTAssertEqual(tv.selectedRange(), NSRange(location: 12, length: ("\\fakecapture{fixture-capture-1}" as NSString).length))
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 12 + ("\\fakecapture{fixture-capture-1}" as NSString).length, length: 0))
         try await waitUntil("confirmed") { model.bridgeCaptures.last?.state == .confirmed }
         XCTAssertEqual(bridge.transactionTrace, ["ledger", "receipt", "confirmed"], "adoption sent the receipt, no document_edit")
         XCTAssertEqual(bridge.durable?.text, after)
@@ -845,6 +845,53 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(probe.editApplied.count, 1)
         _ = store
         model.detachBridge()
+    }
+
+    /// #3204: a capture the editor refused, then more typing, then the bridge
+    /// attached again. The typing stays, the capture goes in once at its pin,
+    /// and one ⌘Z gives back exactly the text there was before attaching.
+    func testAttachingTheBridgeKeepsWhatWasTypedAndOneUndoRestoresIt() async throws {
+        let model = ShellModel()
+        model.autoCompile = false
+        let probe = Probe()
+        let (window, tv) = try await host(model, probe: probe)
+        defer { window.orderOut(nil) }
+        let store = try await ShellModelBridgeTests.attach(model)
+        defer { model.detachBridge() }
+        tv.setSelectedRange(NSRange(location: 5, length: 0))
+        model.pinAnchorAtCaret()
+        try await waitUntil("bridge destination") { model.bridgeDestination != nil }
+        _ = await model.submitCapture(image: try BridgeClientTests.fixtureCapture().image, captureId: "fixture-capture-1", instructions: "test")
+        let converted = await model.convertCapture(captureId: "fixture-capture-1")
+        let proposal = try XCTUnwrap(converted, model.captureNote ?? "")
+        let outcome = await model.approveBridgeProposal(proposal, latex: proposal.latex)
+        XCTAssertEqual(outcome, .inserted(byteOffset: 5))
+        model.editRefused(try XCTUnwrap(model.pendingEdit), reason: "test") // before the editor sees it
+        try await turn()
+        XCTAssertEqual(tv.string, "Hello FlashTeX.\n")
+
+        let end = (tv.string as NSString).length
+        tv.setSelectedRange(NSRange(location: end, length: 0))
+        tv.insertText("Typed since, naïve.\n", replacementRange: NSRange(location: end, length: 0))
+        let typed = "Hello FlashTeX.\nTyped since, naïve.\n"
+        XCTAssertEqual(model.activeText, typed)
+        try await turn()
+
+        _ = try await ShellModelBridgeTests.attach(model, store: store)
+        try await waitUntil("kept insertion") { probe.editApplied.count == 1 }
+        let after = "Hello\\fakecapture{fixture-capture-1} FlashTeX.\nTyped since, naïve.\n"
+        XCTAssertEqual(tv.string, after)
+        XCTAssertEqual(model.activeText, after)
+        try await waitUntil("settled") { model.bridge?.hasUnsettledInsertion == false && model.bridge?.durable?.text == after }
+        try await turn()
+
+        let undo = try XCTUnwrap(tv.undoManager)
+        undo.undo()
+        XCTAssertTrue(tv.string.utf8.elementsEqual(typed.utf8), "one undo gives back exactly what was there: \(tv.string.debugDescription)")
+        XCTAssertEqual(model.activeText, typed)
+        try await waitUntil("durable undo") { model.bridge?.durable?.text == typed }
+        XCTAssertNil(model.bridge?.ledgerError)
+        XCTAssertNil(model.pendingEdit)
     }
 
     // MARK: input methods (marked text)

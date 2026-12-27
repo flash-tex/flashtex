@@ -406,8 +406,21 @@ final class ProjectDocuments {
     /// Status line from another file's operation (ProjectScaffold.swift).
     func noteStatus(_ line: String) { status = line; FlashTeXLog.write("project: " + line) }
 
+    /// The entry's file has another name now (Save As, a rename outside the
+    /// app): its tab follows, the same document with its ID and undo history.
+    func retargetEntry(to newPath: String) {
+        let entry = entryPath
+        guard newPath != entry, let i = model.documents.firstIndex(where: { $0.path == entry }),
+              !model.documents.contains(where: { $0.path != entry && $0.path.caseInsensitiveCompare(newPath) == .orderedSame }) else { return }
+        model.documents[i].path = newPath
+        if model.activePath == entry { model.activePath = newPath }
+        retarget(entry, to: newPath)
+    }
+
     /// Moves a member's metadata to its new path after a rename (ProjectScaffold.swift).
     func retarget(_ path: String, to newPath: String) {
+        if model.anchor?.path == path { model.anchor?.path = newPath } // the pinned capture destination, as the UI names it
+        model.bridge?.destinationRenamed(path, to: newPath) // and the one the companion sees
         model.editorDocumentIDs.move(path, to: newPath) // its undo history goes with it
         roles[newPath] = roles.removeValue(forKey: path)
         origins[newPath] = origins.removeValue(forKey: path)
@@ -521,6 +534,8 @@ final class ProjectDocuments {
         /// A diamond: the path was already reached through another reference
         /// (not scanned again, not a cycle).
         var duplicate = false
+        /// The file a missing reference names: `\input{one}` and `\input{one.tex}` are one.
+        var missingPath: String { MissingIncludeFix.path(for: reference.argument) ?? reference.argument }
     }
 
     struct Closure: Equatable {
@@ -534,6 +549,8 @@ final class ProjectDocuments {
         /// the root, in first-declared order (#3055: the Project list showed
         /// none of them).
         var bibliographies: [String] = []
+        /// The references to project files that don't exist.
+        var missing: [ClosureNode] { nodes.filter { if case .unresolvable(let why) = $0.state { why.hasPrefix("no such file") } else { false } } }
         var unresolvable: [ClosureNode] { nodes.filter { if case .unresolvable = $0.state { true } else { false } } }
     }
 
@@ -1165,10 +1182,10 @@ final class ProjectDocuments {
     /// editor, unless the app switches by itself (`passive`: a save or reload
     /// passing through another file, a closed tab).
     @discardableResult
-    func switchDocument(to path: String, passive: Bool = false) -> SwitchOutcome {
+    func switchDocument(to path: String, passive: Bool = false, keepsKeyboard: Bool = false) -> SwitchOutcome {
         prune()
         guard path != model.activePath else {
-            if !passive { model.revealEditor() }
+            if !passive { model.revealEditor(keyboard: !keepsKeyboard) }
             return .unchanged
         }
         guard isOpen(path) else { return .refused("\(path) is not open") }
@@ -1182,7 +1199,7 @@ final class ProjectDocuments {
         let restored = Self.clamp(carets[path] ?? NSRange(location: 0, length: 0), to: text)
         model.caretUTF16 = restored.location
         model.caretLengthUTF16 = restored.length
-        model.selection = .init(path: path, nsRange: restored, token: (model.selection?.token ?? 0) + 1, restores: true, passive: passive)
+        model.selection = .init(path: path, nsRange: restored, token: (model.selection?.token ?? 0) + 1, restores: true, passive: passive, keepsKeyboard: keepsKeyboard)
         status = "editing \(path)"
         return .switched(to: path, restoredCaret: restored)
     }

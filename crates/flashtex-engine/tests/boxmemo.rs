@@ -1471,6 +1471,90 @@ fn a_meaning_an_endgroup_brings_back_is_keyed() {
 }
 
 #[test]
+fn a_register_a_group_assigns_first_is_not_keyed() {
+    // color's `\c@lor@arg`: `\dimen@` as scratch space in a group. What the
+    // register held at the call (in framed.sty, the space left on the page)
+    // is not an input: the call hits whatever that is. Classic and sparse
+    // registers of each type
+    let s = check(
+        "register-write-first",
+        &[
+            RESERVED,
+            "\\def\\measure#1{\\begingroup\\dimen0=#1\\relax \\skip2=#1 plus 1pt\\relax \\toks1={#1}\\count2=7\
+             \\dimen300=#1\\relax \\skip300=#1 minus 1pt\\relax \\toks300={#1}\\count300=8 \
+             \\setbox0\\hbox{\\vrule width\\dimen0 height\\dimen300 \\hskip\\skip2 \\hskip\\skip300 \
+             \\kern\\the\\toks1 \\kern\\the\\toks300 \\kern\\count2pt\\kern\\count300pt}\\global\\dimen1=\\wd0 \\endgroup}\n\
+             \\def\\left#1{\\dimen0=#1pt \\skip2=#1pt \\toks1={#1}\\count2=#1 \
+             \\dimen300=#1pt \\skip300=#1pt \\toks300={#1}\\count300=#1 }\n\
+             \\def\\after{\\message{[\\the\\dimen0,\\the\\skip2,\\the\\toks1,\\the\\count2,\\the\\dimen300,\\the\\skip300,\\the\\toks300,\\the\\count300]}}\n\
+             \\left1\\measure{2pt}\\show\\after\\left2\\measure{2pt}\\show\\after\\left3\\measure{2pt}\\show\\after\
+             \\left4\\measure{2pt}\\show\\after\\end\n",
+        ]
+        .concat(),
+    );
+    assert!(stat(&s, "hits") >= 3, "{s}");
+}
+
+#[test]
+fn a_register_value_an_endgroup_brings_back_is_keyed() {
+    // read after the group: what the document left there is an input, by
+    // `\the`, by `\advance`, and in a group that assigns it again
+    for (i, (write, read)) in [
+        ("\\dimen0=9pt ", "\\dimen0"),
+        ("\\dimen300=9pt ", "\\dimen300"),
+        ("\\skip0=9pt plus 1fil ", "\\skip0"),
+        ("\\skip300=9pt plus 1fil ", "\\skip300"),
+        ("\\count0=9 ", "\\count0 pt"),
+        ("\\count300=9 ", "\\count300 pt"),
+        ("\\toks0={9pt}", "\\the\\toks0"),
+        ("\\toks300={9pt}", "\\the\\toks300"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let reg = write.split(['=']).next().unwrap();
+        let set = |n: &str| match reg {
+            r if r.starts_with("\\count") => format!("{r}={n} "),
+            r if r.starts_with("\\toks") => format!("{r}={{{n}pt}}"),
+            // (`\relax`: a glue's scan would expand the call after it)
+            r => format!("{r}={n}pt\\relax "),
+        };
+        let add = if reg.starts_with("\\toks") {
+            String::new()
+        } else {
+            format!("\\begingroup{write}\\endgroup\\begingroup\\advance{reg} by {reg} \\setbox0\\hbox{{\\vrule width {read}}}\\global\\dimen2=\\wd0 \\endgroup")
+        };
+        for (j, body) in [
+            format!("\\begingroup{write}\\endgroup\\begingroup\\setbox0\\hbox{{\\vrule width {read}}}\\global\\dimen1=\\wd0 \\endgroup"),
+            // the call's own value in the outer group, the document's after it
+            format!("\\begingroup{write}\\begingroup{write}\\endgroup\\setbox0\\hbox{{\\vrule width {read}}}\\global\\dimen1=\\wd0 \\endgroup\
+                     \\begingroup\\setbox0\\hbox{{\\vrule width {read}}}\\global\\dimen2=\\wd0 \\endgroup"),
+            // a global assignment inside the group stays
+            format!("\\begingroup{write}\\global{write}\\endgroup\\begingroup\\setbox0\\hbox{{\\vrule width {read}}}\\global\\dimen1=\\wd0 \\endgroup"),
+            add,
+        ]
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| !b.is_empty())
+        {
+            let (one, two) = (set("1"), set("2"));
+            let s = check(
+                &format!("register-restored-{i}-{j}"),
+                &[
+                    RESERVED,
+                    &format!(
+                        "\\def\\measure{{{body}}}\\def\\one{{\\measure\\show\\message{{[\\the\\dimen2]}}}}\n\
+                         {one}\\one{one}\\one{two}\\one{two}\\one{one}\\one\\end\n"
+                    ),
+                ]
+                .concat(),
+            );
+            assert!(stat(&s, "hits") >= 2, "{i} {j}: {s}");
+        }
+    }
+}
+
+#[test]
 fn an_argument_that_turns_outer_is_a_miss() {
     // `\x`, an argument of `\set` inside the call, is read only as a token:
     // the key holds that it is not `\outer` (nor `#`, `&`, `\if`, `\fi`).
@@ -3904,4 +3988,27 @@ fn a_span_in_a_longer_buffer_raises_its_high_mark() {
         "pic",
     );
     assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn a_box_copied_to_itself_is_what_its_copy_is() {
+    let s = check(
+        "self-copy",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0\n\
+         \\def\\measure{\\begingroup\\setbox2\\hbox{\\vrule width 1pt}\\dimen0=\\wd2 \\endgroup}\n\
+         \\def\\show#1{\\showbox#1 \\message{[\\the\\wd#1,\\the\\ht#1,\\the\\dp#1]}}\n\
+         \\def\\fill#1{\\setbox#1\\vbox{\\hbox{\\vrule width 2pt height 3pt\\hskip 1pt plus 1fil\\special{a}\\mark{m}}\n\
+           \\penalty3\\hrule\\insert7{\\hbox{}}\\kern2pt\\write3{\\a b}}}\n\
+         \\def\\try#1{\\fill#1 \\setbox#1=\\copy#1 \\ht#1=9pt \\show#1\n\
+           {\\setbox#1=\\copy#1 \\ht#1=8pt \\show#1 \\setbox#1=\\copy#1 \\wd#1=7pt \\show#1 }\\show#1\n\
+           {\\global\\setbox#1=\\copy#1 \\dp#1=1pt }\\show#1\n\
+           {\\setbox#1=\\copy#1 \\global\\setbox#1=\\copy#1 \\wd#1=2pt }\\show#1\n\
+           {\\fill#1 \\setbox#1=\\copy#1 \\setbox0=\\box#1 \\show#1 }\\show#1\n\
+           {\\globaldefs=1 \\setbox#1=\\copy#1 }{\\globaldefs=-1 \\global\\setbox#1=\\copy#1 \\wd#1=1pt }\\show#1\n\
+           \\setbox1=\\copy#1 \\setbox#1=\\copy1 \\setbox#1=\\copy#1 \\wd1=0pt \\show#1\n\
+           {\\tracingassigns=1 \\setbox#1=\\copy#1 }\\setbox#1=\\box9 \\setbox#1=\\copy#1 \\show#1 }\n\
+         \\measure\\measure\\try{5}\\try{255}\\try{300}\\try{30000}\\measure\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 1, "{s}");
 }

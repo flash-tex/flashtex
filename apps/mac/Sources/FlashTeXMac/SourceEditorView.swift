@@ -819,39 +819,76 @@ struct SourceEditorView: NSViewRepresentable {
             var at = before ?? edits.first?.before ?? text
             for edit in edits {
                 if !at.sameBytes(as: edit.before) { registerResetUndo(restoring: at, in: tv) }
-                registerResetUndo(restoring: edit.before, name: edit.name, in: tv)
+                registerResetUndo(restoring: edit.before, places: edit.places, name: edit.name, in: tv)
                 at = edit.after
             }
             if !at.sameBytes(as: text) { registerResetUndo(restoring: at, in: tv) }
         }
 
-        /// Undo of a reset of the shown document's text: the text before it
-        /// comes back as an ordinary edit (the model and autosave follow), the
-        /// caret kept where it is; the steps below it on the stack were
+        /// Undo of a change the text view's own undo does not record (a reset
+        /// of the shown document's text, or an edit across the project's
+        /// files): the text before it comes back as an ordinary edit (the
+        /// model and autosave follow); the steps below it on the stack were
         /// recorded against that text. Both directions are this step (the
-        /// replacement itself registers nothing), so redo goes forward again.
-        private func registerResetUndo(restoring old: String, name: String = "Reload from Disk", in tv: NSTextView) {
+        /// replacement itself registers nothing), so redo goes forward again:
+        /// `undoes` is which one. `places` is the change from the older text to
+        /// the newer; nil: the stretch they differ in.
+        ///
+        /// Only that stretch is replaced, and not by `insertText`, which
+        /// scrolls to the end of what it inserts: the whole text put back so
+        /// left the view at the end of the chapter. The caret stays in its
+        /// place in the text, and the view where it was unless none of the
+        /// change is on screen.
+        private func registerResetUndo(restoring other: String, places: CompletingTextView.MultiPlaceStep? = nil, undoes: Bool = true,
+                                       name: String = "Reload from Disk", in tv: NSTextView) {
             guard let undo = tv.undoManager else { return }
             // A group of its own: several steps registered in one event would
             // otherwise be one. (While undoing, the manager groups the redo.)
-            let ownGroup = undo.groupsByEvent && undo.groupingLevel == 0 && !undo.isUndoing && !undo.isRedoing
+            // Also with per-event grouping off: registering outside a group raises.
+            let ownGroup = undo.groupingLevel == 0 && !undo.isUndoing && !undo.isRedoing, byEvent = undo.groupsByEvent
             if ownGroup { undo.groupsByEvent = false; undo.beginUndoGrouping() }
-            defer { if ownGroup { undo.endUndoGrouping(); undo.groupsByEvent = true } }
+            defer { if ownGroup { undo.endUndoGrouping(); undo.groupsByEvent = byEvent } }
             let document = lastDocumentID
             undo.registerUndo(withTarget: tv) { [weak self] tv in
-                guard let self, self.lastDocumentID == document else { return } // `old` is this document's text only
-                let now = tv.string
-                let caret = tv.selectedRange().location
-                let full = NSRange(location: 0, length: (now as NSString).length)
+                guard let self, self.lastDocumentID == document else { return } // `other` is this document's text only
                 tv.breakUndoCoalescing()
                 tv.undoManager?.disableUndoRegistration()
-                tv.insertText(old, replacementRange: full)
+                if tv.hasMarkedText() { tv.unmarkText(); tv.inputContext?.discardMarkedText() }
+                let now = tv.string
+                let caret = tv.selectedRange().location
+                var step = places
+                if let change = VersionHistory.edit(from: now, to: other) {
+                    let there = NSRange(location: change.range.location, length: (change.text as NSString).length)
+                    step = step ?? (undoes ? .init(ranges: [there], lengths: [change.range.length])
+                                           : .init(ranges: [change.range], lengths: [there.length]))
+                    self.pendingClosers = []
+                    if tv.shouldChangeText(in: change.range, replacementString: change.text) {
+                        tv.textStorage?.replaceCharacters(in: change.range, with: change.text)
+                        tv.didChangeText()
+                    }
+                }
                 tv.undoManager?.enableUndoRegistration()
                 tv.breakUndoCoalescing()
-                tv.setSelectedRange(NSRange(location: min(caret, (tv.string as NSString).length), length: 0))
-                self.registerResetUndo(restoring: now, name: name, in: tv) // the way back (redo while undoing)
+                if let step {
+                    let moved = undoes ? step.caretBefore(caret) : step.caretAfter(caret)
+                    tv.setSelectedRange(ProjectDocuments.clamp(NSRange(location: moved, length: 0), to: tv.string))
+                    self.showNearest(of: undoes ? step.ranges : step.replacements, in: tv)
+                }
+                self.registerResetUndo(restoring: now, places: step, undoes: !undoes, name: name, in: tv) // the way back (redo while undoing)
             }
             undo.setActionName(name)
+        }
+
+        /// Scrolls to the nearest of `places` when none of them is on screen.
+        private func showNearest(of places: [NSRange], in tv: NSTextView) {
+            guard let lm = tv.layoutManager, let container = tv.textContainer, tv.window != nil, !tv.visibleRect.isEmpty else { return }
+            let origin = tv.textContainerOrigin
+            let glyphs = lm.glyphRange(forBoundingRect: tv.visibleRect.offsetBy(dx: -origin.x, dy: -origin.y), in: container)
+            let seen = lm.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            func distance(_ r: NSRange) -> Int { max(0, r.location - NSMaxRange(seen) + 1, seen.location - NSMaxRange(r)) }
+            guard let nearest = places.min(by: { distance($0) < distance($1) }), distance(nearest) > 0 else { return }
+            (tv as? CompletingTextView)?.folds.unfoldCovering(nearest)
+            tv.scrollRangeToVisible(nearest)
         }
 
         /// The String instance last set on, or read from, the text view.
@@ -1300,8 +1337,10 @@ struct SourceEditorView: NSViewRepresentable {
             }
         }
 
-        /// Above this many UTF-16 units the fold rescan runs off the main thread.
-        static let foldScanOffMainUTF16 = 100_000
+        /// Above this many UTF-16 units the fold rescan runs off the main
+        /// thread: a scan of a 57 KB chapter held it 5 to 10 ms, a quarter
+        /// second after a key, in the way of the next one.
+        static let foldScanOffMainUTF16 = 10_000
 
         /// A long document's whole-buffer region scan (every environment pair
         /// and the outline) runs off the main thread: it ran here when typing
@@ -1418,26 +1457,25 @@ struct SourceEditorView: NSViewRepresentable {
                 tv.breakUndoCoalescing() // preceding typing stays its own undo step
                 if tv.shouldChangeText(in: ns, replacementString: edit.text) {
                     programmaticChanges += 1
+                    let written = edit.written(over: base as NSString) // PendingEditCaret.swift
                     tv.textStorage?.replaceCharacters(in: ns, with: edit.text)
                     tv.didChangeText() // registers undo, fires textDidChange
                     tv.undoManager?.setActionName(edit.actionName ?? "Insert Capture")
                     tv.breakUndoCoalescing() // following typing starts a new step
-                    let inserted = NSRange(location: ns.location, length: (edit.text as NSString).length)
-                    // With vim on, a selection is VISUAL mode, where `u` lowercases
-                    // it instead of undoing (#2718: Move to… rewrote
-                    // `\input{MyChapters/part}` and `u` made it `mychapters`). The
-                    // caret goes to the start of the edit; the find indicator
-                    // still shows what changed.
+                    // A caret after the new text, never a selection: the next key
+                    // replaced a whole inserted capture. The find indicator shows
+                    // what changed. With vim on, in NORMAL mode, the caret goes to
+                    // the start of the edit (#2718).
                     if let caret = edit.caretAfter {
                         let len = tv.textStorage?.length ?? 0
                         tv.setSelectedRange(NSRange(location: min(max(caret, 0), len), length: 0))
                     } else if (tv as? CompletingTextView)?.isVimActive == true {
-                        tv.setSelectedRange(NSRange(location: inserted.location, length: 0))
+                        tv.setSelectedRange(NSRange(location: written.location, length: 0))
                     } else {
-                        tv.setSelectedRange(inserted)
+                        tv.setSelectedRange(NSRange(location: NSMaxRange(written), length: 0))
                     }
-                    tv.scrollRangeToVisible(inserted)
-                    tv.showFindIndicator(for: inserted)
+                    tv.scrollRangeToVisible(written)
+                    tv.showFindIndicator(for: written)
                     if !tv.isHiddenOrHasHiddenAncestor { tv.window?.makeFirstResponder(tv) } // EditorVisibility.swift
                     programmaticChanges -= 1
                     applied = true
@@ -1467,9 +1505,15 @@ struct SourceEditorView: NSViewRepresentable {
             // Not part of what is being typed in Vim's insert mode.
             if let completing = tv as? CompletingTextView, completing.isVimActive { completing.vim.closeInsertUndoGroup() }
             pendingClosers = []
+            // The text view's own step would select everything from the first
+            // change to the last when undone, for the next key to replace.
+            tv.undoManager?.disableUndoRegistration()
             applyLineEdits([.init(range: change.range, replacement: change.text)], to: tv, actionName: actionName,
                            selection: NSRange(location: start, length: end - start))
-            return lastKnownText.sameBytes(as: plan.applied()) ? nil : "the editor did not take the change"
+            tv.undoManager?.enableUndoRegistration()
+            guard lastKnownText.sameBytes(as: plan.applied()) else { return "the editor did not take the change" }
+            registerResetUndo(restoring: plan.text, places: .init(plan.edits), name: actionName, in: tv)
+            return nil
         }
 
         private func deliver(_ edit: ShellModel.PendingEdit, over base: String) {
@@ -1516,8 +1560,8 @@ struct SourceEditorView: NSViewRepresentable {
             let caret = min(max(selection.caret ?? range.location, 0), tv.textStorage?.length ?? 0)
             tv.setSelectedRange(selection.selects || selection.restores && !vim ? range : NSRange(location: caret, length: 0))
             tv.scrollRangeToVisible(range) // scrolls only when the range is off screen
-            tv.showFindIndicator(for: range)
-            if !tv.isHiddenOrHasHiddenAncestor { tv.window?.makeFirstResponder(tv) } // EditorVisibility.swift
+            if let highlight = selection.highlight { tv.showFindIndicator(for: highlight) }
+            if !selection.keepsKeyboard, !tv.isHiddenOrHasHiddenAncestor { tv.window?.makeFirstResponder(tv) } // EditorVisibility.swift
             programmaticChanges -= 1
             // Navigation ("Go to source", a panel row, the rotor) goes to the
             // diagnostic's span: the marks at its start are spoken on arrival.

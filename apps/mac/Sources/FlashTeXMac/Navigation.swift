@@ -332,7 +332,7 @@ extension ShellModel {
 
     /// The exact text `path` was compiled from by the engine's last
     /// completed compile (`compiledDocuments`), if it read that file.
-    func compiledText(for path: String) -> String? { compiledDocuments[path] }
+    func compiledText(for path: String) -> String? { problemTexts[path] }
 
     /// ⌘⇧D: go to the counterpart of the `\begin`/`\end`/`\label`/`\ref`
     /// under the caret; a label or reference in another open document
@@ -475,11 +475,13 @@ struct NavigationCommands: Commands {
             Divider()
             Button("Select Environment") { model.selectEnvironment() }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
-            Button("Wrap Selection in Environment…") { model.presentWrapInEnvironment() }
+            Button("Wrap Selection in Environment…") { model.changeText(.wrapInEnvironment) { model.presentWrapInEnvironment() } }
+                .disabled(model.sheetIsOpen)
                 .keyboardShortcut("w", modifiers: [.command, .shift])
             // ⌘⇧R: a chord without ⌘ is no key equivalent, so ⌥⇧R typed
             // `‰` into the file instead (#2724).
-            Button("Rename Symbol…") { model.presentRenameSymbol() }
+            Button("Rename Symbol…") { model.changeText(.renameSymbol) { model.presentRenameSymbol() } }
+                .disabled(model.sheetIsOpen)
                 .keyboardShortcut("r", modifiers: [.command, .shift])
             Divider()
             Button("Next Diagnostic") { model.goToDiagnostic(forward: true) }

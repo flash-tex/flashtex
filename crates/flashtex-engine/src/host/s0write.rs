@@ -184,6 +184,15 @@ pub fn then(done: Done) {
 /// Wait until no save of `path` (of any path, for `None`) is pending or
 /// being written, or `limit` has passed. Returns whether none is left.
 pub fn flush(path: Option<&str>, limit: std::time::Duration) -> bool {
+    flush_unless(path, limit, &|| false)
+}
+
+/// [`flush`] that also ends, with `false`, within 2 ms of `stop` holding.
+pub fn flush_unless(
+    path: Option<&str>,
+    limit: std::time::Duration,
+    stop: &dyn Fn() -> bool,
+) -> bool {
     let w = writer();
     let end = Instant::now() + limit;
     let mut q = w.q.lock().unwrap_or_else(|e| e.into_inner());
@@ -196,11 +205,11 @@ pub fn flush(path: Option<&str>, limit: std::time::Duration) -> bool {
             return true;
         }
         let now = Instant::now();
-        if now >= end {
+        if now >= end || stop() {
             return false;
         }
         q =
-            w.cv.wait_timeout(q, end - now)
+            w.cv.wait_timeout(q, (end - now).min(std::time::Duration::from_millis(2)))
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
     }
@@ -343,6 +352,30 @@ mod tests {
         assert_eq!(std::fs::read(&want).unwrap(), std::fs::read(&p).unwrap());
         assert!(no_tmp(&d));
         assert!(reported.load(Ordering::SeqCst) <= 8);
+    }
+
+    /// [`flush_unless`] ends soon after `stop` holds, the write pending
+    /// still, and [`flush`] then waits for it.
+    #[test]
+    fn a_flush_gives_way() {
+        let d = dir("way");
+        let p = d.join("doc.s0");
+        let ps = p.to_str().unwrap();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let work: Work = Box::new(move |_| {
+            let _ = wait.recv();
+            Ok((0, 0))
+        });
+        submit_work(ps, work, Box::new(|_, _| {}));
+        let looks = std::cell::Cell::new(0);
+        let stop = || {
+            looks.set(looks.get() + 1);
+            looks.get() > 3
+        };
+        assert!(!flush_unless(Some(ps), Duration::from_secs(600), &stop));
+        assert_eq!(looks.get(), 4);
+        go.send(()).unwrap();
+        assert!(flush(Some(ps), Duration::from_secs(60)));
     }
 
     /// A write told to stop leaves the file as it was and no temporary file.
