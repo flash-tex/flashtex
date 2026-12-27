@@ -207,7 +207,8 @@ impl Globals {
     pub fn hand_names(&mut self, to: &mut Globals) {
         let moved = between(&to.host.numbered, &self.host.numbered);
         to.host.diag.move_lines(&moved);
-        to.host.numbered = std::mem::take(&mut self.host.numbered);
+        // (this one keeps its own: put back, its warnings' lines go from there)
+        to.host.numbered = self.host.numbered.clone();
         self.host.dl.hand_names(&mut to.host.dl);
     }
 
