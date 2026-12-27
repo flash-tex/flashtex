@@ -157,6 +157,28 @@ final class VersionHistorySheetTests: XCTestCase {
         XCTAssertTrue(versions.contains("A longer part.\n"))
     }
 
+    /// With versions off nothing keeps the text a restore replaces: a file
+    /// that is not open opens, and ⌘Z takes the restore back.
+    func testAClosedFileOpensToBeRestoredWhenVersionsAreOff() async throws {
+        let m = try paper(["main.tex": main, "part.tex": "A longer part.\n"])
+        let part = dir.appendingPathComponent("paper/part.tex")
+        VersionHistoryRecorder.shared.note(part, "A part.\n")
+        let state = m.versionHistory
+        m.showVersionHistory()
+        await state.loaded()
+        state.choose("part.tex")
+        await state.loaded()
+        state.keepVersions = false
+        XCTAssertTrue(state.canRestore)
+        await state.restore()
+        XCTAssertFalse(state.shown)
+        XCTAssertEqual(m.documents.first { $0.path == "part.tex" }?.text, "A part.\n")
+        XCTAssertEqual(try String(contentsOf: part, encoding: .utf8), "A longer part.\n", "an edit of the buffer, not of the disk")
+        XCTAssertEqual(m.captureNote?.contains("⌘Z"), true)
+        XCTAssertEqual(m.captureNote?.contains("is in Version History"), false)
+        XCTAssertFalse(ProjectDocuments.MoveReferences(closed: ["part.tex"]).sentence.contains("Version History"))
+    }
+
     /// A file that is not open changes on disk while the sheet is up:
     /// nothing is restored over the new text.
     func testAClosedFileChangedOnDiskIsNotRestoredOver() async throws {
