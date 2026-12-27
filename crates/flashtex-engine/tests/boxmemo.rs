@@ -423,6 +423,30 @@ fn the_error_count_is_part_of_the_key() {
 }
 
 #[test]
+fn a_true_dimension_replays_once_the_magnification_is_set() {
+    // `prepare_mag` (tex.web §288): the first `true` dimension sets
+    // `mag_set`, which no key holds (not recorded); later ones only find
+    // `\\mag` equal to it. `\\mag` changed is an error at the next one, and
+    // put back
+    let s = check(
+        "true-dimen",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure{\\begingroup\\dimen0=1truein \\setbox2\\hbox to\\dimen0{}\\global\\dimen3=\\wd2 \\endgroup}\n\
+         \\def\\one{\\measure\\message{[\\the\\dimen3,\\the\\mag]}}\n\
+         \\mag=1200 \\one\\one\\one\\one\\mag=1440 \\one\\one\\one\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+    let s = check(
+        "true-dimen-group",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure{\\begingroup\\mag=1200 \\dimen0=1truein \\setbox2\\hbox to\\dimen0{}\\global\\dimen3=\\wd2 \\endgroup}\n\
+         \\def\\one{\\measure\\message{[\\the\\dimen3,\\the\\mag]}}\n\
+         \\one\\one\\one\\dimen0=1truept \\one\\one\\end\n",
+    );
+    assert!(s.contains("offers"), "{s}");
+}
+
+#[test]
 fn draw_calls_replay_with_their_hole() {
     // a call in restricted horizontal mode that moves a box out of a
     // register it did not make (`\\box9`) and appends a frame around it:
@@ -969,6 +993,83 @@ fn links_replay_with_their_objects() {
         .concat(),
     );
     assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn a_call_in_a_paragraph_replays_its_text() {
+    // cleveref's `\\@cref`: a call that appends characters, glue, boxes
+    // and links to a paragraph. The space factor and the language of the
+    // list are the key's; the characters after it do not kern with its
+    // last one, on either path; the lines break and hyphenate as the
+    // normal path's
+    let Some((files, fonts)) = math_fonts() else {
+        common::no_texlive();
+        return;
+    };
+    let text = "\\one a\\one, fi\\one fi \\one\\ V\\one A. \\one\\/ \\setlanguage1 \\one{} \\one\\setlanguage0 \
+                \\one\\- \\one-\\one x\\par ";
+    let (s, log) = check_log(
+        "paragraph",
+        &[
+            "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\$=3 \\scrollmode\n\
+             \\pdfoutput=1 \\pdfcompresslevel=0 \\pdfobjcompresslevel=0 \\hsize=60pt \\parindent=0pt \\parfillskip=0pt plus1fil\n\
+             \\lefthyphenmin=1 \\righthyphenmin=1 \\tolerance=9999 \\patterns{1a 1f a1b}\\sfcode`.=3000 \\baselineskip=12pt\n\
+             \\showboxdepth=100 \\showboxbreadth=1000 \\tracingonline=0 \\tracingparagraphs=1\n",
+            &fonts.replace("\\font\\r=cmr10", "\\font\\r=cmr10 \\hyphenchar\\r=45 "),
+            "\\r\n\
+             \\def\\measure#1{\\unhbox8 \\begingroup\\def\\x{#1}\\pdfstartlink user{/S /URI /URI (#1)}Sec. 1\\x aba\\pdfendlink{\\kern1pt}\\hbox{f}fi.\\endgroup}\n\
+             \\def\\one{\\measure{ab}\\message{[\\the\\spacefactor]}}\n\
+             \\long\\def\\all#1{\\setbox1\\vbox{#1}\\showbox1 \\message{[\\the\\pdflastlink]}}\n",
+            "\\all{", text, "}\\all{", text, "}\\all{", text, "}\\end\n",
+        ]
+        .concat(),
+        &files,
+    );
+    assert!(stat(&s, "hits") >= 6, "{s}");
+    assert!(log.contains("\\discretionary"), "{log}");
+    // a call that ends its paragraph, begins one or displays a formula in
+    // it writes to an outer list: never replayed. (`\\relax`: a call right
+    // after a character is expanded by the main loop's look-ahead and not
+    // offered)
+    let s = check_with(
+        "paragraph-ended",
+        &[
+            "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\$=3 \\scrollmode\n\
+             \\hsize=60pt \\showboxdepth=100 \\showboxbreadth=1000 \\tracingonline=0\n",
+            fonts,
+            "\\r\n\
+             \\def\\one{\\setbox1\\vbox{ab\\relax\\measure c\\par}\\showbox1 }\n\
+             \\def\\measure{x\\par y}\\one\\one\\one\n\
+             \\def\\measure{x\\par}\\one\\one\\one\n\
+             \\def\\measure{x$$y$$z}\\one\\one\\one\\end\n",
+        ]
+        .concat(),
+        &files,
+    );
+    assert_eq!(stat(&s, "Command"), 3, "{s}");
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
+fn a_call_in_a_vbox_replays_what_it_appends() {
+    // geometry's `\\Gm@pageframes`: a call in internal vertical mode. The
+    // glue above its first box is made from the depth before it
+    // (`prev_depth`, the list's `aux`, in the key), and it leaves its own
+    // for the box after it; a box it moves out of a register is spliced in
+    let s = check(
+        "vbox",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0 \\baselineskip=12pt \\lineskip=1pt\n\
+         \\def\\b#1#2{\\hbox{\\vrule width 3pt height #1 depth #2}}\n\
+         \\def\\measure#1{\\begingroup\\dimen0=#1\\b{\\dimen0}{2pt}\\kern1pt\\setbox9\\b{1pt}{1pt}\\moveright2pt\\box9 \\hrule\\b{4pt}{3pt}\\endgroup}\n\
+         \\def\\one#1#2{\\setbox1\\vbox{\\b{1pt}{#1}\\measure{#2}\\message{[\\the\\prevdepth]}\\b{20pt}{0pt}\\b{1pt}{#1}}\\showbox1 }\n\
+         \\one{1pt}{5pt}\\one{1pt}{5pt}\\one{4pt}{5pt}\\one{4pt}{5pt}\\one{4pt}{14pt}\\one{1pt}{5pt}\\one{4pt}{14pt}\n\
+         \\def\\measure#1{\\vskip#1\\box8 \\penalty3 }\n\
+         \\def\\hole#1{\\setbox8\\b{#1}{1pt}}\n\
+         \\hole{2pt}\\one{1pt}{5pt}\\hole{2pt}\\one{1pt}{5pt}\\hole{3pt}\\one{1pt}{5pt}\\hole{2pt}\\one{1pt}{5pt}\\one{1pt}{5pt}\n\
+         \\def\\measure#1{\\prevdepth=#1 \\b{1pt}{1pt}}\\one{1pt}{5pt}\\one{1pt}{5pt}\\one{1pt}{5pt}\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 5, "{s}");
 }
 
 #[test]
