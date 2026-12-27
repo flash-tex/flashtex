@@ -3353,9 +3353,25 @@ final class CompletingTextView: NSTextView {
 
     /// A change made in several places at once (Replace All): its ranges in
     /// the text before it, ascending, and each replacement's length.
-    struct MultiPlaceStep {
+    struct MultiPlaceStep: Equatable {
         var ranges: [NSRange]
         var lengths: [Int]
+
+        init(ranges: [NSRange], lengths: [Int]) { (self.ranges, self.lengths) = (ranges, lengths) }
+
+        /// `edits`, ascending as `FileEdits` keeps them.
+        init(_ edits: [ProjectSearch.Edit]) {
+            self.init(ranges: edits.map { NSRange(location: $0.location, length: $0.length) }, lengths: edits.map(\.text.utf16.count))
+        }
+
+        /// Where the replacements are in the text after the step.
+        var replacements: [NSRange] {
+            var delta = 0
+            return zip(ranges, lengths).map { range, length in
+                defer { delta += length - range.length }
+                return NSRange(location: range.location + delta, length: length)
+            }
+        }
 
         /// Where `caret` in the text after the step is in the text before it
         /// (an undo); a caret inside a replacement goes to its start.
