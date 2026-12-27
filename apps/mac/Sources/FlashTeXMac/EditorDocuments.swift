@@ -180,3 +180,17 @@ extension ShellModel {
         implicitFilesChanged()
     }
 }
+
+extension SourceEditorView.Coordinator {
+    /// The caret's line and column, from the highlighter's line table (no
+    /// walk of the text); nil while the table has not caught up with it.
+    @MainActor var caretPlace: ShellChrome.CaretPlace? {
+        let table = syntax.highlighter
+        guard let tv = textView, let text = tv.textStorage?.mutableString, table.length == text.length else { return nil }
+        let caret = min(tv.selectedRange().location, text.length)
+        let line = table.line(at: caret), start = table.lineStarts[line]
+        // Characters as people count them; a line of a megabyte is not copied.
+        let column = caret - start > 10_000 ? caret - start : text.substring(with: NSRange(location: start, length: caret - start)).count
+        return .init(line: line + 1, column: column + 1)
+    }
+}

@@ -527,10 +527,10 @@ private struct NarrowBackButton: View {
     }
 }
 
-/// Bottom status bar: the breadcrumb, the last navigation or staleness
-/// note, the keystroke-to-page latency, the mode, the editor revision (with
-/// View > Show Preview Debug Status), the problem counts, then the capture
-/// note or an export progress control while one runs.
+/// Bottom status bar: the breadcrumb and what just happened on the left;
+/// the caret's line, the preview's page and zoom and the problem counts on
+/// the right, with an export's progress while one runs. Says only what is
+/// true now: no standing tips, and a finished action's note goes away.
 struct StatusBar: View {
     @Environment(ShellModel.self) var model
 
@@ -546,9 +546,11 @@ struct StatusBar: View {
             // palette and outline are the real navigation; segments still
             // click through to their section.
             StatusBreadcrumb()
-            Divider().frame(height: DS.Size.inlineDividerHeight)
-            Text(chrome.note ?? "Click text in the preview to go to it in the source.")
-                .foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
+            let summary = model.compileSummary // what the Problems panel and the preview say too
+            if let note = chrome.note ?? (summary.state == .failed || summary.state == .compiling ? summary.line : nil) ?? chrome.toolNote {
+                Divider().frame(height: DS.Size.inlineDividerHeight)
+                Text(note).foregroundStyle(DS.Colors.textSecondary).lineLimit(1).help(note)
+            }
             Spacer()
             LiveShareStatusItem() // who is co-editing (LiveShareViews.swift); absent outside a session
             WordCountStatusItem() // GH68: live word count + breakdown popover (WordCountStatusView.swift)
@@ -566,19 +568,28 @@ struct StatusBar: View {
             }
             // The Vim mode indicator is NOT here: it is `VimStatusLine`, at the
             // bottom of the editor pane where vim puts a window's status line.
-            let problems = chrome.problems
+            CaretPlaceStatusItem()
+            PreviewPlaceStatusItem()
+            let problems = ShellChrome.ProblemCounts(errors: summary.errors, warnings: summary.warnings, gaps: summary.gaps)
             if !problems.isEmpty {
                 Button {
                     model.problemsVisible.toggle()
                 } label: {
                     HStack(spacing: DS.Space.s) {
-                        if problems.errors > 0 { Label("\(problems.errors)", systemImage: "xmark.octagon.fill").foregroundStyle(DS.Colors.severityError) }
-                        if problems.warnings > 0 { Label("\(problems.warnings)", systemImage: "exclamationmark.triangle.fill").foregroundStyle(DS.Colors.severityWarning) }
+                        if problems.errors > 0 {
+                            Label("\(problems.errors)", systemImage: "xmark.octagon.fill").foregroundStyle(DS.Colors.severityError)
+                                .accessibilityLabel("\(problems.errors) error\(problems.errors == 1 ? "" : "s")")
+                        }
+                        if problems.warnings > 0 {
+                            Label("\(problems.warnings)", systemImage: "exclamationmark.triangle.fill").foregroundStyle(DS.Colors.severityWarning)
+                                .accessibilityLabel("\(problems.warnings) warning\(problems.warnings == 1 ? "" : "s")")
+                        }
                         if problems.gaps > 0 { Label("\(problems.gaps)", systemImage: "puzzlepiece.extension").foregroundStyle(DS.Colors.textSecondary) }
                     }
                 }
                 .buttonStyle(.plain)
-                .help("Errors, warnings and not-implemented gaps of the last result — click to show or hide the Problems panel (⌘⇧M)")
+                .help("Errors, warnings and commands FlashTeX does not support yet. Click to show or hide the Problems panel (⌘⇧M)")
+                .accessibilityHint("Shows or hides the Problems panel")
             }
             if model.exportSession.state.isRunning { // ShellModel+ExportSession.swift
                 ProgressView().controlSize(.small)
@@ -588,8 +599,8 @@ struct StatusBar: View {
                     .ideSecondary()
                     .help("Cancel the export; nothing is written to the destination")
                     .accessibilityIdentifier("export.cancel")
-            } else if let note = chrome.captureNote {
-                Text(note).foregroundStyle(DS.Colors.textSecondary).lineLimit(1).help(note)
+            } else {
+                PassingNote(note: chrome.captureNote, serial: chrome.captureNoteSerial)
             }
         }
         .font(DS.Fonts.secondary)
@@ -599,6 +610,73 @@ struct StatusBar: View {
         .background(DS.Colors.surfaceSecondary)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Status bar")
+    }
+}
+
+/// What an action just did ("Opened main.tex"), for as long as it is news.
+private struct PassingNote: View {
+    let note: String?
+    let serial: Int
+    static let seconds: Double = 10
+    @State private var over = 0
+
+    var body: some View {
+        if let note, over != serial {
+            Text(note).foregroundStyle(DS.Colors.textSecondary).lineLimit(1).help(note)
+                .task(id: serial) {
+                    try? await Task.sleep(for: .seconds(Self.seconds))
+                    if !Task.isCancelled { over = serial }
+                }
+        }
+    }
+}
+
+/// "Ln 12, Col 5"; a click opens Go to Line. Its own view: only it is drawn
+/// again when the caret rests somewhere else.
+private struct CaretPlaceStatusItem: View {
+    @Environment(ShellModel.self) var model
+
+    var body: some View {
+        let _ = ViewBodyProbe.note("CaretPlaceStatusItem") // KeystrokeInvalidationTests
+        if let place = model.chrome.caretPlace {
+            Button { model.presentGoToLine() } label: { Text("Ln \(place.line), Col \(place.column)").foregroundStyle(DS.Colors.textSecondary) }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help("Line and column of the insertion point. Click to go to a line (⌘L)")
+                .accessibilityLabel("Line \(place.line), column \(place.column)")
+                .accessibilityHint("Opens Go to Line")
+                .accessibilityIdentifier("status.caret")
+        }
+    }
+}
+
+/// The preview's page and zoom, and the menu that changes the zoom. Its own
+/// view: a scroll or a zoom redraws only this.
+private struct PreviewPlaceStatusItem: View {
+    @Environment(ShellModel.self) var model
+
+    var body: some View {
+        if let page = PreviewPane.accessibilityValue(page: model.previewVisiblePage, of: model.previewPageCount) {
+            let percent = PreviewZoom.percent(fit: model.previewFitScale, zoom: model.previewZoom)
+            Menu {
+                Button("Zoom In") { model.previewZoomIn() }
+                Button("Zoom Out") { model.previewZoomOut() }
+                Divider()
+                Button("Actual Size") { model.previewActualSize() }
+                Button("Fit Width") { model.previewFitWidth() }
+                Button("Fit Page") { model.previewFitPage() }
+            } label: {
+                Text("\(page), \(percent)%").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+            }
+            .font(DS.Fonts.secondary)
+            .controlSize(.small)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("The page at the top of the preview, and its zoom. Click to change the zoom")
+            .accessibilityLabel("Preview: \(page), zoom \(percent) percent")
+            .accessibilityIdentifier("status.preview")
+        }
     }
 }
 
@@ -654,15 +732,30 @@ private struct StatusBreadcrumb: View {
             guard !Task.isCancelled else { return }
             items = scanned
             chain = DocumentOutline.breadcrumb(at: model.caretUTF16, in: items)
+            if model.chrome.caretPlace == nil { placeCaret() }
         })
         .background(IsolatedTask(id: { model.caretUTF16 }) { _ in
             try? await Task.sleep(for: .milliseconds(80))
             guard !Task.isCancelled else { return }
             let new = DocumentOutline.breadcrumb(at: model.caretUTF16, in: items)
             if new != chain { chain = new }
+            // A move shows at once; while typing, the number waits for a
+            // pause, so no key redraws the bar.
+            if model.editorRevision != model.chrome.caretPlaceRevision {
+                try? await Task.sleep(for: .milliseconds(320))
+                guard !Task.isCancelled else { return }
+            }
+            placeCaret()
         })
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Breadcrumb")
+    }
+
+    /// The caret has rested: its line and column for `CaretPlaceStatusItem`.
+    private func placeCaret() {
+        let place = model.editorLink.editor?.caretPlace
+        model.chrome.caretPlaceRevision = model.editorRevision
+        if model.chrome.caretPlace != place { model.chrome.caretPlace = place }
     }
 }
 

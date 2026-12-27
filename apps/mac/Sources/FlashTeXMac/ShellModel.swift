@@ -255,7 +255,8 @@ final class ShellModel {
     /// applied or refused edit) would never be applied.
     @ObservationIgnored private var editTokens = 0
     func nextEditToken() -> Int { editTokens += 1; return editTokens }
-    var captureNote: String?
+    var captureNote: String? { didSet { captureNoteSerial &+= 1 } }
+    @ObservationIgnored private(set) var captureNoteSerial = 0
     /// The save confirmation last shown in `captureNote` (file, exact text,
     /// when), so a disk-status probe that fails right after a save that landed
     /// does not replace it with "Could not check … on disk" (#831; set through
