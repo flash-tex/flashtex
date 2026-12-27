@@ -14262,6 +14262,134 @@ fn a_box_a_picture_leaves_in_a_register_keeps_its_lines() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A picture that reads a data file and says so in the log, as pgfplots'
+/// tables do, is put back while the file holds the same bytes, and drawn
+/// from the new ones once it does not (BOX-MEMO.md §34).
+#[test]
+fn a_picture_that_reads_data_is_put_back_while_the_data_stays() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-datapic");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let text = "\\documentclass{article}\n\\newread\\data\n\
+                \\newenvironment{pic}{\\setbox0\\hbox\\bgroup}{\\egroup\\leavevmode\\box0 }\n\
+                \\begin{document}\nTyped here.\n\n\\begin{pic}\n\
+                \\immediate\\write-1{Reading {data.csv}}\n\
+                \\openin\\data=data.csv\\relax\\read\\data to\\row\\closein\\data\n\
+                \\vrule width\\row\n\\end{pic}\n\n\\end{document}\n";
+    std::fs::write(proj.join(main), text).unwrap();
+    std::fs::write(proj.join("data.csv"), "10pt\n").unwrap();
+    let env = [
+        ("FLASHTEX_BOXMEMO_NAMES", "none"),
+        ("FLASHTEX_BOXMEMO_SPANS", "pic"),
+    ];
+    let host = start_host_env("datapic", &env);
+    let scratch = start_host("datapics");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    let mut hits = 0;
+    for key in 0..5 {
+        let mut r = req(key + 2, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: main.into(),
+            offset: text.find("yped").unwrap() as u64,
+            delete: 0,
+            insert: "q".into(),
+        }];
+        if key == 3 {
+            hits = boxmemo_hits(&compile(&mut c, &mut view, &r).done);
+            std::fs::write(proj.join("data.csv"), "25pt\n").unwrap();
+            continue;
+        }
+        compile(&mut c, &mut view, &r);
+        let what = format!("key {key}");
+        let (p2, o2) = snapshot(&base, &proj, &out, &what);
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+        let log = std::fs::read_to_string(out.join("main.log")).unwrap();
+        assert_eq!(log.matches("\nReading {data.csv}\n").count(), 1, "{what}");
+    }
+    assert!(hits > 0, "the picture was drawn again at every key");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A figure around a picture that prints to a stream with no file open is
+/// not put back once a file is open there, also where the picture was put
+/// back while the figure was recorded (BOX-MEMO.md §34).
+#[test]
+fn a_figure_whose_picture_prints_is_drawn_again_once_the_stream_is_a_file() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-picprints");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let refused = "\\immediate\\openout5=y.dat \\immediate\\closeout5 ";
+    let mut text = format!(
+        "\\documentclass{{article}}\n\
+         \\newenvironment{{pic}}{{\\setbox0\\hbox\\bgroup}}{{\\egroup\\leavevmode\\box0 }}\n\
+         \\newenvironment{{fig}}{{\\setbox2\\hbox\\bgroup}}{{\\egroup\\leavevmode\\box2 }}\n\
+         \\begin{{document}}\nTyped here.\n\n\\begin{{fig}}\n{refused}x\n\
+         \\begin{{pic}}\n\\immediate\\write3{{Printed.}}\n\\vrule width 9pt\n\\end{{pic}}\n\
+         \\end{{fig}}\n\n\\immediate\\closeout3 \\InputIfFileExists{{x.dat}}{{}}{{}}\n\
+         \\end{{document}}\n"
+    );
+    std::fs::write(proj.join(main), &text).unwrap();
+    let env = [
+        ("FLASHTEX_BOXMEMO_NAMES", "none"),
+        ("FLASHTEX_BOXMEMO_SPANS", "pic,fig"),
+    ];
+    let host = start_host_env("picprints", &env);
+    let scratch = start_host("picprintss");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    let mut hits = 0;
+    for key in 0..12 {
+        let (at, delete, insert) = match key {
+            5 => (text.find(refused).unwrap(), refused.len(), ""),
+            11 => (
+                text.find("here.").unwrap(),
+                0,
+                "\\immediate\\openout3=x.dat ",
+            ),
+            _ => (text.find("yped").unwrap(), 0, "q"),
+        };
+        text.replace_range(at..at + delete, insert);
+        let mut r = req(key + 2, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: main.into(),
+            offset: at as u64,
+            delete: delete as u64,
+            insert: insert.into(),
+        }];
+        hits = boxmemo_hits(&compile(&mut c, &mut view, &r).done).max(hits);
+    }
+    let (p2, o2) = snapshot(&base, &proj, &out, "the file open");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        main,
+        "the file open",
+    );
+    assert!(hits > 0, "nothing was put back");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A picture a macro draws has the place of the call: the file, where two
 /// files draw the same one at the same line, and the column, where text is
 /// typed before the call (BOX-MEMO.md §33).
@@ -14279,7 +14407,11 @@ fn a_macros_picture_put_back_has_the_place_of_its_call() {
     let scratch = start_host("macropics");
     let main = "main.tex";
     for (case, tail, at) in [
-        ("two files", "\\input{a}\n\n\\input{b}\n\n\\input{a}\n", "yped"),
+        (
+            "two files",
+            "\\input{a}\n\n\\input{b}\n\n\\input{a}\n",
+            "yped",
+        ),
         ("one line", "Before \\shape\\ and after.\n", "efore"),
     ] {
         let base = common::fresh_dir("flashtex-host-macropic");
