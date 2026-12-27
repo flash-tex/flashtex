@@ -479,6 +479,9 @@ fn connection(host: &Arc<Host>, conn: UnixStream, n: u64) {
         pattern: accepted
             .iter()
             .any(|a| a == flashtex_display_list::accept::PATTERN),
+        shading_pattern: accepted
+            .iter()
+            .any(|a| a == flashtex_display_list::accept::SHADING_PATTERN),
         alpha: accepted
             .iter()
             .any(|a| a == flashtex_display_list::accept::ALPHA),
