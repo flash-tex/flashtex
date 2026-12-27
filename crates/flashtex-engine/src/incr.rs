@@ -2854,8 +2854,10 @@ fn patch_kept(
 ) {
     use crate::readset::Patch;
     use std::sync::Arc;
-    // (keyed by the patches' addresses; `held` keeps them alive meanwhile)
-    let mut made: HashMap<Vec<*const Patch>, (Vec<Arc<Patch>>, Arc<Patch>)> = HashMap::new();
+    // (the patches held before, which their addresses in the key need alive,
+    // and those with `p` as one)
+    type Made = (Vec<Arc<Patch>>, Arc<Patch>);
+    let mut made: HashMap<Vec<*const Patch>, Made> = HashMap::new();
     for &id in ids {
         let held = defpatch.entry(id).or_default();
         if held.is_empty() {
