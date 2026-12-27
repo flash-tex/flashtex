@@ -12827,7 +12827,7 @@ fn a_run_stopped_after_a_barrier_is_not_taken_back() {
                 ),
             )
     }
-    // (how often each case below is tried, and the pass it stops first)
+    // (how often each case below is tried, and the pass stopped)
     let docs: [(&str, usize, usize, Doc); 5] = [
         ("index", 2, 1, recon_index_doc),
         ("link", 1, 1, |edit| renumber_doc(edit, Later::Link)),
@@ -12874,7 +12874,7 @@ fn a_run_stopped_after_a_barrier_is_not_taken_back() {
         // (the stop points: those of the run before the barrier come first,
         // and those after it are gone through again when they run out)
         let (mut hits, mut nth, mut past) = (0, 0, None);
-        while hits < rounds * nexts.len() {
+        while pass > 1 || hits < rounds * nexts.len() {
             nth += 1;
             let dir = e
                 .dir
@@ -12890,15 +12890,21 @@ fn a_run_stopped_after_a_barrier_is_not_taken_back() {
             std::fs::write(dir.join("doc.tex"), &first).unwrap();
             let r = h.cmd(&format!("compile-interrupt {pass} 1 {nth}"));
             if field(&r, "paused") != "true" {
+                // (the report does not say where a later pass was stopped:
+                // the edit is undone after each of its stops)
+                if pass > 1 {
+                    assert!(hits > 10, "{name}: {hits} stops");
+                    break;
+                }
                 nth = past.expect("no stop after the barrier") - 1;
                 continue;
             }
             // (stopped before it converged after the barrier)
-            if !r.contains(",0]") {
+            if pass == 1 && !r.contains(",0]") {
                 continue;
             }
             past = past.or(Some(nth));
-            let (what, texts) = &nexts[hits % nexts.len()];
+            let (what, texts) = &nexts[if pass == 1 { hits % nexts.len() } else { 0 }];
             hits += 1;
             let what = format!("{name}, stop {nth}, {what}");
             // (before the next run's first page, and after it)
