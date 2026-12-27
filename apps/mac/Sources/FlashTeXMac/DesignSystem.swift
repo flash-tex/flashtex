@@ -377,8 +377,8 @@ enum DS {
         static let runAccent = Color(nsColor: Palette.runGreen)
         /// Gutter marker on lines with an available fix.
         static let gutterMarker = Color(nsColor: Palette.focus)
-        /// Keyboard-focus ring on custom controls.
-        static let focus = Color(nsColor: Palette.focus)
+        /// Keyboard-focus ring on custom controls: the system's own colour.
+        static let focus = Color(nsColor: .keyboardFocusIndicatorColor)
 
         /// Outline item-type identity (typed icons, IntelliJ-fashion):
         /// colour tells the kind apart together with the glyph.
@@ -482,6 +482,8 @@ enum DS {
         /// The active tab's underline (JetBrains `EditorTabs.underlineHeight`),
         /// drawn as a rounded bar (`underlineArc`).
         static let tabUnderline: CGFloat = 4
+        /// The keyboard focus ring's stroke.
+        static let focusRing: CGFloat = 2.5
         /// Hairline separators drawn as frames.
         static let hairline: CGFloat = 1
         /// Short vertical divider between inline groups (status bar).
@@ -692,6 +694,29 @@ enum DS {
 
 // MARK: - Interaction
 
+/// The keyboard focus ring of a control that draws its own shape. Buttons
+/// take focus from the keyboard only (Tab, with Keyboard navigation on in
+/// System Settings), so a click never shows it. `inside` keeps the ring in
+/// the control's bounds, for the ones a strip or header would clip.
+private struct KeyboardFocusRing: ViewModifier {
+    let cornerRadius: CGFloat
+    let inside: Bool
+    @Environment(\.isFocused) private var isFocused
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius).inset(by: inside ? DS.Size.focusRing : 0)
+        content
+            // Where the system draws a ring itself, it falls on the same line.
+            .contentShape(.focusEffect, shape)
+            .overlay {
+                if isFocused {
+                    shape.inset(by: -DS.Size.focusRing).strokeBorder(DS.Colors.focus, lineWidth: DS.Size.focusRing)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+    }
+}
+
 /// Text buttons in the JetBrains / Android Studio manner (owner on #653:
 /// reproduce that design, not Apple's Liquid Glass capsules): a 4pt rounded
 /// rectangle with a 1px component border and a barely-there fill, the
@@ -732,6 +757,7 @@ struct IDEButtonStyle: ButtonStyle {
             }
             .opacity(isEnabled ? 1 : DS.State.disabledOpacity)
             .contentShape(Rectangle())
+            .modifier(KeyboardFocusRing(cornerRadius: DS.Radius.tab, inside: false))
             .onHover { hovering = $0 && isEnabled }
     }
 }
@@ -758,6 +784,7 @@ struct PressableStyle: ButtonStyle {
                         .fill(DS.Colors.textPrimary.opacity(DS.State.pressedOpacity))
                 }
             }
+            .modifier(KeyboardFocusRing(cornerRadius: cornerRadius, inside: true))
     }
 }
 

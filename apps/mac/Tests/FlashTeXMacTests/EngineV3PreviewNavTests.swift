@@ -338,6 +338,17 @@ final class EngineV3PreviewNavTests: XCTestCase {
         XCTAssertFalse(EngineV3PagesView.acceptsFocus(eventType: .leftMouseDown, voiceOver: true))
     }
 
+    /// While the pane has the focus, the ring is round the part on screen (the scroll view).
+    func testTheFocusedPaneShowsARingRoundItsVisiblePart() {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let pages = EngineV3PagesView(session: EngineV3Session(smoothFonts: false))
+        scroll.documentView = pages
+        XCTAssertTrue(pages.becomeFirstResponder())
+        XCTAssertEqual(scroll.layer?.borderWidth, DS.Size.focusRing)
+        XCTAssertTrue(pages.resignFirstResponder())
+        XCTAssertEqual(scroll.layer?.borderWidth, 0)
+    }
+
     /// At launch the editor has the focus and keeps it: the pane (ahead of
     /// it in the view order here) refuses a focus change made without an
     /// event (VoiceOver off), which is the launch and window-key case.
