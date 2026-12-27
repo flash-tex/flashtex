@@ -862,6 +862,7 @@ pub fn make_key(t: &Taken, clock: (i64, i32), first_line: &[u8]) -> Result<Key, 
         barriers: (0..t.rec.effects)
             .map(|i| fx.get(i).map_or("external", |e| e.kind).to_string())
             .collect(),
+        asked: Default::default(),
         written: t.written.clone(),
         dirs: t.reads.dirs.clone(),
         arm: vec![],
