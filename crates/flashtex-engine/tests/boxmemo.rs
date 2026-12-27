@@ -1516,7 +1516,8 @@ fn a_register_value_an_endgroup_brings_back_is_keyed() {
         let set = |n: &str| match reg {
             r if r.starts_with("\\count") => format!("{r}={n} "),
             r if r.starts_with("\\toks") => format!("{r}={{{n}pt}}"),
-            r => format!("{r}={n}pt "),
+            // (`\relax`: a glue's scan would expand the call after it)
+            r => format!("{r}={n}pt\\relax "),
         };
         let add = if reg.starts_with("\\toks") {
             String::new()
