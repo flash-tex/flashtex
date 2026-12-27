@@ -28,7 +28,7 @@ use super::fonts::{
     FontDef, FontRef, Locate, NativeDef, TfmDef, VF_NESTING_MAX, XDV_FLAG_COLORED,
     XDV_FLAG_EMBOLDEN, XDV_FLAG_EXTEND, XDV_FLAG_SLANT, XDV_FLAG_VERTICAL,
 };
-use super::pdfobj::Obj;
+use super::pdfobj::{Dict, Obj};
 use super::vf::{is_warning_special, sqxfw, Cmd, Packet};
 use flashtex_display_list::page::{
     flags, paint, Color, Dest, Item, Link, LinkKind, Page, Path, RuleKind, Seg, StreamKind, Stroke,
@@ -572,6 +572,9 @@ pub struct Builder<'a, M: Metrics> {
     /// carried out starts ([`Builder::later_gstates`]).
     pub(super) bytes: &'a [u8],
     pub(super) next: usize,
+    /// What the rest of the page puts in dictionaries given by name
+    /// ([`Builder::read_later_puts`]).
+    pub(super) later_puts: Option<HashMap<Vec<u8>, Dict>>,
     pub r: Regs,
     pub stack: Vec<Regs>,
     pub font: Option<FontRef>,
@@ -674,6 +677,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             mag,
             bytes,
             next: 0,
+            later_puts: None,
             r: Regs::default(),
             stack: Vec::new(),
             font: None,
@@ -2297,7 +2301,7 @@ fn first_page_config(bytes: &[u8]) -> (i64, (f64, f64), super::doc::AskedVersion
     let mut grow = (0.0, 0.0);
     let mut version = (None, None);
     for s in super::special::scan_specials(bytes) {
-        let mut p = super::pdfobj::Parser::new(&s);
+        let mut p = super::pdfobj::Parser::new(s);
         let Some(w) = p.word() else { continue };
         let which = match w {
             b"pdf:majorversion" => Some(0),
@@ -2424,7 +2428,6 @@ fn strtol0(w: &[u8]) -> Option<i64> {
 fn page_size(doc: &mut Doc, bytes: &[u8], page_no: u32, mag: i32) -> (Fx, Fx) {
     use super::special::{paper_of, PaperOp};
     let ops: Vec<PaperOp> = super::special::scan_specials(bytes)
-        .iter()
         .flat_map(|s| paper_of(s, mag))
         .collect();
     let mut paper = doc
