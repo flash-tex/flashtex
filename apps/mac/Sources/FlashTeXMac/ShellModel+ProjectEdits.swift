@@ -105,6 +105,17 @@ extension ShellModel {
 
     // MARK: Find in Project › Replace
 
+    /// How many files Replace would change for good: not open, so without ⌘Z,
+    /// and with versions off nothing else keeps their text.
+    var filesReplacedForGood: Int {
+        let state = projectSearch
+        guard !VersionHistoryRecorder.shared.enabled, !liveShare.isActive, liveShare.guest == nil, // (a session opens them)
+              let results = state.results, results.query == state.currentQuery else { return 0 }
+        let excluded = state.excluded
+        return ProjectSearch.replacements(in: results, template: state.replacement, isChosen: { !excluded.contains($0.id) })
+            .filter { openDocumentID($0.path) == nil }.count
+    }
+
     /// Replaces the ticked matches of the current results with the
     /// replacement (a template in regular-expression mode), then searches again.
     func replaceInProject() async {
