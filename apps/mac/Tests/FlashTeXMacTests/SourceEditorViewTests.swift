@@ -1406,7 +1406,14 @@ final class SourceEditorViewTests: XCTestCase {
     func testTheRingAroundADotIsClearOfTheLineNumbers() {
         let dot = LineNumberGutter.dotFrame, ring = LineNumberGutter.fixRing, reach = ring.inset + ring.width / 2
         XCTAssertGreaterThanOrEqual(dot.x - reach, 0)
-        XCTAssertLessThanOrEqual(dot.x + dot.size + reach, LineNumberGutter.dotColumn - 3)
+        XCTAssertLessThanOrEqual(dot.x + dot.size + reach, LineNumberGutter.dotColumn - 5)
+    }
+
+    func testAWarningsMarkInTheMarginHasItsOwnShape() {
+        let box = NSRect(x: 0, y: 0, width: 7, height: 7), corner = NSPoint(x: 0.5, y: 1)
+        XCTAssertFalse(LineNumberGutter.problemMark(.warning, in: box).contains(corner))
+        XCTAssertFalse(LineNumberGutter.problemMark(.warning, in: box).contains(NSPoint(x: 1, y: 3)), "a triangle, point up")
+        XCTAssertTrue(LineNumberGutter.problemMark(.error, in: box).contains(NSPoint(x: 1, y: 3)), "a disc")
     }
 
     func testLargeDocumentKeystrokeRoundTripAndCaretBytesStayCorrect() async throws {

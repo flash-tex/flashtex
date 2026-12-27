@@ -64,8 +64,8 @@ enum SettingsPane: String, CaseIterable, Identifiable {
             .init("Show invisible characters", "whitespace spaces tabs line ends"),
             .init("Tab width", "indent columns spaces"),
             .init("Indent with", "tabs spaces indentation"),
-            .init("Show diagnostics inline (error lens)", "errors warnings problems"),
-            .init("Include warnings in the error lens", "errors problems"),
+            .init("Show errors beside their lines", "error lens inline diagnostics warnings problems"),
+            .init("Show warnings there too", "error lens errors problems"),
         ]
         case .typing: [
             .init("Auto-close brackets & math", "pairs braces parentheses dollar"),
