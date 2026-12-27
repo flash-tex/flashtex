@@ -627,7 +627,8 @@ final class EngineV3PagesView: NSView {
     private lazy var boost = EngineV3FrameRateBoost(view: self)
     /// Pages changed by a keystroke's compile, not yet rastered: the compile id.
     private var pendingCompile: [Int: Int] = [:]
-    private var frames: [CGRect] = []
+    private(set) var frames: [CGRect] = []
+    let selection = PreviewSelection() // EngineV3Selection.swift
     private var scale: Double = 1
     /// `ShellModel.previewZoom` as last laid out (fit-to-width × zoom).
     var zoom: CGFloat = 1
@@ -796,14 +797,14 @@ final class EngineV3PagesView: NSView {
 
     // MARK: reverse search (preview → source)
 
-    override func mouseDown(with event: NSEvent) {
+    /// A click (a press that was not a drag: EngineV3Selection.swift) at `p` of this view.
+    func click(at p: CGPoint, count: Int) {
         // A double-click on a link or on text does what its first click did,
         // once; anywhere else, where the first click does nothing, it is Fit Width.
-        let first = event.clickCount < 2
-        let p = convert(event.locationInWindow, from: nil)
+        let first = count < 2
         guard let session, let i = frames.firstIndex(where: { $0.contains(p) }) else {
-            if event.clickCount == 2 { session?.model?.previewFitWidth(); return }
-            return super.mouseDown(with: event)
+            if count == 2 { session?.model?.previewFitWidth() }
+            return
         }
         let pagePoint = self.pagePoint(i, view: p)
         // A hyperref link takes the click (as on the v2 pane); elsewhere it reverse-searches.
@@ -812,7 +813,7 @@ final class EngineV3PagesView: NSView {
             return
         }
         guard let src = session.source(page: i, at: pagePoint) else {
-            if event.clickCount == 2 { session.model?.previewFitWidth(); return }
+            if count == 2 { session.model?.previewFitWidth(); return }
             session.model?.navigationNote = "Nothing here maps to the source."
             return
         }
@@ -911,18 +912,23 @@ final class EngineV3PagesView: NSView {
     /// view with no event at hand (launch, a window becoming key), so the
     /// editor keeps the focus it has at launch.
     override var acceptsFirstResponder: Bool {
-        Self.acceptsFocus(eventType: NSApp.currentEvent?.type, voiceOver: NSWorkspace.shared.isVoiceOverEnabled)
+        selection.ends != nil // ⌘C copies it (EngineV3Selection.swift)
+            || Self.acceptsFocus(eventType: NSApp.currentEvent?.type, voiceOver: NSWorkspace.shared.isVoiceOverEnabled)
     }
 
     override func becomeFirstResponder() -> Bool {
         let took = super.becomeFirstResponder()
-        if took { showFocusRing(true) }
+        // Not for a selection made with the mouse: its highlight says so.
+        if took { showFocusRing(selection.anchor == nil) }
         return took
     }
 
     override func resignFirstResponder() -> Bool {
         let gave = super.resignFirstResponder()
-        if gave { showFocusRing(false) }
+        if gave {
+            showFocusRing(false)
+            forgetSelection()
+        }
         return gave
     }
 
@@ -970,7 +976,9 @@ final class EngineV3PagesView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
-        switch Self.keyAction(keyCode: event.keyCode, modifiers: event.modifierFlags) {
+        let action = Self.keyAction(keyCode: event.keyCode, modifiers: event.modifierFlags)
+        if selectionTakes(event, ignored: action == .ignore) { return }
+        switch action {
         case .page(let step): pageStep(step)
         case .scroll(let dy): scroll(dx: 0, dy: dy)
         case .sideways(let dx): scroll(dx: dx, dy: 0)
@@ -1252,6 +1260,7 @@ final class EngineV3PagesView: NSView {
             if i >= n { v.tiles.removeAll(); v.removeFromSuperview(); pageViews[i] = nil; continue }
             v.frame = frames[i] // (updateVisible re-rasters a bitmap whose scale is not `wholeScale`)
         }
+        selectionPagesChanged(moved: true)
         if let keep, keep.page < frames.count, scaleChanged || !keepX || frames[keep.page].origin != keep.was.origin, let scroll = enclosingScrollView {
             let clip = scroll.contentView
             let fr = frames[keep.page]
@@ -1561,7 +1570,7 @@ final class EngineV3PagesView: NSView {
     /// `image`: the bitmap the reader thread already drew for it, if any.
     @discardableResult
     func pageArrived(_ i: Int, changed: Bool, compileID: Int, image: EngineV3Raster? = nil) -> Bool {
-        if changed { pendingCompile[i] = compileID; pageViews[i]?.axContentChanged() }
+        if changed { pendingCompile[i] = compileID; pageViews[i]?.axContentChanged(); selectionPagesChanged(moved: false) }
         // Its link borders, whether or not its pixels changed: they are not
         // in the content hash (a `linkbordercolor` edit changes them alone).
         pageViews[i]?.showLinkBorders(session?.pages[i]?.page, appearance: pageAppearance)
