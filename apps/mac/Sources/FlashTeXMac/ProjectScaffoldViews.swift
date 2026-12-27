@@ -429,7 +429,7 @@ struct RenameSheet: View {
 
     var body: some View {
         @Bindable var state = model.scaffold
-        let resolved = NewFilePath.resolve(state.renameTo)
+        let resolved = NewFilePath.resolve(state.renameTo, renaming: path)
         VStack(alignment: .leading, spacing: DS.Space.l) {
             Text("Rename \(path)").font(.title2.bold())
             TextField("New name", text: $state.renameTo)

@@ -229,6 +229,20 @@ final class ProjectTreeActionTests: XCTestCase {
         }
     }
 
+    func testTheNameARenameGives() {
+        func name(_ typed: String, for old: String) -> String? { try? NewFilePath.resolve(typed, renaming: old).get() }
+        XCTAssertEqual(name("refs", for: "refs.bib"), "refs.bib", "the name it has: Rename stays disabled")
+        XCTAssertEqual(name("refs.bib", for: "refs.bib"), "refs.bib")
+        XCTAssertEqual(name("bib/library", for: "refs.bib"), "bib/library.bib")
+        XCTAssertEqual(name("refs.txt", for: "refs.bib"), "refs.txt", "another extension, typed on purpose")
+        XCTAssertEqual(name("thesis", for: "house.cls"), "thesis.cls")
+        XCTAssertEqual(name("two", for: "chapters/one.tex"), "two.tex")
+        XCTAssertEqual(name("chapter.2", for: "one.tex"), "chapter.2.tex")
+        XCTAssertEqual(NewFilePath.resolve("main", renaming: "one.tex"), .failure(.isEntry))
+        XCTAssertEqual(NewFilePath.resolve("a/.bib", renaming: "refs.bib"), .failure(.invalid("empty file name")))
+        XCTAssertEqual(NewFilePath.resolve("../refs", renaming: "refs.bib"), .failure(.invalid("path escapes the project root via '..'")))
+    }
+
     // MARK: dragging into a folder
 
     func testADragIntoAFolderChangesOnlyTheFileAndItsReferences() async throws {

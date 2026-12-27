@@ -330,6 +330,21 @@ enum NewFilePath {
         return .success(withExt)
     }
 
+    /// The path `raw` gives the file at `old`: a name typed without an
+    /// extension keeps the file's own; one typed with another is used as it
+    /// is. Only letters count as an extension, so `chapter.2` has none.
+    static func resolve(_ raw: String, renaming old: String) -> Result<String, Failure> {
+        let path: String
+        do { path = try ProjectIncludes.normalize(raw.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        catch { return .failure(.invalid("\(error)")) }
+        let name = (path as NSString).lastPathComponent
+        let typed = (name as NSString).pathExtension, own = (old as NSString).pathExtension
+        if name.hasPrefix("."), typed.isEmpty { return .failure(.invalid("empty file name")) } // ".bib"
+        let hasExtension = !typed.isEmpty && typed.allSatisfy(\.isLetter)
+        let withExt = hasExtension || own.isEmpty ? path : path + "." + own
+        return withExt == ProjectTemplate.entryPath ? .failure(.isEntry) : .success(withExt)
+    }
+
     /// The `\input` argument for a rooted `.tex` path (`sections/a.tex` → `sections/a`).
     static func inputArgument(for path: String) -> String {
         path.hasSuffix(".tex") ? String(path.dropLast(4)) : path
@@ -687,7 +702,7 @@ extension ProjectDocuments {
     func renameDocument(_ path: String, to rawNewPath: String, reviewed: MoveReferences? = nil) async -> RenameOutcome {
         if let why = changeRefusal(for: path) { return noteRename(.refused("cannot rename \(path): \(why)")) }
         let newPath: String
-        switch NewFilePath.resolve(rawNewPath) {
+        switch NewFilePath.resolve(rawNewPath, renaming: path) {
         case .success(let p): newPath = p
         case .failure(let f): return noteRename(.refused("cannot rename \(path): \(f.text)"))
         }
