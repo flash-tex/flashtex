@@ -1791,6 +1791,42 @@ before the reply. An unknown mode gets `ERROR` (`request`) and changes
 nothing. The mode is the host's: with one host per document, it is that
 document's.
 
+### 6.10 `ATTEND`: where the user is (`attend-v1`)
+
+An additive, capability-gated feature like `profile-v1` (§6.9). DESIGN.md
+§1.2's edit row holds for the first key at a new place too, and until a
+`COMPILE` the host does not know which place that is: a user clicks or
+jumps somewhere and types a moment later.
+
+**Message** (`0x09`, client → host, JSON), no reply:
+
+```json
+{"viewport": 445, "path": "book/probability-theory/discrete-random-variables.tex", "offset": 36497}
+```
+
+- `viewport`: the first page (0-based) on screen, always there.
+- `path`, `offset`: the caret, as a `COMPILE` edit gives them: the path
+  relative to `root`, and the byte offset in the file as every `COMPILE`
+  sent before left it. Both or neither: a client leaves them out while the
+  caret is in no file the host has, or in text it has not sent.
+
+The latest `ATTEND` or `COMPILE` says where the user is. A client sends one
+when a click, a jump, a search hit or an opened file puts the caret at a new
+place, and once the caret has settled after arrow keys or a drag, never per
+key: a keystroke's `COMPILE` carries its own place. A newer `ATTEND` replaces
+the one before, which the host may still be working on. A `COMPILE` without
+`edits` or `buffers` leaves it standing, and the host goes back to it
+afterwards; one with either drops it, so a client that sends such a
+`COMPILE` for something other than a key sends `ATTEND` again after it.
+Only to a host that lists `"attend-v1"` in `HELLO.capabilities`.
+
+It is **a hint**: it never changes what a compile produces and it starts no
+compile. An idle host may use it to make the restart that a key at the
+caret (first) or on the visible page needs, once per `ATTEND`; it leaves
+that work at once for a `COMPILE` and is idle again when it is done. A
+client that never sends one loses only that head start. A place the host
+cannot use (an unknown file, an offset or a page out of range) is ignored.
+
 ## 7. Errors
 
 - **Decoding fails closed.** A frame of bad length, a body shorter than its
