@@ -8,6 +8,7 @@ struct ProjectOutline: Equatable, Sendable {
     /// One item of one file.
     struct Entry: Equatable, Sendable {
         var path: String
+        /// Its `name` is as printed (`DocumentOutline.onPage`).
         var item: DocumentOutline.Item
         /// Unique in the project. A slide's stays the same while text above
         /// it is typed, so an unfolded slide stays unfolded.
@@ -19,6 +20,8 @@ struct ProjectOutline: Equatable, Sendable {
         var path = ""
         var entries: [Entry] = []
         var includes: [Include] = []
+        /// The theorem-like environments it declares, and what each prints.
+        var theorems: [String: String] = [:]
         /// Beyond `DocumentOutline.maxScannedUTF16`: not scanned.
         var tooLong = false
 
@@ -31,9 +34,12 @@ struct ProjectOutline: Equatable, Sendable {
             tooLong = text.utf16.count > DocumentOutline.maxScannedUTF16
             var slides = 0
             entries = DocumentOutline.scan(text).map { item in
+                var item = item
+                if item.kind != .label { item.name = (item.kind == .section ? item.title : item.name).map(DocumentOutline.onPage) }
                 if item.isSlide { slides += 1 }
                 return Entry(path: path, item: item, id: path + "#" + (item.isSlide ? "slide:\(slides)" : item.id))
             }
+            if !tooLong { theorems = DocumentOutline.declaredTheorems(in: text) }
             let references = ProjectIncludes.scan(text).filter(\.literal)
             includes = zip(Self.utf16Offsets(ofBytes: references.map(\.startByte), in: text), references).map { .init(at: $0, argument: $1.argument) }
         }
@@ -55,6 +61,8 @@ struct ProjectOutline: Equatable, Sendable {
 
     var entryPath = ""
     var files: [String: File] = [:]
+    /// Every file's `theorems`, those of the packages it loads too.
+    private(set) var theorems: [String: String] = [:]
     /// The file each `\input`/`\include` argument names.
     var resolved: [String: String] = [:]
     /// Each file's text when it was scanned: only a changed one is scanned again.
@@ -68,12 +76,13 @@ struct ProjectOutline: Equatable, Sendable {
         entryPath = inputs.entryPath
         let closure = ProjectDocuments.discoverClosure(inputs)
         for node in closure.nodes { if let path = node.resolvedPath { resolved[node.reference.argument] = path } }
-        for path in [inputs.entryPath] + closure.paths where files[path] == nil {
+        for path in [inputs.entryPath] + closure.paths + closure.packages where files[path] == nil {
             guard let text = ProjectDocuments.discoveryText(for: path, inputs) else { continue }
             let hash = text.hashValue
             scanned[path] = hash
             files[path] = last.scanned[path] == hash ? last.files[path] : File(path: path, text: text)
         }
+        for file in files.values { theorems.merge(file.theorems) { a, _ in a } }
     }
 
     /// Every file's items in reading order, with `active` as it is in the

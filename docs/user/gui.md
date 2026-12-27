@@ -24,8 +24,8 @@ text says so.
 - **Sidebar** (left, drag to resize). *Project* lists the open files — the
   entry document first, an orange dot for unsaved changes — followed by
   greyed rows for every `\input`/`\include` target that exists on disk but
-  is not open yet (click to open). *Outline* lists sections (indented by
-  level), environments and labels of the active file with line numbers; click to jump. *Problems* shows error / warning /
+  is not open yet (click to open). *Outline* lists the project's sections (indented by
+  level) and the slides, figures, tables and theorems of the active file with line numbers; click to jump. *Problems* shows error / warning /
   not-implemented counts; clicking one opens the panel filtered to it.
 - **Editor** (middle) with a tab per open file. Closing a tab (×) only
   detaches the file for this session; includes are rediscovered from the entry
@@ -452,9 +452,11 @@ without leaving the app, or open an existing `.tex` file.
     ends it sooner). Not found, offline, a timeout and a busy or
     rate-limiting service each get their own message.
 - **Outline** (sidebar): parts, chapters, sections and subsections nest by
-  depth; theorem-like environments and figures/tables show their caption or
-  first line; the row of the caret's section is highlighted and clicking any
-  row jumps to it.
+  depth, with titles as they are printed; figures and tables show their
+  caption, and theorem-like environments their kind and the name you gave
+  them. The button in its header adds other environments and labels, or
+  leaves something out, and remembers the choice. The list opens at the
+  caret's section and follows it; clicking any row jumps to it.
 - **Keys in the project tree and the outline**: ↑/↓ show each file or place while
   the keyboard stays in the list. Return or a click moves the keyboard to the
   text.

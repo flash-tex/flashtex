@@ -63,6 +63,9 @@ struct SidebarTree: NSViewRepresentable {
     /// Autosave name for column/expansion state; also names the tree for
     /// accessibility.
     var accessibilityLabel: String
+    /// Scrolls to `selectedID` when it changes, and keeps it on screen when
+    /// rows come or go around it, unless the user scrolled away from it.
+    var keepsSelectionInView = false
     /// Drag-and-drop moves (the project tree; the outline leaves these at
     /// their defaults, so nothing there drags). `dragPath`: the rooted file a
     /// row is dragged as, nil for rows that cannot move. `dropFolder`: the
@@ -197,7 +200,30 @@ struct SidebarTree: NSViewRepresentable {
 
         init(_ parent: SidebarTree) { self.parent = parent }
 
+        /// The selected row was on screen before the rows changed.
+        private var selectionWasInView = false
+
         func revealSelectionAgain() { lastRevealedID = nil }
+
+        private func isInView(_ row: Int) -> Bool {
+            guard let outline, row >= 0, row < outline.numberOfRows else { return false }
+            return outline.enclosingScrollView?.contentView.bounds.intersects(outline.rect(ofRow: row)) ?? false
+        }
+
+        /// Puts a row that is off screen a third of the way down.
+        private func bringIntoView(_ row: Int) {
+            guard let outline, let clip = outline.enclosingScrollView?.contentView else { return }
+            guard clip.bounds.height > 0 else { // not laid out yet
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, clip.bounds.height > 0, outline.selectedRow >= 0 else { return }
+                    bringIntoView(outline.selectedRow)
+                }
+                return
+            }
+            let rect = outline.rect(ofRow: row)
+            guard rect.minY < clip.bounds.minY || rect.maxY > clip.bounds.maxY else { return }
+            restoreScroll(clip, to: NSPoint(x: clip.bounds.minX, y: max(0, rect.minY - clip.bounds.height / 3)))
+        }
 
         /// Rows that differ only in what a row shows (a label, the modified
         /// dot, the active file's spoken label), not in which rows there are:
@@ -243,6 +269,7 @@ struct SidebarTree: NSViewRepresentable {
         func reload(_ newRows: [Row]) {
             reloads += 1
             guard let outline else { return }
+            selectionWasInView = isInView(outline.selectedRow)
             // `reloadData` collapses every folder (the nodes are new
             // objects) and the clip view clamps to the top of the shrunken
             // tree; re-expanding does not scroll back. Opening a file
@@ -488,7 +515,10 @@ struct SidebarTree: NSViewRepresentable {
             defer { suppressSelectionCallback = false }
             if index >= 0 {
                 if current != index { outline.selectRowIndexes([index], byExtendingSelection: false) }
-                if moved && hierarchical { outline.scrollRowToVisible(index) }
+                if parent.keepsSelectionInView {
+                    if moved || selectionWasInView { bringIntoView(index) }
+                    selectionWasInView = false
+                } else if moved && hierarchical { outline.scrollRowToVisible(index) }
             } else if current >= 0 {
                 outline.deselectAll(nil)
             }
