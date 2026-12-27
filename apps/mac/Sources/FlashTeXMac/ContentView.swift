@@ -599,7 +599,8 @@ struct StatusBar: View {
                 ProgressView().controlSize(.small)
                 Text("Exporting PDF…")
                     .foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
-                InlineActionButton(title: "Cancel") { model.cancelExactExport() } // (a full button is taller than the bar)
+                Button("Cancel") { model.cancelExactExport() }
+                    .ideSecondary()
                     .help("Cancel the export; nothing is written to the destination")
                     .accessibilityIdentifier("export.cancel")
             } else {

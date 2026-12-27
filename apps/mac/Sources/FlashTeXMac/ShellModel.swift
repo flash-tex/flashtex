@@ -838,7 +838,7 @@ final class ShellModel {
             loadFixtures(request: fixtures.appendingPathComponent("compile-request.json"),
                          result: fixtures.appendingPathComponent("compile-result.json"))
         } else {
-            loadError = "Could not locate protocol/fixtures (set FLASHTEX_REPO or use File > Open)."
+            loadError = "The sample document is missing. Choose File > Open to open one of yours."
             documents = [.init(path: "main.tex", text: "")]
         }
     }
