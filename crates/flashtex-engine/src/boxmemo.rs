@@ -80,9 +80,12 @@ const MAX_VARIANTS: usize = 1024;
 /// none (a table of tikz trees in tikz-paper takes 34-49 MB per key, and
 /// at 32 MB its middle page cost ten times main's, §19.24).
 const MAX_BYTES: usize = 64 << 20;
-/// The most one span's entry may take of it (§19.5): 8 MB, a quarter of
+/// The most one entry may take of it (§19.5, §26): 8 MB, a quarter of
 /// the store's first budget, so that one plot cannot evict the store.
 const MAX_SPAN_BYTES: usize = 8 << 20;
+/// A call's log of more operations than this is compressed as a span's
+/// (§26): a frame around a plot logs some 10^5.
+const LARGE_CALL: usize = 20_000;
 /// In verification mode, the most the store may take with the span logs
 /// that only verification keeps (§19.18): within it, the store keeps the
 /// entries it would keep without verification.
@@ -648,7 +651,7 @@ fn save_words_more(ops: &[Op]) -> i32 {
 }
 
 /// Whether a store of `bytes` (its pooled bodies included), of which
-/// `verify_bytes` are span logs only verification keeps, is over its
+/// `verify_bytes` are logs only verification keeps, is over its
 /// budget: `MAX_BYTES` without those logs, so that verification keeps the
 /// entries a run without it keeps, and `MAX_VERIFY_BYTES` with them.
 /// Outside verification `verify_bytes` is 0 and this is `MAX_BYTES` alone.
@@ -991,8 +994,10 @@ fn k2_hash_of(k2: &[i32]) -> u64 {
 /// edit of its line changes, the line's end and its text after `\begin`
 /// (a picture on one line edited there is the same place), and the mode
 /// (the main vertical list's page builder can keep one place missing where
-/// the same lines in a box would hit).
-fn span_place(key: &[i32], mode: i32) -> u64 {
+/// the same lines in a box would hit); and, in a macro's body, the arguments
+/// it goes on with (`args`, [`Globals::bm_span_args`]): each plot of a
+/// table drawn by one macro is a place of its own (§25).
+fn span_place(key: &[i32], mode: i32, args: u64) -> u64 {
     let kept = if key.first() == Some(&-7) {
         // (-7, line, loc, limit, state, index, in_open, the buffer..)
         [key[0], key[1], key[2], key[4], key[5], key[6], mode]
@@ -1000,7 +1005,7 @@ fn span_place(key: &[i32], mode: i32) -> u64 {
         // (-8, line, index, name, in_open)
         [key[0], key[1], key[2], key[3], key[4], 0, mode]
     };
-    kept.iter().fold(0x9e37_79b9_7f4a_7c15u64, |h, &x| {
+    kept.iter().fold(0x9e37_79b9_7f4a_7c15u64 ^ args, |h, &x| {
         (h ^ x as u32 as u64)
             .wrapping_mul(0x0100_0000_01b3)
             .rotate_left(23)
@@ -1344,6 +1349,10 @@ struct Graf {
 /// fragment's), then the paragraph's list head and its fragment's.
 type Positions = Vec<crate::displaylist::SidePos>;
 
+/// What a span read of a token list's F (§19.10): its tokens (`None`: F is a
+/// file), and the arguments its `out_param` tokens name.
+type SpanRead = (Option<Vec<i32>>, Vec<(i32, Vec<i32>)>);
+
 /// The SyncTeX tag and line of each of those nodes: [`OWN_TAG`] for the tag
 /// `get_node` writes at the span's file level, with line 0 where the node
 /// has neither.
@@ -1433,6 +1442,8 @@ struct SpanEntry {
     /// `toks` name (the parameter's number, 1-9, and its tokens), each
     /// once, in number order (§19.10).
     params: Vec<(i32, Vec<i32>)>,
+    /// Those tokens were F's last and TeX ended F inside the span (§25).
+    ended: bool,
 }
 
 /// A paragraph skip a span's `new_graf` appended to the main vertical
@@ -1473,6 +1484,10 @@ struct SpanRec {
     file: SpanFile,
     /// A token list's F (§19.10): its list (`start`) and `loc` at the call.
     toks: Option<(i32, i32)>,
+    /// F was used up and TeX ended it (`flashtex_bm_list_ended`, §25): what
+    /// the span read of it. The level at F's place is from then on the
+    /// span's own, and the span ends on the level below.
+    ended: Option<SpanRead>,
     /// The stream's offset at the call, and `max_buf_stack`.
     at: u64,
     max_buf: i32,
@@ -1495,6 +1510,13 @@ struct SpanRec {
     params0: PageParams,
     /// A file's F: e-TeX's `eof_seen` for it at the call.
     eof0: bool,
+}
+
+impl SpanRec {
+    /// The level the span ends on: F, or the one below if F was ended.
+    fn level(&self) -> i32 {
+        self.f - i32::from(self.ended.is_some())
+    }
 }
 
 struct Rec {
@@ -1813,6 +1835,8 @@ pub struct Fast {
     /// The span offered last is a block (§24), and so is the recording in
     /// progress.
     block_offer: bool,
+    /// The span offered last: [`Globals::bm_span_args`].
+    span_args: u64,
     block: bool,
     nest_val: Option<Val>,
     nest_why: Option<&'static str>,
@@ -5317,7 +5341,10 @@ impl Globals {
             return;
         }
         if let Some(i) = found {
-            if let Some(place) = span_key.as_deref().map(|k| span_place(k, ctx.mode)) {
+            if let Some(place) = span_key
+                .as_deref()
+                .map(|k| span_place(k, ctx.mode, self.host.bm.span_args))
+            {
                 ST.with(|s| s.borrow_mut().fruit.remove(&(cs, place)));
             }
             if m == Mode::Verify {
@@ -5455,7 +5482,9 @@ impl Globals {
         if refused {
             return;
         }
-        let place = span_key.as_deref().map(|k| span_place(k, ctx.mode));
+        let place = span_key
+            .as_deref()
+            .map(|k| span_place(k, ctx.mode, self.host.bm.span_args));
         if let Some(place) = place {
             if self.host.bm.block_offer && !self.bm_block_settled(cs, place) {
                 return;
@@ -5579,6 +5608,7 @@ impl Globals {
                     lines: vec![],
                 },
                 toks,
+                ended: None,
                 at,
                 max_buf: self.max_buf_stack,
                 graf: None,
@@ -5850,6 +5880,7 @@ impl Globals {
                             copies: vec![],
                             toks: None,
                             params: vec![],
+                            ended: false,
                         })
                     }),
                     // (expanded for real: needs no room)
@@ -6171,9 +6202,10 @@ impl Globals {
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_popped(&mut self) {
-        let Some((base, span_f, level)) =
-            self.bm_with_rec(|r| (r.base, r.span.as_ref().map(|s| s.f), r.start.cur_level))
-        else {
+        let Some((base, span, level)) = self.bm_with_rec(|r| {
+            let span = r.span.as_ref().map(|s| (s.level(), s.ended.is_some()));
+            (r.base, span, r.start.cur_level)
+        }) else {
             return;
         };
         // A span reads its file level F below `base` and ends at its
@@ -6183,7 +6215,7 @@ impl Globals {
         // only there, a picture followed by a macro on its line
         // (`\end{tikzpicture}\end{center}`) read on into that macro's
         // expansion, whose `\par` refused it (§19.14).
-        if let Some(f) = span_f {
+        if let Some((f, ended)) = span {
             if self.input_ptr == f
                 && self.cur_level == level
                 && self.bm_at_switch
@@ -6191,6 +6223,9 @@ impl Globals {
                 && self.scanner_status == k::normal
             {
                 self.bm_finish(None);
+            } else if ended && self.input_ptr <= f {
+                // (the next token is not the span's: F had no more, §25)
+                self.bm_abort("SpanFile");
             }
             return;
         }
@@ -6210,15 +6245,56 @@ impl Globals {
     /// for good: the level a later `begin_token_list` makes at its place
     /// may be another call of the same macro, with the same body and
     /// `param_start` but other arguments, which `bm_finish` could not tell
-    /// from F (§19.10). (`get_next`'s own pop is `flashtex_bm_popped`'s,
-    /// and `bm_finish` finds F gone.)
+    /// from F (§19.10). So what the span read of F, all it had left, is
+    /// taken here, and the span goes on without it (§25): a macro whose
+    /// body ends with the picture (`\\newcommand\\plot[4]{..\\end{tikzpicture}}`)
+    /// loses its level where `\\end` reads its argument. (`get_next`'s own
+    /// pop is `flashtex_bm_popped`'s, and `bm_finish` finds F gone.)
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_list_ended(&mut self) {
-        let f = self.bm_with_rec(|r| r.span.as_ref().map(|s| s.f)).flatten();
-        if f.is_some_and(|f| self.input_ptr <= f) {
-            self.bm_abort("SpanFile");
+        let Some((f, level)) = self
+            .bm_with_rec(|r| r.span.as_ref().map(|s| (s.f, s.level())))
+            .flatten()
+        else {
+            return;
+        };
+        if self.input_ptr > level {
+            return;
         }
+        if level < f || !self.bm_may_end(self.input_ptr - 1) {
+            return self.bm_abort("SpanFile");
+        }
+        let read = self.bm_with_rec(|r| {
+            let s = r.span.as_ref()?;
+            (s.toks.is_some() && s.block.is_none()).then(|| self.bm_span_toks(s))
+        });
+        match read.flatten() {
+            Some(Ok(read)) => {
+                self.bm_with_rec(|r| {
+                    r.base = f;
+                    if let Some(s) = r.span.as_mut() {
+                        s.ended = Some(read);
+                    }
+                });
+                self.host.bm.base = f;
+            }
+            Some(Err(w)) => self.bm_abort(w),
+            None => self.bm_abort("SpanFile"),
+        }
+    }
+
+    /// Whether TeX, having ended the level above input level `f`, goes on at
+    /// `f` with its fields for SyncTeX unchanged: `f` is not a used-up token
+    /// list too, which "conserve stack space" would end next.
+    fn bm_may_end(&self, f: i32) -> bool {
+        if f < 1 {
+            return false;
+        }
+        let (l, c) = (self.input_stack[f as usize], self.cur_input);
+        !(l.state_field == TOKEN_LIST && l.loc_field == 0)
+            && l.synctex_tag_field == c.synctex_tag_field
+            && l.synctex_node_tag_field == c.synctex_node_tag_field
     }
 
     /// The end of `get_next`, during a recording.
@@ -6925,7 +7001,10 @@ impl Globals {
             // `\unhcopy` or `\unvcopy` of one (LaTeX's `\strut`): keyed
             // the same way, its list then by value in the output, with the
             // SyncTeX fields it has in the box
-            let Some(f) = self.bm_with_rec(|r| r.span.as_ref().map(|s| s.f)).flatten() else {
+            let Some(f) = self
+                .bm_with_rec(|r| r.span.as_ref().map(|s| s.level()))
+                .flatten()
+            else {
                 return self.bm_abort("BoxContent");
             };
             let mut key = match self.bm_box_contents(p) {
@@ -7677,17 +7756,21 @@ impl Globals {
         let (span_f, start_aux, start_etex, span_toks) = self
             .bm_with_rec(|r| {
                 (
-                    r.span.as_ref().map(|s| (s.f, s.index, s.etex_aux)),
+                    r.span.as_ref().map(|s| (s.level(), s.index, s.etex_aux)),
                     r.ctx.aux,
                     r.span.as_ref().map_or(0, |s| s.etex_aux),
                     r.span.as_ref().and_then(|s| s.toks),
                 )
             })
             .unwrap();
+        let ended = self
+            .bm_with_rec(|r| r.span.as_ref().is_some_and(|s| s.ended.is_some()))
+            .unwrap_or(false);
         let span_f = span_f.map(|(f, i, _)| (f, i));
         let span_lost = span_f.is_some_and(|(f, index)| {
-            if self.input_ptr < f {
-                return true;
+            if self.input_ptr < f || ended {
+                // (F ended: nothing was read of the level below it)
+                return self.input_ptr < f;
             }
             let l = if self.input_ptr == f {
                 self.cur_input
@@ -7845,7 +7928,7 @@ impl Globals {
                 || end.lines.1 != start.lines.1
                 || end.lines.2 != start.lines.2
                 || self
-                    .bm_with_rec(|r| r.span.as_ref().map(|s| (s.f, s.line0, s.journal)))
+                    .bm_with_rec(|r| r.span.as_ref().map(|s| (s.level(), s.line0, s.journal)))
                     .flatten()
                     .and_then(|(f, l, m)| self.bm_span_journal(f, l, m))
                     .is_none()))
@@ -7935,7 +8018,7 @@ impl Globals {
         // own `synctex_tag`: once the SyncTeX controller is off, a file
         // keeps the node tag of the level that opened it, changes/synctex.ch)
         let copied: Vec<i32> = rec.copies.iter().map(|c| c.1).collect();
-        let own = rec.span.as_ref().map(|s| self.bm_level_tag(s.f));
+        let own = rec.span.as_ref().map(|s| self.bm_level_tag(s.level()));
         // (.. or one of a foreign box's whose list it copied)
         let tags: Option<Vec<i32>> =
             own.map(|t| std::iter::once(t).chain(rec.tags.iter().copied()).collect());
@@ -8069,6 +8152,7 @@ impl Globals {
                 copies: rec.copies.iter().map(|c| c.0).collect(),
                 toks: span_read,
                 params: span_params,
+                ended: s.ended.is_some(),
             })
         });
         if let Some(i) = rec.verify {
@@ -8180,11 +8264,7 @@ impl Globals {
             return Err("GlobalBox");
         }
         let s = rec.span.as_ref().ok_or("GlobalBox")?;
-        let tag = if self.input_ptr == s.f {
-            self.cur_input.synctex_node_tag_field
-        } else {
-            self.input_stack[s.f as usize].synctex_node_tag_field
-        };
+        let tag = self.bm_level_tag(s.level());
         let foreign: Vec<i32> = rec
             .holes
             .iter()
@@ -8268,10 +8348,10 @@ impl Globals {
         let line = self.line;
         let room = self.bm_room_of(&rec);
         let line_read = rec.line_read && span.is_none();
-        // A span keeps its whole log only to be verified (§19.5): a
+        // An entry keeps its whole log only to be verified (§19.5, §26): a
         // pgfplots axis makes some 10^5 to 10^6 operations.
-        let keep_ops = span.is_none() || mode() == Mode::Verify;
-        let fast = if span.is_some() {
+        let keep_ops = mode() == Mode::Verify;
+        let fast = if span.is_some() || rec.ops.len() > LARGE_CALL {
             let t0 = std::time::Instant::now();
             // (what is read from the log below is the same in either order:
             // the names among themselves, the rest among themselves)
@@ -8283,7 +8363,7 @@ impl Globals {
             };
             if debug() {
                 eprintln!(
-                    "boxmemo: span log of {} operations ({} bytes as counted) compressed in {:?}",
+                    "boxmemo: log of {} operations ({} bytes as counted) compressed in {:?}",
                     rec.ops.len(),
                     rec.whole.cap * WHOLE_OP_BYTES + rec.whole.heap,
                     t0.elapsed()
@@ -8303,8 +8383,8 @@ impl Globals {
             intern_lists(&mut rec.ops, &mut []);
         }
         let ops_cost = if keep_ops { ops_bytes(&rec.ops) } else { 0 };
-        // (a span's log is kept only to be verified)
-        let verify_bytes = if span.is_some() { ops_cost } else { 0 };
+        // (the store keeps the entries it would keep without them)
+        let verify_bytes = ops_cost;
         let span_bytes = span.as_ref().map_or(0, |s| {
             s.file.lines.iter().map(|l| 40 + l.0.len()).sum::<usize>()
                 + 4 * s.end.buf.len()
@@ -8330,7 +8410,7 @@ impl Globals {
             + 16 * rec.k3.len()
             + rec.dests.iter().map(|d| d.0.bytes()).sum::<usize>()
             + ops_cost
-            + if span.is_some() { ops_bytes(&fast) } else { 0 };
+            + ops_bytes(&fast);
         let name = if debug() {
             Some(self.cs_name_string(rec.cs))
         } else {
@@ -8373,10 +8453,10 @@ impl Globals {
             );
         }
         // (the size it has where it is not verified)
-        if span.is_some() && bytes - ops_cost > MAX_SPAN_BYTES {
+        if bytes - ops_cost > MAX_SPAN_BYTES {
             if let Some(n) = &name {
                 eprintln!(
-                    "boxmemo: span \\{n} too large to keep: {} bytes, {} operations replayed",
+                    "boxmemo: \\{n} too large to keep: {} bytes, {} operations replayed",
                     bytes - ops_cost,
                     fast.len()
                 );
@@ -8676,6 +8756,7 @@ impl Globals {
                     if a.file != b.file
                         || a.toks != b.toks
                         || a.params != b.params
+                        || a.ended != b.ended
                         || a.block != b.block
                         || a.copies != b.copies
                     {
@@ -8931,6 +9012,7 @@ impl Globals {
             return Err(Some("ForceEof"));
         }
         let fl = self.input_stack[(self.input_ptr - 1) as usize];
+        self.host.bm.span_args = 0;
         if fl.state_field == TOKEN_LIST {
             // (or a token list: a macro's argument, `\scalebox{..}{\begin..}`,
             // or body, read token by token, §19.10)
@@ -8942,6 +9024,7 @@ impl Globals {
             if self.span_in_preamble() {
                 return Err(Some("SpanPreamble"));
             }
+            self.host.bm.span_args = self.bm_span_args(&fl);
             return Ok((
                 env,
                 vec![-8, self.line, fl.index_field, fl.name_field, self.in_open],
@@ -8966,6 +9049,34 @@ impl Globals {
             key.push(self.buffer[j as usize]);
         }
         Ok((env, key))
+    }
+
+    /// A hash of the arguments the rest of macro level `fl`'s body names (0:
+    /// none, or another kind of level).
+    fn bm_span_args(&self, fl: &crate::generated::types::in_state_record) -> u64 {
+        use std::hash::{Hash, Hasher};
+        if fl.index_field != k::macro_ {
+            return 0;
+        }
+        let (mut q, mut arg) = (fl.loc_field, vec![]);
+        for _ in 0..1 << 14 {
+            if q == 0 {
+                break;
+            }
+            let t = self.bm_info(q);
+            let i = fl.limit_field + t % 256 - 1;
+            if t < k::cs_token_flag && t / 256 == k::out_param && (0..self.param_ptr).contains(&i) {
+                arg.push(t);
+                self.bm_tokens(self.param_stack[i as usize], &mut arg);
+            }
+            q = self.bm_link(q);
+        }
+        if arg.is_empty() {
+            return 0;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        arg.hash(&mut h);
+        h.finish()
     }
 
     /// Of a span's variants whose key holds but for the file (`fits`), the
@@ -8995,6 +9106,14 @@ impl Globals {
         if fl.state_field == TOKEN_LIST {
             // (§19.10: the list's next tokens are the recorded ones)
             let high = self.max_buf_stack;
+            // (whether TeX would end this list alone, used up, §25)
+            let under = self.input_ptr - 2;
+            let ends = under >= 1 && {
+                let l = self.input_stack[under as usize];
+                !(l.state_field == TOKEN_LIST && l.loc_field == 0)
+                    && l.synctex_tag_field == fl.synctex_tag_field
+                    && l.synctex_node_tag_field == fl.synctex_node_tag_field
+            };
             let found = ST.with(|s| {
                 let s = s.borrow();
                 let v = &s.store[&cs];
@@ -9008,7 +9127,8 @@ impl Globals {
                         }
                         q = self.bm_link(q);
                     }
-                    ((sp.end.max_buf.is_some() || sp.end.max_buf0 <= high)
+                    (!(sp.ended && (q != 0 || !ends))
+                        && (sp.end.max_buf.is_some() || sp.end.max_buf0 <= high)
                         && self.bm_span_params_hold(&fl, &sp.params)
                         && sp
                             .graf
@@ -9744,6 +9864,9 @@ impl Globals {
         let Some((_, loc0)) = s.toks else {
             return Ok((None, vec![]));
         };
+        if let Some(read) = &s.ended {
+            return Ok(read.clone());
+        }
         let l = if self.input_ptr == s.f {
             self.cur_input
         } else {
@@ -9824,7 +9947,7 @@ impl Globals {
                 max_buf0: s.max_buf,
                 line: self.line,
                 journal: self
-                    .bm_span_journal(s.f, s.line0, s.journal)
+                    .bm_span_journal(s.level(), s.line0, s.journal)
                     .unwrap_or_default(),
             };
         }
@@ -9852,7 +9975,7 @@ impl Globals {
             max_buf0: s.max_buf - st,
             line: self.line,
             journal: self
-                .bm_span_journal(s.f, s.line0, s.journal)
+                .bm_span_journal(s.level(), s.line0, s.journal)
                 .unwrap_or_default(),
         }
     }
@@ -10223,7 +10346,7 @@ impl Globals {
         // ends here, as `flashtex_bm_popped` ends it on the normal path)
         let over = self
             .bm_with_rec(|r| match &r.span {
-                Some(s) => (s.f, r.start.cur_level),
+                Some(s) => (s.level(), r.start.cur_level),
                 None => (r.base - 1, r.start.cur_level),
             })
             .is_some_and(|(f, level)| self.input_ptr <= f && self.cur_level == level);
@@ -10539,6 +10662,7 @@ impl Globals {
                 sp.toks.as_ref().map(Vec::len),
                 sp.block.clone(),
                 sp.lines.clone(),
+                sp.ended,
             ))
         });
         let dl = crate::displaylist::enabled();
@@ -10584,7 +10708,7 @@ impl Globals {
                 self.cur_list.tail_field = last;
             }
             self.cur_list.aux_field = crate::generated::types::memory_word(*aux);
-            if let Some((_, _, _, pos, _, _, _, lines)) = &span {
+            if let Some((_, _, _, pos, _, _, _, lines, _)) = &span {
                 let mut at = vec![];
                 let skip: Vec<i32> = nodes.iter().chain(&copies).copied().collect();
                 self.bm_nodes(first, &skip, &mut at);
@@ -10604,10 +10728,10 @@ impl Globals {
                 self.cur_list.aux_field = crate::generated::types::memory_word(*aux);
             }
         }
-        if let Some((_, _, _, _, _, _, Some(b), _)) = &span {
+        if let Some((_, _, _, _, _, _, Some(b), _, _)) = &span {
             self.bm_block_page(b);
         }
-        if let (Some((holes, None, _, _, _)), Some((_, _, Some(g), pos, _, _, _, lines))) =
+        if let (Some((holes, None, _, _, _)), Some((_, _, Some(g), pos, _, _, _, lines, _))) =
             (&draw, &span)
         {
             // §19.3: the paragraph skip on the box's list, then the
@@ -10664,7 +10788,7 @@ impl Globals {
                 self.bm_put_positions(&at, &pos[n_outer..]);
             }
         }
-        if let Some((n, end, _, _, _, toks, _, _)) = &span {
+        if let Some((n, end, _, _, _, toks, _, _, ended)) = &span {
             // (the line-shift journal's entries, as the normal path made
             // them: reads of the file level's lines, whose first is `line`
             // now, the key's)
@@ -10679,6 +10803,13 @@ impl Globals {
             match toks {
                 Some(t) => self.bm_span_forward_toks(*t, end),
                 None => self.bm_span_forward(*n, end),
+            }
+            if *ended {
+                // (the list is used up: TeX ended it at `\\end`, §25)
+                if nesting {
+                    self.flashtex_bm_list_ended();
+                }
+                self.end_token_list();
             }
         }
         for (j, o) in moved.iter_mut().flat_map(|m| &mut m.fast) {

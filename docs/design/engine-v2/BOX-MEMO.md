@@ -3019,3 +3019,48 @@ against the environment; one given up because the page ended may be tried again 
 of its `\begin`. `SpanEntry::lines` keeps each node's own line, for every span.
 
 Tests: `tests/boxmemo.rs` `blocks_*`, each run with memos off, on and in the whole-state verifier.
+
+## 25. A picture that ends its macro's body (2026-12-27)
+
+arXiv 2406.11852v2 draws 45 pgfplots axes in a `tabularx`, each by a macro of its own:
+`\newcommand{\customBarPlotFour}[9]{ .. \begin{tikzpicture} .. \end{tikzpicture}% }`. Every key on
+that page took 5 to 6 s. Read from the code, not yet measured:
+
+- the macro is a document's own, not one of `DEFAULT_NAMES`: its call is never offered;
+- the picture inside is a span on the macro's body, a token list F (§19.10). Nothing follows it in two
+  of the five macros, so `macro_call`, when `\end` has read its argument, finds F used up and ends it
+  (tex.web §390, "conserve stack space"). The recording was given up there (`SpanFile`) every time.
+
+Now `flashtex_bm_list_ended` takes what the span read of F (the tokens it had left and the arguments
+they name) and the span goes on. From then on the level at F's place is the span's own (`base` is F),
+and the span ends where it would read a token of the level below. The recorded tokens are all F had, so
+the case that made §19.10 refuse this (F ended for another call of the same macro at its place) is told
+apart by its key. Not taken, and read normally as before: a list below that is used up too, which TeX
+ends in the same step; and one whose SyncTeX fields are not F's.
+
+An entry with `ended` is replayed only where F has those tokens and no more and the level below is not
+used up. The replay moves F past them and ends it (`end_token_list`), as TeX did.
+
+**Each plot is a place of its own.** §19.15 decides by the place whether a picture that missed is
+recorded, and a place on a token list was the line and the macro. So the plots one macro draws shared
+three tries, and one that can never be kept (the first in a document loads a font) stopped all the
+others. The place now has the arguments the rest of the macro's body names. Typing in an argument makes
+a new place at every key, so that one picture is recorded at every key.
+
+Tests (tests/boxmemo.rs): `spans_that_are_the_last_of_a_macros_body_are_replayed`,
+`a_span_that_cannot_be_kept_does_not_stop_the_next_of_its_macro`.
+
+## 26. A call's log is not kept either (2026-12-27)
+
+A span's entry has kept only the replay's compressed operations since §19.5. A call's entry still kept
+its whole log as well, though only verification reads it: 32 bytes an operation and the token lists,
+some 200 kB for a frame of *Infinite Descent* (6,400
+operations). There the store was full (66.6 MB) after ten places had been edited. Now:
+
+- a call's log is kept only in verification mode, where it counts as `verify_bytes`;
+- a call's log of more than `LARGE_CALL` (20,000) operations is compressed as a span's is (§19.5), so
+  that a `\global\let` of what a group defined does not keep the group whole. Shorter ones are
+  compressed as before;
+- `MAX_SPAN_BYTES` (8 MB) holds for every entry, and the replay's operations of a call are counted.
+
+Test: `calls_with_a_long_log_keep_only_what_they_leave` (tests/boxmemo.rs).

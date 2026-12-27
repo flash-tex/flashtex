@@ -1401,6 +1401,29 @@ fn call_level_runs_aftergroup_and_fis_before_a_trailing_ignorespaces() {
 }
 
 #[test]
+fn calls_with_a_long_log_keep_only_what_they_leave() {
+    // (§26) a frame around a picture makes 10^4 to 10^6 assignments and
+    // leaves a few: 27,000 here, whose `\global\let`s of what their group
+    // defined are taken by value (as a span's, §19.5). The entry kept them
+    // all, and the store filled up with them
+    let s = check(
+        "long-log",
+        &[
+            PRELUDE,
+            r"\vsize=900pt \countdef\k=4 \countdef\m=6 \showboxdepth=9 \showboxbreadth=99
+\def\step{{\m=1 \def\a{x}\edef\b{\a\a}\global\let\c\b \let\d\a \global\advance\n1 }\advance\k-1 \ifnum\k>0 \expandafter\step\fi}
+\def\measure#1{\hbox{\k=3000 \step\vrule width #1 height\n sp depth 0pt}}
+\def\row{\hbox{\n=0 \measure{1pt}\n=0 \measure{2pt}\n=0 \measure{3pt}\n=0 \measure{4pt}\message{[\the\n|\the\k|\meaning\c]}}}
+\row\row\n=0 \setbox1\row\showbox1\row\end
+",
+        ]
+        .concat(),
+    );
+    assert!(stat(&s, "hits") >= 8, "{s}");
+    assert!(stat(&s, "bytes") < 1_000_000, "{s}");
+}
+
+#[test]
 fn calls_after_ignorespaces_replay_there() {
     // a call fed by `\ignorespaces`'s look-ahead (an array cell's first
     // token comes after one): the body's spaces before its first command
@@ -3447,6 +3470,65 @@ fn spans_read_a_macros_parameters() {
                  \\def\\two#1#2{\\n=0 x\\body{#1}{#2}y\\message{[\\the\\n|\\the\\dimen1]}}\n\
                  \\two{1pt}{2pt}\\two{1pt}{2pt}\\two{1pt}{2pt}\\two{1pt}{3pt}\\two{2pt}{2pt}\\two{1pt}{2pt}\n\
                  \\two{1pt}{3pt}\\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    assert!(stat(&s, "span_hits") >= 3, "{s}");
+}
+
+#[test]
+fn spans_that_are_the_last_of_a_macros_body_are_replayed() {
+    // (§25) arXiv 2406.11852v2's table of plots, `\newcommand\plot[9]{..
+    // \begin{tikzpicture}..#1..\end{tikzpicture}%\n}`: nothing follows the
+    // picture in the macro, so `\end`, having read its argument, finds the
+    // macro's level used up and ends it. Also the last of an argument
+    // (`\scalebox`), with the next token a macro, a blank, a group's end or
+    // a cell's, and called by a macro that has nothing left either (which
+    // TeX ends too: read normally). Another argument is another picture,
+    // and so is one with a token after it
+    let s = check_files(
+        "span-last",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                r"\vsize=900pt \catcode`\&=4 \tabskip=0pt
+\def\end#1{\csname end#1\endcsname\endgroup\ifnum0=1 \fi}
+\def\plot#1#2{\kern1pt\relax\begin{pic}\vrule width #1 height #2\global\advance\n1 \end{pic}}
+\def\more#1#2{\kern1pt\relax\begin{pic}\vrule width #1 height #2\global\advance\n1 \end{pic}\kern3pt}
+\def\wrap#1{[\hbox{#1}]}\def\last#1{\plot{#1}{4pt}}\def\after{\message{[\the\n|\the\dimen1]}}
+\def\row{\n=0 \plot{1pt}{2pt}\after\n=0 \plot{1pt}{2pt} \n=0 {\plot{3pt}{2pt}}\after
+\n=0 \wrap{\begin{pic}\vrule width 7pt\end{pic}}\n=0 \last{1pt}\after\n=0 \more{1pt}{2pt}\after}
+\row\par\row\par\row\par
+\def\tab{\halign{\hfil##\hfil&##&##\cr\n=0 \plot{1pt}{2pt}&\n=0 \plot{2pt}{2pt}&\n=0 \plot{1pt}{2pt}\cr
+\n=0 \plot{1pt}{2pt} &\n=0 \more{2pt}{2pt}&\n=0 \plot{2pt}{2pt}\cr}\after}
+\tab\tab\tab\showlists\stop
+",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    assert!(stat(&s, "span_hits") >= 12, "{s}");
+}
+
+#[test]
+fn a_span_that_cannot_be_kept_does_not_stop_the_next_of_its_macro() {
+    // (§25) two pictures one macro draws on a line: the first is never kept
+    // (it writes to the terminal, as one that loads a font), and is not tried
+    // again. The second is another picture, and is replayed
+    let s = check_files(
+        "span-args",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                r"\def\plot#1{\begin{pic}#1\vrule width 3pt height 2pt\end{pic}}
+\def\row{\hbox{\global\dimen1=0pt \plot{\message{o}}\global\dimen1=0pt \plot{\kern1pt}}}
+\vsize=900pt \row\row\row\row\row\showlists\stop
+",
             ]
             .concat(),
         )],
