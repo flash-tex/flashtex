@@ -14222,7 +14222,7 @@ fn a_table_put_back_prints_its_box_reports_again() {
     ];
     let host = start_host_env("reports", &env);
     let scratch = start_host("reportss");
-    let mut c = Client::connect(&host.1).unwrap();
+    let mut c = Client::connect_accepting(&host.1, &["diag-v1"]).unwrap();
     let mut view = View::default();
     compile(&mut c, &mut view, &req(1, &proj, &out, main));
     // (the log from its first report to the page)
@@ -14240,11 +14240,30 @@ fn a_table_put_back_prints_its_box_reports_again() {
             delete: 0,
             insert: "q".into(),
         }];
-        hits = boxmemo_hits(&compile(&mut c, &mut view, &r).done);
+        let typed = compile(&mut c, &mut view, &r);
+        hits = boxmemo_hits(&typed.done);
         let what = format!("key {key}");
         let (p2, o2) = snapshot(&base, &proj, &out, &what);
         compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
         assert_eq!(log(&out), log(&o2), "{what}: the log");
+        // (the warnings the app lists, from a host that never saw the text)
+        let mut fresh = Client::connect_accepting(&scratch.1, &["diag-v1"]).unwrap();
+        let (p3, o3) = snapshot(&base, &p2, &o2, "again");
+        let want = compile(&mut fresh, &mut View::default(), &req(1, &p3, &o3, main));
+        // (a span's number is the host's own, and the folder differs)
+        let said = |o: &Outcome, dir: &Path| {
+            let dir = dir.file_name().unwrap().to_str().unwrap();
+            let mut v = o.diags.clone();
+            for d in &mut v {
+                (d.id, d.span) = (0, None);
+                d.end.iter_mut().for_each(|e| e.span = None);
+            }
+            format!("{v:#?}").replace(&format!("/{dir}/main.tex"), "/main.tex")
+        };
+        assert_eq!(said(&typed, &proj), said(&want, &p3), "{what}: warnings");
+        assert!(typed.diags.len() >= 2, "{:?}", typed.diags);
+        let _ = std::fs::remove_dir_all(&p3);
+        let _ = std::fs::remove_dir_all(&o3);
         assert!(log(&out).matches("in paragraph at lines").count() >= 2);
     }
     assert!(hits > 0, "the table was set again at every key");
