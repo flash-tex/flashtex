@@ -904,6 +904,19 @@ slide's ~300 offers read the same few hundred xcolor, pgf and beamer macros.
   are answered so on beamer-30.
   Since 2026-12-27 a recording takes the bodies it keeps from these entries too, and adds those it
   copies out (`bm_meaning`).
+- **Kept for the checkpoint restored again** (2026-12-27). Settled typing restores the same checkpoint
+  C at every key, and emptying the entries there made each key walk some 1,250 bodies again
+  (*Infinite Descent*). At a restore to the checkpoint the last run started from, an entry (p, t, e)
+  now stays if C's `eqtb[p]` holds t and e and the list e was not freed between that run's restore
+  and the entry (`Seen::freed`). The list was then alive at C and until the entry, so its tokens at
+  C are the kept body. A kept checkpoint's state never changes but by `Arena::rewrite_span`
+  (REG-SHIFT's digits), and `Arena::macros_rewritten` tells when that touched `mem`, `eqtb` or
+  `hash`: the entries go then. A key also stops elsewhere (the end of the document, a page with a
+  moved label), so a jump or another restore sets the entries aside, unused, until C is restored;
+  4,096 bodies compared meanwhile, or an image read in, empty them.
+- **Names found absent.** A name some call looked up and did not find is not looked up again in the
+  runs from C, unless a name with its bit (`Seen::made`) was entered since the restore: names are
+  only entered, never taken out, so a name absent later in a run was absent at C too.
 - **Names at their location.** A `Meaning::Name` (§11.6) is the name `id_lookup` finds at `p`:
   for a location of the hash's chains that is the text there, compared in place (`id_lookup`
   enters a name only where it found none, in that name's chain; a location's text stays). The
