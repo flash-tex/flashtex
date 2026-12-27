@@ -1548,6 +1548,41 @@ fn a_picture_that_reads_a_data_file_is_keyed_by_what_it_holds() {
 }
 
 #[test]
+fn what_a_picture_writes_to_an_open_file_is_written_again() {
+    // (pgfplots' `legend to name` writes to the `.aux`)
+    let pic = "\\begin{pic}\\immediate\\write4{\\string\\kern\\the\\count9 pt\\X}\n\
+               \\vrule width3pt\n\\immediate\\write4{\\string\\kern4pt}\n\\end{pic}\n";
+    let text = [
+        SPAN_PRELUDE,
+        "\\def\\X{ }\\count9=2 \\immediate\\openout4=w.dat\n",
+        "\\one\\immediate\\write4{\\string\\kern1pt}\\one\\one\\count9=3 \\one\\one\n",
+        "\\immediate\\openout4=v.dat \\one\\immediate\\closeout4 \\one\n",
+        "\\input w.dat \\input v.dat \\par\\showlists\\stop\n",
+    ]
+    .concat();
+    let s = check_files("span-writes", &[("p.tex", pic), ("t.tex", &text)], "pic");
+    // drawn for each number, and where the stream has no file
+    assert_eq!(stat(&s, "hits"), 4, "{s}");
+}
+
+#[test]
+fn a_picture_with_a_link_target_is_replayed_until_a_page_has_the_name() {
+    // (a `\label` in a picture, with hyperref) once a page has placed the
+    // name, `\pdfdest` leaves nothing and warns
+    let pic = "\\begin{pic}\\pdfdest name{a} xyz\n\\vrule width3pt\n\\end{pic}\n";
+    let text = [
+        SPAN_PRELUDE,
+        "\\pdfoutput=1 \\pdfcompresslevel=0 \\pdfobjcompresslevel=0\n",
+        "\\setbox1\\vbox{\\one\\one\\one\\par}\\showbox1\n",
+        "\\setbox2\\vbox{\\pdfdest name{a} fit\\hbox{}}\\shipout\\box2\n",
+        "\\setbox1\\vbox{\\one\\one\\par}\\showbox1\\stop\n",
+    ]
+    .concat();
+    let s = check_files("span-dest", &[("p.tex", pic), ("t.tex", &text)], "pic");
+    assert_eq!(stat(&s, "hits"), 2, "{s}");
+}
+
+#[test]
 fn a_run_of_refused_pictures_turns_no_other_picture_off() {
     // 70 pictures that add to the page, which is refused, each at its own
     // line; then one in a paragraph, that can be put back
@@ -1571,6 +1606,35 @@ fn a_run_of_refused_pictures_turns_no_other_picture_off() {
     );
     assert_eq!(stat(&s, "Page"), 70, "{s}");
     assert_eq!(stat(&s, "hits"), 2, "{s}");
+}
+
+#[test]
+fn a_picture_is_read_again_once_a_category_code_it_was_read_with_changed() {
+    // `?` as itself, then as a character to skip: in the picture's own line,
+    // and in the line it reads from a data file
+    for (tag, pic) in [
+        (
+            "cat-line",
+            "\\begin{pic}\\count1=4?\\vrule width3pt\n\\end{pic}\n",
+        ),
+        (
+            "cat-read",
+            "\\begin{pic}\\openin1=d.dat \\read1 to\\x\\closein1 \\x\\vrule width3pt\n\\end{pic}\n",
+        ),
+    ] {
+        let text = [
+            SPAN_PRELUDE,
+            "\\setbox1\\vbox{\\one\\one\\catcode`\\?=9 \\one\\one\\par}\\showbox1\\stop\n",
+        ]
+        .concat();
+        let files = [
+            ("d.dat", "\\count1=4?%\n"),
+            ("p.tex", pic),
+            ("t.tex", &text),
+        ];
+        let s = check_files(tag, &files, "pic");
+        assert_eq!(stat(&s, "hits"), 2, "{tag}: {s}");
+    }
 }
 
 /// The calls below define `\reserved@a` before they read it, as LaTeX's
