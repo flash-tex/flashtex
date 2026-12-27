@@ -69,7 +69,7 @@ final class RealBridgeTests: XCTestCase {
         // No --enable-grok: conversion is refused as plain text, no key prompt, status has no proposal.
         let result5 = await model.convertCapture(captureId: "real-capture-1")
         XCTAssertNil(result5)
-        XCTAssertTrue(model.captureNote?.contains("provider_disabled") == true, model.captureNote ?? "")
+        XCTAssertTrue(model.captureNote?.contains("No conversion service") == true, model.captureNote ?? "")
         XCTAssertTrue(model.proposals.isEmpty)
         let status = try await model.bridge!.status(captureId: "real-capture-1")
         XCTAssertNil(status.proposal)
@@ -90,7 +90,7 @@ final class RealBridgeTests: XCTestCase {
         // b5ca96b checks provider enablement before the journal record, so without
         // --enable-grok a rejected capture's conversion fails with provider_disabled,
         // not capture_rejected; either way it fails and the capture stays rejected.
-        XCTAssertTrue(model.captureNote?.contains("provider_disabled") == true || model.captureNote?.contains("capture_rejected") == true, model.captureNote ?? "")
+        XCTAssertTrue(model.captureNote?.contains("No conversion service") == true || model.captureNote?.contains("capture_rejected") == true, model.captureNote ?? "")
         XCTAssertEqual(model.bridgeCaptures.first { $0.captureId == "real-capture-1" }?.state, .rejected)
         // The accepted main-fixture capture is still convertible; the rejected one is not.
         XCTAssertEqual(model.latestConvertibleCapture?.captureId, "real-capture-main-fixture")
