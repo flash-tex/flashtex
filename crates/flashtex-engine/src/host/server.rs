@@ -91,35 +91,6 @@ pub(crate) type Out = Arc<Mutex<BufWriter<Stream>>>;
 /// typing (docs/evidence/p4-finish-2026-09-30/, `warm_cost.py`).
 const DEFAULT_KEEP_WARM_PAUSE_US: u64 = 100;
 
-/// Mark the calling thread as doing user-interactive work (macOS QoS
-/// `USER_INTERACTIVE`): a keystroke's compile is what the user waits for.
-/// Without it, the engine thread, idle between keystrokes, wakes up for a
-/// COMPILE with the default QoS and runs its first milliseconds on an
-/// efficiency core or a performance core still at a low clock: measured
-/// (docs/evidence/p4-finish-2026-09-30/), the edited page took 18 ms of
-/// thread CPU after 300 ms of idle against 6.5 ms back to back, every stage
-/// alike. Threads the engine thread starts (the parallel restore's)
-/// inherit the class. `FLASHTEX_HOST_QOS=default` leaves the class alone
-/// (for A/B measurements). Elsewhere a no-op.
-pub(crate) fn interactive_qos() {
-    #[cfg(target_os = "macos")]
-    {
-        if std::env::var("FLASHTEX_HOST_QOS").as_deref() == Ok("default") {
-            return;
-        }
-        extern "C" {
-            fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
-        }
-        // <sys/qos.h>: QOS_CLASS_USER_INTERACTIVE
-        const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
-        // SAFETY: sets the calling thread's own scheduling class; no memory
-        // is shared.
-        unsafe {
-            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-        }
-    }
-}
-
 pub(crate) fn send(out: &Out, k: u8, body: &[u8]) -> bool {
     let mut w = out.lock().unwrap_or_else(|p| p.into_inner());
     write_frame(&mut *w, k, body).is_ok() && w.flush().is_ok()
@@ -176,6 +147,8 @@ pub(crate) struct Conn {
     /// one is waiting, the running compile's later output is not sent (the
     /// newer compile sends what is current then).
     pub queued: AtomicU64,
+    /// `ATTEND`s read: a newer one stops what the one before prepares.
+    pub attends: AtomicU64,
     /// Compile ids the client cancelled.
     pub cancelled: Mutex<HashSet<i64>>,
     /// The client's protocol minor version (from its HELLO).
@@ -267,6 +240,14 @@ pub(crate) enum Req {
         conn: Arc<Conn>,
         profile: crate::profile::Profile,
         reply: bool,
+    },
+    /// Where the client's user is looking (`ATTEND`, capability
+    /// `attend-v1`): prepared while nothing else waits.
+    Attend {
+        conn: Arc<Conn>,
+        place: crate::incr::Place,
+        /// Its number (`Conn::attends`).
+        n: u64,
     },
     /// The external tools' worker is done (`super::external`).
     ToolsDone {
@@ -480,6 +461,7 @@ pub fn main(args: Vec<String>) -> i32 {
         keep_warm_pause: std::time::Duration::from_micros(keep_warm_pause_us),
         tools,
     });
+    crate::sched::start();
     // The resident engine: one thread, which owns every engine's state
     // (thread-local) and runs the compiles one at a time. A deep stack, as
     // TeX's recursion may need.
@@ -490,7 +472,7 @@ pub fn main(args: Vec<String>) -> i32 {
         .name("engine".into())
         .stack_size(512 << 20)
         .spawn(move || {
-            interactive_qos();
+            crate::sched::engine_thread();
             super::resident::Engine::new(cfg2, tx2).run(rx)
         });
     if let Err(e) = engine_thread {
@@ -580,7 +562,7 @@ pub fn main(args: Vec<String>) -> i32 {
         let cfg = cfg.clone();
         let tx = tx.clone();
         let h = std::thread::spawn(move || {
-            interactive_qos();
+            crate::sched::set(crate::sched::Work::Key);
             connection(conn, &cfg, tx)
         });
         if once {
@@ -849,6 +831,8 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     // An export's `recorder` is honoured: `-recorder`, JOBNAME.fls beside
     // the log (`flashtex pack`).
     "recorder",
+    // ATTEND is acted on: the caret's restart point is prepared while idle.
+    flashtex_display_list::ATTEND_CAPABILITY,
     super::passes::CAPABILITY,
     super::passes::PAGES_CAPABILITY,
     flashtex_display_list::diag::CAPABILITY,
@@ -1003,6 +987,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
         id,
         out: out.clone(),
         queued: AtomicU64::new(0),
+        attends: AtomicU64::new(0),
         cancelled: Mutex::new(HashSet::new()),
         minor,
         diag,
@@ -1061,6 +1046,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
                 } else {
                     // A compile already queued or running for this
                     // connection is superseded: `queued` tells it so.
+                    crate::sched::key_waits();
                     conn.queued.fetch_add(1, Ordering::SeqCst);
                     // (a running compile looks at once: `checkpoint::PREEMPT_HINT`)
                     crate::checkpoint::hint_preempt();
@@ -1109,6 +1095,17 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
                     ),
                 }
             }
+            kind::ATTEND => {
+                // (a malformed one asks for nothing: it has no reply)
+                if let Some(place) = j.as_ref().and_then(attended_place) {
+                    let n = conn.attends.fetch_add(1, Ordering::SeqCst) + 1;
+                    let _ = tx.send(Req::Attend {
+                        conn: conn.clone(),
+                        place,
+                        n,
+                    });
+                }
+            }
             kind::BYE => break,
             _ => {} // unknown kinds from a later minor version are ignored
         }
@@ -1117,6 +1114,19 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
         run.cancel();
     }
     let _ = tx.send(Req::Closed(id));
+}
+
+/// An `ATTEND`'s place: the caret when it names one, else the page shown.
+fn attended_place(j: &Json) -> Option<crate::incr::Place> {
+    use crate::incr::Place;
+    let caret = j.str_field("path").zip(j.int_field("offset"));
+    match caret {
+        Some((path, offset)) => Some(Place::Caret {
+            path: path.to_string(),
+            offset: u64::try_from(offset).ok()?,
+        }),
+        None => Some(Place::Page(usize::try_from(j.int_field("viewport")?).ok()?)),
+    }
 }
 
 /// A `COMPILE`'s job: what pdflatex's command line is made of (§6.3).
@@ -1645,6 +1655,7 @@ fn start_export(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    crate::sched::fill_command(&mut cmd);
     channel.attach(&mut cmd);
     let t0 = Instant::now();
     let mut child = cmd
@@ -1674,9 +1685,11 @@ fn start_export(
     let (out2, child2, cancelled2) = (out.clone(), child.clone(), cancelled.clone());
     let root2 = root.clone();
     let thread = std::thread::spawn(move || {
+        crate::sched::set(crate::sched::Work::Fill);
         // Frames from the engine, forwarded as they come.
         let out_r = out2.clone();
         let relay = std::thread::spawn(move || {
+            crate::sched::set(crate::sched::Work::Fill);
             let mut r = BufReader::with_capacity(1 << 20, ours);
             let mut pages = 0u64;
             let mut bytes = 0u64;
@@ -1698,6 +1711,7 @@ fn start_export(
         // The terminal: diagnostics.
         let out_d = out2.clone();
         let diag = std::thread::spawn(move || {
+            crate::sched::set(crate::sched::Work::Fill);
             let mut n = 0u64;
             if let Some(so) = stdout {
                 if diag {

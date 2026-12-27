@@ -176,6 +176,7 @@ pub fn prune_in_background(dir: PathBuf, cap: u64) {
     let _ = std::thread::Builder::new()
         .name("s0-prune".into())
         .spawn(move || {
+            crate::sched::set(crate::sched::Work::Fill);
             {
                 let h = HELD.lock().unwrap_or_else(|p| p.into_inner());
                 let _ = FIRST

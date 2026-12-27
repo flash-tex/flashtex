@@ -58,6 +58,8 @@ pub struct Host {
     pub(crate) bm: crate::boxmemo::Fast,
     /// REG-SHIFT's journal and marked lists (`crate::regshift::Fast`)
     pub(crate) rs: crate::regshift::Fast,
+    /// AUX-SHIFT's flagged slots (`crate::auxread::Host`)
+    pub(crate) ax: crate::auxread::Host,
 }
 
 impl Default for Host {
@@ -70,6 +72,7 @@ impl Default for Host {
             misses: 0,
             bm: Default::default(),
             rs: Default::default(),
+            ax: Default::default(),
         }
     }
 }

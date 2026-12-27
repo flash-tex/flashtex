@@ -184,6 +184,23 @@ final class ProjectManifestTests: XCTestCase {
         return url
     }
 
+    /// Reading the settings again does not hold the app while the helper takes its time.
+    func testReadingTheManifestAgainDoesNotWaitForASlowHelper() async throws {
+        let helper = try realHelper()
+        let main = try write("main.tex", "\\begin{document}x\\end{document}")
+        let model = ShellModel()
+        let slow = "while IFS= read -r line; do sleep 0.5; printf '%s\\n' \"$line\"; done | \"$0\" \"$@\""
+        model.files.policy = .executable(URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", slow, helper.path])
+        XCTAssertEqual(model.openTex(at: main), .opened)
+        XCTAssertNotNil(model.manifest.snapshot, model.manifest.status)
+        _ = try write("late.sty", "")
+        let took = ContinuousClock().measure { model.manifest.refreshInBackground() }
+        XCTAssertLessThan(took, .milliseconds(200))
+        XCTAssertEqual(model.manifest.rows.map(\.path), [], "not read yet")
+        try await ShellModelBridgeTests.waitUntil { model.manifest.rows.map(\.path) == ["late.sty"] }
+        model.files.detachHelper()
+    }
+
     func testRealHelperReadsTheManifestAndCreateWritesTheTemplate() async throws {
         let helper = try realHelper()
         let main = try write("proj/paper/main.tex", "\\documentclass{article}\\usepackage{mystyle}\\begin{document}x\\end{document}")

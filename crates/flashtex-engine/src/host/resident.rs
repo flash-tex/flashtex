@@ -97,6 +97,7 @@ impl Packer {
             std::thread::Builder::new()
                 .name("page-packer".into())
                 .spawn(move || {
+                    crate::sched::set(crate::sched::Work::Fill);
                     for body in rx {
                         // (a body nobody else holds any more is gone with this job)
                         if Arc::strong_count(&body) == 1 {
@@ -183,6 +184,8 @@ struct Target {
     /// waits for (`incr::Session::awaiting`).
     awaiting: Rc<std::cell::Cell<bool>>,
     forms_after: bool,
+    /// The page the client shows (0: it did not say).
+    view: u32,
     /// Stage timings (DONE's `stages`): the engine thread's CPU time and
     /// display-list time at the start of the compile, the time spent
     /// writing frames to the socket, and the first page's figures.
@@ -221,8 +224,11 @@ struct Target {
     /// The compile's first pass is provisional (`incr::Session::
     /// set_on_provisional`, DESIGN.md §5.4): the pages it re-typesets are
     /// sent stale, from its first one on, until a later pass sends them
-    /// again (and at the end, if no later pass ran).
+    /// again (and at the end, if one is due and did not run).
     provisional: bool,
+    /// The first page an edit left to a later pass is on (`incr::
+    /// OnProvisional`): the pages from there on lack it, and are stale.
+    waits_from: Option<usize>,
 }
 
 impl Target {
@@ -279,6 +285,7 @@ impl Target {
         // compile took over a stopped provisional run's pages, `on_continue`)
         if self.provisional {
             cur = cur.min(self.first_index.map_or(0, |i| i as usize));
+            cur = cur.min(self.waits_from.unwrap_or(cur));
         }
         let complete = complete && !self.provisional;
         let mut current = vec![];
@@ -449,9 +456,11 @@ impl Live {
             .get(i)
             .and_then(|c| c.as_ref())
             .is_none_or(|c| c.e.hash != e.hash);
+        // (nor is one typeset again with no compile going on,
+        // `Engine::attend`: the client holds it as it is)
         let version = match &self.pages[i] {
             Some(c)
-                if delivered
+                if (delivered || self.target.is_none())
                     && c.e.hash == e.hash
                     && c.same_body(&e)
                     && c.e.fonts == e.fonts
@@ -532,6 +541,16 @@ impl Live {
             // this compile already delivered: the client gets the new one
             // (a later pass goes forward, so these are in page order too).
             self.deliver(&mut t, i as u32, false);
+        }
+        // What the user waits for is out (`sched`): the edited page, the one
+        // the window shows and the one below it, which it may show too, with
+        // the forms they draw.
+        if i as u32 > t.view && t.owed.is_empty() && (t.changed_sent || !t.incremental) {
+            crate::sched::set(if t.incremental {
+                crate::sched::Work::Rest
+            } else {
+                crate::sched::Work::Fill
+            });
         }
         self.target = Some(t);
     }
@@ -1018,6 +1037,8 @@ pub(crate) struct Engine {
     /// reading the file again (a 1,000-page source is 4 MB) while the file
     /// is as the host left it.
     written: Written,
+    /// The last `ATTEND` still to act on (`Engine::attend`).
+    attention: Option<(Arc<Conn>, incr::Place, u64)>,
 }
 
 type Written = HashMap<PathBuf, (crate::system::StatSig, Arc<Vec<u8>>)>;
@@ -1040,6 +1061,7 @@ impl Engine {
             gens: 0,
             saves: 0,
             written: HashMap::new(),
+            attention: None,
         }
     }
 
@@ -1142,10 +1164,19 @@ impl Engine {
                         server::send_json(&conn.out, kind::PROFILE, &j);
                     }
                 }
+                Req::Attend { conn, place, n } => self.attention = Some((conn, place, n)),
                 Req::Compile { conn, req, t0 } => {
+                    crate::sched::key_begun();
                     conn.queued.fetch_sub(1, Ordering::SeqCst);
+                    // (its offset was in the text before this compile's
+                    // edits, which say where the user is now; one with none
+                    // moves nobody)
+                    if has_edits(&req) {
+                        self.attention = None;
+                    }
                     let c = conn.clone();
                     self.compile(conn, req, t0, None);
+                    crate::sched::set(crate::sched::Work::Fill);
                     // DONE is out: prepare the next keystroke's restore
                     // while nothing waits (`incr::Session::prepare_next`)
                     // (FLASHTEX_NO_PREPARE=1 leaves it out, for A/B)
@@ -1167,10 +1198,63 @@ impl Engine {
                     report,
                 } => self.tools_done(gen, conn, req, id, report),
             }
+            trim_due |= self.attend();
             if compiled && self.profile.keep_warm_ms > 0 {
                 hot_until = Some(
                     Instant::now() + std::time::Duration::from_millis(self.profile.keep_warm_ms),
                 );
+            }
+        }
+    }
+
+    /// Prepare the restart points where the client's user is
+    /// (`incr::Session::attend`), unless a compile waits or the document's
+    /// is not over: then after it. Whether it ran the engine.
+    fn attend(&mut self) -> bool {
+        let settled =
+            |d: &Doc| !d.tools.running && d.tools.deferred.is_none() && !d.session.is_paused();
+        let Some(doc) = self.doc.as_mut().filter(|d| settled(d)) else {
+            return false;
+        };
+        // (a waiting compile without edits keeps the place)
+        let free =
+            |(c, ..): &mut (Arc<Conn>, incr::Place, u64)| c.queued.load(Ordering::SeqCst) == 0;
+        let Some((conn, place, n)) = self.attention.take_if(free) else {
+            return false;
+        };
+        // (a client whose last compile was another document's)
+        let its = self
+            .peers
+            .get(&conn.id)
+            .is_some_and(|p| p.doc_gen == doc.gen);
+        if !its || !self.profile.prepare {
+            return false;
+        }
+        let _busy = crate::busy::enter(crate::busy::Part::Prepare);
+        let c = conn.clone();
+        let newer =
+            move || c.queued.load(Ordering::SeqCst) > 0 || c.attends.load(Ordering::SeqCst) != n;
+        let done = doc.session.attend(&place, Rc::new(newer.clone()));
+        match done {
+            Ok(a) => {
+                if self.cfg.opts.debug {
+                    eprintln!("[incr] attend {place:?}: {a:?}");
+                }
+                if !matches!(a, incr::Attended::Stopped) {
+                    doc.session.prepare_next(&mut || newer());
+                } else if conn.queued.load(Ordering::SeqCst) > 0 {
+                    // (again after the compile, if that has no edits)
+                    self.attention = Some((conn, place, n));
+                }
+                matches!(a, incr::Attended::Prepared { .. })
+            }
+            Err(e) => {
+                // The engine's state is unknown: the next compile opens the
+                // document afresh.
+                eprintln!("flashtex-host: attend: {e}");
+                self.doc = None;
+                self.live.borrow_mut().clear();
+                false
             }
         }
     }
@@ -1525,6 +1609,9 @@ impl Engine {
             }
         }
         let old_count = self.live.borrow().pages.len().max(s1_head.unwrap_or(0));
+        let viewport = req
+            .int_field("viewport")
+            .and_then(|v| u32::try_from(v).ok());
         self.live.borrow_mut().target = Some(Target {
             ps,
             conn: conn.clone(),
@@ -1543,6 +1630,7 @@ impl Engine {
             changed_pages: 0,
             awaiting: doc.session.awaiting(),
             forms_after: false,
+            view: viewport.unwrap_or(0),
             cpu0,
             emit0: displaylist::emit_ns(),
             send_ns: 0,
@@ -1559,6 +1647,7 @@ impl Engine {
             missing: Default::default(),
             owed: Vec::new(),
             provisional: false,
+            waits_from: None,
         });
         let stop_at = req
             .int_field("viewport")
@@ -1603,12 +1692,8 @@ impl Engine {
             // Edits before the document has converged (DESIGN.md §5.4): a
             // user's compile may run a provisional first pass, whose pages
             // go out at once, marked stale.
-            let edited = ["edits", "buffers"].iter().any(|k| {
-                req.get(k)
-                    .and_then(Json::as_array)
-                    .is_some_and(|a| !a.is_empty())
-            });
-            doc.session.set_user_edit(cause.is_none() && edited);
+            doc.session
+                .set_user_edit(cause.is_none() && has_edits(&req));
             // (the last edit is where the user types)
             let last = req.get("edits").and_then(Json::as_array);
             doc.session
@@ -1618,9 +1703,10 @@ impl Engine {
                 }));
             let live = self.live.clone();
             doc.session
-                .set_on_provisional(Some(std::rc::Rc::new(move || {
+                .set_on_provisional(Some(std::rc::Rc::new(move |waits: Option<usize>| {
                     if let Some(t) = live.borrow_mut().target.as_mut() {
                         t.provisional = true;
+                        t.waits_from = waits.or(t.waits_from);
                     }
                 })));
             let live = self.live.clone();
@@ -1802,12 +1888,18 @@ impl Engine {
                         rep.pages = r2.pages;
                         rep.converged_at = r2.converged_at;
                         rep.dead_cells = r2.dead_cells;
+                        // (the comparison left for after the page: made now)
+                        if rep.revalidated_after {
+                            rep.revalidated = r2.revalidated;
+                        }
                         rep.rerun_pages = r2.rerun_pages;
                         rep.paused = r2.paused;
                         rep.preempted = r2.preempted;
                         // the rest's passes may have stopped for the tools
                         rep.passes = r2.passes;
                         rep.deferred = r2.deferred;
+                        // (and the first one's pages may stand after all)
+                        rep.provisional = r2.provisional;
                         rep.s1_fill_converged = r2.s1_fill_converged;
                         let n = rep.s1_ms.len();
                         rep.s1_ms.extend(r2.s1_ms.iter().skip(n).copied());
@@ -1849,9 +1941,10 @@ impl Engine {
                 live.pages.truncate(count);
                 live.catch_up(&mut t, count as u32);
                 // A provisional first pass's pages are replaced by the
-                // passes after it; with none (the tools are due first),
-                // they stay stale for the tools' follow-up compile.
-                if rep.passes > 1 {
+                // passes after it. With none after it they are current if
+                // none was due, and else stay stale (the tools are due
+                // first) for the tools' follow-up compile.
+                if rep.passes > 1 || !rep.provisional {
                     t.provisional = false;
                 }
                 let mut extra = vec![
@@ -1876,6 +1969,11 @@ impl Engine {
                     (
                         "revalidated".to_string(),
                         rep.revalidated.map(Json::Bool).unwrap_or(Json::Null),
+                    ),
+                    // ... compared after the run, the edited page sent before
+                    (
+                        "revalidated_after".to_string(),
+                        Json::Bool(rep.revalidated_after),
                     ),
                     // ... in the middle of the main file's line (`crate::midline`)
                     (
@@ -2982,6 +3080,7 @@ impl Engine {
         let spawned = std::thread::Builder::new()
             .name("tools".into())
             .spawn(move || {
+                crate::sched::set(crate::sched::Work::Fill);
                 // A panic in a tool (an in-process port's bug) must not
                 // leave `doc.tools.running` set: the engine thread is told
                 // the tools are done either way.
@@ -3192,6 +3291,15 @@ fn give_back_free_memory() {
             unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
         }
     }
+}
+
+/// Whether a `COMPILE` changes the text.
+fn has_edits(req: &Json) -> bool {
+    ["edits", "buffers"].iter().any(|k| {
+        req.get(k)
+            .and_then(Json::as_array)
+            .is_some_and(|a| !a.is_empty())
+    })
 }
 
 /// Write the `buffers` (whole files) and `edits` (byte splices) of a

@@ -164,12 +164,16 @@ impl Globals {
         let mut n: i32 = 0; // §1783
         let mut p: halfword = 0; // §1783
         let mut q: halfword = 0; // §1783
+        let mut ax_f: i32 = 0; // §1783
+        let mut ax_t: i32 = 0; // §1783
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
         l = self.cur_val_level;
         a = self.arith_error;
         b = false;
         p = null;
+        ax_f = 0i32;
+        ax_t = 0i32;
         self.expand_depth_count = (self.expand_depth_count).wrapping_add(1i32);
         if (self.expand_depth_count >= self.expand_depth) {
             self.overflow(716i32, self.expand_depth);
@@ -194,24 +198,41 @@ impl Globals {
                 }
                 // §1786
                 if (self.cur_tok == 3112i32) {
-                    // §1789
                     {
-                        q = self.get_node(expr_node_size);
-                        __av_mem[crate::ix::U((q) as usize)].set_hh_rh(p);
-                        __av_mem[crate::ix::U((q) as usize)].set_hh_b0(l);
-                        __av_mem[crate::ix::U((q) as usize)].set_hh_b1(((4i32).wrapping_mul(s)).wrapping_add(r));
-                        __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_int(e);
-                        __av_mem[crate::ix::U(((q).wrapping_add(2i32)) as usize)].set_int(t);
-                        __av_mem[crate::ix::U(((q).wrapping_add(3i32)) as usize)].set_int(n);
-                        p = q;
-                        l = o;
-                        continue 'l_restart_b;
+                        ax_f = (ax_f).wrapping_add(1i32);
+                        // §1789
+                        {
+                            q = self.get_node(expr_node_size);
+                            __av_mem[crate::ix::U((q) as usize)].set_hh_rh(p);
+                            __av_mem[crate::ix::U((q) as usize)].set_hh_b0(l);
+                            __av_mem[crate::ix::U((q) as usize)].set_hh_b1(((4i32).wrapping_mul(s)).wrapping_add(r));
+                            __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_int(e);
+                            __av_mem[crate::ix::U(((q).wrapping_add(2i32)) as usize)].set_int(t);
+                            __av_mem[crate::ix::U(((q).wrapping_add(3i32)) as usize)].set_int(n);
+                            p = q;
+                            l = o;
+                            continue 'l_restart_b;
+                        }
                     }
                 }
                 // §1786
+                if self.ax_armed() {
+                    self.ax_back_pre();
+                }
                 self.back_input();
+                if self.ax_armed() {
+                    self.ax_backed();
+                }
+                ax_f = (ax_f).wrapping_add(1i32);
                 if (o == int_val) {
-                    self.scan_int();
+                    {
+                        self.scan_int();
+                        if self.ax_armed() {
+                            ax_t = self.ax_take();
+                        } else {
+                            ax_t = 0i32;
+                        }
+                    }
                 } else {
                     if (o == dimen_val) {
                         self.scan_dimen(false, false, false);
@@ -495,6 +516,9 @@ impl Globals {
                     self.arith_error = a;
                     self.cur_val = e;
                     self.cur_val_level = l;
+                    if self.ax_armed() {
+                        self.ax_expr_end(ax_f, ax_t);
+                    }
                     break 'l_found_b;
                 }
                 break 'l_continue_b;
@@ -2644,6 +2668,8 @@ impl Globals {
         let mut save_cond_ptr: halfword = 0; // §525
         let mut this_if: small_number = 0; // §525
         let mut is_unless: bool = false; // §525
+        let mut ax_l: i32 = 0; // §525
+        let mut ax_r: i32 = 0; // §525
         #[allow(unused_mut)]
         let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
@@ -2731,8 +2757,15 @@ impl Globals {
                     if_int_code | if_dim_code => {
                         // §530
                         {
+                            ax_l = 0i32;
+                            ax_r = 0i32;
                             if (this_if == if_int_code) {
-                                self.scan_int();
+                                {
+                                    self.scan_int();
+                                    if self.ax_armed() {
+                                        ax_l = self.ax_take();
+                                    }
+                                }
                             } else {
                                 self.scan_dimen(false, false, false);
                             }
@@ -2768,7 +2801,12 @@ impl Globals {
                                 }
                             }
                             if (this_if == if_int_code) {
-                                self.scan_int();
+                                {
+                                    self.scan_int();
+                                    if self.ax_armed() {
+                                        ax_r = self.ax_take();
+                                    }
+                                }
                             } else {
                                 self.scan_dimen(false, false, false);
                             }
@@ -2783,6 +2821,9 @@ impl Globals {
                                     b = (n > self.cur_val);
                                 }
                                 _ => {}
+                            }
+                            if ((ax_l != 0i32) || (ax_r != 0i32)) {
+                                self.ax_cmp(ax_l, n, r, ax_r, self.cur_val, b);
                             }
                         }
                     }

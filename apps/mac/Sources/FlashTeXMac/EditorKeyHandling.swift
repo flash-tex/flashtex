@@ -181,11 +181,15 @@ extension SourceEditorView.Coordinator {
     /// per-keystroke path (autoClose, announcements) exactly as the single-edit
     /// paths (`applyPendingEdit`, capture insertion) already do; the buffer and
     /// selection are then pushed through once, like a committed user edit.
-    func applyLineEdits(_ edits: [EditorKeyHandling.LineEdit], to tv: NSTextView, actionName: String, selection: NSRange, pushBinding: Bool = true) {
+    func applyLineEdits(_ edits: [EditorKeyHandling.LineEdit], to tv: NSTextView, actionName: String, selection: NSRange, pushBinding: Bool = true, marksStep: Bool = false) {
         guard !edits.isEmpty else { return }
         tv.breakUndoCoalescing()
         tv.undoManager?.beginUndoGrouping()
         programmaticChanges += 1
+        if marksStep { // undo and redo leave a caret
+            let ascending = edits.sorted { $0.range.location < $1.range.location }
+            (tv as? CompletingTextView)?.markStep(ranges: ascending.map(\.range), lengths: ascending.map { ($0.replacement as NSString).length })
+        }
         for edit in edits.sorted(by: { $0.range.location > $1.range.location }) {
             guard tv.shouldChangeText(in: edit.range, replacementString: edit.replacement) else { continue }
             tv.textStorage?.replaceCharacters(in: edit.range, with: edit.replacement)
