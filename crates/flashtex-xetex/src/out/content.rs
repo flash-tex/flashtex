@@ -1161,7 +1161,9 @@ mod tests {
                     "pdf:exobj",
                 ],
             );
-            assert_eq!(built.dl.unsupported.len(), inherits as usize, "{form}");
+            assert!(built.dl.unsupported.is_empty());
+            let told: usize = doc.forms.iter().map(|f| f.dl.unsupported.len()).sum();
+            assert_eq!(told, inherits as usize, "{form}");
         }
     }
 

@@ -78,21 +78,6 @@ pub mod line {
     }
 }
 
-/// Why the reader cannot draw a form where it is drawn.
-const MASK_UNDER_MASK: &str = "a soft mask under another";
-const FORM_LINE_STATE: &str = "a form stroked in the line state it is drawn in";
-
-/// A form drawn before it is made: the state it was drawn in, for what the
-/// form turns out to read.
-#[derive(Clone, Debug)]
-struct LaterForm {
-    id: u32,
-    soft_mask: bool,
-    line_changed: u8,
-    /// The parts of the line state the stream had not set.
-    line_unset: u8,
-}
-
 /// The graphics state of the stream being built.
 #[derive(Clone, Debug)]
 pub struct GState {
@@ -251,9 +236,6 @@ pub struct Stream {
     pub form_ref: (f64, f64),
     /// A form's number in dvipdfmx's image cache.
     pub form_ximage: u32,
-    /// The forms drawn here that are not made yet (`pdf:uxobj` before
-    /// `pdf:bxobj`: a shading in a background put in at shipout).
-    later_forms: Vec<LaterForm>,
     /// The resources given to the stream after the first operator whose
     /// name it did not have yet ([`Builder::later_resources`]).
     pub later_resources: Option<Vec<Dict>>,
@@ -284,7 +266,6 @@ impl Stream {
             form_colors: (Vec::new(), Vec::new()),
             form_ref: (0.0, 0.0),
             form_ximage: 0,
-            later_forms: Vec::new(),
             later_resources: None,
         }
     }
@@ -614,15 +595,6 @@ impl Stream {
     }
 
     pub fn finish(mut self) -> Built {
-        // (still not made: it may read whatever is in effect)
-        for l in std::mem::take(&mut self.later_forms) {
-            self.sup.line_reads |= line::ALL & l.line_unset;
-            if l.soft_mask {
-                self.unsupported(MASK_UNDER_MASK.into(), None);
-            } else if l.line_changed != 0 {
-                self.unsupported(FORM_LINE_STATE.into(), None);
-            }
-        }
         // (kept to the document's end: no spare room)
         self.dl.items.shrink_to_fit();
         self.sup.glyphs.shrink_to_fit();
@@ -2246,10 +2218,22 @@ impl<'a, M: Metrics> Builder<'a, M> {
         }
         let name = f.form_name.clone().unwrap_or_default();
         let form_ximage = f.form_ximage;
-        let mut built = f.finish();
         // A reserved form takes the id its placements already use
         // (pdf_ximage_defineresource).
         let reserved = self.doc.reserved_forms.remove(&name).map(|(id, _)| id);
+        // Whether the reader draws those placements as the PDF does: told
+        // in the form, for the pages that have them may be gone.
+        let drawn = reserved.and_then(|id| self.doc.reserved_drawn.remove(&id));
+        if let Some((mask, line)) = drawn {
+            let masks = |i: &Item| matches!(i, Item::SoftMask { .. } | Item::Form { .. });
+            if mask && f.dl.items.iter().any(masks) || f.sup.line_reads & line != 0 {
+                f.unsupported(
+                    "a form that reads the state it was drawn in before".into(),
+                    None,
+                );
+            }
+        }
+        let mut built = f.finish();
         let id = reserved.unwrap_or(self.doc.forms.len() as u32 + 1);
         built.dl.index = id;
         self.doc.form_names.insert(id, format!("Fm{}", form_ximage));
@@ -2258,20 +2242,6 @@ impl<'a, M: Metrics> Builder<'a, M> {
             None => self.doc.forms.push(std::sync::Arc::new(built)),
         }
         self.doc.named.insert(name, super::doc::Named::Form(id));
-        // where it was drawn already
-        let reads = self.form_line_reads(id);
-        for i in 0..self.streams.len() {
-            let all = std::mem::take(&mut self.streams[i].later_forms);
-            let (these, others): (Vec<_>, _) = all.into_iter().partition(|l| l.id == id);
-            self.streams[i].later_forms = others;
-            for l in these {
-                let problem = self.form_problem(id, l.soft_mask, l.line_changed);
-                self.streams[i].sup.line_reads |= reads & l.line_unset;
-                if let Some(why) = problem {
-                    self.streams[i].unsupported(why.into(), None);
-                }
-            }
-        }
     }
 
     /// `pdf:uxobj @name` before `pdf:bxobj @name` (`pdf_ximage_reserve`):
@@ -2331,9 +2301,9 @@ impl<'a, M: Metrics> Builder<'a, M> {
             items.any(|i| matches!(i, Item::SoftMask { .. }))
         };
         if soft_mask && self.form_inherits(id, 0, &mask) {
-            Some(MASK_UNDER_MASK)
+            Some("a soft mask under another")
         } else if self.form_line_reads(id) & line_changed != 0 {
-            Some(FORM_LINE_STATE)
+            Some("a form stroked in the line state it is drawn in")
         } else {
             None
         }
@@ -2356,25 +2326,19 @@ impl<'a, M: Metrics> Builder<'a, M> {
         let m = extra
             .then(&Mat::translate(x, y))
             .then(&self.cur_ref().gs.ctm);
-        let later = self.doc.is_reserved(id);
-        let (mask, changed) = (self.cur_ref().gs.soft_mask, self.cur_ref().line_changed());
-        // (one not made yet: `end_form`)
-        let (problem, reads) = if later {
-            (None, 0)
+        let (mask, line) = (self.cur_ref().gs.soft_mask, self.cur_ref().line_changed());
+        let problem = if self.doc.is_reserved(id) {
+            // not made yet: whether it reads that state, `end_form` sees
+            let drawn = self.doc.reserved_drawn.entry(id).or_default();
+            drawn.0 |= mask;
+            drawn.1 |= line;
+            None
         } else {
-            let reads = self.form_line_reads(id);
-            (self.form_problem(id, mask, changed), reads)
+            self.form_problem(id, mask, line)
         };
+        let reads = self.form_line_reads(id);
         let page_alpha = self.form_page_alpha(id);
         let s = self.cur();
-        if later {
-            s.later_forms.push(LaterForm {
-                id,
-                soft_mask: mask,
-                line_changed: changed,
-                line_unset: !s.gs.line_set,
-            });
-        }
         if page_alpha {
             s.dl.flags |= flags::IMAGE_STATE;
         }
