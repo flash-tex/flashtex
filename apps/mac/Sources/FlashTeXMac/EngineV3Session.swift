@@ -2214,14 +2214,14 @@ final class EngineV3Session {
     /// published on main as one assignment. `announce`: VoiceOver says the
     /// counts once published; `scanPackages`: the package scan follows.
     private func publishProblems(model: ShellModel, tex: EngineV3ProblemsPipeline.TeXInput? = nil,
-                                 announce: Bool = false, scanPackages: Bool = false) {
+                                 status: RuntimeV1.Status? = nil, announce: Bool = false, scanPackages: Bool = false) {
         problemsOwed = false
         let job = EngineV3ProblemsPipeline.Job(
             tex: tex, clearTeX: problemsClearTeX, tools: model.manifest.problemDiagnostics + toolDiagnostics, // flashtex.toml's own (#2820)
             blocked: Self.blockedReadProblems(blockedReads),
             documents: tex?.documents ?? model.documentTexts, roots: tex?.roots ?? Self.copyRoots(project?.root),
             texts: tex?.texts ?? model.compiledDocuments, documentOrder: model.chrome.listing.map(\.path),
-            announce: announce, scanPackages: scanPackages)
+            status: status, announce: announce, scanPackages: scanPackages)
         problemsClearTeX = false
         if problemsInFlight == 0, job.isSmall {
             applyProblems(problemsPipeline.run(job), of: job, generation: problemsGeneration, model: model)
@@ -2262,7 +2262,11 @@ final class EngineV3Session {
     private func applyProblems(_ made: ProblemsModel, of job: EngineV3ProblemsPipeline.Job, generation: Int, model: ShellModel) {
         guard generation == problemsGeneration else { return } // the session stopped since
         if logDone { log("PROBLEMS \(made.diagnostics.count) rows, \(made.groups.count) groups\(made === model.engineV3Problems ? " (unchanged)" : "")") }
-        MainThreadProbe.time("v3.problems.publish") { model.publishEngineV3Problems(made) }
+        MainThreadProbe.time("v3.problems.publish") {
+            model.publishEngineV3Problems(made)
+            // With the rows, not at the DONE: "No problems" before they are made would be a guess.
+            if let status = job.status, model.engineV3ResultStatus != status { model.engineV3ResultStatus = status }
+        }
         // VoiceOver: "2 errors, 1 warning" when the counts changed (the v2 path's announcement).
         if job.announce, model.engineV3Enabled { model.noteCompileCompletedForVoiceOver() }
         // A package or class TeX could not find: resolved from a
@@ -2544,7 +2548,6 @@ final class EngineV3Session {
                 // The Problems line (gap B8): a compile that wrote no page, or
                 // stopped on a fatal error, keeps the last ones.
                 let failed = status == "failed" || compileFatal || (status == "error" && (j["pages"]?.int ?? 1) == 0)
-                if let model, model.engineV3ResultStatus != (failed ? .failed : nil) { model.engineV3ResultStatus = failed ? .failed : nil }
                 // A package that needs XeTeX or LuaTeX stopped it (fontspec, unicode-math,
                 // xeCJK, \RequireXeTeX): unless its mode is set, the document moves to
                 // Unicode mode, visibly (UnicodeFonts.swift; the preamble scan missed it).
@@ -2588,7 +2591,7 @@ final class EngineV3Session {
                     let tex = EngineV3ProblemsPipeline.TeXInput(
                         diags: diags, diagnostics: diags.isEmpty ? diagnostics : [], texts: texts, documents: model.documentTexts,
                         roots: Self.copyRoots(project?.root), mode: errorMode, engine: engineName)
-                    MainThreadProbe.time("v3.done.problems") { publishProblems(model: model, tex: tex, announce: true, scanPackages: compileID >= lastSentID) }
+                    MainThreadProbe.time("v3.done.problems") { publishProblems(model: model, tex: tex, status: failed ? .failed : .ok, announce: true, scanPackages: compileID >= lastSentID) }
                 }
                 MainThreadProbe.time("v3.done.fallbacks") { loadFallbacks(pdf: j["pdf"]?.string) }
             }
@@ -2908,8 +2911,12 @@ final class EngineV3Session {
         return diags.enumerated().compactMap { i, d in
             guard d.severity != "info" else { return nil } // \show, tight/loose boxes: not problems
             guard folds[i] == nil else { return nil }
-            let headline = EngineV3DiagPresent.headline(code: d.code, message: d.message)
-            var message = recovered.contains(i) ? EngineV3ErrorPolicy.marked(headline, engine: engine) : headline
+            // (read only for TeX's undefined control sequence: its headline, and `packageHint` and `fix` below)
+            let undefined = d.code == EngineV3Fixes.undefinedCode
+            let named = undefined ? EngineV3Fixes.undefinedName(trace: d.trace.map { ($0.kind, $0.before) }) : nil
+            var message = undefined
+                ? EngineV3DiagPresent.undefinedHeadline(named ?? d.trace.first.flatMap { EngineV3DiagPresent.lastControlWord($0.before) })
+                : EngineV3DiagPresent.headline(code: d.code, message: d.message)
             var source: RuntimeV1.SourceRange?
             if let file = d.file.map(rel) {
                 if let line = d.line, let text = text(file), let lineRange = lines.range(file, text, line: line) {
@@ -2976,15 +2983,13 @@ final class EngineV3Session {
                 }
             }
             if !labels.isEmpty, let source { labels.insert(.init(source: source, text: "", primary: true), at: 0) }
-            let help = d.help.isEmpty ? nil : RuntimeV1.Diagnostic.Help(message: d.help.joined(separator: " "))
+            let help = EngineV3Explain.plainHelp(d.help, code: d.code, message: d.message).map { RuntimeV1.Diagnostic.Help(message: $0) }
             var row = RuntimeV1.Diagnostic(severity: d.severity == "error" && !recovered.contains(i) ? .error : .warning, message: message, source: source,
                                            recovery: nil, code: d.code.isEmpty ? "engine-v3" : d.code,
                                            labels: labels.isEmpty ? nil : labels, notes: notes.isEmpty ? nil : notes, help: help)
             if stopped.contains(i), let stop = EngineV3Explain.explanation(code: "tex/emergency-stop", message: "") {
                 row.notes = (row.notes ?? []) + [stop]
             }
-            // (read only for TeX's undefined control sequence: `packageHint` and `fix` below)
-            let named = d.code == EngineV3Fixes.undefinedCode ? EngineV3Fixes.undefinedName(trace: d.trace.map { ($0.kind, $0.before) }) : nil
             // A plain-language explanation and, where mechanical, a fix (EngineV3Explain.swift).
             if d.code == "latex/multiply-defined-label", labelSites == nil, let texts { labelSites = EngineV3DiagPresent.labelSites(in: texts) }
             var explained = EngineV3Explain.apply(row, code: d.code, message: d.message, texts: texts, undefinedName: named,
@@ -2995,8 +3000,9 @@ final class EngineV3Session {
             }
             // "did you mean \textbf?": the old engine's mechanical fix, only
             // where the range is the very name TeX reports (EngineV3Fixes.swift).
-            guard d.code == EngineV3Fixes.undefinedCode, let texts, explained.help?.replacement == nil else { return explained }
-            return EngineV3Fixes.fix(explained, named: named, texts: texts)
+            if undefined, let texts, explained.help?.replacement == nil { explained = EngineV3Fixes.fix(explained, named: named, texts: texts) }
+            if recovered.contains(i) { explained.message = EngineV3ErrorPolicy.marked(explained.message, engine: engine) }
+            return explained
         }
     }
 

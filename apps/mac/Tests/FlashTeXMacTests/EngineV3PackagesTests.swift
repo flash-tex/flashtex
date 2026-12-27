@@ -203,7 +203,7 @@ final class EngineV3PackagesTests: XCTestCase {
         m.manifest.refresh()
         try await waitUntil("the compile without the pin") { s.firstError != nil && !s.compiling }
         XCTAssertEqual(asked.last, [], "the libraries again, no pins")
-        XCTAssertTrue(errors(m).contains { $0.contains("Undefined control sequence") }, "\(errors(m))")
+        XCTAssertTrue(errors(m).contains { $0.contains("Undefined command") }, "\(errors(m))")
         XCTAssertNotEqual(try? String(contentsOf: copy.appendingPathComponent("lipsum.sty"), encoding: .utf8), pinned)
     }
 

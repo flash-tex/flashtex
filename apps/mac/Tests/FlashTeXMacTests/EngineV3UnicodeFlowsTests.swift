@@ -113,7 +113,7 @@ final class EngineV3UnicodeFlowsTests: XCTestCase {
         defer { model.engineV3.stop() }
         XCTAssertEqual(model.engineV3.engineName, "XeLaTeX")
         let rows = model.engineV3Diagnostics
-        let row = try XCTUnwrap(rows.first { $0.message.contains("Undefined control sequence") }, rows.map(\.message).description)
+        let row = try XCTUnwrap(rows.first { $0.code == "tex/undefined-control-sequence" || $0.message.contains("Undefined") }, rows.map(\.message).description)
         if row.severity == .warning {
             XCTAssertTrue(row.message.hasSuffix("(XeLaTeX would report an error here)"), row.message)
         }

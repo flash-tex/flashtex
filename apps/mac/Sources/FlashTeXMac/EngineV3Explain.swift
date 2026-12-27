@@ -24,6 +24,7 @@ enum EngineV3Explain {
         // natbib says the same as LaTeX under its own name.
         let code = reported == "package/natbib/undefined-citation" ? "latex/undefined-citation" : reported
         var d = row
+        if let image = missingImage(row, code: code, message: message, texts: texts) { return image }
         // What a known package defines: that is the explanation, loading it the fix.
         if let hint = packageHint(code: code, message: message, name: undefinedName) {
             d.notes = ["\(hint.what) is defined by the \(hint.package) package, which is not loaded."] + (d.notes ?? [])
@@ -44,6 +45,90 @@ enum EngineV3Explain {
             d.help = fix
         }
         return d
+    }
+
+    /// The code of a missing image's row (`MissingImage`, ProblemImageFix.swift).
+    static let missingImageCode = "latex/image-not-found"
+
+    /// The row of an image graphicx did not find: one plain sentence that
+    /// names the file, marked on the name inside `\includegraphics{…}`.
+    private static func missingImage(_ row: RuntimeV1.Diagnostic, code: String, message: String, texts: [String: String]?) -> RuntimeV1.Diagnostic? {
+        guard code.contains("not-found"), let name = missingFile(message) else { return nil }
+        let marked = row.source.flatMap { s in texts?[s.path]?.utf8Slice(s.startByte, s.endByte) }
+        guard code.hasPrefix("package/pdftex.def/") || marked?.contains("\\includegraphics") == true else { return nil }
+        var d = row
+        d.code = missingImageCode
+        d.message = "Image \(name) not found"
+        d.notes = ["The image is not in the project, or its name or folder is misspelt. The page shows an empty box in its place."]
+        d.help = nil
+        if let marked, let source = row.source, let at = keyRange(name, in: marked) {
+            d.source = .init(path: source.path, startByte: source.startByte + at.lowerBound, endByte: source.startByte + at.upperBound)
+        }
+        return d
+    }
+
+    /// TeX's own help for an error, without what only its terminal can do
+    /// ("type `I' and the correct spelling", "I'll forget about whatever was
+    /// undefined"). nil when nothing is left, or when `explanation` already
+    /// says it in plain words.
+    static func plainHelp(_ help: [String], code: String, message: String) -> String? {
+        guard !help.isEmpty, explanation(code: code, message: message) == nil else { return nil }
+        let text = help.joined(separator: " ")
+        var kept: [Substring] = []
+        text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { _, range, _, _ in
+            let sentence = text[range]
+            let lower = sentence.lowercased()
+            if !terminalPhrases.contains(where: { lower.contains($0) }) { kept.append(sentence) }
+        }
+        let plain = kept.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        return plain.isEmpty ? nil : plain
+    }
+    private static let terminalPhrases = ["type ", "<return>", "just continue", "proceed", "fingers crossed", "texbook",
+                                          "latex companion", "immediate help", "i'll ", "i've ", "i'm "]
+
+    /// A bibliography tool's row that names a file the author never sees
+    /// (the `.aux`), or none, placed on the command it is about: the `\cite`
+    /// of the entry that is missing or whose key has a space in it, or the
+    /// `\bibliography` of a file that is. As it is when the texts do not say.
+    static func placingToolRow(_ row: RuntimeV1.Diagnostic, texts: [String: String]) -> RuntimeV1.Diagnostic {
+        guard row.source == nil else { return row }
+        var d = row
+        // "main.aux:5: bibtex: …" (EngineV3Session.problems, a file without a text)
+        if let r = d.message.range(of: #"^[^ ]+\.aux(:\d+)?: "#, options: .regularExpression) { d.message.removeSubrange(r) }
+        let cite = #"\\[A-Za-z]*(?:cite|nocite)[A-Za-z]*\*?\s*(?:\[[^\]]*\]\s*)*\{([^{}]*)\}"#
+        let entry: (String) -> Bool
+        if let key = missingEntry(d.message) {
+            entry = { $0 == key }
+        } else if d.message.contains("White space in argument") {
+            entry = { $0.contains(where: \.isWhitespace) }
+        } else if let r = d.message.range(of: "couldn't open database file ") {
+            let file = d.message[r.upperBound...].prefix { !$0.isWhitespace }
+            let stem = NSRegularExpression.escapedPattern(for: (String(file) as NSString).deletingPathExtension)
+            d.source = EngineV3DiagPresent.matches(#"\\(?:bibliography|addbibresource)\s*\{[^{}]*"# + stem + #"[^{}]*\}"#, in: texts).first?.source
+            return d
+        } else { return d }
+        for site in EngineV3DiagPresent.matches(cite, in: texts, group: 1) {
+            guard let keys = EngineV3DiagPresent.text(of: site, in: texts) else { continue }
+            var start = site.start
+            for part in keys.split(separator: ",", omittingEmptySubsequences: false) {
+                let key = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                if entry(key) {
+                    let lead = part.prefix { $0.isWhitespace }.utf8.count
+                    d.source = .init(path: site.path, startByte: start + lead, endByte: start + lead + key.utf8.count)
+                    return d
+                }
+                start += part.utf8.count + 1
+            }
+        }
+        return d
+    }
+
+    /// "I didn't find a database entry for "a"" (bibtex; biber quotes with ') -> "a".
+    private static func missingEntry(_ message: String) -> String? {
+        guard let r = message.range(of: "database entry for ") else { return nil }
+        let rest = message[r.upperBound...]
+        guard let quote = rest.first, quote == "\"" || quote == "'", let end = rest.dropFirst().firstIndex(of: quote) else { return nil }
+        return String(rest[rest.index(after: rest.startIndex) ..< end])
     }
 
     /// Commands and environments of common packages, each defined by that
@@ -180,7 +265,7 @@ enum EngineV3Explain {
         case "tex/display-math-should-end-with-dollars":
             return "A display (\\[ … \\] or $$ … $$) is not closed before the paragraph ends."
         case "tex/emergency-stop", "tex/fatal-error-no-output":
-            return "TeX stops here and writes no PDF. The pages after this point are those of the last good compile, shown stale."
+            return "TeX stopped here and wrote no PDF. Fix this error first."
         case "tex/capacity-exceeded":
             return "TeX ran out of one of its fixed limits; this is usually a command that calls itself without end."
         case "latex/environment-mismatch":

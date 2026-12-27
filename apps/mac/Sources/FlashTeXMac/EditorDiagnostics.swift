@@ -47,9 +47,8 @@ enum EditorDiagnostics {
         let severity: RuntimeV1.Severity
         let message: String
         let recovery: String?
-        /// Status of the result the diagnostic belongs to. A `recovered`
-        /// result rendered provisionally, so its marks always show a recovery
-        /// line — and stay errors; recovery never downgrades or hides one.
+        /// Status of the result the diagnostic belongs to. Marks of a
+        /// `recovered` result stay errors: recovery never hides one.
         let resultStatus: RuntimeV1.Status
         /// One bounded line from the explanation catalogue
         /// (`EditorDiagnostics.Explanation.line`), attached by `attach(_:to:)`
@@ -87,10 +86,8 @@ enum EditorDiagnostics {
         var originalSource: RuntimeV1.SourceRange { identity.source }
 
         /// The recovery line shared by the tooltip, the list row and VoiceOver:
-        /// the worker's note, or "no provisional rendering" when the result is
-        /// `recovered` but this diagnostic describes none. Nil for `ok`/`failed`
-        /// results whose diagnostic has no recovery note.
-        var recoveryLine: String? { EditorDiagnostics.recoveryLine(recovery: recovery, status: resultStatus) }
+        /// the compiler's own note, nil when it gave none.
+        var recoveryLine: String? { EditorDiagnostics.recoveryLine(recovery: recovery) }
 
         /// Tooltip text: message, then the recovery line, the explanation
         /// line and the carried-over line when present.
@@ -247,11 +244,8 @@ enum EditorDiagnostics {
         return d.severity == .error ? 0 : 1
     }
 
-    /// Recovery line for a diagnostic of a result with `status` (see `Mark.recoveryLine`).
-    static func recoveryLine(recovery: String?, status: RuntimeV1.Status) -> String? {
-        if let recovery { return "recovery: " + recovery }
-        return status == .recovered ? "no provisional rendering" : nil
-    }
+    /// How the compiler went on after a diagnostic, when it said (see `Mark.recoveryLine`).
+    static func recoveryLine(recovery: String?) -> String? { recovery.map { "recovery: " + $0 } }
 
     /// Identity of `result.diagnostics[index]`, nil when it has no source (the
     /// list row for such a diagnostic has no mark to agree with).
