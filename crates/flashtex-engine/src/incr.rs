@@ -5513,6 +5513,15 @@ impl Observer for Obs {
                 }
             }
         }
+        // The page asked for (the window's top one) is out, unchanged, and
+        // the edited page is still to come: the paragraph typed in starts
+        // the page below it, or ends on it. The run goes straight on, as it
+        // does when the page asked for is before the restart point: stopped
+        // here, `finish` would compare every file again before the page
+        // typed on.
+        if self.stop_at == Some(j) && self.first_incremental && !self.edit_out {
+            self.stop_at = None;
+        }
         // newer work first: not even a convergence test
         if self.stop_at != Some(j) && self.preempt_now(g) {
             return Action::Stop;
