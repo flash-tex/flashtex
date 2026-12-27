@@ -53,6 +53,59 @@ final class SidebarTreeScrollTests: XCTestCase {
         XCTAssertEqual(clip.bounds.origin.y, before.y, accuracy: 0.5, "the tree stays where the user had scrolled it")
     }
 
+    /// A file opened, closed, added or removed changes its own row: the
+    /// folders were all closed and opened again for it, which a click felt.
+    func testOnlyTheRowsThatChangedAreTouched() async throws {
+        func rows(_ paths: [String]) -> [SidebarTree.Row] {
+            ProjectFileTree.build(paths.map { .init(path: $0, row: .init(id: $0 == "a/2.tex" ? "closed:" + $0 : $0, icon: "doc", iconColor: .labelColor,
+                                                                         title: ($0 as NSString).lastPathComponent)) })
+        }
+        let first = ["a/1.tex", "a/2.tex", "a/b/1.tex", "c/1.tex", "c/2.tex", "main.tex"]
+        var saved: Set<String> = []
+        let tree = SidebarTree(rows: rows(first), selectedID: "main.tex", onSelect: { _ in XCTFail("nothing was clicked") }, accessibilityLabel: "Test tree",
+                               expansionScope: "project", expandedIDs: { _ in ["folder:a", "folder:a/b", "folder:d"] }, onExpansionChange: { saved = $0 })
+        let hostView = NSHostingView(rootView: tree.frame(width: 280, height: 320))
+        hostView.frame = NSRect(x: 0, y: 0, width: 280, height: 320)
+        let window = HostedWindowSupport.window(contentRect: hostView.frame, styleMask: [.titled])
+        window.isReleasedWhenClosed = false
+        window.contentView = hostView
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        hostView.layoutSubtreeIfNeeded()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let o = try XCTUnwrap(Self.descendants(hostView).compactMap { $0 as? NSOutlineView }.first)
+        let co = try XCTUnwrap(o.dataSource as? SidebarTree.Coordinator)
+        func shown() -> [String] { (0 ..< o.numberOfRows).compactMap { (o.item(atRow: $0) as? SidebarTree.Coordinator.Node)?.row.id } }
+        func selected() -> String? { (o.item(atRow: o.selectedRow) as? SidebarTree.Coordinator.Node)?.row.id }
+        func assertAsReloaded(_ what: String, line: UInt = #line) {
+            let patched = shown()
+            co.reload(co.rows)
+            XCTAssertEqual(patched, shown(), what, line: line)
+        }
+        let reloads = co.reloads, folder = try XCTUnwrap(co.nodes["folder:a"])
+
+        var opened = rows(first)
+        opened[0].children = opened[0].children?.map { var r = $0; if r.id == "closed:a/2.tex" { r.id = "a/2.tex" }; return r }
+        co.update(opened)
+        XCTAssertTrue(shown().contains("a/2.tex") && !shown().contains("closed:a/2.tex"), "\(shown())")
+        co.syncSelection(to: "a/2.tex")
+        XCTAssertEqual(selected(), "a/2.tex")
+        XCTAssertTrue(co.nodes["folder:a"] === folder && o.isItemExpanded(folder), "its folder was not touched")
+        // In a closed folder, a new open one, one gone, and a file above the selection.
+        co.update(rows(["a/0.tex", "a/1.tex", "c/1.tex", "c/3.tex", "d/1.tex", "main.tex"]))
+        co.syncSelection(to: "main.tex")
+        XCTAssertEqual(selected(), "main.tex")
+        XCTAssertEqual(co.reloads, reloads, "no reload")
+        XCTAssertEqual(co.patches, 2)
+        assertAsReloaded("the same rows as a reload shows")
+        XCTAssertTrue(shown().contains("d/1.tex"), "\(shown())")
+        XCTAssertFalse(shown().contains("c/3.tex"), "still closed")
+        co.update(rows(["a/0.tex", "a/1.tex", "c/1.tex", "c/4.tex", "d/1.tex", "main.tex"]))
+        o.expandItem(co.nodes["folder:c"])
+        XCTAssertTrue(shown().contains("c/4.tex") && !shown().contains("c/3.tex"), "changed while closed: \(shown())")
+        XCTAssertTrue(saved.contains("folder:c"))
+    }
+
     /// The Outline opened at the top of a book, far from the section the caret
     /// is in, and again when the other chapters' rows arrived above it.
     func testTheOutlineShowsTheCurrentSection() async throws {
