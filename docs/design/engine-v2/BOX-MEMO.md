@@ -1589,10 +1589,12 @@ vertical list a hook at `new_graf` notes the page builder's run there; the repla
 at the same point. The recording is kept only if that run fired nothing and put no insertion on the
 page, and the parameters it reads (`\vsize`, `\maxdepth`, `\tracingpages`, `\topskip`) are the same
 at each run and at the end. A variant is taken there only when the run is sure to fire nothing
-(`bm_page_quiet`: no forcing penalty or insertion among the contributions, no output active, and the
-page's total plus every contribution's height, depth and natural width, each at least 0, at most the
-page's goal); otherwise the output routine would run before the picture, and the picture is read
-normally. `spans_begin_paragraphs` tests a box and the page with a `\parskip` that changes;
+(`bm_page_quiet`: no forcing penalty, insertion or snap node among the contributions, no output
+active, and at every legal breakpoint of tex.web §1000 the heights, depths and natural widths before
+it, each at least 0, past the page's goal by at most the shrink before it, §1007); otherwise the
+output routine would run before the picture, and the picture is read normally. (Until 2026-12-27 the
+shrink and the breakpoints were left out: on a full page of *Infinite Descent* that shrinks to fit, a
+picture of 640 M instructions was drawn again at every key.) `spans_begin_paragraphs` tests a box and the page with a `\parskip` that changes;
 `spans_where_the_page_breaks` fails without the check (logs differ with BOX-MEMO on; verification
 mode reports "normal path not pure").
 
