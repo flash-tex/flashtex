@@ -332,7 +332,7 @@ extension ShellModel {
 
     /// The exact text `path` was compiled from by the engine's last
     /// completed compile (`compiledDocuments`), if it read that file.
-    func compiledText(for path: String) -> String? { compiledDocuments[path] }
+    func compiledText(for path: String) -> String? { problemTexts[path] }
 
     /// ⌘⇧D: go to the counterpart of the `\begin`/`\end`/`\label`/`\ref`
     /// under the caret; a label or reference in another open document
