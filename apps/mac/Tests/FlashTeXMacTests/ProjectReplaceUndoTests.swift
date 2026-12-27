@@ -154,6 +154,44 @@ final class ProjectReplaceUndoTests: XCTestCase {
         XCTAssertEqual(text("chapters/new.tex", model), "")
     }
 
+    /// Every Undo press takes something back: no action leaves a step that
+    /// does nothing (an undo group with nothing in it takes a press of its own).
+    func testEveryUndoPressChangesTheText() async throws {
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        try await show(seven, model, tv)
+        let end = { NSRange(location: (tv.string as NSString).length, length: 0) }
+        let actions: [(String, () async throws -> Void)] = [
+            ("typing", { try await self.type("word", tv) }),
+            ("an auto-closed pair", { try await self.type("(", tv) }),
+            ("typing over the closer", { for c in "(a)" { tv.insertText(String(c), replacementRange: tv.selectedRange()); try await self.turn() } }),
+            ("Backspace between a pair", { try await self.type("(", tv); tv.doCommand(by: #selector(NSResponder.deleteBackward(_:))) }),
+            ("Return", { tv.doCommand(by: #selector(NSResponder.insertNewline(_:))) }),
+            ("Tab", { tv.doCommand(by: #selector(NSResponder.insertTab(_:))) }),
+            ("Shift-Tab with nothing to outdent", { tv.doCommand(by: #selector(NSResponder.insertBacktab(_:))) }),
+            ("Backspace at the very start", { tv.setSelectedRange(NSRange(location: 0, length: 0)); tv.doCommand(by: #selector(NSResponder.deleteBackward(_:))) }),
+            ("Delete at the very end", { tv.doCommand(by: #selector(NSResponder.deleteForward(_:))) }),
+            ("leaving and coming back", { try await self.show(self.one, model, tv); try await self.show(self.seven, model, tv) }),
+            ("typing, then leaving and coming back", { try await self.type("x", tv); try await self.show(self.one, model, tv); try await self.show(self.seven, model, tv) }),
+        ]
+        for (name, action) in actions {
+            tv.undoManager?.removeAllActions()
+            tv.setSelectedRange(end())
+            let before = tv.string
+            try await action()
+            try await turn()
+            var presses = 0
+            while tv.undoManager?.canUndo == true, presses < 12 {
+                let was = tv.string
+                tv.undoManager?.undo()
+                try await turn()
+                presses += 1
+                XCTAssertNotEqual(tv.string, was, "\(name): Undo press \(presses) did nothing")
+            }
+            XCTAssertEqual(tv.string, before, "\(name): all undone")
+        }
+    }
+
     // MARK: files with the same text
 
     private func type(_ text: String, _ tv: NSTextView) async throws {
@@ -516,5 +554,517 @@ final class ProjectReplaceUndoTests: XCTestCase {
         XCTAssertEqual(closed, .detached(path: seven))
         try await show(one, model, tv)
         try await waitUntil("freed") { history == nil }
+    }
+
+    // MARK: moving a file that many open chapters include
+
+    /// `count` open chapters that each include `s1.tex`, and `aother.tex`, which includes none and is shown last.
+    private func openChaptersIncludingOneFile(_ count: Int) async throws -> (ShellModel, NSTextView, [String]) {
+        try write("s1.tex", "Shared.\n")
+        try write("aother.tex", "\\chapter{Other}\nOTHER text, never edited.\n")
+        let chapters = (1 ... count).map { "c\($0).tex" }
+        for c in chapters { try write(c, "\\chapter{\(c)}\n\\input{s1}\nOnly in \(c).\n") }
+        try write("main.tex", "\\documentclass{book}\n\\begin{document}\n" + (chapters + ["aother.tex"]).map { "\\include{\($0.dropLast(4))}\n" }.joined() + "\\end{document}\n")
+        let (model, tv) = try await open()
+        for path in chapters + ["aother.tex"] {
+            let ok = await model.openAndSwitch(path, role: .opened) { XCTFail($0) }
+            XCTAssertTrue(ok)
+        }
+        try await waitUntil("aother.tex shown") { tv.string == model.activeText }
+        try await turn()
+        return (model, tv, chapters)
+    }
+
+    private func moved(_ chapter: String) -> String { "\\chapter{\(chapter)}\n\\input{moved/s1}\nOnly in \(chapter).\n" }
+
+    /// The user goes on clicking between files while 24 chapters get the new
+    /// name. The edits used to be posted to the editor one tab at a time, and
+    /// a click between two of them put another file's whole text into a
+    /// chapter. The tab on screen stays where the user puts it.
+    func testAMoveUpdates24ChaptersWhileTheUserSwitchesTabs() async throws {
+        let (model, tv, chapters) = try await openChaptersIncludingOneFile(24)
+        var tabs: [String] = []
+        let clicks = Task { @MainActor in
+            for c in chapters {
+                for path in [c, "aother.tex"] {
+                    if model.activePath != (tabs.last ?? "aother.tex") { XCTFail("the app went to \(model.activePath)") }
+                    guard case .switched = model.project.switchDocument(to: path) else { continue }
+                    tabs.append(path)
+                    await Task.yield()
+                }
+            }
+        }
+        _ = await model.project.moveDocument("s1.tex", intoFolder: "moved")
+        await clicks.value
+        XCTAssertGreaterThanOrEqual(tabs.count, 46)
+        try await turn()
+        for c in chapters { XCTAssertEqual(text(c, model), moved(c), c) }
+        XCTAssertEqual(text("aother.tex", model), "\\chapter{Other}\nOTHER text, never edited.\n")
+        try await save(model)
+        for c in chapters {
+            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(c), encoding: .utf8), moved(c), "\(c) on disk")
+        }
+        try await waitUntil("the editor shows its file") { tv.string == model.activeText }
+        XCTAssertEqual(model.activePath, tabs.last)
+    }
+
+    /// The report counts the references that were changed when it is shown,
+    /// and a jump to another file at that moment (a click in the preview)
+    /// costs no chapter its reference.
+    func testAMoveReportsOnlyTheReferencesThatWereUpdated() async throws {
+        let (model, tv, chapters) = try await openChaptersIncludingOneFile(3)
+        try await show("c1.tex", model, tv)
+        _ = await model.project.moveDocument("s1.tex", intoFolder: "moved")
+        let said = model.project.status
+        let updated = chapters.filter { text($0, model) == moved($0) }
+        XCTAssertTrue(said.contains("\(updated.count) reference"), "\(updated.count) updated, but the report is: \(said)")
+        model.activePath = "main.tex"
+        try await turn()
+        try await waitUntil("settled") { model.pendingEdit == nil }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let missed = chapters.filter { text($0, model) != moved($0) }
+        XCTAssertEqual(missed, [], "every reference is updated")
+        for c in missed { XCTAssertTrue((model.navigationNote ?? "").contains(c), "the note names \(c)") }
+        XCTAssertEqual(text("aother.tex", model), "\\chapter{Other}\nOTHER text, never edited.\n")
+    }
+
+    /// A file that three open chapters include is renamed while the user
+    /// clicks between tabs. Every chapter gets the new name, on disk too, the
+    /// tab stays where the user put it, and one Undo in each chapter takes
+    /// back that chapter's own line and nothing typed before it.
+    func testARenameWhileSwitchingTabsUpdatesEveryChapterAndStaysOnTheUsersTab() async throws {
+        let (model, tv, chapters) = try await openChaptersIncludingOneFile(3)
+        for c in chapters {
+            try await show(c, model, tv)
+            try await type("Typed in \(c).\n", tv)
+        }
+        try await save(model)
+        let before = Dictionary(uniqueKeysWithValues: chapters.map { ($0, "\\chapter{\($0)}\n\\input{s1}\nOnly in \($0).\nTyped in \($0).\n") })
+        for c in chapters { XCTAssertEqual(text(c, model), before[c]) }
+
+        let clicks = Task { @MainActor in
+            for path in ["c2.tex", "aother.tex", "c1.tex", "aother.tex", "c3.tex", "c2.tex"] {
+                model.switchOrNote(path)
+                await Task.yield()
+            }
+        }
+        let outcome = await model.project.renameDocument("s1.tex", to: "shared.tex")
+        XCTAssertEqual(outcome, .renamed(from: "s1.tex", to: "shared.tex", references: 3))
+        await clicks.value
+        try await turn()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(model.activePath, "c2.tex", "the tab the user clicked last")
+        let after = before.mapValues { $0.replacingOccurrences(of: "input{s1}", with: "input{shared}") }
+        for c in chapters { XCTAssertEqual(text(c, model), after[c], c) }
+        try await save(model)
+        for c in chapters {
+            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(c), encoding: .utf8), after[c], "\(c) on disk")
+        }
+        for c in chapters {
+            try await show(c, model, tv)
+            tv.undoManager?.undo()
+            try await turn()
+            XCTAssertEqual(text(c, model), before[c], "one Undo in \(c)")
+            tv.undoManager?.redo()
+            try await turn()
+            XCTAssertEqual(text(c, model), after[c], "and Redo")
+        }
+        XCTAssertEqual(text("aother.tex", model), "\\chapter{Other}\nOTHER text, never edited.\n")
+    }
+
+    /// Undo in one chapter after a rename: that chapter has the old name
+    /// again, the others and the file keep the new one. Redo puts it right.
+    func testUndoingARenameInOneChapterLeavesTheOthersRenamed() async throws {
+        let (model, tv, chapters) = try await openChaptersIncludingOneFile(3)
+        _ = await model.project.renameDocument("s1.tex", to: "shared.tex")
+        let old = { (c: String) in "\\chapter{\(c)}\n\\input{s1}\nOnly in \(c).\n" }
+        let new = { (c: String) in old(c).replacingOccurrences(of: "{s1}", with: "{shared}") }
+        try await show("c2.tex", model, tv)
+        XCTAssertEqual(tv.undoManager?.undoActionName, "Update References")
+        tv.undoManager?.undo()
+        try await turn()
+        XCTAssertEqual(chapters.map { text($0, model) }, [new("c1.tex"), old("c2.tex"), new("c3.tex")])
+        XCTAssertFalse(tv.undoManager?.canUndo ?? true, "one step")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("shared.tex").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("s1.tex").path))
+        tv.undoManager?.redo()
+        try await turn()
+        XCTAssertEqual(chapters.map { text($0, model) }, chapters.map(new))
+    }
+
+    /// Unsaved text. A rename is refused and leaves it alone; a replace, and
+    /// a rename by another program, change their own words and nothing else.
+    func testUnsavedTextIsKeptWhenAProjectEditChangesItsFile() async throws {
+        let autosave = EditorPreferences.shared.autosave
+        EditorPreferences.shared.autosave = false
+        defer { EditorPreferences.shared.autosave = autosave }
+        let (model, tv, _) = try await openChaptersIncludingOneFile(3)
+        for (c, hidden) in [("c1.tex", true), ("c2.tex", false)] {
+            try await show(c, model, tv)
+            try await type("Unsaved s1.\n", tv)
+            if hidden { try await show("aother.tex", model, tv) }
+        }
+        let unsaved = { (c: String, arg: String) in "\\chapter{\(c)}\n\\input{\(arg)}\nOnly in \(c).\nUnsaved s1.\n" }
+        guard case .refused(let why) = await model.project.renameDocument("s1.tex", to: "shared.tex") else { return XCTFail("renamed") }
+        XCTAssertTrue(why.contains("unsaved"), why)
+        XCTAssertEqual(text("c1.tex", model), unsaved("c1.tex", "s1"))
+        XCTAssertEqual(text("c2.tex", model), unsaved("c2.tex", "s1"))
+
+        _ = await model.project.openDocument("s1.tex", role: .opened)
+        try await show("c2.tex", model, tv)
+        let target = root.appendingPathComponent("shared.tex")
+        try FileManager.default.moveItem(at: root.appendingPathComponent("s1.tex"), to: target)
+        _ = model.project.memberRenamedOnDisk("s1.tex", to: target) // or its watcher got there first
+        try await waitUntil("followed") { model.project.isOpen("shared.tex") }
+        XCTAssertEqual(text("c1.tex", model), unsaved("c1.tex", "shared"), "hidden")
+        XCTAssertEqual(text("c2.tex", model), unsaved("c2.tex", "shared"), "on screen")
+        XCTAssertTrue(model.project.isDirty("c1.tex") && model.project.isDirty("c2.tex"), "still unsaved")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("c1.tex"), encoding: .utf8), "\\chapter{c1.tex}\n\\input{s1}\nOnly in c1.tex.\n")
+        tv.undoManager?.undo()
+        try await turn()
+        XCTAssertEqual(text("c2.tex", model), unsaved("c2.tex", "s1"), "Undo takes back the name, not what was typed")
+    }
+
+    /// The banner says the file changed on disk and waits for the user. A
+    /// replace changes the text in the editor; the banner stays, and the
+    /// other program's file is not written over.
+    func testAProjectEditUnderADiskConflictKeepsTheBannerAndTheFileOnDisk() async throws {
+        for hidden in [false, true] {
+            try write(one, oneText)
+            try write(seven, sevenText)
+            let (model, tv) = try await open()
+            try await show(one, model, tv)
+            try await show(seven, model, tv)
+            try await type("Mine: filler.\n", tv)
+            try write(seven, "Theirs, filler.\n")
+            guard case .conflict = model.project.saveDocumentNow(seven) else { return XCTFail("save: \(model.project.status)") }
+            XCTAssertNotNil(model.activeDiskConflict)
+            if hidden { try await show(one, model, tv) }
+            try await replaceAll("filler", with: "padding", model)
+            try await Task.sleep(nanoseconds: 1_500_000_000) // autosave's quiet moment passes
+            XCTAssertEqual(text(seven, model), sevenText.replacingOccurrences(of: "Filler", with: "padding") + "Mine: padding.\n")
+            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(seven), encoding: .utf8), "Theirs, filler.\n", "hidden: \(hidden)")
+            if hidden { try await show(seven, model, tv) }
+            XCTAssertNotNil(model.activeDiskConflict, "the banner stays")
+            tv.undoManager?.undo()
+            try await turn()
+            XCTAssertEqual(text(seven, model), sevenText + "Mine: filler.\n")
+        }
+    }
+
+    /// The reader's place in the file on screen: the same words selected, the
+    /// same lines in view, though the text above them got longer.
+    func testAProjectEditKeepsTheSelectionAndTheScrollPosition() async throws {
+        let lines = (0 ..< 400).map { "Line \($0) filler." }.joined(separator: "\n") + "\n"
+        try write(one, lines)
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        let words = (tv.string as NSString).range(of: "Line 200 filler")
+        tv.setSelectedRange(words)
+        tv.scrollRangeToVisible(words)
+        try await turn()
+        let scrolled = tv.enclosingScrollView?.contentView.bounds.origin
+        XCTAssertGreaterThan(scrolled?.y ?? 0, 100)
+        try await replaceAll("filler", with: "longer padding", model)
+        XCTAssertEqual(text(one, model), lines.replacingOccurrences(of: "filler", with: "longer padding"))
+        XCTAssertEqual((tv.string as NSString).substring(with: tv.selectedRange()), "Line 200 longer padding")
+        XCTAssertEqual(tv.enclosingScrollView?.contentView.bounds.origin.y ?? 0, scrolled?.y ?? 0, accuracy: 1)
+        XCTAssertEqual(model.caretUTF16, tv.selectedRange().location)
+    }
+
+    /// An accent or a Japanese word is half typed in a chapter that has to
+    /// change: nothing is renamed, on disk either, and the message says why.
+    func testARenameDuringACompositionChangesNothing() async throws {
+        let (model, tv, chapters) = try await openChaptersIncludingOneFile(3)
+        try await show("c2.tex", model, tv)
+        tv.setMarkedText("\u{304B}", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: 0, length: 0))
+        let texts = chapters.map { text($0, model) }
+        guard case .refused(let why) = await model.project.renameDocument("s1.tex", to: "shared.tex") else { return XCTFail("renamed") }
+        XCTAssertTrue(why.contains("c2.tex"), why)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("s1.tex").path))
+        XCTAssertEqual(chapters.map { text($0, model) }, texts)
+        tv.insertText("", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await turn()
+        let outcome = await model.project.renameDocument("s1.tex", to: "shared.tex")
+        XCTAssertEqual(outcome, .renamed(from: "s1.tex", to: "shared.tex", references: 3))
+    }
+
+    // MARK: undo of edits made while a file is hidden
+
+    /// Two replaces reach a chapter that is open but was never on screen:
+    /// each is a step of its own, back to the text the chapter was opened with.
+    func testEachProjectReplaceIsItsOwnStepInAHiddenChapter() async throws {
+        for shownBefore in [false, true] {
+            let (model, tv) = try await open()
+            if shownBefore {
+                try await show(seven, model, tv)
+            } else {
+                _ = await model.project.openDocument(seven, role: .opened)
+            }
+            try await show(one, model, tv)
+            try await replaceAll("filler", with: "padding", model)
+            try await replaceAll("padding", with: "stuffing", model)
+            let first = sevenText.replacingOccurrences(of: "Filler", with: "padding")
+            try await show(seven, model, tv)
+            XCTAssertEqual(tv.string, first.replacingOccurrences(of: "padding", with: "stuffing"))
+            tv.undoManager?.undo()
+            try await turn()
+            XCTAssertEqual(text(seven, model), first, "the second replace, shown before: \(shownBefore)")
+            tv.undoManager?.undo()
+            try await turn()
+            XCTAssertEqual(text(seven, model), sevenText, "the first replace, shown before: \(shownBefore)")
+            XCTAssertFalse(tv.undoManager?.canUndo ?? true)
+            try await save(model)
+            try write(one, oneText)
+            try write(seven, sevenText)
+        }
+    }
+
+    /// Rename Symbol writes the other open files the same way.
+    func testRenameSymbolIsOneStepInAChapterNeverShown() async throws {
+        try write(one, "\\section{A}\\label{sec:a}\n")
+        try write(seven, "See \\ref{sec:a}.\n")
+        let (model, tv) = try await open()
+        _ = await model.project.openDocument(seven, role: .opened)
+        try await show(one, model, tv)
+        model.caretUTF16 = 20
+        model.presentRenameSymbol()
+        XCTAssertEqual(model.editorNavigation.renameSymbol, .label("sec:a"))
+        model.editorNavigation.renameNewName = "sec:b"
+        model.planRenameSymbol()
+        await model.applyRenameSymbol()
+        try await turn()
+        XCTAssertEqual(text(one, model), "\\section{A}\\label{sec:b}\n")
+        try await show(seven, model, tv)
+        XCTAssertEqual(tv.string, "See \\ref{sec:b}.\n")
+        tv.undoManager?.undo()
+        try await turn()
+        XCTAssertEqual(text(seven, model), "See \\ref{sec:a}.\n")
+        XCTAssertEqual(text(one, model), "\\section{A}\\label{sec:b}\n")
+    }
+
+    // MARK: an outside change while a character is being composed
+
+    /// Another program saves the file while an input method has text half
+    /// typed in it: committing that text used to put the old file back over
+    /// the other program's. The file on disk is kept until the user chooses.
+    func testAnOutsideChangeDuringACompositionIsNotOverwritten() async throws {
+        for path in [seven, "main.tex"] {
+            let (model, tv) = try await open()
+            try await show(path, model, tv)
+            tv.setMarkedText("\u{304B}", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: 0, length: 0))
+            let theirs = "% theirs\n\\begin{document}\nTheirs.\n\\end{document}\n"
+            try write(path, theirs)
+            if path == "main.tex" { model.checkDiskStatus() } else { _ = model.project.memberChangedOnDisk(path) }
+            try await turn()
+            tv.insertText("\u{304B}", replacementRange: NSRange(location: NSNotFound, length: 0))
+            try await turn()
+            try await Task.sleep(nanoseconds: 500_000_000)
+            if path == "main.tex" { model.saveTex() } else { _ = model.project.saveDocumentNow(path) }
+            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8), theirs, "\(path) on disk is the other program's")
+            XCTAssertTrue(text(path, model)?.hasPrefix("\u{304B}") ?? false, "what was typed is still in the editor")
+        }
+    }
+
+    /// The composition is cancelled: nothing was typed, so the outside change is taken.
+    func testAnOutsideChangeIsTakenOnceACompositionIsCancelled() async throws {
+        for path in [seven, "main.tex"] {
+            let (model, tv) = try await open()
+            try await show(path, model, tv)
+            tv.setMarkedText("\u{304B}", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: 0, length: 0))
+            let theirs = "% theirs, \(path)\n\\begin{document}\nTheirs.\n\\end{document}\n"
+            try write(path, theirs)
+            if path == "main.tex" { model.checkDiskStatus() } else { _ = model.project.memberChangedOnDisk(path) }
+            try await turn()
+            tv.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+            tv.unmarkText()
+            try await waitUntil("\(path) taken from disk") { self.text(path, model) == theirs && tv.string == theirs }
+        }
+    }
+
+    // MARK: Vim, across a switch
+
+    private func vimEditor(_ tv: NSTextView) throws -> CompletingTextView {
+        let v = try XCTUnwrap(tv as? CompletingTextView)
+        v.vimEnabledOverride = true
+        return v
+    }
+
+    private func press(_ keys: [VimMode.Key], _ v: CompletingTextView) async throws {
+        for k in keys { v.vim.handle(k); try await Task.sleep(nanoseconds: 2_000_000) }
+    }
+
+    /// Replace mode remembers the characters it overwrote, for Backspace: in
+    /// another chapter, Backspace put the first chapter's there.
+    func testReplaceModeDoesNotCarryCharactersIntoAnotherChapter() async throws {
+        let (model, tv) = try await open()
+        try await show(seven, model, tv)
+        try await show(one, model, tv)
+        let v = try vimEditor(tv)
+        defer { v.vimEnabledOverride = nil }
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        try await press([.c("R"), .c("X"), .c("Y"), .c("Z")], v)
+        XCTAssertEqual(text(one, model), "XYZ" + oneText.dropFirst(3))
+        try await show(seven, model, tv)
+        tv.setSelectedRange(NSRange(location: 6, length: 0))
+        try await press([.delete, .delete, .delete], v)
+        try await turn()
+        XCTAssertEqual(text(seven, model), sevenText, "nothing was typed in chapter seven")
+        XCTAssertEqual(v.vim.mode, .normal)
+    }
+
+    /// An insert session left open by a switch: what happens to the chapter
+    /// while it is hidden, and what is typed after, are steps of their own.
+    func testASwitchEndsTheVimInsertSessionsUndoStep() async throws {
+        let (model, tv) = try await open()
+        try await show(seven, model, tv)
+        try await show(one, model, tv)
+        let v = try vimEditor(tv)
+        defer { v.vimEnabledOverride = nil }
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        try await press([.c("i")], v)
+        tv.insertText("ONE ", replacementRange: tv.selectedRange())
+        try await turn()
+        try await show(seven, model, tv)
+        try await replaceAll("filler", with: "padding", model)
+        try await show(one, model, tv)
+        let replaced = ("ONE " + oneText).replacingOccurrences(of: "Filler", with: "padding").replacingOccurrences(of: "filler", with: "padding")
+        XCTAssertEqual(text(one, model), replaced)
+        try await press([.esc, .c("u")], v)
+        try await turn()
+        XCTAssertEqual(text(one, model), "ONE " + oneText, "u takes back the replace only")
+        try await press([.c("u")], v)
+        try await turn()
+        XCTAssertEqual(text(one, model), oneText)
+        XCTAssertEqual(text(seven, model), sevenText.replacingOccurrences(of: "Filler", with: "padding"))
+    }
+
+    // MARK: a jump waiting for a typing pause
+
+    /// A jump in one chapter waits for a pause in typing; the user goes to
+    /// another chapter meanwhile. It must not select anything there.
+    func testAWaitingJumpDoesNotSelectInAnotherChapter() async throws {
+        let (model, tv) = try await open()
+        try await show(seven, model, tv)
+        try await show(one, model, tv)
+        try await type("END", tv)
+        tv.insertText("!", replacementRange: tv.selectedRange()) // typed just now: the jump waits
+        model.selectInEditor(NSRange(location: 1, length: 7))
+        await Task.yield()
+        model.activePath = seven // a switch that brings no selection of its own
+        try await waitUntil("seven shown") { tv.string == self.sevenText }
+        try await Task.sleep(nanoseconds: 600_000_000)
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 0, length: 0))
+    }
+
+    /// A substitution typed but not entered in one chapter, then Return in
+    /// another: it replaced text there. And `.` repeats only what was typed.
+    func testAVimCommandLineDoesNotRunInAnotherChapter() async throws {
+        let (model, tv) = try await open()
+        try await show(seven, model, tv)
+        try await show(one, model, tv)
+        let v = try vimEditor(tv)
+        defer { v.vimEnabledOverride = nil }
+        try await press(":%s/Filler/PRIVATE/g".map { .c($0) }, v)
+        XCTAssertTrue(v.vim.isCommandLineActive)
+        try await show(seven, model, tv)
+        XCTAssertFalse(v.vim.isCommandLineActive)
+        try await press([.enter], v)
+        try await turn()
+        XCTAssertEqual(text(seven, model), sevenText)
+
+        // An insert session begun in one chapter and ended in the other.
+        try await show(one, model, tv)
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        try await press([.c("i")], v)
+        try await show(seven, model, tv)
+        tv.setSelectedRange(NSRange(location: 8, length: 0))
+        try await press([.esc, .c(".")], v)
+        try await turn()
+        XCTAssertEqual(text(seven, model), sevenText, "nothing was typed, so there is nothing to repeat")
+    }
+
+    // MARK: an edit posted to the editor
+
+    /// The file was reloaded and an edit made for the new text arrives before
+    /// the editor shows it: it goes into the new text, never into the old.
+    func testAnEditPostedRightAfterAReloadGoesIntoTheReloadedText() async throws {
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        let reloaded = "Reloaded. " + oneText
+        model.updateActiveText(reloaded)
+        model.pendingEdit = .init(path: one, nsRange: NSRange(location: 10, length: 0), text: "EDIT ", token: model.nextEditToken(), revision: model.editorRevision)
+        try await waitUntil("applied") { model.pendingEdit == nil }
+        try await turn()
+        XCTAssertEqual(text(one, model), "Reloaded. EDIT " + oneText)
+        tv.undoManager?.undo()
+        try await turn()
+        XCTAssertEqual(text(one, model), reloaded)
+        tv.undoManager?.undo()
+        try await turn()
+        XCTAssertEqual(text(one, model), oneText)
+    }
+
+    /// Two edits before the editor takes the first: the first was dropped
+    /// without a word, and a capture was called inserted.
+    func testAnEditReplacedBeforeItWasAppliedIsReported() async throws {
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        model.navigationNote = nil
+        for word in ["FIRST ", "SECOND "] {
+            model.pendingEdit = .init(path: one, nsRange: NSRange(location: 0, length: 0), text: word, token: model.nextEditToken(), revision: model.editorRevision)
+        }
+        try await waitUntil("applied") { model.pendingEdit == nil }
+        try await turn()
+        XCTAssertEqual(text(one, model), "SECOND " + oneText)
+        XCTAssertEqual(model.navigationNote, "Edit not applied to chapters/one.tex: another edit was made before it was applied.")
+    }
+
+    // MARK: an editor made anew
+
+    /// A replace while the window has no editor, then an editor that opens
+    /// with that chapter: Undo goes back over the replace once, in order.
+    func testAReplaceBeforeTheEditorIsMadeIsOneStepInIt() async throws {
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        windows[0].contentView = nil
+        try await waitUntil("no editor") { tv.window == nil }
+        try await turn()
+        try await replaceAll("filler", with: "padding", model)
+        let replaced = oneText.replacingOccurrences(of: "Filler", with: "padding").replacingOccurrences(of: "filler", with: "padding")
+        XCTAssertEqual(text(one, model), replaced)
+        windows[0].contentView = NSHostingView(rootView: EditorPane().environment(model))
+        var found: NSTextView?
+        try await waitUntil("a new editor") { found = TypingBenchDriver.findTextView(in: [self.windows[0].contentView!]); return found?.string == replaced }
+        let new = try XCTUnwrap(found)
+        try await turn()
+        try await type("More.", new)
+        try await show("main.tex", model, new)
+        try await show(one, model, new)
+        var seen: [String] = []
+        while new.undoManager?.canUndo == true, seen.count < 10 {
+            new.undoManager?.undo()
+            try await turn()
+            seen.append(text(one, model) ?? "")
+        }
+        XCTAssertEqual(seen, [replaced, oneText])
+    }
+
+    // MARK: the same letters in other bytes
+
+    /// Another program saves the accents composed differently: that is the
+    /// file now, and typing after it does not put the old bytes back.
+    func testAnOutsideChangeOfOnlyTheBytesIsTaken() async throws {
+        let composed = "Caf\u{E9} filler.\n", decomposed = "Cafe\u{301} filler.\n"
+        try write(seven, composed)
+        let (model, tv) = try await open()
+        try await show(seven, model, tv)
+        try write(seven, decomposed)
+        _ = model.project.memberChangedOnDisk(seven) // or its watcher got there first
+        try await waitUntil("taken") { self.text(self.seven, model).map { Array($0.utf8) == Array(decomposed.utf8) } ?? false }
+        try await turn()
+        try await type("Typed.\n", tv)
+        try await save(model)
+        XCTAssertEqual(Array(try Data(contentsOf: root.appendingPathComponent(seven))), Array((decomposed + "Typed.\n").utf8))
     }
 }

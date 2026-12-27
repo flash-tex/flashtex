@@ -202,10 +202,6 @@ final class ProjectMoveTests: XCTestCase {
         XCTAssertNil(m.scaffold.sheet)
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("a.tex"), encoding: .utf8), "A.\n")
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("sections/a.tex").path))
-        try await eventually { m.pendingEdit != nil }
-        let edit = try XCTUnwrap(m.pendingEdit)
-        XCTAssertEqual(edit.path, "main.tex")
-        m.editApplied(edit, newText: (m.activeText as NSString).replacingCharacters(in: edit.nsRange, with: edit.text))
         XCTAssertEqual(m.activeText, "\\begin{document}\n\\input{a}\n\\end{document}\n")
         // The entry is not movable from the sheet either.
         m.scaffold.presentMove("main.tex")
@@ -317,7 +313,7 @@ final class ProjectMoveTests: XCTestCase {
         XCTAssertEqual(outcome, .renamed(from: "sections/a.tex", to: "sections/b.tex", references: 3))
         XCTAssertEqual(read(root, "one.tex"), "One \\input{sections/b}\n")
         XCTAssertEqual(read(root, "locked/two.tex"), "Two \\input{sections/b}\n")
-        XCTAssertEqual(m.pendingEdit?.text, "sections/b")
+        XCTAssertEqual(m.documents[0].text, "\\input{sections/b}\n\\input{one}\n\\input{locked/two}\n")
     }
 
     func testMoveFileIsACommandWithoutAKeyEquivalent() {
