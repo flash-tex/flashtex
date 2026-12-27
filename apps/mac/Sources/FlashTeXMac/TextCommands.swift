@@ -38,7 +38,7 @@ extension AccessibilityCommand {
              .zoomIn, .zoomOut, .actualSize, .fitWidth, .fitPage, .increaseEditorFontSize, .decreaseEditorFontSize, .resetEditorFontSize,
              .signatureHelp, .toggleVimKeybindings, .fold, .unfold, .foldAll, .unfoldAll,
              .nextTab, .previousTab, .goToMatching, .nextDiagnostic, .previousDiagnostic, .nextOccurrence, .previousOccurrence, .copyDiagnosticsAsText,
-             .revealCaretInPreview, .goToDefinition, .goToSymbol, .goToLine, .selectEnvironment, .selectPreviewItemSource,
+             .revealCaretInPreview, .goToDefinition, .goToSymbol, .goToLine, .goToPage, .nextPage, .previousPage, .selectEnvironment, .selectPreviewItemSource,
              .accessibilityHelp,
              .find, .findAndReplace, .findInProject, .findNext, .findPrevious, .useSelectionForFind, .jumpToSelection:
             return nil
