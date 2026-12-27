@@ -4286,7 +4286,7 @@ impl Globals {
     pub fn input_ln(&mut self, f: &mut AlphaFile, bypass_eoln: bool) -> bool {
         #[cfg(not(feature = "tex82"))]
         if self.arena.extra.is_some() {
-            self.maybe_request_timed_checkpoint();
+            self.maybe_request_timed_checkpoint(Some(f));
         }
         if bypass_eoln && !eof(f) {
             get_char(f);
