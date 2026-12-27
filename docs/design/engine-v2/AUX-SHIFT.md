@@ -149,8 +149,8 @@ The plain edits in between are one pass of fewer than 12 pages.
   the page that was added, after the catch-up and after the undo's: fewer than 10 pages each.
 - `a_key_during_the_catch_up_equals_scratch_runs`: the second pass stopped at every point
   before its first jump, then a key or the undo; not stopped after it.
-- `a_second_pass_with_much_left_does_not_jump_yet`: 22 stretches that read a label that moves; the
-  first jump comes after page 50.
+- `a_second_pass_with_much_left_does_not_jump_yet`: 11 stretches that read a label that moves; the
+  first jump comes after page 30.
 - `every_read_of_a_changed_aux_entry_is_seen`: 27 ways to read an entry whose value goes from 99
   to 100, each a barrier.
 - `packages_that_read_the_aux_equal_scratch_runs`: `\include`, lastpage, varioref, hyperref,

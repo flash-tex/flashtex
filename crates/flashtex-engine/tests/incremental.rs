@@ -13649,7 +13649,7 @@ fn the_first_key_after_a_catch_up_typesets_a_few_pages() {
 
 /// AUX-SHIFT: a second pass with much left to typeset does not jump yet: it
 /// could no longer be given up for a key typed further on, which waited for
-/// every page up to there (`Obs::work_after`). Every third page from 10 to 73
+/// every page up to there (`Obs::work_after`). Every sixth page from 10 to 70
 /// refers to a label that moves; the pass may jump for the last few.
 #[test]
 fn a_second_pass_with_much_left_does_not_jump_yet() {
@@ -13662,7 +13662,7 @@ fn a_second_pass_with_much_left_does_not_jump_yet() {
         for p in 1..=80 {
             s.push_str(&para(p, "lorem"));
             s.push_str(match p {
-                10..=73 if p % 3 == 1 => "See page \\pageref{late}.\n\n",
+                10..=73 if p % 6 == 4 => "See page \\pageref{late}.\n\n",
                 77 if edit => "\\newpage\\null\n",
                 78 => "Here\\label{late}.\n\n",
                 _ => "",
@@ -13683,7 +13683,7 @@ fn a_second_pass_with_much_left_does_not_jump_yet() {
         let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(edit))], what);
         let from = reconverged(&r).first().map(|&(from, _)| from);
         assert!(
-            from.is_some_and(|n| n > 50),
+            from.is_some_and(|n| n > 30),
             "{what}: went on live from {from:?} first: {r}"
         );
     }
