@@ -2352,7 +2352,7 @@ fn a_watermark_behind_every_page_replays() {
         "watermark",
         &[
             PRELUDE,
-            r"\hsize=100pt \vsize=90pt \topskip=0pt \maxdepth=2pt \parindent=0pt
+            r"\pdfoutput=1 \hsize=100pt \vsize=90pt \topskip=0pt \maxdepth=2pt \parindent=0pt
 \def\rotate#1{\setbox0\hbox{{#1}}\begingroup\dimen0=\wd0 \setbox0\hbox{\kern\dimen0 \raise1pt\hbox{\pdfsave\pdfsetmatrix{0 1 -1 0}\box0 \pdfrestore}}\ht0=9pt \wd0=5pt \box0 \endgroup}
 \def\scale#1{\setbox0\hbox{{#1}}\setbox2\hbox{\pdfsave\pdfsetmatrix{2 0 0 2}\hbox to0pt{\copy0 \hss}\pdfrestore}\ht2=2\ht0 \hbox to2\wd0{\box2 \kern2\wd0 \hss}}
 \def\measure#1{\rotate{\scale{\begingroup\pdfliteral{0.9 g}\vrule width #1 height 4pt\endgroup}}}
