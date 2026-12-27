@@ -503,6 +503,8 @@ enum DS {
         /// Title-bar buttons (TitleBar.swift): square hit target, sized to
         /// the 28pt band with a hairline of breathing room.
         static let toolbarButton: CGFloat = 24
+        /// The status bar's page field: four digits, or a Roman number.
+        static let pageField: CGFloat = 48
         /// Text buttons (IDEButtonStyle), measured off the OK / Cancel pair
         /// in `references/M1_intellij_settings.jpg`: a JetBrains button is
         /// taller, softer-cornered and much wider for the same label than

@@ -514,6 +514,13 @@ struct NavigationCommands: Commands {
                 .keyboardShortcut("[", modifiers: [.command, .option])
                 .disabled(diagnosticsPanel == nil)
             Divider()
+            Button("Go to Page…") { model.presentGoToPage() } // PreviewGoToPage.swift
+                .keyboardShortcut("l", modifiers: [.command, .option])
+                .disabled(!model.engineV3Enabled || model.sheetIsOpen)
+            Button("Next Page") { model.stepPreviewPage(.down) }
+                .disabled(!model.engineV3Enabled)
+            Button("Previous Page") { model.stepPreviewPage(.up) }
+                .disabled(!model.engineV3Enabled)
             Button("Reveal Caret in Preview") { model.revealCaretInPreview() }
                 .keyboardShortcut("j", modifiers: [.command, .shift])
                 .disabled(!model.engineV3Enabled)

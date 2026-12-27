@@ -19,7 +19,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
     case fold, unfold, foldAll, unfoldAll
     case nextTab, previousTab
     case goToMatching, nextDiagnostic, previousDiagnostic, nextOccurrence, previousOccurrence, copyDiagnosticsAsText, revealCaretInPreview
-    case goToDefinition, goToSymbol, goToLine, selectEnvironment, wrapInEnvironment, changeEnvironment, editTable, renameSymbol, addCitation
+    case goToDefinition, goToSymbol, goToLine, goToPage, nextPage, previousPage, selectEnvironment, wrapInEnvironment, changeEnvironment, editTable, renameSymbol, addCitation
     case boldSelection, emphasizeSelection, underlineSelection, wrapInCommand
     case selectPreviewItemSource
     case accessibilityHelp
@@ -346,6 +346,21 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
             return Entry(command: self, title: "Go to line", shortcuts: ["⌘L"], menu: "Navigate",
                          description: "Opens a field for a 1-based line, line:column, or +N/−N relative to the caret; out-of-range numbers clamp, invalid text shows an inline hint. Return puts the caret there and centres it, Esc cancels. Typing :42 in the Commands list jumps directly.",
                          menuItem: "Go to Line…")
+        case .goToPage:
+            return Entry(command: self, title: "Go to page", shortcuts: ["⌘⌥L"], menu: "Navigate",
+                         description: "Turns the page count in the status bar into a field: type a page number, or a front-matter number such as xii, and Return puts that page at the top of the preview; Esc closes it. The caret stays where it is.",
+                         requires: "a preview showing the document",
+                         menuItem: "Go to Page…")
+        case .nextPage:
+            return Entry(command: self, title: "Next page", shortcuts: ["Navigate > Next Page"], menu: "Navigate",
+                         description: "Puts the next page at the top of the preview, as Page Down does while the preview has the keyboard.",
+                         requires: "a preview showing the document",
+                         menuItem: "Next Page")
+        case .previousPage:
+            return Entry(command: self, title: "Previous page", shortcuts: ["Navigate > Previous Page"], menu: "Navigate",
+                         description: "Puts the top of this page, then the previous page, at the top of the preview, as Page Up does while the preview has the keyboard.",
+                         requires: "a preview showing the document",
+                         menuItem: "Previous Page")
         case .selectEnvironment:
             return Entry(command: self, title: "Select environment", shortcuts: ["⌘⇧A"], menu: "Navigate",
                          description: "Selects the innermost \\begin{X}…\\end{X} around the caret (nesting and unbalanced text tolerated); again selects the enclosing one. The caret on a \\begin or \\end also highlights its partner like a bracket.",

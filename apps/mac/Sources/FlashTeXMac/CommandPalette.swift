@@ -148,6 +148,9 @@ enum CommandPaletteModel {
         case .goToDefinition: model.goToDefinition() // ShellModel+EditorNavigation.swift
         case .goToSymbol: model.presentSymbolPicker()
         case .goToLine: model.presentGoToLine()
+        case .goToPage: model.presentGoToPage() // PreviewGoToPage.swift
+        case .nextPage: model.stepPreviewPage(.down)
+        case .previousPage: model.stepPreviewPage(.up)
         case .selectEnvironment: model.selectEnvironment()
         case .wrapInEnvironment: model.presentWrapInEnvironment()
         case .boldSelection: model.wrapSelectionBold()

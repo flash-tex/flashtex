@@ -841,6 +841,9 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌘' / ⌘⇧' | Next / previous problem over the whole project, in the Problems panel's order (its row is selected; the status bar says which of how many) |
 | ⌘⌥] / ⌘⌥[ | Next / previous occurrence within the diagnostics panel's selected group (wrapping; the row reads "k of n") |
 | ⌘⌥C | Copy diagnostics as text (`path:line: error/warning: message` lines for the selected row, all when none; ⌘C while the list has the keyboard) |
+| ⌘⌥L | Go to page… (the status bar's page count becomes a field: a page number, or a front-matter number such as `xii`; the caret stays where it is) |
+| Navigate > Next Page | Next page of the preview (Page Down while the preview has the keyboard) |
+| Navigate > Previous Page | Previous page of the preview (Page Up while the preview has the keyboard) |
 | ⌘⇧J | Reveal caret in preview (scrolls the preview to the caret's glyph and flashes it) |
 | Click preview text | Go to its source: the caret lands beside the clicked letter, nothing selected (UTF-8 span → UTF-16; refused if edited since compile) |
 | Help > FlashTeX Accessibility Help | Help window: focus order, what VoiceOver reads in each pane, every command above |
