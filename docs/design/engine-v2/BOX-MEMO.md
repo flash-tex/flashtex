@@ -3041,8 +3041,8 @@ Test: `spans_that_are_the_last_of_a_macros_body_are_replayed` (tests/boxmemo.rs)
 
 A span's entry has kept only the replay's compressed operations since §19.5. A call's entry still kept
 its whole log as well, though only verification reads it: 32 bytes an operation and the token lists,
-some 200 kB for a frame of *Infinite Descent* (6,400
-operations). There the store was full (66.6 MB) after ten places had been edited. Now:
+some 200 kB for a frame of *Infinite Descent* (6,400 operations). There the store was full (66.6 MB)
+after ten places had been edited. Now:
 
 - a call's log is kept only in verification mode, where it counts as `verify_bytes`;
 - a call's log of more than `LARGE_CALL` (20,000) operations is compressed as a span's is (§19.5), so
@@ -3051,3 +3051,13 @@ operations). There the store was full (66.6 MB) after ten places had been edited
 - `MAX_SPAN_BYTES` (8 MB) holds for every entry, and the replay's operations of a call are counted.
 
 Test: `calls_with_a_long_log_keep_only_what_they_leave` (tests/boxmemo.rs).
+
+## 27. The watermark (2026-12-27)
+
+draftwatermark sets, rotates and measures its text again behind every page. On *Infinite Descent*
+that was about an eighth of the output routine at page 193 (instruction clock, 4.6 of 36 M). The
+macro was not on the list, so it was never offered. `DEFAULT_NAMES` now has `draftwatermark@printwm`
+(all of it) and `DraftwatermarkStdMark` (the rotated text, for a text whose box cannot be kept by
+value, §16). Both only set registers and boxes at their own level and append to the page's background.
+
+Test: `a_watermark_behind_every_page_replays` (tests/boxmemo.rs).

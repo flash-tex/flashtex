@@ -201,6 +201,11 @@ pub const DEFAULT_NAMES: &[&str] = &[
     // label, made again at every `\shipout`
     "Gm@pageframes",
     "HyPL@EveryPage",
+    // draftwatermark's stamp, measured, rotated and placed again behind
+    // every page: the whole of it; and, where its box cannot be kept (a
+    // space in its text is the font's glue, §16), the mark alone
+    "draftwatermark@printwm",
+    "DraftwatermarkStdMark",
     // cleveref's counter prefix, made again at every `\refstepcounter` and
     // `\label` (the reset lists walked by `\cref@isinresetlist`): only
     // assignments, 1-3 M instructions a call

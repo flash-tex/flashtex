@@ -2326,6 +2326,31 @@ fn a_replayed_paragraph_in_another_language_matches_the_normal_path() {
 }
 
 #[test]
+fn a_watermark_behind_every_page_replays() {
+    // draftwatermark's `\draftwatermark@printwm` in miniature, called by the
+    // output routine: a box made at the call's level, measured to place a
+    // copy of it, with the `\ignorespaces` of `\put` last. Every page has
+    // the same one; another text is another call
+    let s = check(
+        "watermark",
+        &[
+            PRELUDE,
+            r"\hsize=100pt \vsize=90pt \topskip=0pt \maxdepth=2pt \parindent=0pt
+\def\measure#1{\setbox5\hbox{\raise2pt\hbox{\begingroup#1\endgroup}}\dimen4=30pt \dimen6=-40pt
+\advance\dimen4 by-0.5\wd5 \advance\dimen6 by-0.5\ht5 \raise\dimen6\hbox to0pt{\kern\dimen4 \copy5 \hss}\ignorespaces}
+\def\mark{\hbox to0pt{\pdfsave\pdfsetmatrix{0 1 -1 0}\pdfliteral{0.9 g}\vrule width 9pt height 4pt\hss\pdfrestore}}
+\output={\shipout\vbox{\hbox{\measure{\mark}  \vrule width\dimen4 height-\dimen6}\box255}\global\advance\count0 1 }
+\def\page{\hrule height 20pt \vfil\penalty-10000 }
+\page\page\page\page
+\def\mark{\vrule width 5pt height 4pt}\page\page\end
+",
+        ]
+        .concat(),
+    );
+    assert!(stat(&s, "hits") >= 4, "{s}");
+}
+
+#[test]
 fn whatsits_of_a_call_act_at_its_shipout() {
     // (lane AUDIT-WHATSIT) the shipout-time whatsits a recorded call
     // leaves, replayed: a `\\write` and a `\\special shipout` /
