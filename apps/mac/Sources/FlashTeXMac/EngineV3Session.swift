@@ -675,21 +675,16 @@ final class EngineV3Session {
     /// mode, "pdfLaTeX" otherwise (the mode being started, else the host's).
     var engineName: String { (pendingMode?.mode ?? hostMode ?? .classic).formatName }
 
-    #if DEBUG
-    private static let isDebugBuild = true
-    #else
-    private static let isDebugBuild = false
-    #endif
+    /// What the preview says when the engine's program, which comes inside
+    /// the app, is missing; `PreviewBlankState` gives it a download button.
+    static let missingHostMessage = "FlashTeX can't find its typesetting engine. Reinstalling FlashTeX brings it back."
 
-    /// What the preview says when the engine's program is missing. A release
-    /// has it inside the app; only a developer's build can lack it for want
-    /// of being built, so only that one says how.
-    static func missingHostMessage(_ mode: EngineV3Mode, developer: Bool = isDebugBuild) -> String {
-        let message = "FlashTeX can't find its typesetting engine. Reinstall FlashTeX."
-        guard developer else { return message }
-        return message + (mode == .unicode
-            ? "\nDebug build: flashtex-host-unicode not found. Build it (cd crates/flashtex-xetex && cargo build --release --bin flashtex-host-unicode) or set FLASHTEX_HOST_UNICODE / the \(EngineV3.hostPathKey).unicode default."
-            : "\nDebug build: flashtex-host not found. Build it (cargo build --release -p flashtex-engine --bin flashtex-host) or set FLASHTEX_HOST / the \(EngineV3.hostPathKey) default.")
+    /// How to build that program: for the log, since only a developer's own
+    /// build lacks it for want of being built.
+    static func missingHostBuildHint(_ mode: EngineV3Mode) -> String {
+        mode == .unicode
+            ? "build it (cd crates/flashtex-xetex && cargo build --release --bin flashtex-host-unicode) or set FLASHTEX_HOST_UNICODE / the \(EngineV3.hostPathKey).unicode default"
+            : "build it (cargo build --release -p flashtex-engine --bin flashtex-host) or set FLASHTEX_HOST / the \(EngineV3.hostPathKey) default"
     }
 
     private func launchHost() {
@@ -698,8 +693,8 @@ final class EngineV3Session {
         if modeWarning != mode.warning { modeWarning = mode.warning }
         if let w = mode.warning { log("mode: \(w)") }
         guard let exe = EngineV3.locateHost(mode: mode.mode) else {
-            log("no engine host for \(mode.mode.rawValue) mode")
-            phase = .failed(Self.missingHostMessage(mode.mode))
+            log("no engine host for \(mode.mode.rawValue) mode: \(Self.missingHostBuildHint(mode.mode))")
+            phase = .failed(Self.missingHostMessage)
             return
         }
         // No TeX Live and a bundle not downloaded yet: ask first (the host
