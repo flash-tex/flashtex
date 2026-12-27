@@ -81,7 +81,10 @@ final class ShellModel {
     /// Palette commands waiting for the palette's own sheet to close (`afterSheet`).
     @ObservationIgnored var waitingForSheet: [@MainActor () -> Void] = []
     var selection: Selection? {
-        didSet { if let selection, !selection.passive { revealEditor(keyboard: !selection.keepsKeyboard) } } // EditorVisibility.swift
+        didSet {
+            guard let selection else { editorLink.forgetSelections(); return }
+            if !selection.passive { revealEditor(keyboard: !selection.keepsKeyboard) } // EditorVisibility.swift
+        }
     }
     var navigationNote: String?
     /// Why the last mode switch (ProjectMode.swift) was not made: shown as an
