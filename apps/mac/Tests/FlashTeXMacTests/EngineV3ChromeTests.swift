@@ -67,6 +67,37 @@ final class EngineV3ChromeTests: XCTestCase {
         XCTAssertTrue(content.contains("let pageCount = model.previewPageCount"))
     }
 
+    // MARK: the compile after bibtex or makeindex
+
+    /// After a tool has run TeX compiles again by itself: the status bar and
+    /// the preview's spinner say so until the last of those passes is done.
+    func testTheStatusBarSaysItIsCompilingUntilTheToolsHaveSettled() {
+        let model = makeModel(v3: true)
+        defer { model.engineV3Enabled = false }
+        let s = model.engineV3
+        s.start(model: model)
+        func tool(_ event: String, _ more: [String: DL3JSON] = [:]) {
+            s.handle(.tool(.object(["id": .int(1), "event": .string(event), "tool": .string("makeindex")].merging(more) { $1 })))
+            model.flushChrome()
+        }
+        s.handle(.started(.object(["id": .int(1)])))
+        s.handle(.done(.object(["id": .int(1), "status": .string("ok"), "pages": .int(2)]), compileID: 1))
+        tool("run")
+        XCTAssertEqual(s.toolsStatus, "Running makeindex\u{2026}")
+        tool("done", ["status": .string("ok")])
+        XCTAssertEqual(s.toolsStatus, "Compiling again\u{2026}")
+        s.handle(.started(.object(["id": .int(1), "cause": .string("tools")])))
+        model.flushChrome()
+        XCTAssertEqual(s.toolsStatus, "Compiling again\u{2026}")
+        XCTAssertTrue(model.chrome.compiling)
+        s.handle(.done(.object(["id": .int(1), "status": .string("ok"), "pages": .int(3), "cause": .string("tools")]), compileID: 1))
+        model.flushChrome()
+        XCTAssertEqual(s.toolsStatus, "Compiling again\u{2026}", "another round may follow")
+        tool("settled")
+        XCTAssertNil(s.toolsStatus)
+        XCTAssertFalse(model.chrome.compiling)
+    }
+
     // MARK: C9 and C20: the page readout and the pane's value
 
     func testTheReadoutAndThePaneValueCountTheV3Pages() {
