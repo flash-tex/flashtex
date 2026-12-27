@@ -193,8 +193,8 @@ struct MemoryPressureBanner: View {
             }
             .padding(DS.Space.m)
             .background(DS.Colors.surfaceSecondary)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(Self.headline + " " + Self.detail)
+            .accessibilityElement(children: .contain) // the buttons stay reachable
+            .accessibilityLabel(Self.headline)
             .accessibilityIdentifier("performance.suggest")
         }
     }

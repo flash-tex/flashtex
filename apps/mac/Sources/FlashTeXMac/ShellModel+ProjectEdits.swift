@@ -91,7 +91,7 @@ extension ShellModel {
         guard text.sameBytes(as: plan.text) else { return "changed on disk since the search" }
         // No ⌘Z for a file that is not open: the text before and after are
         // kept as versions (VersionHistorySheet.swift).
-        noteVersion(url: url, text: text)
+        noteVersion(url: url, text: text, replacing: true)
         do {
             let new = plan.applied()
             try new.write(to: url, atomically: true, encoding: .utf8)
