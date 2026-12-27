@@ -1637,6 +1637,52 @@ fn a_picture_is_read_again_once_a_category_code_it_was_read_with_changed() {
     }
 }
 
+#[test]
+fn a_picture_that_scans_its_text_again_is_replayed() {
+    // (tikz's `babel` library reads each node's text with `\scantokens`);
+    // its line breaks, an `\everyeof`, one in another; a group that ends in
+    // another file than it began in, and `\tracingscantokens`, print; the
+    // line number there is not one of the picture's
+    for (tag, body, hits) in [
+        (
+            "plain",
+            "\\scantokens{\\vrule width3pt \\count1=4?}\\vrule width\\count1 pt",
+            3,
+        ),
+        (
+            "lines",
+            "\\newlinechar=`! \\scantokens{\\kern1pt!\\kern2pt!}",
+            3,
+        ),
+        ("eof", "\\everyeof{\\kern5pt}\\scantokens{\\kern1pt}", 3),
+        (
+            "nested",
+            "\\scantokens{\\kern1pt\\scantokens{\\hbox{\\kern2pt}}\\kern3pt}",
+            3,
+        ),
+        (
+            "warns",
+            "\\tracingnesting=1 \\scantokens{\\begingroup}\\endgroup",
+            0,
+        ),
+        ("line", "\\scantokens{\\count1=\\inputlineno}", 0),
+        ("traced", "\\tracingscantokens=1 \\scantokens{\\kern1pt}", 0),
+    ] {
+        let pic = format!("\\begin{{pic}}{body}\n\\end{{pic}}\n");
+        let text = [
+            SPAN_PRELUDE,
+            "\\setbox1\\vbox{\\one\\one\\catcode`\\?=9 \\one\\one\\one\\par}\\showbox1\\stop\n",
+        ]
+        .concat();
+        let s = check_files(
+            &format!("span-scan-{tag}"),
+            &[("p.tex", &pic), ("t.tex", &text)],
+            "pic",
+        );
+        assert_eq!(stat(&s, "hits"), hits, "{tag}: {s}");
+    }
+}
+
 /// The calls below define `\reserved@a` before they read it, as LaTeX's
 /// `\@ifnextchar` and expl3's `\tl_set:Nn` do; between the calls the
 /// document gives it other meanings (BOX-MEMO.md §17).
@@ -4853,6 +4899,27 @@ fn a_font_stretched_elsewhere_does_not_miss() {
     assert_eq!(run("stretch-elsewhere", "\\hbox{Aword}"), 3);
     let lines = "\\vbox{\\hsize=60pt A word and a word and another word.\\par}";
     assert!(run("stretch-inside", lines) < 3);
+}
+
+#[test]
+fn a_fonts_limits_given_again_are_no_change() {
+    // (§29; microtype gives them at every font it sets up) the same limits
+    // again change nothing; another font's are a change
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "limits-again",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\scrollmode\n\
+         \\font\\f=cmr10 \\f \\def\\limits{\\pdffontexpand\\f 30 30 1 autoexpand }\\limits\n\
+         \\def\\measure{\\begingroup\\setbox0\\hbox{Aword}\\global\\dimen1=\\wd0 \\endgroup}\n\
+         \\def\\show{\\measure\\message{[\\the\\dimen1]}}\n\
+         \\show\\limits\\show\\limits\\show\n\
+         \\font\\g=cmr10 at 9pt \\pdffontexpand\\g 20 20 1 autoexpand \\show\\show\\end\n",
+        &[("cmr10.tfm", tfm)],
+    );
+    assert_eq!(stat(&s, "hits"), 3, "{s}");
 }
 
 #[test]

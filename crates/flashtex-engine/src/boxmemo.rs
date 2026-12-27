@@ -1516,6 +1516,8 @@ struct Said {
     term: Vec<u8>,
     selector: i32,
     history: i32,
+    /// `history` after it: a print may be the run's first warning.
+    history1: i32,
     /// `file_offset` and `term_offset` at the start (-1: any but 0) and at
     /// the end.
     at: (i32, i32),
@@ -1755,6 +1757,8 @@ struct Rec {
     /// The streams it wrote to with `\immediate\write` whose files were
     /// open, and how long each file was before.
     wrote: Vec<(usize, u64)>,
+    /// It ran `\scantokens`.
+    scanned: bool,
     /// The call packed a box (`hpack`, `vpackage`), so it set `last_badness`.
     packed: bool,
     /// A call was replayed inside the recording ([`Entry::nested`]); the
@@ -5423,12 +5427,6 @@ impl Globals {
 
     #[cold]
     #[inline(never)]
-    pub fn flashtex_bm_font_changed(&mut self) {
-        self.bm_font_version = fresh_version();
-    }
-
-    #[cold]
-    #[inline(never)]
     pub fn flashtex_bm_hyph_changed(&mut self) {
         self.bm_hyph_version = fresh_version();
     }
@@ -6081,6 +6079,7 @@ impl Globals {
             files: None,
             unopened: 0,
             wrote: vec![],
+            scanned: false,
             packed: false,
             nested: false,
             nest_room: Room::default(),
@@ -6775,8 +6774,8 @@ impl Globals {
             }
         } else if self.cur_input.state_field != TOKEN_LIST
             // (a line `\\read` takes from the call's own file,
-            // `flashtex_bm_read_ln`)
-            && !(1..=16).contains(&self.cur_input.name_field)
+            // `flashtex_bm_read_ln`; or `\scantokens`)
+            && !matches!(self.cur_input.name_field, 1..=16 | 18)
         {
             return self.bm_abort("File");
         }
@@ -7682,6 +7681,14 @@ impl Globals {
                 k::job_name_code,
             ]
             .contains(&chr),
+            // `\scantokens`: its pseudo file is made and closed inside the
+            // call; what is left of it is the buffer's `last` (`bm_span_end`)
+            c if c == k::input && chr == 2 => {
+                self.bm_with_rec(|r| {
+                    r.scanned = r.span.is_some();
+                    r.scanned
+                }) == Some(true)
+            }
             _ => false,
         };
         if !ok {
@@ -8273,7 +8280,11 @@ impl Globals {
             Some("Unbalanced")
         } else if end.strings != start.strings && !self.bm_strings_are_new_names(&start, &end) {
             Some("NewCs")
-        } else if end.errors != start.errors {
+        } else if end.errors != start.errors
+            && !(said.is_some()
+                && end.errors == (start.errors.0, k::warning_issued)
+                && start.errors.1 == k::spotless)
+        {
             Some("Error")
         } else if !self.bm_streams_closed() && self.bm_with_rec(|r| r.files.is_some()) == Some(true)
         {
@@ -8418,6 +8429,10 @@ impl Globals {
         // unknown when it may have been cut short at the top, #2308)
         if self.bm_cap_need(&rec).is_none() {
             return self.bm_abort_taken(rec, "Capacity");
+        }
+        if rec.scanned && !rec.tags.contains(&0) {
+            // (what a pseudo file's nodes have)
+            rec.tags.push(0);
         }
         let own = rec.span.as_ref().map(|s| self.bm_level_tag(s.level()));
         let here = (rec.span.as_ref()).map_or(crate::displaylist::SidePos::Raw(0), |s| s.here);
@@ -8602,7 +8617,7 @@ impl Globals {
             Box::new(SpanEntry {
                 block: block_out,
                 file: s.file.clone(),
-                end: self.bm_span_end(s, rec.files.is_some()),
+                end: self.bm_span_end(s, rec.files.is_some() || rec.scanned),
                 graf: span_graf,
                 pos,
                 lines,
@@ -10510,7 +10525,7 @@ impl Globals {
             Some((s.line0, s.toks.is_some()))
         })??;
         // (a token list's: the notes show the levels below it)
-        if toks {
+        if toks && !crate::diag::notes_from(n0).is_empty() {
             return None;
         }
         let log = self.log_file.written(l0, l1)?;
@@ -10549,7 +10564,8 @@ impl Globals {
             log,
             term,
             selector: sel0,
-            history: self.history,
+            history: start.errors.1,
+            history1: self.history,
             notes,
             warnings: w1 - w0,
         }))
@@ -10777,6 +10793,7 @@ impl Globals {
             };
             if let Some(r) = &mut s.rec {
                 r.unopened |= span.unopened;
+                r.scanned |= span.end.last.is_some();
             }
             (span.said.clone(), span.wrote.clone())
         });
@@ -10797,6 +10814,7 @@ impl Globals {
             crate::system::wr_char(&mut self.term_out, b);
         }
         (self.file_offset, self.term_offset) = t.after;
+        self.history = t.history1;
         let notes: Vec<_> = (t.notes.into_iter())
             .map(|(mut n, at)| {
                 (n.at, n.end) = (n.at + from, n.end + from);
