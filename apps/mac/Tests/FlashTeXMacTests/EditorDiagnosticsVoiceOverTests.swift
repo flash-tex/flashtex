@@ -154,7 +154,7 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
         while Date() < deadline, co.marks.marks.count != 2 { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(co.marks.marks.count, 2)
         XCTAssertEqual(tv.diagnosticMarks().count, 2, "the view reads the painter's marks")
-        XCTAssertEqual(tv.accessibilityHelp(), "LaTeX source editor. Moving the selection announces the line and column, and any diagnostic under the insertion point.")
+        XCTAssertEqual(tv.accessibilityHelp(), "Moving the selection announces the line and column, and any diagnostic under the insertion point.")
         var spoken: [String] = []
         co.announce = { spoken.append($0) }
 

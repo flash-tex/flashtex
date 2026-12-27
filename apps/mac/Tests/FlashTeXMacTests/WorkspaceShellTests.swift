@@ -144,9 +144,9 @@ final class WorkspaceShellTests: XCTestCase {
 
     // MARK: workspace flags
 
-    func testWorkspaceFlagsDefaultToVisiblePanelAndClosedPalette() {
+    func testWorkspaceFlagsDefaultToClosedPanelAndPalette() {
         let model = ShellModel()
-        XCTAssertTrue(model.problemsVisible)
+        XCTAssertFalse(model.problemsVisible, "nothing to show yet; the status bar's count opens it")
         XCTAssertFalse(model.commandPaletteShown)
         XCTAssertNil(model.problemsSeverityFilter)
         XCTAssertNil(model.problemsPanel.selection)
