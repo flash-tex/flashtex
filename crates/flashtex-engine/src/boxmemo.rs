@@ -443,11 +443,23 @@ fn intern_tokens(v: Vec<i32>) -> std::rc::Rc<[i32]> {
 thread_local! {
     /// The token lists the store's entries hold (`Val::FreshList`,
     /// `Val::Shared`), each once, and the pool's size when last pruned.
-    /// The budget counts each where it is held, as before the pool: what
-    /// the store keeps is the same, in less memory. (A pgfplots axis's
-    /// entries held 122,000 lists, 2.8 M tokens, of 2,800 distinct lists
-    /// of 400,000; §19.20.)
+    /// (A pgfplots axis's entries held 122,000 lists, 2.8 M tokens, of 2,800
+    /// distinct lists of 400,000; §19.20.)
     static LISTS: RefCell<(HashSet<List>, usize)> = RefCell::new((HashSet::new(), 0));
+    /// The pool's size in bytes, roughly (part of `MAX_BYTES`, §28).
+    static LIST_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The lists of the logs only verification keeps, counted where they are
+    /// held (`verify_bytes`): in `LISTS` they would take the entries' room.
+    static VERIFY_LISTS: RefCell<(HashSet<List>, usize)> = RefCell::new((HashSet::new(), 0));
+}
+
+fn list_bytes(l: &List) -> usize {
+    32 + 4 * l.len()
+}
+
+/// What the store's entries share: the bodies of K3 and the lists.
+fn pool_bytes() -> usize {
+    TOKEN_BYTES.with(|b| b.get()) + LIST_BYTES.with(|b| b.get())
 }
 
 /// A set of locations, read out in increasing order: a list while it is
@@ -545,14 +557,21 @@ impl LocSet {
 }
 
 /// The lists of `ops` and the names of `k3` ([`Meaning::Name`]), shared
-/// with the pool's equal ones.
-fn intern_lists(ops: &mut [Op], k3: &mut [(i32, Meaning)]) {
-    LISTS.with(|t| {
+/// with the pool's equal ones; the bytes of those that were not in it, and of
+/// those it let go of.
+fn intern_lists(
+    pool: &'static std::thread::LocalKey<RefCell<(HashSet<List>, usize)>>,
+    ops: &mut [Op],
+    k3: &mut [(i32, Meaning)],
+) -> (usize, usize) {
+    let (mut new, mut gone) = (0, 0);
+    pool.with(|t| {
         let mut t = t.borrow_mut();
         let (pool, pruned) = &mut *t;
         let mut intern = |l: &mut List| match pool.get(&l[..]) {
             Some(r) => *l = r.clone(),
             None => {
+                new += list_bytes(l);
                 pool.insert(l.clone());
             }
         };
@@ -577,19 +596,28 @@ fn intern_lists(ops: &mut [Op], k3: &mut [(i32, Meaning)]) {
         // (the lists only dropped entries held: out now and then, the pool
         // never more than twice what the entries hold and a little)
         if pool.len() > 2 * *pruned + 4096 {
-            pool.retain(|r| std::rc::Rc::strong_count(r) > 1);
+            pool.retain(|r| {
+                let held = std::rc::Rc::strong_count(r) > 1;
+                gone += if held { 0 } else { list_bytes(r) };
+                held
+            });
             *pruned = pool.len();
         }
     });
+    (new, gone)
 }
 
 /// Drop the pooled bodies and lists no entry holds.
 fn prune_tokens() {
-    LISTS.with(|t| {
-        let mut t = t.borrow_mut();
-        t.0.retain(|r| std::rc::Rc::strong_count(r) > 1);
-        t.1 = t.0.len();
-    });
+    for pool in [&LISTS, &VERIFY_LISTS] {
+        pool.with(|t| {
+            let mut t = t.borrow_mut();
+            t.0.retain(|r| std::rc::Rc::strong_count(r) > 1);
+            t.1 = t.0.len();
+        });
+    }
+    let n = LISTS.with(|t| t.borrow().0.iter().map(list_bytes).sum());
+    LIST_BYTES.with(|b| b.set(n));
     TOKENS.with(|t| {
         let mut t = t.borrow_mut();
         t.retain(|r| std::rc::Rc::strong_count(r) > 1);
@@ -599,7 +627,9 @@ fn prune_tokens() {
 }
 
 /// Roughly what a log costs in the store's budget.
-fn ops_bytes(ops: &[Op]) -> usize {
+/// The size of `ops`, roughly; with their token lists (`lists`), or without
+/// (the entries' are counted once, [`pool_bytes`]).
+fn ops_bytes(ops: &[Op], lists: bool) -> usize {
     ops.iter()
         .map(|o| match o {
             Op::Def {
@@ -609,7 +639,7 @@ fn ops_bytes(ops: &[Op]) -> usize {
             | Op::Sa {
                 v: Val::FreshList(l) | Val::Shared(_, l),
                 ..
-            } => 32 + 4 * l.len(),
+            } if lists => 32 + 4 * l.len(),
             Op::Def {
                 v: Val::FreshShape(l),
                 ..
@@ -688,10 +718,10 @@ fn insert_entry(s: &mut State, cs: i32, entry: Entry) {
     s.store.entry(cs).or_default().push(entry);
     // over the budget: drop the least recently used entries (the pooled
     // bodies first pruned of the ones only dropped entries held)
-    if over_budget(s.bytes + TOKEN_BYTES.with(|b| b.get()), s.verify_bytes) {
+    if over_budget(s.bytes + pool_bytes(), s.verify_bytes) {
         prune_tokens();
     }
-    while over_budget(s.bytes + TOKEN_BYTES.with(|b| b.get()), s.verify_bytes) {
+    while over_budget(s.bytes + pool_bytes(), s.verify_bytes) {
         let victim = s
             .store
             .iter()
@@ -2049,7 +2079,7 @@ fn write_stats(force: bool) {
             return None;
         }
         s.stats.entries = s.store.values().map(|v| v.len()).sum();
-        s.stats.bytes = s.bytes;
+        s.stats.bytes = s.bytes + pool_bytes();
         [
             s.stats.meanings_walked,
             s.stats.meanings_seen,
@@ -8390,11 +8420,13 @@ impl Globals {
         let mut fast = fast;
         fast.shrink_to_fit();
         rec.k3.shrink_to_fit();
-        intern_lists(&mut fast, &mut rec.k3);
+        let (new, gone) = intern_lists(&LISTS, &mut fast, &mut rec.k3);
+        LIST_BYTES.with(|b| b.set((b.get() + new).saturating_sub(gone)));
+        let mut ops_cost = 0;
         if keep_ops {
-            intern_lists(&mut rec.ops, &mut []);
+            intern_lists(&VERIFY_LISTS, &mut rec.ops, &mut []);
+            ops_cost = ops_bytes(&rec.ops, true);
         }
-        let ops_cost = if keep_ops { ops_bytes(&rec.ops) } else { 0 };
         // (the store keeps the entries it would keep without them)
         let verify_bytes = ops_cost;
         let span_bytes = span.as_ref().map_or(0, |s| {
@@ -8422,7 +8454,7 @@ impl Globals {
             + 16 * rec.k3.len()
             + rec.dests.iter().map(|d| d.0.bytes()).sum::<usize>()
             + ops_cost
-            + ops_bytes(&fast);
+            + ops_bytes(&fast, false);
         let name = if debug() {
             Some(self.cs_name_string(rec.cs))
         } else {
@@ -11298,8 +11330,9 @@ mod tests {
         let (mut a, mut b) = (vec![mk(5), mk(6)], vec![mk(5)]);
         let name = |n: i32| (1, Meaning::Name(vec![n, n].into()));
         let (mut ka, mut kb) = (vec![name(4)], vec![name(4)]);
-        intern_lists(&mut a, &mut ka);
-        intern_lists(&mut b, &mut kb);
+        let (all, _) = intern_lists(&LISTS, &mut a, &mut ka);
+        assert_eq!(all, 3 * 32 + 4 * (3 + 3 + 2));
+        assert_eq!(intern_lists(&LISTS, &mut b, &mut kb), (0, 0));
         let list = |o: &Op| match o {
             Op::Def {
                 v: Val::FreshList(l),
@@ -11318,6 +11351,8 @@ mod tests {
         drop(a);
         prune_tokens();
         assert!(!held(&[6, 1, 2]) && held(&[5, 1, 2]));
+        // (and the budget counts what is held, once)
+        assert_eq!(LIST_BYTES.with(|b| b.get()), 2 * 32 + 4 * (3 + 2));
         // (an operation holds no more than its largest value: a list's
         // vector no longer sets it)
         assert!(

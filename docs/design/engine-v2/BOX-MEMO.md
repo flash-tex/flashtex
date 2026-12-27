@@ -3084,3 +3084,19 @@ Assigning a void box instead would make no entry where the register was void bef
 
 Tests (tests/boxmemo.rs): `a_watermark_behind_every_page_replays`,
 `a_box_the_call_moved_out_again_leaves_its_register_void`.
+
+## 28. What the store counts (2026-12-27)
+
+A store smaller than what one key needs keeps nothing: each entry is dropped just before it is asked for
+again (§19.24). The plots paper 2406.11852v2 is one: `tabularx` typesets its tables several times, each
+time with new node names, and one key draws some 180 pgfplots pictures of 0.95 MB each.
+
+One of its pictures, as counted: token lists 290 kB, 7,300 operations 234 kB, 7,800 meanings 125 kB, the
+box and the rest 270 kB.
+
+**Lists.** The entries have shared equal token lists since §19.20, but the budget still counted each
+list in every entry that holds it. Now it counts a list once, as it counts a macro's body (`pool_bytes`).
+The lists of the logs only verification keeps have their own pool, so that verification keeps the
+entries a run without it keeps.
+
+Test: `the_stores_lists_are_held_once` (src/boxmemo.rs).
