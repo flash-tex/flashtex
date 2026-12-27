@@ -96,6 +96,74 @@ final class EngineV3ProblemsPipelineTests: XCTestCase {
         XCTAssertEqual(s.problemsPipeline.runs.onMain, runs.onMain + 1)
     }
 
+    /// Few rows can still be much work: every macro in a row's trace is a
+    /// search of the texts for its definition, and a row in a file no tab has
+    /// open reads the file. Two dozen such rows in a book's chapter held the
+    /// main thread 20 to 70 ms at every DONE, in the way of the next key.
+    func testFewRowsWithMuchToSearchAreMadeOffTheMainThread() throws {
+        func diag(file: String, macros: Int) throws -> DL3Diag {
+            try DL3Diag.from(.object([
+                "severity": .string("error"), "message": .string("Undefined control sequence"), "file": .string(file), "line": .int(3),
+                "trace": .array((0 ..< macros).map { .object(["kind": .string("macro"), "name": .string("\\m\($0)")]) }),
+            ]))
+        }
+        func isSmall(_ diags: [DL3Diag], textBytes: Int) -> Bool {
+            let texts = ["main.tex": String(repeating: "x", count: textBytes)]
+            let tex = EngineV3ProblemsPipeline.TeXInput(diags: diags, diagnostics: [], texts: texts, documents: texts, roots: ["/copy/"],
+                                                        mode: .bestEffort, engine: "pdfLaTeX")
+            return EngineV3ProblemsPipeline.Job(tex: tex, clearTeX: false, tools: [], documents: texts, roots: ["/copy/"], texts: texts,
+                                                documentOrder: []).isSmall
+        }
+        XCTAssertTrue(isSmall([try diag(file: "main.tex", macros: 0)], textBytes: 57_000), "a plain row searches nothing")
+        XCTAssertTrue(isSmall([try diag(file: "/copy/main.tex", macros: 2)], textBytes: 4_000), "a short document's traced row")
+        XCTAssertFalse(isSmall(try (0 ..< 24).map { _ in try diag(file: "main.tex", macros: 4) }, textBytes: 57_000), "96 searches of a chapter")
+        XCTAssertFalse(isSmall([try diag(file: "chapters/unopened.tex", macros: 0)], textBytes: 4_000), "a file to read")
+        XCTAssertTrue(isSmall([try diag(file: "/usr/share/article.cls", macros: 0)], textBytes: 4_000), "never read: not the project's")
+    }
+
+    /// Such rows, made off the main thread, are what they were when made on
+    /// it; and an older compile's, still being made when a newer compile's
+    /// few come, never replace them.
+    func testTracedRowsAreTheSameOffTheMainThreadAndAnOlderCompilesNeverWin() async throws {
+        let model = ShellModel()
+        model.autoCompile = false
+        let macros = (0 ..< 8).map { "\\newcommand{\\m\($0)}{\\undefined\($0)}\n" }.joined()
+        model.replaceProject(entryText: macros + String(repeating: "Some words of a chapter.\n", count: 2_000), named: "main.tex")
+        model.engineV3Enabled = true
+        model.flushChrome()
+        defer { model.engineV3.stop() }
+        let s = model.engineV3
+        func diags(_ n: Int, tag: String) throws -> [DL3Diag] {
+            try (0 ..< n).map { i in
+                try DL3Diag.from(.object([
+                    "id": .int(Int64(i)), "severity": .string("error"), "code": .string("tex/undefined-control-sequence"),
+                    "message": .string("Undefined control sequence \(tag) \(i)"), "file": .string("main.tex"), "line": .int(Int64(20 + i)),
+                    "trace": .array((0 ..< 8).map { .object(["kind": .string("macro"), "name": .string("\\m\($0)")]) }),
+                ]))
+            }
+        }
+        func compile(_ id: Int, _ diags: [DL3Diag]) -> [EngineV3Reader.Output] {
+            [.started(.object(["id": .int(Int64(id)), "keep": .bool(true)]))] + diags.map { .diag($0) }
+                + [.done(.object(["id": .int(Int64(id)), "status": .string("ok"), "pages": .int(1)]), compileID: id)]
+        }
+        func rows(_ diags: [DL3Diag]) -> [RuntimeV1.Diagnostic] {
+            EngineV3Session.problems(diags: diags, documents: model.documentTexts, roots: [], texts: model.compiledDocuments)
+        }
+        let first = try diags(24, tag: "a")
+        for out in compile(1, first) { s.handle(out) }
+        XCTAssertEqual(s.problemsInFlight, 1, "off the main thread")
+        try await waitUntil("the first compile's rows") { !s.problemsPending }
+        XCTAssertEqual(model.engineV3Diagnostics, rows(first))
+        XCTAssertTrue(model.engineV3Diagnostics[0].labels?.contains { $0.text.contains("is defined at main.tex:1") } ?? false, "with the definitions")
+
+        let old = try diags(24, tag: "old"), new = try DL3Diag.from(.object([
+            "severity": .string("warning"), "message": .string("the newer compile's"), "file": .string("main.tex"), "line": .int(30),
+        ]))
+        for out in compile(2, old) + compile(3, [new]) { s.handle(out) }
+        try await waitUntil("both compiles' rows") { !s.problemsPending }
+        XCTAssertEqual(model.engineV3Diagnostics, rows([new]), "the newer compile's rows stay")
+    }
+
     /// Compiles answered faster than their rows are made (typing in a long
     /// book): one job runs, the later ones wait merged into one, and each
     /// finished job is published, so the rows follow the typing instead of
