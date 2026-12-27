@@ -10842,6 +10842,11 @@ impl Session {
                 );
             }
         }
+        // The journal's copy of a file already found to be what the file holds
+        // now: one compared with it is done, and an equal one becomes it. (A
+        // book's `.aux` is read some ten times by a run, and every run writes
+        // it again, so each key compared all its reads, 5 MB for 592 pages.)
+        let mut equal: HashMap<String, std::sync::Arc<Vec<u8>>> = HashMap::new();
         for i in stale {
             if own[&j.files[i].path] {
                 continue;
@@ -10865,10 +10870,25 @@ impl Session {
             // source is 4 MB: hashing it costs 1.5 ms, comparing 0.2).
             let same = match (&f.content, &now) {
                 (Some(old), Some(new)) => {
-                    std::sync::Arc::ptr_eq(old, new) || old.as_slice() == new.as_slice()
+                    std::sync::Arc::ptr_eq(old, new)
+                        || equal
+                            .get(&f.path)
+                            .is_some_and(|e| std::sync::Arc::ptr_eq(old, e))
+                        || old.as_slice() == new.as_slice()
                 }
                 _ => now.as_deref().map(|n| hash128(n)) == Some(f.hash),
             };
+            // (the host's own copy stays: `system::known_edit` knows it)
+            if let (true, Some(old), Some(new)) = (same, f.content.as_mut(), &now) {
+                if !std::sync::Arc::ptr_eq(old, new) {
+                    match equal.get(&f.path) {
+                        Some(e) => *old = e.clone(),
+                        None => {
+                            equal.insert(f.path.clone(), old.clone());
+                        }
+                    }
+                }
+            }
             // (`\pdffilemoddate`'s read: the time changing alone changes it;
             // with the same content, an edit of nothing at the file's end,
             // which every whole read has consumed)
@@ -11347,8 +11367,8 @@ impl Session {
         let lo = ids.iter().position(|&i| i == s0)?;
         let first_read = first_reads(j, changed);
         let good = |g: &mut Globals, id: CheckpointId| -> bool {
-            g.record_of(id).is_ok_and(|r| {
-                consumed_nothing_changed(j, &first_read, &r, edits, changed, bad_lookup)
+            g.record(id).is_ok_and(|r| {
+                consumed_nothing_changed(j, &first_read, r, edits, changed, bad_lookup)
             })
         };
         // ids[lo] (S₀) is good (its key was checked); find the last good.
@@ -11366,6 +11386,10 @@ impl Session {
         // frame; `Globals::restorable`)
         let mut found = a;
         while a > lo && !g.restorable(ids[a]) {
+            if debug && a == found {
+                let why = g.unrestorable_why(ids[a]).unwrap_or_default();
+                eprintln!("[incr] restart point: not {}: {why}", ids[a]);
+            }
             a -= 1;
         }
         // The good checkpoints are not always a prefix: a file read long
@@ -11391,7 +11415,7 @@ impl Session {
                     .and_then(|f| f.content.as_deref())
                     .map(|v| v.as_slice());
                 let past = |g: &mut Globals, id: CheckpointId| -> bool {
-                    let Ok(r) = g.record_of(id) else {
+                    let Ok(r) = g.record(id) else {
                         return true;
                     };
                     for f in &r.files {
@@ -11604,14 +11628,20 @@ impl Session {
             if bad_lookup.is_some_and(|b| b < r1.reads.1) {
                 return None;
             }
+            // (`good(p1)` below asks this too: first, without the journal's
+            // copy, as at nearly every keystroke the file typed in is open
+            // past the edit there)
+            if !crate::revalidate::streams_before_edits(&r1, edits, |p| now.get(p).cloned()) {
+                continue;
+            }
             let mut windows = prior.to_vec();
             windows.push((r0.reads.0, r1.reads.0));
             let w = crate::revalidate::window_journal(j, &windows);
             let first_read = first_reads(&w, changed);
             let mut good = |id: CheckpointId| -> bool {
-                g.record_of(id).is_ok_and(|r| {
-                    consumed_nothing_changed(&w, &first_read, &r, edits, changed, bad_lookup)
-                        && crate::revalidate::streams_before_edits(&r, edits, |p| {
+                g.record(id).is_ok_and(|r| {
+                    consumed_nothing_changed(&w, &first_read, r, edits, changed, bad_lookup)
+                        && crate::revalidate::streams_before_edits(r, edits, |p| {
                             now.get(p).cloned()
                         })
                 })
