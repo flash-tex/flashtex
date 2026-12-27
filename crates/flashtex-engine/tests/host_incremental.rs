@@ -2628,6 +2628,125 @@ fn a_superseded_compile_still_sends_its_edited_page() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// READ-REVALIDATE's comparison after the run (REVALIDATE.md §10) as a
+/// client sees it: the edited page itself prints whether the chapter is
+/// over a size, so the page sent on trust by the keystroke that crosses it
+/// shows the old text. The right page must follow before that compile's
+/// `DONE`, and what the client then holds must be a scratch compile's.
+#[test]
+fn a_page_sent_on_trust_is_sent_again_before_done() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-trust");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let chapter = |c: usize| -> String {
+        format!("\\chapter{{Chapter {c}}}\n")
+            + &(0..40)
+                .map(|i| {
+                    format!(
+                        "Chapter {c} paragraph {i} is \\late, and has enough text to fill a \
+                         few lines of the page so that the chapter ships several pages; math \
+                         $a^{i}+b$ and more words to make it long enough.\n\n"
+                    )
+                })
+                .collect::<String>()
+    };
+    let ch3 = chapter(3);
+    let doc = format!(
+        "\\documentclass[openany]{{book}}\n\\begin{{document}}\n\\def\\late{{small}}\n\
+         \\input{{ch1}}\n\\input{{ch2}}\n\
+         \\clearpage\n\
+         \\ifnum\\pdffilesize{{ch3.tex}}>{} \\gdef\\late{{large}}\\fi\\penalty0\n\
+         \\csname @@input\\endcsname ch3.tex\n\\input{{ch4}}\n\\end{{document}}\n",
+        ch3.len() + 4
+    );
+    for (name, text) in [
+        ("ch1.tex", chapter(1)),
+        ("ch2.tex", chapter(2)),
+        ("ch3.tex", ch3.clone()),
+        ("ch4.tex", chapter(4)),
+        ("main.tex", doc),
+    ] {
+        std::fs::write(proj.join(name), text).unwrap();
+    }
+    let host = start_host("trust");
+    let scratch = start_host("trusts");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    // (a paragraph late in the chapter, on one page)
+    let (at, page) = (20..40)
+        .find_map(|i| {
+            let at = ch3.find(&format!("paragraph {i} is"))? + format!("paragraph {i}").len();
+            let line = 1 + ch3[..at].matches('\n').count() as u32;
+            Some((at, page_of_line(&view, line, "ch3.tex")?))
+        })
+        .expect("a paragraph on one page");
+    // (5 letters are over the bound: keys 4 and 9 cross it, up and down)
+    let (mut held, mut corrected) = (0, 0);
+    for k in 0..12usize {
+        id += 1;
+        let mut r = req(id, &proj, &out, "main.tex");
+        let typed = !(7..12).contains(&k);
+        r.edits = vec![Edit {
+            path: "ch3.tex".into(),
+            offset: at as u64,
+            delete: u64::from(!typed),
+            insert: if typed { "x".into() } else { String::new() },
+        }];
+        r.viewport = Some(page);
+        let o = compile(&mut c, &mut view, &r);
+        let flag = |f: &str| o.done.get(f).and_then(Json::as_bool) == Some(true);
+        let sent = o.order.iter().filter(|&&p| p == page).count();
+        eprintln!(
+            "key {k}: after {}, held {}, the edited page {sent} times",
+            flag("revalidated_after"),
+            flag("revalidated")
+        );
+        assert!(
+            sent >= 1,
+            "key {k}: the edited page was not sent: {}",
+            o.done
+        );
+        if flag("revalidated_after") {
+            if flag("revalidated") {
+                held += 1;
+            } else {
+                assert!(sent >= 2, "key {k}: not sent again: {}", o.done);
+                corrected += 1;
+            }
+        }
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("t{k}"));
+        compare_with_scratch(
+            &scratch.1,
+            &view,
+            &proj,
+            &out,
+            &p2,
+            &o2,
+            "main.tex",
+            &format!("key {k}"),
+        );
+    }
+    assert!(held > 0, "no keystroke compared after its run");
+    assert!(corrected > 0, "no page sent on trust was corrected");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// What a connection was sent of forms, and which forms its pages draw.
 #[derive(Default)]
 struct Forms {
