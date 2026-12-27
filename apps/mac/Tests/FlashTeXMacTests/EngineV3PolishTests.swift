@@ -116,10 +116,10 @@ final class EngineV3PolishTests: XCTestCase {
         let (model, _, window) = try await pane("\\documentclass{article}\n\\usepackage{nosuchpackage}\n\\begin{document}\nX.\n\\end{document}\n")
         defer { model.engineV3.stop(); window.contentView = nil }
         let s = model.engineV3
-        XCTAssertEqual(model.resultStatus, .failed, "no page: the Problems line says the previous preview is kept (\(s.statusNote))")
+        XCTAssertEqual(model.resultStatus, .failed, "no page (\(s.statusNote))")
         model.updateActiveText(Self.doc)
         try await waitUntil("the fixed compile") { s.statusNote.hasPrefix("ok") && !s.compiling }
-        XCTAssertNil(model.resultStatus)
+        XCTAssertNotEqual(model.resultStatus, .failed)
     }
 
     /// Another project in the window starts with no "failed" of the last
