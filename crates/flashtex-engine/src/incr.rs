@@ -11296,8 +11296,8 @@ impl Session {
         let lo = ids.iter().position(|&i| i == s0)?;
         let first_read = first_reads(j, changed);
         let good = |g: &mut Globals, id: CheckpointId| -> bool {
-            g.record_of(id).is_ok_and(|r| {
-                consumed_nothing_changed(j, &first_read, &r, edits, changed, bad_lookup)
+            g.record(id).is_ok_and(|r| {
+                consumed_nothing_changed(j, &first_read, r, edits, changed, bad_lookup)
             })
         };
         // ids[lo] (S₀) is good (its key was checked); find the last good.
@@ -11340,7 +11340,7 @@ impl Session {
                     .and_then(|f| f.content.as_deref())
                     .map(|v| v.as_slice());
                 let past = |g: &mut Globals, id: CheckpointId| -> bool {
-                    let Ok(r) = g.record_of(id) else {
+                    let Ok(r) = g.record(id) else {
                         return true;
                     };
                     for f in &r.files {
@@ -11553,14 +11553,20 @@ impl Session {
             if bad_lookup.is_some_and(|b| b < r1.reads.1) {
                 return None;
             }
+            // (`good(p1)` below asks this too: first, without the journal's
+            // copy, as at nearly every keystroke the file typed in is open
+            // past the edit there)
+            if !crate::revalidate::streams_before_edits(&r1, edits, |p| now.get(p).cloned()) {
+                continue;
+            }
             let mut windows = prior.to_vec();
             windows.push((r0.reads.0, r1.reads.0));
             let w = crate::revalidate::window_journal(j, &windows);
             let first_read = first_reads(&w, changed);
             let mut good = |id: CheckpointId| -> bool {
-                g.record_of(id).is_ok_and(|r| {
-                    consumed_nothing_changed(&w, &first_read, &r, edits, changed, bad_lookup)
-                        && crate::revalidate::streams_before_edits(&r, edits, |p| {
+                g.record(id).is_ok_and(|r| {
+                    consumed_nothing_changed(&w, &first_read, r, edits, changed, bad_lookup)
+                        && crate::revalidate::streams_before_edits(r, edits, |p| {
                             now.get(p).cloned()
                         })
                 })
