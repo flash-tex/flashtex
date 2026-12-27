@@ -38,6 +38,10 @@ enum EngineV3DiagPresent {
         return s.isEmpty ? message : s
     }
 
+    /// The headline of TeX's "Undefined control sequence": the command, so
+    /// that two misspelt commands are two rows, each with its own places.
+    static func undefinedHeadline(_ name: String?) -> String { name.map { "Undefined command \($0)" } ?? "Undefined command" }
+
     /// Whether `\s+` → " " could change `s`: a white space other than a lone
     /// " " (Unicode's White_Space, a superset of the expression's `\s`).
     static func mayCollapseSpace(_ s: String) -> Bool {
@@ -86,7 +90,10 @@ enum EngineV3DiagPresent {
     ///   into the error that caused them (the nearest earlier row that stays
     ///   an error), which gains the explanation that pdfLaTeX stops there;
     ///   with no such cause, the second stop report into the first;
-    /// * a row identical to an earlier one (same code, message and place).
+    /// * a missing image's warning into its error: graphicx reports the
+    ///   file twice at the same line, once from LaTeX and once from the driver;
+    /// * a warning identical to an earlier one (same code, message and
+    ///   place). An error never does: pdfLaTeX reports each one.
     /// `kept`: the errors that stay errors (EngineV3ErrorPolicy).
     static func folds(_ diags: [DL3Diag], kept: Set<Int>) -> [Int: Int] {
         let summaries: [String: [String]] = [
@@ -101,6 +108,8 @@ enum EngineV3DiagPresent {
         struct Key: Hashable { var severity: String?, code: String, message: String, file: String?, line: Int?, col: Int? }
         var into: [Int: Int] = [:]
         var seen: [Key: Int] = [:]
+        struct Missing: Hashable { var name: String, file: String?, line: Int? }
+        var missing: [Missing: Int] = [:]
         var firstStop: Int?
         for (i, d) in diags.enumerated() {
             if let kinds = summaries[d.code], let t = diags.indices.first(where: { kinds.contains(diags[$0].code) }) {
@@ -115,9 +124,26 @@ enum EngineV3DiagPresent {
                 if let f = firstStop { into[i] = f; continue }
                 firstStop = i
             }
+            if d.code.contains("not-found"), let name = EngineV3Explain.missingFile(d.message) {
+                let key = Missing(name: name, file: d.file, line: d.line)
+                if let f = missing[key], diags[f].severity != d.severity {
+                    let (error, warning) = d.severity == "error" ? (i, f) : (f, i)
+                    into[warning] = error
+                    missing[key] = error
+                    if warning == i { continue }
+                } else if missing[key] == nil { missing[key] = i }
+            }
             let key = Key(severity: d.severity ?? "", code: d.code, message: d.message, file: d.file ?? "",
                           line: d.line, col: d.col)
-            if let f = seen[key] { into[i] = f } else { seen[key] = i }
+            if let f = seen[key] {
+                if d.severity != "error" { into[i] = f }
+            } else { seen[key] = i }
+        }
+        // A folded warning that others had folded into takes them along.
+        for (i, target) in into {
+            var root = target
+            while let next = into[root] { root = next }
+            into[i] = root
         }
         return into
     }
