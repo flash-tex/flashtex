@@ -1957,6 +1957,10 @@ either way, so the output never depends on it, and it counts offers, never time.
   last recording read, it is recorded at once, gap or not: an edit inside the picture has
   stopped, and the next offer replays. This happens once until the place's next hit (an edit
   that changes the picture every second key would otherwise record every second key).
+- **No name is given up for the session** (2026-12-27). A macro whose recordings are abandoned 64
+  times with none kept is not recorded, and each edit forgives four of them, so it is tried again
+  at the next one. An abandoned span counts at its place only (`Fruit::abandoned`): before, 64
+  refused pictures anywhere turned every picture off until the host ended.
 - **A hit forgets the place**, so a span that pays is recorded freely again. At most
   `FRUITLESS_PLACES` (4 096) places are kept; past that all are forgotten (they start free).
 

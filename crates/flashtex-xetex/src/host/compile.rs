@@ -424,6 +424,9 @@ pub struct RunResult {
     /// An in-process run: another pass is due
     /// (`resident::Report::older_inputs`).
     pub older_inputs: bool,
+    /// Another pass is due, whatever this one wrote and however it ended
+    /// (`resident::Report::old_sizes`).
+    pub old_sizes: bool,
     /// An in-process run: where it started.
     pub start: Option<crate::resident::Start>,
     /// An in-process run: the diagnostics side channel's notes, the
@@ -937,6 +940,7 @@ fn run_in_process(
     res.failure = rep.failure;
     res.fatal = rep.fatal;
     res.older_inputs = rep.older_inputs;
+    res.old_sizes = rep.old_sizes;
     if res.fatal {
         // (not a cancel: the run is lost, whatever stopped it)
         res.cancelled = false;
@@ -1488,7 +1492,7 @@ pub fn compile(
         let after = pass_state(&job.output_dir);
         // a run that stopped at an error (halt-on-error) is not repeated
         let halted = last.exit_code != Some(0) && job.halt_on_error;
-        unsettled = (after != state || last.older_inputs) && !halted;
+        unsettled = (after != state || last.older_inputs) && !halted || last.old_sizes;
         // (a settled export's tools run between its passes: one here)
         if !unsettled || passes >= MAX_PASSES || job.settle {
             break;
