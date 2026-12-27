@@ -5502,7 +5502,7 @@ impl Globals {
             return vec![];
         }
         let before = !written(d) || f.pre.get(&src) == Some(&word);
-        let (mut copies, known) = self
+        let (mut copies, known): (Vec<MacroCopy>, Option<MacroCopy>) = self
             .bm_with_rec(|r| {
                 let held = (d == SEEN_COPY).then(|| r.copies_of.get(&src)).flatten();
                 let c = held.into_iter().flatten().filter(|c| c.word == word);
