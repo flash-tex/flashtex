@@ -158,7 +158,7 @@ final class CaptureInbox: ObservableObject {
         case .uncertain: return .failed(bridgeNote ?? "It may not have been saved. Send it again from the iPad")
         case .received:
             return .journaled(note: conversionEnabled ? "Saved; converting next"
-                              : "Saved. To convert it, choose a service in Settings › Import (⌘,), then Convert")
+                              : "Saved. To convert it, choose a service in Settings › Images & Captures (⌘,), then Convert")
         case nil:
             return .received(note: bridgeAttached ? "Saving…"
                              : "Received. Turn on conversion above to get its LaTeX")
@@ -296,7 +296,7 @@ struct CaptureInboxPanel: View {
             HStack(spacing: DS.Space.m) {
                 let provider = model.bridge?.conversionEnabled == true ? model.bridge?.conversionProvider.displayName : nil
                 StatusPill(on: model.bridgeAttached && provider != nil, text: CapturePanelText.conversion(attached: model.bridgeAttached, provider: provider))
-                    .help(model.bridgeAttached && provider == nil ? "Choose what converts drawings to LaTeX in Settings › Import (⌘,)." : "")
+                    .help(model.bridgeAttached && provider == nil ? "Choose what converts drawings to LaTeX in Settings › Images & Captures (⌘,)." : "")
                 if !model.bridgeAttached {
                     Button("Turn On") { model.attachDiscoveredBridge() }.controlSize(.small)
                         .help("Converts drawings and photos to LaTeX (File › Captures › Turn On Conversion)")
@@ -349,6 +349,36 @@ enum CapturePanelText {
     static func conversion(attached: Bool, provider: String?) -> String {
         guard attached else { return "Conversion: off" }
         return provider.map { "Converts with \($0)" } ?? "Conversion: no service chosen"
+    }
+
+    /// Where a capture will be inserted. `automatic`: at the caret, nothing is pinned.
+    static func place(path: String, automatic: Bool) -> String {
+        let name = (path as NSString).lastPathComponent
+        return automatic ? "Goes to the caret in \(name)" : "Goes to your pin in \(name)"
+    }
+
+    /// The latest capture's progress, under the editor.
+    static func progress(_ state: BridgeSession.CaptureState) -> String {
+        switch state {
+        case .received: "Capture received"
+        case .converting: "Converting the capture…"
+        case .proposed: "Capture ready to review"
+        case .prepared, .applied: "Inserting the capture…"
+        case .confirmed: "Capture inserted"
+        case .rejected: "Capture rejected"
+        case .needsReselection: "The capture needs a new place"
+        case .failed: "The capture ran into a problem"
+        case .uncertain: "The capture may not have been saved"
+        }
+    }
+
+    /// One thing the conversion was unsure about. The service is asked to
+    /// start each with a marker word (crates/bridge grok.rs SYSTEM_PROMPT).
+    static func doubt(_ entry: String) -> String {
+        for (marker, words) in [("AMBIGUOUS: ", ""), ("UNSUPPORTED: ", "Left out: ")] where entry.hasPrefix(marker) {
+            return words + entry.dropFirst(marker.count)
+        }
+        return entry
     }
 }
 
