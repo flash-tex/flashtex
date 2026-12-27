@@ -235,6 +235,7 @@ final class ProjectWindows {
         // AppKit's own restoration would bring back windows without their
         // projects, and only when the system setting keeps windows on quit.
         window.isRestorable = false
+        e.model.describe(window)
         if let frame = e.pendingFrame {
             e.pendingFrame = nil
             window.setFrame(frame, display: true) // AppKit keeps it on a screen
@@ -707,13 +708,45 @@ struct ProjectWindowRoot: View {
             .focusedSceneValue(\.shellModel, model)
             .navigationTitle(model.windowTitle) // the Window menu, Mission Control and ⌘` name the project (the title bar hides it)
             .background(ProjectWindowAccessor(id: id, windows: windows))
+            .background(WindowDocument(id: id, windows: windows, model: model))
             .onAppear {
                 if windows.showWindow == nil { windows.showWindow = { [openWindow] in openWindow(value: $0) } }
             }
     }
 }
 
+/// Tells the window which file it shows and whether that has edits no save is
+/// coming for (the dot in its close button). A view of its own, so that
+/// neither evaluates the window's root again.
+private struct WindowDocument: View {
+    let id: ProjectWindowID
+    let windows: ProjectWindows
+    let model: ShellModel
+
+    var body: some View {
+        Color.clear
+            .onChange(of: model.documentURL, initial: true) { note() }
+            .onChange(of: model.chrome.listing.contains(where: \.isDirty)) { note() }
+            .onChange(of: model.files.saveFailures.isEmpty) { note() }
+            .onChange(of: EditorPreferences.shared.autosave) { note() }
+    }
+
+    private func note() {
+        if let window = windows.entries.first(where: { $0.id == id })?.window { model.describe(window) }
+    }
+}
+
 extension ShellModel {
+    /// The window's file and edited state, as AppKit and other programs read them.
+    func describe(_ window: NSWindow) {
+        if window.representedURL != documentURL { window.representedURL = documentURL }
+        // With autosave the edits are saved in a moment: a dot that came and
+        // went with every pause would say nothing.
+        let savesItself = documentURL != nil && EditorPreferences.shared.autosave && files.saveFailures.isEmpty
+        let edited = project.anyDirty && !savesItself
+        if window.isDocumentEdited != edited { window.isDocumentEdited = edited }
+    }
+
     /// The window's title: the entry file's name and its project folder,
     /// "main.tex — thesis" (#2794), or "Untitled". Most projects call their
     /// entry `main.tex`, so the file name alone left the Window menu, the

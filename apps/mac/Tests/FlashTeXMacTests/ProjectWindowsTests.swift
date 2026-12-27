@@ -96,6 +96,28 @@ final class ProjectWindowsTests: XCTestCase {
         XCTAssertEqual(windows.entries.count, 1)
     }
 
+    /// The window names its file, and shows the edited dot only for edits
+    /// autosave will not save.
+    func testTheWindowKnowsItsFileAndUnsavedEdits() throws {
+        let file = try write("thesis/main.tex", Self.document("A"))
+        let prefs = EditorPreferences.shared, autosave = prefs.autosave
+        defer { prefs.autosave = autosave }
+        let model = ShellModel(startup: .untitledDocument, launchHooks: false)
+        XCTAssertEqual(model.openTex(at: file), .opened)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled, .closable], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        prefs.autosave = false
+        model.describe(window)
+        XCTAssertEqual(window.representedURL, model.documentURL)
+        XCTAssertFalse(window.isDocumentEdited)
+        model.updateActiveText(Self.document("B"))
+        model.describe(window)
+        XCTAssertTrue(window.isDocumentEdited)
+        prefs.autosave = true
+        model.describe(window)
+        XCTAssertFalse(window.isDocumentEdited)
+    }
+
     /// #2794: two projects whose entries are both `main.tex` get windows of
     /// different titles (the Window menu, merged tabs, Mission Control).
     func testWindowTitlesNameTheProjectFolder() throws {
