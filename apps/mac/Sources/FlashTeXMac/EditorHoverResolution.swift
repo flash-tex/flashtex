@@ -1,3 +1,4 @@
+import FlashTeXEditorCore
 import Foundation
 
 /// What a hovered cross-reference actually points at (lane mac-lsp-hover).
@@ -220,7 +221,7 @@ extension EditorIntelligence {
         let fields = record.fields
         return BibliographyEntry(
             key: key, type: record.type,
-            author: fields["author"].map(plainText).map(shortenAuthors),
+            author: fields["author"].map(shortenAuthors),
             title: fields["title"].map(plainText),
             year: fields["year"] ?? fields["date"].map { String($0.prefix(4)) },
             source: ["journal", "journaltitle", "booktitle", "publisher", "school", "institution", "howpublished"]
@@ -228,20 +229,45 @@ extension EditorIntelligence {
             raw: nil, path: nil)
     }
 
-    /// `Knuth, Donald E. and Lamport, Leslie` → `Knuth and Lamport`;
-    /// three or more become `Knuth et al.`
+    /// The surnames of a BibTeX name list, as written in the file:
+    /// `Knuth, Donald E. and Lamport, Leslie` → `Knuth and Lamport`; three or
+    /// more, or a list ending in `and others`, become `Knuth et al.`. A name in
+    /// braces (`{World Health Organization}`) is one word and stays whole.
     static func shortenAuthors(_ authors: String) -> String {
-        let names = authors.components(separatedBy: " and ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        guard !names.isEmpty else { return authors }
-        func surname(_ name: String) -> String {
-            if let comma = name.firstIndex(of: ",") { return String(name[..<comma]).trimmingCharacters(in: .whitespaces) }
-            return name.split(separator: " ").last.map(String.init) ?? name
+        var names = nameWords(authors).split { $0.lowercased() == "and" }.map(Array.init)
+        let others = names.count > 1 && names.last == ["others"]
+        if others { names.removeLast() }
+        guard let first = names.first else { return plainText(authors) }
+        func surname(_ words: [String]) -> String {
+            if let comma = words.firstIndex(of: ","), comma > 0 { return plainText(words[..<comma].joined(separator: " ")) }
+            return plainText(words.last ?? "")
         }
-        switch names.count {
-        case 1: return surname(names[0])
-        case 2: return surname(names[0]) + " and " + surname(names[1])
-        default: return surname(names[0]) + " et al."
+        if names.count == 1, !others { return surname(first) }
+        if names.count == 2, !others { return surname(first) + " and " + surname(names[1]) }
+        return surname(first) + " et al."
+    }
+
+    /// `tex` split at the spaces and commas outside braces; a comma is a word
+    /// of its own. The space that ends a command (`Erd\H os`) splits nothing.
+    private static func nameWords(_ tex: String) -> [String] {
+        var out: [String] = []
+        var word = ""
+        var depth = 0
+        func flush() { if !word.isEmpty { out.append(word); word = "" } }
+        for c in tex {
+            if c == "{" { depth += 1 } else if c == "}" { depth -= 1 }
+            if depth <= 0, c == "," {
+                flush()
+                out.append(",")
+            } else if depth <= 0, c == "~" || c.isWhitespace {
+                let command = word.lastIndex(of: "\\").map { word[word.index(after: $0)...] }
+                if let command, !command.isEmpty, command.allSatisfy(\.isLetter) { word.append(" ") } else { flush() }
+            } else {
+                word.append(c)
+            }
         }
+        flush()
+        return out
     }
 
     // MARK: - graphics
@@ -437,31 +463,45 @@ extension EditorIntelligence {
         return line
     }
 
-    /// LaTeX markup stripped for display: `\emph{Best} \(x\)` → `Best x`.
-    /// A command's braced argument is kept (that is the text); the command
-    /// name, braces, `$` and runs of whitespace go.
+    /// LaTeX markup stripped for display: `\emph{Best} idea` → `Best idea`,
+    /// `G\"{o}del` → `Gödel`, `The {\TeX}book` → `The TeXbook`. A command's
+    /// braced argument is kept (that is the text); other command names, braces,
+    /// `$` and runs of whitespace go.
     static func plainText(_ s: String) -> String {
         var out = ""
+        var accent: String? // a combining mark for the next letter
+        func put(_ text: String) {
+            guard let mark = accent, let first = text.first, !first.isWhitespace else { out += text; return }
+            out += String(first) + mark + text.dropFirst()
+            accent = nil
+        }
         var i = s.startIndex
         while i < s.endIndex {
             let c = s[i]
-            if c == "\\" {
-                var j = s.index(after: i)
-                while j < s.endIndex, s[j].isLetter { j = s.index(after: j) }
-                if j == s.index(after: i), j < s.endIndex {
-                    out.append(s[j]) // `\&`, `\%`: drop the escape, keep the character
-                    j = s.index(after: j)
-                } else if j < s.endIndex, s[j] == " " {
-                    j = s.index(after: j) // a control word swallows the space after it
-                }
-                i = j // the control word itself is dropped; its `{argument}` is kept
-                continue
-            }
-            if c == "{" || c == "}" || c == "$" { i = s.index(after: i); continue }
-            out.append(c)
             i = s.index(after: i)
+            switch c {
+            case "\\":
+                var j = i
+                while j < s.endIndex, s[j].isLetter { j = s.index(after: j) }
+                if j > i {
+                    let name = String(s[i..<j])
+                    if let mark = DocumentStatistics.accents[name] { accent = mark }
+                    else if let text = DocumentStatistics.letters[name] ?? HybridConceal.greek[name] { put(text) }
+                    if j < s.endIndex, s[j] == " " { j = s.index(after: j) } // a control word swallows the space after it
+                    i = j
+                } else if i < s.endIndex {
+                    if let mark = DocumentStatistics.accents[String(s[i])] { accent = mark }
+                    else if s[i] == "\\" || s[i] == "," { put(" ") }
+                    else if s[i] != "-" { put(String(s[i])) } // `\&`, `\%`: drop the escape, keep the character
+                    i = s.index(after: i)
+                }
+            case "{", "$": continue
+            case "}": accent = nil // `\"{}`: no letter to go on
+            case "~": put(" ")
+            default: put(String(c))
+            }
         }
         return out.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" || $0 == "\r" })
-            .joined(separator: " ")
+            .joined(separator: " ").precomposedStringWithCanonicalMapping
     }
 }

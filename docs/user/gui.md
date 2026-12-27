@@ -91,8 +91,16 @@ without leaving the app, or open an existing `.tex` file.
    create**; click it and the empty file is created and opened. After a
    compile, the *Problems* row of TeX's ``LaTeX Error: File
    `chapters/two.tex' not found.`` (or `No file chapters/two.tex.` for an
-   `\include`) offers **Create chapters/two.tex** — the same action.
-4. **Rename… / Delete…** are in a member's context menu (not the entry).
+   `\include`) offers **Create chapters/two.tex** — the same action. If the
+   project has a file of that name in another folder (you moved it, then
+   undid the change in the text), the row offers **Use** and its path first:
+   that changes the reference, and makes no file. The sidebar's row asks
+   the same question then.
+4. **Rename… / Delete…** are in a member's context menu (not the entry);
+   *File › Rename…* renames the active document.
+   A capture still waiting to be inserted goes with the file. If the folder
+   that keeps it can't be read, the file keeps its name and the sheet names
+   the folder; *Rename Anyway* (*Move Anyway*) leaves the capture there.
    Rename moves the file and rewrites every `\input`/`\include` that
    points at it in the open documents — one undoable edit per document
    (⌘Z undoes it there). Delete moves the file to the Trash after detaching
@@ -106,9 +114,11 @@ without leaving the app, or open an existing `.tex` file.
    for the folder instead. Every `\input`, `\include`, `\includegraphics`,
    `\bibliography`, `\addbibresource` and `\lstinputlisting` that resolved
    to the file (with or without its extension, `./`-prefixed or not) is
-   rewritten to the new path: one undoable edit per open document (⌘Z
+   rewritten to the new path, and so is every `\usepackage`,
+   `\RequirePackage`, `\documentclass` and `\LoadClass` that loads this
+   `.sty` or `.cls` (a TeX Live package of the same name is left alone): one undoable edit per open document (⌘Z
    there; the file itself stays moved), and closed documents of the
-   include tree are rewritten on disk — the footer note lists both. A drop
+   include tree and closed packages are rewritten on disk — the footer note lists both. A drop
    onto the file's own folder, onto a folder under it, or over an existing
    name is refused; so is moving the entry document.
 
@@ -192,8 +202,8 @@ without leaving the app, or open an existing `.tex` file.
   verbatim is left plain. Colours follow the editor appearance (System /
   Light / Dark in Preferences).
 - **Completion (IntelliSense)**: press **⌃Space** or **Esc** to open the list
-  (it does not pop up on its own; typing narrows it once open). ↑/↓ or
-  Tab/⇧Tab choose, Return inserts over the typed token as one undo step, Esc
+  (it does not pop up on its own; typing narrows it once open). ↑/↓
+  choose, Tab or Return inserts over the typed token as one undo step, Esc
   closes. Sources, in rank order: `\end{X}` for still-open environments;
   commands the engine supports (with snippets; the list is generated from the
   engine's measured package support, oracle-checked against pdflatex, by
@@ -971,6 +981,7 @@ not shared** each one left out and why.
 | ⌘O | Open LaTeX file… (becomes the entry document) |
 | ⌘⌥N | New Project… (folder, name, template; opens `main.tex` with its include tree) |
 | ⌘N | New File… (rooted `.tex` name; optional `\input` at the caret; also the sidebar's + and the project row's context menu) |
+| File › Rename… | Rename file: the active document gets another name (also *Rename…* in a row's context menu); file references are rewritten |
 | File › Move To… | Move file: the active document into another project folder (also *Move to…* in a row's context menu, or drag a row onto another row / the tree's empty space); file references are rewritten |
 | ⌘S / ⌘⇧S | Save / Save As… |
 | ⌘⌥R | Show in Finder (the active document; sidebar rows have *Reveal in Finder*, the tree's empty space *Reveal Project in Finder*) |
@@ -988,7 +999,7 @@ not shared** each one left out and why.
 | File › Package for Submission… | The paper's source as an archive for arXiv or a journal (see *Packaging a paper for submission*) |
 | ⌘Z | Undo (including an applied fix or capture insertion) |
 | Esc / ⌃Space | Open the completion list explicitly (it also opens on its own — see below) |
-| ↑ ↓ / Tab ⇧Tab / Return / Esc | While the list is open: choose / insert / close |
+| ↑ ↓ / Tab or Return / Esc | While the list is open: choose / insert / close |
 | Tab / ⇧Tab / Esc | After inserting a snippet: next / previous placeholder / leave |
 | Tab / ⇧Tab | Otherwise: indent / outdent the touched line(s) |
 | ⌘⇧Space | Signature help for the command whose argument the caret is in |

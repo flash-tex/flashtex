@@ -1,0 +1,12 @@
+% u16-pdf-opacity: an included PDF page under an opacity: PDF paints each of its objects with it (xdvipdfmx gives the page no group)
+% preview: pdf-fallback (the display list draws an included page whole)
+\documentclass{article}
+\usepackage{tikz}
+\begin{document}
+\begin{tikzpicture}
+\fill[red] (0,0) rectangle (4,2);
+\node[opacity=0.4] at (3,1) {\includegraphics[width=5cm]{example-image-a.pdf}};
+\end{tikzpicture}
+
+Text after the picture, at full opacity.
+\end{document}
