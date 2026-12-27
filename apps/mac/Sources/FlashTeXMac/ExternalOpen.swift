@@ -207,6 +207,45 @@ extension ProjectWindows {
         }
     }
 
+    /// `openExternal` while the app is running: each file is read first, off
+    /// the main thread (FileWork.swift), one after another so that they open
+    /// in the order they came.
+    func openExternalInBackground(_ urls: [URL]) {
+        Task { for url in urls { await openExternalWhenRead(url) } }
+    }
+
+    @discardableResult
+    func openExternalWhenRead(_ url: URL) async -> (result: OpenResult, model: ShellModel?)? {
+        FlashTeXLog.write("open from outside: \(url.path)")
+        if isEntryOpen(url) { return open(url, from: nil) }
+        struct Found: Sendable { var project: Result<ProjectOnDisk, ProjectManifest.Failure>; var member: String? }
+        let asker = reusableWindow ?? frontmost ?? placeholder
+        let found: Found? = await asker.fileWork.run("Opening \(url.lastPathComponent)…", helper: asker.files.helperCommand) { wait in
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                return Found(project: ProjectOnDisk.read(url, wait))
+            }
+            let target = ExternalOpen.target(for: url) { try? ProjectOnDisk.entry(of: $0, wait).get() }
+            return Found(project: ProjectOnDisk.read(target.entry, wait), member: target.member)
+        }
+        guard let found else {
+            asker.captureNote = "Stopped opening \(url.lastPathComponent)."
+            return nil
+        }
+        // A project's window can have the file open already, as a chapter.
+        if window(showing: url) != nil { return open(url, from: nil) }
+        switch found.project {
+        case .success(let ready):
+            let opened = open(ready.url, from: reusableWindow, ready: ready)
+            if case .failed = opened.result { FlashTeXLog.write("open from outside: not opened: \(lastOpenFailure ?? "")") }
+            if let member = found.member, let model = opened.model { showMember(member, in: model) }
+            return opened
+        case .failure(let f):
+            noteOpenFailure("Could not open \(url.lastPathComponent): \(f.why)", requester: reusableWindow)
+            return (.failed(.readFailed), nil)
+        }
+    }
+
     /// The window a file from outside opens into: an untitled one that
     /// holds nothing, the front one first.
     var reusableWindow: ShellModel? {

@@ -1,0 +1,149 @@
+import XCTest
+@testable import FlashTeXMac
+
+/// Opening and Save As while the file helper is slow or stuck (FileWork.swift):
+/// the app goes on, Cancel leaves everything as it was, and what is typed
+/// meanwhile is kept.
+@MainActor
+final class FileWorkTests: XCTestCase {
+    private var dir: URL!
+
+    override func setUp() {
+        OwnerStateGuard.install()
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("file-work-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() {
+        if let dir { try? FileManager.default.removeItem(at: dir) }
+    }
+
+    private var gate: URL { dir.appendingPathComponent("gate") }
+    /// Does what it is asked, and answers once `gate` exists.
+    private var slow: DocumentFilesState.HelperPolicy { helper("--mode", "gate", "--gate", gate.path) }
+    /// Never answers.
+    private var stuck: DocumentFilesState.HelperPolicy { helper("--mode", "hang") }
+
+    private func helper(_ arguments: String...) -> DocumentFilesState.HelperPolicy {
+        .executable(DocumentFilesTests.python, arguments: [DocumentFilesTests.fakeHelper.path] + arguments)
+    }
+
+    private func write(_ name: String, _ text: String) throws -> URL {
+        let url = dir.appendingPathComponent("project/\(name)")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    private func makeWindows() -> (ProjectWindows, ShellModel) {
+        let windows = ProjectWindows(defaults: nil)
+        windows.makeModel = { _ in ShellModel(startup: .untitledDocument, launchHooks: false) }
+        return (windows, windows.model(for: ProjectWindowID()))
+    }
+
+    /// The status bar's item, once the wait is long enough to show.
+    private func shown(in model: ShellModel) async throws -> FileWork.Shown {
+        for _ in 0 ..< 1000 {
+            if let s = model.fileWork.shown { return s }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return try XCTUnwrap(model.fileWork.shown, "a slow file is shown")
+    }
+
+    // MARK: opening
+
+    func testTextTypedWhileAFileOpensIsKept() async throws {
+        let file = try write("main.tex", "On disk.\n")
+        let (windows, first) = makeWindows()
+        first.files.policy = slow
+        let opening = Task { await windows.openWhenRead(file, from: first) }
+        let work = try await shown(in: first)
+        XCTAssertEqual(work.title, "Opening main.tex…")
+        XCTAssertNil(first.documentURL, "nothing changes until the file is read")
+        first.updateActiveText("Typed meanwhile.\n")
+
+        try Data().write(to: gate)
+        let opened = await opening.value
+        guard case .openedNew = opened?.result else { return XCTFail("opened \(String(describing: opened?.result)), over the typed text") }
+        XCTAssertEqual(first.activeText, "Typed meanwhile.\n")
+        XCTAssertNil(first.documentURL)
+        XCTAssertEqual(opened?.model?.activeText, "On disk.\n")
+        XCTAssertNil(first.fileWork.shown)
+    }
+
+    func testCancellingAnOpenLeavesTheWindowAsItWas() async throws {
+        let file = try write("main.tex", "On disk.\n")
+        let (windows, first) = makeWindows()
+        first.files.policy = stuck
+        let opening = Task { await windows.openWhenRead(file, from: first) }
+        first.fileWork.cancel(try await shown(in: first).id)
+        let opened = await opening.value
+        XCTAssertNil(opened)
+        XCTAssertTrue(first.holdsNothing)
+        XCTAssertEqual(windows.entries.count, 1)
+        XCTAssertNil(first.fileWork.shown)
+        XCTAssertEqual(first.captureNote, "Stopped opening main.tex.")
+    }
+
+    func testAChapterFromFinderOpensInItsProject() async throws {
+        let main = try write("main.tex", "\\documentclass{article}\n\\begin{document}\n\\input{one}\n\\end{document}\n")
+        let chapter = try write("one.tex", "Chapter one.\n")
+        let (windows, first) = makeWindows()
+        first.files.policy = helper()
+        let opened = await windows.openExternalWhenRead(chapter)
+        XCTAssertEqual(opened?.result, .openedHere)
+        XCTAssertEqual(first.documentURL?.standardizedFileURL, main.standardizedFileURL)
+        for _ in 0 ..< 500 where first.activePath != "one.tex" { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(first.activePath, "one.tex")
+    }
+
+    func testAFileAskedForTwiceOpensOnce() async throws {
+        let main = try write("main.tex", "Main.\n")
+        _ = try write("one.tex", "Chapter one.\n")
+        let model = ShellModel(startup: .untitledDocument, launchHooks: false)
+        model.files.policy = helper()
+        XCTAssertEqual(model.openTex(at: main), .opened)
+        async let a = model.project.openDocument("one.tex")
+        async let b = model.project.openDocument("one.tex")
+        let outcomes = await [a, b]
+        XCTAssertTrue(outcomes.contains(.opened(path: "one.tex")))
+        XCTAssertTrue(outcomes.contains(.alreadyOpen(path: "one.tex")))
+        XCTAssertEqual(model.documents.map(\.path), ["main.tex", "one.tex"])
+    }
+
+    // MARK: Save As
+
+    func testTextTypedDuringSaveAsStaysUnsaved() async throws {
+        let model = ShellModel(startup: .untitledDocument, launchHooks: false)
+        model.files.policy = slow
+        model.updateActiveText("First.\n")
+        let url = try write("other.tex", "").deletingLastPathComponent().appendingPathComponent("paper.tex")
+        let saving = Task { await model.saveAsInBackground(nil, to: url) }
+        let work = try await shown(in: model)
+        XCTAssertEqual(work.title, "Saving as paper.tex…")
+        XCTAssertNil(model.documentURL, "the document has no file until the disk says so")
+        model.updateActiveText("First.\nSecond.\n")
+
+        try Data().write(to: gate)
+        let outcome = await saving.value
+        XCTAssertEqual(outcome, .saved)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "First.\n")
+        XCTAssertEqual(model.documentURL, url)
+        XCTAssertEqual(model.activeText, "First.\nSecond.\n")
+        XCTAssertTrue(model.isDirty)
+    }
+
+    func testCancellingSaveAsKeepsTheDocument() async throws {
+        let model = ShellModel(startup: .untitledDocument, launchHooks: false)
+        model.files.policy = stuck
+        model.updateActiveText("Only here.\n")
+        let saving = Task { await model.saveAsInBackground(nil, to: self.dir.appendingPathComponent("paper.tex")) }
+        model.fileWork.cancel(try await shown(in: model).id)
+        let outcome = await saving.value
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertNil(model.documentURL)
+        XCTAssertEqual(model.activeText, "Only here.\n")
+        XCTAssertTrue(model.isDirty)
+        XCTAssertFalse(model.fileWork.isSavingAs)
+    }
+}
