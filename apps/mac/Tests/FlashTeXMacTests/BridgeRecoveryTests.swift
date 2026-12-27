@@ -241,7 +241,7 @@ final class BridgeRecoveryTests: XCTestCase {
         XCTAssertEqual(model.pendingEdit, other)
         XCTAssertEqual(model.activePath, "main.tex")
         XCTAssertNil(model.bridge?.expectedApplication, "the bridge no longer waits for it")
-        XCTAssertTrue(model.captureNote?.contains("show copy.tex and choose Edit > Attach Capture Bridge") == true, model.captureNote ?? "")
+        XCTAssertTrue(model.captureNote?.contains("show copy.tex and choose File > Captures > Turn On Conversion") == true, model.captureNote ?? "")
         XCTAssertEqual(model.documents.first { $0.path == "main.tex" }?.text, "Main.\n\\input{chapter}\n")
     }
 
@@ -1232,7 +1232,7 @@ final class BridgeRecoveryTests: XCTestCase {
         try await Task.sleep(nanoseconds: 600_000_000)
         XCTAssertFalse(bridge.running)
         XCTAssertEqual(bridge.relaunchCount[.bridge], BridgeSession.maxRelaunches)
-        XCTAssertTrue(bridge.status.contains("not relaunched") && bridge.status.contains("Attach Capture Bridge"), bridge.status)
+        XCTAssertTrue(bridge.status.contains("not relaunched") && bridge.status.contains("Turn On Conversion"), bridge.status)
         XCTAssertTrue(model.bridgeStatus.contains("not relaunched"), model.bridgeStatus)
         XCTAssertFalse(model.bridgeAttached)
         XCTAssertTrue(bridge.ledgerUsable, "the ledger is independent of the bridge's fate")

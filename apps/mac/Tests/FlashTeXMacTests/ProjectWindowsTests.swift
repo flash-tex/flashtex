@@ -66,6 +66,36 @@ final class ProjectWindowsTests: XCTestCase {
         XCTAssertFalse(second.engineV3 === first.engineV3, "each window has its own engine session (and host)")
     }
 
+    /// File > Open Recent: what opened, newest first, until the menu is cleared.
+    func testOpenRecentListsWhatOpened() throws {
+        final class List { var urls: [URL] = [] }
+        let list = List()
+        let windows = ProjectWindows(recents: RecentDocuments(note: { url in list.urls.removeAll { $0 == url }; list.urls.insert(url, at: 0) },
+                                                              urls: { list.urls }, clear: { list.urls = [] }))
+        windows.makeModel = { _ in ShellModel(startup: .untitledDocument, launchHooks: false) }
+        let a = try write("a/main.tex", Self.document("A")), b = try write("b/main.tex", Self.document("B"))
+        let first = windows.model(for: ProjectWindowID())
+        windows.open(a, from: first)
+        windows.open(b, from: first)
+        XCTAssertEqual(windows.recentDocuments.map { $0.deletingLastPathComponent().lastPathComponent }, ["b", "a"])
+        windows.clearRecents()
+        XCTAssertEqual(windows.recentDocuments, [])
+    }
+
+    /// Closing the last window leaves the app open, and a click on its Dock
+    /// icon brings a new document.
+    func testTheAppStaysOpenWithoutAWindow() {
+        XCTAssertFalse(AppDelegate().applicationShouldTerminateAfterLastWindowClosed(NSApplication.shared))
+        let windows = makeWindows()
+        var shown: [ProjectWindowID] = []
+        windows.showWindow = { shown.append($0) }
+        XCTAssertTrue(windows.reopenWithDocument())
+        XCTAssertEqual(shown, windows.entries.map(\.id))
+        XCTAssertEqual(shown.count, 1)
+        XCTAssertFalse(windows.reopenWithDocument(), "a document is open")
+        XCTAssertEqual(windows.entries.count, 1)
+    }
+
     /// #2794: two projects whose entries are both `main.tex` get windows of
     /// different titles (the Window menu, merged tabs, Mission Control).
     func testWindowTitlesNameTheProjectFolder() throws {
@@ -79,6 +109,10 @@ final class ProjectWindowsTests: XCTestCase {
         XCTAssertEqual(first.windowTitle, "main.tex — thesis")
         XCTAssertEqual(second.windowTitle, "main.tex — crlf3")
         XCTAssertEqual(ShellModel.windowTitle(for: URL(fileURLWithPath: "/main.tex")), "main.tex", "no folder to name")
+        // The title bar shows the project alone.
+        XCTAssertEqual(TitleBarRow.projectName(for: URL(fileURLWithPath: "/papers/thesis/main.tex")), "thesis")
+        XCTAssertEqual(TitleBarRow.projectName(for: URL(fileURLWithPath: "/main.tex")), "main.tex")
+        XCTAssertEqual(TitleBarRow.projectName(for: nil), UntitledDocument.title)
     }
 
     func testAnEditedUntitledWindowIsNeverReplaced() throws {

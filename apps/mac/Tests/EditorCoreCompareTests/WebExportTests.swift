@@ -1,7 +1,7 @@
 import XCTest
 @testable import FlashTeXEditorCore
 
-/// File › Export as Web Page or E-Book…'s rules (WebExport): the `flashtex
+/// File › Export › Export as Web Page or E-Book…'s rules (WebExport): the `flashtex
 /// web` command line and what it says of the file; with FLASHTEX_COMPARE_CLI
 /// (and FLASHTEX_HOST), the command line itself.
 final class WebExportTests: XCTestCase {

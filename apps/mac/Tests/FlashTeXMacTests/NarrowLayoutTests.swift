@@ -5,7 +5,7 @@ import XCTest
 
 /// The narrow layout (WorkspaceSplit.swift, design-principles §4): below the
 /// width where editor and preview both fit, one column shows at a time.
-/// Hiding the sidebar gives the width back and both columns return (#2580);
+/// The sidebar shrinks and hides before that (review item 5);
 /// back to the editor gives it the keyboard; Reveal Caret in Preview shows
 /// the preview (#2579). Real split view controllers in off-screen hosted
 /// windows; the panes are plain views.
@@ -48,41 +48,117 @@ final class NarrowLayoutTests: XCTestCase {
         return w
     }
 
-    /// #2580: a window too narrow for sidebar, editor and preview goes
-    /// narrow while the sidebar shows; hiding the sidebar brings the preview
-    /// back beside the editor at once (it stayed narrow until a relaunch).
-    /// The width is one where editor and preview fit side by side only
-    /// without the sidebar: their minimums plus the sidebar's. It was
-    /// `DS.Layout.windowMinWidth` while that was 900 pt; at 640 pt (#2683)
-    /// the two columns do not fit even with the sidebar hidden, so the
-    /// window stays narrow there, as it should.
-    func testHidingTheSidebarBringsThePreviewBackBesideTheEditor() {
+    private func width(_ item: NSSplitViewItem) -> CGFloat { item.isCollapsed ? 0 : item.viewController.view.frame.width }
+
+    /// Who gives up width as the window gets narrower: the sidebar shrinks,
+    /// then hides, and only then does the preview go. The editor and preview
+    /// share what is left evenly. The user can still have the sidebar in a
+    /// window that hid it: the preview goes behind its toggle (#2580: and
+    /// comes back at once when the sidebar is hidden again).
+    func testTheSidebarGivesWayBeforeThePreview() {
         let (editor, _) = editorPane()
         let vc = WorkspaceSplitViewController(sidebar: pane(), editor: editor, preview: pane(), problems: pane())
-        var reported: [Bool] = []
-        vc.editorPreviewVC.onNarrowChange = { reported.append($0) }
-        let twoColumns = DS.Layout.editorMinWidth + DS.Layout.previewMinWidth + DS.Layout.resizeHandleHeight
-        let width = twoColumns + DS.Layout.sidebarMinWidth
-        let window = host(vc, width: width)
-        let preview = vc.editorPreviewVC.previewItem
-        XCTAssertEqual(reported.last, true, "sidebar shown: \(width) pt is too narrow for three columns")
-        XCTAssertTrue(preview.isCollapsed)
+        var yielded = false
+        vc.onSidebarYield = { yielded = $0 }
+        let columns = vc.editorPreviewVC
+        let window = host(vc, width: 1392) // a 1440 pt window without its rail
+        XCTAssertEqual(width(vc.sidebarItem), DS.Layout.sidebarDefaultWidth, accuracy: 1)
+        XCTAssertEqual(width(columns.editorItem), width(columns.previewItem), accuracy: 2, "an even split")
 
-        vc.sidebarItem.isCollapsed = true // the activity bar's Project button
+        window.setContentSize(NSSize(width: 952, height: 600)) // a 1000 pt window
         window.layoutIfNeeded()
-        XCTAssertEqual(reported.last, false, "sidebar hidden: the editor and preview fit side by side")
-        XCTAssertFalse(preview.isCollapsed, "the preview is back")
-        XCTAssertFalse(vc.editorPreviewVC.editorItem.isCollapsed)
+        XCTAssertFalse(columns.previewItem.isCollapsed, "the preview stays at 1000 pt")
+        XCTAssertGreaterThanOrEqual(width(columns.previewItem), DS.Layout.previewMinWidth)
+        XCTAssertLessThan(width(vc.sidebarItem), 240, "the sidebar shrank")
+        XCTAssertGreaterThanOrEqual(width(vc.sidebarItem), DS.Layout.sidebarMinWidth)
 
-        // Shown again: narrow exactly when what is left for the two columns
-        // is under their minimums (AppKit may give the sidebar back at its
-        // minimum width, where both still fit).
-        vc.sidebarItem.isCollapsed = false
+        window.setContentSize(NSSize(width: 850, height: 600))
         window.layoutIfNeeded()
-        let left = vc.view.bounds.width - vc.sidebarItem.viewController.view.frame.width - vc.splitView.dividerThickness
-        let narrow = left < DS.Layout.editorMinWidth + DS.Layout.previewMinWidth + DS.Layout.resizeHandleHeight
-        XCTAssertEqual(reported.last, narrow, "\(left) pt left for editor and preview")
-        XCTAssertEqual(preview.isCollapsed, narrow)
+        XCTAssertTrue(vc.sidebarItem.isCollapsed, "the sidebar goes first")
+        XCTAssertTrue(yielded)
+        XCTAssertFalse(columns.previewItem.isCollapsed)
+
+        vc.sidebarForced = true // the rail's Project button
+        window.layoutIfNeeded()
+        XCTAssertFalse(vc.sidebarItem.isCollapsed)
+        XCTAssertFalse(yielded)
+        XCTAssertTrue(columns.previewItem.isCollapsed)
+        vc.sidebarWanted = false // and again
+        window.layoutIfNeeded()
+        XCTAssertTrue(vc.sidebarItem.isCollapsed)
+        XCTAssertFalse(columns.previewItem.isCollapsed, "the preview is back")
+
+        window.setContentSize(NSSize(width: 650, height: 600))
+        window.layoutIfNeeded()
+        XCTAssertTrue(columns.previewItem.isCollapsed, "no room for two columns")
+
+        vc.sidebarWanted = true
+        vc.sidebarForced = false
+        window.setContentSize(NSSize(width: 1392, height: 600))
+        window.layoutIfNeeded()
+        XCTAssertEqual(width(vc.sidebarItem), DS.Layout.sidebarDefaultWidth, accuracy: 1, "all three again, as before")
+        XCTAssertEqual(width(columns.editorItem), width(columns.previewItem), accuracy: 2)
+    }
+
+    /// View > Toggle Preview: the editor takes the preview's width, and
+    /// both share it evenly again afterwards.
+    func testHidingThePreviewGivesItsWidthToTheEditor() {
+        let vc = WorkspaceSplitViewController(sidebar: pane(), editor: pane(), preview: pane(), problems: pane())
+        let window = host(vc, width: 1392)
+        window.layoutIfNeeded()
+        let columns = vc.editorPreviewVC
+        vc.previewWanted = false
+        window.layoutIfNeeded()
+        XCTAssertTrue(columns.previewItem.isCollapsed)
+        XCTAssertFalse(columns.editorItem.isCollapsed)
+        XCTAssertFalse(vc.sidebarItem.isCollapsed)
+        vc.previewWanted = true
+        window.layoutIfNeeded()
+        XCTAssertFalse(columns.previewItem.isCollapsed)
+        XCTAssertEqual(width(columns.editorItem), width(columns.previewItem), accuracy: 2)
+    }
+
+    func testToggleBringsBackWhatTheNarrowWindowHid() {
+        let key = SidebarSection.project.rawValue, before = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(before, forKey: key) }
+        let model = ShellModel(startup: .untitledDocument, launchHooks: false)
+        UserDefaults.standard.set(true, forKey: key)
+        model.sidebarYielded = true
+        model.toggleSidebar(.project)
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: key), "switched on, only out of sight: it shows")
+        XCTAssertTrue(model.sidebarForced)
+        model.sidebarYielded = false
+        model.toggleSidebar(.project)
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: key))
+        XCTAssertFalse(model.sidebarForced)
+
+        model.togglePreview()
+        XCTAssertTrue(model.previewHidden)
+        model.showPreview()
+        XCTAssertFalse(model.previewHidden)
+        model.narrowLayout = true
+        model.togglePreview()
+        XCTAssertTrue(model.narrowPreviewShown && !model.previewHidden, "too narrow for both: they change places")
+    }
+
+    /// Problems opens as tall as its rows need, never under its minimum.
+    func testProblemsOpensAsTallAsItsRows() {
+        let vc = WorkspaceSplitViewController(sidebar: pane(), editor: pane(), preview: pane(), problems: pane())
+        vc.centerVC.setProblemsCollapsed(true)
+        var rows: CGFloat = 160
+        vc.centerVC.contentHeight = { rows }
+        let window = host(vc, width: 1392)
+        window.setContentSize(NSSize(width: 1392, height: 900))
+        window.layoutIfNeeded()
+        let problems = vc.centerVC.problemsItem.viewController.view
+        for (height, expected) in [(160, 160), (54, DS.Layout.problemsMinHeight), (2_000, DS.Layout.problemsIdealHeight)] as [(CGFloat, CGFloat)] {
+            rows = height
+            vc.centerVC.setProblemsCollapsed(false)
+            window.layoutIfNeeded()
+            XCTAssertEqual(problems.frame.height, expected, accuracy: 2, "\(height) pt of rows")
+            vc.centerVC.setProblemsCollapsed(true)
+            window.layoutIfNeeded()
+        }
     }
 
     /// Closing Problems and then making the window short leaves the split as

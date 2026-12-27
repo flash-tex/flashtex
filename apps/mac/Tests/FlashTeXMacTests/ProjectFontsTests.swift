@@ -2,7 +2,7 @@ import XCTest
 import FlashTeXProtocol
 @testable import FlashTeXMac
 
-/// File › Project Fonts… (ProjectFonts.swift, docs/user/project-manifest.md
+/// File › Project › Project Fonts… (ProjectFonts.swift, docs/user/project-manifest.md
 /// `[fonts]`): the sheet's model reads the manifest's table, writes the
 /// selection through the helper's `set_fonts` rewrite and the rooted save,
 /// reads it back, sends it on the compile request, and writes nothing for

@@ -749,7 +749,7 @@ numbers were read out with a line from elsewhere.
 is left to do, 1 when something is, and 2 when no PDF was written. `--overlay
 LIST` reads some files' unsaved text, as `diff` does, and `--progress` prints
 `flashtex: accessible: typesetting` and `flashtex: accessible: reading` on
-stderr. In the Mac app this is *File › Export Accessible PDF…*.
+stderr. In the Mac app this is *File › Export › Export Accessible PDF…*.
 
 ### Checking the bibliography
 

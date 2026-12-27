@@ -632,6 +632,73 @@ final class ProjectReplaceUndoTests: XCTestCase {
         XCTAssertEqual(model.activePath, tabs.last)
     }
 
+    /// ⌘Z after a move put back only the line in the document it was pressed
+    /// in, which then named a file that was not there; in the moved file
+    /// there was nothing to undo.
+    func testUndoTakesAMoveBackWholeFromAnyFileOrTheTree() async throws {
+        let (model, tv) = try await open()
+        let tree = UndoManager()
+        model.scaffold.undoManager = tree
+        let main = try XCTUnwrap(text("main.tex", model)), moved = "parts/one.tex"
+        let mainMoved = main.replacingOccurrences(of: "chapters/one", with: "parts/one")
+        func exists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path) }
+        func assertAt(_ path: String, _ what: String, line: UInt = #line) async throws {
+            let other = path == one ? moved : one
+            try await waitUntil(what) { exists(path) && !exists(other) && self.text("main.tex", model) == (path == self.one ? main : mainMoved) }
+            try await turn()
+            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8), oneText, what, line: line)
+            XCTAssertEqual(text(path, model), oneText, what, line: line)
+            XCTAssertNil(text(other, model), what, line: line)
+        }
+        func move() async throws {
+            model.scaffold.presentMove(one, intoFolder: "parts")
+            await model.scaffold.move(one)
+            try await assertAt(moved, "moved")
+        }
+        try await show(one, model, tv)
+        try await move()
+        XCTAssertTrue(model.project.isDirty("main.tex"), "not saved yet: Undo does not mind")
+
+        // In the moved file, where the move leaves the user.
+        XCTAssertEqual(model.activePath, moved)
+        XCTAssertEqual(tv.undoManager?.undoActionName, "Move of one.tex")
+        tv.undoManager?.undo()
+        try await assertAt(one, "undone in the moved file")
+        XCTAssertFalse(tree.canUndo, "already undone")
+        XCTAssertFalse(tv.undoManager?.canUndo ?? true)
+        tv.undoManager?.redo()
+        try await assertAt(moved, "redone there")
+        tv.undoManager?.undo()
+        try await assertAt(one, "and undone again")
+
+        // In the document that names it.
+        try await move()
+        try await show("main.tex", model, tv)
+        tv.undoManager?.undo()
+        try await assertAt(one, "undone in main.tex")
+        XCTAssertFalse(tree.canUndo)
+        tv.undoManager?.redo()
+        try await assertAt(moved, "redone in main.tex")
+
+        // The file cannot go back: main.tex keeps the name that has a file.
+        try write(one, "Another file.\n")
+        tv.undoManager?.undo()
+        try await waitUntil("refused") { model.navigationNote?.contains("stays where it is") == true && self.text("main.tex", model) == mainMoved }
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(one), encoding: .utf8), "Another file.\n")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(moved), encoding: .utf8), oneText)
+        try FileManager.default.removeItem(at: root.appendingPathComponent(one))
+        tv.undoManager?.undo()
+        try await assertAt(one, "undone once there is room")
+
+        // In the tree.
+        try await move()
+        XCTAssertTrue(tree.canUndo)
+        tree.undo()
+        try await assertAt(one, "undone in the tree")
+        try await show(one, model, tv)
+        XCTAssertNotEqual(tv.undoManager?.undoActionName, "Move of one.tex", "the moved file has no step left for it")
+    }
+
     /// The report counts the references that were changed when it is shown,
     /// and a jump to another file at that moment (a click in the preview)
     /// costs no chapter its reference.

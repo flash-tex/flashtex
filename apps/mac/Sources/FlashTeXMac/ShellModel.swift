@@ -97,13 +97,20 @@ final class ShellModel {
     // Problems panel, its severity filter, and the command palette sheet.
     // The panel state is shared with the palette so Next/Previous
     // Occurrence work from there too (DiagnosticsPanel.swift).
-    var problemsVisible = true
+    /// Closed until asked for: the status bar's count opens it.
+    var problemsVisible = false
+    /// The sidebar gave its width to the preview in a narrow window
+    /// (WorkspaceSplit.swift); the rail's buttons bring it back (`sidebarForced`).
+    var sidebarYielded = false
+    var sidebarForced = false
     /// Below the width where editor and preview both fit, the preview
     /// collapses to a toggle instead of being crushed (design-principles §4).
     /// `narrowLayout` mirrors the split's available width; the toggle picks
     /// which column the narrow window shows.
     var narrowLayout = false
     var narrowPreviewShown = false
+    /// View > Toggle Preview hid the preview: the editor has its width.
+    var previewHidden = false
     /// The window's editor and preview columns (WorkspaceSplitPane), for `revealEditor()`.
     @ObservationIgnored weak var editorColumn: EditorPreviewSplitViewController?
     var problemsSeverityFilter: RuntimeV1.Severity?
@@ -180,6 +187,10 @@ final class ShellModel {
         didSet {
             if engineV3Enabled, !engineChoicePending, documentURL != oldValue, let at = engineV3OpenedAt { engineV3.projectChanged(model: self, openedAt: at) }
             if oldValue == nil, documentURL != nil { dropUntitledDraft() } // UntitledDrafts.swift: the buffer has a file now
+            if let documentURL, documentURL != oldValue {
+                windows?.noteRecent(documentURL) // File > Open Recent
+                caretFollow.documentOpened()
+            }
         }
     }
     /// When `replaceProject` began (engine-v3 open → pixels timing).
@@ -218,8 +229,10 @@ final class ShellModel {
         /// (the Wrap commands act on a selection); else it leaves a caret.
         var undoRestoresSelection = false
         /// The Edit menu's undo title ("Undo Edit Table"); nil keeps the
-        /// default ("Change Environment" for grouped edits, else "Insert Capture").
+        /// default ("Change Environment" for grouped edits, else "Edit").
         var actionName: String? = nil
+        /// The name of a capture's insertion, which VoiceOver is told of too.
+        static let insertCapture = "Insert Capture"
     }
     struct CaptureRefund: Equatable { var proposal: RuntimeV1.CaptureProposal; var anchorBefore: InsertionAnchor }
     var caretUTF16: Int = 0 {
@@ -254,7 +267,8 @@ final class ShellModel {
     /// applied or refused edit) would never be applied.
     @ObservationIgnored private var editTokens = 0
     func nextEditToken() -> Int { editTokens += 1; return editTokens }
-    var captureNote: String?
+    var captureNote: String? { didSet { captureNoteSerial &+= 1 } }
+    @ObservationIgnored private(set) var captureNoteSerial = 0
     /// The save confirmation last shown in `captureNote` (file, exact text,
     /// when), so a disk-status probe that fails right after a save that landed
     /// does not replace it with "Could not check … on disk" (#831; set through
@@ -1132,7 +1146,7 @@ final class ShellModel {
             }
             CFRunLoopWakeUp(CFRunLoopGetMain())
         }
-        let started = path == entry ? saveEntryTexInBackground(completion: next) : project.saveDocumentInBackground(path, completion: { _ in next() })
+        let started = path == entry ? saveEntryTexInBackground(autosave: true, completion: next) : project.saveDocumentInBackground(path, completion: { _ in next() })
         if !started { autosaveInBackground(rest, entry: entry, generation: generation) }
     }
 
@@ -1372,7 +1386,7 @@ final class ShellModel {
             return .refused("bridge capture")
         }
         guard var anchor else {
-            captureNote = "Pin an insertion point first (Edit > Pin Insertion Point)."; return .noAnchor
+            captureNote = "Pin an insertion point first (File > Captures > Pin Insertion Point)."; return .noAnchor
         }
         if let document = anchor.document {
             guard let path = editorDocumentIDs.path(of: document) else {
@@ -1409,7 +1423,8 @@ final class ShellModel {
         var reviewed = proposal
         reviewed.latex = latex
         pendingEdit = .init(path: anchor.path, nsRange: ns, text: insert, token: nextEditToken(),
-                            revision: editorRevision, captureRefund: .init(proposal: reviewed, anchorBefore: anchor))
+                            revision: editorRevision, captureRefund: .init(proposal: reviewed, anchorBefore: anchor),
+                            actionName: PendingEdit.insertCapture)
         appliedCaptureIDs.insert(proposal.captureId)
         proposals.removeAll { $0.captureId == proposal.captureId }
         reviewing = proposals.first
