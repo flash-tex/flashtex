@@ -112,8 +112,11 @@ fn op_heap_bytes(o: &Op) -> usize {
         _ => 0,
     }
 }
-/// Recordings abandoned in a row before a macro is no longer recorded.
+/// Recordings abandoned in a row before a macro is not recorded, and how
+/// many of them each edit forgives: it is tried again at the next one, so
+/// no stretch of refusals turns a name off for the session.
 const ABORT_BUDGET: u32 = 64;
+const ABORTS_FORGIVEN: u32 = 4;
 /// A span's place (§19.15): the recordings it makes without a hit before
 /// it is recorded only now and then, and the most offers it lets go by
 /// between two recordings then.
@@ -1931,6 +1934,8 @@ struct State {
     /// or dropped (`stale`).
     index: HashMap<i32, HashMap<u64, Vec<usize>>>,
     stale: HashSet<i32>,
+    /// Macros' recordings abandoned since one was kept ([`ABORT_BUDGET`]).
+    /// A span has its place's instead (`Fruit::abandoned`).
     aborts: HashMap<i32, u32>,
     /// A span's recordings since its place last hit (§19.15), by the
     /// environment and [`span_place`].
@@ -2396,9 +2401,19 @@ thread_local! {
 pub fn record_window(open: bool) {
     WINDOW.with(|w| w.set(Some(open)));
     TAIL.with(|t| t.set(false));
-    if !open {
+    if open {
+        ST.with(|s| forgive(&mut s.borrow_mut().aborts));
+    } else {
         write_stats(true);
     }
+}
+
+/// An edit begins: [`ABORTS_FORGIVEN`].
+fn forgive(aborts: &mut HashMap<i32, u32>) {
+    aborts.retain(|_, n| {
+        *n = n.saturating_sub(ABORTS_FORGIVEN);
+        *n > 0
+    });
 }
 
 /// The host: the run's edited page is out. Its window closes; if it was
@@ -6139,11 +6154,13 @@ impl Globals {
                     }
                 }
                 if block {
-                    // (an environment's blocks are as many different calls:
-                    // each is held back at its own place)
+                    // (an environment's blocks are as many different calls)
                     return;
                 }
-                *s.aborts.entry(rec.cs).or_default() += 1;
+                if rec.place.is_none() {
+                    let n = s.aborts.entry(rec.cs).or_default();
+                    *n = (*n + 1).min(ABORT_BUDGET);
+                }
                 // (what the call read up to the refusal is its key: the same
                 // reads take it to the same refusal)
                 s.clock += 1;
@@ -11393,6 +11410,13 @@ impl Globals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edit_lets_a_refused_macro_be_tried_again() {
+        let mut aborts = HashMap::from([(1, ABORT_BUDGET), (2, 1)]);
+        forgive(&mut aborts);
+        assert_eq!(aborts, HashMap::from([(1, 60)]));
+    }
 
     /// What `ops` do to a state, by tex.web's rules (`eq_define`, §277;
     /// `geq_define`, §279; `unsave`, §281 ff.; e-TeX's for the sparse
