@@ -243,14 +243,27 @@ final class ProjectTreeActionTests: XCTestCase {
         XCTAssertEqual(NewFilePath.resolve("../refs", renaming: "refs.bib"), .failure(.invalid("path escapes the project root via '..'")))
     }
 
-    func testTheSheetDoesNotClaimNothingLoadsAPackageOrClass() async throws {
+    /// A package loaded by the main file (open) and by another package (closed):
+    /// the sheet names both, and only their lines change. The drag asks first.
+    func testRenamingAndDraggingAPackageUpdatesTheLinesThatLoadIt() async throws {
+        let main = text("main.tex") ?? ""
         try write("house.sty", "\\ProvidesPackage{house}\n")
+        try write("extra.sty", "\\RequirePackage{amsmath,house}\n\\input{house}\n")
+        model.project.switchDocument(to: "main.tex")
+        model.updateActiveText("\\usepackage{amsmath, house}\n" + main)
+        XCTAssertTrue(model.saveTex(), model.captureNote ?? "")
         await open("house.sty")
-        let house = model.project.references(to: "house.sty")
-        let notUpdated = ". Lines that load it, such as \\usepackage or \\documentclass, are not updated: change the name there yourself."
-        XCTAssertEqual(house.sentence(for: "house.sty"), notUpdated)
-        XCTAssertEqual(house.sentence(for: "thesis.cls"), notUpdated)
-        XCTAssertEqual(model.project.references(to: "readme.txt").sentence(for: "readme.txt"), "; no other file refers to it.")
+        XCTAssertEqual(model.project.references(to: "house.sty"), .init(open: ["main.tex"], closed: ["extra.sty"]))
+        await model.scaffold.dropMove("house.sty", intoFolder: "appendix")
+        XCTAssertEqual(model.scaffold.sheet, .move(path: "house.sty"), "asked before anything moves")
+        model.scaffold.sheet = nil
+
+        let wrong = await model.project.renameDocument("house.sty", to: "house.tex")
+        XCTAssertEqual(wrong, .refused("cannot rename house.sty: it is loaded as a package or class by main.tex, extra.sty, which needs the .sty extension"))
+        let outcome = await model.project.renameDocument("house.sty", to: "home")
+        XCTAssertEqual(outcome, .renamed(from: "house.sty", to: "home.sty", references: 2))
+        XCTAssertEqual(text("main.tex"), "\\usepackage{amsmath, home}\n" + main)
+        XCTAssertEqual(try disk()["extra.sty"], "\\RequirePackage{amsmath,home}\n\\input{house}\n")
     }
 
     // MARK: dragging into a folder

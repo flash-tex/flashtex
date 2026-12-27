@@ -458,7 +458,7 @@ struct RenameSheet: View {
             switch resolved {
             case .success(let p) where p == path: Text("Same name.").font(.caption).foregroundStyle(.secondary)
             case .success(let p):
-                Text("Renames the file to \(p)" + state.references.sentence(for: path))
+                Text("Renames the file to \(p)" + state.references.sentence)
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             case .failure(let f): Text(f.text).font(.caption).foregroundStyle(DS.Colors.severityWarning)
             }
@@ -494,7 +494,7 @@ struct MoveSheet: View {
                 .onSubmit { if case .success = resolved { Task { await state.move(path) } } }
             switch resolved {
             case .success(let p):
-                Text("Moves the file to \(p)" + state.references.sentence(for: path))
+                Text("Moves the file to \(p)" + state.references.sentence)
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             case .failure(let f): Text(f.text).font(.caption).foregroundStyle(DS.Colors.severityWarning)
             }

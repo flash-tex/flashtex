@@ -13,11 +13,10 @@ import FlashTeXProtocol
 /// `FileManager.moveItem` route (there is no helper request for renames or
 /// moves; the durable ledger follows through `retarget`), and the same
 /// edits in open documents, undoable with ⌘Z there (by `applyProjectEdits`,
-/// Replace in Project's route). What is new: the reference scan covers the six file-taking
-/// commands (`\input`, `\include`, `\includegraphics`, `\bibliography`,
-/// `\addbibresource`, `\lstinputlisting`), so figures and bibliographies
-/// move too, and documents on disk that are in the include closure but not
-/// open are rewritten on disk: named before the move, kept in Version
+/// Replace in Project's route). What is new: the reference scan covers the
+/// file-taking commands (`FileReferences.commands`), so figures,
+/// bibliographies, packages and classes move too, and documents on disk that
+/// are in the include closure, or are the project's packages, but not open are rewritten on disk: named before the move, kept in Version
 /// History before and after, not undoable. A move that cannot finish puts
 /// back everything it changed.
 
@@ -28,9 +27,15 @@ import FlashTeXProtocol
 /// rules — `%` comments, `\verb` and verbatim environments are skipped, a
 /// command name is the maximal run of ASCII letters — and adds an optional
 /// `[…]` argument that may span lines (`\includegraphics[width=…,\n…]`)
-/// and `\bibliography{a,b}`'s comma-separated list (one reference per item).
+/// and the comma-separated lists of `\bibliography{a,b}` and
+/// `\usepackage{a,b}` (one reference per item, comments between them skipped).
 enum FileReferences {
     static let commands: Set<String> = ["input", "include", "includegraphics", "bibliography", "addbibresource", "lstinputlisting"]
+    /// The commands that load a package or a class: they name it without its
+    /// extension, which can be no other.
+    static let packageCommands = ["usepackage": "sty", "RequirePackage": "sty", "RequirePackageWithOptions": "sty",
+                                  "documentclass": "cls", "LoadClass": "cls", "LoadClassWithOptions": "cls"]
+    private static let listCommands: Set<String> = ["bibliography", "usepackage", "RequirePackage", "RequirePackageWithOptions"]
 
     struct Reference: Equatable {
         var command: String
@@ -43,11 +48,10 @@ enum FileReferences {
         var literal: Bool
     }
 
-    static let maxReferences = 256
     /// An optional argument longer than this is not one (an unclosed `[`).
     static let maxOptionalArgumentBytes = 1024
 
-    static func scan(_ text: String, limit: Int = maxReferences) -> [Reference] {
+    static func scan(_ text: String, limit: Int = .max) -> [Reference] {
         var scanner = Scanner(bytes: Array(text.utf8), limit: max(0, limit))
         scanner.run()
         return scanner.out
@@ -70,6 +74,35 @@ enum FileReferences {
         }
         if normalized.hasPrefix(oldPath + "/") { return prefix + newPath + normalized.dropFirst(oldPath.count) }
         return nil
+    }
+
+    /// Where a package or class is looked for by its name alone: the project
+    /// root, then flashtex.toml's `texinputs` folders inside it.
+    struct PackageFolders {
+        var folders: [String] = []
+        var isFile: (String) -> Bool = { _ in false }
+
+        /// The project's file that `name` (with its extension) loads.
+        func path(of name: String) -> String? {
+            ([""] + folders.map { $0 + "/" }).map { $0 + name }.first(where: isFile)
+        }
+    }
+
+    /// `rewrite` for `\command{argument}`. A package or class line counts only
+    /// when it loads this very file, not one TeX has of the same name; and
+    /// `\input{refs}` is refs.tex, never refs.sty.
+    static func rewrite(command: String, argument: String, oldPath: String, newPath: String, packages: PackageFolders) -> String? {
+        guard let ext = packageCommands[command] else {
+            if PackageTemplate.kind(of: oldPath) != nil, (argument as NSString).pathExtension != (oldPath as NSString).pathExtension { return nil }
+            return rewrite(argument: argument, oldPath: oldPath, newPath: newPath)
+        }
+        guard (oldPath as NSString).pathExtension == ext, (newPath as NSString).pathExtension == ext,
+              let name = (try? ProjectIncludes.normalize(argument)).map({ $0 + "." + ext }) else { return nil }
+        if name == oldPath { return rewrite(argument: argument, oldPath: oldPath, newPath: newPath) }
+        guard !argument.hasPrefix("./"), packages.path(of: name) == oldPath else { return nil }
+        // Found in a `texinputs` folder: by its name alone again, while it is in one.
+        let folder = packages.folders.first { newPath.hasPrefix($0 + "/") }
+        return String((folder.map { String(newPath.dropFirst($0.count + 1)) } ?? newPath).dropLast(ext.count + 1))
     }
 
     private static let verbatimEnvironments: Set<String> = ["verbatim", "verbatim*", "comment", "lstlisting", "minted", "Verbatim"]
@@ -127,7 +160,7 @@ enum FileReferences {
             switch name {
             case "verb": skipVerb()
             case "begin": maybeSkipVerbatimEnvironment()
-            default: if FileReferences.commands.contains(name) { reference(name, start: start) }
+            default: if FileReferences.commands.contains(name) || FileReferences.packageCommands[name] != nil { reference(name, start: start) }
             }
         }
 
@@ -189,8 +222,12 @@ enum FileReferences {
             guard pos < bytes.count, bytes[pos] == UInt8(ascii: "[") else { return }
             var i = pos
             let end = min(bytes.count, pos + FileReferences.maxOptionalArgumentBytes)
-            while i < end, bytes[i] != UInt8(ascii: "]") { i += 1 }
-            if i < end, bytes[i] == UInt8(ascii: "]") { pos = i + 1 }
+            var depth = 0 // `[a={x]}]`
+            while i < end, depth > 0 || bytes[i] != UInt8(ascii: "]") {
+                if bytes[i] == UInt8(ascii: "{") { depth += 1 } else if bytes[i] == UInt8(ascii: "}") { depth -= 1 }
+                i += 1
+            }
+            if i < end { pos = i + 1 }
         }
 
         private mutating func reference(_ command: String, start: Int) {
@@ -200,12 +237,8 @@ enum FileReferences {
             skipOptionalArgument()
             skipWhitespace()
             if let inner = bracedSpan() {
-                if command == "bibliography" {
-                    var itemStart = inner.start
-                    for i in inner.start...inner.end where i == inner.end || bytes[i] == UInt8(ascii: ",") {
-                        push(command, argStart: itemStart, argEnd: i)
-                        itemStart = i + 1
-                    }
+                if FileReferences.listCommands.contains(command) {
+                    list(command, inner.start, inner.end)
                 } else {
                     push(command, argStart: inner.start, argEnd: inner.end)
                 }
@@ -221,6 +254,24 @@ enum FileReferences {
                 if pos > nameStart { push(command, argStart: nameStart, argEnd: pos); return }
             }
             pos = afterName
+        }
+
+        private mutating func list(_ command: String, _ start: Int, _ end: Int) {
+            var i = start, itemStart = start
+            while i < end {
+                switch bytes[i] {
+                case UInt8(ascii: ","):
+                    push(command, argStart: itemStart, argEnd: i)
+                    itemStart = i + 1
+                case UInt8(ascii: "%"): // to the end of its line; the item is before it, or after
+                    push(command, argStart: itemStart, argEnd: i)
+                    while i < end, bytes[i] != UInt8(ascii: "\n") { i += 1 }
+                    itemStart = i
+                default: break
+                }
+                i += 1
+            }
+            if itemStart < end { push(command, argStart: itemStart, argEnd: end) }
         }
 
         private mutating func push(_ command: String, argStart: Int, argEnd: Int) {
@@ -240,12 +291,14 @@ enum FileReferences {
 extension ReferenceRewrite {
     /// Edits for moving the file at rooted `oldPath` to rooted `newPath`:
     /// one grouped replacement per document, covering every literal
-    /// reference (all six commands) that resolves to the moved file.
-    static func planMove(oldPath: String, newPath: String, documents: [RuntimeV1.Document]) -> [DocumentEdit] {
+    /// reference (every command of `FileReferences`) that resolves to the moved file.
+    static func planMove(oldPath: String, newPath: String, documents: [RuntimeV1.Document],
+                         packages: FileReferences.PackageFolders = .init()) -> [DocumentEdit] {
         var out: [DocumentEdit] = []
         for doc in documents {
             let hits: [(start: Int, end: Int, text: String)] = FileReferences.scan(doc.text).compactMap { ref in
-                guard ref.literal, let text = FileReferences.rewrite(argument: ref.argument, oldPath: oldPath, newPath: newPath) else { return nil }
+                guard ref.literal, let text = FileReferences.rewrite(command: ref.command, argument: ref.argument, oldPath: oldPath,
+                                                                               newPath: newPath, packages: packages) else { return nil }
                 return (ref.argumentStartByte, ref.argumentEndByte, text)
             }
             guard let first = hits.first, let last = hits.last else { continue }
@@ -351,13 +404,6 @@ extension ProjectDocuments {
         var closed: [String] = []
         var isEmpty: Bool { open.isEmpty && closed.isEmpty }
 
-        /// `sentence` for the file at `path`. The lines that load a package
-        /// or class are not looked for, so it can't say there are none.
-        func sentence(for path: String) -> String {
-            guard PackageTemplate.kind(of: path) != nil else { return sentence }
-            return (isEmpty ? "." : sentence) + " Lines that load it, such as \\usepackage or \\documentclass, are not updated: change the name there yourself."
-        }
-
         /// The end of the sheets' "Moves the file to …".
         var sentence: String {
             guard !isEmpty else { return "; no other file refers to it." }
@@ -369,8 +415,9 @@ extension ProjectDocuments {
     }
 
     func references(to path: String) -> MoveReferences {
+        let packages = packageFolders
         func naming(_ documents: [RuntimeV1.Document]) -> [String] {
-            ReferenceRewrite.planMove(oldPath: path, newPath: path, documents: documents).map(\.path)
+            ReferenceRewrite.planMove(oldPath: path, newPath: path, documents: documents, packages: packages).map(\.path)
         }
         return .init(open: naming(model.documents), closed: naming(closedClosureDocuments(excluding: path)))
     }
@@ -449,8 +496,9 @@ extension ProjectDocuments {
         if FileManager.default.fileExists(atPath: to.path) { return refuse("\(newPath) already exists") }
         // Closed documents are read before the move: the moved file may be one of them.
         let closed = closedClosureDocuments(excluding: path)
-        let edits = ReferenceRewrite.planMove(oldPath: path, newPath: newPath, documents: model.documents)
-        let diskEdits = ReferenceRewrite.planMove(oldPath: path, newPath: newPath, documents: closed)
+        let packages = packageFolders
+        let edits = ReferenceRewrite.planMove(oldPath: path, newPath: newPath, documents: model.documents, packages: packages)
+        let diskEdits = ReferenceRewrite.planMove(oldPath: path, newPath: newPath, documents: closed, packages: packages)
         if let dirty = edits.first(where: { $0.path != entryPath && isDirty($0.path) }) ?? edits.first(where: { $0.path == entryPath && isDirty($0.path) }) {
             return refuse("\(dirty.path) references it and has unsaved edits; save it first")
         }
@@ -461,6 +509,10 @@ extension ProjectDocuments {
             if let why = model.refusalToEdit(edit.path) { return refuse("\(edit.path) references it: \(why)") }
         }
         let files = MoveReferences(open: edits.map(\.path), closed: diskEdits.map(\.path))
+        if PackageTemplate.kind(of: path) != nil, PackageTemplate.kind(of: newPath) != PackageTemplate.kind(of: path) {
+            let users = references(to: path)
+            if users != files { return refuse("it is loaded as a package or class by \((users.open + users.closed).joined(separator: ", ")), which needs the .\((path as NSString).pathExtension) extension") }
+        }
         if let reviewed, reviewed != files { return refuse("the files that refer to it have changed; check the list, then try again") }
         // A file that names itself is at its new path by the time its buffer is edited.
         let openPlans = edits.compactMap { $0.fileEdits(in: model.documents, at: $0.path == path ? newPath : $0.path) }
@@ -518,14 +570,30 @@ extension ProjectDocuments {
         return nil
     }
 
-    /// Documents of the include closure that are on disk but not open
-    /// (the sidebar's dimmed rows), read directly under the project root.
+    /// Where the project's own packages and classes are found by name.
+    private var packageFolders: FileReferences.PackageFolders {
+        guard let root = projectRoot else { return .init() }
+        let folders = (model.manifest.currentSnapshot?.texinputs ?? []).filter { $0.location == "inside" }.compactMap(\.dir).filter { !$0.isEmpty && $0 != "." }
+        return .init(folders: folders) { path in
+            if case .file(let url) = Self.rootedFile(path, under: root) { return FileManager.default.fileExists(atPath: url.path) }
+            return false
+        }
+    }
+
+    /// Documents of the include closure and the project's packages and
+    /// classes that are on disk but not open (the sidebar's dimmed rows), read
+    /// directly under the project root.
     private func closedClosureDocuments(excluding path: String) -> [RuntimeV1.Document] {
         guard let root = projectRoot else { return [] }
         var seen: Set<String> = []
         var out: [RuntimeV1.Document] = []
-        for node in discoverClosure().nodes {
-            guard node.state == .available, let p = node.resolvedPath, p != path, !isOpen(p), seen.insert(p).inserted,
+        let included = discoverClosure().nodes.filter { $0.state == .available }.compactMap(\.resolvedPath)
+        let packages = ([""] + packageFolders.folders).flatMap { folder in
+            ((try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(folder).path)) ?? []).sorted()
+                .filter { PackageTemplate.kind(of: $0) != nil }.map { folder.isEmpty ? $0 : folder + "/" + $0 }
+        }
+        for p in included + packages {
+            guard p != path, !isOpen(p), seen.insert(p).inserted,
                   case .file(let url) = Self.rootedFile(p, under: root),
                   let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
                   (attrs[.size] as? Int ?? 0) <= ProjectIncludes.maxDocumentBytes,

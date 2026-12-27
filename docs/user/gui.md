@@ -111,9 +111,11 @@ without leaving the app, or open an existing `.tex` file.
    for the folder instead. Every `\input`, `\include`, `\includegraphics`,
    `\bibliography`, `\addbibresource` and `\lstinputlisting` that resolved
    to the file (with or without its extension, `./`-prefixed or not) is
-   rewritten to the new path: one undoable edit per open document (⌘Z
+   rewritten to the new path, and so is every `\usepackage`,
+   `\RequirePackage`, `\documentclass` and `\LoadClass` that loads this
+   `.sty` or `.cls` (a TeX Live package of the same name is left alone): one undoable edit per open document (⌘Z
    there; the file itself stays moved), and closed documents of the
-   include tree are rewritten on disk — the footer note lists both. A drop
+   include tree and closed packages are rewritten on disk — the footer note lists both. A drop
    onto the file's own folder, onto a folder under it, or over an existing
    name is refused; so is moving the entry document.
 
