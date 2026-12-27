@@ -1047,6 +1047,8 @@ final class ProjectDocuments {
     /// DocumentFiles): a clean member reloads in place when its file changes
     /// on disk, as the entry does. Members had none, so a `git checkout` or
     /// another editor left their tabs, and the compile, on the old text.
+    /// The last rename or move stopped only for captures it could not read.
+    @ObservationIgnored var unreadableCaptures = false
     @ObservationIgnored private var memberWatchers: [String: DocumentWatcher] = [:]
     /// `path`'s text on disk, when it is a readable UTF-8 file of the project.
     func diskText(of path: String) -> String? {

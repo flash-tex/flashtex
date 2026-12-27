@@ -128,9 +128,50 @@ final class CaptureFollowsRenameTests: XCTestCase {
         let kept = try Data(contentsOf: record)
         try Data("{not json".utf8).write(to: record)
         try await expectRefused("could not be read")
+        XCTAssertTrue(model.project.unreadableCaptures)
         XCTAssertEqual(try Data(contentsOf: record), Data("{not json".utf8))
         try kept.write(to: record)
         try await expectItLands(in: "chapter.tex", "Hello\(latex) FlashTeX.\n")
+    }
+
+    /// Rename Anyway: the sheet offers it for this alone, and it leaves the captures where they are.
+    func testRenameAnywayLeavesCapturesThatCannotBeRead() async throws {
+        try await start()
+        let record = waitingStore.appendingPathComponent("document.json"), damaged = Data("{not json".utf8)
+        try damaged.write(to: record)
+        let sheet = model.scaffold
+        sheet.presentRename("chapter.tex")
+        XCTAssertFalse(sheet.offersAnyway)
+        sheet.renameTo = "intro.tex"
+        await sheet.rename("chapter.tex")
+        XCTAssertTrue(sheet.offersAnyway)
+        XCTAssertTrue(sheet.note?.contains(waitingStore.path) == true, sheet.note ?? "")
+        XCTAssertNotNil(read("chapter.tex"))
+        await sheet.rename("chapter.tex", leavingCaptures: true)
+        XCTAssertNil(sheet.sheet)
+        XCTAssertEqual(read("intro.tex"), "Hello FlashTeX.\n")
+        XCTAssertNil(read("chapter.tex"))
+        XCTAssertEqual(text("main.tex"), "Main.\n\\input{intro}\n")
+        XCTAssertTrue(model.project.status.contains(waitingStore.path), model.project.status)
+        XCTAssertEqual(try Data(contentsOf: record), damaged)
+        XCTAssertEqual(carried(), [])
+    }
+
+    /// Dragging shows no sheet when nothing refers to the file: here it opens Move to… with the choice.
+    func testDraggingAFileWhoseCapturesCannotBeReadAsks() async throws {
+        try await start()
+        try write("loose.tex", "Loose.\n")
+        let opened = await model.project.openDocument("loose.tex")
+        XCTAssertEqual(opened, .opened(path: "loose.tex"))
+        let store = EditLedgerClient.memberStore(under: root, documentURL: root.appendingPathComponent("main.tex"), path: "loose.tex")
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        try Data("{not json".utf8).write(to: store.appendingPathComponent("document.json"))
+        await model.scaffold.dropMove("loose.tex", intoFolder: "parts")
+        XCTAssertEqual(model.scaffold.sheet, .move(path: "loose.tex"))
+        XCTAssertTrue(model.scaffold.offersAnyway)
+        XCTAssertNotNil(read("loose.tex"))
+        await model.scaffold.move("loose.tex", leavingCaptures: true)
+        XCTAssertEqual(read("parts/loose.tex"), "Loose.\n")
     }
 
     func testTheFileKeepsItsNameWhenTheCaptureCannotBeMoved() async throws {
@@ -139,6 +180,7 @@ final class CaptureFollowsRenameTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
         try await expectRefused("could not be moved with it")
+        XCTAssertFalse(model.project.unreadableCaptures, "no Rename Anyway: the capture is fine")
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
         try await expectItLands(in: "chapter.tex", "Hello\(latex) FlashTeX.\n")
     }
@@ -179,7 +221,7 @@ final class CaptureFollowsRenameTests: XCTestCase {
 
     func testStoresThatMovedArePutBack() async throws {
         try await start()
-        let moves = try await model.ledgerMoves(ofMember: "chapter.tex", to: "intro.tex")
+        let moves = try await model.ledgerMoves(ofMember: "chapter.tex", to: "intro.tex").moves
         XCTAssertEqual(moves.map(\.store.lastPathComponent), [waitingStore.lastPathComponent])
         let putBack = try model.carryLedgers(moves)
         XCTAssertEqual(carried().count, 1)

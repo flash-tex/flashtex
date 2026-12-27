@@ -98,6 +98,9 @@ without leaving the app, or open an existing `.tex` file.
    the same question then.
 4. **Rename… / Delete…** are in a member's context menu (not the entry);
    *File › Rename…* renames the active document.
+   A capture still waiting to be inserted goes with the file. If the folder
+   that keeps it can't be read, the file keeps its name and the sheet names
+   the folder; *Rename Anyway* (*Move Anyway*) leaves the capture there.
    Rename moves the file and rewrites every `\input`/`\include` that
    points at it in the open documents — one undoable edit per document
    (⌘Z undoes it there). Delete moves the file to the Trash after detaching

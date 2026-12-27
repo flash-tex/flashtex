@@ -18,16 +18,17 @@ extension ShellModel {
 
     /// What goes with the project's file `path` (not the main one) to
     /// `newPath`. Throws why not when a store cannot be read: nothing has
-    /// changed then, and the file must keep its name.
-    func ledgerMoves(ofMember path: String, to newPath: String) async throws -> [LedgerMove] {
+    /// changed then, and the file keeps its name unless the user says to
+    /// rename it anyway (`leavingUnreadable`): such stores are then in `left`.
+    func ledgerMoves(ofMember path: String, to newPath: String, leavingUnreadable: Bool = false) async throws -> (moves: [LedgerMove], left: [URL]) {
         await bridgeLedgerMoves?.value
-        guard documentURL != nil else { return [] }
+        guard documentURL != nil else { return ([], []) }
         if let bridge, bridge.ledgerPath == path, bridge.insertionInProgress {
             throw ProjectDocuments.Refusal(why: "a capture is still being inserted in it; try again in a moment (or choose Edit > Retry Bridge Receipt)")
         }
         let moves = memberCandidates(path, to: newPath)
-        let waiting = try await waitingMoves(moves)
-        if let bridge, let open = bridge.ledgerStore, waiting.contains(where: { $0.store == open }) {
+        let waiting = try await waitingMoves(moves, leavingUnreadable: leavingUnreadable)
+        if let bridge, let open = bridge.ledgerStore, waiting.moves.contains(where: { $0.store == open }) {
             throw ProjectDocuments.Refusal(why: "a capture is being inserted in it; try again in a moment")
         }
         return waiting
@@ -101,7 +102,7 @@ extension ShellModel {
             while let bridge = self?.bridge, bridge.running, bridge.insertionInProgress { try? await Task.sleep(for: .milliseconds(50)) }
             guard let self else { return }
             for move in candidates(self) {
-                do { _ = try carryLedgers(try await waitingMoves([move])) } catch {
+                do { _ = try carryLedgers(try await waitingMoves([move]).moves) } catch {
                     captureNote = "A capture may still be waiting under the file's old name: \((error as? ProjectDocuments.Refusal)?.why ?? error.localizedDescription). It is kept in \(move.store.path)."
                 }
             }
@@ -119,9 +120,9 @@ extension ShellModel {
 
     /// Those of `moves` in which a capture waits. The session lets go of them
     /// first (`BridgeSession.closeLedger`): a store has one owner at a time.
-    private func waitingMoves(_ moves: [LedgerMove]) async throws -> [LedgerMove] {
+    private func waitingMoves(_ moves: [LedgerMove], leavingUnreadable: Bool = false) async throws -> (moves: [LedgerMove], left: [URL]) {
         if let bridge, let open = bridge.ledgerStore, moves.contains(where: { $0.store == open }) { await bridge.closeLedger() }
-        var waiting: [LedgerMove] = []
+        var waiting: [LedgerMove] = [], left: [URL] = []
         for move in moves where FileManager.default.fileExists(atPath: move.store.appendingPathComponent("document.json").path) {
             guard let launch = bridgeLedgerLaunch ?? EditLedgerClient.locate().map({ LedgerLaunch(executable: $0) }) else {
                 waiting.append(move) // no helper to ask: it goes along, whatever is in it
@@ -130,11 +131,16 @@ extension ShellModel {
             do {
                 if try await !EditLedgerClient.status(of: move.store, launch).pendingReceipts.isEmpty { waiting.append(move) }
             } catch {
-                let why = (error as? LineProcessFailure)?.text ?? error.localizedDescription
-                throw ProjectDocuments.Refusal(why: "a capture may be waiting for it, and the captures kept in \(move.store.path) could not be read (\(why))")
+                let failure = error as? LineProcessFailure
+                if failure?.code == "store_in_use" {
+                    throw ProjectDocuments.Refusal(why: "a capture may be waiting for it, and another copy of FlashTeX is using it; close the file there first")
+                }
+                if leavingUnreadable { left.append(move.store); continue }
+                throw ProjectDocuments.Refusal(why: "captures may be waiting for it in \(move.store.path), and that folder could not be read (\(failure?.text ?? error.localizedDescription))",
+                                               unreadableCaptures: true)
             }
         }
-        return waiting
+        return (waiting, left)
     }
 
     /// Settles the stores that came with `path` from its earlier names, and
