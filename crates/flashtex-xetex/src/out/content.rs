@@ -1020,7 +1020,10 @@ mod tests {
                     _ => None,
                 });
                 let xs: Vec<f64> = xs.collect();
-                assert_eq!((xs.len(), xs[0]), (2, xs[1]));
+                // (the writer goes to the mask's CTM and back in rounded
+                // numbers: the shading after it is some 1e-7 bp off)
+                assert_eq!(xs.len(), 2);
+                assert!((xs[0] - xs[1]).abs() < 1e-6, "{xs:?}");
                 xs[0]
             };
             let mut page = built.dl.clone();
