@@ -95,6 +95,25 @@ final class EngineV3PageRotateTests: XCTestCase {
         XCTAssertEqual(shownA.y, click.y, accuracy: 0.01)
     }
 
+    /// VoiceOver's frame of a line is where the turned page shows it.
+    func testALinesVoiceOverFrameFollowsTheTurn() throws {
+        for q in 0 ..< 4 {
+            let shown = page(quarterTurns: q)
+            let (session, pages, window) = try preview(shown)
+            defer { window.close(); withExtendedLifetime(session) {} }
+            let view = try XCTUnwrap(pageView(pages))
+            let rect = CGRect(x: 10, y: 5, width: 20, height: 10)
+            view.axCache = (shown.page.shownHash, [PreviewPageText.Line(number: 1, words: [], text: "A line", rect: rect)], nil)
+            let corner = try XCTUnwrap(pages.viewPoint(page: 0, CGPoint(x: 10, y: 5)))
+            let opposite = try XCTUnwrap(pages.viewPoint(page: 0, CGPoint(x: 30, y: 15)))
+            let frame = try XCTUnwrap(view.axElements().first).viewFrame.offsetBy(dx: view.frame.minX, dy: view.frame.minY)
+            XCTAssertEqual(frame.minX, min(corner.x, opposite.x), accuracy: 0.1, "q \(q)")
+            XCTAssertEqual(frame.minY, min(corner.y, opposite.y), accuracy: 0.1, "q \(q)")
+            XCTAssertEqual(frame.width, abs(corner.x - opposite.x), accuracy: 0.1, "q \(q)")
+            XCTAssertEqual(frame.height, abs(corner.y - opposite.y), accuracy: 0.1, "q \(q)")
+        }
+    }
+
     /// Every quarter turn: a point of the page drawn into the view and
     /// clicked there finds the link around it.
     func testClicksRoundTripOnEveryTurn() throws {

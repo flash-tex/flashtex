@@ -5,7 +5,7 @@ import FlashTeXProtocol
 /// Builds print operations for File > Print… (compiled PDF) and File > Print Source…
 /// (editor text). PDF bytes come from the engine's export (the host's
 /// `export: true` run, `EngineV3Session.export`) — the one export route the
-/// app has — so what prints is byte-for-byte what `File > Export PDF…` would
+/// app has — so what prints is byte-for-byte what `File > Export > Export PDF…` would
 /// write. Operations are constructed without running
 /// them; tests assert page count, paper size and job title. The live editor is
 /// never the printed view.

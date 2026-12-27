@@ -3,7 +3,7 @@ import XCTest
 import FlashTeXEditorCore
 @testable import FlashTeXMac
 
-/// File › Export as Web Page or E-Book… (WebExportSheet.swift) with a fake
+/// File › Export › Export as Web Page or E-Book… (WebExportSheet.swift) with a fake
 /// `flashtex`: the choices and the unsaved text reach it, the file is put
 /// where the save panel said only when there is one, and the project is
 /// never written. The rules are tested in EditorCoreCompareTests, the

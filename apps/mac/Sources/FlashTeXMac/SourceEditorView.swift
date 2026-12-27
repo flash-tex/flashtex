@@ -153,6 +153,8 @@ struct SourceEditorView: NSViewRepresentable {
     /// The preview's crop for a formula (its UTF-16 range in the buffer;
     /// EngineV3MathHover.swift); nil when it has none.
     var mathPreviewV3: (NSRange) -> CGImage? = { _ in nil }
+    /// The path of the file in the view, which VoiceOver names.
+    var file: String? = nil
     /// Vim `:` commands that need the app (`:w`, `:q`, `:e`, `:set nu`;
     /// VimMode.swift); returns a status message or nil. Nothing is wired by
     /// default: the command line then reports it as unavailable.
@@ -164,6 +166,20 @@ struct SourceEditorView: NSViewRepresentable {
     /// A navigation selection that would move the caret backwards is deferred
     /// while the last user edit is younger than this.
     static let typingGuardNs: UInt64 = 350_000_000
+
+    /// Tells the source editor from the window's other text views.
+    static let editorIdentifier = NSUserInterfaceItemIdentifier("source.editor")
+
+    /// What VoiceOver calls the editor: "references.bib, BibTeX editor, read-only".
+    static func accessibilityName(file: String?, language: SyntaxHighlighter.Language, editable: Bool) -> String {
+        let kind = switch language {
+        case .latex: "LaTeX editor"
+        case .bibtex: "BibTeX editor"
+        case .package: "LaTeX package editor"
+        case .toml: "TOML editor"
+        }
+        return [file.map { ($0 as NSString).lastPathComponent }, kind, editable ? nil : "read-only"].compactMap { $0 }.joined(separator: ", ")
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -189,8 +205,9 @@ struct SourceEditorView: NSViewRepresentable {
         tv.usesFindBar = true
         tv.isIncrementalSearchingEnabled = true
         tv.textContainerInset = NSSize(width: 8, height: 8)
-        tv.setAccessibilityLabel("LaTeX source") // FlashTeXAccessibility: VoiceOver names the editor
-        tv.setAccessibilityHelp("LaTeX source editor. Moving the selection announces the line and column, and any diagnostic under the insertion point.")
+        tv.identifier = Self.editorIdentifier
+        context.coordinator.nameEditor(tv)
+        tv.setAccessibilityHelp("Moving the selection announces the line and column, and any diagnostic under the insertion point.")
         tv.string = text
         context.coordinator.show(documentID, text: $text)
         context.coordinator.documentIdentity = documentIdentity
@@ -256,6 +273,7 @@ struct SourceEditorView: NSViewRepresentable {
         (tv as? CompletingTextView)?.projectPackageFiles = projectPackageFiles // `\usepackage{` offers the project's own .sty files first
         (tv as? CompletingTextView)?.packageDocuments = packageDocuments // their macros complete as "declared in mystyle.sty"
         if tv.isEditable != editable { tv.isEditable = editable }
+        co.nameEditor(tv)
         // `\setmainfont{` lists the families the engine's own index finds (Completion.swift `InstalledFonts`).
         (tv as? CompletingTextView)?.fontLister = { InstalledFonts.lister() }
         // The other open documents' macros complete as declared (Completion.declaredCommands); read when the list is requested.
@@ -323,7 +341,7 @@ struct SourceEditorView: NSViewRepresentable {
             // nothing in this text. Kept, the painters' visible-window queries
             // (syntax colours, marks) laid out the new text down to that
             // offset before the selection scrolled to the caret (#2779).
-            if another { tv.scroll(.zero) }
+            if another { tv.scroll(NSPoint(x: -scroll.contentView.contentInsets.left, y: 0)) } // x = 0 is under the line numbers
             co.liveShare.suspended -= 1
             co.programmaticChanges -= 1
             co.lastKnownText = text
@@ -820,7 +838,11 @@ struct SourceEditorView: NSViewRepresentable {
             var at = before ?? edits.first?.before ?? text
             for edit in edits {
                 if !at.sameBytes(as: edit.before) { registerResetUndo(restoring: at, in: tv) }
-                registerResetUndo(restoring: edit.before, places: edit.places, name: edit.name, in: tv)
+                if let move = edit.move, edit.before.sameBytes(as: edit.after) {
+                    if !move.replayed, let undo = tv.undoManager { move.register(on: undo) }
+                } else {
+                    registerResetUndo(restoring: edit.before, places: edit.places, name: edit.name, move: edit.move, in: tv)
+                }
                 at = edit.after
             }
             if !at.sameBytes(as: text) { registerResetUndo(restoring: at, in: tv) }
@@ -839,9 +861,9 @@ struct SourceEditorView: NSViewRepresentable {
         /// scrolls to the end of what it inserts: the whole text put back so
         /// left the view at the end of the chapter. The caret stays in its
         /// place in the text, and the view where it was unless none of the
-        /// change is on screen.
+        /// change is on screen. `move`: the file move that goes with it.
         private func registerResetUndo(restoring other: String, places: CompletingTextView.MultiPlaceStep? = nil, undoes: Bool = true,
-                                       name: String = "Reload from Disk", in tv: NSTextView) {
+                                       name: String = "Reload from Disk", move: FileMove? = nil, in tv: NSTextView) {
             guard let undo = tv.undoManager else { return }
             // A group of its own: several steps registered in one event would
             // otherwise be one. (While undoing, the manager groups the redo.)
@@ -875,7 +897,8 @@ struct SourceEditorView: NSViewRepresentable {
                     tv.setSelectedRange(ProjectDocuments.clamp(NSRange(location: moved, length: 0), to: tv.string))
                     self.showNearest(of: undoes ? step.ranges : step.replacements, in: tv)
                 }
-                self.registerResetUndo(restoring: now, places: step, undoes: !undoes, name: name, in: tv) // the way back (redo while undoing)
+                self.registerResetUndo(restoring: now, places: step, undoes: !undoes, name: name, move: move, in: tv) // the way back (redo while undoing)
+                move?.replay(undone: undoes)
             }
             undo.setActionName(name)
         }
@@ -1037,6 +1060,7 @@ struct SourceEditorView: NSViewRepresentable {
         private weak var scrollView: NSScrollView?
         private var boundsObserver: NSObjectProtocol?
         private var frameObserver: NSObjectProtocol?
+        private var insetObserver: NSKeyValueObservation?
 
         init(_ parent: SourceEditorView) {
             self.parent = parent
@@ -1062,6 +1086,7 @@ struct SourceEditorView: NSViewRepresentable {
 
         func attach(_ scroll: NSScrollView) {
             scrollView = scroll
+            keepColumnOneClear(of: scroll)
             if let tv = scroll.documentView as? NSTextView { observeStorage(of: tv) }
             scroll.contentView.postsBoundsChangedNotifications = true
             boundsObserver = NotificationCenter.default.addObserver(
@@ -1099,6 +1124,32 @@ struct SourceEditorView: NSViewRepresentable {
             ) { [weak self] _ in
                 MainActor.assumeIsolated { self?.syntax.scrolled() }
             }
+        }
+
+        /// The line numbers lie over the clip view, which insets the text by
+        /// their width. With wrapping off, AppKit left the text where it was
+        /// when they appeared or grew, its first letters under them.
+        private func keepColumnOneClear(of scroll: NSScrollView) {
+            var inset = scroll.contentView.contentInsets.left
+            insetObserver = scroll.contentView.observe(\.contentInsets) { [weak scroll] clip, _ in
+                MainActor.assumeIsolated {
+                    let now = clip.contentInsets.left, atStart = clip.bounds.minX <= 0.5 - inset
+                    defer { inset = now }
+                    guard now != inset, atStart, clip.bounds.minX != -now else { return }
+                    clip.scroll(to: NSPoint(x: -now, y: clip.bounds.minY))
+                    scroll?.reflectScrolledClipView(clip)
+                }
+            }
+        }
+
+        private var named: (file: String?, language: SyntaxHighlighter.Language, editable: Bool)?
+
+        /// Names the editor after the file in it, when that changed.
+        func nameEditor(_ tv: NSTextView) {
+            let name = (file: parent.file, language: parent.language, editable: parent.editable)
+            if let named, named == name { return }
+            named = name
+            tv.setAccessibilityLabel(SourceEditorView.accessibilityName(file: name.file, language: name.language, editable: name.editable))
         }
 
         var textView: NSTextView? { scrollView?.documentView as? NSTextView }
@@ -1474,7 +1525,7 @@ struct SourceEditorView: NSViewRepresentable {
                     let written = edit.written(over: base as NSString) // PendingEditCaret.swift
                     tv.textStorage?.replaceCharacters(in: ns, with: text)
                     tv.didChangeText() // registers undo, fires textDidChange
-                    tv.undoManager?.setActionName(edit.actionName ?? "Insert Capture")
+                    tv.undoManager?.setActionName(edit.actionName ?? "Edit")
                     tv.breakUndoCoalescing() // following typing starts a new step
                     // A caret after the new text, never a selection: the next key
                     // replaced a whole inserted capture. The find indicator shows
@@ -1501,7 +1552,7 @@ struct SourceEditorView: NSViewRepresentable {
             // The edit's own placeholder closer (`\textbf{|}`) overtypes like a hand-typed pair's.
             pendingClosers = edit.trackedCloser.map { $0 < (s as NSString).length ? [$0] : [] } ?? []
             refreshBraceHighlight(tv)
-            announceNow(text: s, range: tv.selectedRange(), prefix: "Inserted capture. ")
+            announceNow(text: s, range: tv.selectedRange(), prefix: edit.actionName == ShellModel.PendingEdit.insertCapture ? "Inserted capture. " : "")
             deliver(edit, over: base)
         }
 
@@ -1512,7 +1563,7 @@ struct SourceEditorView: NSViewRepresentable {
         /// Applies `plan`, which was made on the text in the view, now, as one
         /// undo step. The view neither scrolls nor takes the keyboard. Nil when
         /// done, else why not (`ShellModel.editOpenDocument`).
-        func apply(_ plan: ProjectSearch.FileEdits, actionName: String) -> String? {
+        func apply(_ plan: ProjectSearch.FileEdits, actionName: String, move: FileMove? = nil) -> String? {
             guard let tv = textView, let change = plan.grouped() else { return "there is nothing to change" }
             let selection = tv.selectedRange()
             let start = plan.caretAfter(selection.location), end = max(start, plan.caretAfter(NSMaxRange(selection)))
@@ -1526,8 +1577,16 @@ struct SourceEditorView: NSViewRepresentable {
                            selection: NSRange(location: start, length: end - start))
             tv.undoManager?.enableUndoRegistration()
             guard lastKnownText.sameBytes(as: plan.applied()) else { return "the editor did not take the change" }
-            registerResetUndo(restoring: plan.text, places: .init(plan.edits), name: actionName, in: tv)
+            registerResetUndo(restoring: plan.text, places: .init(plan.edits), name: actionName, move: move, in: tv)
             return nil
+        }
+
+        /// A move of the shown file, as a step after what was typed so far.
+        func register(_ move: FileMove) {
+            guard let tv = textView, tv.allowsUndo, let undo = tv.undoManager else { return }
+            if let completing = tv as? CompletingTextView, completing.isVimActive { completing.vim.closeInsertUndoGroup() }
+            tv.breakUndoCoalescing()
+            move.register(on: undo)
         }
 
         private func deliver(_ edit: ShellModel.PendingEdit, over base: String) {

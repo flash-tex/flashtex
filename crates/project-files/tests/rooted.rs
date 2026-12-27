@@ -4,7 +4,7 @@
 mod common;
 
 use std::fs;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, symlink};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -216,6 +216,35 @@ fn durability_bytes_hash_and_identity_match_after_save() {
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(no_temp, ["file.tex"]);
+}
+
+/// A save renames over the file, which needs only its folder: a file marked
+/// read-only was replaced.
+#[test]
+fn a_read_only_file_is_not_replaced_until_it_is_writable() {
+    // SAFETY: `geteuid` has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root may write any file
+    }
+    let t = TempDir::new("read-only");
+    let root = ProjectRoot::open(t.root()).unwrap();
+    let file = t.root().join("a.tex");
+    fs::write(&file, "theirs").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+    for (expected, force) in [
+        (Expected::Hash(sha256(b"theirs")), false),
+        (Expected::Any, true),
+    ] {
+        let err = root
+            .save(&pp("a.tex"), b"mine", expected, force)
+            .unwrap_err();
+        assert!(err.to_string().contains("the file is read-only"), "{err}");
+        assert_eq!(fs::read(&file).unwrap(), b"theirs");
+    }
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    root.save(&pp("a.tex"), b"mine", Expected::Any, false)
+        .unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"mine");
 }
 
 #[test]
