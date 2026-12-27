@@ -1144,6 +1144,26 @@ mod tests {
                 ],
             );
             assert_eq!(built.dl.unsupported.len(), inherits as usize, "{form}");
+            // drawn before it is made, as a shading in a background put in
+            // at shipout is
+            let mut doc = Doc::new();
+            let built = page_of(
+                &mut doc,
+                1000,
+                &[
+                    "pdf:code 3 w",
+                    "pdf:uxobj @g",
+                    "pdf:bxobj @f width 10pt height 10pt",
+                    form,
+                    "pdf:exobj",
+                    "pdf:bxobj @g width 10pt height 10pt",
+                    "pdf:uxobj @f",
+                    "pdf:exobj",
+                ],
+            );
+            assert!(built.dl.unsupported.is_empty());
+            let told: usize = doc.forms.iter().map(|f| f.dl.unsupported.len()).sum();
+            assert_eq!(told, inherits as usize, "{form}");
         }
     }
 

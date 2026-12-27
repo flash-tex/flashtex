@@ -2218,10 +2218,22 @@ impl<'a, M: Metrics> Builder<'a, M> {
         }
         let name = f.form_name.clone().unwrap_or_default();
         let form_ximage = f.form_ximage;
-        let mut built = f.finish();
         // A reserved form takes the id its placements already use
         // (pdf_ximage_defineresource).
         let reserved = self.doc.reserved_forms.remove(&name).map(|(id, _)| id);
+        // Whether the reader draws those placements as the PDF does: told
+        // in the form, for the pages that have them may be gone.
+        let drawn = reserved.and_then(|id| self.doc.reserved_drawn.remove(&id));
+        if let Some((mask, line)) = drawn {
+            let masks = |i: &Item| matches!(i, Item::SoftMask { .. } | Item::Form { .. });
+            if mask && f.dl.items.iter().any(masks) || f.sup.line_reads & line != 0 {
+                f.unsupported(
+                    "a form that reads the state it was drawn in before".into(),
+                    None,
+                );
+            }
+        }
+        let mut built = f.finish();
         let id = reserved.unwrap_or(self.doc.forms.len() as u32 + 1);
         built.dl.index = id;
         self.doc.form_names.insert(id, format!("Fm{}", form_ximage));
@@ -2283,15 +2295,14 @@ impl<'a, M: Metrics> Builder<'a, M> {
     /// cannot: a soft mask in place of the one in effect (the reader's is a
     /// clip), or strokes in a line state it has from here (the reader's
     /// paths have a new page's where the form sets none).
-    fn form_problem(&self, id: u32) -> Option<&'static str> {
-        let gs = &self.cur_ref().gs;
+    fn form_problem(&self, id: u32, soft_mask: bool, line_changed: u8) -> Option<&'static str> {
         let mask = |f: &Built| {
             let items = &mut f.dl.items.iter();
             items.any(|i| matches!(i, Item::SoftMask { .. }))
         };
-        if gs.soft_mask && self.form_inherits(id, 0, &mask) {
+        if soft_mask && self.form_inherits(id, 0, &mask) {
             Some("a soft mask under another")
-        } else if self.form_line_reads(id) & self.cur_ref().line_changed() != 0 {
+        } else if self.form_line_reads(id) & line_changed != 0 {
             Some("a form stroked in the line state it is drawn in")
         } else {
             None
@@ -2315,7 +2326,16 @@ impl<'a, M: Metrics> Builder<'a, M> {
         let m = extra
             .then(&Mat::translate(x, y))
             .then(&self.cur_ref().gs.ctm);
-        let problem = self.form_problem(id);
+        let (mask, line) = (self.cur_ref().gs.soft_mask, self.cur_ref().line_changed());
+        let problem = if self.doc.is_reserved(id) {
+            // not made yet: whether it reads that state, `end_form` sees
+            let drawn = self.doc.reserved_drawn.entry(id).or_default();
+            drawn.0 |= mask;
+            drawn.1 |= line;
+            None
+        } else {
+            self.form_problem(id, mask, line)
+        };
         let reads = self.form_line_reads(id);
         let page_alpha = self.form_page_alpha(id);
         let s = self.cur();

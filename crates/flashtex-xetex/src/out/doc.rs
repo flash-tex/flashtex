@@ -572,6 +572,9 @@ pub struct Doc {
     /// holds an empty form until the form is made, under that id; until
     /// then it is placed with no scaling.
     pub reserved_forms: HashMap<Vec<u8>, (u32, u32)>,
+    /// What the reserved forms were drawn in: whether under a soft mask,
+    /// and the parts of the line state that were not a new page's.
+    pub reserved_drawn: HashMap<u32, (bool, u8)>,
     /// Reserved forms a `pdf:image @name` filled (`pdf_ximage_load_image`
     /// fills the reserved entry of its name): form id to image id. What
     /// placed the form draws the image, under the reserved name.
@@ -722,6 +725,7 @@ impl Doc {
             ximages,
             named,
             reserved_forms,
+            reserved_drawn,
             form_images,
             closed,
             outlines,
@@ -802,6 +806,7 @@ impl Doc {
             ximages,
             named,
             reserved_forms,
+            reserved_drawn,
             form_images,
             closed,
             outlines,
