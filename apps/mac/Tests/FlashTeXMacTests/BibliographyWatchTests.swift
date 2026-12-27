@@ -35,8 +35,14 @@ final class BibliographyWatchTests: XCTestCase {
         try write("\\documentclass{article}\n\\begin{document}\n\\input{one}\n\\input{two}\n\\end{document}\n", "main.tex")
         try write("One.\n", "one.tex")
         try write("Two.\n", "two.tex")
+        var env = EnvironmentOverride()
+        env.set("FLASHTEX_V3_CACHE", root.appendingPathComponent("cache").path)
+        env.set("FLASHTEX_HOST", "none")
+        defer { env.restore() }
         let m = ShellModel()
         XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        m.engineV3Enabled = true // only then a change on disk compiles
+        defer { m.engineV3.stop() }
         m.project.armImplicitWatchers()
         XCTAssertEqual(m.project.implicitWatchedPaths, ["one.tex", "two.tex"])
         let opened = await m.openAndSwitch("one.tex", role: .opened) { XCTFail($0) }
