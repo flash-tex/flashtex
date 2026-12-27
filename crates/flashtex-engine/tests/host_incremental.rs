@@ -9952,14 +9952,14 @@ fn stale_kept_pages_are_not_kept_again_before_the_fills() {
     }];
     let o = compile(&mut c, &mut view, &r);
     assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
-    assert!(
-        wait(&notes, "\"saved_pages\""),
-        "no pages kept after the edit"
-    );
+    // (the pages, then the rungs, then S₁ or why there is none, which may be
+    // said while the rungs are being written)
+    said_all(&notes, &["\"saved_pages\"", "_s1\":"]);
+    std::thread::sleep(Duration::from_secs(2));
     let _ = c.bye();
     drop(host);
-    // the pages before the edit put back, as a save that stopped after its
-    // rungs leaves them
+    // the pages before the edit put back, as a save whose pages could not be
+    // written leaves them
     for (p, b) in &first {
         std::fs::write(p, b).unwrap();
     }
