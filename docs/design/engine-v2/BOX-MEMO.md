@@ -3140,3 +3140,13 @@ decide how a paragraph breaks even where no line stretches, so `\pdffontexpand` 
 version (`flashtex_bm_font_limits`).
 
 Test: `a_font_stretched_elsewhere_does_not_miss` (tests/boxmemo.rs).
+
+## 30. A box left in a register keeps its lines (2026-12-27)
+
+`Val::Box` made such a box again with every node at the place of the call. A macro call's nodes have that
+place on the normal path too, but a span reads many lines: in `\begin{quote}`, with
+`\global\setbox\mybox=\hbox{word}` on its third line, a click on "word" in a later `\copy\mybox` went to
+the first. The page looked right. An operation of a span now keeps the box with its nodes' source positions
+and SyncTeX fields (`KeptBox`), as the span's output has since §19.4.
+
+Test: `a_box_a_picture_leaves_in_a_register_keeps_its_lines` (tests/host_incremental.rs).

@@ -14147,6 +14147,54 @@ fn a_picture_on_a_prepared_page_is_replayed_by_the_first_key() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A box a picture leaves in a register keeps the source lines of its
+/// letters: a replay made them all at the picture's first line, and a click
+/// on them in the page went there.
+#[test]
+fn a_box_a_picture_leaves_in_a_register_keeps_its_lines() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-boxlines");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let text = "\\documentclass{article}\n\\newbox\\mybox\n\
+                \\newenvironment{pic}{\\setbox0\\hbox\\bgroup}{\\egroup\\leavevmode\\box0 }\n\
+                \\begin{document}\nTyped here.\n\n\\begin{pic}\nfirst line\n\
+                \\global\\setbox\\mybox=\\hbox{word}\nlast line\n\\end{pic}\n\n\
+                Then \\copy\\mybox\\ is used.\n\\end{document}\n";
+    std::fs::write(proj.join(main), text).unwrap();
+    let env = [
+        ("FLASHTEX_BOXMEMO_NAMES", "none"),
+        ("FLASHTEX_BOXMEMO_SPANS", "pic"),
+    ];
+    let host = start_host_env("boxl", &env);
+    let scratch = start_host("boxls");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    let mut hits = 0;
+    for key in 0..3 {
+        let mut r = req(key + 2, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: main.into(),
+            offset: text.find("yped").unwrap() as u64,
+            delete: 0,
+            insert: "q".into(),
+        }];
+        hits = boxmemo_hits(&compile(&mut c, &mut view, &r).done);
+        let what = format!("key {key}");
+        let (p2, o2) = snapshot(&base, &proj, &out, &what);
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+    }
+    assert!(hits > 0, "the picture was drawn again at every key");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// How many calls BOX-MEMO has replayed (`DONE.stages.boxmemo`).
 fn boxmemo_hits(done: &Json) -> i64 {
     done.get("stages")
