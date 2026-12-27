@@ -250,12 +250,36 @@ enum FontSamples {
         return manager.font(withFamily: family, traits: [], weight: 5, size: size) ?? NSFont(name: family, size: size)
     }
 
-    /// The "Class default" sample: Latin Modern Roman when the bundle's
-    /// copy is registered (PreviewFonts), else the system serif.
-    static func classDefaultFont(size: CGFloat) -> NSFont {
-        if PreviewFonts.latinModernRegistered, let lm = NSFont(name: "LMRoman10-Regular", size: size) { return lm }
+    /// The role's "Class default" sample: the Latin Modern face LaTeX uses
+    /// for it, read from the app's own copy, else the system's nearest.
+    static func classDefaultFont(_ role: ProjectFontsState.Role, size: CGFloat) -> NSFont {
+        let file = switch role {
+        case .text: "lmroman10-regular.otf"
+        case .math: "latinmodern-math.otf"
+        case .sans: "lmsans10-regular.otf"
+        case .mono: "lmmono10-regular.otf"
+        }
+        if let d = descriptor(file) { return NSFont(descriptor: d, size: size) ?? .systemFont(ofSize: size) }
+        if role == .sans { return .systemFont(ofSize: size) }
+        if role == .mono { return .monospacedSystemFont(ofSize: size, weight: .regular) }
         return NSFont(descriptor: NSFontDescriptor.preferredFontDescriptor(forTextStyle: .body).withDesign(.serif) ?? NSFontDescriptor(), size: size) ?? .systemFont(ofSize: size)
     }
+
+    /// A Latin Modern file's face. Read straight from the file: registering
+    /// it would move the preview's font generation (PreviewFonts).
+    private static func descriptor(_ file: String) -> NSFontDescriptor? {
+        lock.lock(); defer { lock.unlock() }
+        if let known = descriptors[file] { return known }
+        for dir in PreviewFonts.latinModernSearchPaths {
+            let url = URL(fileURLWithPath: dir).appendingPathComponent(file)
+            guard let found = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor], let first = found.first else { continue }
+            descriptors[file] = first as NSFontDescriptor
+            return first as NSFontDescriptor
+        }
+        return nil
+    }
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var descriptors: [String: NSFontDescriptor] = [:]
 }
 
 // MARK: - model attachment
@@ -282,7 +306,7 @@ struct ProjectFontsSheet: View {
         VStack(alignment: .leading, spacing: DS.Space.l) {
             Text("Project Fonts").font(.title2.bold())
             Text("Written to \(file) as its [fonts] table — the families the document's text, mathematics, sans and mono default to. A \\setmainfont, \\setmathfont, \\setsansfont or \\setmonofont in the document still wins.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: DS.Space.m) {
                 ForEach(ProjectFontsState.Role.allCases) { role in
                     FontRoleRow(role: role, family: $state.selection[role], families: state.families(for: role), listing: state.listing)
@@ -347,11 +371,11 @@ struct FontRoleRow: View {
                 Text(ProjectFontsState.sampleText).font(Font(font)).lineLimit(1).truncationMode(.tail)
                     .accessibilityLabel("Sample in \(family)")
             } else {
-                Text("no sample: \(family) is not registered with the app (a project or FLASHTEX_FONT_DIRS font renders in the preview all the same)")
+                Text("No sample: only the preview can show this font")
                     .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary).lineLimit(2)
             }
         } else {
-            Text(ProjectFontsState.sampleText).font(Font(FontSamples.classDefaultFont(size: Self.sampleSize))).lineLimit(1).truncationMode(.tail)
+            Text(ProjectFontsState.sampleText).font(Font(FontSamples.classDefaultFont(role, size: Self.sampleSize))).lineLimit(1).truncationMode(.tail)
                 .foregroundStyle(DS.Colors.textSecondary)
                 .accessibilityLabel("Sample in the class default")
         }
@@ -415,7 +439,7 @@ struct FontFamilyPicker: View {
                     HStack(spacing: DS.Space.m) {
                         Text(name).font(DS.Fonts.base).lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        if let font = name == Self.classDefault ? FontSamples.classDefaultFont(size: 12) : FontSamples.nsFont(family: name, size: 12) {
+                        if let font = name == Self.classDefault ? FontSamples.classDefaultFont(role, size: 12) : FontSamples.nsFont(family: name, size: 12) {
                             Text("Aa ∫x²").font(Font(font)).foregroundStyle(DS.Colors.textSecondary)
                         }
                     }
