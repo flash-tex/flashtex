@@ -35,6 +35,9 @@ final class ProblemsModel: @unchecked Sendable {
     let hasFixes: Bool
     /// Whether any row is an error (the editor marks' result status).
     let hasErrors: Bool
+    /// The error to name when one is named, an index into `diagnostics`:
+    /// the first. Under best effort only what stopped the run is an error.
+    let mainError: Int?
     /// The packages and classes the rows say were not found (`ProjectPackagesState.unresolvedNames`).
     let unresolvedPackages: [String]
     /// The files the rows are in.
@@ -59,7 +62,8 @@ final class ProblemsModel: @unchecked Sendable {
         self.counts = counts
         spokenSummary = EditorDiagnostics.spokenSummary(counts)
         hasFixes = diagnostics.contains { $0.help?.replacement != nil || $0.suggestion != nil }
-        hasErrors = diagnostics.contains { $0.severity == .error }
+        mainError = diagnostics.firstIndex { $0.severity == .error }
+        hasErrors = mainError != nil
         unresolvedPackages = ProjectPackagesState.unresolvedNames(in: diagnostics)
         positions = Dictionary(groups.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
     }
@@ -73,6 +77,13 @@ final class ProblemsModel: @unchecked Sendable {
         case .error?: return errorGroups
         case .warning?: return warningGroups
         }
+    }
+
+    /// What the panel says when its severity filter hides every row, nil when it hides none or some.
+    func emptyFilterText(_ severity: RuntimeV1.Severity?) -> (title: String, detail: String)? {
+        guard let severity, !diagnostics.isEmpty, groups(severity).isEmpty else { return nil }
+        let n = diagnostics.count, hidden = severity == .error ? "warning" : "error"
+        return (severity == .error ? "No errors" : "No warnings", "\(n) \(hidden)\(n == 1 ? " is" : "s are") hidden by the filter.")
     }
 
     /// The group with `id`, nil when this result has none.
@@ -152,5 +163,69 @@ final class ProblemsModel: @unchecked Sendable {
     /// here (the texts came after the rows: a fixture, a document opened).
     func lines(over texts: [String: String]) -> EditorDiagnostics.Lines {
         texts == self.texts ? lines : EditorDiagnostics.Lines(indexing: texts.merging(unopenedTexts) { open, _ in open }, paths: paths)
+    }
+}
+
+/// What the app says about the last compile: its counts, whether it worked
+/// and the error to go to. The one source for the Problems panel, the status
+/// bar and the preview (`ShellModel.compileSummary`), so no two of them can
+/// disagree.
+struct CompileSummary: Equatable {
+    enum State: Equatable {
+        /// Nothing is compiling and nothing has been.
+        case notCompiled
+        /// The first compile has not finished: nothing is known yet. A later
+        /// compile keeps the last result's state until it has its own.
+        case compiling
+        case succeeded
+        /// TeX stopped and wrote no PDF.
+        case failed
+    }
+    /// Where `mainError` is.
+    struct Place: Equatable {
+        var message: String
+        /// nil when TeX named no place in the project.
+        var path: String?
+        var line: Int?
+    }
+
+    var state: State
+    var errors = 0, warnings = 0, gaps = 0
+    /// The document compiled ("main.tex").
+    var mainFile: String
+    /// Pages are on screen: a failed compile's are the ones before it.
+    var hasPages: Bool
+    /// The error that stopped the compile; `ShellModel.goToMainError` goes to it.
+    var mainError: Place?
+
+    /// The compile's state in a few words; nil when it worked.
+    var line: String? {
+        switch state {
+        case .notCompiled: return "Not compiled yet"
+        case .compiling: return "Compiling\u{2026}"
+        case .succeeded: return nil
+        case .failed: return "Couldn\u{2019}t typeset \(mainFile)." + (hasPages ? " The preview shows the last good pages." : "")
+        }
+    }
+}
+
+extension ShellModel {
+    /// The last compile, for everything that says how it went. Its parts are
+    /// change-only, so a view that reads it is not drawn again by typing.
+    var compileSummary: CompileSummary {
+        let problems = problems
+        let state: CompileSummary.State
+        switch resultStatus {
+        case .failed: state = .failed
+        case .some: state = .succeeded
+        case nil: state = chrome.compiling ? .compiling : .notCompiled
+        }
+        let error = problems.mainError.map { problems.diagnostics[$0] }
+        return CompileSummary(state: state, errors: problems.counts.errors, warnings: problems.counts.warnings, gaps: problems.counts.gaps,
+                              mainFile: (chrome.entryPath as NSString).lastPathComponent, hasPages: chrome.hasResult,
+                              mainError: error.map { d in
+                                  .init(message: d.message, path: d.source?.path,
+                                        line: d.source.flatMap { problemsLines.line(ofByte: $0.startByte, in: $0.path) })
+                              })
     }
 }
