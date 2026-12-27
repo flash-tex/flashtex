@@ -9737,9 +9737,11 @@ fn a_host_whose_app_quits_leaves_what_the_reopen_needs() {
     let reopened = |what: &str, done: &Json, view: &View| {
         eprintln!("{what}: {done}");
         assert_eq!(done.str_field("status"), Some("ok"), "{what}: {done}");
-        // (the save cut off, there may be no position to go on from)
+        // (the save cut off, or the `.aux` another one, there may be no
+        // position to go on from)
         let went_on = done.int_field("s1_pages").is_some();
-        assert!(went_on || what == "again", "{what}: {done}");
+        let may_not = ["again", "second-pass", "cold"].contains(&what);
+        assert!(went_on || may_not, "{what}: {done}");
         let read = |n: &str| std::fs::read(out.join(n)).unwrap();
         let (pdf, log) = (read("main.pdf"), read("main.log"));
         let (p2, o2) = snapshot(&base, &proj, &out, what);
@@ -9780,31 +9782,65 @@ fn a_host_whose_app_quits_leaves_what_the_reopen_needs() {
     ended(&mut host, 2.0);
     reopened("saved", &done, &view);
     assert_eq!(done.int_field("passes"), Some(1), "{done}");
-    // quit in the edit's run
-    let (mut host, mut c, mut view) = open("lvf", &env);
-    s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
-    let aux = std::fs::read(out.join("main.aux")).unwrap();
-    // (a section more: every later one gets another number)
-    let section = "New}\n\nText.\n\n\\section{";
-    c.compile(&title(id + 1, section)).unwrap();
-    std::thread::sleep(Duration::from_millis(150));
-    c.bye().unwrap();
-    ended(&mut host, 2.5);
-    let said = std::fs::read_to_string(&ends).unwrap();
-    eprintln!("{said}");
-    assert!(
-        said.contains("files put back"),
-        "it was not stopped in a run"
-    );
-    assert!(
-        aux == std::fs::read(out.join("main.aux")).unwrap(),
-        "the stopped run's .aux was left"
-    );
-    let (mut host, mut c, mut view) = open("lvd", &env);
-    let done = compile(&mut c, &mut view, &r).done;
-    c.bye().unwrap();
-    ended(&mut host, 2.0);
-    reopened("stopped", &done, &view);
+    // quit in the edit's first pass, in its second, whose first has left a
+    // whole new `.aux`, and in a run from the format, which has no complete
+    // run in memory to go back to
+    let aux = || std::fs::read(out.join("main.aux")).unwrap_or_default();
+    let none = base.join("s0-none");
+    let cold = [
+        ("FLASHTEX_S0_CACHE", none.to_str().unwrap()),
+        env[1],
+        env[2],
+        env[3],
+    ];
+    for (what, section) in [
+        ("first-pass", "New"),
+        ("second-pass", "Newer"),
+        ("cold", ""),
+    ] {
+        let env = if what == "cold" { &cold } else { &env };
+        let (mut host, mut c, mut view) = open("lvf", env);
+        if what == "cold" {
+            c.compile(&r).unwrap();
+        } else {
+            s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+        }
+        let mut whole = aux();
+        if what != "cold" {
+            // (a section more: every later one gets another number)
+            let text = format!("{section}}}\n\nText.\n\n\\section{{");
+            c.compile(&title(id + 1, &text)).unwrap();
+        }
+        if what == "first-pass" {
+            std::thread::sleep(Duration::from_millis(150));
+        } else {
+            // (until the run has begun to write a whole `.aux` again)
+            let (t, mut new) = (Instant::now(), false);
+            let has =
+                |a: &[u8], s: &str| s.is_empty() || a.windows(s.len()).any(|w| w == s.as_bytes());
+            loop {
+                let now = aux();
+                if has(&now, section) && has(&now, "@abspage@last") {
+                    (whole, new) = (now, true);
+                } else if new {
+                    break;
+                }
+                assert!(t.elapsed().as_secs() < 60, "{what}: no such run");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        c.bye().unwrap();
+        ended(&mut host, 2.5);
+        let said = std::fs::read_to_string(&ends).unwrap();
+        let said = said.lines().last().unwrap_or_default();
+        assert!(said.contains("files put back"), "{what}: {said}");
+        assert!(whole == aux(), "{what}: the stopped run's .aux was left");
+        let (mut host, mut c, mut view) = open("lvd", env);
+        let done = compile(&mut c, &mut view, &r).done;
+        c.bye().unwrap();
+        ended(&mut host, 2.0);
+        reopened(what, &done, &view);
+    }
     // opened again while the host saves
     let (mut host, mut c, mut view) = open("lvg", &slow_save);
     s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);

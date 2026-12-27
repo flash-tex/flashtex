@@ -8209,14 +8209,26 @@ impl Session {
         }
     }
 
-    /// The host ends with a run stopped: the complete run it was replacing
-    /// comes back, and with it the output files the stopped one had begun to
-    /// rewrite (`abandon_paused`). `false`: there is none to go back to.
+    /// The host ends with a run stopped: the output files it had begun to
+    /// rewrite hold again what the complete run before it left. That run
+    /// comes back (`abandon_paused`), or, where it is not in memory (a pass
+    /// from S₀), what those files held was kept for a settle
+    /// (`system::guard_every_output`). `false`: neither.
     pub fn give_back(&mut self) -> Result<bool, String> {
-        if self.paused.is_none() || !self.can_abandon() {
+        if self.paused.is_none() {
             return Ok(false);
         }
-        self.abandon_paused(false).map(|_| true)
+        if self.can_abandon() {
+            return self.abandon_paused(false).map(|_| true);
+        }
+        let Some(before) = system::guard_every_output(false) else {
+            return Ok(false);
+        };
+        let files: Vec<Baseline> = before
+            .into_iter()
+            .map(|(path, bytes)| Baseline { path, at: 0, bytes })
+            .collect();
+        put_back(files.iter()).map(|()| true)
     }
 
     /// Whether `abandon_paused` can bring the complete run back (else it
