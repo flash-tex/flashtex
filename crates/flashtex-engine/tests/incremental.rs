@@ -3890,8 +3890,9 @@ fn a_character_no_longer_used_converges() {
         ),
         (
             "two fonts",
-            ["Q\\textbf{Q}", "Q"],
-            &[(15, "\\textbf{QR}")],
+            // (the bold font is loaded on page 2 and on page 6 in both)
+            ["Q\\textbf{Q}", "Q\\textbf{S}"],
+            &[(2, "\\textbf{S}"), (15, "\\textbf{QR}")],
             true,
         ),
         (
@@ -3903,7 +3904,7 @@ fn a_character_no_longer_used_converges() {
         ("asked after", ["Q", ""], &[(15, raw)], false),
         (
             "a page number",
-            ["\\newpage", ""],
+            ["\\newpage\\null", ""],
             &[
                 (3, "\\textbf{\\pageref{m}}"),
                 (9, label),

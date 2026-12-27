@@ -3463,7 +3463,7 @@ pub(crate) fn same_state(g: &mut Globals, n: CheckpointId) -> Result<usize, Stri
         Err(String::new())
     };
     if r.is_ok() && check {
-        let mut c2 = vec![];
+        let mut c2 = crate::marks::Changed::default();
         if let Err(e) = words(g, &mut c2) {
             eprintln!("FLASHTEX_BOXMEMO_WALK_CHECK: the restricted walk held, the full one: {e}");
             std::process::abort();
