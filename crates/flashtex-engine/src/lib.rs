@@ -43,6 +43,8 @@ pub mod boxfrag;
 #[cfg(not(feature = "tex82"))]
 pub mod boxmemo;
 #[cfg(not(feature = "tex82"))]
+mod boxpool;
+#[cfg(not(feature = "tex82"))]
 pub mod capacity;
 #[cfg(all(feature = "distribution", not(feature = "tex82")))]
 pub use flashtex_runtime::bundle;
@@ -79,6 +81,8 @@ pub mod intrinsics_verify;
 pub mod iso;
 #[cfg(not(feature = "tex82"))]
 pub mod ix;
+#[cfg(unix)]
+pub mod latexminted;
 #[cfg(not(feature = "tex82"))]
 pub mod lazyflush;
 #[cfg(not(feature = "tex82"))]
