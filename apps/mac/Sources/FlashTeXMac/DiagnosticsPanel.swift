@@ -342,7 +342,7 @@ extension ShellModel {
            let marks = markSource, let id = EditorDiagnostics.identity(resultID: marks.id, index: index, in: marks.result) {
             currentDiagnosticID = id.key
         }
-        let label = EditorDiagnostics.occurrenceLabel(k, of: group, in: result.diagnostics, lines: result.lines(over: compiledDocuments))
+        let label = EditorDiagnostics.occurrenceLabel(k, of: group, in: result.diagnostics, lines: result.lines(over: problemTexts))
         navigationNote = (group.count > 1 ? "\(label) — " : "") + group.message
             + (navigationNote.map { " (" + $0 + ")" } ?? "")
     }
@@ -405,7 +405,7 @@ extension ShellModel {
     func diagnosticsCopyText(panel: DiagnosticsPanelState?) -> String {
         let diags = displayedDiagnostics
         let groups = EditorDiagnostics.groups(of: diags, documentOrder: documents.map(\.path))
-        return EditorDiagnostics.copyText(groups: groups, selection: panel?.selection, in: diags, texts: compiledDocuments)
+        return EditorDiagnostics.copyText(groups: groups, selection: panel?.selection, in: diags, texts: problemTexts)
     }
 
     /// Edit > Copy Diagnostics as Text (⌘⌥C) and ⌘C on the focused list:
