@@ -8553,7 +8553,9 @@ impl Session {
     /// shows after all): the pages from `P0` on are made again, by a pass
     /// that restarts there (`reemit_from`), before the compile ends.
     fn compare_owed(&mut self, t0: Instant, rep: &mut Report) -> Result<(), String> {
-        if rep.paused {
+        // (a pass that left changes to the next one, `hold_back`: after
+        // that one, `more_passes`)
+        if rep.paused || self.held_back {
             return Ok(());
         }
         self.drop_owed_if_rerun();
@@ -8834,6 +8836,12 @@ impl Session {
             if rep.diffs.len() < 8 {
                 rep.diffs
                     .extend(p.diffs.iter().take(8 - rep.diffs.len()).cloned());
+            }
+            if held {
+                self.compare_owed(t0, rep)?;
+                if rep.paused {
+                    return Ok(());
+                }
             }
             seen.push(self.read_state());
         }
