@@ -502,10 +502,16 @@ enum MissingIncludeFix {
     /// compiler's missing-include error, the name is rooted, the file does
     /// not exist under `projectRoot`, and the diagnostic names its source.
     static func quickFix(for d: RuntimeV1.Diagnostic, projectRoot: URL?) -> QuickFix? {
-        guard let root = projectRoot, let argument = requested(from: d.message), let path = path(for: argument),
+        guard let argument = requested(from: d.message) else { return nil }
+        return quickFix(for: argument, from: d.source?.path ?? ProjectTemplate.entryPath, projectRoot: projectRoot)
+    }
+
+    /// The same for `\input{argument}` in the file `from`.
+    static func quickFix(for argument: String, from: String, projectRoot: URL?) -> QuickFix? {
+        guard let root = projectRoot, let path = path(for: argument),
               case .file(let url) = ProjectDocuments.rootedFile(path, under: root),
               !FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return QuickFix(argument: argument, path: path, from: d.source?.path ?? ProjectTemplate.entryPath)
+        return QuickFix(argument: argument, path: path, from: from)
     }
 
     /// What to offer for a missing file, in order: a file of that name that

@@ -344,7 +344,7 @@ struct ProjectSection: View {
         } else if id.hasPrefix("missing:") {
             let parts = id.dropFirst("missing:".count).split(separator: ":", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { return }
-            Task { _ = await model.project.createMissingInclude(parts[0], from: parts[1]); model.navigationNote = model.project.status }
+            Task { await model.scaffold.openMissingFile(parts[0], from: parts[1]) } // ProjectScaffoldViews.swift
         } else if id == model.activePath, !keepsKeyboard {
             // On screen already (the arrows showed it): only the keyboard moves.
             model.revealEditor()

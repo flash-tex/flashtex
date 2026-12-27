@@ -103,6 +103,27 @@ final class MissingFileChoicesTests: XCTestCase {
         XCTAssertNil(read("elsewhere.tex"))
     }
 
+    /// The tree's row asks when the file may only have moved, and creates at once when it can't have.
+    func testTheTreesMissingRowAsksWhenAFileOfThatNameIsElsewhere() async throws {
+        try FileManager.default.removeItem(at: root.appendingPathComponent("chapters/one.tex"))
+        try write("old/one.tex", "One.\n")
+        let fix = try fix()
+        await model.scaffold.openMissingFile("chapters/one", from: "main.tex")
+        XCTAssertEqual(model.scaffold.sheet, .missingFile(fix, places: ["old/one.tex"]))
+        XCTAssertNil(read("chapters/one.tex"), "asked, not created")
+        XCTAssertEqual(text("main.tex"), main)
+        await model.scaffold.resolveMissingFile(fix, .use("old/one.tex"))
+        XCTAssertNil(model.scaffold.sheet)
+        XCTAssertEqual(text("main.tex"), "\\input{old/one}\n\\input{notes}\n")
+        XCTAssertNil(read("chapters/one.tex"))
+
+        model.updateActiveText("\\input{brand/new}\n")
+        await model.scaffold.openMissingFile("brand/new", from: "main.tex")
+        XCTAssertNil(model.scaffold.sheet)
+        XCTAssertEqual(read("brand/new.tex"), "")
+        XCTAssertEqual(model.activePath, "brand/new.tex")
+    }
+
     func testTheBestEffortNoteDoesNotHideTheMissingFile() {
         let note = " (pdfLaTeX would report an error here)"
         XCTAssertEqual(MissingIncludeFix.requested(from: "LaTeX Error: File `chapters/one.tex' not found." + note), "chapters/one")

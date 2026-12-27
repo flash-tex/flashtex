@@ -94,7 +94,8 @@ without leaving the app, or open an existing `.tex` file.
    `\include`) offers **Create chapters/two.tex** — the same action. If the
    project has a file of that name in another folder (you moved it, then
    undid the change in the text), the row offers **Use** and its path first:
-   that changes the reference, and makes no file.
+   that changes the reference, and makes no file. The sidebar's row asks
+   the same question then.
 4. **Rename… / Delete…** are in a member's context menu (not the entry);
    *File › Rename…* renames the active document.
    Rename moves the file and rewrites every `\input`/`\include` that
