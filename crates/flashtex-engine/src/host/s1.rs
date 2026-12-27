@@ -668,8 +668,15 @@ fn region(g: &Globals, name: &str) -> std::ops::Range<usize> {
 /// Take S₁ out of the engine for writing (`super::s0write` writes it), on
 /// the engine's thread. `Err` says why there is none.
 pub fn prepare(g: &mut Globals, i: Input) -> Result<(S0Image, MapTable), String> {
-    prepare_with_head(g, i).map(|(img, _, map)| (img, map))
+    prepare_with_head(g, i, &|| false).map(|(img, _, map)| (img, map))
 }
+
+/// What [`prepare_with_head`] fails with when its `stop` held: a request
+/// came, and the save gives way to it (`resident::Engine::save_s1`).
+pub const GAVE_WAY: &str = "a request came";
+
+/// How many chunks it goes through between two looks at `stop`.
+const LOOK_EVERY: usize = 256;
 
 /// [`prepare`], with the header as encoded (a ladder's next rung is stored
 /// as a difference from it: `RungBase::head`) and the font map table it
@@ -677,9 +684,16 @@ pub fn prepare(g: &mut Globals, i: Input) -> Result<(S0Image, MapTable), String>
 pub fn prepare_with_head(
     g: &mut Globals,
     i: Input,
+    stop: &dyn Fn() -> bool,
 ) -> Result<(S0Image, Vec<u8>, MapTable), String> {
+    // (nothing below changes the engine, so it can end at any of these)
+    let go_on = || match stop() {
+        true => Err(GAVE_WAY.to_string()),
+        false => Ok(()),
+    };
     let rec0 = g.record_of(i.s0_id)?;
     let mut rec = g.record_of(i.id)?;
+    go_on()?;
     if let Some(l) = i.lines {
         rec.lines.here = l.here;
         rec.lines.objs = l.objs;
@@ -731,6 +745,7 @@ pub fn prepare_with_head(
         i.clock,
         i.first_line,
     )?;
+    go_on()?;
     let mut key = key;
     key.files.extend(earlier);
     // An input file open at S₀ and closed by S₁ (the `.aux`, which S₀'s key
@@ -853,7 +868,9 @@ pub fn prepare_with_head(
         })
         .collect();
     let outs = j.outputs[rec0.reads.2..rec.reads.2].to_vec();
+    go_on()?;
     let s0 = S0Chunks::open(i.s0_file)?;
+    go_on()?;
     if key_tag(&s0.key) != key_tag(i.s0_key) {
         return Err("the stored S0 is another".into());
     }
@@ -915,6 +932,9 @@ pub fn prepare_with_head(
                 continue;
             }
             let (lo, hi) = (c * CHUNK_BYTES, (c + 1) * CHUNK_BYTES);
+            if c % LOOK_EVERY == 0 {
+                go_on()?;
+            }
             let d = bv.chunk(c);
             for off in (side_r.start.max(lo)..side_r.end.min(hi)).step_by(8) {
                 let v = u64::from_le_bytes(d[off - lo..off - lo + 8].try_into().unwrap());
@@ -928,6 +948,9 @@ pub fn prepare_with_head(
     let mut chunks: Vec<u32> = vec![];
     let mut buf = [0u8; CHUNK_BYTES];
     for c in 0..g.arena.chunks() {
+        if c % LOOK_EVERY == 0 {
+            go_on()?;
+        }
         if !g.arena.touched(c) {
             // Never written in this process: S₁ still holds it wherever the
             // S₀ file it extends holds other bytes, so that S₁ alone fixes
@@ -975,12 +998,16 @@ pub fn prepare_with_head(
         }
     }
     let mut data = Scratch::zeroed(chunks.len() * CHUNK_BYTES);
-    for (to, &c) in data
+    for (n, (to, &c)) in data
         .as_chunks_mut::<CHUNK_BYTES>()
         .0
         .iter_mut()
         .zip(&chunks)
+        .enumerate()
     {
+        if n % LOOK_EVERY == 0 {
+            go_on()?;
+        }
         let c = c as usize;
         to.copy_from_slice(view.chunk(c));
         let (lo, hi) = (c * CHUNK_BYTES, (c + 1) * CHUNK_BYTES);
@@ -992,6 +1019,7 @@ pub fn prepare_with_head(
     }
     drop(view);
     drop(base_view);
+    go_on()?;
     let side_hash = side_hash(&side, &places, &name_hashes(&places));
     // (a rung over the one before: the entries that differ from that
     // rung's, removed ones as `SIDE_REMOVED`, and only their places)
@@ -1016,8 +1044,10 @@ pub fn prepare_with_head(
     } else {
         (side, places)
     };
+    go_on()?;
     // (the font map's table by hash, in a file of its own: `MapTable`)
     let map = MapTable::of(&rec.cstate.fonts.map.fms);
+    go_on()?;
     rec.cstate.fonts.map.fms = Default::default();
     // (as S₀'s: a process that opens S₁ has its own read-set, empty; the
     // run it took from S₀ is another, `Dorm::epoch` 0)
@@ -1048,6 +1078,7 @@ pub fn prepare_with_head(
     };
     let mut hb = vec![];
     head.enc(&mut hb);
+    go_on()?;
     let mut h = vec![];
     match &i.base {
         Some(b) => {
@@ -1217,12 +1248,19 @@ pub fn remove_ladder_after(s1: &std::path::Path, page: usize) {
 /// the rung before's, checked against its hash (lane mem-1: a host keeps
 /// none of them, 8-12 MB each on a 1,152-page book, and reads the one a
 /// save writes over).
-pub fn ladder_head(s1: &std::path::Path, page: usize) -> Result<Vec<u8>, String> {
+pub fn ladder_head(
+    s1: &std::path::Path,
+    page: usize,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
     let mut prev: Option<(usize, Vec<u8>)> = None;
     for (k, p) in ladder_files(s1) {
         if k > page {
             break;
+        }
+        if stop() {
+            return Err(GAVE_WAY.into());
         }
         let mut f = std::fs::File::open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         let mut n = [0u8; 8];
@@ -1885,7 +1923,7 @@ mod delta_tests {
         let mut bytes = u64::MAX.to_le_bytes().to_vec();
         bytes.extend_from_slice(b"not a rung");
         std::fs::write(super::rung_path(&s1, 5), &bytes).unwrap();
-        let r = super::ladder_head(&s1, 5);
+        let r = super::ladder_head(&s1, 5, &|| false);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(r.is_err(), "{r:?}");
     }

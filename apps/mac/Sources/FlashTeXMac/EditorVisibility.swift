@@ -18,10 +18,10 @@ extension ShellModel {
     /// Whether the editor's column is hidden now.
     var editorIsHidden: Bool { editorColumn?.editorItem.isCollapsed ?? (narrowLayout && narrowPreviewShown) }
 
-    /// Shows the editor's column and gives it the keyboard; nothing changes when it is showing.
-    func revealEditor() {
+    /// Shows the editor's column and gives it the `keyboard`; nothing changes when it is showing.
+    func revealEditor(keyboard: Bool = true) {
         if narrowPreviewShown { narrowPreviewShown = false }
-        editorColumn?.showEditor()
+        editorColumn?.showEditor(keyboard: keyboard)
     }
 
     /// For a menu command that edits at the caret: true when the user can
