@@ -111,6 +111,14 @@ end) through `defpatch`, which a restore of one of them applies (`readset::apply
 does for the checkpoints before its restart point. `patch_kept` keeps one composed correction per
 checkpoint and shares it between the checkpoints that held the same ones.
 
+**When.** From the first jump on, the document before the pass is gone, and the pass cannot be given
+up any more. Stopped by a key typed further on, it could not converge before the file typed in
+either, and typeset every page up to there first (*Infinite Descent*, 170 pages further on: 1.6 to
+2 s). So a pass jumps only when little is left: the stretches of the old run that read a changed
+name have at most 40 pages together, each stretch counted as 5 more (`Obs::work_after`). From then
+on newer work waits for its end, about 0.3 s (`Obs::sees_out`). Until then it typesets live, and a
+key gives it up as it does a pass without this rule. `FLASHTEX_AUX_JOIN_LEFT` sets another limit.
+
 ## 6. Native writers
 
 BOX-MEMO and intrinsic replays report their recorded reads through `flashtex_cs_read`
@@ -139,8 +147,10 @@ The plain edits in between are one pass of fewer than 12 pages.
 
 - `the_first_key_after_a_catch_up_typesets_a_few_pages`: a key before, just after and far after
   the page that was added, after the catch-up and after the undo's: fewer than 10 pages each.
-- `a_key_during_the_catch_up_equals_scratch_runs`: the second pass stopped after 1, 34 and 36
-  pages, then a key or the undo.
+- `a_key_during_the_catch_up_equals_scratch_runs`: the second pass stopped at every point
+  before its first jump, then a key or the undo; not stopped after it.
+- `a_second_pass_with_much_left_does_not_jump_yet`: 22 stretches that read a label that moves; the
+  first jump comes after page 50.
 - `every_read_of_a_changed_aux_entry_is_seen`: 27 ways to read an entry whose value goes from 99
   to 100, each a barrier.
 - `packages_that_read_the_aux_equal_scratch_runs`: `\include`, lastpage, varioref, hyperref,

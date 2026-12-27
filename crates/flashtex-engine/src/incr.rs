@@ -705,6 +705,15 @@ struct Obs {
     /// run: one stopped by newer work and continued (`finish`) jumps
     /// outside `reconverge_from`, where `recon_depth` is 0 again.
     recon_inner: bool,
+    /// AUX-SHIFT: this run goes on after a jump over changed `.aux` entries,
+    /// with at most `JOIN_LEFT` pages of work left: newer work waits for it
+    /// (`protecting`). Stopped, it could neither be given up (the document
+    /// before its pass is gone, `Session::reconverge_from`) nor converge
+    /// before a file typed in meanwhile: it typeset every page up to there.
+    sees_out: bool,
+    /// AUX-SHIFT: no test before this page: the pass has more than
+    /// `JOIN_LEFT` pages of work left there (`Obs::work_after`).
+    join_page: usize,
     /// The convergence keeps the old run's pages only up to this checkpoint
     /// of the old run, and the run goes on live from it (`after_run`): the
     /// last page checkpoint before the old run's first later barrier or
@@ -909,6 +918,22 @@ const SETTLE_PAGES: usize = 4;
 /// earlier edit on are left to a later pass; and a stopped run that has to go
 /// on to the edit is held for this many pages at a time.
 const FAR_PAGES: usize = 8;
+
+/// AUX-SHIFT: a pass jumps over changed `.aux` entries only with at most
+/// this many pages of work left (about 0.3 s, `Obs::work_after`), a jump
+/// counted as `JOIN_COST` pages.
+const JOIN_LEFT: usize = 40;
+const JOIN_COST: usize = 5;
+
+/// `JOIN_LEFT`, or `FLASHTEX_AUX_JOIN_LEFT` (the tests of the barriers, whose
+/// passes have more left).
+fn join_left() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        let n = std::env::var("FLASHTEX_AUX_JOIN_LEFT").ok();
+        n.and_then(|v| v.parse().ok()).unwrap_or(JOIN_LEFT)
+    })
+}
 
 /// Whether newer work waits: (pass, pages the run shipped) -> stop now.
 pub type Preempt = std::rc::Rc<dyn Fn(usize, usize) -> bool>;
@@ -2005,8 +2030,20 @@ impl Obs {
                     match self.aux_barrier(g, old, &patch) {
                         Err(e) => Err(e),
                         Ok(touch) => {
+                            let long = match touch {
+                                Some(_) if !self.sees_out => self.work_after(g, old, &patch),
+                                _ => None,
+                            };
                             let ok = match touch {
                                 None => Ok(()),
+                                Some(_) if long.is_some() => {
+                                    self.join_page = long.unwrap_or(0);
+                                    Err(format!(
+                                        "changed .aux entries: too much is left to typeset after \
+                                         this page, no test before page {}",
+                                        self.join_page
+                                    ))
+                                }
                                 Some(k) => {
                                     let lines =
                                         Some(line_barrier.as_ref().map_or(k, |b| b.0.min(k)));
@@ -2610,6 +2647,41 @@ impl Obs {
         m
     }
 
+    /// AUX-SHIFT: whether a pass that jumps at checkpoint `old` still has more
+    /// than `JOIN_LEFT` pages to typeset (the stretches of the old run that
+    /// read one of `patch`'s names, `JOIN_COST` for each); the page from
+    /// which it has not. Until it jumps, a pass is given up for a key typed
+    /// further on, and nothing is lost; from then on the key waits.
+    fn work_after(
+        &self,
+        g: &Globals,
+        old: CheckpointId,
+        patch: &crate::readset::Patch,
+    ) -> Option<usize> {
+        let new = aux_values(patch);
+        let page_of: HashMap<CheckpointId, usize> = self
+            .old_pages
+            .iter()
+            .enumerate()
+            .filter_map(|(k, p)| Some((p.ckpt?, self.base + k + 1)))
+            .collect();
+        let recs = g.pending_lines();
+        let (mut left, mut within, mut page) = (0, false, usize::MAX);
+        for (id, r) in recs.iter().rev().take_while(|(id, _)| *id != old) {
+            let reads = crate::auxread::reads(r, &new);
+            let shipped = page_of.get(id).copied();
+            if reads {
+                left += usize::from(shipped.is_some()) + if within { 0 } else { JOIN_COST };
+            }
+            within = reads;
+            if left > join_left() {
+                return Some(page);
+            }
+            page = shipped.unwrap_or(page);
+        }
+        None
+    }
+
     /// AUX-SHIFT: the place in the old run's checkpoint order of the first
     /// record after checkpoint `old` whose interval reads one of `patch`'s
     /// names, or that cannot say (`None`: no later read).
@@ -2624,20 +2696,7 @@ impl Obs {
             .iter()
             .position(|(i, _)| *i == old)
             .ok_or("changed .aux entries: no record of the old checkpoint")?;
-        let new: HashMap<u64, Option<i64>> = patch
-            .defs
-            .iter()
-            .map(|(n, m)| {
-                let v = match m {
-                    crate::readset::Meaning::Macro { toks, .. } => {
-                        crate::auxread::digits_value(toks)
-                    }
-                    _ => None,
-                };
-                (n.key(), v)
-            })
-            .collect();
-        Ok(crate::auxread::first_read(&recs, at, &new))
+        Ok(crate::auxread::first_read(&recs, at, &aux_values(patch)))
     }
 
     /// DESIGN.md §5.3 rule (c): the old run's first read or print of a line
@@ -2763,6 +2822,22 @@ struct AuxReq {
     patch: crate::readset::Patch,
     /// `aux_exempt` ran (and `patch` is its answer).
     compared: bool,
+}
+
+/// `patch`'s names, each with its new value if that is a digit macro
+/// (`crate::auxread::reads`).
+fn aux_values(patch: &crate::readset::Patch) -> HashMap<u64, Option<i64>> {
+    patch
+        .defs
+        .iter()
+        .map(|(n, m)| {
+            let v = match m {
+                crate::readset::Meaning::Macro { toks, .. } => crate::auxread::digits_value(toks),
+                _ => None,
+            };
+            (n.key(), v)
+        })
+        .collect()
 }
 
 fn aux_shift_enabled() -> bool {
@@ -5508,7 +5583,7 @@ impl Observer for Obs {
         // (an object stream's difference stays until the stream is written)
         let due = match self.os_wait {
             Some(c) => g.pdf_os_cntr != c || os_stream_done(g),
-            None => j >= self.next_test,
+            None => j >= self.next_test.max(self.join_page),
         };
         // (before the edit every test fails, the old run having the edited
         // text still to read; counted as misses, those of a long way to it
@@ -5599,6 +5674,12 @@ impl Obs {
     /// Newer work may not stop the run yet (`protect_edit`); a cancel
     /// always may.
     fn protecting(&self) -> bool {
+        if self.sees_out {
+            return !self
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c(self.pass, self.new_pages.len()));
+        }
         let held = match (self.shown, self.reached) {
             (Some(_), _) => self.settling(),
             (None, Some(n)) => self.new_pages.len() < n + PROTECT_PAGES,
@@ -11211,6 +11292,8 @@ impl Session {
             stopped_changed: vec![],
             recon_dirty: vec![],
             recon_inner: false,
+            sees_out: false,
+            join_page: 0,
             rerun_from: None,
             dormant: None,
             dormant_off: false,
@@ -11555,6 +11638,7 @@ impl Session {
             obs.stopped_changed = c.stopped_changed.clone();
             obs.recon_dirty = c.dirty.clone();
             obs.recon_inner = true;
+            obs.sees_out = c.sees_out;
         }
         crate::os::phase_mark('f');
         let t1 = Instant::now();
@@ -12376,6 +12460,7 @@ impl Session {
             effects: obs.old_effects.clone(),
             stopped_changed: obs.stopped_changed.clone(),
             dirty,
+            sees_out: obs.sees_out || obs.aux_jump.is_some(),
         });
         // The edits, in the old run's later checkpoints: their input
         // positions in an edited file are the new file's already (the jump's
@@ -14041,6 +14126,8 @@ struct Carry {
     stopped_changed: Vec<String>,
     /// `Obs::recon_dirty`.
     dirty: Vec<String>,
+    /// `Obs::sees_out`.
+    sees_out: bool,
 }
 
 /// RECONVERGE: at most this many runs after barriers, one inside the other,
