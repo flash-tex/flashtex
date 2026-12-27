@@ -1027,7 +1027,23 @@ final class ProjectDocuments {
         do { path = try ProjectIncludes.normalize(rawPath) }
         catch { return note(.refused("\(rawPath): \(error)")) }
         if isOpen(path) { return .alreadyOpen(path: path) }
-        return openDirectly(path, role: role)
+        guard let root = projectRoot else {
+            return note(.refused("cannot open \(path): the entry document is not saved, so there is no project root"))
+        }
+        // Read off the main thread (FileWork.swift); nothing changes until it is here.
+        let generation = model.projectGeneration
+        let read = await model.fileWork.run("Opening \((path as NSString).lastPathComponent)…", helper: model.files.helperCommand) { _ in
+            Self.memberOnDisk(path, under: root)
+        }
+        guard let read else { return note(.refused("stopped opening \(path)")) }
+        guard model.projectGeneration == generation, projectRoot == root else { return note(.refused("cannot open \(path): the project was closed")) }
+        if isOpen(path) { return .alreadyOpen(path: path) } // asked for twice
+        switch read {
+        case .success(let file):
+            insert(path: path, text: file.text, role: role, origin: .disk, diskSHA256: file.sha256)
+            return note(.opened(path: path))
+        case .failure(let f): return note(.refused("cannot open \(path): \(f.why)"))
+        }
     }
 
     /// Opens a package input that has no file under the project root — a
@@ -1052,26 +1068,23 @@ final class ProjectDocuments {
         return "\(ProjectManifest.packageDisplayName(path)) comes from \(source) — shown read-only; the compiler reads it from there"
     }
 
-    private func openDirectly(_ path: String, role: ProjectDocument.Role) -> OpenOutcome {
-        guard let root = projectRoot else {
-            return note(.refused("cannot open \(path): the entry document is not saved, so there is no project root"))
-        }
+    /// The project file `path`, when it is one that can be opened.
+    nonisolated private static func memberOnDisk(_ path: String, under root: URL) -> Result<(text: String, sha256: String), ProjectManifest.Failure> {
         let url: URL
-        switch Self.rootedFile(path, under: root) {
+        switch rootedFile(path, under: root) {
         case .file(let u): url = u
-        case .refused(let why): return note(.refused("cannot open \(path): \(why)"))
+        case .refused(let why): return .failure(.init(why))
         }
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else {
-            return note(.refused("cannot open \(path): no such file under \(root.path)"))
+            return .failure(.init("no such file under \(root.path)"))
         }
         if let size = attrs[.size] as? Int, size > ProjectIncludes.maxDocumentBytes {
-            return note(.refused("cannot open \(path): \(size) bytes exceeds the \(ProjectIncludes.maxDocumentBytes)-byte document limit"))
+            return .failure(.init("\(size) bytes exceeds the \(ProjectIncludes.maxDocumentBytes)-byte document limit"))
         }
         guard let data = try? Data(contentsOf: url), let text = String(exactUTF8: data) else {
-            return note(.refused("cannot open \(path): not readable as UTF-8"))
+            return .failure(.init("not readable as UTF-8"))
         }
-        insert(path: path, text: text, role: role, origin: .disk, diskSHA256: SourceDigest.sha256Hex(text))
-        return note(.opened(path: path))
+        return .success((text, SourceDigest.sha256Hex(text)))
     }
 
     private func insert(path: String, text: String, role: ProjectDocument.Role, origin: ProjectDocument.Origin, diskSHA256: String?) {
@@ -1081,6 +1094,9 @@ final class ProjectDocuments {
         baselines[path] = text
         diskBaselines[path] = diskSHA256
         saveConflicts[path] = nil // a fresh disk baseline supersedes it
+        if origin == .disk, carets[path] == nil, let root = projectRoot, let place = model.windows?.places?[root.appendingPathComponent(path)] {
+            carets[path] = NSRange(location: place.caret(in: text), length: 0) // where you left it (ReadingPlaces.swift)
+        }
         detachedBuffers.removeValue(forKey: path)
         model.log("project: opened \(path) (\(text.utf8.count) bytes, \(origin)) — \(model.documents.count) documents")
         // Unsaved text kept for this member by an earlier session or detach is
@@ -1210,6 +1226,7 @@ final class ProjectDocuments {
             // Session memory plus a durable snapshot.
             if let root = projectRoot { model.preserveDirtyText(doc.text, at: root.appendingPathComponent(path), reason: "detached from the project with unsaved edits") }
         }
+        model.windows?.places?.noteClosing(path, text: doc.text, in: model)
         model.documents.removeAll { $0.path == path }
         model.editorDocumentIDs.close(path)
         armMemberWatchers()

@@ -54,8 +54,11 @@ struct PreviewV3Scroll: View {
 struct PreviewBlankState: View {
     @Environment(ShellModel.self) var model
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
 
     enum Reason: Equatable {
+        /// The app lacks its engine: only a fresh copy helps, not another try.
+        case engineMissing
         case engineStopped(String)
         /// `place`: where its error is ("Line 12"); nil when TeX named none.
         case failed(file: String, error: String?, place: String?)
@@ -63,7 +66,7 @@ struct PreviewBlankState: View {
 
     static func reason(phase: EngineV3Session.Phase, summary: CompileSummary) -> Reason? {
         guard !summary.hasPages else { return nil }
-        if case .failed(let why) = phase { return .engineStopped(why) }
+        if case .failed(let why) = phase { return why == EngineV3Session.missingHostMessage ? .engineMissing : .engineStopped(why) }
         guard summary.state == .failed else { return nil }
         let place = summary.mainError.flatMap { error in
             error.path.map { path in
@@ -88,6 +91,14 @@ struct PreviewBlankState: View {
 
     @ViewBuilder private func message(_ reason: Reason) -> some View {
         switch reason {
+        case .engineMissing:
+            ContentUnavailableView {
+                Label("The preview isn\u{2019}t running", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(EngineV3Session.missingHostMessage)
+            } actions: {
+                Button("Download FlashTeX") { openURL(UpdateFeed.latestReleasePage) }.ideDefault()
+            }
         case .engineStopped(let why):
             ContentUnavailableView {
                 Label("The preview isn\u{2019}t running", systemImage: "exclamationmark.triangle")
@@ -119,7 +130,7 @@ enum PreviewCompileEnd {
         guard !session.compiling else { return nil }
         let note = session.statusNote
         if note == EngineV3Session.userStoppedNote { return "The compile was stopped. Press \u{2318}B to compile again." }
-        if note.hasPrefix("stopped · ") { return session.firstError ?? note }
+        if note.hasPrefix("stopped · ") { return EngineV3DiagPresent.plainQuotes(session.firstError ?? note) }
         guard note.hasPrefix("error: ") else { return nil } // "error: <code> <message>"
         let message = note.split(separator: " ", maxSplits: 2).dropFirst(2).first ?? ""
         return "The compile did not start" + (message.isEmpty ? "." : ": \(message)")
@@ -146,16 +157,23 @@ private struct PreviewV3Notice: View {
         }
     }
 
+    /// Owner decision 9A: a downloaded project runs no shell commands until
+    /// trusted. `others`: the downloaded files of its folder that it can read,
+    /// which trusting it covers too.
+    private static func trustText(others: Int) -> String {
+        "This project came from another computer. Until you trust it, it can\u{2019}t run other programs or read your files outside its folder."
+            + (others > 0 ? " Trusting it also covers \(others) other downloaded file\(others == 1 ? "" : "s") in that folder." : "")
+    }
+
     var body: some View {
         let session = model.engineV3
         let wait = wait(session)
         if !session.projectTrusted || wait != nil || model.previewDebugStatus {
             VStack(alignment: .leading, spacing: DS.Space.xs) {
                 if !session.projectTrusted {
-                    // Owner decision 9A: a downloaded project runs no shell commands until trusted.
                     HStack(spacing: DS.Space.m) {
                         Image(systemName: "exclamationmark.shield")
-                        Text("This project came from another computer\(session.trustOtherCount > 0 ? ", with \(session.trustOtherCount) other downloaded file\(session.trustOtherCount == 1 ? "" : "s") in its folder that it can read" : ""), so it compiles with shell escape off and reads only its own folder, the TeX tree and the system fonts. Trust \(session.trustOtherCount > 0 ? "them" : "it") to compile as pdflatex does.")
+                        Text(Self.trustText(others: session.trustOtherCount))
                             .fixedSize(horizontal: false, vertical: true)
                         Button("Trust This Project") { session.trustProject() }
                             .accessibilityIdentifier("engine-v3.trust")
@@ -166,7 +184,8 @@ private struct PreviewV3Notice: View {
                     HStack(spacing: DS.Space.s) {
                         ProgressView().controlSize(.small)
                         TimelineView(.periodic(from: since, by: 0.5)) { ctx in
-                            Text("\(session.bundleProgressNote ?? session.environmentNote) \(Int(ctx.date.timeIntervalSince(since)))s")
+                            let seconds = Int(ctx.date.timeIntervalSince(since))
+                            Text((session.bundleProgressNote ?? session.environmentNote) + (seconds < 5 ? "" : " \(seconds) s"))
                         }
                     }
                 case .long:
@@ -608,7 +627,8 @@ final class EngineV3PagesView: NSView {
     private lazy var boost = EngineV3FrameRateBoost(view: self)
     /// Pages changed by a keystroke's compile, not yet rastered: the compile id.
     private var pendingCompile: [Int: Int] = [:]
-    private var frames: [CGRect] = []
+    private(set) var frames: [CGRect] = []
+    let selection = PreviewSelection() // EngineV3Selection.swift
     private var scale: Double = 1
     /// `ShellModel.previewZoom` as last laid out (fit-to-width × zoom).
     var zoom: CGFloat = 1
@@ -684,7 +704,10 @@ final class EngineV3PagesView: NSView {
     }
 
     @objc func scrolled() { updateVisible() }
-    @objc func userScrolled() { session?.model?.caretFollow.userDidScrollPreview() }
+    @objc func userScrolled() {
+        session?.forgetLastPlace()
+        session?.model?.caretFollow.userDidScrollPreview()
+    }
 
     /// A mouse wheel's scroll (#2814): a classic wheel's events have no
     /// phase, and AppKit posts no live-scroll notification for them, so the
@@ -693,9 +716,9 @@ final class EngineV3PagesView: NSView {
     /// a delta is the reader's scroll; only the first stops following (the
     /// controller notes where the caret was, a walk of the buffer).
     override func scrollWheel(with event: NSEvent) {
-        if event.scrollingDeltaY != 0 || event.scrollingDeltaX != 0,
-           let follow = session?.model?.caretFollow, follow.isArmed {
-            follow.userDidScrollPreview()
+        if event.scrollingDeltaY != 0 || event.scrollingDeltaX != 0 {
+            session?.forgetLastPlace()
+            if let follow = session?.model?.caretFollow, follow.isArmed { follow.userDidScrollPreview() }
         }
         super.scrollWheel(with: event)
     }
@@ -720,6 +743,7 @@ final class EngineV3PagesView: NSView {
     /// search, a link's destination).
     func reveal(_ target: CaretFollow.Target, explicit: Bool) {
         guard target.page >= 0, target.page < frames.count, let scroll = enclosingScrollView else { return }
+        session?.forgetLastPlace()
         var rect = viewRect(page: target.page, target.rect)
         rect.size = CGSize(width: max(rect.width, 2), height: max(rect.height, 2))
         let visible = scroll.contentView.bounds
@@ -762,23 +786,25 @@ final class EngineV3PagesView: NSView {
         l.zPosition = 10
         layer?.addSublayer(l)
         flashLayer = l
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 1; fade.toValue = 0; fade.beginTime = CACurrentMediaTime() + 0.6; fade.duration = 0.5
-        fade.fillMode = .forwards; fade.isRemovedOnCompletion = false
-        l.add(fade, forKey: "fade")
+        if !ReduceMotion.isEnabled { // the mark itself stays: it says where; only its fade is motion
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1; fade.toValue = 0; fade.beginTime = CACurrentMediaTime() + 0.6; fade.duration = 0.5
+            fade.fillMode = .forwards; fade.isRemovedOnCompletion = false
+            l.add(fade, forKey: "fade")
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak l] in l?.removeFromSuperlayer() }
     }
 
     // MARK: reverse search (preview → source)
 
-    override func mouseDown(with event: NSEvent) {
+    /// A click (a press that was not a drag: EngineV3Selection.swift) at `p` of this view.
+    func click(at p: CGPoint, count: Int) {
         // A double-click on a link or on text does what its first click did,
         // once; anywhere else, where the first click does nothing, it is Fit Width.
-        let first = event.clickCount < 2
-        let p = convert(event.locationInWindow, from: nil)
+        let first = count < 2
         guard let session, let i = frames.firstIndex(where: { $0.contains(p) }) else {
-            if event.clickCount == 2 { session?.model?.previewFitWidth(); return }
-            return super.mouseDown(with: event)
+            if count == 2 { session?.model?.previewFitWidth() }
+            return
         }
         let pagePoint = self.pagePoint(i, view: p)
         // A hyperref link takes the click (as on the v2 pane); elsewhere it reverse-searches.
@@ -787,7 +813,7 @@ final class EngineV3PagesView: NSView {
             return
         }
         guard let src = session.source(page: i, at: pagePoint) else {
-            if event.clickCount == 2 { session.model?.previewFitWidth(); return }
+            if count == 2 { session.model?.previewFitWidth(); return }
             session.model?.navigationNote = "Nothing here maps to the source."
             return
         }
@@ -886,7 +912,34 @@ final class EngineV3PagesView: NSView {
     /// view with no event at hand (launch, a window becoming key), so the
     /// editor keeps the focus it has at launch.
     override var acceptsFirstResponder: Bool {
-        Self.acceptsFocus(eventType: NSApp.currentEvent?.type, voiceOver: NSWorkspace.shared.isVoiceOverEnabled)
+        selection.ends != nil // ⌘C copies it (EngineV3Selection.swift)
+            || Self.acceptsFocus(eventType: NSApp.currentEvent?.type, voiceOver: NSWorkspace.shared.isVoiceOverEnabled)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let took = super.becomeFirstResponder()
+        // Not for a selection made with the mouse: its highlight says so.
+        if took { showFocusRing(selection.anchor == nil) }
+        return took
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let gave = super.resignFirstResponder()
+        if gave {
+            showFocusRing(false)
+            forgetSelection()
+        }
+        return gave
+    }
+
+    /// Round the visible pane, not this view: it is as tall as the document.
+    private func showFocusRing(_ on: Bool) {
+        guard let scroll = enclosingScrollView else { return }
+        scroll.wantsLayer = true
+        scroll.effectiveAppearance.performAsCurrentDrawingAppearance {
+            scroll.layer?.borderColor = NSColor.keyboardFocusIndicatorColor.cgColor
+        }
+        scroll.layer?.borderWidth = on ? DS.Size.focusRing : 0
     }
 
     static func acceptsFocus(eventType: NSEvent.EventType?, voiceOver: Bool) -> Bool {
@@ -898,11 +951,13 @@ final class EngineV3PagesView: NSView {
     }
 
     /// What a key does while the pane has focus.
-    enum KeyAction: Equatable { case page(PreviewPageStep), scroll(CGFloat), pass, ignore }
+    /// (`scroll`: down by points; `sideways`: right by points; `screen`: down by so many panefuls.)
+    enum KeyAction: Equatable { case page(PreviewPageStep), scroll(CGFloat), sideways(CGFloat), screen(CGFloat), pass, ignore }
 
-    /// Page Up/Down step pages; the arrows scroll a line; Tab, Escape and
-    /// any key with ⌘ or ⌃ go on up the responder chain (focus moves, menu
-    /// keys); any other key is dropped without the system beep.
+    /// Page Up/Down step pages; the arrows scroll a line; Space and
+    /// Shift-Space a paneful, as in Preview; Home and End go to the ends;
+    /// Tab, Escape and any key with ⌘ or ⌃ go on up the responder chain
+    /// (focus moves, menu keys); any other key is dropped without the system beep.
     static func keyAction(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> KeyAction {
         if !modifiers.intersection([.command, .control]).isEmpty { return .pass }
         switch keyCode {
@@ -910,23 +965,37 @@ final class EngineV3PagesView: NSView {
         case 116: return .page(.up) // Page Up
         case 125: return .scroll(40) // down arrow
         case 126: return .scroll(-40) // up arrow
+        case 124: return .sideways(40) // right arrow
+        case 123: return .sideways(-40) // left arrow
+        case 49: return .screen(modifiers.contains(.shift) ? -1 : 1) // Space
+        case 119: return .scroll(.infinity) // End
+        case 115: return .scroll(-.infinity) // Home
         case 48, 53: return .pass // Tab, Escape
         default: return .ignore
         }
     }
 
     override func keyDown(with event: NSEvent) {
-        switch Self.keyAction(keyCode: event.keyCode, modifiers: event.modifierFlags) {
+        let action = Self.keyAction(keyCode: event.keyCode, modifiers: event.modifierFlags)
+        if selectionTakes(event, ignored: action == .ignore) { return }
+        switch action {
         case .page(let step): pageStep(step)
-        case .scroll(let dy):
-            guard let scroll = enclosingScrollView else { return }
-            let clip = scroll.contentView
-            let y = min(max(0, clip.bounds.minY + dy), max(0, bounds.height - clip.bounds.height))
-            clip.scroll(to: CGPoint(x: clip.bounds.minX, y: y))
-            scroll.reflectScrolledClipView(clip)
+        case .scroll(let dy): scroll(dx: 0, dy: dy)
+        case .sideways(let dx): scroll(dx: dx, dy: 0)
+        // (A line stays in view, to read on from.)
+        case .screen(let n): scroll(dx: 0, dy: n * max(40, (enclosingScrollView?.contentView.bounds.height ?? 0) - 40))
         case .pass: super.keyDown(with: event)
         case .ignore: break
         }
+    }
+
+    private func scroll(dx: CGFloat, dy: CGFloat) {
+        guard let scroll = enclosingScrollView else { return }
+        session?.forgetLastPlace()
+        let clip = scroll.contentView
+        clip.scroll(to: CGPoint(x: min(max(0, clip.bounds.minX + dx), max(0, bounds.width - clip.bounds.width)),
+                                y: min(max(0, clip.bounds.minY + dy), max(0, bounds.height - clip.bounds.height))))
+        scroll.reflectScrolledClipView(clip)
     }
 
     /// v2's `PreviewPageStep` over this pane's frames: down goes to the next
@@ -959,6 +1028,7 @@ final class EngineV3PagesView: NSView {
         guard let scroll = enclosingScrollView, i >= 0, i < frames.count else { return }
         let clip = scroll.contentView
         let y = min(max(0, frames[i].minY - margin), max(0, bounds.height - clip.bounds.height))
+        session?.forgetLastPlace()
         clip.scroll(to: CGPoint(x: clip.bounds.minX, y: y))
         scroll.reflectScrolledClipView(clip)
         updateVisible()
@@ -1191,6 +1261,7 @@ final class EngineV3PagesView: NSView {
             if i >= n { v.tiles.removeAll(); v.removeFromSuperview(); pageViews[i] = nil; continue }
             v.frame = frames[i] // (updateVisible re-rasters a bitmap whose scale is not `wholeScale`)
         }
+        selectionPagesChanged(moved: true)
         if let keep, keep.page < frames.count, scaleChanged || !keepX || frames[keep.page].origin != keep.was.origin, let scroll = enclosingScrollView {
             let clip = scroll.contentView
             let fr = frames[keep.page]
@@ -1500,7 +1571,7 @@ final class EngineV3PagesView: NSView {
     /// `image`: the bitmap the reader thread already drew for it, if any.
     @discardableResult
     func pageArrived(_ i: Int, changed: Bool, compileID: Int, image: EngineV3Raster? = nil) -> Bool {
-        if changed { pendingCompile[i] = compileID; pageViews[i]?.axContentChanged() }
+        if changed { pendingCompile[i] = compileID; pageViews[i]?.axContentChanged(); selectionPagesChanged(moved: false) }
         // Its link borders, whether or not its pixels changed: they are not
         // in the content hash (a `linkbordercolor` edit changes them alone).
         pageViews[i]?.showLinkBorders(session?.pages[i]?.page, appearance: pageAppearance)

@@ -16,7 +16,7 @@ struct EnvironmentRulesSection: View {
     var body: some View {
         Section("Return inside an environment") {
             Toggle("Indent inside other environments", isOn: $rules.indentByDefault)
-                .accessibilityHint("Return after \\begin of an environment the table does not list starts the body one indent level deeper.")
+                .help("Return after \\begin of an environment the table does not list starts the body one indent level deeper.")
         }
         Section("Rules for each environment") {
             VStack(alignment: .leading, spacing: DS.Space.xs) {
@@ -54,13 +54,13 @@ struct EnvironmentRulesSection: View {
                     Button {
                         rows.append(EnvironmentEditingRules.Rule(environment: "", indent: rules.indentByDefault, newLine: ""))
                     } label: { Label("Add Environment", systemImage: "plus") }
-                        .accessibilityHint("Adds a row: type the environment name, choose whether its body is indented and what each new line starts with, such as \\item followed by a space.")
+                        .help("Adds a row: type the environment name, choose whether its body is indented and what each new line starts with, such as \\item followed by a space.")
                     Spacer()
                     Button("Restore Default Rules") {
                         rows = EnvironmentEditingRules.conventional.rules
                         rules = EnvironmentEditingRules.conventional
                     }
-                    .accessibilityHint("Restores the shipped rules: everything indented except document; list entries start with \\item.")
+                    .help("Restores the shipped rules: everything indented except document; list entries start with \\item.")
                 }
                 Text("Return after \\begin{…} starts a new line with this indentation and text. Completion, Wrap in Environment and Re-indent follow the same rules. A starred environment uses the rule of the plain one. Verbatim text is never changed.")
                     .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)

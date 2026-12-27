@@ -423,6 +423,16 @@ final class EngineV3Session {
     /// (`EngineV3PagesView.relayout`). Until then the compile sends it as
     /// its `viewport`.
     @ObservationIgnored var restoreScrollPage: Int?
+    /// Where the open document was left (ReadingPlaces.swift), until its
+    /// first compile is done, you scroll the preview or you edit.
+    @ObservationIgnored var lastPlace: ReadingPlaces.Place?
+    /// The page to remember for the next open; nil before any page came.
+    var pageInView: Int? { pageCount > 0 ? restoreScrollPage ?? visiblePage : nil }
+    /// You scrolled or edited: the preview no longer goes back to an earlier page.
+    func forgetLastPlace() {
+        lastPlace = nil
+        restoreScrollPage = nil
+    }
     @ObservationIgnored let latency = EngineV3Latency()
     /// What the reader thread may rasterise immediately (pages on screen, at which scale).
     @ObservationIgnored let rasterPlan = EngineV3RasterPlan()
@@ -665,21 +675,16 @@ final class EngineV3Session {
     /// mode, "pdfLaTeX" otherwise (the mode being started, else the host's).
     var engineName: String { (pendingMode?.mode ?? hostMode ?? .classic).formatName }
 
-    #if DEBUG
-    private static let isDebugBuild = true
-    #else
-    private static let isDebugBuild = false
-    #endif
+    /// What the preview says when the engine's program, which comes inside
+    /// the app, is missing; `PreviewBlankState` gives it a download button.
+    static let missingHostMessage = "FlashTeX can't find its typesetting engine. Reinstalling FlashTeX brings it back."
 
-    /// What the preview says when the engine's program is missing. A release
-    /// has it inside the app; only a developer's build can lack it for want
-    /// of being built, so only that one says how.
-    static func missingHostMessage(_ mode: EngineV3Mode, developer: Bool = isDebugBuild) -> String {
-        let message = "FlashTeX can't find its typesetting engine. Reinstall FlashTeX."
-        guard developer else { return message }
-        return message + (mode == .unicode
-            ? "\nDebug build: flashtex-host-unicode not found. Build it (cd crates/flashtex-xetex && cargo build --release --bin flashtex-host-unicode) or set FLASHTEX_HOST_UNICODE / the \(EngineV3.hostPathKey).unicode default."
-            : "\nDebug build: flashtex-host not found. Build it (cargo build --release -p flashtex-engine --bin flashtex-host) or set FLASHTEX_HOST / the \(EngineV3.hostPathKey) default.")
+    /// How to build that program: for the log, since only a developer's own
+    /// build lacks it for want of being built.
+    static func missingHostBuildHint(_ mode: EngineV3Mode) -> String {
+        mode == .unicode
+            ? "build it (cd crates/flashtex-xetex && cargo build --release --bin flashtex-host-unicode) or set FLASHTEX_HOST_UNICODE / the \(EngineV3.hostPathKey).unicode default"
+            : "build it (cargo build --release -p flashtex-engine --bin flashtex-host) or set FLASHTEX_HOST / the \(EngineV3.hostPathKey) default"
     }
 
     private func launchHost() {
@@ -688,8 +693,8 @@ final class EngineV3Session {
         if modeWarning != mode.warning { modeWarning = mode.warning }
         if let w = mode.warning { log("mode: \(w)") }
         guard let exe = EngineV3.locateHost(mode: mode.mode) else {
-            log("no engine host for \(mode.mode.rawValue) mode")
-            phase = .failed(Self.missingHostMessage(mode.mode))
+            log("no engine host for \(mode.mode.rawValue) mode: \(Self.missingHostBuildHint(mode.mode))")
+            phase = .failed(Self.missingHostMessage)
             return
         }
         // No TeX Live and a bundle not downloaded yet: ask first (the host
@@ -714,8 +719,8 @@ final class EngineV3Session {
         phase = .starting(since: Date())
         bundleProgressNote = nil
         environmentNote = EngineChoice.texLiveInstalled() || EngineV3Bundle.configured() == nil
-            ? "Preparing the \(mode.mode.formatName) format from your TeX Live (the first use builds it; a few seconds)…"
-            : "Preparing the \(mode.mode.formatName) format from the TeX files (the first use downloads them and builds it)…"
+            ? "Getting TeX ready. The first time takes a few seconds."
+            : "Getting TeX ready. The first time, its files are downloaded."
         log("starting \(exe.path) (\(mode.mode.rawValue) mode: \(mode.source))")
         let ref = EngineV3WeakRef(self)
         hostGeneration &+= 1
@@ -2677,6 +2682,10 @@ final class EngineV3Session {
                 }
                 if compileFatal, compileID != auxRecoveryID, let model { recoverFromPoisonedAuxiliaryFiles(model: model) }
                 if stale.isEmpty { snapshot = nil } // the compile's pages replaced the stored ones
+                if status != "cancelled" {
+                    lastPlace = nil
+                    if let page = restoreScrollPage, page >= pageCount { restoreScrollPage = nil } // the document is shorter now
+                }
                 // (pages TeX made recovering from errors are a document's too; a stopped run's are not all there)
                 if status == "ok" || (status == "error" && !compileFatal), compileID >= lastSentID { scheduleSnapshotSave() }
                 if let model {
@@ -2783,7 +2792,12 @@ final class EngineV3Session {
         }
         openKey = key
         guard pages.isEmpty, let key, let root = model.project.projectRoot,
-              let found = EngineV3Snapshot.loadDocuments(projectKey: key, documents: model.documents.map { ($0.path, $0.text) }) else { snapshot = nil; return }
+              let found = EngineV3Snapshot.loadDocuments(projectKey: key, documents: model.documents.map { ($0.path, $0.text) }) else {
+            snapshot = nil
+            // No stored pages: the compile's page is scrolled to when it comes.
+            if pages.isEmpty, let page = lastPlace?.page, page > 0 { restoreScrollPage = page }
+            return
+        }
         showStored(found)
         restoreCaret(found.0, model: model)
         validateStored(found, root: root)
@@ -2796,6 +2810,7 @@ final class EngineV3Session {
     /// brought back (`tabRestoredFor`): the snapshot is as old as the last
     /// compile, the window list as the last tab change.
     func restoreCaret(_ s: EngineV3Snapshot, model: ShellModel) {
+        if let lastPlace, lastPlace.saved >= s.savedAt { return } // it has the newer caret, already shown
         guard let path = s.caretPath, let at = s.caretUTF16,
               let doc = model.documents.first(where: { $0.path == path }), at <= doc.text.utf16.count else { return }
         if path != model.activePath {
@@ -2842,7 +2857,8 @@ final class EngineV3Session {
         pageCount = found.0.pages.count
         // where the user was: scrolled to at the first layout with a width,
         // and the open's compile typesets it first (`viewport`)
-        if let v = found.0.visiblePage, v > 0, v < pageCount { restoreScrollPage = v }
+        let newer = lastPlace.flatMap { $0.saved >= found.0.savedAt ? $0.page : nil }
+        if let v = newer ?? found.0.visiblePage, v < pageCount { restoreScrollPage = v > 0 ? v : nil }
         markStale([])
         layoutRevision &+= 1
         view?.relayout()
@@ -3070,7 +3086,7 @@ final class EngineV3Session {
                 notes.append(note)
                 // TeX's display of the box (fonts and all) only where the row has no text to show.
                 if source == nil, let detail = d.detail, !detail.isEmpty { notes.append(detail) }
-            } else if let detail = d.detail, !detail.isEmpty { notes.append(detail) }
+            } else if let detail = d.detail.flatMap(EngineV3Explain.plainDetail) { notes.append(detail) }
             let macros = d.trace.filter { $0.kind == "macro" }
             for (k, f) in macros.enumerated() {
                 let name = (f.name ?? "a macro").trimmingCharacters(in: .whitespaces)
@@ -3094,8 +3110,10 @@ final class EngineV3Session {
                     }
                 }
                 // Only a macro with a known definition (the user's, in effect): the
-                // kernel's own (\GenericWarning, \@setref, \use_i:nn) say nothing to the author.
-                if let def { notes.append("in \(name) (defined at \(def))") }
+                // kernel's own (\GenericWarning, \@setref, \use_i:nn) say nothing to the
+                // author, nor does a name with @ that the project's text does not define
+                // (\reserved@a, which LaTeX made while it read the document).
+                if let def, found != nil || !name.contains("@") { notes.append("in \(name) (defined at \(def))") }
             }
             // A problem inside a project package or class is also marked where
             // the document loads it (#2824; EditorDiagnostics.packageHints).

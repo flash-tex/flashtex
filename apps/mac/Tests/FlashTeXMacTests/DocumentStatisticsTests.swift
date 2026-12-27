@@ -492,6 +492,17 @@ final class WordCountProjectTests: XCTestCase {
         XCTAssertEqual(edited.total?.totalWords, 11, "sub.tex's buffer (1 word), not its file (4)")
     }
 
+    /// A row of the popover goes to its heading, in a chapter that is not open too.
+    func testASectionRowGoesToItsHeading() async throws {
+        let model = ShellModel()
+        XCTAssertEqual(model.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        let words = await count(model.project.discoveryInputs())
+        let two = try XCTUnwrap(words.sections.last)
+        await model.reveal(counted: two)
+        XCTAssertEqual(model.activePath, "ch2.tex")
+        XCTAssertEqual(model.selection?.nsRange, (model.activeText as NSString).range(of: "\\section{Two}"))
+    }
+
     func testTheShellModelsProjectSeedsTheCount() async throws {
         let model = ShellModel()
         XCTAssertEqual(model.openTex(at: root.appendingPathComponent("main.tex")), .opened)

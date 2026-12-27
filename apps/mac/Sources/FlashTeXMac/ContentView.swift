@@ -18,10 +18,6 @@ import FlashTeXAccessibility
 struct ContentView: View {
     @Environment(ShellModel.self) var model
     @EnvironmentObject private var nearby: NearbyState
-    /// Tool-window visibility (the rail toggles them). The Outline ships
-    /// collapsed; the Project tree shows by default.
-    @AppStorage(SidebarSection.project.rawValue) private var projectVisible = true
-    @AppStorage(SidebarSection.outline.rawValue) private var outlineVisible = false
 
     var body: some View {
         let _ = ViewBodyProbe.note("ContentView") // KeystrokeInvalidationTests
@@ -32,14 +28,14 @@ struct ContentView: View {
             // occupy the transparent title bar).
             TitleBarRow()
             HStack(spacing: 0) {
-                ToolRail(projectVisible: projectVisible, outlineVisible: outlineVisible)
+                ToolRail(projectVisible: model.projectVisible, outlineVisible: model.outlineVisible)
                 // The structural splits are AppKit (WorkspaceSplit.swift):
                 // sidebar | editor | preview over the Problems panel, with
                 // real minimums, drag, persistence and the narrow-layout
                 // collapse. Split state follows the workspace flags.
                 WorkspaceSplitPane(nearby: nearby,
-                                   projectVisible: projectVisible,
-                                   outlineVisible: outlineVisible,
+                                   projectVisible: model.projectVisible,
+                                   outlineVisible: model.outlineVisible,
                                    problemsVisible: model.problemsVisible,
                                    narrowPreviewShown: model.narrowPreviewShown,
                                    previewHidden: model.previewHidden,
@@ -226,6 +222,7 @@ struct EditorPane: View {
                     case .file(let path, _): Task { await model.openAndSwitch(path, role: .opened) { model.navigationNote = $0 } }
                     }
                 },
+                showInPreview: model.engineV3Enabled ? { model.revealCaretInPreview() } : nil,
                 userDefinition: { model.definitionSummary(forCommand: $0) }, // hover peek of \newcommand bodies (EditorNavigation.swift)
                 hoverContext: { model.editorHoverContext() }, // what \ref/\cite/\includegraphics resolve to (EditorHoverResolution.swift)
                 bibliographySources: { model.bibliographySources() }, // `\cite{` keys straight from the project's .bib files (BibScanner.swift)
@@ -258,7 +255,9 @@ struct EditorPane: View {
             // The bridge line is lifecycle telemetry: shown once a bridge is
             // attached or a capture exists, not as a permanent orange
             // "no bridge attached" strip under the editor (daniel-fable-ui-qa #5).
-            if model.bridgeStatus != "no bridge attached" || !model.bridgeCaptures.isEmpty || model.bridgeDestination != nil { BridgeBar() }
+            // The Captures inspector says the same things, so not beside it.
+            if !model.captureInboxVisible,
+               model.bridgeStatus != "no bridge attached" || !model.bridgeCaptures.isEmpty || model.bridgeDestination != nil { BridgeBar() }
         }
     }
 
@@ -277,18 +276,14 @@ private struct CaptureBar: View {
 
     var body: some View {
         HStack(spacing: DS.Space.m) {
-            Button("Pin insertion point") { model.pinAnchorAtCaret() }
+            Button("Pin Insertion Point") { model.pinAnchorAtCaret() }
                 .ideSecondary()
-                .help("Use the caret as the destination for capture proposals (⌘⌥P)")
-            if let a = model.anchor {
-                Text("anchor \(a.id) · \(a.path) byte \(a.byteOffset) @ rev \(a.revision)")
-                    .font(.caption).foregroundStyle(DS.Colors.textSecondary)
-            } else {
-                Text("no insertion point pinned").font(.caption).foregroundStyle(DS.Colors.textSecondary)
-            }
+                .help("Captures will go where the caret is now, until you pin another place (⌘⌥P)")
+            Text(model.anchor.map { CapturePanelText.place(path: $0.path, automatic: false) } ?? "Nothing pinned")
+                .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
             Spacer()
             if !model.proposals.isEmpty {
-                Button("Review \(model.proposals.count) proposal\(model.proposals.count == 1 ? "" : "s")") {
+                Button("Review \(model.proposals.count) Capture\(model.proposals.count == 1 ? "" : "s")…") {
                     model.reviewing = model.proposals.first
                 }
                 .ideDefault()
@@ -296,7 +291,7 @@ private struct CaptureBar: View {
         }
         .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.xs)
         .background(DS.Colors.surfaceSecondary)
-        .accessibleCaptureBar(anchor: model.anchor.map { "\($0.id) at \($0.path) byte \($0.byteOffset), revision \($0.revision)" }, proposals: model.proposals.count) // FlashTeXAccessibility
+        .accessibleCaptureBar(anchor: model.anchor?.path, proposals: model.proposals.count) // FlashTeXAccessibility
         .sheet(item: Binding(get: { model.reviewing.map { ReviewItem(proposal: $0) } },
                              set: { model.reviewing = $0?.proposal })) { item in
             ProposalReviewSheet(proposal: item.proposal)
@@ -304,28 +299,30 @@ private struct CaptureBar: View {
     }
 }
 
-/// Bridge lifecycle line: attached/error status, the pinned bridge
-/// destination, and the latest capture's state (plain text, never a prompt).
+/// Capture conversion line: whether it is on, a pin an edit removed, and the
+/// latest capture's progress. The helper's own status is in the log and, while
+/// conversion is off, the tooltip.
 private struct BridgeBar: View {
     @Environment(ShellModel.self) var model
 
     var body: some View {
         HStack(spacing: DS.Space.m) {
-            Text("bridge:").font(DS.Fonts.header)
-            Text(model.bridgeStatus).font(.caption)
+            let provider = model.bridge?.conversionEnabled == true ? model.bridge?.conversionProvider.displayName : nil
+            Text(CapturePanelText.conversion(attached: model.bridgeAttached, provider: provider)).font(DS.Fonts.secondary)
                 .foregroundStyle(model.bridgeAttached ? DS.Colors.textSecondary : DS.Colors.severityWarning).lineLimit(1)
-            if let d = model.bridgeDestination {
-                Text("· destination \(d.destinationId) bytes \(d.startByte)..<\(d.endByte) @ rev \(d.pinnedRevision)\(d.valid ? "" : " (invalid)")")
-                    .font(.caption).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
+                .help(model.bridgeAttached ? "" : model.bridgeStatus)
+            if model.bridgeDestination?.valid == false {
+                Text("An edit removed the pinned place. Pin it again (⌘⌥P).")
+                    .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityWarning).lineLimit(1)
             }
             Spacer()
             if let c = model.bridgeCaptures.last {
-                Text("\(c.captureId): \(c.state.rawValue) — \(c.note)").font(.caption).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
+                Text(CapturePanelText.progress(c.state)).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
                     .help(c.note)
             }
             if model.latestConvertibleCapture?.state == .received {
                 Button("Convert") { model.convertLatestCapture() }.ideSecondary()
-                    .help("capture_convert for the latest received capture (File > Captures > Convert Capture)")
+                    .help("Turn the latest capture into LaTeX (File > Captures > Convert Capture)")
             }
         }
         .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.xxs)
@@ -391,10 +388,12 @@ struct PreviewPane: View {
                 VStack(alignment: .leading, spacing: DS.Space.m) {
                     Text("Suggested fix").font(.headline)
                     Text(p.summary).font(.caption).foregroundStyle(DS.Colors.textSecondary)
-                    Text("Before").font(.caption.bold())
-                    Text(p.before).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                    Text("After").font(.caption.bold())
-                    Text(p.after).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    // A long fix scrolls: the buttons stay on screen.
+                    ViewThatFits(in: .vertical) {
+                        beforeAndAfter(p)
+                        ScrollView { beforeAndAfter(p) }
+                    }
+                    .frame(maxHeight: 2 * DS.Layout.sheetListMaxHeight)
                     HStack {
                         Spacer()
                         Button("Cancel") { model.quickFix = nil }.keyboardShortcut(.cancelAction).ideSecondary()
@@ -406,6 +405,16 @@ struct PreviewPane: View {
             }
         }
         .onHover { hovering = $0 }
+    }
+
+    private func beforeAndAfter(_ p: EditorDiagnostics.QuickFix.Preview) -> some View {
+        VStack(alignment: .leading, spacing: DS.Space.m) {
+            Text("Before").font(.caption.bold())
+            Text(p.before).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+            Text("After").font(.caption.bold())
+            Text(p.after).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -432,19 +441,25 @@ struct PreviewHUD: View {
         // engine session: the old header re-evaluated on every keystroke
         // and reply (FT-071 main-thread sample).
         let chrome = model.chrome
+        let pageCount = model.previewPageCount
         let pinned = chrome.compiling || chrome.loadError != nil
-        let visible = hovering || pinned || activityVisible
+        // Nothing to say (no pages yet, the engine stopped): no empty box.
+        let hasContent = pinned || pageCount > 0 || (chrome.staleText != nil && !chrome.staleHighlighted)
+        let visible = hasContent && (hovering || pinned || activityVisible)
         HStack(spacing: DS.Space.m) {
-            // Fixed-size slot: the compile indicator never reflows the chip.
-            Color.clear.frame(width: DS.Size.inlineStatusSlot, height: DS.Size.inlineStatusSlot)
-                .overlay { if chrome.compiling { ProgressView().controlSize(.mini).accessibilityLabel("Compiling") } }
-            if let stale = chrome.staleText, !chrome.staleHighlighted { // the engine's state line: "2 stale pages" (ShellChrome)
+            // First in a box held by its right edge: the page number beside
+            // it stays where it is when the spinner comes and goes.
+            if chrome.compiling {
+                ProgressView().controlSize(.mini)
+                    .frame(width: DS.Size.inlineStatusSlot, height: DS.Size.inlineStatusSlot)
+                    .accessibilityLabel("Compiling")
+            }
+            if let stale = chrome.staleText, !chrome.staleHighlighted { // the engine's state line: "2 pages out of date" (ShellChrome)
                 Text(stale).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
             }
             if let err = chrome.loadError {
                 Text(err).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityError).lineLimit(1).help(err)
             }
-            let pageCount = model.previewPageCount
             if let readout = Self.pageReadout(page: model.previewVisiblePage, of: pageCount) {
                 Text(readout)
                     .font(DS.Fonts.monoSecondary).foregroundStyle(DS.Colors.textSecondary)
@@ -462,7 +477,6 @@ struct PreviewHUD: View {
         .allowsHitTesting(visible)
         .animation(DS.Motion.quick, value: visible)
         .accessibilityHidden(!visible)
-        .help(Self.help(chrome: chrome))
         // The linger timer is a real pending Task for as long as it runs;
         // under XCTest that outlives the surface being captured and makes
         // both this shot and the next one depend on when it fires, so
@@ -482,12 +496,6 @@ struct PreviewHUD: View {
     static let lingerSuppressed = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         || ProcessInfo.processInfo.environment["XCTestSessionIdentifier"] != nil
 
-    /// The HUD's tooltip: the engine's route help (`ShellChrome.routeHelp`,
-    /// gap C21), or that the engine session is off.
-    static func help(chrome: ShellChrome) -> String {
-        chrome.route == .engineV3 ? "Engine v3 preview — " + chrome.routeHelp : "Preview — the engine is not running"
-    }
-
     /// The "N / M" page readout (page clamped to the count), nil with no pages.
     static func pageReadout(page: Int, of total: Int) -> String? {
         total > 0 ? "\(min(page, total)) / \(total)" : nil
@@ -506,9 +514,9 @@ private struct NarrowBackButton: View {
                 .font(DS.Fonts.toolbarIcon)
                 .foregroundStyle(DS.Colors.textSecondary)
                 .frame(width: DS.Size.toolbarButton, height: DS.Size.toolbarButton)
+                .background(hovering ? DS.Colors.hover : .clear, in: RoundedRectangle(cornerRadius: DS.Radius.tab))
                 .background(DS.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: DS.Radius.tab))
                 .overlay(RoundedRectangle(cornerRadius: DS.Radius.tab).strokeBorder(DS.Colors.componentBorder, lineWidth: DS.Size.hairline))
-                .background(hovering ? DS.Colors.hover : .clear)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
@@ -543,10 +551,32 @@ struct StatusBar: View {
                 Text(note).foregroundStyle(DS.Colors.textSecondary).lineLimit(1).help(note)
             }
             Spacer()
+            // What just happened comes first, so the items at the window's
+            // edge stay where they are while it comes and goes.
+            if let work = model.fileWork.shown { // FileWork.swift: a file that is slow to open or save
+                ProgressView().controlSize(.small)
+                Text(work.title)
+                    .foregroundStyle(DS.Colors.textSecondary).lineLimit(1).truncationMode(.middle)
+                InlineActionButton(title: "Cancel") { model.fileWork.cancel(work.id) }
+                    .accessibilityLabel("Cancel \(work.title.prefix(1).lowercased() + work.title.dropFirst())")
+                    .accessibilityIdentifier("filework.cancel")
+            }
+            if model.exportSession.state.isRunning { // ShellModel+ExportSession.swift
+                ProgressView().controlSize(.small)
+                Text("Exporting PDF…")
+                    .foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
+                InlineActionButton(title: "Cancel") { model.cancelExactExport() } // a full button is taller than the bar
+                    .help("Cancel the export; nothing is written to the destination")
+                    .accessibilityIdentifier("export.cancel")
+            } else {
+                PassingNote(note: chrome.captureNote, serial: chrome.captureNoteSerial)
+                    .layoutPriority(-1) // cut before what stands beside it
+            }
             LiveShareStatusItem() // who is co-editing (LiveShareViews.swift); absent outside a session
             WordCountStatusItem() // GH68: live word count + breakdown popover (WordCountStatusView.swift)
             if let ms = chrome.lastLatencyMs {
                 Label(String(format: "%.0f ms", ms), systemImage: "timer")
+                    .foregroundStyle(DS.Colors.textSecondary)
                     .help(chrome.latencyHelp)
             }
             // Classic or Unicode, and the switch (ProjectMode.swift).
@@ -567,31 +597,14 @@ struct StatusBar: View {
                     model.problemsVisible.toggle()
                 } label: {
                     HStack(spacing: DS.Space.s) {
-                        if problems.errors > 0 {
-                            Label("\(problems.errors)", systemImage: "xmark.octagon.fill").foregroundStyle(DS.Colors.severityError)
-                                .accessibilityLabel("\(problems.errors) error\(problems.errors == 1 ? "" : "s")")
-                        }
-                        if problems.warnings > 0 {
-                            Label("\(problems.warnings)", systemImage: "exclamationmark.triangle.fill").foregroundStyle(DS.Colors.severityWarning)
-                                .accessibilityLabel("\(problems.warnings) warning\(problems.warnings == 1 ? "" : "s")")
-                        }
-                        if problems.gaps > 0 { Label("\(problems.gaps)", systemImage: "puzzlepiece.extension").foregroundStyle(DS.Colors.textSecondary) }
+                        if problems.errors > 0 { ProblemCount(kind: .errors, count: problems.errors) }
+                        if problems.warnings > 0 { ProblemCount(kind: .warnings, count: problems.warnings) }
+                        if problems.gaps > 0 { ProblemCount(kind: .gaps, count: problems.gaps) }
                     }
                 }
                 .buttonStyle(.plain)
                 .help("Errors, warnings and commands FlashTeX does not support yet. Click to show or hide the Problems panel (⌘⇧M)")
                 .accessibilityHint("Shows or hides the Problems panel")
-            }
-            if model.exportSession.state.isRunning { // ShellModel+ExportSession.swift
-                ProgressView().controlSize(.small)
-                Text("Exporting PDF…")
-                    .foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
-                Button("Cancel") { model.cancelExactExport() }
-                    .ideSecondary()
-                    .help("Cancel the export; nothing is written to the destination")
-                    .accessibilityIdentifier("export.cancel")
-            } else {
-                PassingNote(note: chrome.captureNote, serial: chrome.captureNoteSerial)
             }
         }
         .font(DS.Fonts.secondary)
@@ -772,15 +785,14 @@ private struct ProposalReviewSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.m) {
-            Text("Review capture \(proposal.captureId)").font(.headline)
+            Text("Review Capture").font(.title2.bold())
             if model.isBridgeCapture(proposal.captureId) {
-                Text("Bridge capture: approval asks the bridge for a prepared edit, verifies revision, SHA-256 and removed text, then inserts once. The LaTeX must stay as proposed.")
-                    .font(.caption).foregroundStyle(DS.Colors.textSecondary)
+                Text("Check the LaTeX before it goes in. It can only be inserted as it is; edit it in the document afterwards.")
+                    .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let d = model.bridgeDestination {
-                    Text("Bridge destination \(d.destinationId): \(d.path) bytes \(d.startByte)..<\(d.endByte)").font(.caption).foregroundStyle(DS.Colors.textSecondary)
-                }
-                if let cr = proposal.contextRevision {
-                    Text("Context revision \(cr)\(cr == model.editorRevision ? "" : " (editor is at \(model.editorRevision))")").font(.caption).foregroundStyle(cr == model.editorRevision ? DS.Colors.textSecondary : DS.Colors.severityWarning)
+                    Text(CapturePanelText.place(path: d.path, automatic: model.captureDestinationIsAutomatic))
+                        .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                 }
                 // What Approve will put in the document: the journaled proposal
                 // inside the wrap the caret's context calls for right now.
@@ -795,23 +807,23 @@ private struct ProposalReviewSheet: View {
                             .accessibilityIdentifier("review.wrap")
                     }
                 }
-            }
-            if let a = model.anchor {
-                Text("Inserts at \(a.path) byte \(a.byteOffset) (anchor \(a.id))").font(.caption).foregroundStyle(DS.Colors.textSecondary)
+            } else if let a = model.anchor {
+                Text(CapturePanelText.place(path: a.path, automatic: false))
+                    .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
             } else {
-                Label("No insertion point pinned — approve will fail until you pin one.", systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(DS.Colors.severityWarning)
+                Label("Nothing is pinned. Close this, put the caret where the LaTeX should go and press ⌘⌥P.", systemImage: "exclamationmark.triangle")
+                    .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityWarning)
             }
             TextEditor(text: $latex)
                 .font(.system(.body, design: .monospaced))
                 .frame(minHeight: DS.Layout.sheetTextEditorMinHeight)
                 .border(.separator)
             if !proposal.ambiguities.isEmpty {
-                Text("Ambiguities").font(.subheadline.bold())
-                ForEach(proposal.ambiguities, id: \.self) { Text("• \($0)").font(.caption) }
+                Text("Check these").font(DS.Fonts.header)
+                ForEach(proposal.ambiguities, id: \.self) { Text("• \(CapturePanelText.doubt($0))").font(DS.Fonts.secondary).fixedSize(horizontal: false, vertical: true) }
             }
             if !proposal.requiredDependencies.isEmpty {
-                Text("Required packages: " + proposal.requiredDependencies.joined(separator: ", ")).font(.caption)
+                Text("Needs: " + proposal.requiredDependencies.joined(separator: ", ")).font(DS.Fonts.secondary)
             }
             if let failure {
                 Label(failure, systemImage: "exclamationmark.triangle.fill")
@@ -830,7 +842,7 @@ private struct ProposalReviewSheet: View {
                     .ideSecondary()
                     .accessibilityIdentifier("review.close")
                 Spacer()
-                Button("Approve and insert") {
+                Button("Insert") {
                     failure = nil
                     if model.isBridgeCapture(proposal.captureId) {
                         Task {

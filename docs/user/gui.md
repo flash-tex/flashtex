@@ -132,6 +132,10 @@ without leaving the app, or open an existing `.tex` file.
   is it — two or none is refused, naming them. If the current buffer is
   unsaved you are asked to Save / Discard / Cancel; a discarded buffer can be
   brought back with *Edit › Restore Discarded Buffer* until you quit.
+  If the disk is slow, the status bar shows *Opening …* with **Cancel**, and
+  you can go on typing: nothing in the window changes until the file has been
+  read. *Save As…* works the same way; what you type while it saves stays as
+  unsaved edits in the new file.
 - **`\input{…}` and `\include{…}`** are scanned lexically (no macro
   expansion; `\input{\jobname}` is reported as non-literal). Targets resolve
   against the project root, `name.tex` before `name`, never above the root
@@ -589,6 +593,10 @@ when you save. Developer details:
   fits the widest page to the pane, ⌘⇧9 fits a whole page; ⌘0 shows 1 PDF
   point per screen point. The zoom in the status bar and pinch-to-zoom do the
   same. Wide pages scroll horizontally.
+- **Copy text**: drag over text in the preview to select it, across pages if
+  you like, and press ⌘C. Lines break where they do on the page, and a
+  two-column page is read one column at a time. Click, or press Esc, to
+  deselect.
 - **Click-to-source**: click any glyph in the preview to put the caret beside
   the source character it came from, opening an `\input`/`\include` file if
   it is not open yet. If you edited that region since the last compile the click is
@@ -859,9 +867,9 @@ is **capture conversion**: a drawing or photo sent from the iPad companion is
 converted to LaTeX/TikZ by the bridge helper and comes back as a *reviewed
 proposal* — **nothing is inserted unless you approve it**.
 
-- **Preferences (⌘,) › Capture conversion**: choose the provider (*None* —
-  captures are journaled but not converted — or *xAI*), paste the API key
-  and *Save to Keychain* (login Keychain item
+- **Settings (⌘,) › Images & Captures › Capture conversion**: choose the
+  provider (*None* — captures are kept but not converted — or *xAI*), paste
+  the API key and *Save* it (login Keychain item
   `tech.jay3332.flashtex.ai.<provider>`, never a file; *Remove* deletes it),
   and pick the model. Environment overrides for one launch:
   `FLASHTEX_CONVERSION_PROVIDER`, `FLASHTEX_CONVERSION_MODEL`,
@@ -1008,7 +1016,7 @@ not shared** each one left out and why.
 | ⌘⇧Space | Signature help for the command whose argument the caret is in |
 | ⌘F / ⌘⌥F | Find… / Find and Replace… (native find bar in the editor) |
 | ⌘⇧F | Find in Project… (all open documents and project files; Match Case, Whole Word, Regular Expression; Replace with a preview of each change) |
-| ⌘Return | In Find in Project: replace the ticked matches |
+| ⌘Return | In Find in Project: replace the selected matches |
 | ⌘G / ⌘⇧G | Find next / previous match of the find bar's search |
 | ⌘E / ⌘J | Use selection for Find / jump to (center) the current selection |
 | ⌘/ | Comment or uncomment the selected lines |
@@ -1030,6 +1038,7 @@ not shared** each one left out and why.
 | ⌘⌥C | Copy diagnostics as text |
 | ⌘⇧J | Reveal caret in preview |
 | Click preview text | Go to its source |
+| Drag over preview text, then ⌘C | Select and copy it |
 | ⌘= / ⌘- | Zoom preview in / out (×1.25, 25–400 %) |
 | ⌘0 / ⌘9 | Preview actual size / fit width |
 | ⌘⌥= / ⌘⌥- / ⌘⌥0 | Editor font size larger / smaller / reset (13 pt) |

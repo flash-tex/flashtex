@@ -217,6 +217,17 @@ pub(crate) fn note_replay() {
     REPLAYS.with(|r| r.set(r.get() + 1));
 }
 
+impl Need {
+    /// The larger of the two, place by place.
+    pub(crate) fn max(&self, o: &Need) -> Need {
+        Need {
+            buf: self.buf.max(o.buf),
+            pool: self.pool.max(o.pool),
+            strings: self.strings.max(o.strings),
+        }
+    }
+}
+
 impl crate::generated::Globals {
     /// Whether `\setbox n=\copy n` may keep its list (changes/boxself.ch):
     /// where BOX-MEMO may replay, in the pages an edit's run typesets again.
@@ -472,6 +483,15 @@ impl Globals {
             }
         }
         p
+    }
+
+    /// What a call that uses `n` from here uses since `p`.
+    pub(crate) fn cap_since(&self, p: &Probe, n: &Need) -> Need {
+        Need {
+            buf: (self.first - p.first).max(0) + n.buf,
+            pool: (self.pool_ptr - p.pool).max(0) + n.pool,
+            strings: (self.str_ptr - p.str_ptr).max(0) + n.strings,
+        }
     }
 
     /// What the call used since `p` (a recording's end), or `None` when it

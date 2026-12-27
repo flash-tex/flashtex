@@ -945,16 +945,14 @@ struct MissingPackagesBanner: View {
             let offers = state.offers
             let source = offers.first?.sourceLabel ?? ""
             let title = offers.isEmpty ? "A package could not be fetched." : Self.headline(offers.map(\.name))
-            HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
-                Image(systemName: "shippingbox").foregroundStyle(DS.Colors.textSecondary).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: DS.Space.xs) {
-                    Text(title).font(DS.Fonts.secondary.weight(.semibold)).lineLimit(2)
-                    if let failure = state.failure {
-                        Text(failure).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityWarning)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+            EditorNotice(icon: "shippingbox", iconColor: DS.Colors.textSecondary) {
+                Text(title).font(DS.Fonts.secondary.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                if let failure = state.failure {
+                    Text(failure).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityWarning)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer(minLength: 0)
+            } actions: {
                 if !offers.isEmpty {
                     Button(state.applying ? "Fetching…" : "Fetch from \(source)") { Task { await state.fetch() } }
                         .ideDefault()
@@ -970,8 +968,6 @@ struct MissingPackagesBanner: View {
                     .disabled(state.applying)
                     .help("File › Project › Fetch Missing Packages… asks again")
             }
-            .padding(DS.Space.m)
-            .background(DS.Colors.surfaceSecondary)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(title)
             .accessibilityIdentifier("editor.packages")

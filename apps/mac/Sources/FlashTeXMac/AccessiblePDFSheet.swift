@@ -260,7 +260,7 @@ struct AccessiblePDFSheet: View {
     var body: some View {
         let state = model.accessiblePDF
         VStack(alignment: .leading, spacing: DS.Space.l) {
-            Text("Export Accessible PDF").font(DS.Fonts.header)
+            Text("Export Accessible PDF").font(.title2.bold())
             if let refusal = state.refusal {
                 AccessiblePDFNote(refusal)
                 HStack {

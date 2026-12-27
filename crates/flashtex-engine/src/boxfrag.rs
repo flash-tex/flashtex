@@ -356,7 +356,7 @@ struct Ser<'a> {
     /// its own nodes carry: a node with another (of a box it did not make,
     /// taken apart) is refused
     copies: &'a [i32],
-    tag: Option<i32>,
+    tag: Option<&'a [i32]>,
     bad_tag: bool,
     /// the objects the call made, in order (`Ref::NewObj`)
     new_objs: &'a [i32],
@@ -526,7 +526,7 @@ impl Ser<'_> {
         if synctex
             && self
                 .tag
-                .is_some_and(|t| self.g.mem[(p + copy) as usize].int() != t)
+                .is_some_and(|t| !t.contains(&self.g.mem[(p + copy) as usize].int()))
         {
             self.bad_tag = true;
         }
@@ -661,6 +661,30 @@ impl Ser<'_> {
                 s if s == k::pdf_refximage_node => {
                     Ok(self.big(p, k::pdf_refximage_node_size, false, vec![]))
                 }
+                // a destination (pdftex.web's "Implement \pdfdest"): its name
+                // or number, `fitr`'s width, height and depth (words 1 to
+                // 3), and nothing where the shipping sets its place (words
+                // 1 to 4) or its type leaves the zoom unset
+                s if s == k::pdf_dest_node => {
+                    let w = self.hh(p + 5);
+                    let fields = if w.b1() > 0 {
+                        vec![(5, false, self.toks(w.rh())?)]
+                    } else {
+                        vec![]
+                    };
+                    let (xyz, fitr) = (w.b0() == k::pdf_dest_xyz, w.b0() == k::pdf_dest_fitr);
+                    let mut n = self.big(p, k::pdf_dest_node_size, false, fields);
+                    if let Node::Big { words, .. } = &mut n {
+                        for w in &mut words[1..4] {
+                            *w &= if fitr { 0xffff_ffff } else { 0 };
+                        }
+                        words[4] = 0;
+                        if !xyz {
+                            words[6] &= 0xffff_ffff;
+                        }
+                    }
+                    Ok(n)
+                }
                 s if s == k::pdf_restore_node => {
                     Ok(self.big(p, k::pdf_restore_node_size, false, vec![]))
                 }
@@ -718,7 +742,8 @@ impl Globals {
 
     /// [`Globals::frag_take`] for a span (§19.6): `copies` are the copies
     /// of foreign boxes it made, each kept as `Node::Copy`, and `tag` the
-    /// SyncTeX tag every other node it made carries.
+    /// SyncTeX tags every other node may carry: its own, and those of the
+    /// foreign boxes whose lists it copied.
     pub(crate) fn frag_take_span(
         &self,
         first: i32,
@@ -726,7 +751,7 @@ impl Globals {
         holes: &[i32],
         copies: &[i32],
         new_objs: &[i32],
-        tag: Option<i32>,
+        tag: Option<&[i32]>,
     ) -> Result<Frag, &'static str> {
         self.frag_take_with(first, stop, holes, copies, new_objs, tag, false)
     }
@@ -740,7 +765,7 @@ impl Globals {
         stop: i32,
         foreign: &[i32],
         new_objs: &[i32],
-        tag: Option<i32>,
+        tag: Option<&[i32]>,
     ) -> Result<Frag, &'static str> {
         self.frag_take_with(first, stop, foreign, &[], new_objs, tag, true)
     }
@@ -753,7 +778,7 @@ impl Globals {
         holes: &[i32],
         copies: &[i32],
         new_objs: &[i32],
-        tag: Option<i32>,
+        tag: Option<&[i32]>,
         none_of: bool,
     ) -> Result<Frag, &'static str> {
         let mut s = Ser {

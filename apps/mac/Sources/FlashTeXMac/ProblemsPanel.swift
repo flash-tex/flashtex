@@ -27,19 +27,11 @@ struct ProblemsPanel: View {
         VStack(spacing: 0) {
             HStack(spacing: DS.Space.m) {
                 Text("Problems").font(DS.Fonts.base.weight(.semibold)).foregroundStyle(DS.Colors.textPrimary)
-                // The glyph carries the severity visually; VoiceOver hears the word.
-                if errors > 0 {
-                    Label("\(errors)", systemImage: "xmark.octagon.fill").foregroundStyle(DS.Colors.severityError).font(DS.Fonts.secondary)
-                        .accessibilityLabel("\(errors) error\(errors == 1 ? "" : "s")")
-                }
-                if warnings > 0 {
-                    Label("\(warnings)", systemImage: "exclamationmark.triangle.fill").foregroundStyle(DS.Colors.severityWarning).font(DS.Fonts.secondary)
-                        .accessibilityLabel("\(warnings) warning\(warnings == 1 ? "" : "s")")
-                }
+                if errors > 0 { ProblemCount(kind: .errors, count: errors) }
+                if warnings > 0 { ProblemCount(kind: .warnings, count: warnings) }
                 if gaps > 0 {
-                    Label("\(gaps) not implemented", systemImage: "puzzlepiece.extension").foregroundStyle(DS.Colors.textSecondary).font(DS.Fonts.secondary)
-                        .help("Commands, packages or environments FlashTeX does not implement yet — not mistakes in the source")
-                        .accessibilityLabel("\(gaps) not implemented")
+                    ProblemCount(kind: .gaps, count: gaps, word: "not implemented")
+                        .help("Commands, packages or environments FlashTeX does not support yet. They are not mistakes in your document.")
                 }
                 if summary.state == .failed, let line = summary.line {
                     Text(line).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
@@ -112,5 +104,46 @@ struct ProblemsPanel: View {
         DiagnosticsListView(problems: problems, panel: model.problemsPanel,
                             severityFilter: model.problemsSeverityFilter, showsHeader: false, maxHeight: .infinity)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// How many problems of one kind there are: the kind's symbol close to its
+/// number, as the status bar and the Problems header show it. (A `Label`
+/// left the number nearer the next symbol than its own.) VoiceOver hears the
+/// kind's name.
+struct ProblemCount: View {
+    enum Kind { case errors, warnings, gaps }
+    let kind: Kind
+    let count: Int
+    /// Where there is room: a word after the number, for the symbol that does not explain itself.
+    var word = ""
+
+    private var look: (symbol: String, color: Color) {
+        switch kind {
+        case .errors: ("xmark.octagon.fill", DS.Colors.severityError)
+        case .warnings: ("exclamationmark.triangle.fill", DS.Colors.severityWarning)
+        case .gaps: ("puzzlepiece.extension", DS.Colors.textSecondary)
+        }
+    }
+
+    static func spoken(_ kind: Kind, _ count: Int) -> String {
+        switch kind {
+        case .errors: "\(count) error\(count == 1 ? "" : "s")"
+        case .warnings: "\(count) warning\(count == 1 ? "" : "s")"
+        case .gaps: "\(count) not implemented"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: DS.Space.xs) {
+            Image(systemName: look.symbol)
+            Text(verbatim: word.isEmpty ? "\(count)" : "\(count) \(word)")
+        }
+        .font(DS.Fonts.secondary)
+        .monospacedDigit()
+        .foregroundStyle(look.color)
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.spoken(kind, count))
     }
 }

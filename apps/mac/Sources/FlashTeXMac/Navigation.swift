@@ -282,7 +282,7 @@ extension ShellModel {
     /// display list that attests the buffer's exact digest passes the buffer).
     func navigateExactly(to source: RuntimeV1.SourceRange?, expectedText: String? = nil, compiledText: String? = nil) {
         guard let source else {
-            navigationNote = "This item has no source mapping."
+            navigationNote = "FlashTeX can't tell which source line made this. Try clicking the text next to it."
             return
         }
         guard let doc = documents.first(where: { $0.path == source.path }) else {

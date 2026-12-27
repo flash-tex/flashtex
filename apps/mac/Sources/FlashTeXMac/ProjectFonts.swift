@@ -305,8 +305,8 @@ struct ProjectFontsSheet: View {
         let file = model.manifest.snapshot?.path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ProjectManifest.fileName
         VStack(alignment: .leading, spacing: DS.Space.l) {
             Text("Project Fonts").font(.title2.bold())
-            Text("Written to \(file) as its [fonts] table — the families the document's text, mathematics, sans and mono default to. A \\setmainfont, \\setmathfont, \\setsansfont or \\setmonofont in the document still wins.")
-                .font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
+            Text("The fonts this project uses unless the document picks its own, with \\setmainfont for example. Saved in \(file).")
+                .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: DS.Space.m) {
                 ForEach(ProjectFontsState.Role.allCases) { role in
                     FontRoleRow(role: role, family: $state.selection[role], families: state.families(for: role), listing: state.listing)
@@ -318,7 +318,7 @@ struct ProjectFontsSheet: View {
                     Text("Listing the installed families…").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                 }
             } else if state.families.isEmpty {
-                Text("No families listed: this build has no Unicode-mode engine (flashtex-host-unicode) to ask which fonts it finds. A name can still be typed.")
+                Text("The fonts on this Mac could not be listed. Unicode mode is missing from this copy of FlashTeX; reinstalling FlashTeX brings it back.")
                     .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityWarning).fixedSize(horizontal: false, vertical: true)
             }
             if let note = state.note {
@@ -327,7 +327,7 @@ struct ProjectFontsSheet: View {
             HStack {
                 Button("Class Default Everywhere") { state.selection = ProjectFontsState.Selection() }
                     .disabled(state.selection.isClassDefault)
-                    .accessibilityHint("Clears every row; Apply then empties the [fonts] table (or writes nothing when there is no flashtex.toml).")
+                    .accessibilityHint("Goes back to the fonts the document class chooses. Nothing changes until you apply.")
                 Spacer()
                 Button("Cancel") { state.shown = false }.keyboardShortcut(.cancelAction)
                 Button("Apply") { Task { await state.apply() } }

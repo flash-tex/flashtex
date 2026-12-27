@@ -454,7 +454,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Find and Replace…")
         case .findInProject:
             return Entry(command: self, title: "Find in project", shortcuts: ["⌘⇧F"], menu: "Edit",
-                         description: "Searches every open document (unsaved text included) and the project's .tex, .bib, .sty and .cls files, with Match Case, Whole Word and Regular Expression toggles; results are grouped by file with the line number and the line, ↑/↓ move, Return or a click opens the file at the match. Replace (⌘Return) changes every ticked match, previewed in its row ($1 inserts a regular-expression group): one undoable edit per open document; files that are not open are rewritten on disk, never when they changed since the search.",
+                         description: "Searches every open document (unsaved text included) and the project's .tex, .bib, .sty and .cls files, with Match Case, Whole Word and Regular Expression toggles; results are grouped by file with the line number and the line, ↑/↓ move, Return or a click opens the file at the match. Replace (⌘Return) changes every selected match, previewed in its row ($1 inserts a regular-expression group): one undoable edit per open document; files that are not open are rewritten on disk, never when they changed since the search.",
                          menuItem: "Find in Project…")
         case .findNext:
             return Entry(command: self, title: "Find Next", shortcuts: ["⌘G"], menu: "Edit",
@@ -553,7 +553,7 @@ public enum FocusOrder {
     /// can say what VoiceOver reads when it walks the whole window.
     public static let statusLines: [String] = [
         "Toolbar: in the title bar, Compile (⌘B), the project's name, Export PDF (⌘⇧E) and the Captures inspector toggle. The command palette (⌘⇧P) has every other command; the zoom, Dark Preview and chapter focus are in the View menu.",
-        "Preview HUD (over the pages): a quiet compile spinner and the engine's state line (preparing the format, stale pages, a failure) when they apply; the page indicator on pointer-over and briefly after scrolling. The engine's route is in the HUD tooltip.",
+        "Preview HUD (over the pages): a quiet compile spinner and the engine's state line (preparing the format, stale pages, a failure) when they apply; the page indicator on pointer-over and briefly after scrolling.",
         "Status bar (bottom): the breadcrumb, then the last navigation note, the stale-diagnostics note, or the preview-click hint; the word count, the keystroke-to-page latency, the Classic/Unicode mode, the editor revision (with View > Show Preview Debug Status), error and warning counts (a button that shows the Problems panel); capture notes and the export progress on the right.",
     ]
 

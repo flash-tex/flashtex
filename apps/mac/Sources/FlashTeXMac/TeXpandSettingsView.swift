@@ -111,86 +111,84 @@ struct TeXpandSettingsSection: View {
     @State private var settings = TeXpandPreferences.settings
 
     var body: some View {
-        Section("TeXpand") {
+        Section {
             Toggle("Expand abbreviations", isOn: $settings.enabled)
-                .accessibilityHint("Master switch for TeXpand, which turns short abbreviations such as ;enum3 followed by Tab into LaTeX structure. Off by default.")
-            Text("Off by default. When on, type an abbreviation after the leader, such as ;enum3, and press Tab. Esc keeps what you typed, and ⌘Z after an expansion brings it back. Instant atoms, ligatures, postfix and the structure editor arrive in later updates; their switches are saved now.")
-                .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                .help("Turns short abbreviations into LaTeX as you type. Off until you turn it on.")
+            SettingsNote("Type an abbreviation such as ;enum3 and press Tab. Esc keeps what you typed, and ⌘Z after an expansion brings it back.")
         }
-        Section("Kinds") {
-            Toggle("Abbreviations after the leader", isOn: $settings.abbreviations)
-                .accessibilityHint("The leader character, a name and Tab: ;enum3, ;fig#arch, ;tab:lcr:4.")
-            Toggle("Instant atoms", isOn: $settings.instantAtoms)
+        Section("What expands") {
+            Toggle("Abbreviations finished with Tab", isOn: $settings.abbreviations)
+                .help("The starting character, a name and Tab: ;enum3, ;fig#arch, ;tab:lcr:4.")
+            Toggle("Math symbols without Tab", isOn: $settings.instantAtoms)
                 .disabled(!settings.abbreviations)
-                .accessibilityHint("Short math atoms expand without Tab, for example ;a to \\alpha.")
-            Toggle("Ligatures in math", isOn: $settings.ligatures)
-                .accessibilityHint("Character sequences in math change as you type, for example -> to \\to. Off by default.")
-            Toggle("Postfix in math", isOn: $settings.postfix)
-                .accessibilityHint("x.hat then Tab gives \\hat{x}; a//b then Tab gives a fraction.")
-            Toggle("Structure editor for matrices and tables", isOn: $settings.structureEditor)
-                .accessibilityHint("A shortcut inside a matrix, tabular, cases or align opens a grid editor over it.")
+                .help("In math, ;a becomes \\alpha as soon as it is typed.")
+            Toggle("Arrows and signs in math", isOn: $settings.ligatures)
+                .help("Character sequences in math change as you type, for example -> to \\to. Off by default.")
+            Toggle("Endings in math", isOn: $settings.postfix)
+                .help("x.hat then Tab gives \\hat{x}; a//b then Tab gives a fraction.")
+            Toggle("Grid editor for matrices and tables", isOn: $settings.structureEditor)
+                .help("⌃⌘T inside a matrix, tabular, cases or align opens its cells as a grid.")
         }
         .disabled(!settings.enabled)
-        Section("Behaviour") {
-            TextField("Leader", text: leader)
+        Section("How it expands") {
+            TextField(text: leader) { Text("Starting character").font(.body) }
                 .font(.body.monospaced())
-                .accessibilityHint("The character that starts an abbreviation. One character, or empty for abbreviations triggered by Tab alone.")
+                .help("The character that starts an abbreviation. One character, or empty for abbreviations triggered by Tab alone.")
             Picker("Fractions", selection: $settings.fractionTrigger) {
                 Text("On Tab").tag(TeXpand.Settings.FractionTrigger.tab)
                 Text("As you type").tag(TeXpand.Settings.FractionTrigger.auto)
                 Text("Off").tag(TeXpand.Settings.FractionTrigger.off)
             }
-            .accessibilityHint("When a//b becomes a fraction.")
+            .help("When a//b becomes a fraction.")
             Picker("Fraction operator", selection: $settings.fractionOperator) {
                 Text("//  (a/b stays as typed)").tag("//")
                 Text("/").tag("/")
             }
-            .accessibilityHint("Which characters mark a fraction. With //, a single slash never changes.")
+            .help("Which characters mark a fraction. With //, a single slash never changes.")
             Picker("Missing packages", selection: $settings.autoPreamble) {
                 Text("Add to the preamble").tag(TeXpand.Settings.AutoPreamble.insert)
                 Text("Ask first").tag(TeXpand.Settings.AutoPreamble.prompt)
                 Text("Leave the preamble alone").tag(TeXpand.Settings.AutoPreamble.off)
             }
-            .accessibilityHint("What happens when an expansion needs a package the document does not load.")
+            .help("What happens when an expansion needs a package the document does not load.")
             Picker("Notation", selection: $settings.profile) {
                 ForEach(TeXpand.Profile.named.keys.sorted(), id: \.self) { Text($0.capitalized).tag($0) }
             }
-            .accessibilityHint("Notation conventions such as an upright d in derivatives.")
+            .help("Notation conventions such as an upright d in derivatives.")
         }
         .disabled(!settings.enabled)
-        Section("Structure editor (⌃⌘T)") {
+        Section("Where ⌃⌘T opens the grid editor") {
             ForEach(TeXpand.StructureProvider.builtIns, id: \.name) { p in
                 Toggle(p.environments.prefix(4).joined(separator: ", ") + (p.environments.count > 4 ? ", …" : ""),
                        isOn: providerBinding(p.name))
-                    .accessibilityHint("⌃⌘T inside these environments opens the grid editor over them.")
+                    .help("Opens these environments as a grid.")
             }
         }
         .disabled(!settings.enabled || !settings.structureEditor)
-        Section("Packs") {
+        Section("Sets of abbreviations") {
             ForEach(TeXpandPreferences.builtInPacks, id: \.name) { pack in
                 Toggle(pack.summary.isEmpty ? pack.name : pack.summary, isOn: packBinding(pack.name))
-                    .accessibilityHint("Abbreviations in the \(pack.name) pack.")
+                    .help("The abbreviations in the \(pack.name) set.")
             }
         }
         .disabled(!settings.enabled)
         .onChange(of: settings) { _, new in TeXpandPreferences.settings = new }
-        Section("Configuration") {
-            Text("Your texpand.toml adds and changes abbreviations everywhere; a texpand.toml at a project's root, and % !texpand lines at the top of a document, layer over it. Changes apply on save.")
-                .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+        Section("Your own abbreviations") {
+            SettingsNote("Your own abbreviations are in texpand.toml and work in every document. A project can add its own in a texpand.toml beside its main file, and a document in % !texpand lines at its top. Changes apply when you save the file.")
             HStack {
-                Button("Open User Configuration") {
+                Button("Open My Abbreviations") {
                     TeXpandPreferences.ensureUserFile()
                     NSWorkspace.shared.open(TeXpandPreferences.userConfigURL)
                 }
-                .accessibilityHint("Opens texpand.toml in Application Support, creating it with commented examples if it is missing.")
+                .help("Opens your texpand.toml. A new one starts with examples.")
                 Spacer()
                 Button("Check") { problems = TeXpandPreferences.userDiagnostics() }
-                    .accessibilityHint("Lists problems in your texpand.toml.")
+                    .help("Lists the mistakes in your texpand.toml.")
             }
             ForEach(problems.indices, id: \.self) { k in
                 Text(problems[k].description)
                     .font(DS.Fonts.secondary)
-                    .foregroundStyle(problems[k].severity == .error ? Color.red : DS.Colors.textSecondary)
+                    .foregroundStyle(problems[k].severity == .error ? DS.Colors.severityError : DS.Colors.textSecondary)
             }
         }
         .onAppear { problems = TeXpandPreferences.userDiagnostics() }
