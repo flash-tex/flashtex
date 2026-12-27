@@ -131,7 +131,7 @@ final class EngineV3ProblemsPipeline: @unchecked Sendable {
         }
         if previous.diagnostics == rows, previous.documentOrder == job.documentOrder, previous.texts == job.texts,
            previous.unopenedTexts == unopened { return previous }
-        let made = ProblemsModel(diagnostics: rows, texts: job.texts, documentOrder: job.documentOrder, unopenedTexts: unopened)
+        let made = ProblemsModel(diagnostics: rows, texts: job.texts, documentOrder: job.documentOrder, unopenedTexts: unopened, last: previous)
         lock.lock(); last = made; lock.unlock()
         return made
     }
