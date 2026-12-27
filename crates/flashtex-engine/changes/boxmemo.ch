@@ -483,11 +483,11 @@ if bm_on then flashtex_bm_font_set(-2, f, n, 0);
     if bm_on then flashtex_bm_font_set(-4, f, k, e);
 @z
 
-@x pdftex.web l.17609 - a recording that breaks lines with a stretched font depends on the ones made so far
+@x pdftex.web l.17609 - a recording that breaks lines with a stretched font depends on that one
     expand_font := get_expand_font(f, e);
 end;
 @y
-    if bm_rec_on then flashtex_bm_stretch;
+    if bm_rec_on then flashtex_bm_stretch(f, e);
     expand_font := get_expand_font(f, e);
 end;
 @z
@@ -1035,7 +1035,7 @@ procedure flashtex_bm_font_set(@!n:integer;@!a:integer;@!b:integer;@!v:integer);
 procedure flashtex_bm_font_new(@!f:integer;@!w:integer); external;
 procedure flashtex_bm_font_stretched(@!f:integer;@!w:integer); external;
 procedure flashtex_bm_font_limits(@!f:integer); external;
-procedure flashtex_bm_stretch; external;
+procedure flashtex_bm_stretch(@!f:integer;@!e:integer); external;
 procedure flashtex_bm_font_named(@!f:integer;@!t:integer); external;
 procedure flashtex_bm_hyph_changed; external;
 procedure flashtex_bm_packed; external;

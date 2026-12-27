@@ -2126,7 +2126,7 @@ impl Globals {
             self.pdf_error(1053i32, 1094i32);
         }
         if self.bm_rec_on {
-            self.flashtex_bm_stretch();
+            self.flashtex_bm_stretch(f, e);
         }
         expand_font = self.get_expand_font(f, e);
         expand_font

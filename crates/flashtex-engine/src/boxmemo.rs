@@ -1122,20 +1122,17 @@ struct Entry {
     /// (lane AUDIT-MATH: a replay over waiting ones left them off the page,
     /// and `\pagetotal` after it was the normal path's of before them).
     contrib: Option<bool>,
-    /// The fonts' whole version and `font_ptr` at the call, when what the
-    /// recording did depends on the stretched fonts there were
-    /// ([`Globals::bm_stretched_at`]). pdfTeX makes one when a line first
-    /// needs its ratio (`expand_font`, from `hpack`), with no control
-    /// sequence that K3 could see: a call recorded after another paragraph
-    /// made those it needs makes none; after a restore that took them away,
-    /// the normal path makes them inside the call, and a replay would not,
-    /// so every later font would take another number (lane AUDIT-VF,
-    /// x-review on #2272).
-    ///
-    /// Any other recording holds whatever stretched fonts there are: a
-    /// letter typed in one paragraph makes or drops some, and the pictures
-    /// after it do not look at them (§29).
-    stretched: Option<(i32, i32)>,
+    /// The stretched fonts the recording's lines took, and those of its
+    /// output and of the boxes it copied, each with what it is
+    /// ([`Globals::bm_stretched_is`]): part of the key. pdfTeX makes one
+    /// when a line first needs its ratio (`expand_font`, from `hpack`), with
+    /// no control sequence that K3 could see: a call recorded after another
+    /// paragraph made those it needs makes none; after a restore that took
+    /// them away, the normal path makes them inside the call, and a replay
+    /// would not (lane AUDIT-VF, x-review on #2272). Whatever other
+    /// stretched fonts there are, the recording does not look at them (§29,
+    /// §36).
+    stretched: Vec<(i32, [i32; STRETCHED])>,
     /// Foreign box registers read for their dimensions or kind, and those
     /// moved into the output (the holes, in order): by `box_key`.
     kb: Vec<(i32, Vec<i32>)>,
@@ -1686,10 +1683,8 @@ struct Rec {
     /// that value again (`bm_note_reg`, BOX-MEMO.md §17).
     reg_pre: HashMap<u64, Vec<i32>, IntHash>,
     line_read: bool,
-    /// The call broke lines with a stretched font
-    /// (`flashtex_bm_stretch`), and the fonts' version at the call.
-    stretch: bool,
-    fonts0: i32,
+    /// The stretched fonts the call's lines took (`flashtex_bm_stretch`).
+    stretch: Vec<i32>,
     /// The call ran the page builder (`flashtex_bm_build_page`), and
     /// whether contributions waited at the call (`Entry::contrib`).
     built_page: bool,
@@ -2359,6 +2354,9 @@ fn main_version(v: i32) -> i32 {
         .get(&v)
         .unwrap_or(&v)
 }
+
+/// How many words name a stretched font ([`Globals::bm_stretched_is`]).
+const STRETCHED: usize = 8;
 
 /// The number that names font key `key` (`Globals::bm_font_key`): the same
 /// number for the same words and another for any other key, the keys
@@ -5190,12 +5188,59 @@ impl Globals {
         self.bm_font_version = next_version(self.bm_font_version, [n, a, b, v], n == -4);
     }
 
-    /// Line breaking takes a font stretched or shrunk, or makes it: the
-    /// recording holds only with the stretched fonts there are now.
+    /// Line breaking takes font `f` stretched by `e` (`expand_font`; one not
+    /// made yet ends the recording): the recording holds only with it.
     #[cold]
     #[inline(never)]
-    pub fn flashtex_bm_stretch(&mut self) {
-        self.bm_with_rec(|r| r.stretch = true);
+    pub fn flashtex_bm_stretch(&mut self, f: i32, e: i32) {
+        let mut c = self.pdf_font_elink[f as usize];
+        while c != k::null_font && self.pdf_font_expand_ratio[c as usize] != e {
+            c = self.pdf_font_elink[c as usize];
+        }
+        self.bm_with_rec(|r| {
+            if !r.stretch.contains(&c) {
+                r.stretch.push(c);
+            }
+        });
+    }
+
+    /// What stretched font `f` is (`None`: there is none of that number):
+    /// the font it is a copy of, whose own state every key holds
+    /// ([`main_version`]), the ratio, and what `auto_expand_font` and
+    /// `copy_expand_params` copied when they made it, as far as the font may
+    /// have another value by now.
+    fn bm_stretched_is(&self, f: i32) -> Option<[i32; STRETCHED]> {
+        let fu = f as usize;
+        let b = self.pdf_font_blink[fu];
+        if self.font_seq[fu] == 0 || b == k::null_font {
+            return None;
+        }
+        let p = self.param_base[fu];
+        // (the font whose tables it shares: another of the same name and
+        // size where `tfm_lookup` found the copy made)
+        let of = (self.fonts_made()).find(|&g| self.param_base[g as usize] == p);
+        let bu = b as usize;
+        let same = [
+            &self.pdf_font_lp_base,
+            &self.pdf_font_rp_base,
+            &self.pdf_font_ef_base,
+            &self.pdf_font_kn_bs_base,
+            &self.pdf_font_st_bs_base,
+            &self.pdf_font_sh_bs_base,
+            &self.pdf_font_kn_bc_base,
+            &self.pdf_font_kn_ac_base,
+        ];
+        let same = (same.iter()).fold(0, |v, a| 2 * v + (a[fu] == a[bu]) as i32);
+        Some([
+            b,
+            of.unwrap_or(-1),
+            self.pdf_font_expand_ratio[fu],
+            2 * self.pdf_font_step[fu] + self.pdf_font_auto_expand[fu] as i32,
+            self.hyphen_char[fu],
+            self.skew_char[fu],
+            self.font_params[fu],
+            same,
+        ])
     }
 
     /// `\pdffontexpand` gave font `f` its limits, step and way of
@@ -5217,20 +5262,28 @@ impl Globals {
         }
     }
 
-    /// The fonts' whole version and count at the call `rec` recorded, if
-    /// what it did, or a box it copied, or its output (`frag`), has to do
-    /// with a stretched font. (A box in a register names its fonts by
-    /// number, and only the whole version says which font a stretched
-    /// one's number is.)
+    /// The stretched fonts `rec`'s lines took, and those in a box it copied
+    /// or in its output (`frag`): `Entry::stretched`. (A box in a register
+    /// names its fonts by number.)
     fn bm_stretched_at(
         &self,
         rec: &Rec,
         frag: Option<&crate::boxfrag::Frag>,
-    ) -> Option<(i32, i32)> {
-        let is = |f: i32| self.pdf_font_blink[f as usize] != k::null_font;
-        let copied = || rec.kc.iter().map(|(_, c)| &c.0);
-        (rec.stretch || copied().chain(frag).any(|f| f.has_font(&is)))
-            .then_some((rec.fonts0, rec.start.fonts.0))
+    ) -> Vec<(i32, [i32; STRETCHED])> {
+        let fonts = RefCell::new(rec.stretch.clone());
+        let note = |f: i32| {
+            let mut v = fonts.borrow_mut();
+            if self.pdf_font_blink[f as usize] != k::null_font && !v.contains(&f) {
+                v.push(f);
+            }
+            false
+        };
+        for f in rec.kc.iter().map(|(_, c)| &c.0).chain(frag) {
+            f.has_font(&note);
+        }
+        // (one that is no stretched font now is none at a replay either)
+        let is = |f| (f, self.bm_stretched_is(f).unwrap_or([-1; STRETCHED]));
+        fonts.into_inner().into_iter().map(is).collect()
     }
 
     /// Font `f` was made (`read_font_info`, pdfTeX's `auto_expand_font`,
@@ -5623,9 +5676,7 @@ impl Globals {
                         .group
                         .is_none_or(|g| g == (self.cur_level, self.cur_group))
                     || !e.contrib.is_none_or(|w| w == contrib_waits)
-                    || !e
-                        .stretched
-                        .is_none_or(|x| x == (self.bm_font_version, self.font_ptr))
+                    || !(e.stretched.iter()).all(|(f, is)| self.bm_stretched_is(*f) == Some(*is))
                 {
                     continue;
                 }
@@ -6073,8 +6124,7 @@ impl Globals {
             gwritten: HashSet::default(),
             reg_pre: HashMap::default(),
             line_read: false,
-            stretch: false,
-            fonts0: self.bm_font_version,
+            stretch: vec![],
             job_read: false,
             names: vec![],
             names_seen: HashSet::new(),
@@ -11275,7 +11325,11 @@ impl Globals {
             r.nested = true;
             r.commanded |= e.commanded;
             r.line_read |= e.line.is_some();
-            r.stretch |= e.stretched.is_some();
+            for (f, _) in &e.stretched {
+                if !r.stretch.contains(f) {
+                    r.stretch.push(*f);
+                }
+            }
             r.job_read |= e.job.is_some();
             r.group_read |= e.group.is_some();
             r.packed |= e.last_badness.is_some();
