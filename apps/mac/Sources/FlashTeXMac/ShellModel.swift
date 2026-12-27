@@ -1003,6 +1003,7 @@ final class ShellModel {
         if engineV3Enabled { MainThreadProbe.time("model.v3TextChanged") { engineV3.textChanged(model: self, activeText: text) } } // EngineV3Session.swift: first, before the model's own work
         guard let i = documents.firstIndex(where: { $0.path == activePath }) else { return }
         guard !MainThreadProbe.time("model.compare", { documents[i].text.sameBytes(as: text) }) else { return }
+        engineV3.forgetLastPlace()
         let old = documents[i].text, base = editorRevision
         MainThreadProbe.time("model.store") { documents[i].text = text }
         MainThreadProbe.time("model.revision") { editorRevision += 1 }

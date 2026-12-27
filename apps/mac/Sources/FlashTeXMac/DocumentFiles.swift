@@ -1267,7 +1267,9 @@ extension ShellModel {
         // The project's manifest is read before the engine session hears of
         // the new project (its mode depends on it: UnicodeFonts.swift).
         engineChoicePending = true
-        replaceProject(entryText: text, named: url.lastPathComponent, sameFile: isOpenEntry(url))
+        let sameFile = isOpenEntry(url)
+        replaceProject(entryText: text, named: url.lastPathComponent, sameFile: sameFile)
+        if !sameFile { goToLastPlace(in: text, of: url) }
         documentURL = url
         savedText = text
         noteVersion(url: url, text: text) // what it was before any edit made here (VersionHistorySheet.swift)
@@ -1283,6 +1285,18 @@ extension ShellModel {
         // Now the engine opens the project (stored pages, compile).
         if engineV3Enabled, let at = engineV3OpenedAt { engineV3.projectChanged(model: self, openedAt: at) }
         return true
+    }
+
+    /// The entry just opened shows where you left it (ReadingPlaces.swift).
+    /// A jump asked for after this wins.
+    private func goToLastPlace(in text: String, of url: URL) {
+        let place = windows?.places?[url]
+        engineV3.lastPlace = place
+        guard let place else { return }
+        let caret = NSRange(location: place.caret(in: text), length: 0)
+        caretUTF16 = caret.location
+        caretLengthUTF16 = 0
+        selection = .init(path: activePath, nsRange: caret, token: 1, restores: true, passive: true)
     }
 
     /// Restores the buffer discarded by the last authorized open (undo of the

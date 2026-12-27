@@ -105,7 +105,14 @@ final class ProjectWindows {
     /// File > Open Recent. Changes only as a document opens or the menu is cleared.
     private(set) var recentDocuments: [URL] = []
 
-    init(defaults: UserDefaults? = nil, recents: RecentDocuments? = nil) { self.defaults = defaults; self.recents = recents }
+    /// Where you were in each file (ReadingPlaces.swift); nil keeps none (tests).
+    @ObservationIgnored let places: ReadingPlaces?
+
+    init(defaults: UserDefaults? = nil, recents: RecentDocuments? = nil) {
+        self.defaults = defaults
+        self.recents = recents
+        places = defaults.map { ReadingPlaces(defaults: $0) }
+    }
 
     /// A document opened, or was saved under a new name.
     func noteRecent(_ url: URL) {
@@ -302,6 +309,7 @@ final class ProjectWindows {
     /// let go. While the app quits the list is kept as it was, for the next launch.
     func closed(_ id: ProjectWindowID) {
         guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
+        if !terminating { places?.note(entries[i].model) }
         // Its host ends now and its project copy is released for a later
         // reopen (EngineV3Session.end); while quitting the next launch takes
         // the copies over anyway, and the app's exit ends the hosts.
@@ -329,6 +337,7 @@ final class ProjectWindows {
         guard !terminating else { return }
         restorableAtQuit = restorable
         terminating = true
+        for e in entries { places?.note(e.model) }
         saveRestorable()
     }
 
@@ -523,8 +532,10 @@ final class ProjectWindows {
         guard defaults != nil, tabsSave == nil, !terminating else { return }
         let timer = Timer(timeInterval: 1, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.tabsSave = nil
-                self?.saveRestorable()
+                guard let self else { return }
+                self.tabsSave = nil
+                self.saveRestorable()
+                for e in self.entries { self.places?.note(e.model) } // a crash keeps them too
             }
         }
         RunLoop.main.add(timer, forMode: .common)
