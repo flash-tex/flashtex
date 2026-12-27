@@ -2730,7 +2730,7 @@ final class CompletionPopup: NSPanel, NSTableViewDataSource, NSTableViewDelegate
         docBody.font = DS.NSFonts.secondary
         docBody.textColor = .secondaryLabelColor
         docBody.maximumNumberOfLines = 2
-        docBody.lineBreakMode = .byWordWrapping // `.byTruncatingTail` keeps a label to one line
+        docBody.lineBreakMode = .byTruncatingTail
         docBody.cell?.truncatesLastVisibleLine = true
         docBody.frame = NSRect(x: 10, y: 14, width: Self.width - 20, height: 28) // two whole lines
         docBody.autoresizingMask = [.width, .minYMargin]
@@ -2899,6 +2899,10 @@ final class CompletionPopup: NSPanel, NSTableViewDataSource, NSTableViewDelegate
         var doc = Self.documentationPane(for: s)
         if let line = Self.displayedDocumentation(for: s) { doc.body = line + (s.kind == .citation ? "\n" : " ") + doc.body } // CommandDocs (mac-syntax-highlight) or the inventory
         docTitle.stringValue = doc.title
+        // A citation's title gets two lines. The rest keep to one, which costs
+        // less to draw on every key typed through the list.
+        let wrapping: NSLineBreakMode = s.kind == .citation ? .byWordWrapping : .byTruncatingTail
+        if docBody.lineBreakMode != wrapping { docBody.lineBreakMode = wrapping }
         docBody.stringValue = doc.body
     }
 
