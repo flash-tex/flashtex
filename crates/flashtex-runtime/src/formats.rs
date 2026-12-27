@@ -41,7 +41,8 @@
 //! (macOS), `%LOCALAPPDATA%\FlashTeX\formats` (Windows) or
 //! `$XDG_CACHE_HOME/flashtex/formats` (`~/.cache/...`), all through
 //! [`cache_dir_default_root`]. The
-//! cache is off with `FLASHTEX_FORMAT_CACHE=off`.
+//! cache is off with `FLASHTEX_FORMAT_CACHE=off`. What older versions left
+//! there is removed by `crate::cachetidy`.
 
 use crate::resolver::{FileResolver, Format};
 use sha2::{Digest, Sha256};
@@ -890,6 +891,7 @@ impl FormatCache {
         self.cnf_paths = command_progname(&command)
             .map(|p| user_cnf_paths(r, p))
             .unwrap_or_default();
+        crate::cachetidy::slot_in_use(&slot);
         let (v, m) = self.validate(&slot, &engine, &command, progname, r);
         if let (Validity::Valid { refresh }, Some(m)) = (&v, &m) {
             if *refresh {
@@ -898,6 +900,7 @@ impl FormatCache {
             return Ok(slot.join(&m.fmt_file));
         }
         fs::create_dir_all(&slot).map_err(|e| io_err("create", &slot, e))?;
+        crate::cachetidy::slot_in_use(&slot);
         let lock_path = slot.join("lock");
         let lock = File::options()
             .create(true)
@@ -926,6 +929,7 @@ impl FormatCache {
         );
         let _ = lock.unlock();
         self.last.built = true;
+        crate::cachetidy::after_write(&self.dir);
         out
     }
 
