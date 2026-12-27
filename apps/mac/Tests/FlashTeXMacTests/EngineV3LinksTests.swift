@@ -208,6 +208,7 @@ final class EngineV3LinksTests: XCTestCase {
                                                          timestamp: 0, windowNumber: window.windowNumber, context: nil,
                                                          eventNumber: 0, clickCount: 1, pressure: 1))
             pages.mouseDown(with: event)
+            pages.mouseUp(with: event)
         }
         let selectionBefore = model.selection
 
