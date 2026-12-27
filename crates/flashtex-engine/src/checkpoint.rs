@@ -2799,8 +2799,14 @@ impl Globals {
     /// one size in a loop asks a few times only, so retention, which keeps
     /// these, keeps a few per file).
     pub fn note_value_read(&mut self, path: &str) {
+        // (in the body: past the `\document` this run took S₀ at, or, where
+        // it goes on from a stored page (S₁), past that page. Without the
+        // second a reopened document had no read point, and every key was
+        // compared with the old run before its page, not after it)
+        let pages = self.total_pages > 0;
+        let in_body = |l: &Layer| l.s0.is_some() || (pages && l.aux_point.is_some());
         if self.ckpt_on_segment == REQ_SEGMENT
-            && self.layer_ref().is_some_and(|l| l.s0.is_some())
+            && self.layer_ref().is_some_and(in_body)
             && system::is_user_file(path)
             && !system::is_own_output(path)
             && system::whole_reads_of(path) <= FILE_READ_POINTS

@@ -2545,6 +2545,61 @@ fn a_newer_key_does_not_stop_the_page_typed_on() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A page shipped before the page typed on, whose run has read the text
+/// typed already, is not compared with the old run's: the comparison would
+/// fail, and the page typed on would wait for it.
+#[test]
+fn no_convergence_test_before_the_page_typed_on() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("typed-first");
+    // (paragraphs of one line: the one a page ends before is read by then)
+    let doc = |typed: usize| {
+        let p = |i| format!("P{i}{} Words.\n\n", if i <= typed { "a" } else { "b" });
+        let body: String = (1..=500).map(p).collect();
+        format!("\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\begin{{document}}\n{body}\\end{{document}}\n")
+    };
+    let sub = dir.join("run");
+    let (proj, out) = project(&sub, &doc(149));
+    let pdf = Path::new(&out).join("main.pdf");
+    let compile = |inproc: &str, texts: &[String], log: &Path| {
+        let env = [
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_INPROCESS", inproc),
+            ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+        ];
+        let h = start_with(&sub, &env, log);
+        let mut c = Client::connect(&h.sock).unwrap();
+        for (id, text) in texts.iter().enumerate() {
+            let mut r = request(id as i64 + 1, &proj, &out);
+            r.incremental = true;
+            r.buffers = vec![("main.tex".into(), text.clone())];
+            c.compile(&r).unwrap();
+            let done = events(&mut c, id as i64 + 1).1;
+            assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+        }
+        c.bye().unwrap();
+        drop(h);
+        std::fs::read(&pdf).unwrap()
+    };
+    // (more keys than a page has lines, each in the next paragraph)
+    let texts: Vec<String> = [149, 149].into_iter().chain(150..=200).map(doc).collect();
+    let log = dir.join("host.err");
+    let got = compile("1", &texts, &log);
+    let notes = std::fs::read_to_string(&log).unwrap();
+    // (one comparison fails, after the page typed on: LaTeX still has its box)
+    for run in notes.split("[conv] start ") {
+        let failed: Vec<&str> = run.lines().filter(|l| l.contains(": Err(")).collect();
+        assert!(failed.len() <= 1, "{failed:#?}");
+    }
+    assert!(notes.contains("[conv] jumped at page"), "{notes}");
+    let want = compile("0", &texts[texts.len() - 1..], &dir.join("fresh.err"));
+    assert!(got == want, "the PDFs differ");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An edit saved while a compile runs, and that compile cancelled: the next
 /// compile sees the edit (`resident`'s `texts` are the files as they were
 /// before a run read them, and a cancelled run puts back the last complete
