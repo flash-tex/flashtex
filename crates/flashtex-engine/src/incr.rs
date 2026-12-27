@@ -6339,7 +6339,8 @@ impl Session {
     /// Lane REOPEN-3: a count that changes whenever a run takes S₀ again
     /// (a run from the format; the `.aux` point becoming the anchor once
     /// the `.aux` is there, as after a first open with tools; a restart in
-    /// the preamble): the stored S₀ is this session's only if it was saved
+    /// the preamble) or its key takes a file's new length (an edit that
+    /// changed the `.aux`): the stored S₀ is this session's only if it was saved
     /// since (an S₀ opened from disk is the stored one). S₁ is taken over
     /// the stored S₀, and refused over another ("the stored S0 is
     /// another").
@@ -12110,8 +12111,14 @@ impl Session {
                                 // them: S₀ persisted with the `.aux`'s old
                                 // length was refused at the next open)
                                 if let (Some(s), Some(a)) = (&mut s0, arm_now) {
-                                    if a.iter().map(|x| &x.0).eq(s.key.arm.iter().map(|x| &x.0)) {
+                                    if a != s.key.arm
+                                        && a.iter().map(|x| &x.0).eq(s.key.arm.iter().map(|x| &x.0))
+                                    {
                                         s.key.arm = a;
+                                        // (the stored S₀ has the old key: it
+                                        // is to be persisted again, or every
+                                        // S₁ after it is refused)
+                                        self.s0_taken += 1;
                                     }
                                 }
                                 self.s0 = s0;
