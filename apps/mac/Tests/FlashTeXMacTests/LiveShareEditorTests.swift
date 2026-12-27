@@ -1,6 +1,7 @@
 import AppKit
 import FlashTeXCollabCore
 import FlashTeXCollabSession
+import FlashTeXEditorCore
 import HostedWindows
 import Network
 import SwiftUI
@@ -30,6 +31,8 @@ final class LiveShareEditorTests: XCTestCase {
         var body: some View {
             SourceEditorView(text: Binding(get: { model.activeText }, set: { model.updateActiveText($0) }),
                              selection: model.selection, pendingEdit: model.pendingEdit,
+                             editorLink: model.editorLink,
+                             documentID: model.editorDocumentIdentity,
                              onCaretChange: { model.caretUTF16 = $0 },
                              onSelectionChange: { model.caretLengthUTF16 = $0.length },
                              onEditApplied: { model.editApplied($0, newText: $1) },
@@ -205,6 +208,29 @@ final class LiveShareEditorTests: XCTestCase {
         // Bob's own undo removes only " there".
         b.link.undoManager.undo()
         try await waitUntil("bob's undo converges") { self.converged(a, b, file) && a.text == "hello world" }
+    }
+
+    /// A replace across the project, in the file on screen: the other person
+    /// gets it, what they type meanwhile stays, and Undo takes back the
+    /// replace only.
+    func testAProjectEditOfTheFileOnScreenReachesTheOtherEditor() async throws {
+        let (a, b, file) = try await pair("one two one\n")
+        try await type("Bob: ", b)
+        try await waitUntil("delivery") { self.converged(a, b, file) }
+        let now = a.model.activeText
+        XCTAssertEqual(now, "Bob: one two one\n")
+        let plan = try XCTUnwrap(ProjectSearch.FileEdits.make(path: a.model.activePath, text: now, edits: [
+            .init(location: 5, length: 3, text: "ONE"), .init(location: 13, length: 3, text: "ONE"),
+        ]))
+        b.tv.setSelectedRange(NSRange(location: 0, length: 0))
+        let outcome = await a.model.applyProjectEdits([plan], actionName: "Replace All")
+        XCTAssertEqual(outcome.changed, [a.model.activePath], "\(outcome.skipped)")
+        XCTAssertEqual(b.text, now, "not delivered yet")
+        key("!", b.tv) // typed before the replace arrives
+        XCTAssertNil(a.model.pendingEdit)
+        try await waitUntil("the other editor has it") { self.converged(a, b, file) && b.text == "!Bob: ONE two ONE\n" }
+        XCTAssertTrue(a.tv.tryToPerform(Selector(("undo:")), with: nil))
+        try await waitUntil("undo converges") { self.converged(a, b, file) && b.text == "!Bob: one two one\n" }
     }
 
     /// A remote edit above the viewport keeps the text the user is looking

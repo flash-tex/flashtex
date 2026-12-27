@@ -385,7 +385,7 @@ final class AddCitationState {
                 return
             }
             guard let plan = CitationAdd.appendEdits(path: path, text: current, entry: bibtex) else { return }
-            let outcome = await model.applyProjectEdits([plan])
+            let outcome = await model.applyProjectEdits([plan], actionName: "Add Citation")
             guard outcome.changed == [path] else {
                 setStatus("Not added: " + (outcome.skipped.isEmpty ? "\(path) was not changed" : outcome.skipped.joined(separator: "; ")) + ".", problem: true)
                 return
@@ -423,7 +423,7 @@ final class AddCitationState {
         let insertion = CitationAdd.citeInsertion(key: key, in: text, caret: at.caret)
         guard let edit = insertion.edit else { return "; it is already cited where the caret is" }
         guard let plan = ProjectSearch.FileEdits.make(path: path, text: text, edits: [edit]) else { return "" }
-        let outcome = await model.applyProjectEdits([plan])
+        let outcome = await model.applyProjectEdits([plan], actionName: "Add Citation")
         guard outcome.changed == [path] else {
             return "; the citation was not inserted (" + (outcome.skipped.isEmpty ? "\(path) was not changed" : outcome.skipped.joined(separator: "; ")) + ")"
         }
