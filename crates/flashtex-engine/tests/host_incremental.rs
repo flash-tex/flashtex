@@ -11867,12 +11867,11 @@ fn an_attend_during_the_idle_save_is_prepared_and_the_save_goes_on() {
         if !key {
             assert!(o.done.int_field("s1_pages").is_some(), "{what}: {}", o.done);
         }
-        let (p2, o2) = snapshot(&base, &proj, &out, "r");
+        // (a folder of its own for each case: a running host does not find
+        // the files of a folder removed and made again)
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("r{part}{key}"));
         let w = format!("{what}, reopened");
         compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", &w);
-        for d in [p2, o2] {
-            let _ = std::fs::remove_dir_all(d);
-        }
         let _ = c.bye();
     }
     let _ = std::fs::remove_dir_all(&base);
