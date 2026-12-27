@@ -40,6 +40,11 @@
 //! waits MS, as the app does between the user's click and the first key. A
 //! host without `attend-v1` is only waited for.
 //!
+//! `--visible N` gives the page N after the edited one (N < 0: before it) as
+//! the `viewport`: the app sends the topmost page that shows, even a sliver
+//! of it, which is the one before when the line is near a page's top, and any
+//! other when the preview was scrolled.
+//!
 //! `--interval-ms MS` types on a clock instead (keystroke k sent at k * MS,
 //! whatever the host is doing, as a user types; with `--kind letter`, two
 //! letters typed and deleted in turn, `--keys` a multiple of 4, so that no
@@ -56,6 +61,13 @@
 //! typist faster than the host, on any machine: `by` tells whether each
 //! keystroke was painted by its own compile (lane inf-speed, 2026-12-26: at a
 //! cold place of Infinite Descent, 39 of 40 keys 120 ms apart were not).
+//!
+//! `--burst --stop-rejoined LOG` stops compiles at the moment that made the
+//! app stall at a place for good (lane inf-speed, 2026-12-26): from the fifth
+//! keystroke on, each is sent when the compile before has just rejoined the
+//! old run and is not done, which the host's own trace says (LOG: its stderr,
+//! run with `FLASHTEX_INCR_DEBUG=1`). A compile that never rejoins is waited
+//! for.
 //!
 //! `--external-tools auto` (a trusted project, as the app sends it: spec
 //! §6.4) lets the host run makeindex, bibtex and biber; every compile then
@@ -77,7 +89,9 @@
 //! becomes a line break and back: tools/incr-bench/edits.py's `newline`; the
 //! output is the same, every later input line moves), `split` (that space
 //! becomes a blank line, edits.py's `split`, and the next keystroke turns the
-//! blank line back into the space, edits.py's `join` of that break) or
+//! blank line back into the space, edits.py's `join` of that break), `words`
+//! (words of a sentence typed after that plain word, one letter a keystroke,
+//! nothing taken back: what a person types, so lines and pages move) or
 //! `preamble` (a `\newcommand` line after the `\documentclass` line: S₀
 //! changes, a full run from the format; page 1 is the watched page and the
 //! viewport). `newline` and `split` take the first plain word from the
@@ -301,7 +315,7 @@ fn main() {
     };
     let (Some(socket), Some(root), Some(main)) = (arg("--socket"), arg("--root"), arg("--main"))
     else {
-        eprintln!("usage: dl3-keys --socket PATH --root DIR --main FILE [--output-dir DIR] [--keys N] [--at FRACTION] [--gap-ms MS] [--edit FILE] [--page INDEX [--line N]] [--where start|middle|end] [--kind letter|sentence|newline|split|preamble | --sentence] [--overlap | --interval-ms MS] [--tour N] [--attend MS] [--no-viewport] [--includeonly NAME,...] [--external-tools auto|off]");
+        eprintln!("usage: dl3-keys --socket PATH --root DIR --main FILE [--output-dir DIR] [--keys N] [--at FRACTION] [--gap-ms MS] [--edit FILE] [--page INDEX [--line N]] [--where start|middle|end] [--kind letter|sentence|newline|split|preamble | --sentence] [--overlap | --interval-ms MS] [--tour N] [--attend MS] [--no-viewport | --visible N] [--includeonly NAME,...] [--external-tools auto|off]");
         std::process::exit(2);
     };
     let tour = arg("--tour").and_then(|v| v.parse::<usize>().ok());
@@ -546,6 +560,12 @@ fn main() {
             "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor ".into(),
             page,
         ),
+        "words" => (
+            (offset + space_after(pos()) + 1) as u64,
+            String::new(),
+            WORDS.into(),
+            page,
+        ),
         "newline" => (
             (offset + space_after(pos())) as u64,
             " ".into(),
@@ -589,6 +609,8 @@ fn main() {
     // the right text, but the key reads as not painted by its own compile
     // (lane TYPING-50MS). A user's keys rarely undo each other so.
     let burst = a.iter().any(|x| x == "--burst");
+    // `--stop-rejoined LOG` (with `--burst`): see `Rejoined`.
+    let rejoined_log = arg("--stop-rejoined");
     let cycle4 = kind == "letter" && (burst || arg("--interval-ms").is_some());
     if cycle4 && !keys.is_multiple_of(4) {
         eprintln!("dl3-keys: --interval-ms and --burst with --kind letter type 4 keys a cycle: --keys {keys} is not a multiple of 4");
@@ -607,6 +629,15 @@ fn main() {
                 offset: off,
                 delete,
                 insert: insert.into(),
+            };
+        }
+        if kind == "words" {
+            let i = k % WORDS.len();
+            return Edit {
+                path: efile.clone(),
+                offset: at_byte + k as u64,
+                delete: 0,
+                insert: WORDS[i..=i].into(),
             };
         }
         let (from, to) = if k.is_multiple_of(2) {
@@ -646,7 +677,15 @@ fn main() {
     }
     // `--no-viewport`: no `viewport` in the COMPILE (as the app sends it
     // while page 1 is on screen).
-    let viewport = !a.iter().any(|x| x == "--no-viewport");
+    let visible = arg("--visible").map_or(0, |v| {
+        v.parse::<i64>().unwrap_or_else(|_| {
+            eprintln!("dl3-keys: --visible {v} is not a number of pages");
+            std::process::exit(2)
+        })
+    });
+    let last = (held.count as i64 - 1).max(0);
+    let viewport = (!a.iter().any(|x| x == "--no-viewport"))
+        .then(|| (page as i64 + visible).clamp(0, last) as u32);
     let mut cancelled = 0;
     // (overlap) DONEs still to come for keystrokes already answered
     let mut owed: Vec<i64> = vec![];
@@ -661,7 +700,7 @@ fn main() {
         let reqs: Vec<CompileRequest> = (0..keys)
             .map(|k| {
                 let mut r = req(id + 1 + k as i64);
-                r.viewport = viewport.then_some(page);
+                r.viewport = viewport;
                 r.edits = vec![edit(k)];
                 r
             })
@@ -677,12 +716,24 @@ fn main() {
         // (`--burst`: the keystroke before brought a page, or is done)
         let (go, came) = std::sync::mpsc::channel::<()>();
         let mut gone = first_id - 1;
+        let done_id = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let done_seen = done_id.clone();
+        let mut rejoined = rejoined_log.clone().map(|p| Rejoined::open(&p));
         let typist = std::thread::spawn(move || {
             clock_thread();
             for (k, r) in reqs.iter().enumerate() {
                 let due = if burst {
                     if k > 0 {
                         let _ = came.recv();
+                    }
+                    if let Some(r) = rejoined.as_mut() {
+                        if k > REJOIN_FROM {
+                            r.wait(|| {
+                                done_seen.load(std::sync::atomic::Ordering::Acquire)
+                                    >= first_id + k as i64 - 1
+                            });
+                        }
+                        r.skip();
                     }
                     Instant::now()
                 } else {
@@ -772,6 +823,10 @@ fn main() {
                     }
                 }
                 Event::Done(d) => {
+                    done_id.fetch_max(
+                        d.int_field("id").unwrap_or(0),
+                        std::sync::atomic::Ordering::Release,
+                    );
                     println!("{}", Json::Obj(vec![("done".into(), d.clone())]));
                     if d.str_field("status") == Some("cancelled") {
                         cancelled += 1;
@@ -824,7 +879,7 @@ fn main() {
         if overlap {
             id += 1;
             let mut r = req(id);
-            r.viewport = viewport.then_some(page);
+            r.viewport = viewport;
             r.edits = vec![edit(k)];
             let t0 = Instant::now();
             c.compile(&r).expect("send COMPILE");
@@ -891,7 +946,7 @@ fn main() {
         }
         id += 1;
         let mut r = req(id);
-        r.viewport = viewport.then_some(page);
+        r.viewport = viewport;
         r.edits = vec![edit(k)];
         let res = compile(&mut c, &mut held, &r, Some(page));
         let n = |v: Option<f64>| v.map(Json::Num).unwrap_or(Json::Null);
@@ -1149,6 +1204,49 @@ fn clock_thread() {
             setpriority(PRIO_DARWIN_PROCESS, 0, 0);
             setpriority(PRIO_DARWIN_THREAD, 0, 0);
             pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+        }
+    }
+}
+
+/// What `--kind words` types (one byte a letter).
+const WORDS: &str =
+    "we note that this also holds for every other case in the same way because the sum is finite ";
+
+/// `--stop-rejoined`: the keystrokes up to this one come as `--burst` sends
+/// them, so that no compile at the place has finished before the first is
+/// stopped after it rejoined.
+const REJOIN_FROM: usize = 3;
+
+/// The host's trace, read as it grows, for the line it prints when a compile
+/// has rejoined the old run and only its end is left.
+struct Rejoined(std::fs::File);
+
+impl Rejoined {
+    fn open(path: &str) -> Self {
+        let f = std::fs::File::open(path).unwrap_or_else(|e| {
+            eprintln!("dl3-keys: --stop-rejoined {path}: {e}");
+            std::process::exit(2)
+        });
+        let mut r = Rejoined(f);
+        r.skip();
+        r
+    }
+
+    /// Forget what is written so far.
+    fn skip(&mut self) {
+        let _ = std::io::Seek::seek(&mut self.0, std::io::SeekFrom::End(0));
+    }
+
+    /// Until the line comes, or `done`.
+    fn wait(&mut self, done: impl Fn() -> bool) {
+        let mut seen = Vec::new();
+        loop {
+            let last = done(); // (then what is written is all there is)
+            let _ = std::io::Read::read_to_end(&mut self.0, &mut seen);
+            if last || String::from_utf8_lossy(&seen).contains("[incr] the end re-runs from") {
+                return;
+            }
+            std::thread::sleep(Duration::from_micros(300));
         }
     }
 }

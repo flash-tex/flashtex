@@ -29,7 +29,7 @@ extension AccessibilityCommand {
              .restoreDiscardedBuffer:
             return .notAtCaret
         case .editorPreferences, .checkForUpdates,
-             .openLaTeXFile, .newProject, .newWindow, .newFile, .moveFile, .projectFonts, .save, .saveAs, .close, .showInFinder,
+             .openLaTeXFile, .newProject, .newWindow, .newFile, .renameFile, .moveFile, .projectFonts, .save, .saveAs, .close, .showInFinder,
              .compile, .stopCompile,
              .exportPDF, .exportAccessiblePDF, .exportWebPage, .printDocument, .printSource, .compareWith, .versionHistory,
              .checkBeforeSubmitting, .packageForSubmission,

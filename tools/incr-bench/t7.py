@@ -53,6 +53,29 @@ runs two phases at each site and nothing else:
   letter@SITE                               letter@middle's edit at the site, each key after DONE
   typing@50ms@SITE                          typing@50ms's at the site: keys 50 ms apart, on a clock
 
+or, at a site that names its rows (realdocs.json `kinds`):
+
+  stop@SITE                                 words typed at a place nothing was typed near before: the
+                                            first four keys each as soon as the one before brought a
+                                            page, each later one when the compile before has just
+                                            rejoined the old run (dl3-keys --stop-rejoined). The app
+                                            stuck there (lane inf-speed, 2026-12-26: the owner's keys
+                                            at Infinite Descent's discrete-random-variables, line 537):
+                                            the run so stopped was kept without a restart point near
+                                            the place, and every later key began at the chapter's
+                                            start, about 30 pages and 1.3 s each. No compile after the
+                                            first may re-typeset more than STRAY_PAGES pages. No clock is
+                                            gated
+  words@burst@SITE                          words typed, every key as soon as the one before brought a
+                                            page: a key always waits. Judged as stop@, and no compile
+                                            after the first may typeset more than PAST_EDIT pages past
+                                            the edited one (lane inf-speed, 2026-12-26: a host that went
+                                            on for four gave 7 of 24 keys 50 ms apart a page of their
+                                            own at functions, line 317)
+  words@burst-1@SITE, words@burst+3@SITE    the same with another page visible than the edited one: the
+                                            one before (what the app sends when it shows above a line
+                                            near a page's top) and three on (the preview scrolled)
+
 Their target is DESIGN.md §1.2's for the slowest supported Mac (owner, 2026-10-06): key -> preview
 commit <= 20 ms p95 for keys 50 ms apart on 1,000-page documents and on Infinite Descent x2
 (realdocs.json `target_ms`), here to the edited page's PAGE frame. A row passes only when the
@@ -167,8 +190,15 @@ PREAMBLE = ('preamble', ['--kind', 'preamble', '--at', '0.5'])
 # a real document's phases, by kind (realdocs.json; `--phases` names these): at each of its sites
 REAL_KINDS = [('letter@site', ['--kind', 'letter']), ('typing@50ms@site', ['--kind', 'letter', '--interval-ms', '50']),
               ('typing@150ms@site', ['--kind', 'letter', '--interval-ms', '150'])]
+HOST_STDERR = '{host stderr}'  # dl3-keys --stop-rejoined's LOG, known when the host runs
+# at a site that names them (`kinds`), in place of REAL_KINDS
+TYPED_KINDS = [('stop@site', ['--kind', 'words', '--burst', '--stop-rejoined', HOST_STDERR]),
+               ('words@burst@site', ['--kind', 'words', '--burst'])]
+TYPED_KINDS += [(f'words@burst{n:+d}@site', TYPED_KINDS[1][1] + ['--visible', str(n)]) for n in (-1, 3)]
+STOP_KEYS, STRAY_PAGES = 8, 10
+WORDS_KEYS, PAST_EDIT = 12, 1
 PHASE_NAMES = (['open'] + [p for p, _ in BODY_PHASES] + [p for p, _ in TYPING_PHASES] + [PREAMBLE[0], 'reopen']
-               + [k for k, _ in REAL_KINDS])
+               + [k for k, _ in REAL_KINDS + TYPED_KINDS])
 REAL_SPEC = os.path.join(S, 'realdocs.json')
 REAL = json.load(open(REAL_SPEC)) if os.path.exists(REAL_SPEC) else dict(target_ms=20.0, docs={})
 # §1.2: the host's share of the edit gate (decision 1), the preamble row
@@ -334,12 +364,12 @@ def rss_of(pid):
 class Host:
     """flashtex-host --socket, our own child; stopped by its handle (never by name)."""
 
-    def __init__(self, eng, sock, s0, log, extra):
+    def __init__(self, eng, sock, s0, log, extra, more_env={}):
         if os.path.exists(sock):
             os.unlink(sock)
         env = dict(os.environ, FLASHTEX_POOL=f'{eng}/pdftex.pool',
                    FLASHTEX_FORMATS=os.path.join(os.path.dirname(eng), 'fmt-' + os.path.basename(eng)),
-                   SOURCE_DATE_EPOCH='0', FORCE_SOURCE_DATE='1')
+                   SOURCE_DATE_EPOCH='0', FORCE_SOURCE_DATE='1', **more_env)
         self.sock = sock
         self.lines = queue.Queue()
         self.saved = 0
@@ -412,7 +442,7 @@ class Host:
 def keys(eng, sock, work, args, out, timeout):
     """One dl3-keys connection; its JSON lines."""
     cmd = [f'{S}/to.sh', str(timeout), f'{eng}/dl3-keys', '--socket', sock, '--root', work, '--main', 'main.tex',
-           '--output-dir', f'{work}/out'] + args
+           '--output-dir', out_dir(work)] + args
     p = subprocess.run(cmd, capture_output=True, text=True)
     with open(out, 'a') as f:
         f.write(p.stdout)
@@ -433,6 +463,12 @@ def body_line(text, frac, given=None):
         i = prose[min(len(prose) - 1, int(len(prose) * frac))]
     off = sum(len(l) + 1 for l in lines[:i])
     return off + lines[i].index(' ', len(lines[i]) - len(lines[i].lstrip(' '))) + 3
+
+
+def out_dir(work):
+    """The output folder: beside the project for a real document, as the app has it (EngineV3Mirror: src, out);
+    a host may treat a second pass differently when it is inside (#3190: given up inside, kept beside)."""
+    return f'{work}-out' if os.path.basename(work) in REAL['docs'] else f'{work}/out'
 
 
 def edit_lines(doc_dir):
@@ -457,7 +493,7 @@ def located(args, lines):
 
 def is_typing(name):
     """A continuous-typing phase (typing@Nms, and a real document's typing@50ms@SITE)."""
-    return name.startswith('typing@')
+    return name.startswith(('typing@', 'stop@', 'words@'))
 
 
 def real_phases(doc, sites=None):
@@ -473,7 +509,8 @@ def real_phases(doc, sites=None):
         # as the app compiles a trusted project: makeindex, bibtex, biber run, and each compile lasts
         # until their follow-ups settle (without them infdesc-x2 has no index: 1,140 pages, not 1,152)
         where += ['--external-tools', 'auto']
-        for kind, args in REAL_KINDS:
+        kinds = [k for k in TYPED_KINDS if k[0].split('@')[0] in s['kinds']] if 'kinds' in s else REAL_KINDS
+        for kind, args in kinds:
             out.append((kind.replace('@site', '@' + site), args + where, kind))
     return out
 
@@ -487,6 +524,13 @@ def phase_order(order, i, seed):
     elif order == 'shuffle':
         random.Random(seed + i).shuffle(ph)
     return ph + TYPING_PHASES + [PREAMBLE]
+
+
+def need_pdf(doc, host):
+    """A first compile that a fatal error stopped leaves no PDF: every number after it is about less than the document."""
+    if not (host.get('pdf') and os.path.isfile(host['pdf'])):
+        raise RuntimeError(f"{doc}: the first compile left no PDF ({host.get('status')}, exit {host.get('exit_code')}, "
+                           f"{host.get('pages')} pages; see {host.get('log')})")
 
 
 def run_doc(a, eng, doc, out, i):
@@ -507,8 +551,14 @@ def run_phases(a, eng, doc, out, i, res):
     sock = f'{IB}/t7-work/{doc}.sock'
     shutil.rmtree(work, ignore_errors=True)
     shutil.rmtree(s0, ignore_errors=True)
-    os.makedirs(f'{work}/out')
-    docspec.copy(IB, doc, work)
+    shutil.rmtree(out_dir(work), ignore_errors=True)
+    if doc in REAL['docs']:
+        docspec.copy_as_app(IB, doc, work, out_dir(work),
+                            {s.get('edit', 'main.tex') for n, s in REAL['docs'][doc]['sites'].items()
+                             if not getattr(a, 'sites', None) or n in a.sites})
+    else:
+        os.makedirs(out_dir(work))
+        docspec.copy(IB, doc, work)
     edit = docspec.edit_args(IB, doc)
     log = f'{out}/raw/{doc}.host-stderr'
     hostargs = a.host_args.split()
@@ -522,7 +572,8 @@ def run_phases(a, eng, doc, out, i, res):
                            gate=getattr(a, 'gate', 'wall'), pr_gate=REAL.get('pr_gate', {}))
     else:
         phases = [(n, x, n) for n, x in phase_order(a.order, i, a.seed)]
-    h = Host(eng, sock, s0, log, hostargs)
+    # (the engine's trace, which tells dl3-keys when a compile has rejoined)
+    h = Host(eng, sock, s0, log, hostargs, dict(FLASHTEX_INCR_DEBUG='1') if 'stop@site' in a.phases else {})
     res['host_startup'], res['host_ready_ms'] = h.startup, round(h.ready_ms, 1)
     rss = []
     try:
@@ -530,17 +581,19 @@ def run_phases(a, eng, doc, out, i, res):
             if kind not in a.phases:
                 continue
             res['order'].append(name)
-            n = a.preamble if name == 'preamble' else a.typing_keys if is_typing(name) else a.keys
+            n = STOP_KEYS if name.startswith('stop@') else WORDS_KEYS if name.startswith('words@') else a.preamble if name == 'preamble' else a.typing_keys if is_typing(name) else a.keys
             l0 = load1()
             t = time.time()
             # (a preamble edit goes into the main file; the others into a book's chapter)
-            recs, err = keys(eng, sock, work, located(args, lines) + (edit if name != 'preamble' and '--edit' not in args else []) +
+            recs, err = keys(eng, sock, work, located([log if x == HOST_STDERR else x for x in args], lines) + (edit if name != 'preamble' and '--edit' not in args else []) +
                              ['--keys', str(n), '--gap-ms', str(a.gap_ms)],
                              f'{out}/raw/{doc}-{name}.jsonl', a.timeout)
             opens = [r for r in recs if 'open' in r]
             if 'open_ms' not in res and opens:
                 res['open_ms'] = round(opens[0]['done_ms'], 1)
                 res['pages'] = opens[-1]['host'].get('pages')
+                if real:
+                    need_pdf(doc, opens[0]['host'])
             res['phases'][name] = dict(keys=[r for r in recs if 'key' in r], where=err, load=[l0, load1()],
                                        wall_s=round(time.time() - t, 1))
             if is_typing(name):
@@ -661,10 +714,26 @@ def typing_row(d, name, ph):
              if isinstance((x.get('stages') or {}).get('queue'), (int, float))]
     return dict(doc=d['doc'], edit=name, metric='edited page (host share), typing', target=target_of(d),
                 gated=True, n=n, **real_fields(d), missing=n - len(lat), ms=stats(lat), not_own=len(ks) - own,
-                sent_late=late,
+                sent_late=late, **typed_fields(d, name, ph, dones, first),
                 queue=stats(queue), off_cpu=stats([x for x in map(off_cpu, painters) if x is not None]),
                 cancelled=sum(1 for x in dones if x.get('status') == 'cancelled'),
                 load=ph['load'], pages=d.get('pages'), rss=d.get('rss_peak'))
+
+
+def typed_fields(d, name, ph, dones, first):
+    """stop@SITE and words@burst@SITE: the pages each compile after the first re-typeset (the first may find
+    the place cold); for stop@, how many compiles were stopped after they had
+    rejoined the old run; for words@burst@, how many pages each one the next key stopped had typeset past the
+    edited page (that key was sent as soon as the compile brought a page). A row is for its last count."""
+    if not name.startswith(('stop@', 'words@')):
+        return {}
+    later = [x for x in dones if x.get('id') != first and x.get('rerun_pages') is not None]
+    stopped = [x for x in later if x.get('status') == 'cancelled']
+    out = dict(after_first=[x['rerun_pages'] for x in later])
+    if name.startswith('stop@'):
+        return dict(out, stopped_rejoined=sum(1 for x in stopped if x.get('converged_at') is not None))
+    page = ph['summary']['edited_page']  # (0-based; `restart_page` counts the pages before the restart point)
+    return dict(out, past_edit=[max(0, x['restart_page'] + x['typeset_pages'] - page - 1) for x in stopped])
 
 
 def real_fields(d, hosts=()):
@@ -757,6 +826,20 @@ def verdict(rows, baseline):
             why.append(f"{r['missing']} of {r['n']} without the watched page")
         if not r['n']:
             why.append('no samples')
+        if 'after_first' in r:
+            strays = [p for p in r['after_first'] if p > STRAY_PAGES]
+            said = f"{len(strays)} of {len(r['after_first'])} compiles after the first re-typeset over {STRAY_PAGES} pages ({strays})"
+            if strays:
+                why.append(said + ': typing here goes back, or never rejoins the old run')
+            if r.get('stopped_rejoined') == 0:
+                why.append('no compile was stopped after it had rejoined the old run: the row tested nothing')
+        if 'past_edit' in r:
+            over = [p for p in r['past_edit'] if p > PAST_EDIT]
+            if over:
+                why.append(f"{len(over)} of {len(r['past_edit'])} compiles went on over {PAST_EDIT} page past the edited one ({over}) "
+                           'while a key waited')
+            if not r['past_edit']:
+                why.append('no compile was stopped by the next key: the row tested nothing')
         name, val = gated_stat(r['ms'])
         r['stat'] = name
         hosted = r.get('real') and r.get('gate') in ('hosted', 'counted')
@@ -781,7 +864,7 @@ def verdict(rows, baseline):
                 elif ins > g['to_edited_instr_m_max']:
                     why.append(f"up to {ins:.0f} M instructions from the compile's start to the edited page "
                                f"> {g['to_edited_instr_m_max']} M")
-        elif val is not None and r['target'] is not None and val > r['target']:
+        elif 'after_first' not in r and val is not None and r['target'] is not None and val > r['target']:
             why.append(f"{name} {val:.1f} ms > {r['target']:.0f} ms")
         # (the hosted profile gates only what load does not move: whether a key 150 ms after the
         # last is painted by its own compile depends on the machine's speed and load; on an M5 Pro
@@ -792,8 +875,8 @@ def verdict(rows, baseline):
         if r.get('sent_late'):
             typing_why.append(f"{r['sent_late']} of {r['n']} keystrokes sent over {LATE_MS} ms late by the client "
                               "(its clock, not the host: a harness fault)")
-        if hosted and typing_why:
-            r['warning'] = '; '.join(typing_why) + ' (wall clock: reported, not gated)'
+        if (hosted or 'after_first' in r) and typing_why:
+            r['warning'] = '; '.join(filter(None, [r.get('warning'), '; '.join(typing_why) + ' (wall clock: reported, not gated)']))
         else:
             why += typing_why
         if r.get('stale_unmarked'):
@@ -895,7 +978,7 @@ def main():
     ap.add_argument('--engine', default='t7')
     ap.add_argument('--build', action='store_true', help='cargo build --release, mkeng.sh, mkdocs.py')
     ap.add_argument('--docs')
-    ap.add_argument('--phases', help='comma list of ' + ','.join(PHASE_NAMES) + '; default all')
+    ap.add_argument('--phases', help='comma list of ' + ','.join(PHASE_NAMES) + '; default all but stop@site, whose trace costs the other rows time')
     ap.add_argument('--keys', type=int, help='keystrokes per in-body phase, forced even (default 20)')
     ap.add_argument('--typing-keys', type=int, help='keystrokes per typing@ phase, forced to a multiple of 4 (default 40)')
     ap.add_argument('--preamble', type=int, help='preamble edits, forced even (default 14)')
@@ -942,7 +1025,7 @@ def main():
     os.makedirs(f'{out}/raw', exist_ok=True)
     error = None
     a.open_named = a.phases is not None and 'open' in [p.strip() for p in a.phases.split(',')]
-    a.phases = PHASE_NAMES if a.phases is None else [p.strip() for p in a.phases.split(',') if p.strip()]
+    a.phases = [p for p in PHASE_NAMES if p != 'stop@site'] if a.phases is None else [p.strip() for p in a.phases.split(',') if p.strip()]
     a.sites = [x.strip() for x in a.sites.split(',') if x.strip()] if a.sites else None
     bad = [p for p in a.phases if p not in PHASE_NAMES]
     if bad or not a.phases:

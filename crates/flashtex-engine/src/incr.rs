@@ -6742,8 +6742,12 @@ impl Session {
         if !rep.paused && crate::pdftex::take_garbage_read() {
             return self.garbage_redo(t0, stop_at);
         }
-        // (a ladder: its fills now, the pages before its last rung)
-        if ladder && !rep.paused {
+        // The passes after it, as `compile` runs them: a document closed in
+        // the middle of a run left a `.toc` or `.aux` this run read and
+        // wrote again (lane reopen-fix; a run stopped at its viewport has
+        // them from `finish`). And a ladder's fills, the pages before its
+        // last rung.
+        if !rep.paused {
             rep.passes = 1;
             rep.pass_modes.push(rep.mode.clone());
             self.more_passes(t0, &mut rep)?;
@@ -8233,14 +8237,15 @@ impl Session {
                 // and going on, it reaches the edit only after every page
                 // before it: for a user's edit it is abandoned instead,
                 // for a provisional pass at the edit (`set_on_provisional`)
-                // A key's run far before the edit is, too: the first pass
-                // then starts beside the edit, and the change that run was
-                // for waits for the next one (`hold_back`).
-                Some(false)
+                // A key's run far before the edit is, too, whatever else it
+                // lacks (kept, it would be all there is of the document):
+                // the first pass then starts beside the edit, and the change
+                // that run was for waits for the next one (`hold_back`).
+                Some(read)
                     if user
                         && self.on_provisional.is_some()
                         && self.can_abandon()
-                        && (!self.pass_user || self.far_before_focus()) =>
+                        && (!read && !self.pass_user || self.far_before_focus()) =>
                 {
                     paused_how = self.abandon_paused(true)?;
                     abandoning = true;
