@@ -655,6 +655,11 @@ How a draw call is recorded and replayed:
 
     `\unhbox` and `\unvbox` of a box the call made around the hole still replay: they move the
     hole node and don't read it.
+
+    So does `\wd`, `\ht` or `\dp` assigned to such a box (2026-12-26): it changes the box around
+    the hole, which the recorded output holds as it is at the end of the call. Assigned to the hole
+    itself, it is refused. pgf's `\pgfsys@hboxsynced` gives the box around every node's text no size,
+    so before this no framed.sty frame drawn with a TikZ node replayed.
 - **The rest of the outer list is untouched.** These are also recorded and replayed: `space_factor`
   (box_end sets it to 1000), the voided register, and the mode (unchanged).
 - **The page builder never runs.** In restricted horizontal mode it cannot.

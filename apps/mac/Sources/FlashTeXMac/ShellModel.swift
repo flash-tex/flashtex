@@ -50,6 +50,7 @@ final class ShellModel {
     }
     /// Which open document is which, for the editor's undo history (EditorDocuments.swift).
     @ObservationIgnored var editorDocumentIDs = EditorDocumentIDs()
+    @ObservationIgnored let editorLink = EditorLink() // EditorDocuments.swift
     /// Bumped by every document switch and every `openAndSwitch` request, so a
     /// slow open only switches if nothing navigated after it was requested.
     @ObservationIgnored var navigationToken = 0
@@ -223,6 +224,10 @@ final class ShellModel {
     var pendingEdit: PendingEdit? {
         didSet {
             guard let edit = pendingEdit else { return }
+            if let old = oldValue, old.token != edit.token, editorLink.editor?.appliedEditToken != old.token {
+                // The editor never saw it. Next turn: the refusal can post an edit itself.
+                DispatchQueue.main.async { [weak self] in self?.editRefused(old, reason: "another edit was made before it was applied") }
+            }
             if edit.document == nil, let id = openDocumentID(edit.path) { pendingEdit?.document = id }
             if edit.showsEditor { revealEditor() } // EditorVisibility.swift
         }
@@ -1393,8 +1398,8 @@ final class ShellModel {
             // is the path a refused capture insertion takes. navigationNote
             // alone only reaches the status bar, which is behind the modal
             // review sheet — the refusal looked like a dead Insert button.
-            navigationNote = "Edit not applied: \(reason)."
-            captureNote = "Nothing was inserted: \(reason)."
+            navigationNote = "Edit not applied to \(edit.path): \(reason)."
+            captureNote = "Nothing was inserted in \(edit.path): \(reason)."
             return
         }
         let id = refund.proposal.captureId

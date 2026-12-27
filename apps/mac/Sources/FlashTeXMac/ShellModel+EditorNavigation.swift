@@ -229,8 +229,8 @@ extension ShellModel {
             return
         }
         let label = "Rename \(plan.symbol.displayName) to \(plan.newName)"
-        var applied = 0
-        var changed: [String] = []
+        var applied = 0, occurrences = 0
+        var changed: [String] = [], refused: [String] = []
         for doc in plan.documents {
             if !documents.contains(where: { $0.path == doc.path }) {
                 // A file of the include tree that was not open: it opens as
@@ -238,26 +238,23 @@ extension ShellModel {
                 // edit) only if the file still holds the text planned on.
                 _ = await project.openDocument(doc.path, role: .included(from: project.entryPath))
             }
-            guard let i = documents.firstIndex(where: { $0.path == doc.path }) else { continue }
+            guard let i = documents.firstIndex(where: { $0.path == doc.path }) else { refused.append("\(doc.path) (could not be opened)"); continue }
             // Opening a file suspends: any buffer may have changed meanwhile.
             guard let planned = plan.texts[doc.path], documents[i].text.sameBytes(as: planned) else { changed.append(doc.path); continue }
-            let text = documents[i].text as NSString
-            if doc.path == activePath {
-                guard let g = doc.grouped(in: text), pendingEdit == nil else { continue }
-                // The caret stays where it was, moved by the renames before it
-                // (#2726: the edit's whole span was left selected).
-                pendingEdit = .init(path: activePath, nsRange: g.range, text: g.text, token: nextEditToken(), revision: editorRevision,
-                                    caretAfter: doc.caretAfter(caretUTF16))
-                applied += 1
-            } else if let new = doc.applied(to: text) {
-                documents[i].text = new // an open non-active buffer (the next compile sends it)
-                scheduleAutosave() // `updateActiveText` does this for the active buffer only
-                applied += 1
-            }
+            // The caret stays where it was, moved by the renames before it
+            // (#2726: the edit's whole span was left selected).
+            guard let edits = ProjectSearch.FileEdits.make(path: doc.path, text: documents[i].text, edits: doc.ranges.map {
+                .init(location: $0.location, length: $0.length, text: doc.replacement)
+            }) else { refused.append("\(doc.path) (the places to change could not be worked out)"); continue }
+            if let why = editOpenDocument(edits, actionName: "Rename Symbol") { refused.append("\(doc.path) (\(why))"); continue }
+            if doc.path == activePath { revealEditor() } // EditorVisibility.swift: an edit the user confirmed shows its text
+            applied += 1
+            occurrences += doc.ranges.count
         }
-        let skipped = changed.isEmpty ? "" : " Not renamed in \(changed.joined(separator: ", ")): changed since the plan; plan again."
-        editorNavigation.renameStatus = "\(label): \(applied) of \(plan.documents.count) buffer\(plan.documents.count == 1 ? "" : "s") applied (⌘Z undoes the active document's edit).\(skipped)"
-        editorNavigation.renamesApplied.append("\(label): \(plan.count)")
+        let skipped = (changed.isEmpty ? "" : " Not renamed in \(changed.joined(separator: ", ")): changed since the plan; plan again.")
+            + (refused.isEmpty ? "" : " Not renamed in \(refused.joined(separator: ", ")).")
+        editorNavigation.renameStatus = "\(label): \(applied) of \(plan.documents.count) buffer\(plan.documents.count == 1 ? "" : "s") applied (⌘Z undoes it in each document).\(skipped)"
+        if occurrences > 0 { editorNavigation.renamesApplied.append("\(label): \(occurrences)") }
         editorNavigation.renamePlan = nil
         editorNavigation.renameShown = false
         navigationNote = editorNavigation.renameStatus

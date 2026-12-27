@@ -10,11 +10,9 @@ import FlashTeXProtocol
 /// (`ProjectSearch.FileEdits`, built on the exact text they searched) and
 /// apply here, by the routes the app already has.
 ///
-/// - The active document: one grouped pending edit (one ⌘Z), the caret kept
-///   where it was — exactly as Rename Symbol applies a rename.
-/// - Another open document: its buffer replaced (as Rename Symbol), saved by
-///   autosave; the editor registers one undo step when the tab is shown, and
-///   Live Share's reconcile sends the change to the session.
+/// - An open document, shown or not: `editOpenDocument` (EditorDocuments.swift),
+///   one ⌘Z in that document, no tab switch, saved by autosave. Live Share's
+///   reconcile sends the change of a hidden one to the session.
 /// - A file that is not open: rewritten on disk (atomically) after reading it
 ///   again, as Move File rewrites references in closed files (ProjectMove.swift).
 ///   During a Live Share session it opens as a tab instead, so the change
@@ -46,7 +44,8 @@ struct ProjectEditOutcome: Equatable {
 
 extension ShellModel {
     /// Applies `plans` (see the type comment for the routes and refusals).
-    func applyProjectEdits(_ plans: [ProjectSearch.FileEdits]) async -> ProjectEditOutcome {
+    /// `actionName` is the Edit menu's undo title in each open document.
+    func applyProjectEdits(_ plans: [ProjectSearch.FileEdits], actionName: String) async -> ProjectEditOutcome {
         var out = ProjectEditOutcome()
         if !liveShare.canEdit {
             out.skipped = plans.map { "\($0.path) (a Live Share viewer cannot edit)" }
@@ -68,29 +67,15 @@ extension ShellModel {
                     continue
                 }
             }
-            guard let i = documents.firstIndex(where: { $0.path == plan.path }) else {
+            guard documents.contains(where: { $0.path == plan.path }) else {
                 out.skipped.append("\(plan.path) (could not be opened)")
                 continue
             }
-            if let why = project.readOnlyNote(for: plan.path) {
+            if let why = editOpenDocument(plan, actionName: actionName) {
                 out.skipped.append("\(plan.path) (\(why))")
                 continue
             }
-            guard documents[i].text.sameBytes(as: plan.text) else {
-                out.skipped.append("\(plan.path) (changed since the search)")
-                continue
-            }
-            if plan.path == activePath {
-                guard pendingEdit == nil, let g = plan.grouped() else {
-                    out.skipped.append("\(plan.path) (another edit is still being applied; try again)")
-                    continue
-                }
-                pendingEdit = .init(path: activePath, nsRange: g.range, text: g.text, token: nextEditToken(), revision: editorRevision,
-                                    caretAfter: plan.caretAfter(caretUTF16))
-            } else {
-                documents[i].text = plan.applied() // an open non-active buffer (the next compile sends it)
-                scheduleAutosave() // `updateActiveText` does this for the active buffer only
-            }
+            if plan.path == activePath { revealEditor() } // EditorVisibility.swift: an edit the user confirmed shows its text
             out.changed.append(plan.path)
             out.edits += plan.edits.count
         }
@@ -99,7 +84,7 @@ extension ShellModel {
 
     /// Rewrites a file that is not open, only if it still holds `plan.text`
     /// byte for byte. Nil when written, else why not.
-    private func rewriteOnDisk(_ plan: ProjectSearch.FileEdits) -> String? {
+    func rewriteOnDisk(_ plan: ProjectSearch.FileEdits) -> String? {
         guard let root = project.projectRoot else { return "the entry document is not saved, so there is no project root" }
         guard case .file(let url) = ProjectDocuments.rootedFile(plan.path, under: root) else { return "not a file under the project root" }
         guard let data = try? Data(contentsOf: url), let text = String(exactUTF8: data) else { return "no longer readable as UTF-8" }
@@ -138,7 +123,7 @@ extension ShellModel {
             state.note = "Nothing to replace: the ticked matches already read that way."
             return
         }
-        let outcome = await applyProjectEdits(plans)
+        let outcome = await applyProjectEdits(plans, actionName: "Replace All")
         let summary = outcome.summary("Replaced “\(results.query.text)” with “\(state.replacement)”")
         state.recordReplace(summary)
         navigationNote = summary
@@ -216,7 +201,7 @@ final class CitationRenameState {
 
     func apply() async {
         guard planIsCurrent, let plan else { return }
-        let outcome = await model.applyProjectEdits(plan.files)
+        let outcome = await model.applyProjectEdits(plan.files, actionName: "Rename Citation")
         let summary = outcome.summary("Rename citation \(plan.oldKey) to \(plan.newKey)")
         applied.append(summary)
         status = summary

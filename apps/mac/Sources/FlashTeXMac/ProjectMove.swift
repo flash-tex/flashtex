@@ -1,4 +1,5 @@
 import Foundation
+import FlashTeXEditorCore
 import FlashTeXProtocol
 
 /// Moving a project file to another folder — by drag-and-drop in the project
@@ -11,12 +12,14 @@ import FlashTeXProtocol
 /// destination, a referencing document with unsaved edits), the same
 /// `FileManager.moveItem` route (there is no helper request for renames or
 /// moves; the durable ledger follows through `retarget`), and the same
-/// reviewed edit path — one `pendingEdit` per open document, undoable with
-/// ⌘Z there. What is new: the reference scan covers the six file-taking
+/// edits in open documents, undoable with ⌘Z there (by `applyProjectEdits`,
+/// Replace in Project's route). What is new: the reference scan covers the six file-taking
 /// commands (`\input`, `\include`, `\includegraphics`, `\bibliography`,
 /// `\addbibresource`, `\lstinputlisting`), so figures and bibliographies
 /// move too, and documents on disk that are in the include closure but not
-/// open are rewritten on disk (reported in the note; not undoable).
+/// open are rewritten on disk: named before the move, kept in Version
+/// History before and after, not undoable. A move that cannot finish puts
+/// back everything it changed.
 
 // MARK: - file references (pure)
 
@@ -340,76 +343,172 @@ enum ProjectTreeMove {
 // MARK: - model operation
 
 extension ProjectDocuments {
+    /// The files that refer to a file, so change when it moves or is renamed.
+    struct MoveReferences: Equatable {
+        /// Open documents (an undoable edit each).
+        var open: [String] = []
+        /// Files that are not open (rewritten on disk).
+        var closed: [String] = []
+        var isEmpty: Bool { open.isEmpty && closed.isEmpty }
+
+        /// The end of the sheets' "Moves the file to …".
+        var sentence: String {
+            guard !isEmpty else { return "; no other file refers to it." }
+            var parts: [String] = []
+            if !open.isEmpty { parts.append("\(open.joined(separator: ", ")) (open; ⌘Z undoes the edit there)") }
+            if !closed.isEmpty { parts.append("\(closed.joined(separator: ", ")) (not open; changed on disk, with the earlier text kept in Version History)") }
+            return " and updates the references to it in " + parts.joined(separator: " and ") + "."
+        }
+    }
+
+    func references(to path: String) -> MoveReferences {
+        func naming(_ documents: [RuntimeV1.Document]) -> [String] {
+            ReferenceRewrite.planMove(oldPath: path, newPath: path, documents: documents).map(\.path)
+        }
+        return .init(open: naming(model.documents), closed: naming(closedClosureDocuments(excluding: path)))
+    }
+
+    /// What a move or a rename did to the references: results, not the plan.
+    struct Relocated: Equatable {
+        /// The files whose references were updated.
+        var updated = MoveReferences()
+        /// References updated in them.
+        var count = 0
+        /// "path (why)" for every file that still has the old name in it.
+        var failed: [String] = []
+
+        /// The end of the status line, for Move and Rename.
+        var summary: String {
+            var line = ""
+            if count > 0 {
+                line += "; \(count) reference\(count == 1 ? "" : "s") updated"
+                if !updated.open.isEmpty { line += " in \(updated.open.joined(separator: ", ")) (⌘Z reverts the edit in each document; the file itself stays moved)" }
+                if !updated.closed.isEmpty { line += (updated.open.isEmpty ? " " : "; ") + "on disk in \(updated.closed.joined(separator: ", "))" }
+            } else if failed.isEmpty {
+                line += "; no references to update"
+            }
+            if !failed.isEmpty { line += "; NOT updated, still the old name: \(failed.joined(separator: ", "))" }
+            return line
+        }
+    }
+
     enum MoveOutcome: Equatable {
-        /// `open`: documents whose buffers got a reviewed (undoable) edit;
+        /// `open`: documents whose buffers got an undoable edit;
         /// `onDisk`: closed closure documents rewritten in place.
         case moved(from: String, to: String, references: Int, open: [String], onDisk: [String])
         case refused(String)
     }
 
     /// Move (drag-and-drop / Move to…): relocates the file into `folder`
-    /// (rooted; empty = root), retargets the open member if it is one, posts
-    /// one undoable reference rewrite per open document that references it,
-    /// and rewrites closed documents of the include closure on disk. Refused
+    /// (rooted; empty = root), rewrites closed documents of the include closure
+    /// that reference it on disk, retargets the open member if it is one, and
+    /// makes one undoable reference edit per open document that references
+    /// it. The steps that can fail (the disk) come first, and a failure puts
+    /// back what they changed. `reviewed`: the files the user was shown;
+    /// refused when others would change. Refused
     /// on the rename rules (entry, unsaved edits, existing destination, a
     /// referencing buffer with unsaved edits, an edit still pending), onto
     /// itself, into a folder under it, or into the folder it is already in.
-    func moveDocument(_ path: String, intoFolder folder: String) async -> MoveOutcome {
+    func moveDocument(_ path: String, intoFolder folder: String, reviewed: MoveReferences? = nil) async -> MoveOutcome {
         if let why = changeRefusal(for: path) { return noteMove(.refused("cannot move \(path): \(why)")) }
         let newPath: String
         switch MoveTarget.resolve(path: path, intoFolder: folder) {
         case .success(let p): newPath = p
         case .failure(let f): return noteMove(.refused("cannot move \(path): \(f.text)"))
         }
-        if isOpen(newPath) { return noteMove(.refused("cannot move \(path): \(newPath) is open")) }
-        guard let root = projectRoot else { return noteMove(.refused("cannot move \(path): no project root")) }
+        switch await relocate(path, to: newPath, reviewed: reviewed) {
+        case .success(let r): return noteMove(.moved(from: path, to: newPath, references: r.count, open: r.updated.open, onDisk: r.updated.closed), r)
+        case .failure(let refusal): return noteMove(.refused("cannot move \(path): \(refusal.why)"))
+        }
+    }
+
+    /// What Rename and Move both do once the new path is known: the file and
+    /// every reference to it change, or nothing does. All of it is planned
+    /// and checked first; then the disk, which can fail and is put back; then
+    /// the buffers, which cannot.
+    func relocate(_ path: String, to newPath: String, reviewed: MoveReferences?) async -> Result<Relocated, Refusal> {
+        func refuse(_ why: String) -> Result<Relocated, Refusal> { .failure(Refusal(why: why)) }
+        if isOpen(newPath) { return refuse("\(newPath) is open") }
+        guard let root = projectRoot else { return refuse("no project root") }
         let from: URL, to: URL
         switch (Self.rootedFile(path, under: root), newFileURL(newPath)) {
         case (.file(let f), .success(let t)): from = f; to = t
-        case (.refused(let why), _): return noteMove(.refused("cannot move \(path): \(why)"))
-        case (_, .failure(let r)): return noteMove(.refused("cannot move \(path): \(r.why)"))
+        case (.refused(let why), _): return refuse(why)
+        case (_, .failure(let r)): return refuse(r.why)
         }
         var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: from.path, isDirectory: &isDirectory) else {
-            return noteMove(.refused("cannot move \(path): no such file under the project root"))
-        }
-        if isDirectory.boolValue { return noteMove(.refused("cannot move \(path): it is a folder")) }
-        if FileManager.default.fileExists(atPath: to.path) { return noteMove(.refused("cannot move \(path): \(newPath) already exists")) }
+        guard FileManager.default.fileExists(atPath: from.path, isDirectory: &isDirectory) else { return refuse("no such file under the project root") }
+        if isDirectory.boolValue { return refuse("it is a folder") }
+        if FileManager.default.fileExists(atPath: to.path) { return refuse("\(newPath) already exists") }
+        // Closed documents are read before the move: the moved file may be one of them.
+        let closed = closedClosureDocuments(excluding: path)
         let edits = ReferenceRewrite.planMove(oldPath: path, newPath: newPath, documents: model.documents)
+        let diskEdits = ReferenceRewrite.planMove(oldPath: path, newPath: newPath, documents: closed)
         if let dirty = edits.first(where: { $0.path != entryPath && isDirty($0.path) }) ?? edits.first(where: { $0.path == entryPath && isDirty($0.path) }) {
-            return noteMove(.refused("cannot move \(path): \(dirty.path) references it and has unsaved edits; save it first"))
+            return refuse("\(dirty.path) references it and has unsaved edits; save it first")
         }
-        if model.pendingEdit != nil { return noteMove(.refused("cannot move \(path): an edit is still pending in the editor")) }
-        // Closed closure documents are read before the move (the moved file
-        // may be one of them); their rewrite happens after it.
-        let diskEdits = ReferenceRewrite.planMove(oldPath: path, newPath: newPath, documents: closedClosureDocuments(excluding: path))
-        do {
-            try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try FileManager.default.moveItem(at: from, to: to)
-        } catch {
-            return noteMove(.refused("cannot move \(path): \(error.localizedDescription)"))
+        if let locked = edits.first(where: { readOnlyNote(for: $0.path) != nil }) { return refuse("\(locked.path) references it and is read-only") }
+        if !edits.isEmpty, !model.liveShare.canEdit { return refuse("a Live Share viewer cannot edit \(edits[0].path), which references it") }
+        if model.pendingEdit != nil { return refuse("an edit is still pending in the editor") }
+        for edit in edits {
+            if let why = model.refusalToEdit(edit.path) { return refuse("\(edit.path) references it: \(why)") }
         }
+        let files = MoveReferences(open: edits.map(\.path), closed: diskEdits.map(\.path))
+        if let reviewed, reviewed != files { return refuse("the files that refer to it have changed; check the list, then try again") }
+        // A file that names itself is at its new path by the time its buffer is edited.
+        let openPlans = edits.compactMap { $0.fileEdits(in: model.documents, at: $0.path == path ? newPath : $0.path) }
+        let diskPlans = diskEdits.compactMap { $0.fileEdits(in: closed, at: $0.path) }
+        guard openPlans.count == edits.count, diskPlans.count == diskEdits.count else { return refuse("the references to it could not be worked out") }
+
+        if let why = relocateOnDisk(from: from, to: to, rewriting: diskPlans, under: root) { return refuse(why) }
+        // The open member follows its file (same text, same baseline, same document ID).
         if let i = model.documents.firstIndex(where: { $0.path == path }) {
             model.documents[i].path = newPath
             if model.activePath == path { model.activePath = newPath }
             retarget(path, to: newPath)
         }
-        var onDisk: [String] = []
-        var failed: [String] = []
-        for edit in diskEdits {
-            guard case .file(let url) = Self.rootedFile(edit.path, under: root),
-                  let data = try? Data(contentsOf: url), let text = String(exactUTF8: data),
-                  let r = text.rangeOfUTF8(start: edit.byteRange.lowerBound, end: edit.byteRange.upperBound),
-                  String(text[r]).sameBytes(as: edit.before) else { failed.append(edit.path); continue }
-            let rewritten = (text as NSString).replacingCharacters(in: NSRange(r, in: text), with: edit.text)
-            do { try rewritten.write(to: url, atomically: true, encoding: .utf8); onDisk.append(edit.path) }
-            catch { failed.append(edit.path) }
+        // The buffers hold what is on disk (checked above): kept as versions before the edit.
+        for plan in openPlans {
+            if case .file(let url) = Self.rootedFile(plan.path, under: root) { model.noteVersion(url: url, text: plan.text) }
         }
-        applyReferenceEdits(edits)
-        let outcome = MoveOutcome.moved(from: path, to: newPath,
-                                        references: edits.reduce(0) { $0 + $1.count } + diskEdits.filter { onDisk.contains($0.path) }.reduce(0) { $0 + $1.count },
-                                        open: edits.map(\.path), onDisk: onDisk)
-        return noteMove(outcome, failed: failed)
+        let outcome = await model.applyProjectEdits(openPlans, actionName: "Update References")
+        let landed = zip(openPlans, edits).filter { outcome.changed.contains($0.0.path) }
+        return .success(.init(updated: .init(open: landed.map(\.0.path), closed: files.closed),
+                              count: (landed.map(\.1) + diskEdits).reduce(0) { $0 + $1.count }, failed: outcome.skipped))
+    }
+
+    /// The disk half: the file, then `plans` (each kept in Version History
+    /// before and after). Nil when all of it is done; else why not, with
+    /// everything put back.
+    private func relocateOnDisk(from: URL, to: URL, rewriting plans: [ProjectSearch.FileEdits], under root: URL) -> String? {
+        let files = FileManager.default
+        var newFolders: [URL] = [] // deepest first
+        var folder = to.deletingLastPathComponent()
+        while folder.path.count > root.path.count, !files.fileExists(atPath: folder.path) {
+            newFolders.append(folder)
+            folder.deleteLastPathComponent()
+        }
+        func removeNewFolders() { for f in newFolders { rmdir(f.path) } } // leaves one that is not empty
+        do {
+            try files.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try files.moveItem(at: from, to: to)
+        } catch {
+            removeNewFolders()
+            return error.localizedDescription
+        }
+        var done: [ProjectSearch.FileEdits] = []
+        for plan in plans {
+            guard let why = model.rewriteOnDisk(plan) else { done.append(plan); continue }
+            var stuck: [String] = []
+            for d in done.reversed() {
+                guard let inverse = d.inverse else { stuck.append(d.path); continue }
+                if let still = model.rewriteOnDisk(inverse) { stuck.append("\(d.path) (\(still))") }
+            }
+            do { try files.moveItem(at: to, to: from); removeNewFolders() } catch { stuck.append("the file itself (\(error.localizedDescription))") }
+            return "the reference in \(plan.path), line \(plan.firstLine), could not be updated (\(why)); "
+                + (stuck.isEmpty ? "everything is as it was" : "not put back: \(stuck.joined(separator: ", "))")
+        }
+        return nil
     }
 
     /// Documents of the include closure that are on disk but not open
@@ -429,21 +528,33 @@ extension ProjectDocuments {
         return out
     }
 
-    private func noteMove(_ o: MoveOutcome, failed: [String] = []) -> MoveOutcome {
+    private func noteMove(_ o: MoveOutcome, _ done: Relocated = .init()) -> MoveOutcome {
         switch o {
-        case .moved(let f, let t, let n, let open, let onDisk):
-            var line = "moved \(f) → \(t)"
-            if n == 0 {
-                line += "; no references to update"
-            } else {
-                line += "; \(n) reference\(n == 1 ? "" : "s") updated"
-                if !open.isEmpty { line += " in \(open.joined(separator: ", ")) (⌘Z reverts the edit in each document; the file itself stays moved)" }
-                if !onDisk.isEmpty { line += (open.isEmpty ? " " : "; ") + "on disk in \(onDisk.joined(separator: ", "))" }
-            }
-            if !failed.isEmpty { line += "; not updated on disk: \(failed.joined(separator: ", "))" }
-            noteStatus(line)
+        case .moved(let f, let t, _, _, _): noteStatus("moved \(f) → \(t)" + done.summary)
         case .refused(let why): noteStatus(why)
         }
         return o
+    }
+}
+
+extension ReferenceRewrite.DocumentEdit {
+    /// The edit as `applyProjectEdits` takes it, on the text it was planned on.
+    func fileEdits(in documents: [RuntimeV1.Document], at newPath: String) -> ProjectSearch.FileEdits? {
+        guard let text = documents.first(where: { $0.path == path })?.text else { return nil }
+        return .make(path: newPath, text: text, edits: [.init(location: nsRange.location, length: nsRange.length, text: self.text)])
+    }
+}
+
+private extension ProjectSearch.FileEdits {
+    /// 1-based line of the first edit.
+    var firstLine: Int {
+        (text as NSString).substring(to: edits.first?.location ?? 0).utf16.reduce(1) { $1 == 0x0A ? $0 + 1 : $0 }
+    }
+
+    /// Takes the one edit back.
+    var inverse: ProjectSearch.FileEdits? {
+        guard edits.count == 1, let e = edits.first else { return nil }
+        let before = (text as NSString).substring(with: NSRange(location: e.location, length: e.length))
+        return .make(path: path, text: applied(), edits: [.init(location: e.location, length: (e.text as NSString).length, text: before)])
     }
 }
