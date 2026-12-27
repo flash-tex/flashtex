@@ -199,8 +199,8 @@ final class ErrorLensPainter {
 
 /// Preferences rows (EditorPreferences.swift embeds this under the editor toggles).
 struct ErrorLensPreferenceRows: View {
-    @State private var enabled = ErrorLens.enabled
-    @State private var warnings = ErrorLens.showsWarnings
+    @AppStorage(ErrorLens.enabledKey) private var enabled = true
+    @AppStorage(ErrorLens.warningsKey) private var warnings = false
 
     var body: some View {
         Toggle("Show diagnostics inline (error lens)", isOn: $enabled)

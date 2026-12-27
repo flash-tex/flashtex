@@ -202,11 +202,12 @@ struct MemoryPressureBanner: View {
 
 /// Settings > Compile, Performance section.
 struct PerformanceSettingsSection: View {
-    @State private var mode = PerformanceMode.stored
+    /// The stored mode, so a switch made from the preview's banner shows here at once.
+    @AppStorage(PerformanceMode.defaultsKey) private var mode = PerformanceMode.balanced
 
     var body: some View {
         Section("Performance") {
-            Picker("Mode", selection: Binding(get: { mode }, set: { mode = $0; PerformanceMode.stored = $0 })) {
+            Picker("Mode", selection: Binding(get: { mode }, set: { PerformanceMode.stored = $0 })) {
                 ForEach(PerformanceMode.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.radioGroup)

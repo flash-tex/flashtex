@@ -346,10 +346,20 @@ struct GeneralSettingsPane: View {
             }
         }
         .confirmationDialog("Restore the default settings?", isPresented: $confirmRestore) {
-            Button("Restore Defaults", role: .destructive) { prefs.resetToDefaults() }
+            Button("Restore Defaults", role: .destructive) { Self.restoreDefaults(prefs) }
         } message: {
-            Text("Appearance, saving, updates, editor, typing, theme, conceal and caret settings go back to how FlashTeX shipped. Your theme files stay.")
+            Text("The General, Editor, Typing, Themes, Conceal and Preview pages go back to how FlashTeX shipped. The other pages and your theme files stay as they are.")
         }
+    }
+
+    /// Everything on the pages the dialog names: `prefs`, and the four switches kept outside it.
+    static func restoreDefaults(_ prefs: EditorPreferences) {
+        prefs.resetToDefaults()
+        UserDefaults.standard.set(ProjectTreeMode.defaultValue, forKey: ProjectTreeMode.defaultsKey)
+        ErrorLens.enabled = true
+        ErrorLens.showsWarnings = false
+        PreviewFontSmoothing.enabled = PreviewFontSmoothing.defaultValue
+        PreviewStaleDimming.enabled = PreviewStaleDimming.defaultValue
     }
 }
 

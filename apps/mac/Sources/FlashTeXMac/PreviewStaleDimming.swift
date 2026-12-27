@@ -50,7 +50,7 @@ enum PreviewStaleDimming {
 
 /// The Settings row (Settings > Editor > Preview).
 struct PreviewStaleDimmingRows: View {
-    @State private var on = PreviewStaleDimming.enabled
+    @AppStorage(PreviewStaleDimming.key) private var on = PreviewStaleDimming.defaultValue
 
     var body: some View {
         Toggle("Dim pages that are being updated", isOn: $on)

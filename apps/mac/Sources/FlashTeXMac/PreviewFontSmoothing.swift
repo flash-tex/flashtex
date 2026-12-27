@@ -47,7 +47,7 @@ enum PreviewFontSmoothing {
 
 /// The Settings rows (Settings > Editor > Preview).
 struct PreviewFontSmoothingRows: View {
-    @State private var on = PreviewFontSmoothing.enabled
+    @AppStorage(PreviewFontSmoothing.key) private var on = PreviewFontSmoothing.defaultValue
 
     var body: some View {
         Toggle("Smooth fonts in preview", isOn: $on)

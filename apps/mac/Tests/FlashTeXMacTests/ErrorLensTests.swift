@@ -44,6 +44,27 @@ final class ErrorLensTests: XCTestCase {
         XCTAssertTrue(ErrorLens.enabled); XCTAssertFalse(ErrorLens.showsWarnings)
     }
 
+    /// Settings > General > Restore Default Settings… names the Editor and Preview pages, so
+    /// the switches kept outside `EditorPreferences` go back with them.
+    func testRestoringTheDefaultSettingsReachesTheSwitchesKeptElsewhere() throws {
+        let keys = [PreviewFontSmoothing.key, PreviewStaleDimming.key, ProjectTreeMode.defaultsKey]
+        defer { keys.forEach { UserDefaults.standard.removeObject(forKey: $0) } }
+        ErrorLens.enabled = false; ErrorLens.showsWarnings = true
+        PreviewFontSmoothing.enabled = !PreviewFontSmoothing.defaultValue
+        PreviewStaleDimming.enabled = !PreviewStaleDimming.defaultValue
+        UserDefaults.standard.set(!ProjectTreeMode.defaultValue, forKey: ProjectTreeMode.defaultsKey)
+
+        let suite = "ErrorLensTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        GeneralSettingsPane.restoreDefaults(EditorPreferences(defaults: defaults))
+
+        XCTAssertTrue(ErrorLens.enabled); XCTAssertFalse(ErrorLens.showsWarnings)
+        XCTAssertEqual(PreviewFontSmoothing.enabled, PreviewFontSmoothing.defaultValue)
+        XCTAssertEqual(PreviewStaleDimming.enabled, PreviewStaleDimming.defaultValue)
+        XCTAssertEqual(UserDefaults.standard.object(forKey: ProjectTreeMode.defaultsKey) as? Bool, ProjectTreeMode.defaultValue)
+    }
+
     struct Host: View {
         var model: ShellModel
         var marks: [EditorDiagnostics.Mark]
