@@ -2314,13 +2314,7 @@ impl<'a> Writer<'a> {
         let jpeg_profile = if img.kind == Kind::Jpeg {
             // jpeg_include_image: the profile is checked against the
             // image's own components (1 grey, 4 CMYK, else RGB)
-            use flashtex_pdf::raster::DeviceSpace;
-            let want: &[u8; 4] = match flashtex_pdf::raster::parse_jpeg(&data).map(|j| j.space) {
-                Ok(DeviceSpace::Gray) => b"GRAY",
-                Ok(DeviceSpace::Cmyk) => b"CMYK",
-                _ => b"RGB ",
-            };
-            jpeg_icc(&data).filter(|p| icc_profile_accepted(p, want))
+            jpeg_icc(&data).filter(|p| icc_profile_accepted(p, jpeg_profile_space(&data)))
         } else {
             None
         };
@@ -5676,6 +5670,16 @@ fn place_path(
     }
 }
 
+/// The colour space a JPEG's ICC profile must be for: its samples'.
+fn jpeg_profile_space(data: &[u8]) -> &'static [u8; 4] {
+    use flashtex_pdf::raster::DeviceSpace;
+    match flashtex_pdf::raster::parse_jpeg(data).map(|j| j.space) {
+        Ok(DeviceSpace::Gray) => b"GRAY",
+        Ok(DeviceSpace::Cmyk) => b"CMYK",
+        _ => b"RGB ",
+    }
+}
+
 /// The colour space this writer gives a raster image's samples, for the
 /// `IMAGE` resource's `color_space` (spec §5.2), so that the preview draws
 /// the samples as the PDF does: `{"type": "icc"}` (the profile the file
@@ -5689,11 +5693,15 @@ pub fn image_color_space(kind: Kind, data: &[u8]) -> Option<flashtex_display_lis
     let icc = || Some(Json::Obj(vec![("type".into(), Json::Str("icc".into()))]));
     match kind {
         Kind::Png => {
-            let p = png_passthrough(data)?;
-            if p.color.icc.is_some() {
-                return icc();
+            // (whatever the colour type: `Writer::image`)
+            let c = png_chunks(data)?;
+            let n_base = if matches!(c.ctype, 0 | 4) { 1 } else { 3 };
+            if let Some(profile) = &c.col.icc {
+                // refused: the Device space, as `png_space` (of a PDF of
+                // dvipdfmx's default version, 1.7)
+                return icc().filter(|_| icc_accepted(profile, n_base, (1, 7)));
             }
-            let space = cal_space(&p.color, p.n_base)?;
+            let space = cal_space(&c.col, n_base)?;
             // `[/CalGray <</Gamma g /WhitePoint [x y z]>>]` or `[/CalRGB
             // <</Gamma [g g g] /Matrix [9] /WhitePoint [x y z]>>]`
             let mut key = "";
@@ -5723,7 +5731,7 @@ pub fn image_color_space(kind: Kind, data: &[u8]) -> Option<flashtex_display_lis
             if rgb {
                 kv.push(("matrix".into(), Json::Arr(of("Matrix"))));
             }
-            if let Some(i) = p.color.srgb_intent {
+            if let Some(i) = c.col.srgb_intent {
                 let name = [
                     "Perceptual",
                     "RelativeColorimetric",
@@ -5738,8 +5746,8 @@ pub fn image_color_space(kind: Kind, data: &[u8]) -> Option<flashtex_display_lis
             Some(Json::Obj(kv))
         }
         Kind::Jpeg => {
-            jpeg_icc(data)?;
-            icc()
+            let profile = jpeg_icc(data)?;
+            icc().filter(|_| icc_profile_accepted(&profile, jpeg_profile_space(data)))
         }
         _ => None,
     }
@@ -6956,6 +6964,13 @@ mod tests {
             cs.to_string(),
             r#"{"type":"calgray","gamma":2.2,"white_point":[0.95046,1,1.08906],"intent":"Perceptual"}"#
         );
+        // the same with transparency (colour type 4), which the PDF does
+        // not take as it is
+        let mut alpha = png.clone();
+        alpha[25] = 4;
+        assert!(png_passthrough(&alpha).is_none());
+        let of_alpha = image_color_space(Kind::Png, &alpha).unwrap();
+        assert_eq!(of_alpha.to_string(), cs.to_string());
         // a PNG without colour chunks, and a JPEG without a profile: Device
         let mut plain = png.clone();
         let s = plain.windows(4).position(|w| w == b"sRGB").unwrap() - 4;

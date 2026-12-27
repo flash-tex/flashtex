@@ -3721,8 +3721,10 @@ thread_local! {
 /// same file with the same fields, as `apply_changes` takes it) is the
 /// host's copy, not read again (lane P4-PAGE-COST).
 fn move_spans(doc: &mut Doc, written: &Written) {
-    use crate::system::StatSig;
     let edited = EDITED.with(|e| std::mem::take(&mut *e.borrow_mut()));
+    // (a `stat` for each of a book's chapters only where the watches do not
+    // vouch for it: `fswatch`)
+    let _check = crate::fswatch::check();
     for (path, (old, sig, ends)) in doc.texts.iter_mut() {
         // (the engine moved the spans past this copy during the last
         // compile, to a text it read: `displaylist::catch_up`)
@@ -3731,7 +3733,7 @@ fn move_spans(doc: &mut Doc, written: &Written) {
             *sig = None;
             *ends = None;
         }
-        let now = StatSig::of(path);
+        let now = crate::fswatch::sig(path);
         if sig.is_some() && now == *sig {
             continue;
         }
