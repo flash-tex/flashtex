@@ -119,7 +119,7 @@ enum PreviewCompileEnd {
         guard !session.compiling else { return nil }
         let note = session.statusNote
         if note == EngineV3Session.userStoppedNote { return "The compile was stopped. Press \u{2318}B to compile again." }
-        if note.hasPrefix("stopped · ") { return session.firstError ?? note }
+        if note.hasPrefix("stopped · ") { return EngineV3DiagPresent.plainQuotes(session.firstError ?? note) }
         guard note.hasPrefix("error: ") else { return nil } // "error: <code> <message>"
         let message = note.split(separator: " ", maxSplits: 2).dropFirst(2).first ?? ""
         return "The compile did not start" + (message.isEmpty ? "." : ": \(message)")

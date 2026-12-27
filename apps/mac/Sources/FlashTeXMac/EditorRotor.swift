@@ -206,14 +206,14 @@ enum EditorCaretDiagnostics {
 
     /// "; Error: message; Warning: message" for the marks under the caret; empty when none.
     static func announcementSuffix(_ here: [EditorDiagnostics.Mark]) -> String {
-        here.map { "; " + spokenSeverity($0) + ": " + $0.message }.joined()
+        here.map { "; " + spokenSeverity($0) + ": " + $0.shownMessage }.joined()
     }
 
     /// One high-importance entry per mark ("Error: message"), then its
     /// recovery line and explanation as ordinary entries.
     static func customContent(_ here: [EditorDiagnostics.Mark]) -> [AXCustomContent] {
         here.flatMap { mark -> [AXCustomContent] in
-            let main = AXCustomContent(label: spokenSeverity(mark), value: mark.message)
+            let main = AXCustomContent(label: spokenSeverity(mark), value: mark.shownMessage)
             main.importance = .high
             var out = [main]
             if let line = mark.recoveryLine { out.append(AXCustomContent(label: "Recovery", value: line)) }
