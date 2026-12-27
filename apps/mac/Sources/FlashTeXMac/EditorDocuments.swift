@@ -49,7 +49,12 @@ final class EditorLink {
     weak var editor: SourceEditorView.Coordinator?
 
     /// One edit of a hidden document: an undo step when it is shown next.
-    struct HiddenEdit: Equatable { var before: String; var after: String; var name: String }
+    struct HiddenEdit: Equatable {
+        var before: String
+        var after: String
+        var places: CompletingTextView.MultiPlaceStep
+        var name: String
+    }
     /// By document ID, oldest first.
     private var hidden: [String: [HiddenEdit]] = [:]
 
@@ -82,7 +87,7 @@ extension ShellModel {
             return editor.apply(plan, actionName: actionName)
         }
         let new = plan.applied()
-        editorLink.record(.init(before: plan.text, after: new, name: actionName), in: id)
+        editorLink.record(.init(before: plan.text, after: new, places: .init(plan.edits), name: actionName), in: id)
         if id == editorDocumentIdentity {
             updateActiveText(new)
         } else {
