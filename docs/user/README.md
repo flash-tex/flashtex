@@ -110,7 +110,7 @@ preferences are kept.
 1. *File › New Project…* (⌘⌥N) → pick a folder, name it, choose **Article
    with sections** → Create. `main.tex`, `sections/introduction.tex` and
    `sections/methods.tex` are written and opened.
-2. Press ⌘N (or the sidebar's **+**), type `sections/results`, keep **Insert
+2. Press ⌃⌘N (or the sidebar's **+**), type `sections/results`, keep **Insert
    `\input` at the caret** checked → Create. `\input{sections/results}` lands
    at the caret in `main.tex` (⌘Z undoes it) and the new file opens in a tab.
 3. Or type `\input{sections/discussion}` yourself: the sidebar shows
