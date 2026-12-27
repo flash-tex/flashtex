@@ -630,6 +630,10 @@ The PDFs equal main's. What is left:
   differs (a real effect). Its second pass reads an `.aux` with other page numbers from the
   start and runs cold (1152 pages).
 
+RECONVERGE.md (lane incr-6) goes past both barriers: the run tests convergence again after
+each, against the old run's later checkpoints, which the jump leaves as the old run had them.
+`\vspace` 238 → 30 pages, its undo 237 → 29, `\newpage` 398 → 98 (first pass).
+
 ### 10.5 Names past a pool boundary (built, lane incr-5)
 
 A jump between runs whose string pools differ (#2851's strings rule) keeps the new run's states
