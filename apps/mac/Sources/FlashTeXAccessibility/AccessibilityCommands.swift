@@ -352,12 +352,12 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          requires: "a preview showing the document",
                          menuItem: "Go to Page…")
         case .nextPage:
-            return Entry(command: self, title: "Next page", shortcuts: ["Navigate > Next Page"], menu: "Navigate",
+            return Entry(command: self, title: "Next page", shortcuts: ["Navigate › Next Page"], menu: "Navigate",
                          description: "Puts the next page at the top of the preview, as Page Down does while the preview has the keyboard.",
                          requires: "a preview showing the document",
                          menuItem: "Next Page")
         case .previousPage:
-            return Entry(command: self, title: "Previous page", shortcuts: ["Navigate > Previous Page"], menu: "Navigate",
+            return Entry(command: self, title: "Previous page", shortcuts: ["Navigate › Previous Page"], menu: "Navigate",
                          description: "Puts the top of this page, then the previous page, at the top of the preview, as Page Up does while the preview has the keyboard.",
                          requires: "a preview showing the document",
                          menuItem: "Previous Page")
