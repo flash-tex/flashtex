@@ -503,7 +503,7 @@ public enum FocusOrder {
              rationale: "Directly above the editor because a tab changes what the editor shows; switching goes through ProjectDocuments so each document keeps its caret.",
              container: "EditorPane", sourceMarker: "DocumentTabBar()"),
         Pane(name: "Editor",
-             contents: "Source text view, labelled “LaTeX source”. Caret moves announce line and column.",
+             contents: "Source text view, labelled with the file's name and kind. Caret moves announce line and column.",
              rationale: "Editing is the primary task; the caret drives caret sync, diagnostics at caret, and every Navigate command.",
              container: "EditorPane", sourceMarker: "SourceEditorView("),
         Pane(name: "Capture bar",
