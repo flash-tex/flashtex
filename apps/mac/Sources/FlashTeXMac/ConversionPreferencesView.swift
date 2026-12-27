@@ -30,7 +30,7 @@ struct ConversionPreferencesSection: View {
                 refresh()
             }
             .accessibilityLabel("Capture conversion provider")
-            .accessibilityHint("The service that turns a drawing or photo into LaTeX. With None, captures are still received and kept.")
+            .help("The service that turns a drawing or photo into LaTeX. With None, captures are still received and kept.")
             SettingsNote(status.text)
                 .accessibilityLabel("Conversion API key status")
             if provider.needsCredential {
@@ -38,14 +38,14 @@ struct ConversionPreferencesSection: View {
                     SecureField("\(provider.displayName) API key", text: $draftKey, prompt: Text("API key"))
                         .textFieldStyle(.roundedBorder)
                         .accessibilityLabel("\(provider.displayName) API key")
-                        .accessibilityHint("Saved in your Keychain.")
+                        .help("Saved in your Keychain.")
                         .onSubmit(save)
                     Button("Save", action: save)
                         .help("Save the key in your Keychain")
                         .disabled(draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button("Remove", action: remove)
                         .disabled(status.resolution?.source != .keychain)
-                        .accessibilityHint("Deletes the key from your Keychain.")
+                        .help("Deletes the key from your Keychain.")
                 }
                 Picker("Model", selection: $pickedModel) {
                     ForEach(provider.selectableModels, id: \.self) { id in
