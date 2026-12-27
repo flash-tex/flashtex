@@ -11796,7 +11796,7 @@ fn an_attend_during_the_idle_save_is_prepared_and_the_save_goes_on() {
     let base = common::fresh_dir("flashtex-host-s1attend");
     let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
     let scratch = start_host("s1atts");
-    for (part, key) in [(3, false), (12, false), (3, true), (12, true)] {
+    for (part, key) in [(3, false), (9, false), (3, true), (9, true)] {
         let what = format!("part {part}, key {key}");
         for d in ["proj", "out", "s0"] {
             let _ = std::fs::remove_dir_all(base.join(d));
