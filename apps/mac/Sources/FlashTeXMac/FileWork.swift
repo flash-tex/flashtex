@@ -96,6 +96,7 @@ final class FileWait: @unchecked Sendable {
     private var waiting: DispatchSemaphore?
     private var cancelled = false
     private var cancelHandler: (@Sendable () -> Void)?
+    private final class Box<Reply>: @unchecked Sendable { var result: Result<Reply, LineProcessFailure>? }
 
     init(helper: DocumentFilesState.HelperCommand) { self.helper = helper }
 
@@ -127,8 +128,7 @@ final class FileWait: @unchecked Sendable {
         case .failure(let f): return .failure(f)
         }
         guard lock.withLock({ if !cancelled { waiting = answered }; return !cancelled }) else { return .failure(.init("cancelled")) }
-        final class Box: @unchecked Sendable { var result: Result<Reply, LineProcessFailure>? }
-        let box = Box()
+        let box = Box<Reply>()
         client.send(make, as: Reply.self) { [lock] result in
             lock.withLock { box.result = result }
             answered.signal()
