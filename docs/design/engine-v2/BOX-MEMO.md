@@ -3054,8 +3054,8 @@ Tests (tests/boxmemo.rs): `spans_that_are_the_last_of_a_macros_body_are_replayed
 
 A span's entry has kept only the replay's compressed operations since §19.5. A call's entry still kept
 its whole log as well, though only verification reads it: 32 bytes an operation and the token lists,
-some 200 kB for a frame of *Infinite Descent* (6,400
-operations). There the store was full (66.6 MB) after ten places had been edited. Now:
+some 200 kB for a frame of *Infinite Descent* (6,400 operations). There the store was full (66.6 MB)
+after ten places had been edited. Now:
 
 - a call's log is kept only in verification mode, where it counts as `verify_bytes`;
 - a call's log of more than `LARGE_CALL` (20,000) operations is compressed as a span's is (§19.5), so
@@ -3064,3 +3064,23 @@ operations). There the store was full (66.6 MB) after ten places had been edited
 - `MAX_SPAN_BYTES` (8 MB) holds for every entry, and the replay's operations of a call are counted.
 
 Test: `calls_with_a_long_log_keep_only_what_they_leave` (tests/boxmemo.rs).
+
+## 27. The watermark (2026-12-27)
+
+draftwatermark sets, scales and rotates its text again behind every page. On *Infinite Descent* the
+whole stamp was about an eighth of the output routine at page 193 (instruction clock, 4.6 of 36 M).
+`DEFAULT_NAMES` now has `DraftwatermarkStdMark`, the scaled and rotated text.
+
+`\draftwatermark@printwm` around it is not there. It ends in LaTeX's `\put`, which begins with
+`\unskip`: at the call's own level that reads the list from before the call, and a recording is
+refused.
+
+**A box moved out again.** The mark is a `\rotatebox`: it sets box 0 at the call's own level, and
+`\box0` in it moves the box out, which voids the register behind `eq_define`'s back. §16 refused that
+(`OuterBox`). Now such a register is left void (`Val::Gone`): the replay assigns it an empty box, which
+makes the save-stack entry the normal path's assignment made, and takes the box out again.
+Assigning a void box instead would make no entry where the register was void before (e-TeX's
+"reassigning"). A register that holds another box than the last one assigned is still refused.
+
+Tests (tests/boxmemo.rs): `a_watermark_behind_every_page_replays`,
+`a_box_the_call_moved_out_again_leaves_its_register_void`.

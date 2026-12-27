@@ -202,6 +202,10 @@ pub const DEFAULT_NAMES: &[&str] = &[
     // label, made again at every `\shipout`
     "Gm@pageframes",
     "HyPL@EveryPage",
+    // draftwatermark's mark, scaled and rotated again behind every page.
+    // (Not `\draftwatermark@printwm` around it: that ends in `\put`, whose
+    // `\unskip` reads the list from before the call)
+    "DraftwatermarkStdMark",
     // cleveref's counter prefix, made again at every `\refstepcounter` and
     // `\label` (the reset lists walked by `\cref@isinresetlist`): only
     // assignments, 1-3 M instructions a call
@@ -360,6 +364,10 @@ enum Val {
     /// While recording, such a box by its node; `bm_finish` takes it by
     /// value ([`Val::Box`]) or abandons the recording. Never in an entry.
     BoxNode(i32),
+    /// Such a box that the call moved out of the register again (`\box0`
+    /// voids it behind `eq_define`'s back): the register is left void,
+    /// with the save-stack entry the box's assignment made (§27).
+    Gone,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -8174,8 +8182,9 @@ impl Globals {
     /// The boxes the call left in registers at its own level
     /// (`Val::BoxNode`, §16), taken by value. Each such register's last
     /// assignment must be the box it holds now (nothing moved it out or
-    /// replaced it since), and the box must be the call's alone: no hole
-    /// (`alone`: the call moved no foreign box and made no object), and
+    /// replaced it since; or moved out, with nothing put in its place: the
+    /// register is void, `Val::Gone`), and the box must be the call's alone:
+    /// no hole (`alone`: the call moved no foreign box and made no object), and
     /// nothing in it shared with the state ([`crate::boxfrag::self_contained`]),
     /// so that it can be rebuilt where its assignment is replayed. Every
     /// earlier assignment of the register at that level is replayed with the
@@ -8213,18 +8222,21 @@ impl Globals {
                 return Err("OuterBox");
             };
             let e = *e;
-            if self.bm_eq(p).hh().rh() != e {
-                return Err("OuterBox");
-            }
-            let f = self.frag_take(e, self.bm_link(e), &[], &[])?;
-            if f.nodes.len() != 1 || !crate::boxfrag::self_contained(&f) {
-                return Err("OuterBoxShared");
-            }
-            let f = std::rc::Rc::new(f);
+            let left = match self.bm_eq(p).hh().rh() {
+                0 => Val::Gone,
+                b if b == e => {
+                    let f = self.frag_take(e, self.bm_link(e), &[], &[])?;
+                    if f.nodes.len() != 1 || !crate::boxfrag::self_contained(&f) {
+                        return Err("OuterBoxShared");
+                    }
+                    Val::Box(std::rc::Rc::new(f))
+                }
+                _ => return Err("OuterBox"),
+            };
             for o in ops.iter_mut() {
                 if let Op::Def { p: q, v, .. } = o {
                     if *q == p && matches!(v, Val::BoxNode(_)) {
-                        *v = Val::Box(f.clone());
+                        *v = left.clone();
                     }
                 }
             }
@@ -10206,6 +10218,8 @@ impl Globals {
                 (None, b)
             }
             Val::BoxNode(_) => unreachable!("boxmemo: a box by its node in an entry"),
+            // (`bm_replay` takes it out again)
+            Val::Gone => (None, self.new_null_box()),
         }
     }
 
@@ -10500,7 +10514,7 @@ impl Globals {
         };
         self.host.bm.nest_val = match v {
             Val::Shared(_, l) => Some(Val::FreshList(l.clone())),
-            Val::Box(_) => None,
+            Val::Box(_) | Val::Gone => None,
             v => Some(v.clone()),
         };
     }
@@ -10580,6 +10594,10 @@ impl Globals {
                         1 => self.eq_word_define(*p, e),
                         2 => self.geq_define(*p, t, e),
                         _ => self.geq_word_define(*p, e),
+                    }
+                    if matches!(v, Val::Gone) {
+                        self.bm_void_box(*p - BOX_BASE);
+                        self.free_node(e, k::box_node_size);
                     }
                     // a macro the call defined (`\def`, `\xdef`): its
                     // definition site, as the normal path's `\def` noted it
