@@ -161,6 +161,9 @@ final class EngineV3DiagPresentTests: XCTestCase {
         // Kernel macros say nothing to the author: no "in \GenericWarning".
         let w = try diag(#""severity":"warning","code":"latex/x","origin":"latex","message":"LaTeX Warning: x.","file":"/tmp/copy/src/main.tex","line":4,"trace":[{"kind":"macro","name":"\\GenericWarning ","text":["",""]}]"#)
         XCTAssertNil(rows([w], texts)[0].notes)
+        // Nor one of LaTeX's that the engine places in the document it was reading.
+        let inner = try diag(#""severity":"warning","code":"latex/x","origin":"latex","message":"LaTeX Warning: x.","file":"/tmp/copy/src/main.tex","line":4,"trace":[{"kind":"macro","name":"\\reserved@a","text":["",""],"def":{"file":"/tmp/copy/src/main.tex","line":3}}]"#)
+        XCTAssertNil(rows([inner], texts)[0].notes)
     }
 
     /// #1593: the engine names where the macro was defined (`def`). The

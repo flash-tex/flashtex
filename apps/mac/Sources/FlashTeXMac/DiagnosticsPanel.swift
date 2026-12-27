@@ -672,16 +672,16 @@ struct DiagnosticRow: View {
     }
 
     /// "3 of 12: main.tex line 41" for a group, "main.tex line 3" for one
-    /// diagnostic when the compiled text is known (an author never thinks in
-    /// bytes; "bytes a..<b" stays the fallback), "no source mapping" otherwise.
+    /// diagnostic when the compiled text is known, else its file (an author
+    /// never thinks in bytes); nothing when TeX named no place.
     private func location(of g: EditorDiagnostics.Group, occurrence k: Int, diagnostic d: RuntimeV1.Diagnostic,
                           group: DiagnosticRowAccessibility.GroupInfo?) -> String {
-        if g.count > 1 { return "\(k + 1) of \(g.count): \(group?.location ?? "no source")" }
-        guard let src = d.source else { return "no source mapping" }
+        if g.count > 1 { return "\(k + 1) of \(g.count): \(group?.location ?? "no place given")" }
+        guard let src = d.source else { return "" }
         if let line = lines.line(ofByte: src.startByte, in: src.path) {
             return "\(src.path) line \(line)"
         }
-        return "\(src.path) bytes \(src.startByte)..<\(src.endByte)"
+        return src.path
     }
 
     @ViewBuilder
@@ -731,7 +731,7 @@ struct DiagnosticRow: View {
                 // own rules and compiles again.
                 if d.code == EngineV3Session.untrustedReadCode {
                     InlineActionButton(title: "Trust This Project") { model.engineV3.trustProject() }
-                        .help("Compile this project as pdflatex would, reading any file it names; remembered for this project")
+                        .help("Lets this project run other programs and read files outside its folder. FlashTeX remembers this for the project.")
                         .accessibilityIdentifier("problems.trust-project")
                 }
                 // The compiler's missing-package diagnostic (`packages X are
@@ -745,10 +745,10 @@ struct DiagnosticRow: View {
                 if missingFiles.count == 1, let file = missingFiles.first, let name = missing.first {
                     let isClass = file.hasSuffix(".cls")
                     InlineActionButton(title: "Create \(file)") { Task { await model.createPackageFile(named: name, class: isClass) } }
-                        .help("Write \(file) next to \(model.project.entryPath) from the \(isClass ? "class" : "package") template and open it; the next compile loads it")
+                        .help("Starts a new \(isClass ? "class" : "package") file next to \(model.project.entryPath) and opens it")
                         .accessibilityIdentifier("problems.package.create")
                     InlineActionButton(title: "Fetch \(name)…") { model.projectPackages.presentFetch([name]) }
-                        .help("Ask to fetch \(name) from CTAN into the package cache (nothing is fetched until you agree in the sheet)")
+                        .help("Shows what would be downloaded from CTAN. Nothing is until you agree.")
                         .accessibilityIdentifier("problems.package.fetch")
                 } else if missing.count > 1 {
                     Menu("\(missing.count) missing packages") {
@@ -758,11 +758,11 @@ struct DiagnosticRow: View {
                             Button("Fetch \(name) from CTAN…") { model.projectPackages.presentFetch([name]) }
                         }
                         Divider()
-                        Button("Fetch all \(missing.count)…") { model.projectPackages.presentFetch(missing) }
+                        Button("Fetch All \(missing.count)…") { model.projectPackages.presentFetch(missing) }
                     }
                     .menuStyle(.borderlessButton).fixedSize()
                     .font(DS.Fonts.secondary)
-                    .help("Create each package from the template next to the entry, or ask the consent sheet to fetch it")
+                    .help("Start each package as a new file in the project, or download it from CTAN")
                     .accessibilityIdentifier("problems.package.menu")
                 }
                 if g.count > 1 {
@@ -776,7 +776,7 @@ struct DiagnosticRow: View {
                     }
                     .menuStyle(.borderlessButton).fixedSize()
                     .font(DS.Fonts.secondary)
-                    .help("Jump to one occurrence of this diagnostic (⌘⌥] / ⌘⌥[ step through them)")
+                    .help("Go to one of the places with this problem (⌘⌥] and ⌘⌥[ step through them)")
                 }
                 Text(location(of: g, occurrence: k, diagnostic: d, group: group))
                     .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)

@@ -482,7 +482,7 @@ final class ProjectDocumentsTests: XCTestCase {
         XCTAssertNotNil(model.activeDiskConflict, "the banner shows")
         XCTAssertTrue(model.canResolveDiskConflict, "File › Resolve On-Disk Conflict… is enabled on the member tab")
         XCTAssertEqual(DiskConflictBanner.reloadHelp(member: true),
-                       "Replace this buffer with the file on disk; your edits stay recoverable (File › Restore Unsaved Snapshot…)")
+                       "Take the file on disk instead of your version. Your edits can still be brought back (File › Restore Unsaved Snapshot…)")
 
         // Reload: the disk text, and the edits offered back.
         XCTAssertNil(p.reloadDocumentFromDisk("chapter.tex"))

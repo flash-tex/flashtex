@@ -83,6 +83,19 @@ enum EngineV3Explain {
         let plain = kept.joined().trimmingCharacters(in: .whitespacesAndNewlines)
         return plain.isEmpty ? nil : plain
     }
+
+    /// An error's detail without the question TeX asks in a terminal ("Type
+    /// X to quit or <RETURN> to proceed, or enter new name."); nil when
+    /// that is all there is.
+    static func plainDetail(_ detail: String) -> String? {
+        let kept = detail.split(separator: "\n", omittingEmptySubsequences: false).filter { line in
+            let lower = line.lowercased()
+            return !lower.contains("<return>") && !lower.trimmingCharacters(in: .whitespaces).hasPrefix("or enter new name")
+        }
+        let plain = kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return plain.isEmpty ? nil : plain
+    }
+
     private static let terminalPhrases = ["type ", "<return>", "just continue", "proceed", "fingers crossed", "texbook",
                                           "latex companion", "immediate help", "i'll ", "i've ", "i'm "]
 

@@ -3070,7 +3070,7 @@ final class EngineV3Session {
                 notes.append(note)
                 // TeX's display of the box (fonts and all) only where the row has no text to show.
                 if source == nil, let detail = d.detail, !detail.isEmpty { notes.append(detail) }
-            } else if let detail = d.detail, !detail.isEmpty { notes.append(detail) }
+            } else if let detail = d.detail.flatMap(EngineV3Explain.plainDetail) { notes.append(detail) }
             let macros = d.trace.filter { $0.kind == "macro" }
             for (k, f) in macros.enumerated() {
                 let name = (f.name ?? "a macro").trimmingCharacters(in: .whitespaces)
@@ -3094,8 +3094,10 @@ final class EngineV3Session {
                     }
                 }
                 // Only a macro with a known definition (the user's, in effect): the
-                // kernel's own (\GenericWarning, \@setref, \use_i:nn) say nothing to the author.
-                if let def { notes.append("in \(name) (defined at \(def))") }
+                // kernel's own (\GenericWarning, \@setref, \use_i:nn) say nothing to the
+                // author, nor does a name with @ that the project's text does not define
+                // (\reserved@a, which LaTeX made while it read the document).
+                if let def, found != nil || !name.contains("@") { notes.append("in \(name) (defined at \(def))") }
             }
             // A problem inside a project package or class is also marked where
             // the document loads it (#2824; EditorDiagnostics.packageHints).
