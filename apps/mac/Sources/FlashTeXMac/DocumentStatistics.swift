@@ -177,7 +177,7 @@ enum DocumentStatistics {
     slshape scshape ttfamily sffamily rmfamily normalfont c v H u k r b d t G U
     """)
     /// Commands that are a letter, or a name of letters, and how they read.
-    private static let letters: [String: String] = [
+    static let letters: [String: String] = [
         "ss": "ß", "ae": "æ", "AE": "Æ", "oe": "œ", "OE": "Œ", "aa": "å", "AA": "Å", "o": "ø", "O": "Ø", "l": "ł",
         "L": "Ł", "i": "i", "j": "j", "dh": "ð", "DH": "Ð", "th": "þ", "TH": "Þ", "dj": "đ", "DJ": "Đ", "ng": "ŋ",
         "NG": "Ŋ", "TeX": "TeX", "LaTeX": "LaTeX", "LaTeXe": "LaTeX2e", "BibTeX": "BibTeX", "XeTeX": "XeTeX",
@@ -185,7 +185,7 @@ enum DocumentStatistics {
         "TikZ": "TikZ",
     ]
     /// The accents as characters that go on the letter before.
-    private static let accents: [String: String] = [
+    static let accents: [String: String] = [
         "'": "\u{301}", "`": "\u{300}", "\"": "\u{308}", "^": "\u{302}", "~": "\u{303}", "=": "\u{304}", ".": "\u{307}",
         "c": "\u{327}", "v": "\u{30C}", "H": "\u{30B}", "u": "\u{306}", "k": "\u{328}", "r": "\u{30A}", "b": "\u{331}",
         "d": "\u{323}",

@@ -121,7 +121,7 @@ final class HostedWindowSupportTests: XCTestCase {
         ]
         // A caret rect in screen coordinates, the way the editor supplies one.
         let caret = NSRect(x: window.frame.minX + 100, y: window.frame.minY + 200, width: 1, height: 16)
-        popup.show(items: items, selected: 0, below: caret, parent: window)
+        popup.show(items: items, selected: 0, at: PopupPlacement(line: caret, parent: window), parent: window)
 
         XCTAssertTrue(popup.isVisible, "the popup did not open, so its placement was never exercised")
         XCTAssertTrue(HostedWindowSupport.isClearOfEveryDisplay(popup),

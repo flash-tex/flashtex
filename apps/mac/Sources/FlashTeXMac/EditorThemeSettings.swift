@@ -2,10 +2,9 @@ import AppKit
 import SwiftUI
 
 /// Settings > Themes (lane EDITOR-THEMES): the code theme, the editor chrome
-/// colours on top of it, and the display switches, with a live preview drawn
-/// from the same lexer and theme the editor uses. Applies live, like every
-/// other Settings pane (no OK/Apply). Font family and size stay in the
-/// Editor pane; this pane previews them.
+/// colours on top of it, with a live preview drawn from the same lexer and
+/// theme the editor uses. Font and line settings are in the Editor pane; this
+/// pane previews them.
 struct EditorThemeSettingsView: View {
     @Bindable private var prefs: EditorPreferences
     @Bindable private var library: EditorThemeLibrary
@@ -54,7 +53,7 @@ struct EditorThemeSettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .accessibilityLabel("Preview and edit the light or dark colours")
-                .accessibilityHint("Every theme has light and dark colours; Editor > Editor appearance decides which one the editor shows.")
+                .accessibilityHint("Every theme has light and dark colours; General > Appearance decides which one the editor shows.")
                 ThemePreview(theme: effectiveTheme, variant: variant, font: prefs.font, lineHeight: prefs.lineHeight,
                              lineNumbers: prefs.showLineNumbers, currentLine: prefs.highlightCurrentLine,
                              invisibles: prefs.showInvisibles)
@@ -91,29 +90,8 @@ struct EditorThemeSettingsView: View {
                 .disabled(prefs.themeOverrides[variant].isEmpty)
                 .accessibilityHint("Removes every colour override for this appearance.")
             }
-            Section("Display") {
-                HStack {
-                    Slider(value: $prefs.lineHeight, in: EditorPreferences.lineHeightRange, step: 0.05) { Text("Line height") }
-                        .accessibilityLabel("Line height")
-                        .accessibilityValue(String(format: "%.2f times the font size", prefs.lineHeight))
-                    Text(String(format: "%.2f×", prefs.lineHeight)).monospacedDigit()
-                        .frame(minWidth: DS.Size.zoomReadoutMinWidth, alignment: .trailing)
-                        .accessibilityHidden(true)
-                }
-                Toggle("Font ligatures", isOn: $prefs.ligatures)
-                    .accessibilityHint("When off, character sequences such as -> and != are drawn as separate characters.")
-                Toggle("Line numbers", isOn: $prefs.showLineNumbers)
-                    .accessibilityHint("Shows line numbers in the gutter. Vim's :set nu and :set nonu change this too.")
-                Toggle("Highlight current line", isOn: $prefs.highlightCurrentLine)
-                    .accessibilityHint("Draws a band behind the line with the insertion point.")
-                Toggle("Show invisible characters", isOn: $prefs.showInvisibles)
-                    .accessibilityHint("Draws faint marks for spaces, tabs and line ends. The text itself is unchanged.")
-                Text("Font family and size are in the Editor pane; soft wrap and tab width too.")
-                    .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
-            }
         }
         .formStyle(.grouped)
-        .frame(width: DS.Layout.settingsWidth)
         .confirmationDialog("Delete the theme “\(selectedTheme.name)”?", isPresented: $confirmDelete) {
             Button("Delete", role: .destructive) {
                 do {
