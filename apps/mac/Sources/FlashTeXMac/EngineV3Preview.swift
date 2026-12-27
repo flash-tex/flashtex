@@ -991,6 +991,7 @@ final class EngineV3PagesView: NSView {
 
     private func scroll(dx: CGFloat, dy: CGFloat) {
         guard let scroll = enclosingScrollView else { return }
+        session?.forgetLastPlace()
         let clip = scroll.contentView
         clip.scroll(to: CGPoint(x: min(max(0, clip.bounds.minX + dx), max(0, bounds.width - clip.bounds.width)),
                                 y: min(max(0, clip.bounds.minY + dy), max(0, bounds.height - clip.bounds.height))))

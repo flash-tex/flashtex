@@ -697,9 +697,12 @@ final class ProjectWindows {
                 let members = r.members ?? [], active = r.activePath
                 model.engineV3.tabRestoredFor = model.documentURL
                 restoring += 1
+                let navigation = model.navigationToken, revision = model.editorRevision
                 Task { @MainActor [weak self, weak model] in
                     for p in members { guard let model else { break }; _ = await model.project.openDocument(p) }
-                    if let model, let active, active != model.activePath, model.project.isOpen(active) { model.project.switchDocument(to: active) }
+                    // (Reading them took a while and you typed or went elsewhere: you stay there.)
+                    if let model, let active, active != model.activePath, model.project.isOpen(active),
+                       model.navigationToken == navigation, model.editorRevision == revision { model.project.switchDocument(to: active) }
                     self?.restoring -= 1
                     self?.saveRestorable()
                 }
