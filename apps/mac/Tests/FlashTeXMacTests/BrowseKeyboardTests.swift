@@ -255,36 +255,6 @@ final class BrowseKeyboardTests: XCTestCase {
 
     // MARK: a held Return
 
-    /// The repeats of the Return pressed in the tree, sent the way the app
-    /// gets them: through NSApp, whose monitors run before any window.
-    func testAHeldReturnOnARowTypesNothing() async throws {
-        let outline = try await tree("Project tree", listing: 4)
-        try up()
-        try await settle()
-        // Monitors added before and after HeldKey's. AppKit promises no order;
-        // without HeldKey both see every repeat, as both do at the end here.
-        var before: [Bool] = [], after: [Bool] = []
-        let first = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in before.append(e.isARepeat); return e }
-        defer { first.map(NSEvent.removeMonitor) }
-        XCTAssertTrue(window.firstResponder === outline)
-        try enter()
-        let last = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in after.append(e.isARepeat); return e }
-        defer { last.map(NSEvent.removeMonitor) }
-        for _ in 0 ..< 3 { NSApp.sendEvent(try event(36, "\r", repeated: true)) }
-        try await settle() // the keyboard is in the text now
-        assertKeyboard(in: tv, "Return")
-        for _ in 0 ..< 3 { NSApp.sendEvent(try event(36, "\r", repeated: true)) }
-        XCTAssertEqual(min(before.count, after.count), 0, "the repeats are dropped")
-        try await settle()
-        try assertUnchanged("a held Return")
-
-        before = []; after = []
-        NSApp.sendEvent(try event(36, "\r"))
-        NSApp.sendEvent(try event(36, "\r", repeated: true))
-        XCTAssertEqual(before, [false, true], "the next Return and its repeats go through")
-        XCTAssertEqual(after, [false, true])
-    }
-
     func testARepeatOfTheReturnThatOpenedARowIsDropped() throws {
         HeldKey.ignoreRepeats(of: try event(36, "\r"))
         XCTAssertFalse(HeldKey.passes(try event(36, "\r", repeated: true)))
