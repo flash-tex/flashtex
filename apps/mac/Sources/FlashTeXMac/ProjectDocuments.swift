@@ -438,6 +438,7 @@ final class ProjectDocuments {
         model.documents[i].path = newPath
         if model.activePath == path { model.activePath = newPath }
         retarget(path, to: newPath)
+        model.bridgeMemberRenamed(path, to: newPath)
         if saveConflicts[newPath]?.kind == .deletedExternally { saveConflicts[newPath] = nil } // it was not deleted: it moved
         armMemberWatchers()
     }

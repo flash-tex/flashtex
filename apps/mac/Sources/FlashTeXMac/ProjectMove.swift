@@ -436,6 +436,11 @@ extension ProjectDocuments {
     func relocate(_ path: String, to newPath: String, reviewed: MoveReferences?) async -> Result<Relocated, Refusal> {
         func refuse(_ why: String) -> Result<Relocated, Refusal> { .failure(Refusal(why: why)) }
         if isOpen(newPath) { return refuse("\(newPath) is open") }
+        // A capture waiting for the file goes with it, or neither moves (#3208).
+        let ledgers: [ShellModel.LedgerMove]
+        do { ledgers = try await model.ledgerMoves(ofMember: path, to: newPath) } catch {
+            return refuse((error as? Refusal)?.why ?? error.localizedDescription)
+        }
         guard let root = projectRoot else { return refuse("no project root") }
         let from: URL, to: URL
         switch (Self.rootedFile(path, under: root), newFileURL(newPath)) {
@@ -467,7 +472,14 @@ extension ProjectDocuments {
         let diskPlans = diskEdits.compactMap { $0.fileEdits(in: closed, at: $0.path) }
         guard openPlans.count == edits.count, diskPlans.count == diskEdits.count else { return refuse("the references to it could not be worked out") }
 
-        if let why = relocateOnDisk(from: from, to: to, rewriting: diskPlans, under: root) { return refuse(why) }
+        let putBack: () -> Void
+        do { putBack = try model.carryLedgers(ledgers) } catch {
+            return refuse("a capture is waiting for it and could not be moved with it (\(error.localizedDescription))")
+        }
+        if let why = relocateOnDisk(from: from, to: to, rewriting: diskPlans, under: root) {
+            putBack()
+            return refuse(why)
+        }
         // The open member follows its file (same text, same baseline, same document ID).
         if let i = model.documents.firstIndex(where: { $0.path == path }) {
             model.documents[i].path = newPath

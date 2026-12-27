@@ -280,6 +280,10 @@ final class ShellModel {
     /// names one, and a capture kept in it is found there when the bridge is
     /// attached again.
     @ObservationIgnored var bridgeUnsavedStore: (document: String, store: URL)?
+    /// The folder of the last bridge's stores, for a rename while none is attached.
+    @ObservationIgnored var bridgeStoreRoot: URL?
+    /// Stores still following a renamed file (`BridgeLedgerMoves.swift`); no ledger is opened before they have.
+    @ObservationIgnored var bridgeLedgerMoves: Task<Void, Never>?
     /// Deadline for each `capture_status` during restart reconciliation.
     var bridgeStatusTimeout: TimeInterval = 15
 

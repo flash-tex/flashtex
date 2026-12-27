@@ -1979,7 +1979,7 @@ extension ShellModel {
     private func applyEntrySave(_ result: DocumentFilesState.SaveResult, url: URL, text: String, recreated: Bool) -> Bool {
         switch result {
         case .saved:
-            let before = documentURL
+            let before = documentURL, entry = project.entryPath
             // Save As / a first save: no engine open of the new path before
             // its manifest is read (cleared by engineDocumentSaved).
             if before?.standardizedFileURL != url.standardizedFileURL {
@@ -1995,6 +1995,7 @@ extension ShellModel {
             noteSaveConfirmation("Saved \(url.lastPathComponent)" + (recreated ? " (recreated; it had been deleted on disk)" : ""), for: url)
             if let before, before.standardizedFileURL != url.standardizedFileURL { noteFilesNaming(before, afterSavingAs: url) }
             bridgeSourceSaved(url: url, text: text)
+            bridgeEntryMoved(from: before, entry: entry)
             snapshotSaved(url: url, text: text)
             watchOpenDocument() // Save As moves the watch; a replaced inode is re-opened
             return true
