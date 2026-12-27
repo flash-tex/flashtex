@@ -3037,3 +3037,18 @@ An entry with `ended` is replayed only where F has those tokens and no more and 
 used up. The replay moves F past them and ends it (`end_token_list`), as TeX did.
 
 Test: `spans_that_are_the_last_of_a_macros_body_are_replayed` (tests/boxmemo.rs).
+
+## 26. A call's log is not kept either (2026-12-27)
+
+A span's entry has kept only the replay's compressed operations since §19.5. A call's entry still kept
+its whole log as well, though only verification reads it: 32 bytes an operation and the token lists,
+some 200 kB for a frame of *Infinite Descent* and several MB for a picture drawn by a macro. A page of
+those pushed itself out of the 64 MB store. Now:
+
+- a call's log is kept only in verification mode, where it counts as `verify_bytes`;
+- a call's log of more than `LARGE_CALL` (20,000) operations is compressed as a span's is (§19.5), so
+  that a `\global\let` of what a group defined does not keep the group whole. Shorter ones are
+  compressed as before;
+- `MAX_SPAN_BYTES` (8 MB) holds for every entry, and the replay's operations of a call are counted.
+
+Test: `calls_with_a_long_log_keep_only_what_they_leave` (tests/boxmemo.rs).

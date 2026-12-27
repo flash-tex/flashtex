@@ -79,9 +79,12 @@ const MAX_VARIANTS: usize = 1024;
 /// none (a table of tikz trees in tikz-paper takes 34-49 MB per key, and
 /// at 32 MB its middle page cost ten times main's, §19.24).
 const MAX_BYTES: usize = 64 << 20;
-/// The most one span's entry may take of it (§19.5): 8 MB, a quarter of
+/// The most one entry may take of it (§19.5, §26): 8 MB, a quarter of
 /// the store's first budget, so that one plot cannot evict the store.
 const MAX_SPAN_BYTES: usize = 8 << 20;
+/// A call's log of more operations than this is compressed as a span's
+/// (§26): a page of pictures drawn by macros logs some 10^5 for each.
+const LARGE_CALL: usize = 20_000;
 /// In verification mode, the most the store may take with the span logs
 /// that only verification keeps (§19.18): within it, the store keeps the
 /// entries it would keep without verification.
@@ -647,7 +650,7 @@ fn save_words_more(ops: &[Op]) -> i32 {
 }
 
 /// Whether a store of `bytes` (its pooled bodies included), of which
-/// `verify_bytes` are span logs only verification keeps, is over its
+/// `verify_bytes` are logs only verification keeps, is over its
 /// budget: `MAX_BYTES` without those logs, so that verification keeps the
 /// entries a run without it keeps, and `MAX_VERIFY_BYTES` with them.
 /// Outside verification `verify_bytes` is 0 and this is `MAX_BYTES` alone.
@@ -8313,10 +8316,10 @@ impl Globals {
         let line = self.line;
         let room = self.bm_room_of(&rec);
         let line_read = rec.line_read && span.is_none();
-        // A span keeps its whole log only to be verified (§19.5): a
+        // An entry keeps its whole log only to be verified (§19.5, §26): a
         // pgfplots axis makes some 10^5 to 10^6 operations.
-        let keep_ops = span.is_none() || mode() == Mode::Verify;
-        let fast = if span.is_some() {
+        let keep_ops = mode() == Mode::Verify;
+        let fast = if span.is_some() || rec.ops.len() > LARGE_CALL {
             let t0 = std::time::Instant::now();
             // (what is read from the log below is the same in either order:
             // the names among themselves, the rest among themselves)
@@ -8328,7 +8331,7 @@ impl Globals {
             };
             if debug() {
                 eprintln!(
-                    "boxmemo: span log of {} operations ({} bytes as counted) compressed in {:?}",
+                    "boxmemo: log of {} operations ({} bytes as counted) compressed in {:?}",
                     rec.ops.len(),
                     rec.whole.cap * WHOLE_OP_BYTES + rec.whole.heap,
                     t0.elapsed()
@@ -8348,8 +8351,8 @@ impl Globals {
             intern_lists(&mut rec.ops, &mut []);
         }
         let ops_cost = if keep_ops { ops_bytes(&rec.ops) } else { 0 };
-        // (a span's log is kept only to be verified)
-        let verify_bytes = if span.is_some() { ops_cost } else { 0 };
+        // (the store keeps the entries it would keep without them)
+        let verify_bytes = ops_cost;
         let span_bytes = span.as_ref().map_or(0, |s| {
             s.file.lines.iter().map(|l| 40 + l.0.len()).sum::<usize>()
                 + 4 * s.end.buf.len()
@@ -8374,7 +8377,7 @@ impl Globals {
             // (a macro's tokens are shared: `intern_tokens` counts them once)
             + 16 * rec.k3.len()
             + ops_cost
-            + if span.is_some() { ops_bytes(&fast) } else { 0 };
+            + ops_bytes(&fast);
         let name = if debug() {
             Some(self.cs_name_string(rec.cs))
         } else {
@@ -8417,10 +8420,10 @@ impl Globals {
             );
         }
         // (the size it has where it is not verified)
-        if span.is_some() && bytes - ops_cost > MAX_SPAN_BYTES {
+        if bytes - ops_cost > MAX_SPAN_BYTES {
             if let Some(n) = &name {
                 eprintln!(
-                    "boxmemo: span \\{n} too large to keep: {} bytes, {} operations replayed",
+                    "boxmemo: \\{n} too large to keep: {} bytes, {} operations replayed",
                     bytes - ops_cost,
                     fast.len()
                 );

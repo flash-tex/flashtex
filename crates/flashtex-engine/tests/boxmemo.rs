@@ -1401,6 +1401,29 @@ fn call_level_runs_aftergroup_and_fis_before_a_trailing_ignorespaces() {
 }
 
 #[test]
+fn calls_with_a_long_log_keep_only_what_they_leave() {
+    // (§26) a macro that draws a picture makes 10^4 to 10^6 assignments and
+    // leaves a few: 27,000 here, whose `\global\let`s of what their group
+    // defined are taken by value (as a span's, §19.5). With their logs,
+    // a page of them pushed itself out of the store
+    let s = check(
+        "long-log",
+        &[
+            PRELUDE,
+            r"\countdef\k=4 \countdef\m=6 \showboxdepth=9 \showboxbreadth=99
+\def\step{{\m=1 \def\a{x}\edef\b{\a\a}\global\let\c\b \let\d\a \global\advance\n1 }\advance\k-1 \ifnum\k>0 \expandafter\step\fi}
+\def\measure#1{\hbox{\k=3000 \step\vrule width #1 height\n sp depth 0pt}}
+\def\row{\hbox{\n=0 \measure{1pt}\n=0 \measure{2pt}\n=0 \measure{3pt}\n=0 \measure{4pt}\message{[\the\n|\the\k|\meaning\c]}}}
+\row\row\n=0 \setbox1\row\showbox1\row\end
+",
+        ]
+        .concat(),
+    );
+    assert!(stat(&s, "hits") >= 8, "{s}");
+    assert!(stat(&s, "bytes") < 1_000_000, "{s}");
+}
+
+#[test]
 fn calls_after_ignorespaces_replay_there() {
     // a call fed by `\ignorespaces`'s look-ahead (an array cell's first
     // token comes after one): the body's spaces before its first command
