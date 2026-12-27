@@ -267,6 +267,12 @@ impl Later {
         })
     }
 
+    /// The first line (from 1) that lies whole in the text between the
+    /// edits: from there on the file's lines are `lines` further along.
+    pub fn first_line(&self) -> u32 {
+        crate::lineshift::line_ends(&self.old, 0, self.same as usize) as u32 + 1
+    }
+
     fn line_shift(&self) -> Option<crate::lineshift::Pending> {
         let e = &self.edit;
         crate::lineshift::Shift::pending(
@@ -283,8 +289,7 @@ impl Later {
     fn read_as(&self) {
         let path = self.edit.path.as_str();
         system::read_as(Some((path, self.same, self.shift)));
-        let line = crate::lineshift::line_ends(&self.old, 0, self.same as usize) as u32 + 1;
-        crate::displaylist::read_as(Some((path, line, self.lines as i32)));
+        crate::displaylist::read_as(Some((path, self.first_line(), self.lines as i32)));
     }
 }
 

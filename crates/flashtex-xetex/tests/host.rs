@@ -3158,7 +3158,8 @@ fn a_key_far_into_a_chapter_restarts_beside_it() {
 /// that edit, which the compile takes up after it. Stopped again and again,
 /// the runs still begin there. Every settled compile's pages and files are
 /// those of a compile from scratch: with the earlier edit in the same file,
-/// in another, in one read again at the end, and taken back.
+/// in another, in one read again at the end, and taken back. Where the
+/// earlier edit adds a line, the typed page's source lines are the file's.
 #[test]
 fn a_key_far_after_an_unsettled_edit_does_not_begin_at_it() {
     if !texlive() {
@@ -3171,6 +3172,7 @@ fn a_key_far_after_an_unsettled_edit_does_not_begin_at_it() {
         ("once", ""),
         ("again", "\\input{ch}\n"),
         ("size", "Size \\filesize{main.tex}.\n"),
+        ("line", ""),
     ] {
         let mut body = String::new();
         for i in 1..=100 {
@@ -3186,7 +3188,12 @@ fn a_key_far_after_an_unsettled_edit_does_not_begin_at_it() {
         let ch = format!("Chapter one. {}\n\n", para.repeat(5)).repeat(6);
         let long = format!("Chapter one, {} longer. {}", para.repeat(12), &ch[12..]);
         let far = |t: &str, m: &str| m.replacen("Q80 starts", t, 1);
-        let near = main.replacen("Q5 starts", &format!("Q5 {} starts", para.repeat(9)), 1);
+        let end = if name == "line" { "\n" } else { "" };
+        let near = main.replacen(
+            "Q5 starts",
+            &format!("Q5 {}{end} starts", para.repeat(9)),
+            1,
+        );
         // (each step: the texts, and where it is stopped: once a page before
         // this one is sent)
         let first = Some(usize::MAX);
@@ -3231,9 +3238,13 @@ fn a_key_far_after_an_unsettled_edit_does_not_begin_at_it() {
                 let mut r = request(id, &proj, &out);
                 r.incremental = true;
                 c.compile(&r).unwrap();
+                let mut lines = vec![];
                 if let Some(before) = stop {
                     loop {
                         let e = c.next_event().unwrap().expect("the host closed");
+                        if let Event::Sources(s) = &e {
+                            lines.extend(s.spans.iter().map(|x| x.2));
+                        }
                         if held.one(&e).is_some_and(|i| i < *before) {
                             break;
                         }
@@ -3253,13 +3264,23 @@ fn a_key_far_after_an_unsettled_edit_does_not_begin_at_it() {
                     let (_, l) = l.strip_prefix("[conv] start ")?.split_once("page ")?;
                     l.split(',').next()?.parse::<usize>().ok()
                 });
-                got.push((held.pages.clone(), files(), starts.collect::<Vec<_>>()));
+                got.push((
+                    held.pages.clone(),
+                    files(),
+                    starts.collect::<Vec<_>>(),
+                    lines,
+                ));
             }
             c.bye().unwrap();
             drop(h);
             got
         };
         let got = run("1", &steps, &dir.join("host.err"));
+        for k in [3, 4] {
+            let line = steps[k].0.lines().position(|l| l.starts_with("Q80 "));
+            let line = line.unwrap() as u32 + 1;
+            assert!(got[k].3.contains(&line), "{name}: compile {}: lines", k + 1);
+        }
         for (k, step) in steps
             .iter()
             .enumerate()
@@ -3280,9 +3301,92 @@ fn a_key_far_after_an_unsettled_edit_does_not_begin_at_it() {
     }
 }
 
+/// A step of [`typed`]: the project's files, and whether its compile is
+/// stopped at the first page it sends.
+type Step = (Vec<(&'static str, String)>, bool);
+
+/// What [`typed`] has after a step: the client's pages, the output files
+/// asked for, the page the compile's first run started from, and the page up
+/// to which its last run took the pages of the one before.
+struct Typed {
+    pages: Vec<Option<[u8; 32]>>,
+    files: Vec<Option<Vec<u8>>>,
+    from: Option<usize>,
+    joined: Option<usize>,
+}
+
+/// `steps` compiled in turn by one host for an incremental client.
+fn typed(dir: &Path, inproc: &str, files: &[&str], steps: &[Step]) -> Vec<Typed> {
+    let (proj, out) = project(dir, "");
+    let _ = std::fs::remove_dir_all(&out);
+    let env = [
+        ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+        ("FLASHTEX_UNICODE_INPROCESS", inproc),
+        ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+    ];
+    let log = dir.join(format!("host{inproc}.err"));
+    let h = start_with(dir, &env, &log);
+    let mut c = Client::connect(&h.sock).unwrap();
+    let mut held = HeldPages { pages: vec![] };
+    let mut got = vec![];
+    for (k, (texts, stop)) in steps.iter().enumerate() {
+        for (name, text) in texts {
+            std::fs::write(proj.join(name), text).unwrap();
+        }
+        let before = std::fs::read_to_string(&log).unwrap_or_default().len();
+        let id = k as i64 + 1;
+        let mut r = request(id, &proj, &out);
+        r.incremental = true;
+        c.compile(&r).unwrap();
+        if *stop {
+            while held.one(&c.next_event().unwrap().unwrap()).is_none() {}
+            c.cancel(id).unwrap();
+            for e in events(&mut c, id).0 {
+                held.one(&e);
+            }
+        } else {
+            let (ev, done) = events(&mut c, id);
+            assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+            held.apply(&ev, &done);
+        }
+        let notes = std::fs::read_to_string(&log).unwrap_or_default();
+        let from = notes[before..].lines().find_map(|l| {
+            let (_, l) = l.strip_prefix("[conv] start ")?.split_once("page ")?;
+            l.split(',').next()?.parse::<usize>().ok()
+        });
+        let read = |f: &&str| std::fs::read(Path::new(&out).join(f)).ok();
+        got.push(Typed {
+            pages: held.pages.clone(),
+            files: files.iter().map(read).collect(),
+            from,
+            joined: notes[before..].lines().rev().find_map(|l| {
+                let l = l.strip_prefix("[conv] jumped at page ")?;
+                l.split_once("to page ")?.1.split(' ').next()?.parse().ok()
+            }),
+        });
+    }
+    c.bye().unwrap();
+    drop(h);
+    got
+}
+
+/// `got[k]`, of a compile not stopped, is what a compile from scratch makes.
+fn as_from_scratch(dir: &Path, files: &[&str], steps: &[Step], got: &[Typed], k: usize) {
+    let all = [(); 3].map(|()| (steps[k].0.clone(), false));
+    let want = typed(&dir.join(format!("fresh{k}")), "0", files, &all);
+    let (g, w) = (&got[k], want.last().unwrap());
+    assert!(g.pages == w.pages, "compile {}: the pages differ", k + 1);
+    for (n, f) in files.iter().enumerate() {
+        assert!(w.files[n].is_some(), "no {f}");
+        assert!(g.files[n] == w.files[n], "compile {}: {f} differs", k + 1);
+    }
+}
+
 /// A file written again and again and read back (beamer's `.vrb`): a key
 /// starts beside the letter typed, with what the file held there put back,
-/// not before the first of its instances. Every compile's pages and files
+/// not before the first of its instances, and the run goes on with the last
+/// one's pages as soon as it matches it, past the file's next instances.
+/// Every compile's pages and files
 /// are those of a compile from scratch, after a stopped one too.
 #[test]
 fn a_key_restarts_between_two_instances_of_a_file() {
@@ -3310,7 +3414,7 @@ fn a_key_restarts_between_two_instances_of_a_file() {
     let late = edit(&kept, "Slide 6 again.", "Slide 6 again x.");
     let last = edit(&late, "Slide 5 at last.", "Slide 5 at last x.");
     // (each text, and whether its compile is stopped at its first page)
-    let steps = [
+    let steps: Vec<Step> = [
         (doc.clone(), false),
         (doc.clone(), false),
         (one.clone(), false),
@@ -3322,65 +3426,112 @@ fn a_key_restarts_between_two_instances_of_a_file() {
         (late.clone(), true),
         (last, false),
         (doc.clone(), false),
-    ];
+    ]
+    .map(|(t, stop)| (vec![("main.tex", t)], stop))
+    .into();
     let dir = scratch("read-back");
-    let (proj, out) = project(&dir, &doc);
-    let files = || ["pdf", "aux", "vrb"].map(|e| std::fs::read(format!("{out}/main.{e}")).ok());
-    let run = |inproc: &str, steps: &[(String, bool)], log: &Path| {
-        let _ = std::fs::remove_dir_all(&out);
-        let env = [
-            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
-            ("FLASHTEX_UNICODE_INPROCESS", inproc),
-            ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
-        ];
-        let h = start_with(&dir, &env, log);
-        let mut c = Client::connect(&h.sock).unwrap();
-        let mut held = HeldPages { pages: vec![] };
-        let mut got = vec![];
-        for (k, (text, stop)) in steps.iter().enumerate() {
-            std::fs::write(proj.join("main.tex"), text).unwrap();
-            let before = std::fs::read_to_string(log).unwrap_or_default().len();
-            let id = k as i64 + 1;
-            let mut r = request(id, &proj, &out);
-            r.incremental = true;
-            c.compile(&r).unwrap();
-            if *stop {
-                while held.one(&c.next_event().unwrap().unwrap()).is_none() {}
-                c.cancel(id).unwrap();
-                for e in events(&mut c, id).0 {
-                    held.one(&e);
-                }
-            } else {
-                let (ev, done) = events(&mut c, id);
-                assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
-                held.apply(&ev, &done);
-            }
-            let notes = std::fs::read_to_string(log).unwrap_or_default();
-            let from = notes[before..].lines().find_map(|l| {
-                let (_, l) = l.strip_prefix("[conv] start ")?.split_once("page ")?;
-                l.split(',').next()?.parse::<usize>().ok()
-            });
-            got.push((held.pages.clone(), files(), from));
-        }
-        c.bye().unwrap();
-        drop(h);
-        got
-    };
-    let got = run("1", &steps, &dir.join("host.err"));
-    for (k, (text, stop)) in steps.iter().enumerate().skip(2) {
-        let from = got[k].2;
+    let files = ["main.pdf", "main.aux", "main.vrb"];
+    let got = typed(&dir, "1", &files, &steps);
+    for k in 2..steps.len() {
+        let from = got[k].from;
         assert!(from >= Some(11), "compile {} from page {from:?}", k + 1);
-        if *stop {
-            continue;
+        if !steps[k].1 {
+            as_from_scratch(&dir, &files, &steps, &got, k);
+            let to = got[k].joined;
+            let last = got[k].pages.len();
+            assert!(
+                to >= Some(last - 3),
+                "compile {} joined to {to:?} of {last}",
+                k + 1
+            );
         }
-        let want = run(
-            "0",
-            &[(); 3].map(|()| (text.clone(), false)),
-            &dir.join("fresh.err"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A document in `\include`d chapters, each of which opens an `.aux` of its
+/// own: a key's run goes on with the last one's pages from the first page
+/// that matches, past the later chapters' files, not to the end of its own
+/// chapter only. The pages and every chapter's file are those of a compile
+/// from scratch, after a stopped compile and a key in a later chapter too.
+#[test]
+fn a_run_joins_the_last_one_past_the_next_chapters() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    const NAMES: [&str; 6] = ["c1.tex", "c2.tex", "c3.tex", "c4.tex", "c5.tex", "c6.tex"];
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let mut main = String::from(
+        "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\n\\tableofcontents\n",
+    );
+    let mut texts = vec![];
+    for (n, name) in NAMES.into_iter().enumerate() {
+        main.push_str(&format!("\\include{{c{}}}\n", n + 1));
+        let mut t = format!("\\section{{Part {n}}}\\label{{s{n}}}\n");
+        for i in 1..=16 {
+            t.push_str(&format!("P{i} starts. {}\n\n", para.repeat(5)));
+        }
+        t.push_str(&format!("See~\\pageref{{s{}}}.\n", 5 - n));
+        texts.push((name, t));
+    }
+    main.push_str("\\end{document}\n");
+    texts.push(("main.tex", main));
+    let with = |edits: &[(usize, &str, &str)]| {
+        let mut t = texts.clone();
+        for (n, from, to) in edits {
+            t[*n].1 = t[*n].1.replacen(from, to, 1);
+        }
+        t
+    };
+    let steps: Vec<Step> = vec![
+        (with(&[]), false),
+        (with(&[]), false),
+        (with(&[(1, "P7 starts", "P7 x starts")]), false),
+        (with(&[(1, "P7 starts", "P7 xy starts")]), true),
+        (with(&[(1, "P7 starts", "P7 xyz starts")]), false),
+        // (what the chapter writes changes)
+        (with(&[(1, "{Part 1}", "{Part one}")]), false),
+        (
+            with(&[
+                (1, "{Part 1}", "{Part one}"),
+                (4, "P3 starts", "P3 x starts"),
+            ]),
+            false,
+        ),
+        (
+            with(&[
+                (1, "P7 starts", "P7 x starts"),
+                (4, "P3 starts", "P3 x starts"),
+            ]),
+            true,
+        ),
+        (
+            with(&[
+                (1, "P7 starts", "P7 starts,"),
+                (4, "P3 starts", "P3 x starts"),
+            ]),
+            false,
+        ),
+    ];
+    let dir = scratch("chapters");
+    let files = [
+        "main.pdf", "main.aux", "main.toc", "c1.aux", "c2.aux", "c3.aux", "c4.aux", "c5.aux",
+        "c6.aux",
+    ];
+    let got = typed(&dir, "1", &files, &steps);
+    for k in (1..steps.len()).filter(|&k| !steps[k].1) {
+        as_from_scratch(&dir, &files, &steps, &got, k);
+    }
+    for k in [2, 4, 6, 8] {
+        let to = got[k].joined;
+        let last = got[k].pages.len();
+        assert!(
+            to >= Some(last - 3),
+            "compile {} joined to {to:?} of {last}",
+            k + 1
         );
-        let (g, w) = (&got[k], want.last().unwrap());
-        assert!(g.0 == w.0, "compile {}: the pages differ", k + 1);
-        assert!(g.1 == w.1, "compile {}: the files differ", k + 1);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

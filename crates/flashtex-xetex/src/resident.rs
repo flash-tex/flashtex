@@ -285,6 +285,17 @@ impl Resident {
         self.guard.push((path.to_string(), std::fs::read(p).ok()));
     }
 
+    /// What the last complete run left in output file `path`: kept before
+    /// this run first wrote it, else on the disk.
+    pub(crate) fn left(&self, path: &str) -> Result<Vec<u8>, String> {
+        let key = |p| flashtex_engine::system::out_key_of(p);
+        match self.guard.iter().find(|(p, _)| key(p) == key(path)) {
+            Some((_, Some(d))) => Ok(d.clone()),
+            Some((_, None)) => Err(format!("{path}: the old run left no such file")),
+            None => std::fs::read(path).map_err(|e| format!("{path}: {e}")),
+        }
+    }
+
     /// The point after the format load this run took, if any.
     pub(crate) fn point(&self) -> Option<CheckpointId> {
         self.point.as_ref().map(|p| p.0)
@@ -724,6 +735,10 @@ struct PendingSave {
 
 /// Resets every file of the engine: closed, as at the start of a run.
 struct CloseFiles;
+
+/// The user's files as a run ahead of an edit reads them, and the lines
+/// that edit moves ([`Engine::hold_back`]).
+type Ahead = (HashMap<String, Arc<Vec<u8>>>, Option<(String, u32, i32)>);
 
 /// The files open for output at `rec`, by `out_key`.
 fn open_outputs(rec: &crate::ckpt::Record) -> Vec<String> {
@@ -1508,13 +1523,9 @@ impl Engine {
     /// pdfTeX engine's `Session::hold_back`; here the run that takes up the
     /// rest converges after it with this one.)
     ///
-    /// Not where the edit left out moves the lines of the text typed in: the
-    /// pages' source lines would be wrong until then.
-    fn hold_back(
-        &self,
-        now: &HashMap<String, Arc<Vec<u8>>>,
-        typed: &mut Typed,
-    ) -> Option<HashMap<String, Arc<Vec<u8>>>> {
+    /// With them, where the edit left out moves lines: the file, and from
+    /// which line on it has them how many further along.
+    fn hold_back(&self, now: &HashMap<String, Arc<Vec<u8>>>, typed: &mut Typed) -> Option<Ahead> {
         use flashtex_engine::incr::{Later, FAR_PAGES};
         let user = self.served(Some(now));
         let mut ahead = now.clone();
@@ -1526,9 +1537,10 @@ impl Engine {
         let (old, new) = (self.texts.get(&typed.path)?, user.get(&typed.path)?);
         let later = Later::find(&typed.path, old.clone(), new.clone(), typed.at as usize);
         let shift = later.as_ref().map_or(0, |l| l.shift);
+        let mut moved = None;
         if let Some(l) = later {
             if l.lines != 0 {
-                return None;
+                moved = Some((typed.path.clone(), l.first_line(), l.lines as i32));
             }
             ahead.insert(typed.path.clone(), l.text);
         }
@@ -1543,7 +1555,7 @@ impl Engine {
             eprintln!("[conv] typed after page {near}: the change after page {all} waits");
         }
         typed.at = typed.at.checked_add_signed(-shift)?;
-        Some(ahead)
+        Some((ahead, moved))
     }
 
     /// The pages before the checkpoint a compile of `now` can go on from,
@@ -1774,6 +1786,7 @@ impl Engine {
         let ahead = (typed.as_mut().zip(texts_then.as_ref()))
             .filter(|_| spec.held.is_some())
             .and_then(|(t, now)| self.hold_back(now, t));
+        let (ahead, lines_moved) = ahead.map_or((None, None), |(a, m)| (Some(a), m));
         // (the files it leaves an edit out of)
         let left_out: Option<Vec<String>> =
             ahead.as_ref().zip(texts_then.as_ref()).map(|(a, n)| {
@@ -1986,6 +1999,19 @@ impl Engine {
                                     }
                                 }
                             }
+                            let n = match start {
+                                Start::Page(i) => self.pages[i].opens,
+                                _ => self.s0.as_ref().map_or(0, |s| s.opens),
+                            };
+                            let mut opened: Vec<&str> =
+                                (self.opens.iter().skip(n)).map(String::as_str).collect();
+                            opened.sort_unstable();
+                            opened.dedup();
+                            let foreign = opened
+                                .into_iter()
+                                .filter(|p| flashtex_engine::system::left_otherwise(p).is_some())
+                                .map(flashtex_engine::system::out_key)
+                                .collect();
                             let old_out = self.pages.last().and_then(|p| p.out.as_ref());
                             let doc_pages =
                                 old_out.map(|o| o.doc.pages.clone()).unwrap_or_default();
@@ -2021,6 +2047,8 @@ impl Engine {
                                             .and_then(|id| old_ids.iter().position(|o| *o == id)),
                                         verified: false,
                                         old_opens: self.opens.clone(),
+                                        old_instances: self.instances.clone(),
+                                        foreign,
                                         from_opens: match start {
                                             Start::Page(i) => self.pages[i].opens,
                                             _ => self.s0.as_ref().map_or(0, |s| s.opens),
@@ -2200,6 +2228,9 @@ impl Engine {
             o.compress = !spec.preview;
             Box::new(o)
         });
+        let moved = lines_moved.as_ref().map(|(p, from, by)| (&**p, *from, *by));
+        let dl = &mut self.g.as_mut().expect("made above").host.dl;
+        dl.lines_moved(moved);
         let mut resumed = Ok(());
         if let (Start::Page(i), Some(o)) = (start, out.as_mut()) {
             // the pages before the restart point, sent again from the
@@ -2474,7 +2505,7 @@ impl Engine {
             };
         }
         rep.run_again |= held_back && !rep.cancelled && rep.failure.is_none();
-        if crate::conv::on() && !rep.cancelled && rep.failure.is_none() {
+        if crate::conv::on() && !undone && !rep.cancelled && rep.failure.is_none() {
             self.last_pages = final_pages.unwrap_or_default();
         }
         // (the pointer entries of checkpoints no longer kept go)
