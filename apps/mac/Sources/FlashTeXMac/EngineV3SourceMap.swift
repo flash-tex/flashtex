@@ -140,12 +140,12 @@ extension ShellModel {
             return
         }
         navigationToken &+= 1
-        let token = navigationToken
+        let token = navigationToken, revision = editorRevision
         Task { @MainActor in
             let outcome = await project.openDocument(path)
             switch outcome {
             case .refused(let why): navigationNote = "Cannot open \(path): \(why)"
-            case _ where navigationToken != token: break // went elsewhere meanwhile
+            case _ where navigationToken != token || editorRevision != revision: break // typed or went elsewhere meanwhile
             default: selectEngineV3(path: path, line: line, col: col, click: click)
             }
         }
