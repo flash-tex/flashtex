@@ -1178,10 +1178,10 @@ final class ProjectDocuments {
     /// editor, unless the app switches by itself (`passive`: a save or reload
     /// passing through another file, a closed tab).
     @discardableResult
-    func switchDocument(to path: String, passive: Bool = false) -> SwitchOutcome {
+    func switchDocument(to path: String, passive: Bool = false, keepsKeyboard: Bool = false) -> SwitchOutcome {
         prune()
         guard path != model.activePath else {
-            if !passive { model.revealEditor() }
+            if !passive { model.revealEditor(keyboard: !keepsKeyboard) }
             return .unchanged
         }
         guard isOpen(path) else { return .refused("\(path) is not open") }
@@ -1195,7 +1195,7 @@ final class ProjectDocuments {
         let restored = Self.clamp(carets[path] ?? NSRange(location: 0, length: 0), to: text)
         model.caretUTF16 = restored.location
         model.caretLengthUTF16 = restored.length
-        model.selection = .init(path: path, nsRange: restored, token: (model.selection?.token ?? 0) + 1, restores: true, passive: passive)
+        model.selection = .init(path: path, nsRange: restored, token: (model.selection?.token ?? 0) + 1, restores: true, passive: passive, keepsKeyboard: keepsKeyboard)
         status = "editing \(path)"
         return .switched(to: path, restoredCaret: restored)
     }

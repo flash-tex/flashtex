@@ -35,6 +35,7 @@
 // with the change file crates/flashtex-engine/changes/regshift.ch
 // with the change file crates/flashtex-engine/changes/objexist.ch
 // with the change file crates/flashtex-engine/changes/lazyflush.ch
+// with the change file crates/flashtex-engine/changes/boxself.ch
 // with the change file crates/flashtex-engine/changes/stackpeak.ch.
 // Regenerate with the command in tools/web2rust/README.md.
 #![allow(non_snake_case, non_camel_case_types, non_upper_case_globals)]
