@@ -24,7 +24,7 @@ final class DiagnosticsPanelVoiceOverTests: XCTestCase {
             .init(severity: .error, message: "Undefined control sequence \\foo",
                   source: .init(path: "main.tex", startByte: 9, endByte: 13), recovery: "ignored"),
             .init(severity: .warning, message: "\\mathbb is not supported in math mode",
-                  source: .init(path: "main.tex", startByte: 30, endByte: 37), recovery: nil),
+                  source: .init(path: "main.tex", startByte: 30, endByte: 37), recovery: nil, code: "unsupported_feature"),
             .init(severity: .warning, message: "Overfull line", source: nil, recovery: nil),
             .init(severity: .error, message: "Undefined control sequence \\foo",
                   source: .init(path: "main.tex", startByte: 41, endByte: 45), recovery: "ignored"),
