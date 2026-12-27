@@ -1122,6 +1122,14 @@ fn bibtex_and_makeindex_are_built_in() {
     assert_eq!(started, done);
     assert_eq!(started[0], None);
     assert!(started[1..].iter().all(|c| c.as_deref() == Some("tools")));
+    // the tools run after the first pass, not after the `.aux` has settled
+    let passes: Vec<Option<i64>> = (ev.iter())
+        .filter_map(|e| match e {
+            Event::Done(j) => Some(j.int_field("passes")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(passes, [Some(1), Some(2)]);
     let ran: Vec<(String, String)> = ev
         .iter()
         .filter_map(|e| match e {
