@@ -1609,13 +1609,24 @@ extension ShellModel {
             captureNote = "Saved a copy as \(url.path)."
             return .saved
         }
-        guard let member else { return applyEntrySave(result, url: url, text: text, recreated: false, manifest: settings) ? .saved : .notSaved }
+        guard let member else {
+            guard applyEntrySave(result, url: url, text: text, recreated: false, manifest: settings) else { return .notSaved }
+            autosaveWhatIsLeft()
+            return .saved
+        }
         guard case .saved(let sha) = result else {
             captureNote = "Save of \(url.lastPathComponent) failed: \(SaveFailure.plain(files.saveFailure(of: url) ?? files.status))"
             return .notSaved
         }
         memberSaved(member, as: url, text: text, sha256: sha)
+        autosaveWhatIsLeft()
         return .saved
+    }
+
+    /// What was typed while Save As was waiting: its autosave may have come
+    /// and gone before the new file was the document's, so it is armed again.
+    private func autosaveWhatIsLeft() {
+        if project.anyDirty { scheduleAutosave() }
     }
 
     /// The Save As panel for the document in the editor, on its own name in

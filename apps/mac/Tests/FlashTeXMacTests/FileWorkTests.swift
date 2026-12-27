@@ -114,6 +114,9 @@ final class FileWorkTests: XCTestCase {
     // MARK: Save As
 
     func testTextTypedDuringSaveAsStaysUnsaved() async throws {
+        let autosave = EditorPreferences.shared.autosave
+        defer { EditorPreferences.shared.autosave = autosave }
+        EditorPreferences.shared.autosave = true
         let model = ShellModel(startup: .untitledDocument, launchHooks: false)
         model.files.policy = slow
         model.updateActiveText("First.\n")
@@ -123,10 +126,12 @@ final class FileWorkTests: XCTestCase {
         XCTAssertEqual(work.title, "Saving as paper.tex…")
         XCTAssertNil(model.documentURL, "the document has no file until the disk says so")
         model.updateActiveText("First.\nSecond.\n")
+        model.cancelPendingAutosave() // its timer went by while the document had no file
 
         try Data().write(to: gate)
         let outcome = await saving.value
         XCTAssertEqual(outcome, .saved)
+        XCTAssertTrue(model.autosavePending, "the second line is saved to the new file without another key")
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "First.\n")
         XCTAssertEqual(model.documentURL, url)
         XCTAssertEqual(model.activeText, "First.\nSecond.\n")

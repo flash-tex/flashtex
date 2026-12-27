@@ -139,10 +139,13 @@ extension ShellModel {
             selectEngineV3(path: path, line: line, col: col, click: click)
             return
         }
+        navigationToken &+= 1
+        let token = navigationToken
         Task { @MainActor in
             let outcome = await project.openDocument(path)
             switch outcome {
             case .refused(let why): navigationNote = "Cannot open \(path): \(why)"
+            case _ where navigationToken != token: break // went elsewhere meanwhile
             default: selectEngineV3(path: path, line: line, col: col, click: click)
             }
         }
