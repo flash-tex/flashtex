@@ -433,6 +433,8 @@ extension ProjectDocuments {
         var count = 0
         /// "path (why)" for every file that still has the old name in it.
         var failed: [String] = []
+        /// The folders of captures that could not be read and did not go along.
+        var capturesLeft: [String] = []
 
         /// The end of the status line, for Move and Rename.
         var summary: String {
@@ -445,6 +447,7 @@ extension ProjectDocuments {
                 line += "; no references to update"
             }
             if !failed.isEmpty { line += "; NOT updated, still the old name: \(failed.joined(separator: ", "))" }
+            if !capturesLeft.isEmpty { line += "; captures that could not be read stay in \(capturesLeft.joined(separator: ", "))" }
             return line
         }
     }
@@ -466,14 +469,15 @@ extension ProjectDocuments {
     /// on the rename rules (entry, unsaved edits, existing destination, a
     /// referencing buffer with unsaved edits, an edit still pending), onto
     /// itself, into a folder under it, or into the folder it is already in.
-    func moveDocument(_ path: String, intoFolder folder: String, reviewed: MoveReferences? = nil) async -> MoveOutcome {
+    func moveDocument(_ path: String, intoFolder folder: String, reviewed: MoveReferences? = nil, leavingCaptures: Bool = false) async -> MoveOutcome {
+        unreadableCaptures = false
         if let why = changeRefusal(for: path) { return noteMove(.refused("cannot move \(path): \(why)")) }
         let newPath: String
         switch MoveTarget.resolve(path: path, intoFolder: folder) {
         case .success(let p): newPath = p
         case .failure(let f): return noteMove(.refused("cannot move \(path): \(f.text)"))
         }
-        switch await relocate(path, to: newPath, reviewed: reviewed) {
+        switch await relocate(path, to: newPath, reviewed: reviewed, leavingCaptures: leavingCaptures) {
         case .success(let r): return noteMove(.moved(from: path, to: newPath, references: r.count, open: r.updated.open, onDisk: r.updated.closed), r)
         case .failure(let refusal): return noteMove(.refused("cannot move \(path): \(refusal.why)"))
         }
@@ -483,9 +487,15 @@ extension ProjectDocuments {
     /// every reference to it change, or nothing does. All of it is planned
     /// and checked first; then the disk, which can fail and is put back; then
     /// the buffers, which cannot.
-    func relocate(_ path: String, to newPath: String, reviewed: MoveReferences?) async -> Result<Relocated, Refusal> {
+    func relocate(_ path: String, to newPath: String, reviewed: MoveReferences?, leavingCaptures: Bool) async -> Result<Relocated, Refusal> {
         func refuse(_ why: String) -> Result<Relocated, Refusal> { .failure(Refusal(why: why)) }
         if isOpen(newPath) { return refuse("\(newPath) is open") }
+        // A capture waiting for the file goes with it, or neither moves (#3208).
+        let ledgers: (moves: [ShellModel.LedgerMove], left: [URL])
+        do { ledgers = try await model.ledgerMoves(ofMember: path, to: newPath, leavingUnreadable: leavingCaptures) } catch {
+            unreadableCaptures = (error as? Refusal)?.unreadableCaptures ?? false
+            return refuse((error as? Refusal)?.why ?? error.localizedDescription)
+        }
         guard let root = projectRoot else { return refuse("no project root") }
         let from: URL, to: URL
         switch (Self.rootedFile(path, under: root), newFileURL(newPath)) {
@@ -522,7 +532,14 @@ extension ProjectDocuments {
         let diskPlans = diskEdits.compactMap { $0.fileEdits(in: closed, at: $0.path) }
         guard openPlans.count == edits.count, diskPlans.count == diskEdits.count else { return refuse("the references to it could not be worked out") }
 
-        if let why = relocateOnDisk(from: from, to: to, rewriting: diskPlans, under: root) { return refuse(why) }
+        let putBack: () -> Void
+        do { putBack = try model.carryLedgers(ledgers.moves) } catch {
+            return refuse("a capture is waiting for it and could not be moved with it (\(error.localizedDescription))")
+        }
+        if let why = relocateOnDisk(from: from, to: to, rewriting: diskPlans, under: root) {
+            putBack()
+            return refuse(why)
+        }
         // The open member follows its file (same text, same baseline, same document ID).
         if let i = model.documents.firstIndex(where: { $0.path == path }) {
             model.documents[i].path = newPath
@@ -536,7 +553,8 @@ extension ProjectDocuments {
         let outcome = await model.applyProjectEdits(openPlans, actionName: "Update References")
         let landed = zip(openPlans, edits).filter { outcome.changed.contains($0.0.path) }
         return .success(.init(updated: .init(open: landed.map(\.0.path), closed: files.closed),
-                              count: (landed.map(\.1) + diskEdits).reduce(0) { $0 + $1.count }, failed: outcome.skipped))
+                              count: (landed.map(\.1) + diskEdits).reduce(0) { $0 + $1.count }, failed: outcome.skipped,
+                              capturesLeft: ledgers.left.map(\.path)))
     }
 
     /// The disk half: the file, then `plans` (each kept in Version History

@@ -619,7 +619,11 @@ extension ProjectDocuments {
     }
 
     /// The rooted URL a new member would be written to, or why not.
-    struct Refusal: Error, Equatable { var why: String }
+    struct Refusal: Error, Equatable {
+        var why: String
+        /// Only captures that cannot be read are in the way: the user may go on without them.
+        var unreadableCaptures = false
+    }
 
     /// Also the destination check of a move (ProjectMove.swift).
     func newFileURL(_ path: String) -> Result<URL, Refusal> {
@@ -789,7 +793,8 @@ extension ProjectDocuments {
     /// each, closed ones of the include tree are rewritten on disk, and a
     /// rename that cannot finish changes nothing. `reviewed`: the files the
     /// user was shown.
-    func renameDocument(_ path: String, to rawNewPath: String, reviewed: MoveReferences? = nil) async -> RenameOutcome {
+    func renameDocument(_ path: String, to rawNewPath: String, reviewed: MoveReferences? = nil, leavingCaptures: Bool = false) async -> RenameOutcome {
+        unreadableCaptures = false
         if let why = changeRefusal(for: path) { return noteRename(.refused("cannot rename \(path): \(why)")) }
         let newPath: String
         switch NewFilePath.resolve(rawNewPath, renaming: path) {
@@ -797,7 +802,7 @@ extension ProjectDocuments {
         case .failure(let f): return noteRename(.refused("cannot rename \(path): \(f.text)"))
         }
         if newPath == path { return noteRename(.refused("cannot rename \(path): same name")) }
-        switch await relocate(path, to: newPath, reviewed: reviewed) {
+        switch await relocate(path, to: newPath, reviewed: reviewed, leavingCaptures: leavingCaptures) {
         case .success(let r): return noteRename(.renamed(from: path, to: newPath, references: r.count), r)
         case .failure(let refusal): return noteRename(.refused("cannot rename \(path): \(refusal.why)"))
         }

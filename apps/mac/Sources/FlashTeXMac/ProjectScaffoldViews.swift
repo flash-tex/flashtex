@@ -42,7 +42,9 @@ final class ProjectScaffoldState {
     /// The files that refer to the file being renamed or moved, as the sheet names them.
     private(set) var references = ProjectDocuments.MoveReferences()
     /// Last refusal / outcome, shown in the sheet.
-    var note: String?
+    var note: String? { didSet { offersAnyway = false } }
+    /// The refusal was for captures that can't be read: Rename/Move Anyway leaves them behind.
+    private(set) var offersAnyway = false
 
     /// Chooses the project folder (an NSOpenPanel in the app; tests inject a URL).
     @ObservationIgnored var chooseFolder: () -> URL? = {
@@ -144,7 +146,12 @@ final class ProjectScaffoldState {
     /// that would change.
     func dropMove(_ path: String, intoFolder folder: String) async {
         guard model.project.references(to: path).isEmpty else { presentMove(path, intoFolder: folder); return }
-        _ = await model.project.moveDocument(path, intoFolder: folder, reviewed: .init())
+        let outcome = await model.project.moveDocument(path, intoFolder: folder, reviewed: .init())
+        if case .refused(let why) = outcome, model.project.unreadableCaptures { // the sheet has Move Anyway
+            presentMove(path, intoFolder: folder)
+            refused(why)
+            return
+        }
         model.navigationNote = model.project.status
     }
 
@@ -260,22 +267,27 @@ final class ProjectScaffoldState {
         }
     }
 
-    func rename(_ path: String) async {
-        switch await model.project.renameDocument(path, to: renameTo, reviewed: references) {
+    func rename(_ path: String, leavingCaptures: Bool = false) async {
+        switch await model.project.renameDocument(path, to: renameTo, reviewed: references, leavingCaptures: leavingCaptures) {
         case .renamed: sheet = nil; model.navigationNote = model.project.status
         case .refused(let why):
-            note = why
+            refused(why)
             references = model.project.references(to: path)
         }
     }
 
-    func move(_ path: String) async {
-        switch await model.project.moveDocument(path, intoFolder: moveTo, reviewed: references) {
+    func move(_ path: String, leavingCaptures: Bool = false) async {
+        switch await model.project.moveDocument(path, intoFolder: moveTo, reviewed: references, leavingCaptures: leavingCaptures) {
         case .moved: sheet = nil; model.navigationNote = model.project.status
         case .refused(let why):
-            note = why
+            refused(why)
             references = model.project.references(to: path)
         }
+    }
+
+    private func refused(_ why: String) {
+        note = why
+        offersAnyway = model.project.unreadableCaptures
     }
 
     func delete(_ path: String) async {
@@ -473,6 +485,11 @@ struct RenameSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel") { state.sheet = nil }.keyboardShortcut(.cancelAction)
+                if state.offersAnyway {
+                    Button("Rename Anyway") { Task { await state.rename(path, leavingCaptures: true) } }
+                        .help("Renames the file and leaves the captures in their folder")
+                        .accessibilityIdentifier("project.rename.anyway")
+                }
                 Button("Rename") { Task { await state.rename(path) } }
                     .keyboardShortcut(.defaultAction)
                     .disabled({ if case .success(let p) = resolved, p != path { false } else { true } }())
@@ -509,6 +526,11 @@ struct MoveSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel") { state.sheet = nil }.keyboardShortcut(.cancelAction)
+                if state.offersAnyway {
+                    Button("Move Anyway") { Task { await state.move(path, leavingCaptures: true) } }
+                        .help("Moves the file and leaves the captures in their folder")
+                        .accessibilityIdentifier("project.move.anyway")
+                }
                 Button("Move") { Task { await state.move(path) } }
                     .keyboardShortcut(.defaultAction)
                     .disabled({ if case .success = resolved { false } else { true } }())
