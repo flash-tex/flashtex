@@ -402,7 +402,10 @@ extension ProjectDocuments {
         var open: [String] = []
         /// Files that are not open (rewritten on disk).
         var closed: [String] = []
-        var isEmpty: Bool { open.isEmpty && closed.isEmpty }
+        /// "path (why)" of files that are not open and keep the old name:
+        /// Version History could not keep an exact copy of them.
+        var skipped: [String] = []
+        var isEmpty: Bool { open.isEmpty && closed.isEmpty && skipped.isEmpty }
 
         /// The end of the sheets' "Moves the file to …".
         @MainActor var sentence: String {
@@ -413,7 +416,8 @@ extension ProjectDocuments {
                 let earlier = VersionHistoryRecorder.shared.enabled ? "with the earlier text kept in Version History" : "which ⌘Z does not undo"
                 parts.append("\(closed.joined(separator: ", ")) (not open; changed on disk, \(earlier))")
             }
-            return " and updates the references to it in " + parts.joined(separator: " and ") + "."
+            return (parts.isEmpty ? "" : " and updates the references to it in " + parts.joined(separator: " and ")) + "."
+                + (skipped.isEmpty ? "" : " Not updated: \(skipped.joined(separator: ", ")). Change the name there yourself.")
         }
     }
 
@@ -422,7 +426,8 @@ extension ProjectDocuments {
         func naming(_ documents: [RuntimeV1.Document]) -> [String] {
             ReferenceRewrite.planMove(oldPath: path, newPath: path, documents: documents, packages: packages).map(\.path)
         }
-        return .init(open: naming(model.documents), closed: naming(closedClosureDocuments(excluding: path)))
+        let closed = closedDocuments(naming: path, packages: packages)
+        return .init(open: naming(model.documents), closed: naming(closed.documents), skipped: closed.skipped)
     }
 
     /// What a move or a rename did to the references: results, not the plan.
@@ -498,8 +503,8 @@ extension ProjectDocuments {
         if isDirectory.boolValue { return refuse("it is a folder") }
         if FileManager.default.fileExists(atPath: to.path) { return refuse("\(newPath) already exists") }
         // Closed documents are read before the move: the moved file may be one of them.
-        let closed = closedClosureDocuments(excluding: path)
         let packages = packageFolders
+        let (closed, skipped) = closedDocuments(naming: path, packages: packages)
         let edits = ReferenceRewrite.planMove(oldPath: path, newPath: newPath, documents: model.documents, packages: packages)
         let diskEdits = ReferenceRewrite.planMove(oldPath: path, newPath: newPath, documents: closed, packages: packages)
         if let dirty = edits.first(where: { $0.path != entryPath && isDirty($0.path) }) ?? edits.first(where: { $0.path == entryPath && isDirty($0.path) }) {
@@ -511,7 +516,7 @@ extension ProjectDocuments {
         for edit in edits {
             if let why = model.refusalToEdit(edit.path) { return refuse("\(edit.path) references it: \(why)") }
         }
-        let files = MoveReferences(open: edits.map(\.path), closed: diskEdits.map(\.path))
+        let files = MoveReferences(open: edits.map(\.path), closed: diskEdits.map(\.path), skipped: skipped)
         if PackageTemplate.kind(of: path) != nil, PackageTemplate.kind(of: newPath) != PackageTemplate.kind(of: path) {
             let users = references(to: path)
             if users != files { return refuse("it is loaded as a package or class by \((users.open + users.closed).joined(separator: ", ")), which needs the .\((path as NSString).pathExtension) extension") }
@@ -536,7 +541,7 @@ extension ProjectDocuments {
         let outcome = await model.applyProjectEdits(openPlans, actionName: "Update References")
         let landed = zip(openPlans, edits).filter { outcome.changed.contains($0.0.path) }
         return .success(.init(updated: .init(open: landed.map(\.0.path), closed: files.closed),
-                              count: (landed.map(\.1) + diskEdits).reduce(0) { $0 + $1.count }, failed: outcome.skipped))
+                              count: (landed.map(\.1) + diskEdits).reduce(0) { $0 + $1.count }, failed: outcome.skipped + skipped))
     }
 
     /// The disk half: the file, then `plans` (each kept in Version History
@@ -585,25 +590,34 @@ extension ProjectDocuments {
 
     /// Documents of the include closure and the project's packages and
     /// classes that are on disk but not open (the sidebar's dimmed rows), read
-    /// directly under the project root.
-    private func closedClosureDocuments(excluding path: String) -> [RuntimeV1.Document] {
-        guard let root = projectRoot else { return [] }
+    /// directly under the project root. `skipped`: those that name `path`, or
+    /// may, and cannot be rewritten with an exact copy kept, each with why.
+    private func closedDocuments(naming path: String, packages: FileReferences.PackageFolders) -> (documents: [RuntimeV1.Document], skipped: [String]) {
+        guard let root = projectRoot else { return ([], []) }
         var seen: Set<String> = []
-        var out: [RuntimeV1.Document] = []
+        var out: [RuntimeV1.Document] = [], skipped: [String] = []
         let included = discoverClosure().nodes.filter { $0.state == .available }.compactMap(\.resolvedPath)
-        let packages = ([""] + packageFolders.folders).flatMap { folder in
+        let own = ([""] + packages.folders).flatMap { folder in
             ((try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(folder).path)) ?? []).sorted()
                 .filter { PackageTemplate.kind(of: $0) != nil }.map { folder.isEmpty ? $0 : folder + "/" + $0 }
         }
-        for p in included + packages {
-            guard p != path, !isOpen(p), seen.insert(p).inserted,
-                  case .file(let url) = Self.rootedFile(p, under: root),
-                  let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-                  (attrs[.size] as? Int ?? 0) <= ProjectIncludes.maxDocumentBytes,
-                  let data = try? Data(contentsOf: url), let text = String(exactUTF8: data) else { continue }
-            out.append(.init(path: p, text: text))
+        for p in included + own {
+            guard p != path, !isOpen(p), seen.insert(p).inserted, case .file(let url) = Self.rootedFile(p, under: root) else { continue }
+            guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int, size <= ProjectIncludes.maxDocumentBytes,
+                  let data = try? Data(contentsOf: url) else {
+                skipped.append("\(p) (could not be read, so it may name it)")
+                continue
+            }
+            if let text = String(exactUTF8: data) { out.append(.init(path: p, text: text)); continue }
+            // One byte a character finds the name in any encoding that has ASCII in it.
+            if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
+                skipped.append("\(p) (saved as UTF-16, so it may name it)")
+            } else if let text = String(data: data, encoding: .isoLatin1),
+                      !ReferenceRewrite.planMove(oldPath: path, newPath: path, documents: [.init(path: p, text: text)], packages: packages).isEmpty {
+                skipped.append("\(p) (not saved as UTF-8)")
+            }
         }
-        return out
+        return (out, skipped)
     }
 
     private func noteMove(_ o: MoveOutcome, _ done: Relocated = .init()) -> MoveOutcome {

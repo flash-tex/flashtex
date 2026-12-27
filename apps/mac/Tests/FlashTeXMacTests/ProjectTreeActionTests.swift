@@ -267,6 +267,28 @@ final class ProjectTreeActionTests: XCTestCase {
         XCTAssertEqual(try disk()["extra.sty"], "\\RequirePackage{amsmath,home}\n\\input{house}\n")
     }
 
+    /// A closed chapter in Latin-1 kept the old name and nothing said so. It is
+    /// named before anything moves, never rewritten, and a drag asks first.
+    func testAChapterThatIsNotUTF8IsNamedAndNeverRewritten() async throws {
+        let latin = Data("Caf".utf8) + [0xE9] + Data("\n\\input{chapters/two}\n".utf8)
+        try latin.write(to: root.appendingPathComponent("notes.tex"))
+        try (Data("Na".utf8) + [0xEF]).write(to: root.appendingPathComponent("appendix/z.tex")) // names nothing
+        await open(two)
+        let named = ProjectDocuments.MoveReferences(open: ["main.tex"], skipped: ["notes.tex (not saved as UTF-8)"])
+        XCTAssertEqual(model.project.references(to: two), named)
+        XCTAssertTrue(named.sentence.hasSuffix(" Not updated: notes.tex (not saved as UTF-8). Change the name there yourself."), named.sentence)
+        XCTAssertEqual(ProjectDocuments.MoveReferences(skipped: ["a.tex (x)"]).sentence, ". Not updated: a.tex (x). Change the name there yourself.")
+        await model.scaffold.dropMove(two, intoFolder: "appendix")
+        XCTAssertEqual(model.scaffold.sheet, .move(path: two))
+        XCTAssertNotNil(try disk()[two], "asked before anything moves")
+
+        await model.scaffold.move(two)
+        XCTAssertNil(model.scaffold.sheet, model.scaffold.note ?? "")
+        XCTAssertNotNil(try disk()["appendix/two.tex"])
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("notes.tex")), latin)
+        XCTAssertTrue(model.navigationNote?.contains("NOT updated, still the old name: notes.tex (not saved as UTF-8)") == true, model.navigationNote ?? "")
+    }
+
     // MARK: dragging into a folder
 
     func testADragIntoAFolderChangesOnlyTheFileAndItsReferences() async throws {
