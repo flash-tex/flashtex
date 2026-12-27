@@ -8277,6 +8277,242 @@ fn an_edit_after_a_reopen_from_an_s1_ladder_converges_at_the_next_rung() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The next line a host says with `what` in it.
+fn said(notes: &std::sync::mpsc::Receiver<String>, what: &str) -> String {
+    said_all(notes, &[what]).remove(0)
+}
+
+/// The next line with each of `what`, in whichever order they come: the
+/// host says some from the engine's thread and some from the writer's.
+fn said_all(notes: &std::sync::mpsc::Receiver<String>, what: &[&str]) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(900);
+    let mut lines: Vec<Option<String>> = vec![None; what.len()];
+    while Instant::now() < deadline {
+        match notes.recv_timeout(Duration::from_millis(200)) {
+            Ok(l) => {
+                for (w, line) in what.iter().zip(&mut lines) {
+                    if line.is_none() && l.contains(w) {
+                        *line = Some(l.clone());
+                    }
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(e) => panic!("the host ended before it said {what:?}, only {lines:?}: {e}"),
+        }
+        if lines.iter().all(Option::is_some) {
+            return lines.into_iter().flatten().collect();
+        }
+    }
+    panic!("the host never said {what:?}, only {lines:?}");
+}
+
+/// A letter typed in `text`'s third part, at the S₁ tests' viewport.
+fn s1_letter(id: i64, proj: &Path, out: &Path, text: &str, insert: &str) -> CompileRequest {
+    let mut r = req(id, proj, out, "main.tex");
+    r.viewport = Some(S1_VIEW);
+    r.edits = vec![Edit {
+        path: "main.tex".into(),
+        offset: (text.find("\\section{Part 3}").unwrap() + "\\section{Part 3}\n\n".len()) as u64,
+        delete: 0,
+        insert: insert.into(),
+    }];
+    r
+}
+
+/// A key typed while the host saves what a reopen starts from gets its
+/// pages without waiting for the save (lane inf-speed, 2026-12-26: 3-9 s on
+/// *Infinite Descent*, at each pause of a few seconds). The save here looks
+/// for a request thousands of times and every 100th look takes 100 ms, so
+/// that the key comes long before its end.
+#[test]
+fn a_key_during_the_idle_save_does_not_wait_for_it() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1key");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    let (tx, notes) = std::sync::mpsc::channel();
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+        ("FLASHTEX_SAVE_SLOW", "100"),
+    ];
+    let host = start_host_lines("s1key", &env, Some(tx));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+    // (the save begins once the host has been idle, and writes rungs first)
+    let rung = |d: &Path| {
+        std::fs::read_dir(d).is_ok_and(|d| {
+            d.flatten()
+                .any(|e| e.file_name().to_string_lossy().contains(".s1r"))
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(600);
+    while !rung(&cache) {
+        assert!(Instant::now() < deadline, "no rung was stored");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let o = compile(
+        &mut c,
+        &mut view,
+        &s1_letter(id + 1, &proj, &out, &main, "Tiny "),
+    );
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let cut = said(&notes, "\"idle_save\"");
+    assert!(cut.contains("gave way"), "the save was over first: {cut}");
+    let (p2, o2) = snapshot(&base, &proj, &out, "k");
+    let scratch = start_host("s1keys");
+    compare_with_scratch(
+        &scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", "the key",
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// An idle save cut off at any of its looks for a request leaves files a
+/// reopen takes as they are or refuses: over a whole save of the text
+/// before an edit, the save after the edit is cut off and the host killed,
+/// or left to finish the save at its next idle moment; every page of the
+/// reopen, of an edit after it, and the PDF and log equal a scratch
+/// compile's.
+#[test]
+fn an_idle_save_cut_off_anywhere_leaves_a_sound_reopen() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1cut");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    let scratch = start_host("s1cuts");
+    // one case; returns how many looks the save after the edit took
+    let case = |cut: usize, finish: bool| -> usize {
+        let what = format!(
+            "cut at look {cut}, {}",
+            if finish { "finished" } else { "killed" }
+        );
+        for d in ["proj", "out", "s0"] {
+            let _ = std::fs::remove_dir_all(base.join(d));
+        }
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let (main, side) = s1_doc();
+        std::fs::write(proj.join("main.tex"), &main).unwrap();
+        std::fs::write(proj.join("side.tex"), &side).unwrap();
+        s1_store_env(
+            &proj,
+            &out,
+            &cache,
+            "s1cuta",
+            &[("FLASHTEX_S1_LADDER", "3")],
+        );
+        let (tx, notes) = std::sync::mpsc::channel();
+        let at = format!("1:{cut}");
+        let env = [
+            ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+            ("FLASHTEX_S1_LADDER", "3"),
+            ("FLASHTEX_SAVE_CUT", at.as_str()),
+        ];
+        {
+            let host = start_host_lines("s1cutb", &env, Some(tx));
+            let mut c = Client::connect(&host.1).unwrap();
+            let mut view = View::default();
+            let mut r = req(1, &proj, &out, "main.tex");
+            r.viewport = Some(S1_VIEW);
+            compile(&mut c, &mut view, &r);
+            let o = compile(
+                &mut c,
+                &mut view,
+                &s1_letter(2, &proj, &out, &main, "Tiny "),
+            );
+            assert_eq!(o.done.str_field("status"), Some("ok"), "{what}: {}", o.done);
+            let mut l = said(&notes, "\"idle_save\"");
+            let looks = l.split("\"looks\":").nth(1).unwrap();
+            let looks: usize = looks[..looks.find([',', '}']).unwrap()].parse().unwrap();
+            if !l.contains("gave way") {
+                return looks;
+            }
+            if finish {
+                l = said_all(&notes, &["\"idle_save\"", "\"saved_s1\""]).remove(0);
+                assert!(l.contains("done"), "{what}: {l}");
+            }
+            // (the host is killed, not told to end)
+            drop(host);
+        }
+        let host = start_host_env(
+            "s1cutc",
+            &[
+                ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+                ("FLASHTEX_S1_LADDER", "3"),
+            ],
+        );
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        let o = compile(&mut c, &mut view, &r);
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{what}: {}", o.done);
+        eprintln!(
+            "{what}: reopened with s1_pages {:?}, kept {:?}, s1_error {:?}",
+            o.done.int_field("s1_pages"),
+            o.done.int_field("s1_kept_pages"),
+            o.done.get("s1_error").map(|e| e.to_string())
+        );
+        if finish {
+            assert!(o.done.int_field("s1_pages").is_some(), "{what}: {}", o.done);
+        }
+        let check = |view: &View, step: &str| {
+            let (p2, o2) = snapshot(&base, &proj, &out, step);
+            let w = format!("{what}, {step}");
+            compare_with_scratch(&scratch.1, view, &proj, &out, &p2, &o2, "main.tex", &w);
+        };
+        check(&view, "reopen");
+        let text = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+        compile(
+            &mut c,
+            &mut view,
+            &s1_letter(2, &proj, &out, &text, "Very "),
+        );
+        check(&view, "edit");
+        let read = |n: &str| std::fs::read(out.join(n)).unwrap();
+        let (pdf, log) = (read("main.pdf"), read("main.log"));
+        let _ = c.bye();
+        drop(host);
+        let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+        assert!(
+            pdf == pdf0,
+            "{what}: the PDF differs from a scratch compile's"
+        );
+        assert!(
+            log == log0,
+            "{what}: the log differs from a scratch compile's"
+        );
+        usize::MAX
+    };
+    // (each look near the start, where files are removed; then fewer)
+    let (mut cut, mut cases) = (1, 0);
+    loop {
+        let r = case(cut, cases % 2 == 1);
+        if r != usize::MAX {
+            eprintln!("{cases} cuts; the whole save looks {r} times");
+            break;
+        }
+        cases += 1;
+        cut = if cut < 6 { cut + 1 } else { cut * 3 };
+    }
+    assert!(cases >= 8, "only {cases} cuts");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Lane REOPEN-2: an idle save keeps the host's pages before the ladder's
 /// last rung (`host::pages`). A reopen whose rungs hold sends them at once
 /// and runs no fills (a long document's: FLASHTEX_S1_LADDER_FILLS_BELOW=0
@@ -11558,5 +11794,99 @@ fn the_first_key_at_an_attended_place_restarts_on_its_page() {
         key(&mut c, &mut view, id, place(at), "");
     }
     let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// `ATTEND` during the idle save: the save gives way, the place is prepared,
+/// and the save is finished at the next idle moment. The first key at the
+/// place then starts on its page, and a reopen from the files, stored around
+/// a preparation that took new checkpoints early or late in the document,
+/// equals a scratch compile.
+#[test]
+fn an_attend_during_the_idle_save_is_prepared_and_the_save_goes_on() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1attend");
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    let scratch = start_host("s1atts");
+    for (part, key) in [(3, false), (9, false), (3, true), (9, true)] {
+        let what = format!("part {part}, key {key}");
+        for d in ["proj", "out", "s0"] {
+            let _ = std::fs::remove_dir_all(base.join(d));
+        }
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let (main, side) = s1_doc();
+        std::fs::write(proj.join("main.tex"), &main).unwrap();
+        std::fs::write(proj.join("side.tex"), &side).unwrap();
+        let place = {
+            let h = format!("\\section{{Part {part}}}\n\n");
+            (main.find(&h).unwrap() + h.len()) as u64
+        };
+        let slow = [
+            ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+            ("FLASHTEX_S1_LADDER", "3"),
+            ("FLASHTEX_SAVE_SLOW", "100"),
+            ("FLASHTEX_DENSE", "1"),
+            ("FLASHTEX_FAR", "2"),
+            ("FLASHTEX_SEGMENT_S", "0"),
+        ];
+        let (tx, notes) = std::sync::mpsc::channel();
+        let host = start_host_lines("s1atta", &slow, Some(tx));
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut id = 0;
+        s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while !std::fs::read_dir(&cache).is_ok_and(|d| {
+            d.flatten()
+                .any(|e| e.file_name().to_string_lossy().contains(".s1r"))
+        }) {
+            assert!(Instant::now() < deadline, "{what}: no rung was stored");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        c.attend(0, Some(("main.tex", place))).unwrap();
+        let l = said(&notes, "\"idle_save\"");
+        assert!(
+            l.contains("gave way"),
+            "{what}: the save was over first: {l}"
+        );
+        let l = said_all(&notes, &["\"idle_save\"", "\"saved_s1\""]).remove(0);
+        assert!(l.contains("done"), "{what}: {l}");
+        if key {
+            let mut r = req(id + 1, &proj, &out, "main.tex");
+            r.edits = vec![Edit {
+                path: "main.tex".into(),
+                offset: place + 3,
+                delete: 0,
+                insert: "q".into(),
+            }];
+            let done = compile(&mut c, &mut view, &r).done;
+            assert_eq!(
+                done.get("restart_mid_page").and_then(Json::as_bool),
+                Some(true),
+                "{what}: the place was not prepared: {done}"
+            );
+        }
+        drop(host); // (killed, not told to end)
+        let host = start_host_env("s1attb", &slow[..2]);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        let o = compile(&mut c, &mut view, &r);
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{what}: {}", o.done);
+        if !key {
+            assert!(o.done.int_field("s1_pages").is_some(), "{what}: {}", o.done);
+        }
+        // (a folder of its own for each case: a running host does not find
+        // the files of a folder removed and made again)
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("r{part}{key}"));
+        let w = format!("{what}, reopened");
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", &w);
+        let _ = c.bye();
+    }
     let _ = std::fs::remove_dir_all(&base);
 }
