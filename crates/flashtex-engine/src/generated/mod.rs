@@ -36,6 +36,7 @@
 // with the change file crates/flashtex-engine/changes/objexist.ch
 // with the change file crates/flashtex-engine/changes/lazyflush.ch
 // with the change file crates/flashtex-engine/changes/boxself.ch
+// with the change file crates/flashtex-engine/changes/font-numbers.ch
 // with the change file crates/flashtex-engine/changes/stackpeak.ch
 // with the change file crates/flashtex-engine/changes/auxshift.ch.
 // Regenerate with the command in tools/web2rust/README.md.

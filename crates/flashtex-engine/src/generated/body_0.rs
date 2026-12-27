@@ -926,6 +926,7 @@ impl Globals {
                 // §579
                 self.font_ptr = null_font;
                 self.fmem_ptr = 7i32;
+                self.font_low = null_font;
                 self.font_name[crate::ix::U((null_font) as usize)] = 969i32;
                 self.font_area[crate::ix::U((null_font) as usize)] = 345i32;
                 self.hyphen_char[crate::ix::U((null_font) as usize)] = 45i32;

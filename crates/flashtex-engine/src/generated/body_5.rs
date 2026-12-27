@@ -18,6 +18,18 @@ impl Globals {
     /// need to declare some procedures needed in `pdf_hlist_out` and `pdf_vlist_out`.
     /// @<Declare procedures needed in `pdf_hlist_out`, `pdf_vlist_out`
     // §728
+    pub fn pdf_out_save(&mut self, mut p: halfword) {
+        self.checkpdfsave(self.cur_h, self.cur_v);
+        self.literal(113i32, set_origin, false);
+    }
+
+    /// \[32f] PDF shipping out.
+    /// To ship out a \TeX\ box to PDF page description we need to implement
+    /// `pdf_hlist_out`, `pdf_vlist_out` and `pdf_ship_out`, which are equivalent to
+    /// the \TeX' original `hlist_out`, `vlist_out` and `ship_out` resp. But first we
+    /// need to declare some procedures needed in `pdf_hlist_out` and `pdf_vlist_out`.
+    /// @<Declare procedures needed in `pdf_hlist_out`, `pdf_vlist_out`
+    // §728
     pub fn pdf_out_restore(&mut self, mut p: halfword) {
         self.checkpdfrestore(self.cur_h, self.cur_v);
         self.literal(81i32, set_origin, false);
@@ -222,7 +234,7 @@ impl Globals {
                                     }
                                 }
                                 {
-                                    { let __a822_0 = self.pdf_ptr; let __a822_1 = { let mut __f0 = ::core::mem::take(&mut f); let __r = self.getc(&mut __f0); f = __f0; __r }; self.pdf_buf_set(__a822_0, __a822_1) };
+                                    { let __a831_0 = self.pdf_ptr; let __a831_1 = { let mut __f0 = ::core::mem::take(&mut f); let __r = self.getc(&mut __f0); f = __f0; __r }; self.pdf_buf_set(__a831_0, __a831_1) };
                                     self.pdf_ptr = (self.pdf_ptr).wrapping_add(1i32);
                                 }
                             }
@@ -465,7 +477,7 @@ impl Globals {
                     if (__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_lh() == null) {
                         {
                             self.pdf_print(1953i32);
-                            { let __a823_0 = ((self.get_obj(obj_type_page, __av_mem[crate::ix::U((p) as usize)].hh_rh(), false)) as i64); self.pdf_print_int(__a823_0) };
+                            { let __a832_0 = ((self.get_obj(obj_type_page, __av_mem[crate::ix::U((p) as usize)].hh_rh(), false)) as i64); self.pdf_print_int(__a832_0) };
                             self.pdf_print(1087i32);
                         }
                     } else {
@@ -493,7 +505,7 @@ impl Globals {
                             self.pdf_ptr = (self.pdf_ptr).wrapping_add(1i32);
                         }
                     }
-                    { let __a824_0 = self.tokens_to_string(__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].hh_lh()); self.pdf_print(__a824_0) };
+                    { let __a833_0 = self.tokens_to_string(__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].hh_lh()); self.pdf_print(__a833_0) };
                     self.flush_str(self.last_tokens_string);
                     {
                         {
@@ -532,7 +544,7 @@ impl Globals {
                     }
                     if ((__av_mem[crate::ix::U((p) as usize)].hh_b1() % 2i32) == 1i32) {
                         {
-                            { let __a825_0 = 68i32; let __a825_1 = self.tokens_to_string(__av_mem[crate::ix::U((p) as usize)].hh_rh()); self.pdf_str_entry(__a825_0, __a825_1) };
+                            { let __a834_0 = 68i32; let __a834_1 = self.tokens_to_string(__av_mem[crate::ix::U((p) as usize)].hh_rh()); self.pdf_str_entry(__a834_0, __a834_1) };
                             self.flush_str(self.last_tokens_string);
                         }
                     } else {
@@ -558,7 +570,7 @@ impl Globals {
                     }
                     if ((__av_mem[crate::ix::U((p) as usize)].hh_b1() % 2i32) == 1i32) {
                         {
-                            { let __a826_0 = 68i32; let __a826_1 = self.tokens_to_string(__av_mem[crate::ix::U((p) as usize)].hh_rh()); self.pdf_str_entry(__a826_0, __a826_1) };
+                            { let __a835_0 = 68i32; let __a835_1 = self.tokens_to_string(__av_mem[crate::ix::U((p) as usize)].hh_rh()); self.pdf_str_entry(__a835_0, __a835_1) };
                             self.flush_str(self.last_tokens_string);
                         }
                     } else {
@@ -594,11 +606,11 @@ impl Globals {
                     }
                 }
                 if (__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_lh() == null) {
-                    { let __a827_0 = 1958i32; let __a827_1 = self.get_obj(obj_type_struct_dest, __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].hh_rh(), ((((__av_mem[crate::ix::U((p) as usize)].hh_b1() / 2i32) % 2i32)) != 0)); self.pdf_indirect(__a827_0, __a827_1) };
+                    { let __a836_0 = 1958i32; let __a836_1 = self.get_obj(obj_type_struct_dest, __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].hh_rh(), ((((__av_mem[crate::ix::U((p) as usize)].hh_b1() / 2i32) % 2i32)) != 0)); self.pdf_indirect(__a836_0, __a836_1) };
                 } else {
                     {
                         self.pdf_print(1959i32);
-                        { let __a828_0 = self.tokens_to_string(__av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].hh_rh()); self.pdf_print(__a828_0) };
+                        { let __a837_0 = self.tokens_to_string(__av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].hh_rh()); self.pdf_print(__a837_0) };
                         self.flush_str(self.last_tokens_string);
                     }
                 }
@@ -635,35 +647,35 @@ impl Globals {
     pub fn set_rect_dimens(&mut self, mut p: halfword, mut parent_box: halfword, mut x: scaled, mut y: scaled, mut w: scaled, mut h: scaled, mut d: scaled, mut margin: scaled) {
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
-        { let __v829 = self.cur_h; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v829); }
+        { let __v838 = self.cur_h; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v838); }
         if (w == (1073741824i32).wrapping_neg()) {
-            { let __v830 = (x).wrapping_add(__av_mem[crate::ix::U(((parent_box).wrapping_add(1i32)) as usize)].int()); __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v830); }
+            { let __v839 = (x).wrapping_add(__av_mem[crate::ix::U(((parent_box).wrapping_add(1i32)) as usize)].int()); __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v839); }
         } else {
-            { let __v831 = (self.cur_h).wrapping_add(w); __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v831); }
+            { let __v840 = (self.cur_h).wrapping_add(w); __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v840); }
         }
         if (h == (1073741824i32).wrapping_neg()) {
-            { let __v832 = (y).wrapping_sub(__av_mem[crate::ix::U(((parent_box).wrapping_add(3i32)) as usize)].int()); __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v832); }
+            { let __v841 = (y).wrapping_sub(__av_mem[crate::ix::U(((parent_box).wrapping_add(3i32)) as usize)].int()); __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v841); }
         } else {
-            { let __v833 = (self.cur_v).wrapping_sub(h); __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v833); }
+            { let __v842 = (self.cur_v).wrapping_sub(h); __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v842); }
         }
         if (d == (1073741824i32).wrapping_neg()) {
-            { let __v834 = (y).wrapping_add(__av_mem[crate::ix::U(((parent_box).wrapping_add(2i32)) as usize)].int()); __av_mem[crate::ix::U(((p).wrapping_add(4i32)) as usize)].set_int(__v834); }
+            { let __v843 = (y).wrapping_add(__av_mem[crate::ix::U(((parent_box).wrapping_add(2i32)) as usize)].int()); __av_mem[crate::ix::U(((p).wrapping_add(4i32)) as usize)].set_int(__v843); }
         } else {
-            { let __v835 = (self.cur_v).wrapping_add(d); __av_mem[crate::ix::U(((p).wrapping_add(4i32)) as usize)].set_int(__v835); }
+            { let __v844 = (self.cur_v).wrapping_add(d); __av_mem[crate::ix::U(((p).wrapping_add(4i32)) as usize)].set_int(__v844); }
         }
         if (self.is_shipping_page && self.matrixused()) {
             {
                 self.matrixtransformrect(__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(), (self.cur_page_height).wrapping_sub(__av_mem[crate::ix::U(((p).wrapping_add(4i32)) as usize)].int()), __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int(), (self.cur_page_height).wrapping_sub(__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int()));
-                { let __v836 = self.getllx(); __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v836); }
-                { let __v837 = (self.cur_page_height).wrapping_sub(self.getlly()); __av_mem[crate::ix::U(((p).wrapping_add(4i32)) as usize)].set_int(__v837); }
-                { let __v838 = self.geturx(); __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v838); }
-                { let __v839 = (self.cur_page_height).wrapping_sub(self.getury()); __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v839); }
+                { let __v845 = self.getllx(); __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v845); }
+                { let __v846 = (self.cur_page_height).wrapping_sub(self.getlly()); __av_mem[crate::ix::U(((p).wrapping_add(4i32)) as usize)].set_int(__v846); }
+                { let __v847 = self.geturx(); __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v847); }
+                { let __v848 = (self.cur_page_height).wrapping_sub(self.getury()); __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v848); }
             }
         }
-        { let __v840 = (__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int()).wrapping_sub(margin); __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v840); }
-        { let __v841 = (__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int()).wrapping_sub(margin); __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v841); }
-        { let __v842 = (__av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int()).wrapping_add(margin); __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v842); }
-        { let __v843 = (__av_mem[crate::ix::U(((p).wrapping_add(4i32)) as usize)].int()).wrapping_add(margin); __av_mem[crate::ix::U(((p).wrapping_add(4i32)) as usize)].set_int(__v843); }
+        { let __v849 = (__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int()).wrapping_sub(margin); __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v849); }
+        { let __v850 = (__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int()).wrapping_sub(margin); __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v850); }
+        { let __v851 = (__av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int()).wrapping_add(margin); __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v851); }
+        { let __v852 = (__av_mem[crate::ix::U(((p).wrapping_add(4i32)) as usize)].int()).wrapping_add(margin); __av_mem[crate::ix::U(((p).wrapping_add(4i32)) as usize)].set_int(__v852); }
     }
 
     /// The following procedures are needed for outputting whatsit nodes for
@@ -680,7 +692,7 @@ impl Globals {
             return;
         }
         if (self.obj_tab[crate::ix::U((__av_mem[crate::ix::U(((p).wrapping_add(6i32)) as usize)].int()) as usize)].int2 > (((2i32).wrapping_neg()) as i64)) {
-            { let __v844 = self.pdf_new_objnum(); __av_mem[crate::ix::U(((p).wrapping_add(6i32)) as usize)].set_int(__v844); }
+            { let __v853 = self.pdf_new_objnum(); __av_mem[crate::ix::U(((p).wrapping_add(6i32)) as usize)].set_int(__v853); }
         }
         self.set_rect_dimens(p, parent_box, x, y, __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(), __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int(), __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int(), 0i32);
         self.obj_tab[crate::ix::U((__av_mem[crate::ix::U(((p).wrapping_add(6i32)) as usize)].int()) as usize)].int4 = p;
@@ -728,7 +740,7 @@ impl Globals {
         }
         self.pdfassert((__av_mem[crate::ix::U((parent_box) as usize)].hh_b0() == hlist_node));
         if (self.obj_tab[crate::ix::U((__av_mem[crate::ix::U(((p).wrapping_add(6i32)) as usize)].int()) as usize)].int2 > (((2i32).wrapping_neg()) as i64)) {
-            { let __v845 = self.pdf_new_objnum(); __av_mem[crate::ix::U(((p).wrapping_add(6i32)) as usize)].set_int(__v845); }
+            { let __v854 = self.pdf_new_objnum(); __av_mem[crate::ix::U(((p).wrapping_add(6i32)) as usize)].set_int(__v854); }
         }
         self.push_link_level(p);
         self.set_rect_dimens(p, parent_box, x, y, __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(), __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int(), __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int(), __av_eqtb[crate::ix::U(((29928i32) - 1) as usize)].int());
@@ -762,13 +774,13 @@ impl Globals {
                 if (self.is_shipping_page && self.matrixused()) {
                     {
                         self.matrixrecalculate((self.cur_h).wrapping_add(__av_eqtb[crate::ix::U(((29928i32) - 1) as usize)].int()));
-                        { let __v846 = (self.getllx()).wrapping_sub(__av_eqtb[crate::ix::U(((29928i32) - 1) as usize)].int()); __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v846); }
-                        { let __v847 = ((self.cur_page_height).wrapping_sub(self.getury())).wrapping_sub(__av_eqtb[crate::ix::U(((29928i32) - 1) as usize)].int()); __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v847); }
-                        { let __v848 = (self.geturx()).wrapping_add(__av_eqtb[crate::ix::U(((29928i32) - 1) as usize)].int()); __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v848); }
-                        { let __v849 = ((self.cur_page_height).wrapping_sub(self.getlly())).wrapping_add(__av_eqtb[crate::ix::U(((29928i32) - 1) as usize)].int()); __av_mem[crate::ix::U(((p).wrapping_add(4i32)) as usize)].set_int(__v849); }
+                        { let __v855 = (self.getllx()).wrapping_sub(__av_eqtb[crate::ix::U(((29928i32) - 1) as usize)].int()); __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v855); }
+                        { let __v856 = ((self.cur_page_height).wrapping_sub(self.getury())).wrapping_sub(__av_eqtb[crate::ix::U(((29928i32) - 1) as usize)].int()); __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v856); }
+                        { let __v857 = (self.geturx()).wrapping_add(__av_eqtb[crate::ix::U(((29928i32) - 1) as usize)].int()); __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v857); }
+                        { let __v858 = ((self.cur_page_height).wrapping_sub(self.getlly())).wrapping_add(__av_eqtb[crate::ix::U(((29928i32) - 1) as usize)].int()); __av_mem[crate::ix::U(((p).wrapping_add(4i32)) as usize)].set_int(__v858); }
                     }
                 } else {
-                    { let __v850 = (self.cur_h).wrapping_add(__av_eqtb[crate::ix::U(((29928i32) - 1) as usize)].int()); __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v850); }
+                    { let __v859 = (self.cur_h).wrapping_add(__av_eqtb[crate::ix::U(((29928i32) - 1) as usize)].int()); __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v859); }
                 }
             }
         }
@@ -818,10 +830,10 @@ impl Globals {
         t = self.get_obj(obj_type_thread, __av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_rh(), ((__av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_b1()) != 0));
         b = self.pdf_new_objnum();
         self.obj_tab[crate::ix::U((b) as usize)].int4 = self.pdf_get_mem(pdfmem_bead_size);
-        { let __ix851 = (self.obj_tab[crate::ix::U((b) as usize)].int4).wrapping_add(1i32); let __v852 = self.pdf_last_page; self.pdf_mem[crate::ix::U((__ix851) as usize)] = __v852; }
+        { let __ix860 = (self.obj_tab[crate::ix::U((b) as usize)].int4).wrapping_add(1i32); let __v861 = self.pdf_last_page; self.pdf_mem[crate::ix::U((__ix860) as usize)] = __v861; }
         self.pdf_mem[crate::ix::U((self.obj_tab[crate::ix::U((b) as usize)].int4) as usize)] = p;
         if (__av_mem[crate::ix::U(((p).wrapping_add(6i32)) as usize)].hh_lh() != null) {
-            { let __ix853 = (self.obj_tab[crate::ix::U((b) as usize)].int4).wrapping_add(4i32); let __v854 = self.tokens_to_string(__av_mem[crate::ix::U(((p).wrapping_add(6i32)) as usize)].hh_lh()); self.pdf_mem[crate::ix::U((__ix853) as usize)] = __v854; }
+            { let __ix862 = (self.obj_tab[crate::ix::U((b) as usize)].int4).wrapping_add(4i32); let __v863 = self.tokens_to_string(__av_mem[crate::ix::U(((p).wrapping_add(6i32)) as usize)].hh_lh()); self.pdf_mem[crate::ix::U((__ix862) as usize)] = __v863; }
         } else {
             self.pdf_mem[crate::ix::U(((self.obj_tab[crate::ix::U((b) as usize)].int4).wrapping_add(4i32)) as usize)] = 0i32;
         }
@@ -866,7 +878,7 @@ impl Globals {
                 self.pdf_last_thread_id = __av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_rh();
                 self.pdf_last_thread_named_id = (__av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_b1() > 0i32);
                 if self.pdf_last_thread_named_id {
-                    { let __ix855 = __av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_rh(); let __v856 = (__av_mem[crate::ix::U((__av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_rh()) as usize)].hh_lh()).wrapping_add(1i32); __av_mem[crate::ix::U((__ix855) as usize)].set_hh_lh(__v856); }
+                    { let __ix864 = __av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_rh(); let __v865 = (__av_mem[crate::ix::U((__av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_rh()) as usize)].hh_lh()).wrapping_add(1i32); __av_mem[crate::ix::U((__ix864) as usize)].set_hh_lh(__v865); }
                 }
                 self.pdf_thread_level = self.cur_s;
             }
@@ -888,14 +900,14 @@ impl Globals {
         p = self.get_node(pdf_thread_node_size);
         __av_mem[crate::ix::U((p) as usize)].set_hh_lh(max_halfword);
         __av_mem[crate::ix::U((p) as usize)].set_hh_rh(null);
-        { let __v857 = self.pdf_thread_wd; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v857); }
-        { let __v858 = self.pdf_thread_ht; __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v858); }
-        { let __v859 = self.pdf_thread_dp; __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v859); }
+        { let __v866 = self.pdf_thread_wd; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v866); }
+        { let __v867 = self.pdf_thread_ht; __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v867); }
+        { let __v868 = self.pdf_thread_dp; __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v868); }
         __av_mem[crate::ix::U(((p).wrapping_add(6i32)) as usize)].set_hh_lh(null);
-        { let __v860 = self.pdf_last_thread_id; __av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].set_hh_rh(__v860); }
+        { let __v869 = self.pdf_last_thread_id; __av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].set_hh_rh(__v869); }
         if self.pdf_last_thread_named_id {
             {
-                { let __ix861 = __av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_rh(); let __v862 = (__av_mem[crate::ix::U((__av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_rh()) as usize)].hh_lh()).wrapping_add(1i32); __av_mem[crate::ix::U((__ix861) as usize)].set_hh_lh(__v862); }
+                { let __ix870 = __av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_rh(); let __v871 = (__av_mem[crate::ix::U((__av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_rh()) as usize)].hh_lh()).wrapping_add(1i32); __av_mem[crate::ix::U((__ix870) as usize)].set_hh_lh(__v871); }
                 __av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].set_hh_b1(1i32);
             }
         } else {
@@ -918,7 +930,7 @@ impl Globals {
             self.pdf_error(1875i32, 1966i32);
         }
         if ((self.pdf_thread_dp == (1073741824i32).wrapping_neg()) && (self.last_thread != null)) {
-            { let __ix863 = (self.last_thread).wrapping_add(4i32); let __v864 = (self.cur_v).wrapping_add(__av_eqtb[crate::ix::U(((29930i32) - 1) as usize)].int()); __av_mem[crate::ix::U((__ix863) as usize)].set_int(__v864); }
+            { let __ix872 = (self.last_thread).wrapping_add(4i32); let __v873 = (self.cur_v).wrapping_add(__av_eqtb[crate::ix::U(((29930i32) - 1) as usize)].int()); __av_mem[crate::ix::U((__ix872) as usize)].set_int(__v873); }
         }
         if self.pdf_last_thread_named_id {
             self.delete_token_ref(self.pdf_last_thread_id);
@@ -1003,8 +1015,8 @@ impl Globals {
                     self.set_rect_dimens(p, parent_box, x, y, __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(), __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int(), __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int(), __av_eqtb[crate::ix::U(((29929i32) - 1) as usize)].int());
                 } else {
                     {
-                        { let __v865 = self.cur_h; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v865); }
-                        { let __v866 = self.cur_v; __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v866); }
+                        { let __v874 = self.cur_h; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v874); }
+                        { let __v875 = self.cur_v; __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v875); }
                     }
                 }
             }
@@ -1012,14 +1024,14 @@ impl Globals {
                 if self.flashtex_dest_matrixused() {
                     self.set_rect_dimens(p, parent_box, x, y, __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(), __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int(), __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int(), __av_eqtb[crate::ix::U(((29929i32) - 1) as usize)].int());
                 } else {
-                    { let __v867 = self.cur_v; __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v867); }
+                    { let __v876 = self.cur_v; __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v876); }
                 }
             }
             pdf_dest_fitv | pdf_dest_fitbv => {
                 if self.flashtex_dest_matrixused() {
                     self.set_rect_dimens(p, parent_box, x, y, __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(), __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int(), __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int(), __av_eqtb[crate::ix::U(((29929i32) - 1) as usize)].int());
                 } else {
-                    { let __v868 = self.cur_h; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v868); }
+                    { let __v877 = self.cur_h; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v877); }
                 }
             }
             pdf_dest_fit | pdf_dest_fitb => {
@@ -1224,9 +1236,9 @@ impl Globals {
                         }
                     }
                 }
-                { let __a869_0 = self.ext_xn_over_d(__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(), (*self.ten_pow.at::<10>(crate::ix::U((6i32) as usize))), self.one_hundred_bp); let __a869_1 = 4i32; self.pdf_print_real(__a869_0, __a869_1) };
+                { let __a878_0 = self.ext_xn_over_d(__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(), (*self.ten_pow.at::<10>(crate::ix::U((6i32) as usize))), self.one_hundred_bp); let __a878_1 = 4i32; self.pdf_print_real(__a878_0, __a878_1) };
                 self.pdf_print(1157i32);
-                { let __a870_0 = self.ext_xn_over_d((__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int()).wrapping_add(__av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int()), (*self.ten_pow.at::<10>(crate::ix::U((6i32) as usize))), self.one_hundred_bp); let __a870_1 = 4i32; self.pdf_print_real(__a870_0, __a870_1) };
+                { let __a879_0 = self.ext_xn_over_d((__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int()).wrapping_add(__av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int()), (*self.ten_pow.at::<10>(crate::ix::U((6i32) as usize))), self.one_hundred_bp); let __a879_1 = 4i32; self.pdf_print_real(__a879_0, __a879_1) };
                 {
                     {
                         if (self.pdf_os_mode && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
@@ -1283,9 +1295,9 @@ impl Globals {
                         }
                     }
                 }
-                { let __a871_0 = self.ext_xn_over_d(__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(), (*self.ten_pow.at::<10>(crate::ix::U((6i32) as usize))), img_w); let __a871_1 = 6i32; self.pdf_print_real(__a871_0, __a871_1) };
+                { let __a880_0 = self.ext_xn_over_d(__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(), (*self.ten_pow.at::<10>(crate::ix::U((6i32) as usize))), img_w); let __a880_1 = 6i32; self.pdf_print_real(__a880_0, __a880_1) };
                 self.pdf_print(1157i32);
-                { let __a872_0 = self.ext_xn_over_d((__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int()).wrapping_add(__av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int()), (*self.ten_pow.at::<10>(crate::ix::U((6i32) as usize))), img_h); let __a872_1 = 6i32; self.pdf_print_real(__a872_0, __a872_1) };
+                { let __a881_0 = self.ext_xn_over_d((__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int()).wrapping_add(__av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int()), (*self.ten_pow.at::<10>(crate::ix::U((6i32) as usize))), img_h); let __a881_1 = 6i32; self.pdf_print_real(__a881_0, __a881_1) };
                 {
                     {
                         if (self.pdf_os_mode && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
@@ -1305,7 +1317,7 @@ impl Globals {
                         self.pdf_ptr = (self.pdf_ptr).wrapping_add(1i32);
                     }
                 }
-                { let __a873_0 = ((self.cur_h).wrapping_sub(self.pdf_origin_h)).wrapping_sub({ let __a874_0 = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(); let __a874_1 = self.epdf_orig_x(image); let __a874_2 = img_w; self.ext_xn_over_d(__a874_0, __a874_1, __a874_2) }); self.pdf_print_bp(__a873_0) };
+                { let __a882_0 = ((self.cur_h).wrapping_sub(self.pdf_origin_h)).wrapping_sub({ let __a883_0 = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(); let __a883_1 = self.epdf_orig_x(image); let __a883_2 = img_w; self.ext_xn_over_d(__a883_0, __a883_1, __a883_2) }); self.pdf_print_bp(__a882_0) };
                 {
                     {
                         if (self.pdf_os_mode && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
@@ -1325,7 +1337,7 @@ impl Globals {
                         self.pdf_ptr = (self.pdf_ptr).wrapping_add(1i32);
                     }
                 }
-                { let __a875_0 = ((self.pdf_origin_v).wrapping_sub(self.cur_v)).wrapping_sub({ let __a876_0 = (__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int()).wrapping_add(__av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int()); let __a876_1 = self.epdf_orig_y(image); let __a876_2 = img_h; self.ext_xn_over_d(__a876_0, __a876_1, __a876_2) }); self.pdf_print_bp(__a875_0) };
+                { let __a884_0 = ((self.pdf_origin_v).wrapping_sub(self.cur_v)).wrapping_sub({ let __a885_0 = (__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int()).wrapping_add(__av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int()); let __a885_1 = self.epdf_orig_y(image); let __a885_2 = img_h; self.ext_xn_over_d(__a885_0, __a885_1, __a885_2) }); self.pdf_print_bp(__a884_0) };
             }
         }
         {
@@ -1638,8 +1650,8 @@ impl Globals {
                 // §1711
                 {
                     self.temp_ptr = self.get_avail();
-                    { let __ix877 = self.temp_ptr; __av_mem[crate::ix::U((__ix877) as usize)].set_hh_lh(before); }
-                    { let __ix878 = self.temp_ptr; let __v879 = self.LR_ptr; __av_mem[crate::ix::U((__ix878) as usize)].set_hh_rh(__v879); }
+                    { let __ix886 = self.temp_ptr; __av_mem[crate::ix::U((__ix886) as usize)].set_hh_lh(before); }
+                    { let __ix887 = self.temp_ptr; let __v888 = self.LR_ptr; __av_mem[crate::ix::U((__ix887) as usize)].set_hh_rh(__v888); }
                     self.LR_ptr = self.temp_ptr;
                 }
                 // §1715
@@ -1662,8 +1674,8 @@ impl Globals {
                         __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(0i32);
                         __av_mem[crate::ix::U((prev_p) as usize)].set_hh_rh(p);
                         self.cur_h = 0i32;
-                        { let __v880 = { let mut __f2 = ::core::mem::take(&mut cur_g); let mut __f3 = ::core::mem::take(&mut cur_glue); let __r = self.reverse(this_box, null, &mut __f2, &mut __f3); cur_g = __f2; cur_glue = __f3; __r }; __av_mem[crate::ix::U((p) as usize)].set_hh_rh(__v880); }
-                        { let __v881 = (self.cur_h).wrapping_neg(); __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v881); }
+                        { let __v889 = { let mut __f2 = ::core::mem::take(&mut cur_g); let mut __f3 = ::core::mem::take(&mut cur_glue); let __r = self.reverse(this_box, null, &mut __f2, &mut __f3); cur_g = __f2; cur_glue = __f3; __r }; __av_mem[crate::ix::U((p) as usize)].set_hh_rh(__v889); }
+                        { let __v890 = (self.cur_h).wrapping_neg(); __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v890); }
                         self.cur_h = save_h;
                         __av_mem[crate::ix::U((this_box) as usize)].set_hh_b1(reversed);
                     }
@@ -1715,7 +1727,7 @@ impl Globals {
                                                 }
                                             }
                                         }
-                                        self.cur_h = (self.cur_h).wrapping_add({ let __s883 = (((*self.width_base.at::<9001>(crate::ix::U((self.f) as usize)))).wrapping_add({ let __s882 = (((*self.char_base.at::<9001>(crate::ix::U((self.f) as usize)))).wrapping_add(self.effective_char(true, self.f, self.c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s882))) }.qqqq_b0())) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s883))) }.int());
+                                        self.cur_h = (self.cur_h).wrapping_add({ let __s892 = (((*self.width_base.at::<9001>(crate::ix::U((self.f) as usize)))).wrapping_add({ let __s891 = (((*self.char_base.at::<9001>(crate::ix::U((self.f) as usize)))).wrapping_add(self.effective_char(true, self.f, self.c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s891))) }.qqqq_b0())) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s892))) }.int());
                                         break 'l_continue_f;
                                     }
                                 }
@@ -1735,8 +1747,8 @@ impl Globals {
                                                                     if ((*self.font_ec.at::<9001>(crate::ix::U((self.f) as usize))) >= self.accent_c) {
                                                                         if ((*self.font_bc.at::<9001>(crate::ix::U((self.f) as usize))) <= self.accent_c) {
                                                                             {
-                                                                                self.ia_c = { let __s884 = (((*self.char_base.at::<9001>(crate::ix::U((self.f) as usize)))).wrapping_add(self.effective_char(true, self.f, self.accent_c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s884))) }.qqqq();
-                                                                                self.ib_c = { let __s885 = (((*self.char_base.at::<9001>(crate::ix::U((self.f) as usize)))).wrapping_add(self.effective_char(true, self.f, self.base_c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s885))) }.qqqq();
+                                                                                self.ia_c = { let __s893 = (((*self.char_base.at::<9001>(crate::ix::U((self.f) as usize)))).wrapping_add(self.effective_char(true, self.f, self.accent_c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s893))) }.qqqq();
+                                                                                self.ib_c = { let __s894 = (((*self.char_base.at::<9001>(crate::ix::U((self.f) as usize)))).wrapping_add(self.effective_char(true, self.f, self.base_c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s894))) }.qqqq();
                                                                                 if (self.ib_c.b0() > min_quarterword) {
                                                                                     if (self.ia_c.b0() > min_quarterword) {
                                                                                         break 'l_found_f;
@@ -2079,23 +2091,23 @@ impl Globals {
                                                                 if (__av_mem[crate::ix::U((self.g) as usize)].hh_rh() == null) {
                                                                     self.free_node(self.g, glue_spec_size);
                                                                 } else {
-                                                                    { let __ix886 = self.g; let __v887 = (__av_mem[crate::ix::U((self.g) as usize)].hh_rh()).wrapping_sub(1i32); __av_mem[crate::ix::U((__ix886) as usize)].set_hh_rh(__v887); }
+                                                                    { let __ix895 = self.g; let __v896 = (__av_mem[crate::ix::U((self.g) as usize)].hh_rh()).wrapping_sub(1i32); __av_mem[crate::ix::U((__ix895) as usize)].set_hh_rh(__v896); }
                                                                 }
                                                             }
                                                             if (__av_mem[crate::ix::U((p) as usize)].hh_b1() < a_leaders) {
                                                                 {
                                                                     __av_mem[crate::ix::U((p) as usize)].set_hh_b0(kern_node);
-                                                                    { let __v888 = self.rule_wd; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v888); }
+                                                                    { let __v897 = self.rule_wd; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v897); }
                                                                 }
                                                             } else {
                                                                 {
                                                                     self.g = self.get_node(glue_spec_size);
-                                                                    { let __ix889 = self.g; __av_mem[crate::ix::U((__ix889) as usize)].set_hh_b0(4i32); }
-                                                                    { let __ix890 = self.g; __av_mem[crate::ix::U((__ix890) as usize)].set_hh_b1(4i32); }
-                                                                    { let __ix891 = (self.g).wrapping_add(1i32); let __v892 = self.rule_wd; __av_mem[crate::ix::U((__ix891) as usize)].set_int(__v892); }
-                                                                    { let __ix893 = (self.g).wrapping_add(2i32); __av_mem[crate::ix::U((__ix893) as usize)].set_int(0i32); }
-                                                                    { let __ix894 = (self.g).wrapping_add(3i32); __av_mem[crate::ix::U((__ix894) as usize)].set_int(0i32); }
-                                                                    { let __v895 = self.g; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_hh_lh(__v895); }
+                                                                    { let __ix898 = self.g; __av_mem[crate::ix::U((__ix898) as usize)].set_hh_b0(4i32); }
+                                                                    { let __ix899 = self.g; __av_mem[crate::ix::U((__ix899) as usize)].set_hh_b1(4i32); }
+                                                                    { let __ix900 = (self.g).wrapping_add(1i32); let __v901 = self.rule_wd; __av_mem[crate::ix::U((__ix900) as usize)].set_int(__v901); }
+                                                                    { let __ix902 = (self.g).wrapping_add(2i32); __av_mem[crate::ix::U((__ix902) as usize)].set_int(0i32); }
+                                                                    { let __ix903 = (self.g).wrapping_add(3i32); __av_mem[crate::ix::U((__ix903) as usize)].set_int(0i32); }
+                                                                    { let __v904 = self.g; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_hh_lh(__v904); }
                                                                 }
                                                             }
                                                         }
@@ -2209,7 +2221,7 @@ impl Globals {
                                                                         self.temp_ptr = self.LR_ptr;
                                                                         self.LR_ptr = __av_mem[crate::ix::U((self.temp_ptr) as usize)].hh_rh();
                                                                         {
-                                                                            { let __ix896 = self.temp_ptr; let __v897 = self.avail; __av_mem[crate::ix::U((__ix896) as usize)].set_hh_rh(__v897); }
+                                                                            { let __ix905 = self.temp_ptr; let __v906 = self.avail; __av_mem[crate::ix::U((__ix905) as usize)].set_hh_rh(__v906); }
                                                                             self.avail = self.temp_ptr;
                                                                         }
                                                                     }
@@ -2224,8 +2236,8 @@ impl Globals {
                                                                 {
                                                                     {
                                                                         self.temp_ptr = self.get_avail();
-                                                                        { let __ix898 = self.temp_ptr; let __v899 = ((L_code).wrapping_mul((__av_mem[crate::ix::U((p) as usize)].hh_b1() / L_code))).wrapping_add(3i32); __av_mem[crate::ix::U((__ix898) as usize)].set_hh_lh(__v899); }
-                                                                        { let __ix900 = self.temp_ptr; let __v901 = self.LR_ptr; __av_mem[crate::ix::U((__ix900) as usize)].set_hh_rh(__v901); }
+                                                                        { let __ix907 = self.temp_ptr; let __v908 = ((L_code).wrapping_mul((__av_mem[crate::ix::U((p) as usize)].hh_b1() / L_code))).wrapping_add(3i32); __av_mem[crate::ix::U((__ix907) as usize)].set_hh_lh(__v908); }
+                                                                        { let __ix909 = self.temp_ptr; let __v910 = self.LR_ptr; __av_mem[crate::ix::U((__ix909) as usize)].set_hh_rh(__v910); }
                                                                         self.LR_ptr = self.temp_ptr;
                                                                     }
                                                                     if ((__av_mem[crate::ix::U((p) as usize)].hh_b1() / R_code) != self.cur_dir) {
@@ -2239,8 +2251,8 @@ impl Globals {
                                                                             p = self.new_edge(self.cur_dir, self.rule_wd);
                                                                             __av_mem[crate::ix::U((prev_p) as usize)].set_hh_rh(p);
                                                                             self.cur_h = ((self.cur_h).wrapping_sub(left_edge)).wrapping_add(self.rule_wd);
-                                                                            { let __v902 = { let __a1 = self.new_edge((1i32).wrapping_sub(self.cur_dir), 0i32); let mut __f2 = ::core::mem::take(&mut cur_g); let mut __f3 = ::core::mem::take(&mut cur_glue); let __r = self.reverse(this_box, __a1, &mut __f2, &mut __f3); cur_g = __f2; cur_glue = __f3; __r }; __av_mem[crate::ix::U((p) as usize)].set_hh_rh(__v902); }
-                                                                            { let __v903 = self.cur_h; __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v903); }
+                                                                            { let __v911 = { let __a1 = self.new_edge((1i32).wrapping_sub(self.cur_dir), 0i32); let mut __f2 = ::core::mem::take(&mut cur_g); let mut __f3 = ::core::mem::take(&mut cur_glue); let __r = self.reverse(this_box, __a1, &mut __f2, &mut __f3); cur_g = __f2; cur_glue = __f3; __r }; __av_mem[crate::ix::U((p) as usize)].set_hh_rh(__v911); }
+                                                                            { let __v912 = self.cur_h; __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v912); }
                                                                             self.cur_dir = (1i32).wrapping_sub(self.cur_dir);
                                                                             self.cur_h = save_h;
                                                                             continue 'l_reswitch_b;
@@ -2260,8 +2272,8 @@ impl Globals {
                                         ligature_node => {
                                             // §827
                                             {
-                                                { let __v904 = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)]; __av_mem[crate::ix::U((lig_trick) as usize)] = __v904; }
-                                                { let __v905 = __av_mem[crate::ix::U((p) as usize)].hh_rh(); __av_mem[crate::ix::U((lig_trick) as usize)].set_hh_rh(__v905); }
+                                                { let __v913 = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)]; __av_mem[crate::ix::U((lig_trick) as usize)] = __v913; }
+                                                { let __v914 = __av_mem[crate::ix::U((p) as usize)].hh_rh(); __av_mem[crate::ix::U((lig_trick) as usize)].set_hh_rh(__v914); }
                                                 p = lig_trick;
                                                 continue 'l_reswitch_b;
                                             }
@@ -2327,7 +2339,7 @@ impl Globals {
                                 self.temp_ptr = self.LR_ptr;
                                 self.LR_ptr = __av_mem[crate::ix::U((self.temp_ptr) as usize)].hh_rh();
                                 {
-                                    { let __ix906 = self.temp_ptr; let __v907 = self.avail; __av_mem[crate::ix::U((__ix906) as usize)].set_hh_rh(__v907); }
+                                    { let __ix915 = self.temp_ptr; let __v916 = self.avail; __av_mem[crate::ix::U((__ix915) as usize)].set_hh_rh(__v916); }
                                     self.avail = self.temp_ptr;
                                 }
                             }
@@ -2337,7 +2349,7 @@ impl Globals {
                         self.temp_ptr = self.LR_ptr;
                         self.LR_ptr = __av_mem[crate::ix::U((self.temp_ptr) as usize)].hh_rh();
                         {
-                            { let __ix908 = self.temp_ptr; let __v909 = self.avail; __av_mem[crate::ix::U((__ix908) as usize)].set_hh_rh(__v909); }
+                            { let __ix917 = self.temp_ptr; let __v918 = self.avail; __av_mem[crate::ix::U((__ix917) as usize)].set_hh_rh(__v918); }
                             self.avail = self.temp_ptr;
                         }
                     }
@@ -2838,13 +2850,13 @@ impl Globals {
                     self.fixed_decimal_digits = self.fix_int(__av_eqtb[crate::ix::U(((29344i32) - 1) as usize)].int(), 0i32, 4i32);
                     self.min_bp_val = self.divide_scaled(self.one_hundred_bp, (*self.ten_pow.at::<10>(crate::ix::U(((self.fixed_decimal_digits).wrapping_add(2i32)) as usize))), 0i32);
                     if (__av_eqtb[crate::ix::U(((29347i32) - 1) as usize)].int() == 0i32) {
-                        { let __v910 = self.pk_dpi; __av_eqtb[crate::ix::U(((29347i32) - 1) as usize)].set_int(__v910); }
+                        { let __v919 = self.pk_dpi; __av_eqtb[crate::ix::U(((29347i32) - 1) as usize)].set_int(__v919); }
                     }
                     self.fixed_pk_resolution = self.fix_int(__av_eqtb[crate::ix::U(((29347i32) - 1) as usize)].int(), 72i32, 8000i32);
                     self.pk_scale_factor = self.divide_scaled(72i32, self.fixed_pk_resolution, (5i32).wrapping_add(self.fixed_decimal_digits));
                     if (__av_eqtb[crate::ix::U(((pdf_pk_mode_loc) - 1) as usize)].hh_rh() != null) {
                         {
-                            { let __a911_0 = self.fixed_pk_resolution; let __a911_1 = self.tokens_to_string(__av_eqtb[crate::ix::U(((pdf_pk_mode_loc) - 1) as usize)].hh_rh()); self.pk_init(__a911_0, __a911_1) };
+                            { let __a920_0 = self.fixed_pk_resolution; let __a920_1 = self.tokens_to_string(__av_eqtb[crate::ix::U(((pdf_pk_mode_loc) - 1) as usize)].hh_rh()); self.pk_init(__a920_0, __a920_1) };
                             {
                                 self.str_ptr = (self.str_ptr).wrapping_sub(1i32);
                                 self.pool_ptr = (*self.str_start.at::<500001>(crate::ix::U((self.str_ptr) as usize)));
@@ -3861,7 +3873,7 @@ impl Globals {
                                             }
                                         }
                                     }
-                                    { let __ix912 = self.obj_tab[crate::ix::U((__av_mem[crate::ix::U((k) as usize)].hh_lh()) as usize)].int4; let __v913 = self.obj_ptr; self.pdf_mem[crate::ix::U((__ix912) as usize)] = __v913; }
+                                    { let __ix921 = self.obj_tab[crate::ix::U((__av_mem[crate::ix::U((k) as usize)].hh_lh()) as usize)].int4; let __v922 = self.obj_ptr; self.pdf_mem[crate::ix::U((__ix921) as usize)] = __v922; }
                                     self.pdf_end_obj();
                                     k = __av_mem[crate::ix::U((k) as usize)].hh_rh();
                                 }
@@ -3907,7 +3919,7 @@ impl Globals {
                                     self.ff = __av_mem[crate::ix::U((k) as usize)].hh_lh();
                                 }
                             }
-                            self.pdf_print_int(((self.ff) as i64));
+                            self.pdf_print_int((((*self.font_seq.at::<9001>(crate::ix::U((self.ff) as usize)))) as i64));
                             if (self.pdf_resname_prefix != 0i32) {
                                 self.pdf_print(self.pdf_resname_prefix);
                             }
@@ -4155,7 +4167,7 @@ impl Globals {
                 self.print_nl(1004i32);
                 self.print_int(((self.var_used) as i64));
                 self.print_char(38i32);
-                { let __a914_0 = ((self.flashtex_dyn_used()) as i64); self.print_int(__a914_0) };
+                { let __a923_0 = ((self.flashtex_dyn_used()) as i64); self.print_int(__a923_0) };
                 self.print_char(59i32);
             }
         }
@@ -4165,7 +4177,7 @@ impl Globals {
                 self.print(1005i32);
                 self.print_int(((self.var_used) as i64));
                 self.print_char(38i32);
-                { let __a915_0 = ((self.flashtex_dyn_used()) as i64); self.print_int(__a915_0) };
+                { let __a924_0 = ((self.flashtex_dyn_used()) as i64); self.print_int(__a924_0) };
                 self.print(1006i32);
                 self.print_int(((((self.hi_mem_min).wrapping_sub(self.lo_mem_max)).wrapping_sub(1i32)) as i64));
                 self.print_ln();
@@ -4352,7 +4364,7 @@ impl Globals {
                 if (i <= j) {
                     {
                         e = self.dest_names[crate::ix::U((i) as usize)];
-                        { let __v916 = self.dest_names[crate::ix::U((j) as usize)]; self.dest_names[crate::ix::U((i) as usize)] = __v916; }
+                        { let __v925 = self.dest_names[crate::ix::U((j) as usize)]; self.dest_names[crate::ix::U((i) as usize)] = __v925; }
                         self.dest_names[crate::ix::U((j) as usize)] = e;
                         i = (i).wrapping_add(1i32);
                         j = (j).wrapping_sub(1i32);
@@ -4698,12 +4710,12 @@ impl Globals {
         }
         if three_codes {
             {
-                { let __ix917 = (self.save_ptr).wrapping_add(0i32); self.save_stack[crate::ix::U((__ix917) as usize)].set_int(s); }
+                { let __ix926 = (self.save_ptr).wrapping_add(0i32); self.save_stack[crate::ix::U((__ix926) as usize)].set_int(s); }
                 self.save_ptr = (self.save_ptr).wrapping_add(1i32);
             }
         }
-        { let __ix918 = (self.save_ptr).wrapping_add(0i32); self.save_stack[crate::ix::U((__ix918) as usize)].set_int(spec_code); }
-        { let __ix919 = (self.save_ptr).wrapping_add(1i32); let __v920 = self.cur_val; self.save_stack[crate::ix::U((__ix919) as usize)].set_int(__v920); }
+        { let __ix927 = (self.save_ptr).wrapping_add(0i32); self.save_stack[crate::ix::U((__ix927) as usize)].set_int(spec_code); }
+        { let __ix928 = (self.save_ptr).wrapping_add(1i32); let __v929 = self.cur_val; self.save_stack[crate::ix::U((__ix928) as usize)].set_int(__v929); }
         self.save_ptr = (self.save_ptr).wrapping_add(2i32);
         self.new_save_level(c);
         self.scan_left_brace();
@@ -4769,7 +4781,7 @@ impl Globals {
         ef = self.get_ef_code(f, c);
         if ((k != null_font) && (ef > 0i32)) {
             {
-                dw = ({ let __s922 = (((*self.width_base.at::<9001>(crate::ix::U((k) as usize)))).wrapping_add({ let __s921 = (((*self.char_base.at::<9001>(crate::ix::U((k) as usize)))).wrapping_add(self.effective_char(true, k, c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s921))) }.qqqq_b0())) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s922))) }.int()).wrapping_sub({ let __s924 = (((*self.width_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add({ let __s923 = (((*self.char_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(self.effective_char(true, f, c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s923))) }.qqqq_b0())) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s924))) }.int());
+                dw = ({ let __s931 = (((*self.width_base.at::<9001>(crate::ix::U((k) as usize)))).wrapping_add({ let __s930 = (((*self.char_base.at::<9001>(crate::ix::U((k) as usize)))).wrapping_add(self.effective_char(true, k, c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s930))) }.qqqq_b0())) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s931))) }.int()).wrapping_sub({ let __s933 = (((*self.width_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add({ let __s932 = (((*self.char_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(self.effective_char(true, f, c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s932))) }.qqqq_b0())) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s933))) }.int());
                 if (dw > 0i32) {
                     char_stretch = self.round_xn_over_d(dw, ef, 1000i32);
                 }
@@ -4792,7 +4804,7 @@ impl Globals {
         ef = self.get_ef_code(f, c);
         if ((k != null_font) && (ef > 0i32)) {
             {
-                dw = ({ let __s926 = (((*self.width_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add({ let __s925 = (((*self.char_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(self.effective_char(true, f, c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s925))) }.qqqq_b0())) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s926))) }.int()).wrapping_sub({ let __s928 = (((*self.width_base.at::<9001>(crate::ix::U((k) as usize)))).wrapping_add({ let __s927 = (((*self.char_base.at::<9001>(crate::ix::U((k) as usize)))).wrapping_add(self.effective_char(true, k, c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s927))) }.qqqq_b0())) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s928))) }.int());
+                dw = ({ let __s935 = (((*self.width_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add({ let __s934 = (((*self.char_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(self.effective_char(true, f, c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s934))) }.qqqq_b0())) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s935))) }.int()).wrapping_sub({ let __s937 = (((*self.width_base.at::<9001>(crate::ix::U((k) as usize)))).wrapping_add({ let __s936 = (((*self.char_base.at::<9001>(crate::ix::U((k) as usize)))).wrapping_add(self.effective_char(true, k, c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s936))) }.qqqq_b0())) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s937))) }.int());
                 if (dw > 0i32) {
                     char_shrink = self.round_xn_over_d(dw, ef, 1000i32);
                 }
@@ -4815,7 +4827,7 @@ impl Globals {
         'l_dispatch_1: loop {
             if __goto_1 <= 0 {
                 get_kern = 0i32;
-                i = { let __s929 = (((*self.char_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(self.effective_char(true, f, lc))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s929))) }.qqqq();
+                i = { let __s938 = (((*self.char_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(self.effective_char(true, f, lc))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s938))) }.qqqq();
                 if ((i.b2() % 4i32) != lig_tag) {
                     return get_kern;
                 }
@@ -4888,7 +4900,7 @@ impl Globals {
             return kern_stretch;
         }
         d = self.get_kern(self.pdf_font_stretch[crate::ix::U((__av_mem[crate::ix::U((l) as usize)].hh_b0()) as usize)], __av_mem[crate::ix::U((l) as usize)].hh_b1(), __av_mem[crate::ix::U((r) as usize)].hh_b1());
-        kern_stretch = { let __a930_0 = (d).wrapping_sub(__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int()); let __a930_1 = self.get_ef_code(__av_mem[crate::ix::U((l) as usize)].hh_b0(), __av_mem[crate::ix::U((l) as usize)].hh_b1()); let __a930_2 = 1000i32; self.round_xn_over_d(__a930_0, __a930_1, __a930_2) };
+        kern_stretch = { let __a939_0 = (d).wrapping_sub(__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int()); let __a939_1 = self.get_ef_code(__av_mem[crate::ix::U((l) as usize)].hh_b0(), __av_mem[crate::ix::U((l) as usize)].hh_b1()); let __a939_2 = 1000i32; self.round_xn_over_d(__a939_0, __a939_1, __a939_2) };
         kern_stretch
     }
 
@@ -4927,7 +4939,7 @@ impl Globals {
             return kern_shrink;
         }
         d = self.get_kern(self.pdf_font_shrink[crate::ix::U((__av_mem[crate::ix::U((l) as usize)].hh_b0()) as usize)], __av_mem[crate::ix::U((l) as usize)].hh_b1(), __av_mem[crate::ix::U((r) as usize)].hh_b1());
-        kern_shrink = { let __a931_0 = (__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int()).wrapping_sub(d); let __a931_1 = self.get_ef_code(__av_mem[crate::ix::U((l) as usize)].hh_b0(), __av_mem[crate::ix::U((l) as usize)].hh_b1()); let __a931_2 = 1000i32; self.round_xn_over_d(__a931_0, __a931_1, __a931_2) };
+        kern_shrink = { let __a940_0 = (__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int()).wrapping_sub(d); let __a940_1 = self.get_ef_code(__av_mem[crate::ix::U((l) as usize)].hh_b0(), __av_mem[crate::ix::U((l) as usize)].hh_b1()); let __a940_2 = 1000i32; self.round_xn_over_d(__a940_0, __a940_1, __a940_2) };
         kern_shrink
     }
 
@@ -4982,10 +4994,10 @@ impl Globals {
             return;
         }
         if ((self.pdf_font_stretch[crate::ix::U((f) as usize)] != null_font) && (ex_ratio > 0i32)) {
-            k = { let __a932_0 = f; let __a932_1 = self.ext_xn_over_d((ex_ratio).wrapping_mul(ef), self.pdf_font_expand_ratio[crate::ix::U((self.pdf_font_stretch[crate::ix::U((f) as usize)]) as usize)], 1000000i32); self.expand_font(__a932_0, __a932_1) };
+            k = { let __a941_0 = f; let __a941_1 = self.ext_xn_over_d((ex_ratio).wrapping_mul(ef), self.pdf_font_expand_ratio[crate::ix::U((self.pdf_font_stretch[crate::ix::U((f) as usize)]) as usize)], 1000000i32); self.expand_font(__a941_0, __a941_1) };
         } else {
             if ((self.pdf_font_shrink[crate::ix::U((f) as usize)] != null_font) && (ex_ratio < 0i32)) {
-                k = { let __a933_0 = f; let __a933_1 = self.ext_xn_over_d((ex_ratio).wrapping_mul(ef), (self.pdf_font_expand_ratio[crate::ix::U((self.pdf_font_shrink[crate::ix::U((f) as usize)]) as usize)]).wrapping_neg(), 1000000i32); self.expand_font(__a933_0, __a933_1) };
+                k = { let __a942_0 = f; let __a942_1 = self.ext_xn_over_d((ex_ratio).wrapping_mul(ef), (self.pdf_font_expand_ratio[crate::ix::U((self.pdf_font_shrink[crate::ix::U((f) as usize)]) as usize)]).wrapping_neg(), 1000000i32); self.expand_font(__a942_0, __a942_1) };
             } else {
                 k = f;
             }
@@ -5072,19 +5084,19 @@ impl Globals {
             self.pdf_error(1263i32, 1264i32);
         }
         {
-            { let __v934 = self.avail; __av_mem[crate::ix::U(((k).wrapping_add(2i32)) as usize)].set_hh_lh(__v934); }
+            { let __v943 = self.avail; __av_mem[crate::ix::U(((k).wrapping_add(2i32)) as usize)].set_hh_lh(__v943); }
             if (__av_mem[crate::ix::U(((k).wrapping_add(2i32)) as usize)].hh_lh() == null) {
-                { let __v935 = self.get_avail(); __av_mem[crate::ix::U(((k).wrapping_add(2i32)) as usize)].set_hh_lh(__v935); }
+                { let __v944 = self.get_avail(); __av_mem[crate::ix::U(((k).wrapping_add(2i32)) as usize)].set_hh_lh(__v944); }
             } else {
                 {
                     self.avail = __av_mem[crate::ix::U((__av_mem[crate::ix::U(((k).wrapping_add(2i32)) as usize)].hh_lh()) as usize)].hh_rh();
-                    { let __ix936 = __av_mem[crate::ix::U(((k).wrapping_add(2i32)) as usize)].hh_lh(); __av_mem[crate::ix::U((__ix936) as usize)].set_hh_rh(null); }
+                    { let __ix945 = __av_mem[crate::ix::U(((k).wrapping_add(2i32)) as usize)].hh_lh(); __av_mem[crate::ix::U((__ix945) as usize)].set_hh_rh(null); }
                     self.dl_new_node(__av_mem[crate::ix::U(((k).wrapping_add(2i32)) as usize)].hh_lh());
                 }
             }
         }
-        { let __ix937 = __av_mem[crate::ix::U(((k).wrapping_add(2i32)) as usize)].hh_lh(); let __v938 = __av_mem[crate::ix::U((p) as usize)].hh_b1(); __av_mem[crate::ix::U((__ix937) as usize)].set_hh_b1(__v938); }
-        { let __ix939 = __av_mem[crate::ix::U(((k).wrapping_add(2i32)) as usize)].hh_lh(); let __v940 = __av_mem[crate::ix::U((p) as usize)].hh_b0(); __av_mem[crate::ix::U((__ix939) as usize)].set_hh_b0(__v940); }
+        { let __ix946 = __av_mem[crate::ix::U(((k).wrapping_add(2i32)) as usize)].hh_lh(); let __v947 = __av_mem[crate::ix::U((p) as usize)].hh_b1(); __av_mem[crate::ix::U((__ix946) as usize)].set_hh_b1(__v947); }
+        { let __ix948 = __av_mem[crate::ix::U(((k).wrapping_add(2i32)) as usize)].hh_lh(); let __v949 = __av_mem[crate::ix::U((p) as usize)].hh_b0(); __av_mem[crate::ix::U((__ix948) as usize)].set_hh_b0(__v949); }
         new_margin_kern = k;
         new_margin_kern
     }
@@ -5152,8 +5164,8 @@ impl Globals {
                     // §1711
                     {
                         self.temp_ptr = self.get_avail();
-                        { let __ix941 = self.temp_ptr; __av_mem[crate::ix::U((__ix941) as usize)].set_hh_lh(before); }
-                        { let __ix942 = self.temp_ptr; let __v943 = self.LR_ptr; __av_mem[crate::ix::U((__ix942) as usize)].set_hh_rh(__v943); }
+                        { let __ix950 = self.temp_ptr; __av_mem[crate::ix::U((__ix950) as usize)].set_hh_lh(before); }
+                        { let __ix951 = self.temp_ptr; let __v952 = self.LR_ptr; __av_mem[crate::ix::U((__ix951) as usize)].set_hh_rh(__v952); }
                         self.LR_ptr = self.temp_ptr;
                     }
                 }
@@ -5184,7 +5196,7 @@ impl Globals {
                                         }
                                     }
                                     f = __av_mem[crate::ix::U((p) as usize)].hh_b0();
-                                    i = { let __s944 = (((*self.char_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(self.effective_char(true, f, __av_mem[crate::ix::U((p) as usize)].hh_b1()))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s944))) }.qqqq();
+                                    i = { let __s953 = (((*self.char_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(self.effective_char(true, f, __av_mem[crate::ix::U((p) as usize)].hh_b1()))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s953))) }.qqqq();
                                     hd = i.b1();
                                     x = (x).wrapping_add((*self.font_info.at::<8000001>(crate::ix::U((((*self.width_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(i.b0())) as usize))).int());
                                     s = (*self.font_info.at::<8000001>(crate::ix::U((((*self.height_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add((hd / 16i32))) as usize))).int();
@@ -5234,7 +5246,7 @@ impl Globals {
                                                                     if (self.pre_adjust_tail == null) {
                                                                         self.confusion(1265i32);
                                                                     }
-                                                                    { let __ix945 = self.pre_adjust_tail; let __v946 = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(); __av_mem[crate::ix::U((__ix945) as usize)].set_hh_rh(__v946); }
+                                                                    { let __ix954 = self.pre_adjust_tail; let __v955 = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(); __av_mem[crate::ix::U((__ix954) as usize)].set_hh_rh(__v955); }
                                                                     while (__av_mem[crate::ix::U((self.pre_adjust_tail) as usize)].hh_rh() != null) {
                                                                         self.pre_adjust_tail = __av_mem[crate::ix::U((self.pre_adjust_tail) as usize)].hh_rh();
                                                                     }
@@ -5244,7 +5256,7 @@ impl Globals {
                                                                     if (self.adjust_tail == null) {
                                                                         self.confusion(1265i32);
                                                                     }
-                                                                    { let __ix947 = self.adjust_tail; let __v948 = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(); __av_mem[crate::ix::U((__ix947) as usize)].set_hh_rh(__v948); }
+                                                                    { let __ix956 = self.adjust_tail; let __v957 = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(); __av_mem[crate::ix::U((__ix956) as usize)].set_hh_rh(__v957); }
                                                                     while (__av_mem[crate::ix::U((self.adjust_tail) as usize)].hh_rh() != null) {
                                                                         self.adjust_tail = __av_mem[crate::ix::U((self.adjust_tail) as usize)].hh_rh();
                                                                     }
@@ -5255,7 +5267,7 @@ impl Globals {
                                                         }
                                                     } else {
                                                         {
-                                                            { let __ix949 = self.adjust_tail; __av_mem[crate::ix::U((__ix949) as usize)].set_hh_rh(p); }
+                                                            { let __ix958 = self.adjust_tail; __av_mem[crate::ix::U((__ix958) as usize)].set_hh_rh(p); }
                                                             self.adjust_tail = p;
                                                             p = __av_mem[crate::ix::U((p) as usize)].hh_rh();
                                                         }
@@ -5286,9 +5298,9 @@ impl Globals {
                                                 g = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_lh();
                                                 x = (x).wrapping_add(__av_mem[crate::ix::U(((g).wrapping_add(1i32)) as usize)].int());
                                                 o = __av_mem[crate::ix::U((g) as usize)].hh_b0();
-                                                { let __v950 = ((*self.total_stretch.at::<4>(crate::ix::U((o) as usize)))).wrapping_add(__av_mem[crate::ix::U(((g).wrapping_add(2i32)) as usize)].int()); self.total_stretch[crate::ix::U((o) as usize)] = __v950; }
+                                                { let __v959 = ((*self.total_stretch.at::<4>(crate::ix::U((o) as usize)))).wrapping_add(__av_mem[crate::ix::U(((g).wrapping_add(2i32)) as usize)].int()); self.total_stretch[crate::ix::U((o) as usize)] = __v959; }
                                                 o = __av_mem[crate::ix::U((g) as usize)].hh_b1();
-                                                { let __v951 = ((*self.total_shrink.at::<4>(crate::ix::U((o) as usize)))).wrapping_add(__av_mem[crate::ix::U(((g).wrapping_add(3i32)) as usize)].int()); self.total_shrink[crate::ix::U((o) as usize)] = __v951; }
+                                                { let __v960 = ((*self.total_shrink.at::<4>(crate::ix::U((o) as usize)))).wrapping_add(__av_mem[crate::ix::U(((g).wrapping_add(3i32)) as usize)].int()); self.total_shrink[crate::ix::U((o) as usize)] = __v960; }
                                                 if (__av_mem[crate::ix::U((p) as usize)].hh_b1() >= a_leaders) {
                                                     {
                                                         g = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_rh();
@@ -5312,18 +5324,18 @@ impl Globals {
                                                         if (f != __av_mem[crate::ix::U((__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].hh_lh()) as usize)].hh_b0()) {
                                                             font_stretch = ((font_stretch).wrapping_sub(__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int())).wrapping_sub(self.char_pw(__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].hh_lh(), __av_mem[crate::ix::U((p) as usize)].hh_b1()));
                                                         }
-                                                        { let __ix952 = __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].hh_lh(); __av_mem[crate::ix::U((__ix952) as usize)].set_hh_b0(f); }
+                                                        { let __ix961 = __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].hh_lh(); __av_mem[crate::ix::U((__ix961) as usize)].set_hh_b0(f); }
                                                         self.do_subst_font(__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].hh_lh(), (1000i32).wrapping_neg());
                                                         if (f != __av_mem[crate::ix::U((__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].hh_lh()) as usize)].hh_b0()) {
                                                             font_shrink = ((font_shrink).wrapping_sub(__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int())).wrapping_sub(self.char_pw(__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].hh_lh(), __av_mem[crate::ix::U((p) as usize)].hh_b1()));
                                                         }
-                                                        { let __ix953 = __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].hh_lh(); __av_mem[crate::ix::U((__ix953) as usize)].set_hh_b0(f); }
+                                                        { let __ix962 = __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].hh_lh(); __av_mem[crate::ix::U((__ix962) as usize)].set_hh_b0(f); }
                                                     }
                                                 } else {
                                                     if (m == subst_ex_font) {
                                                         {
                                                             self.do_subst_font(__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].hh_lh(), self.font_expand_ratio);
-                                                            { let __v954 = (self.char_pw(__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].hh_lh(), __av_mem[crate::ix::U((p) as usize)].hh_b1())).wrapping_neg(); __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v954); }
+                                                            { let __v963 = (self.char_pw(__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].hh_lh(), __av_mem[crate::ix::U((p) as usize)].hh_b1())).wrapping_neg(); __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v963); }
                                                         }
                                                     }
                                                 }
@@ -5354,10 +5366,10 @@ impl Globals {
                                                                     if (k != 0i32) {
                                                                         {
                                                                             if (__av_mem[crate::ix::U((p) as usize)].hh_rh() >= self.hi_mem_min) {
-                                                                                { let __v955 = self.get_kern(__av_mem[crate::ix::U((self.prev_char_p) as usize)].hh_b0(), __av_mem[crate::ix::U((self.prev_char_p) as usize)].hh_b1(), __av_mem[crate::ix::U((__av_mem[crate::ix::U((p) as usize)].hh_rh()) as usize)].hh_b1()); __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v955); }
+                                                                                { let __v964 = self.get_kern(__av_mem[crate::ix::U((self.prev_char_p) as usize)].hh_b0(), __av_mem[crate::ix::U((self.prev_char_p) as usize)].hh_b1(), __av_mem[crate::ix::U((__av_mem[crate::ix::U((p) as usize)].hh_rh()) as usize)].hh_b1()); __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v964); }
                                                                             } else {
                                                                                 if (__av_mem[crate::ix::U((__av_mem[crate::ix::U((p) as usize)].hh_rh()) as usize)].hh_b0() == ligature_node) {
-                                                                                    { let __v956 = self.get_kern(__av_mem[crate::ix::U((self.prev_char_p) as usize)].hh_b0(), __av_mem[crate::ix::U((self.prev_char_p) as usize)].hh_b1(), __av_mem[crate::ix::U(((__av_mem[crate::ix::U((p) as usize)].hh_rh()).wrapping_add(1i32)) as usize)].hh_b1()); __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v956); }
+                                                                                    { let __v965 = self.get_kern(__av_mem[crate::ix::U((self.prev_char_p) as usize)].hh_b0(), __av_mem[crate::ix::U((self.prev_char_p) as usize)].hh_b1(), __av_mem[crate::ix::U(((__av_mem[crate::ix::U((p) as usize)].hh_rh()).wrapping_add(1i32)) as usize)].hh_b1()); __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v965); }
                                                                                 }
                                                                             }
                                                                         }
@@ -5381,7 +5393,7 @@ impl Globals {
                                                                 self.temp_ptr = self.LR_ptr;
                                                                 self.LR_ptr = __av_mem[crate::ix::U((self.temp_ptr) as usize)].hh_rh();
                                                                 {
-                                                                    { let __ix957 = self.temp_ptr; let __v958 = self.avail; __av_mem[crate::ix::U((__ix957) as usize)].set_hh_rh(__v958); }
+                                                                    { let __ix966 = self.temp_ptr; let __v967 = self.avail; __av_mem[crate::ix::U((__ix966) as usize)].set_hh_rh(__v967); }
                                                                     self.avail = self.temp_ptr;
                                                                 }
                                                             }
@@ -5395,8 +5407,8 @@ impl Globals {
                                                     } else {
                                                         {
                                                             self.temp_ptr = self.get_avail();
-                                                            { let __ix959 = self.temp_ptr; let __v960 = ((L_code).wrapping_mul((__av_mem[crate::ix::U((p) as usize)].hh_b1() / L_code))).wrapping_add(3i32); __av_mem[crate::ix::U((__ix959) as usize)].set_hh_lh(__v960); }
-                                                            { let __ix961 = self.temp_ptr; let __v962 = self.LR_ptr; __av_mem[crate::ix::U((__ix961) as usize)].set_hh_rh(__v962); }
+                                                            { let __ix968 = self.temp_ptr; let __v969 = ((L_code).wrapping_mul((__av_mem[crate::ix::U((p) as usize)].hh_b1() / L_code))).wrapping_add(3i32); __av_mem[crate::ix::U((__ix968) as usize)].set_hh_lh(__v969); }
+                                                            { let __ix970 = self.temp_ptr; let __v971 = self.LR_ptr; __av_mem[crate::ix::U((__ix970) as usize)].set_hh_rh(__v971); }
                                                             self.LR_ptr = self.temp_ptr;
                                                         }
                                                     }
@@ -5411,8 +5423,8 @@ impl Globals {
                                                 }
                                                 // §827
                                                 {
-                                                    { let __v963 = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)]; __av_mem[crate::ix::U((lig_trick) as usize)] = __v963; }
-                                                    { let __v964 = __av_mem[crate::ix::U((p) as usize)].hh_rh(); __av_mem[crate::ix::U((lig_trick) as usize)].set_hh_rh(__v964); }
+                                                    { let __v972 = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)]; __av_mem[crate::ix::U((lig_trick) as usize)] = __v972; }
+                                                    { let __v973 = __av_mem[crate::ix::U((p) as usize)].hh_rh(); __av_mem[crate::ix::U((lig_trick) as usize)].set_hh_rh(__v973); }
                                                     p = lig_trick;
                                                     continue 'l_reswitch_b;
                                                 }
@@ -5436,10 +5448,10 @@ impl Globals {
                 }
                 // §824
                 if (self.adjust_tail != null) {
-                    { let __ix965 = self.adjust_tail; __av_mem[crate::ix::U((__ix965) as usize)].set_hh_rh(null); }
+                    { let __ix974 = self.adjust_tail; __av_mem[crate::ix::U((__ix974) as usize)].set_hh_rh(null); }
                 }
                 if (self.pre_adjust_tail != null) {
-                    { let __ix966 = self.pre_adjust_tail; __av_mem[crate::ix::U((__ix966) as usize)].set_hh_rh(null); }
+                    { let __ix975 = self.pre_adjust_tail; __av_mem[crate::ix::U((__ix975) as usize)].set_hh_rh(null); }
                 }
                 __av_mem[crate::ix::U(((r).wrapping_add(3i32)) as usize)].set_int(h);
                 __av_mem[crate::ix::U(((r).wrapping_add(2i32)) as usize)].set_int(d);
@@ -5484,7 +5496,7 @@ impl Globals {
                             __av_mem[crate::ix::U(((r).wrapping_add(5i32)) as usize)].set_hh_b1(o);
                             __av_mem[crate::ix::U(((r).wrapping_add(5i32)) as usize)].set_hh_b0(stretching);
                             if ((*self.total_stretch.at::<4>(crate::ix::U((o) as usize))) != 0i32) {
-                                { let __v967 = (((x) as f64) / (((*self.total_stretch.at::<4>(crate::ix::U((o) as usize)))) as f64)); __av_mem[crate::ix::U(((r).wrapping_add(6i32)) as usize)].set_gr(__v967); }
+                                { let __v976 = (((x) as f64) / (((*self.total_stretch.at::<4>(crate::ix::U((o) as usize)))) as f64)); __av_mem[crate::ix::U(((r).wrapping_add(6i32)) as usize)].set_gr(__v976); }
                             } else {
                                 {
                                     __av_mem[crate::ix::U(((r).wrapping_add(5i32)) as usize)].set_hh_b0(normal);
@@ -5542,7 +5554,7 @@ impl Globals {
                             __av_mem[crate::ix::U(((r).wrapping_add(5i32)) as usize)].set_hh_b1(o);
                             __av_mem[crate::ix::U(((r).wrapping_add(5i32)) as usize)].set_hh_b0(shrinking);
                             if ((*self.total_shrink.at::<4>(crate::ix::U((o) as usize))) != 0i32) {
-                                { let __v968 = ((((x).wrapping_neg()) as f64) / (((*self.total_shrink.at::<4>(crate::ix::U((o) as usize)))) as f64)); __av_mem[crate::ix::U(((r).wrapping_add(6i32)) as usize)].set_gr(__v968); }
+                                { let __v977 = ((((x).wrapping_neg()) as f64) / (((*self.total_shrink.at::<4>(crate::ix::U((o) as usize)))) as f64)); __av_mem[crate::ix::U(((r).wrapping_add(6i32)) as usize)].set_gr(__v977); }
                             } else {
                                 {
                                     __av_mem[crate::ix::U(((r).wrapping_add(5i32)) as usize)].set_hh_b0(normal);
@@ -5561,8 +5573,8 @@ impl Globals {
                                                     while (__av_mem[crate::ix::U((q) as usize)].hh_rh() != null) {
                                                         q = __av_mem[crate::ix::U((q) as usize)].hh_rh();
                                                     }
-                                                    { let __v969 = self.new_rule(); __av_mem[crate::ix::U((q) as usize)].set_hh_rh(__v969); }
-                                                    { let __ix970 = (__av_mem[crate::ix::U((q) as usize)].hh_rh()).wrapping_add(1i32); let __v971 = __av_eqtb[crate::ix::U(((29919i32) - 1) as usize)].int(); __av_mem[crate::ix::U((__ix970) as usize)].set_int(__v971); }
+                                                    { let __v978 = self.new_rule(); __av_mem[crate::ix::U((q) as usize)].set_hh_rh(__v978); }
+                                                    { let __ix979 = (__av_mem[crate::ix::U((q) as usize)].hh_rh()).wrapping_add(1i32); let __v980 = __av_eqtb[crate::ix::U(((29919i32) - 1) as usize)].int(); __av_mem[crate::ix::U((__ix979) as usize)].set_int(__v980); }
                                                 }
                                             }
                                             self.print_ln();
@@ -5645,13 +5657,13 @@ impl Globals {
                                 loop {
                                     self.temp_ptr = q;
                                     q = self.new_math(0i32, __av_mem[crate::ix::U((self.LR_ptr) as usize)].hh_lh());
-                                    { let __ix972 = self.temp_ptr; __av_mem[crate::ix::U((__ix972) as usize)].set_hh_rh(q); }
+                                    { let __ix981 = self.temp_ptr; __av_mem[crate::ix::U((__ix981) as usize)].set_hh_rh(q); }
                                     self.LR_problems = (self.LR_problems).wrapping_add(10000i32);
                                     {
                                         self.temp_ptr = self.LR_ptr;
                                         self.LR_ptr = __av_mem[crate::ix::U((self.temp_ptr) as usize)].hh_rh();
                                         {
-                                            { let __ix973 = self.temp_ptr; let __v974 = self.avail; __av_mem[crate::ix::U((__ix973) as usize)].set_hh_rh(__v974); }
+                                            { let __ix982 = self.temp_ptr; let __v983 = self.avail; __av_mem[crate::ix::U((__ix982) as usize)].set_hh_rh(__v983); }
                                             self.avail = self.temp_ptr;
                                         }
                                     }
@@ -5679,7 +5691,7 @@ impl Globals {
                             self.temp_ptr = self.LR_ptr;
                             self.LR_ptr = __av_mem[crate::ix::U((self.temp_ptr) as usize)].hh_rh();
                             {
-                                { let __ix975 = self.temp_ptr; let __v976 = self.avail; __av_mem[crate::ix::U((__ix975) as usize)].set_hh_rh(__v976); }
+                                { let __ix984 = self.temp_ptr; let __v985 = self.avail; __av_mem[crate::ix::U((__ix984) as usize)].set_hh_rh(__v985); }
                                 self.avail = self.temp_ptr;
                             }
                         }
@@ -5791,9 +5803,9 @@ impl Globals {
                                         g = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_lh();
                                         x = (x).wrapping_add(__av_mem[crate::ix::U(((g).wrapping_add(1i32)) as usize)].int());
                                         o = __av_mem[crate::ix::U((g) as usize)].hh_b0();
-                                        { let __v977 = ((*self.total_stretch.at::<4>(crate::ix::U((o) as usize)))).wrapping_add(__av_mem[crate::ix::U(((g).wrapping_add(2i32)) as usize)].int()); self.total_stretch[crate::ix::U((o) as usize)] = __v977; }
+                                        { let __v986 = ((*self.total_stretch.at::<4>(crate::ix::U((o) as usize)))).wrapping_add(__av_mem[crate::ix::U(((g).wrapping_add(2i32)) as usize)].int()); self.total_stretch[crate::ix::U((o) as usize)] = __v986; }
                                         o = __av_mem[crate::ix::U((g) as usize)].hh_b1();
-                                        { let __v978 = ((*self.total_shrink.at::<4>(crate::ix::U((o) as usize)))).wrapping_add(__av_mem[crate::ix::U(((g).wrapping_add(3i32)) as usize)].int()); self.total_shrink[crate::ix::U((o) as usize)] = __v978; }
+                                        { let __v987 = ((*self.total_shrink.at::<4>(crate::ix::U((o) as usize)))).wrapping_add(__av_mem[crate::ix::U(((g).wrapping_add(3i32)) as usize)].int()); self.total_shrink[crate::ix::U((o) as usize)] = __v987; }
                                         if (__av_mem[crate::ix::U((p) as usize)].hh_b1() >= a_leaders) {
                                             {
                                                 g = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_rh();
@@ -5863,7 +5875,7 @@ impl Globals {
                             __av_mem[crate::ix::U(((r).wrapping_add(5i32)) as usize)].set_hh_b1(o);
                             __av_mem[crate::ix::U(((r).wrapping_add(5i32)) as usize)].set_hh_b0(stretching);
                             if ((*self.total_stretch.at::<4>(crate::ix::U((o) as usize))) != 0i32) {
-                                { let __v979 = (((x) as f64) / (((*self.total_stretch.at::<4>(crate::ix::U((o) as usize)))) as f64)); __av_mem[crate::ix::U(((r).wrapping_add(6i32)) as usize)].set_gr(__v979); }
+                                { let __v988 = (((x) as f64) / (((*self.total_stretch.at::<4>(crate::ix::U((o) as usize)))) as f64)); __av_mem[crate::ix::U(((r).wrapping_add(6i32)) as usize)].set_gr(__v988); }
                             } else {
                                 {
                                     __av_mem[crate::ix::U(((r).wrapping_add(5i32)) as usize)].set_hh_b0(normal);
@@ -5915,7 +5927,7 @@ impl Globals {
                             __av_mem[crate::ix::U(((r).wrapping_add(5i32)) as usize)].set_hh_b1(o);
                             __av_mem[crate::ix::U(((r).wrapping_add(5i32)) as usize)].set_hh_b0(shrinking);
                             if ((*self.total_shrink.at::<4>(crate::ix::U((o) as usize))) != 0i32) {
-                                { let __v980 = ((((x).wrapping_neg()) as f64) / (((*self.total_shrink.at::<4>(crate::ix::U((o) as usize)))) as f64)); __av_mem[crate::ix::U(((r).wrapping_add(6i32)) as usize)].set_gr(__v980); }
+                                { let __v989 = ((((x).wrapping_neg()) as f64) / (((*self.total_shrink.at::<4>(crate::ix::U((o) as usize)))) as f64)); __av_mem[crate::ix::U(((r).wrapping_add(6i32)) as usize)].set_gr(__v989); }
                             } else {
                                 {
                                     __av_mem[crate::ix::U(((r).wrapping_add(5i32)) as usize)].set_hh_b0(normal);
@@ -6011,16 +6023,16 @@ impl Globals {
                 } else {
                     {
                         p = self.new_skip_param(baseline_skip_code);
-                        { let __ix981 = (self.temp_ptr).wrapping_add(1i32); __av_mem[crate::ix::U((__ix981) as usize)].set_int(d); }
+                        { let __ix990 = (self.temp_ptr).wrapping_add(1i32); __av_mem[crate::ix::U((__ix990) as usize)].set_int(d); }
                     }
                 }
-                { let __ix982 = self.cur_list.tail_field; __av_mem[crate::ix::U((__ix982) as usize)].set_hh_rh(p); }
+                { let __ix991 = self.cur_list.tail_field; __av_mem[crate::ix::U((__ix991) as usize)].set_hh_rh(p); }
                 self.cur_list.tail_field = p;
             }
         }
-        { let __ix983 = self.cur_list.tail_field; __av_mem[crate::ix::U((__ix983) as usize)].set_hh_rh(b); }
+        { let __ix992 = self.cur_list.tail_field; __av_mem[crate::ix::U((__ix992) as usize)].set_hh_rh(b); }
         self.cur_list.tail_field = b;
-        { let __v984 = __av_mem[crate::ix::U(((b).wrapping_add(2i32)) as usize)].int(); self.cur_list.aux_field.set_int(__v984); }
+        { let __v993 = __av_mem[crate::ix::U(((b).wrapping_add(2i32)) as usize)].int(); self.cur_list.aux_field.set_int(__v993); }
     }
 
     /// The `new_noad` function creates an `ord_noad` that is completely null.
@@ -6033,9 +6045,9 @@ impl Globals {
         p = self.get_node(noad_size);
         __av_mem[crate::ix::U((p) as usize)].set_hh_b0(ord_noad);
         __av_mem[crate::ix::U((p) as usize)].set_hh_b1(normal);
-        { let __v985 = self.empty_field; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_hh(__v985); }
-        { let __v986 = self.empty_field; __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_hh(__v986); }
-        { let __v987 = self.empty_field; __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_hh(__v987); }
+        { let __v994 = self.empty_field; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_hh(__v994); }
+        { let __v995 = self.empty_field; __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_hh(__v995); }
+        { let __v996 = self.empty_field; __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_hh(__v996); }
         new_noad = p;
         new_noad
     }
@@ -6152,12 +6164,12 @@ impl Globals {
         let mut p: halfword = 0; // §886
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
-        q = { let __s988 = (((*self.char_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(self.effective_char(true, f, c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s988))) }.qqqq();
+        q = { let __s997 = (((*self.char_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(self.effective_char(true, f, c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s997))) }.qqqq();
         hd = q.b1();
         b = self.new_null_box();
-        { let __v989 = ((*self.font_info.at::<8000001>(crate::ix::U((((*self.width_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(q.b0())) as usize))).int()).wrapping_add((*self.font_info.at::<8000001>(crate::ix::U((((*self.italic_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add((q.b2() / 4i32))) as usize))).int()); __av_mem[crate::ix::U(((b).wrapping_add(1i32)) as usize)].set_int(__v989); }
-        { let __v990 = (*self.font_info.at::<8000001>(crate::ix::U((((*self.height_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add((hd / 16i32))) as usize))).int(); __av_mem[crate::ix::U(((b).wrapping_add(3i32)) as usize)].set_int(__v990); }
-        { let __v991 = (*self.font_info.at::<8000001>(crate::ix::U((((*self.depth_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add((hd % 16i32))) as usize))).int(); __av_mem[crate::ix::U(((b).wrapping_add(2i32)) as usize)].set_int(__v991); }
+        { let __v998 = ((*self.font_info.at::<8000001>(crate::ix::U((((*self.width_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(q.b0())) as usize))).int()).wrapping_add((*self.font_info.at::<8000001>(crate::ix::U((((*self.italic_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add((q.b2() / 4i32))) as usize))).int()); __av_mem[crate::ix::U(((b).wrapping_add(1i32)) as usize)].set_int(__v998); }
+        { let __v999 = (*self.font_info.at::<8000001>(crate::ix::U((((*self.height_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add((hd / 16i32))) as usize))).int(); __av_mem[crate::ix::U(((b).wrapping_add(3i32)) as usize)].set_int(__v999); }
+        { let __v1000 = (*self.font_info.at::<8000001>(crate::ix::U((((*self.depth_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add((hd % 16i32))) as usize))).int(); __av_mem[crate::ix::U(((b).wrapping_add(2i32)) as usize)].set_int(__v1000); }
         p = self.get_avail();
         __av_mem[crate::ix::U((p) as usize)].set_hh_b1(c);
         __av_mem[crate::ix::U((p) as usize)].set_hh_b0(f);
@@ -6176,9 +6188,9 @@ impl Globals {
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
         p = self.char_box(f, c);
-        { let __v992 = __av_mem[crate::ix::U(((b).wrapping_add(5i32)) as usize)].hh_rh(); __av_mem[crate::ix::U((p) as usize)].set_hh_rh(__v992); }
+        { let __v1001 = __av_mem[crate::ix::U(((b).wrapping_add(5i32)) as usize)].hh_rh(); __av_mem[crate::ix::U((p) as usize)].set_hh_rh(__v1001); }
         __av_mem[crate::ix::U(((b).wrapping_add(5i32)) as usize)].set_hh_rh(p);
-        { let __v993 = __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int(); __av_mem[crate::ix::U(((b).wrapping_add(3i32)) as usize)].set_int(__v993); }
+        { let __v1002 = __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int(); __av_mem[crate::ix::U(((b).wrapping_add(3i32)) as usize)].set_int(__v1002); }
     }
 
     /// Another handy subroutine computes the height plus depth of
@@ -6189,7 +6201,7 @@ impl Globals {
         let mut height_plus_depth: scaled = 0;
         let mut q: four_quarters = four_quarters::default(); // §889
         let mut hd: eight_bits = 0; // §889
-        q = { let __s994 = (((*self.char_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(self.effective_char(true, f, c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s994))) }.qqqq();
+        q = { let __s1003 = (((*self.char_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(self.effective_char(true, f, c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s1003))) }.qqqq();
         hd = q.b1();
         height_plus_depth = ((*self.font_info.at::<8000001>(crate::ix::U((((*self.height_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add((hd / 16i32))) as usize))).int()).wrapping_add((*self.font_info.at::<8000001>(crate::ix::U((((*self.depth_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add((hd % 16i32))) as usize))).int());
         height_plus_depth
@@ -6314,8 +6326,8 @@ impl Globals {
                     c = r.b3();
                     u = self.height_plus_depth(f, c);
                     w = 0i32;
-                    q = { let __s995 = (((*self.char_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(self.effective_char(true, f, c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s995))) }.qqqq();
-                    { let __v996 = ((*self.font_info.at::<8000001>(crate::ix::U((((*self.width_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(q.b0())) as usize))).int()).wrapping_add((*self.font_info.at::<8000001>(crate::ix::U((((*self.italic_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add((q.b2() / 4i32))) as usize))).int()); __av_mem[crate::ix::U(((b).wrapping_add(1i32)) as usize)].set_int(__v996); }
+                    q = { let __s1004 = (((*self.char_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(self.effective_char(true, f, c))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s1004))) }.qqqq();
+                    { let __v1005 = ((*self.font_info.at::<8000001>(crate::ix::U((((*self.width_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(q.b0())) as usize))).int()).wrapping_add((*self.font_info.at::<8000001>(crate::ix::U((((*self.italic_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add((q.b2() / 4i32))) as usize))).int()); __av_mem[crate::ix::U(((b).wrapping_add(1i32)) as usize)].set_int(__v1005); }
                     c = r.b2();
                     if (c != min_quarterword) {
                         w = (w).wrapping_add(self.height_plus_depth(f, c));
@@ -6373,7 +6385,7 @@ impl Globals {
                     if (c != min_quarterword) {
                         self.stack_into_box(b, f, c);
                     }
-                    { let __v997 = (w).wrapping_sub(__av_mem[crate::ix::U(((b).wrapping_add(3i32)) as usize)].int()); __av_mem[crate::ix::U(((b).wrapping_add(2i32)) as usize)].set_int(__v997); }
+                    { let __v1006 = (w).wrapping_sub(__av_mem[crate::ix::U(((b).wrapping_add(3i32)) as usize)].int()); __av_mem[crate::ix::U(((b).wrapping_add(2i32)) as usize)].set_int(__v1006); }
                 }
             } else {
                 // §887
@@ -6383,10 +6395,10 @@ impl Globals {
             // §883
             {
                 b = self.new_null_box();
-                { let __v998 = __av_eqtb[crate::ix::U(((29914i32) - 1) as usize)].int(); __av_mem[crate::ix::U(((b).wrapping_add(1i32)) as usize)].set_int(__v998); }
+                { let __v1007 = __av_eqtb[crate::ix::U(((29914i32) - 1) as usize)].int(); __av_mem[crate::ix::U(((b).wrapping_add(1i32)) as usize)].set_int(__v1007); }
             }
         }
-        { let __v999 = (self.half((__av_mem[crate::ix::U(((b).wrapping_add(3i32)) as usize)].int()).wrapping_sub(__av_mem[crate::ix::U(((b).wrapping_add(2i32)) as usize)].int()))).wrapping_sub((*self.font_info.at::<8000001>(crate::ix::U(((22i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27695i32).wrapping_add(s)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int()); __av_mem[crate::ix::U(((b).wrapping_add(4i32)) as usize)].set_int(__v999); }
+        { let __v1008 = (self.half((__av_mem[crate::ix::U(((b).wrapping_add(3i32)) as usize)].int()).wrapping_sub(__av_mem[crate::ix::U(((b).wrapping_add(2i32)) as usize)].int()))).wrapping_sub((*self.font_info.at::<8000001>(crate::ix::U(((22i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27695i32).wrapping_add(s)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int()); __av_mem[crate::ix::U(((b).wrapping_add(4i32)) as usize)].set_int(__v1008); }
         var_delimiter = b;
         var_delimiter
     }
@@ -6419,9 +6431,9 @@ impl Globals {
                 if ((p >= self.hi_mem_min) && (__av_mem[crate::ix::U((p) as usize)].hh_rh() == null)) {
                     {
                         f = __av_mem[crate::ix::U((p) as usize)].hh_b0();
-                        v = { let __s1001 = (((*self.width_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add({ let __s1000 = (((*self.char_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(self.effective_char(true, f, __av_mem[crate::ix::U((p) as usize)].hh_b1()))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s1000))) }.qqqq_b0())) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s1001))) }.int();
+                        v = { let __s1010 = (((*self.width_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add({ let __s1009 = (((*self.char_base.at::<9001>(crate::ix::U((f) as usize)))).wrapping_add(self.effective_char(true, f, __av_mem[crate::ix::U((p) as usize)].hh_b1()))) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s1009))) }.qqqq_b0())) as usize; (*self.font_info.at::<8000001>(crate::ix::U(__s1010))) }.int();
                         if (v != __av_mem[crate::ix::U(((b).wrapping_add(1i32)) as usize)].int()) {
-                            { let __v1002 = self.new_kern((__av_mem[crate::ix::U(((b).wrapping_add(1i32)) as usize)].int()).wrapping_sub(v)); __av_mem[crate::ix::U((p) as usize)].set_hh_rh(__v1002); }
+                            { let __v1011 = self.new_kern((__av_mem[crate::ix::U(((b).wrapping_add(1i32)) as usize)].int()).wrapping_sub(v)); __av_mem[crate::ix::U((p) as usize)].set_hh_rh(__v1011); }
                         }
                     }
                 }
@@ -6431,7 +6443,7 @@ impl Globals {
                 while (__av_mem[crate::ix::U((p) as usize)].hh_rh() != null) {
                     p = __av_mem[crate::ix::U((p) as usize)].hh_rh();
                 }
-                { let __v1003 = self.new_glue(ss_glue); __av_mem[crate::ix::U((p) as usize)].set_hh_rh(__v1003); }
+                { let __v1012 = self.new_glue(ss_glue); __av_mem[crate::ix::U((p) as usize)].set_hh_rh(__v1012); }
                 rebox = self.hpack(b, w, exactly);
             }
         } else {
@@ -6462,18 +6474,18 @@ impl Globals {
             }
         }
         p = self.get_node(glue_spec_size);
-        { let __v1004 = { let __a1005_0 = n; let __a1005_1 = __av_mem[crate::ix::U(((g).wrapping_add(1i32)) as usize)].int(); let __a1005_2 = self.xn_over_d(__av_mem[crate::ix::U(((g).wrapping_add(1i32)) as usize)].int(), f, 65536i32); let __a1005_3 = 1073741823i32; self.mult_and_add(__a1005_0, __a1005_1, __a1005_2, __a1005_3) }; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v1004); }
-        { let __v1006 = __av_mem[crate::ix::U((g) as usize)].hh_b0(); __av_mem[crate::ix::U((p) as usize)].set_hh_b0(__v1006); }
+        { let __v1013 = { let __a1014_0 = n; let __a1014_1 = __av_mem[crate::ix::U(((g).wrapping_add(1i32)) as usize)].int(); let __a1014_2 = self.xn_over_d(__av_mem[crate::ix::U(((g).wrapping_add(1i32)) as usize)].int(), f, 65536i32); let __a1014_3 = 1073741823i32; self.mult_and_add(__a1014_0, __a1014_1, __a1014_2, __a1014_3) }; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v1013); }
+        { let __v1015 = __av_mem[crate::ix::U((g) as usize)].hh_b0(); __av_mem[crate::ix::U((p) as usize)].set_hh_b0(__v1015); }
         if (__av_mem[crate::ix::U((p) as usize)].hh_b0() == normal) {
-            { let __v1007 = { let __a1008_0 = n; let __a1008_1 = __av_mem[crate::ix::U(((g).wrapping_add(2i32)) as usize)].int(); let __a1008_2 = self.xn_over_d(__av_mem[crate::ix::U(((g).wrapping_add(2i32)) as usize)].int(), f, 65536i32); let __a1008_3 = 1073741823i32; self.mult_and_add(__a1008_0, __a1008_1, __a1008_2, __a1008_3) }; __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v1007); }
+            { let __v1016 = { let __a1017_0 = n; let __a1017_1 = __av_mem[crate::ix::U(((g).wrapping_add(2i32)) as usize)].int(); let __a1017_2 = self.xn_over_d(__av_mem[crate::ix::U(((g).wrapping_add(2i32)) as usize)].int(), f, 65536i32); let __a1017_3 = 1073741823i32; self.mult_and_add(__a1017_0, __a1017_1, __a1017_2, __a1017_3) }; __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v1016); }
         } else {
-            { let __v1009 = __av_mem[crate::ix::U(((g).wrapping_add(2i32)) as usize)].int(); __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v1009); }
+            { let __v1018 = __av_mem[crate::ix::U(((g).wrapping_add(2i32)) as usize)].int(); __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].set_int(__v1018); }
         }
-        { let __v1010 = __av_mem[crate::ix::U((g) as usize)].hh_b1(); __av_mem[crate::ix::U((p) as usize)].set_hh_b1(__v1010); }
+        { let __v1019 = __av_mem[crate::ix::U((g) as usize)].hh_b1(); __av_mem[crate::ix::U((p) as usize)].set_hh_b1(__v1019); }
         if (__av_mem[crate::ix::U((p) as usize)].hh_b1() == normal) {
-            { let __v1011 = { let __a1012_0 = n; let __a1012_1 = __av_mem[crate::ix::U(((g).wrapping_add(3i32)) as usize)].int(); let __a1012_2 = self.xn_over_d(__av_mem[crate::ix::U(((g).wrapping_add(3i32)) as usize)].int(), f, 65536i32); let __a1012_3 = 1073741823i32; self.mult_and_add(__a1012_0, __a1012_1, __a1012_2, __a1012_3) }; __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v1011); }
+            { let __v1020 = { let __a1021_0 = n; let __a1021_1 = __av_mem[crate::ix::U(((g).wrapping_add(3i32)) as usize)].int(); let __a1021_2 = self.xn_over_d(__av_mem[crate::ix::U(((g).wrapping_add(3i32)) as usize)].int(), f, 65536i32); let __a1021_3 = 1073741823i32; self.mult_and_add(__a1021_0, __a1021_1, __a1021_2, __a1021_3) }; __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v1020); }
         } else {
-            { let __v1013 = __av_mem[crate::ix::U(((g).wrapping_add(3i32)) as usize)].int(); __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v1013); }
+            { let __v1022 = __av_mem[crate::ix::U(((g).wrapping_add(3i32)) as usize)].int(); __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].set_int(__v1022); }
         }
         math_glue = p;
         math_glue
@@ -6497,7 +6509,7 @@ impl Globals {
                         f = (f).wrapping_add(65536i32);
                     }
                 }
-                { let __v1014 = { let __a1015_0 = n; let __a1015_1 = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(); let __a1015_2 = self.xn_over_d(__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(), f, 65536i32); let __a1015_3 = 1073741823i32; self.mult_and_add(__a1015_0, __a1015_1, __a1015_2, __a1015_3) }; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v1014); }
+                { let __v1023 = { let __a1024_0 = n; let __a1024_1 = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(); let __a1024_2 = self.xn_over_d(__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int(), f, 65536i32); let __a1024_3 = 1073741823i32; self.mult_and_add(__a1024_0, __a1024_1, __a1024_2, __a1024_3) }; __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_int(__v1023); }
                 __av_mem[crate::ix::U((p) as usize)].set_hh_b1(explicit);
             }
         }
@@ -6511,7 +6523,7 @@ impl Globals {
         let mut __av_mem = self.mem.view::<5000000>();
         self.flush_node_list(__av_mem[crate::ix::U((self.cur_list.head_field) as usize)].hh_rh());
         self.flush_node_list(self.cur_list.aux_field.int());
-        { let __ix1016 = self.cur_list.head_field; __av_mem[crate::ix::U((__ix1016) as usize)].set_hh_rh(null); }
+        { let __ix1025 = self.cur_list.head_field; __av_mem[crate::ix::U((__ix1025) as usize)].set_hh_rh(null); }
         self.cur_list.tail_field = self.cur_list.head_field;
         self.cur_list.aux_field.set_int(null);
     }
@@ -6538,7 +6550,7 @@ impl Globals {
                 math_char => {
                     {
                         self.cur_mlist = self.new_noad();
-                        { let __ix1017 = (self.cur_mlist).wrapping_add(1i32); let __v1018 = __av_mem[crate::ix::U((p) as usize)]; __av_mem[crate::ix::U((__ix1017) as usize)] = __v1018; }
+                        { let __ix1026 = (self.cur_mlist).wrapping_add(1i32); let __v1027 = __av_mem[crate::ix::U((p) as usize)]; __av_mem[crate::ix::U((__ix1026) as usize)] = __v1027; }
                     }
                 }
                 sub_box => {
@@ -6683,7 +6695,7 @@ impl Globals {
         let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
-        { let __v1019 = { let __a1020_0 = self.clean_box((q).wrapping_add(1i32), ((2i32).wrapping_mul((self.cur_style / 2i32))).wrapping_add(1i32)); let __a1020_1 = (3i32).wrapping_mul((*self.font_info.at::<8000001>(crate::ix::U(((8i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int()); let __a1020_2 = (*self.font_info.at::<8000001>(crate::ix::U(((8i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int(); self.overbar(__a1020_0, __a1020_1, __a1020_2) }; __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_hh_lh(__v1019); }
+        { let __v1028 = { let __a1029_0 = self.clean_box((q).wrapping_add(1i32), ((2i32).wrapping_mul((self.cur_style / 2i32))).wrapping_add(1i32)); let __a1029_1 = (3i32).wrapping_mul((*self.font_info.at::<8000001>(crate::ix::U(((8i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int()); let __a1029_2 = (*self.font_info.at::<8000001>(crate::ix::U(((8i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int(); self.overbar(__a1029_0, __a1029_1, __a1029_2) }; __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_hh_lh(__v1028); }
         __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_hh_rh(sub_box);
     }
 
@@ -6701,11 +6713,11 @@ impl Globals {
         x = self.clean_box((q).wrapping_add(1i32), self.cur_style);
         p = self.new_kern((3i32).wrapping_mul((*self.font_info.at::<8000001>(crate::ix::U(((8i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int()));
         __av_mem[crate::ix::U((x) as usize)].set_hh_rh(p);
-        { let __v1021 = self.fraction_rule((*self.font_info.at::<8000001>(crate::ix::U(((8i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int()); __av_mem[crate::ix::U((p) as usize)].set_hh_rh(__v1021); }
+        { let __v1030 = self.fraction_rule((*self.font_info.at::<8000001>(crate::ix::U(((8i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int()); __av_mem[crate::ix::U((p) as usize)].set_hh_rh(__v1030); }
         y = self.vpackage(x, 0i32, additional, max_dimen);
         delta = ((__av_mem[crate::ix::U(((y).wrapping_add(3i32)) as usize)].int()).wrapping_add(__av_mem[crate::ix::U(((y).wrapping_add(2i32)) as usize)].int())).wrapping_add((*self.font_info.at::<8000001>(crate::ix::U(((8i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int());
-        { let __v1022 = __av_mem[crate::ix::U(((x).wrapping_add(3i32)) as usize)].int(); __av_mem[crate::ix::U(((y).wrapping_add(3i32)) as usize)].set_int(__v1022); }
-        { let __v1023 = (delta).wrapping_sub(__av_mem[crate::ix::U(((y).wrapping_add(3i32)) as usize)].int()); __av_mem[crate::ix::U(((y).wrapping_add(2i32)) as usize)].set_int(__v1023); }
+        { let __v1031 = __av_mem[crate::ix::U(((x).wrapping_add(3i32)) as usize)].int(); __av_mem[crate::ix::U(((y).wrapping_add(3i32)) as usize)].set_int(__v1031); }
+        { let __v1032 = (delta).wrapping_sub(__av_mem[crate::ix::U(((y).wrapping_add(3i32)) as usize)].int()); __av_mem[crate::ix::U(((y).wrapping_add(2i32)) as usize)].set_int(__v1032); }
         __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_hh_lh(y);
         __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_hh_rh(sub_box);
     }
@@ -6724,8 +6736,8 @@ impl Globals {
             self.confusion(628i32);
         }
         delta = (__av_mem[crate::ix::U(((v).wrapping_add(3i32)) as usize)].int()).wrapping_add(__av_mem[crate::ix::U(((v).wrapping_add(2i32)) as usize)].int());
-        { let __v1024 = ((*self.font_info.at::<8000001>(crate::ix::U(((22i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27695i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int()).wrapping_add(self.half(delta)); __av_mem[crate::ix::U(((v).wrapping_add(3i32)) as usize)].set_int(__v1024); }
-        { let __v1025 = (delta).wrapping_sub(__av_mem[crate::ix::U(((v).wrapping_add(3i32)) as usize)].int()); __av_mem[crate::ix::U(((v).wrapping_add(2i32)) as usize)].set_int(__v1025); }
+        { let __v1033 = ((*self.font_info.at::<8000001>(crate::ix::U(((22i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27695i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int()).wrapping_add(self.half(delta)); __av_mem[crate::ix::U(((v).wrapping_add(3i32)) as usize)].set_int(__v1033); }
+        { let __v1034 = (delta).wrapping_sub(__av_mem[crate::ix::U(((v).wrapping_add(3i32)) as usize)].int()); __av_mem[crate::ix::U(((v).wrapping_add(2i32)) as usize)].set_int(__v1034); }
     }
 
     /// According to the rules in the \.{DVI} file specifications, we ensure alignment
@@ -6760,9 +6772,9 @@ impl Globals {
         if (delta > 0i32) {
             clr = (clr).wrapping_add(self.half(delta));
         }
-        { let __v1026 = ((__av_mem[crate::ix::U(((x).wrapping_add(3i32)) as usize)].int()).wrapping_add(clr)).wrapping_neg(); __av_mem[crate::ix::U(((y).wrapping_add(4i32)) as usize)].set_int(__v1026); }
-        { let __v1027 = self.overbar(x, clr, __av_mem[crate::ix::U(((y).wrapping_add(3i32)) as usize)].int()); __av_mem[crate::ix::U((y) as usize)].set_hh_rh(__v1027); }
-        { let __v1028 = self.hpack(y, 0i32, additional); __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_hh_lh(__v1028); }
+        { let __v1035 = ((__av_mem[crate::ix::U(((x).wrapping_add(3i32)) as usize)].int()).wrapping_add(clr)).wrapping_neg(); __av_mem[crate::ix::U(((y).wrapping_add(4i32)) as usize)].set_int(__v1035); }
+        { let __v1036 = self.overbar(x, clr, __av_mem[crate::ix::U(((y).wrapping_add(3i32)) as usize)].int()); __av_mem[crate::ix::U((y) as usize)].set_hh_rh(__v1036); }
+        { let __v1037 = self.hpack(y, 0i32, additional); __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_hh_lh(__v1037); }
         __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_hh_rh(sub_box);
     }
 
@@ -6866,11 +6878,11 @@ impl Globals {
                         {
                             self.flush_node_list(x);
                             x = self.new_noad();
-                            { let __v1029 = __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)]; __av_mem[crate::ix::U(((x).wrapping_add(1i32)) as usize)] = __v1029; }
-                            { let __v1030 = __av_mem[crate::ix::U(((q).wrapping_add(2i32)) as usize)]; __av_mem[crate::ix::U(((x).wrapping_add(2i32)) as usize)] = __v1030; }
-                            { let __v1031 = __av_mem[crate::ix::U(((q).wrapping_add(3i32)) as usize)]; __av_mem[crate::ix::U(((x).wrapping_add(3i32)) as usize)] = __v1031; }
-                            { let __v1032 = self.empty_field; __av_mem[crate::ix::U(((q).wrapping_add(2i32)) as usize)].set_hh(__v1032); }
-                            { let __v1033 = self.empty_field; __av_mem[crate::ix::U(((q).wrapping_add(3i32)) as usize)].set_hh(__v1033); }
+                            { let __v1038 = __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)]; __av_mem[crate::ix::U(((x).wrapping_add(1i32)) as usize)] = __v1038; }
+                            { let __v1039 = __av_mem[crate::ix::U(((q).wrapping_add(2i32)) as usize)]; __av_mem[crate::ix::U(((x).wrapping_add(2i32)) as usize)] = __v1039; }
+                            { let __v1040 = __av_mem[crate::ix::U(((q).wrapping_add(3i32)) as usize)]; __av_mem[crate::ix::U(((x).wrapping_add(3i32)) as usize)] = __v1040; }
+                            { let __v1041 = self.empty_field; __av_mem[crate::ix::U(((q).wrapping_add(2i32)) as usize)].set_hh(__v1041); }
+                            { let __v1042 = self.empty_field; __av_mem[crate::ix::U(((q).wrapping_add(3i32)) as usize)].set_hh(__v1042); }
                             __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_hh_rh(sub_mlist);
                             __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_hh_lh(x);
                             x = self.clean_box((q).wrapping_add(1i32), self.cur_style);
@@ -6881,18 +6893,18 @@ impl Globals {
                 }
                 // §915
                 y = self.char_box(f, c);
-                { let __v1034 = (s).wrapping_add(self.half((w).wrapping_sub(__av_mem[crate::ix::U(((y).wrapping_add(1i32)) as usize)].int()))); __av_mem[crate::ix::U(((y).wrapping_add(4i32)) as usize)].set_int(__v1034); }
+                { let __v1043 = (s).wrapping_add(self.half((w).wrapping_sub(__av_mem[crate::ix::U(((y).wrapping_add(1i32)) as usize)].int()))); __av_mem[crate::ix::U(((y).wrapping_add(4i32)) as usize)].set_int(__v1043); }
                 __av_mem[crate::ix::U(((y).wrapping_add(1i32)) as usize)].set_int(0i32);
                 p = self.new_kern((delta).wrapping_neg());
                 __av_mem[crate::ix::U((p) as usize)].set_hh_rh(x);
                 __av_mem[crate::ix::U((y) as usize)].set_hh_rh(p);
                 y = self.vpackage(y, 0i32, additional, max_dimen);
-                { let __v1035 = __av_mem[crate::ix::U(((x).wrapping_add(1i32)) as usize)].int(); __av_mem[crate::ix::U(((y).wrapping_add(1i32)) as usize)].set_int(__v1035); }
+                { let __v1044 = __av_mem[crate::ix::U(((x).wrapping_add(1i32)) as usize)].int(); __av_mem[crate::ix::U(((y).wrapping_add(1i32)) as usize)].set_int(__v1044); }
                 if (__av_mem[crate::ix::U(((y).wrapping_add(3i32)) as usize)].int() < h) {
                     // §916
                     {
                         p = self.new_kern((h).wrapping_sub(__av_mem[crate::ix::U(((y).wrapping_add(3i32)) as usize)].int()));
-                        { let __v1036 = __av_mem[crate::ix::U(((y).wrapping_add(5i32)) as usize)].hh_rh(); __av_mem[crate::ix::U((p) as usize)].set_hh_rh(__v1036); }
+                        { let __v1045 = __av_mem[crate::ix::U(((y).wrapping_add(5i32)) as usize)].hh_rh(); __av_mem[crate::ix::U((p) as usize)].set_hh_rh(__v1045); }
                         __av_mem[crate::ix::U(((y).wrapping_add(5i32)) as usize)].set_hh_rh(p);
                         __av_mem[crate::ix::U(((y).wrapping_add(3i32)) as usize)].set_int(h);
                     }
@@ -6925,7 +6937,7 @@ impl Globals {
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
         if (__av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].int() == default_code) {
-            { let __v1037 = (*self.font_info.at::<8000001>(crate::ix::U(((8i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int(); __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_int(__v1037); }
+            { let __v1046 = (*self.font_info.at::<8000001>(crate::ix::U(((8i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int(); __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_int(__v1046); }
         }
         // §921
         x = self.clean_box((q).wrapping_add(2i32), ((self.cur_style).wrapping_add(2i32)).wrapping_sub((2i32).wrapping_mul((self.cur_style / 6i32))));
@@ -6989,9 +7001,9 @@ impl Globals {
         // §924
         v = self.new_null_box();
         __av_mem[crate::ix::U((v) as usize)].set_hh_b0(vlist_node);
-        { let __v1038 = (shift_up).wrapping_add(__av_mem[crate::ix::U(((x).wrapping_add(3i32)) as usize)].int()); __av_mem[crate::ix::U(((v).wrapping_add(3i32)) as usize)].set_int(__v1038); }
-        { let __v1039 = (__av_mem[crate::ix::U(((z).wrapping_add(2i32)) as usize)].int()).wrapping_add(shift_down); __av_mem[crate::ix::U(((v).wrapping_add(2i32)) as usize)].set_int(__v1039); }
-        { let __v1040 = __av_mem[crate::ix::U(((x).wrapping_add(1i32)) as usize)].int(); __av_mem[crate::ix::U(((v).wrapping_add(1i32)) as usize)].set_int(__v1040); }
+        { let __v1047 = (shift_up).wrapping_add(__av_mem[crate::ix::U(((x).wrapping_add(3i32)) as usize)].int()); __av_mem[crate::ix::U(((v).wrapping_add(3i32)) as usize)].set_int(__v1047); }
+        { let __v1048 = (__av_mem[crate::ix::U(((z).wrapping_add(2i32)) as usize)].int()).wrapping_add(shift_down); __av_mem[crate::ix::U(((v).wrapping_add(2i32)) as usize)].set_int(__v1048); }
+        { let __v1049 = __av_mem[crate::ix::U(((x).wrapping_add(1i32)) as usize)].int(); __av_mem[crate::ix::U(((v).wrapping_add(1i32)) as usize)].set_int(__v1049); }
         if (__av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].int() == 0i32) {
             {
                 p = self.new_kern(((shift_up).wrapping_sub(__av_mem[crate::ix::U(((x).wrapping_add(2i32)) as usize)].int())).wrapping_sub((__av_mem[crate::ix::U(((z).wrapping_add(3i32)) as usize)].int()).wrapping_sub(shift_down)));
@@ -7019,136 +7031,7 @@ impl Globals {
         __av_mem[crate::ix::U((x) as usize)].set_hh_rh(v);
         z = self.var_delimiter((q).wrapping_add(5i32), self.cur_size, delta);
         __av_mem[crate::ix::U((v) as usize)].set_hh_rh(z);
-        { let __v1041 = self.hpack(x, 0i32, additional); __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_int(__v1041); }
-    }
-
-    /// If the nucleus of an `op_noad` is a single character, it is to be
-    /// centered vertically with respect to the axis, after first being enlarged
-    /// (via a character list in the font) if we are in display style.  The normal
-    /// convention for placing displayed limits is to put them above and below the
-    /// operator in display style.
-    /// The italic correction is removed from the character if there is a subscript
-    /// and the limits are not being displayed. The `make_op`
-    /// routine returns the value that should be used as an offset between
-    /// subscript and superscript.
-    /// After `make_op` has acted, `subtype(q)` will be `limits` if and only if
-    /// the limits have been set above and below the operator. In that case,
-    /// `new_hlist(q)` will already contain the desired final box.
-    /// @<Declare math...
-    // §926
-    pub fn make_op(&mut self, mut q: halfword) -> scaled {
-        let mut make_op: scaled = 0;
-        let mut delta: scaled = 0; // §926
-        let mut p: halfword = 0; // §926
-        let mut v: halfword = 0; // §926
-        let mut x: halfword = 0; // §926
-        let mut y: halfword = 0; // §926
-        let mut z: halfword = 0; // §926
-        let mut c: quarterword = 0; // §926
-        let mut i: four_quarters = four_quarters::default(); // §926
-        let mut shift_up: scaled = 0; // §926
-        let mut shift_down: scaled = 0; // §926
-        #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view::<630192>();
-        #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view::<5000000>();
-        if ((__av_mem[crate::ix::U((q) as usize)].hh_b1() == normal) && (self.cur_style < text_style)) {
-            __av_mem[crate::ix::U((q) as usize)].set_hh_b1(limits);
-        }
-        if (__av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].hh_rh() == math_char) {
-            {
-                self.fetch((q).wrapping_add(1i32));
-                if ((self.cur_style < text_style) && ((self.cur_i.b2() % 4i32) == list_tag)) {
-                    {
-                        c = self.cur_i.b3();
-                        i = (*self.font_info.at::<8000001>(crate::ix::U((((*self.char_base.at::<9001>(crate::ix::U((self.cur_f) as usize)))).wrapping_add(c)) as usize))).qqqq();
-                        if (i.b0() > min_quarterword) {
-                            {
-                                self.cur_c = c;
-                                self.cur_i = i;
-                                __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_hh_b1(c);
-                            }
-                        }
-                    }
-                }
-                delta = (*self.font_info.at::<8000001>(crate::ix::U((((*self.italic_base.at::<9001>(crate::ix::U((self.cur_f) as usize)))).wrapping_add((self.cur_i.b2() / 4i32))) as usize))).int();
-                x = self.clean_box((q).wrapping_add(1i32), self.cur_style);
-                if ((__av_mem[crate::ix::U(((q).wrapping_add(3i32)) as usize)].hh_rh() != empty) && (__av_mem[crate::ix::U((q) as usize)].hh_b1() != limits)) {
-                    { let __v1042 = (__av_mem[crate::ix::U(((x).wrapping_add(1i32)) as usize)].int()).wrapping_sub(delta); __av_mem[crate::ix::U(((x).wrapping_add(1i32)) as usize)].set_int(__v1042); }
-                }
-                { let __v1043 = (self.half((__av_mem[crate::ix::U(((x).wrapping_add(3i32)) as usize)].int()).wrapping_sub(__av_mem[crate::ix::U(((x).wrapping_add(2i32)) as usize)].int()))).wrapping_sub((*self.font_info.at::<8000001>(crate::ix::U(((22i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27695i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int()); __av_mem[crate::ix::U(((x).wrapping_add(4i32)) as usize)].set_int(__v1043); }
-                __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_hh_rh(sub_box);
-                __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_hh_lh(x);
-            }
-        } else {
-            delta = 0i32;
-        }
-        if (__av_mem[crate::ix::U((q) as usize)].hh_b1() == limits) {
-            // §927
-            {
-                x = self.clean_box((q).wrapping_add(2i32), (((2i32).wrapping_mul((self.cur_style / 4i32))).wrapping_add(4i32)).wrapping_add((self.cur_style % 2i32)));
-                y = self.clean_box((q).wrapping_add(1i32), self.cur_style);
-                z = self.clean_box((q).wrapping_add(3i32), ((2i32).wrapping_mul((self.cur_style / 4i32))).wrapping_add(5i32));
-                v = self.new_null_box();
-                __av_mem[crate::ix::U((v) as usize)].set_hh_b0(vlist_node);
-                { let __v1044 = __av_mem[crate::ix::U(((y).wrapping_add(1i32)) as usize)].int(); __av_mem[crate::ix::U(((v).wrapping_add(1i32)) as usize)].set_int(__v1044); }
-                if (__av_mem[crate::ix::U(((x).wrapping_add(1i32)) as usize)].int() > __av_mem[crate::ix::U(((v).wrapping_add(1i32)) as usize)].int()) {
-                    { let __v1045 = __av_mem[crate::ix::U(((x).wrapping_add(1i32)) as usize)].int(); __av_mem[crate::ix::U(((v).wrapping_add(1i32)) as usize)].set_int(__v1045); }
-                }
-                if (__av_mem[crate::ix::U(((z).wrapping_add(1i32)) as usize)].int() > __av_mem[crate::ix::U(((v).wrapping_add(1i32)) as usize)].int()) {
-                    { let __v1046 = __av_mem[crate::ix::U(((z).wrapping_add(1i32)) as usize)].int(); __av_mem[crate::ix::U(((v).wrapping_add(1i32)) as usize)].set_int(__v1046); }
-                }
-                x = self.rebox(x, __av_mem[crate::ix::U(((v).wrapping_add(1i32)) as usize)].int());
-                y = self.rebox(y, __av_mem[crate::ix::U(((v).wrapping_add(1i32)) as usize)].int());
-                z = self.rebox(z, __av_mem[crate::ix::U(((v).wrapping_add(1i32)) as usize)].int());
-                { let __v1047 = self.half(delta); __av_mem[crate::ix::U(((x).wrapping_add(4i32)) as usize)].set_int(__v1047); }
-                { let __v1048 = (__av_mem[crate::ix::U(((x).wrapping_add(4i32)) as usize)].int()).wrapping_neg(); __av_mem[crate::ix::U(((z).wrapping_add(4i32)) as usize)].set_int(__v1048); }
-                { let __v1049 = __av_mem[crate::ix::U(((y).wrapping_add(3i32)) as usize)].int(); __av_mem[crate::ix::U(((v).wrapping_add(3i32)) as usize)].set_int(__v1049); }
-                { let __v1050 = __av_mem[crate::ix::U(((y).wrapping_add(2i32)) as usize)].int(); __av_mem[crate::ix::U(((v).wrapping_add(2i32)) as usize)].set_int(__v1050); }
-                // §928
-                if (__av_mem[crate::ix::U(((q).wrapping_add(2i32)) as usize)].hh_rh() == empty) {
-                    {
-                        self.free_node(x, box_node_size);
-                        __av_mem[crate::ix::U(((v).wrapping_add(5i32)) as usize)].set_hh_rh(y);
-                    }
-                } else {
-                    {
-                        shift_up = ((*self.font_info.at::<8000001>(crate::ix::U(((11i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int()).wrapping_sub(__av_mem[crate::ix::U(((x).wrapping_add(2i32)) as usize)].int());
-                        if (shift_up < (*self.font_info.at::<8000001>(crate::ix::U(((9i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int()) {
-                            shift_up = (*self.font_info.at::<8000001>(crate::ix::U(((9i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int();
-                        }
-                        p = self.new_kern(shift_up);
-                        __av_mem[crate::ix::U((p) as usize)].set_hh_rh(y);
-                        __av_mem[crate::ix::U((x) as usize)].set_hh_rh(p);
-                        p = self.new_kern((*self.font_info.at::<8000001>(crate::ix::U(((13i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int());
-                        __av_mem[crate::ix::U((p) as usize)].set_hh_rh(x);
-                        __av_mem[crate::ix::U(((v).wrapping_add(5i32)) as usize)].set_hh_rh(p);
-                        { let __v1051 = ((((__av_mem[crate::ix::U(((v).wrapping_add(3i32)) as usize)].int()).wrapping_add((*self.font_info.at::<8000001>(crate::ix::U(((13i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int())).wrapping_add(__av_mem[crate::ix::U(((x).wrapping_add(3i32)) as usize)].int())).wrapping_add(__av_mem[crate::ix::U(((x).wrapping_add(2i32)) as usize)].int())).wrapping_add(shift_up); __av_mem[crate::ix::U(((v).wrapping_add(3i32)) as usize)].set_int(__v1051); }
-                    }
-                }
-                if (__av_mem[crate::ix::U(((q).wrapping_add(3i32)) as usize)].hh_rh() == empty) {
-                    self.free_node(z, box_node_size);
-                } else {
-                    {
-                        shift_down = ((*self.font_info.at::<8000001>(crate::ix::U(((12i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int()).wrapping_sub(__av_mem[crate::ix::U(((z).wrapping_add(3i32)) as usize)].int());
-                        if (shift_down < (*self.font_info.at::<8000001>(crate::ix::U(((10i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int()) {
-                            shift_down = (*self.font_info.at::<8000001>(crate::ix::U(((10i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int();
-                        }
-                        p = self.new_kern(shift_down);
-                        __av_mem[crate::ix::U((y) as usize)].set_hh_rh(p);
-                        __av_mem[crate::ix::U((p) as usize)].set_hh_rh(z);
-                        p = self.new_kern((*self.font_info.at::<8000001>(crate::ix::U(((13i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int());
-                        __av_mem[crate::ix::U((z) as usize)].set_hh_rh(p);
-                        { let __v1052 = ((((__av_mem[crate::ix::U(((v).wrapping_add(2i32)) as usize)].int()).wrapping_add((*self.font_info.at::<8000001>(crate::ix::U(((13i32).wrapping_add((*self.param_base.at::<9001>(crate::ix::U((__av_eqtb[crate::ix::U((((27696i32).wrapping_add(self.cur_size)) - 1) as usize)].hh_rh()) as usize))))) as usize))).int())).wrapping_add(__av_mem[crate::ix::U(((z).wrapping_add(3i32)) as usize)].int())).wrapping_add(__av_mem[crate::ix::U(((z).wrapping_add(2i32)) as usize)].int())).wrapping_add(shift_down); __av_mem[crate::ix::U(((v).wrapping_add(2i32)) as usize)].set_int(__v1052); }
-                    }
-                }
-                // §927
-                __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_int(v);
-            }
-        }
-        // §926
-        make_op = delta;
-        make_op
+        { let __v1050 = self.hpack(x, 0i32, additional); __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_int(__v1050); }
     }
 
 }

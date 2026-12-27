@@ -3660,12 +3660,12 @@ impl interp::Env for WidthEnv<'_> {
         {
             return t;
         }
-        if font == 0 || font as i32 > g.font_ptr {
+        let f = g.font_numbered(font);
+        if f == 0 {
             return None;
         }
         // writefont.c's /Widths: divide_scaled(get_charwidth(f, i),
         // pdf_font_size[f], 4) tenths, f the font that owns /F<font>.
-        let f = font as i32;
         let size = g.pdf_font_size[f as usize];
         let table = (size != 0).then(|| {
             let mut t = Box::new([0i64; 256]);
@@ -3681,10 +3681,10 @@ impl interp::Env for WidthEnv<'_> {
     }
     fn advance(&mut self, font: u32, code: u8) -> Option<(i64, i64)> {
         let g = &mut *self.g;
-        if font == 0 || font as i32 > g.font_ptr {
+        let f = g.font_numbered(font);
+        if f == 0 {
             return None;
         }
-        let f = font as i32;
         match g.dl_font_kind(f) {
             FontKind::Mapped => self.width(font, code).map(|w| (w, 10_000)),
             // (a .pgc font's widths and /FontMatrix are its file's)
@@ -3725,14 +3725,15 @@ impl interp::Env for WidthEnv<'_> {
         // sharing another's PDF object (`pdf_font_num` < 0) has its marks
         // merged into that font's only when the fonts are written (§801).
         let g = &mut *self.g;
-        let f = font as i32;
-        if f <= 0 || f > g.font_ptr {
+        let f = g.font_numbered(font);
+        if f == 0 {
             return true;
         }
         if g.ask_used_char(f, code as i32) {
             return true;
         }
-        (1..=g.font_ptr)
+        let fonts: Vec<i32> = g.fonts_made().skip(1).collect();
+        (fonts.into_iter())
             .any(|k| g.pdf_font_num[k as usize] == -f && g.ask_used_char(k, code as i32))
     }
     fn image_is_pdf_page(&mut self, image: u32) -> bool {
@@ -4224,8 +4225,9 @@ impl Globals {
         if let Some(k) = with(|st| st.font_keys.get(&f).copied()).flatten() {
             return k;
         }
-        let fi = f as i32;
-        let ptr = if fi <= self.font_ptr {
+        let fi = self.font_numbered(f);
+        let made = fi != 0;
+        let ptr = if made {
             self.pdf_font_map[fi as usize]
         } else {
             0
@@ -4245,7 +4247,7 @@ impl Globals {
         let (mut t3_matrix, mut t3_dpi, mut problem) = (None, None, None);
         // a TrueType subfont: the character codes and the cmap
         let mut subfont: Option<(Vec<i32>, i16, i16)> = None;
-        let kind = if fi <= self.font_ptr {
+        let kind = if made {
             self.dl_font_kind(fi)
         } else {
             FontKind::Mapped
@@ -4268,12 +4270,12 @@ impl Globals {
         }
         let mut file_dep = None;
         let mut enc_dep = None;
-        let tex_name = if fi <= self.font_ptr {
+        let tex_name = if made {
             self.str_bytes(self.font_name[fi as usize])
         } else {
             Vec::new()
         };
-        let tex_size = if fi <= self.font_ptr {
+        let tex_size = if made {
             self.font_size[fi as usize]
         } else {
             0

@@ -5436,7 +5436,7 @@ impl Globals {
                     }
                 }
                 if (n > (*self.font_params.at::<9001>(crate::ix::U((f) as usize)))) {
-                    if (f < self.font_ptr) {
+                    if ((*self.font_seq.at::<9001>(crate::ix::U((f) as usize))) < self.font_ptr) {
                         self.cur_val = self.fmem_ptr;
                     } else {
                         // §608

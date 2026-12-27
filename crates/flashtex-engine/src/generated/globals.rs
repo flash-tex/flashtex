@@ -349,6 +349,12 @@ pub struct Globals {
     // §576
     pub font_ptr: internal_font_number,
     // §576
+    pub font_seq: crate::arena::Arr<i32>,
+    // §576
+    pub font_at: crate::arena::Arr<internal_font_number>,
+    // §576
+    pub font_low: internal_font_number,
+    // §576
     pub font_check: crate::arena::Arr<four_quarters>,
     // §576
     pub font_size: crate::arena::Arr<scaled>,
@@ -1526,6 +1532,7 @@ pub const SCALAR_BYTES: usize = 0
     + crate::arena::slot::<str_number>()
     + crate::arena::slot::<font_index>()
     + crate::arena::slot::<internal_font_number>()
+    + crate::arena::slot::<internal_font_number>()
     + crate::arena::slot::<four_quarters>()
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<scaled>()
@@ -1989,6 +1996,8 @@ impl Globals {
         let __r_full_source_filename_stack =
             __plan.reserve::<str_number>("full_source_filename_stack", 16);
         let __r_font_info = __plan.reserve::<memory_word>("font_info", 8000001);
+        let __r_font_seq = __plan.reserve::<i32>("font_seq", 9001);
+        let __r_font_at = __plan.reserve::<internal_font_number>("font_at", 9001);
         let __r_font_check = __plan.reserve::<four_quarters>("font_check", 9001);
         let __r_font_size = __plan.reserve::<scaled>("font_size", 9001);
         let __r_font_dsize = __plan.reserve::<scaled>("font_dsize", 9001);
@@ -2310,6 +2319,9 @@ impl Globals {
             font_info: __arena.arr(__r_font_info, 8000001),
             fmem_ptr: 0,
             font_ptr: 0,
+            font_seq: __arena.arr(__r_font_seq, 9001),
+            font_at: __arena.arr(__r_font_at, 9001),
+            font_low: 0,
             font_check: __arena.arr(__r_font_check, 9001),
             font_size: __arena.arr(__r_font_size, 9001),
             font_dsize: __arena.arr(__r_font_dsize, 9001),
@@ -2969,6 +2981,7 @@ impl Globals {
         v.pod(&mut self.log_name);
         v.pod(&mut self.fmem_ptr);
         v.pod(&mut self.font_ptr);
+        v.pod(&mut self.font_low);
         v.pod(&mut self.null_character);
         v.pod(&mut self.total_pages);
         v.pod(&mut self.max_v);

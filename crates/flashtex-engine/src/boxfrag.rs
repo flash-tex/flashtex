@@ -422,7 +422,7 @@ impl Ser<'_> {
             }
         }
         // ... or a font's interword glue (`font_glue`, an interword space's)
-        for f in 0..=g.font_ptr {
+        for f in g.fonts_made() {
             if g.font_glue[f as usize] == q {
                 if !self.frag.fonts.contains(&f) {
                     self.frag.fonts.push(f);

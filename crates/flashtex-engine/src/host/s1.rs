@@ -53,7 +53,7 @@ use std::sync::Mutex;
 /// too (S₀ v16 holds them, `displaylist::SidePlaces`); v8 (lane fuzz-4): the
 /// forms its writer had emitted (`Head::forms`); v9: the records hold the
 /// length of the used-character journal (`ExtRecord::marks`).
-pub const MAGIC: &[u8] = b"flashtex S1 v9";
+pub const MAGIC: &[u8] = b"flashtex S1 v10";
 
 /// Lane REOPEN: a ladder's rung stored over the rung before it: the chunks
 /// that differ from that rung's, and its header as a difference from that
@@ -61,7 +61,7 @@ pub const MAGIC: &[u8] = b"flashtex S1 v9";
 /// (`File::base`), the font map's hash (as [`MAGIC`]'s), the header's hash,
 /// the difference; then the chunk lists, as an S₁ file's (v2: dense; v3:
 /// the header as S₁ v8's; v4: as v9's).
-pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v4";
+pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v5";
 
 /// One step of a header stored as a difference ([`delta`]): copy `len`
 /// bytes from `off` in the header before (`lit` empty), or put `lit`.

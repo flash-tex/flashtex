@@ -4665,7 +4665,7 @@ impl Globals {
                 self.bm_link(PAGE_HEAD) as i64,
             ])
             .collect();
-        let font_glue = (0..=self.font_ptr)
+        let font_glue = (self.fonts_made())
             .map(|f| self.font_glue[f as usize])
             .collect();
         let mut marks: Vec<i32> = (0..5).map(|i| self.cur_mark[i]).collect();
@@ -5162,7 +5162,9 @@ impl Globals {
     }
 
     /// A font parameter was set (changes/boxmemo.ch): `n` -1 for
-    /// `\fontdimen` (`a` its place in `font_info`), else `assign_font_int`'s
+    /// `\fontdimen` (`a` its place in `font_info`, named here by the font and
+    /// the parameter's number: the place moves with the fonts loaded
+    /// before), else `assign_font_int`'s
     /// code (`a` the font, `b` the character), and `v` the value.
     /// `n` -4 (lane F-FONTKEY): `get_expand_font` linked expanded font `b`
     /// of ratio `v` into font `a`'s list, after `load_expand_font` made it
@@ -5172,7 +5174,19 @@ impl Globals {
     /// before and the three numbers, so the change is named by them.
     #[cold]
     #[inline(never)]
-    pub fn flashtex_bm_font_set(&mut self, n: i32, a: i32, b: i32, v: i32) {
+    pub fn flashtex_bm_font_set(&mut self, n: i32, mut a: i32, mut b: i32, v: i32) {
+        if n == -1 {
+            // (a stretched copy shares its font's: the first made is that)
+            let of = self.fonts_made().find(|&f| {
+                let i = a - self.param_base[f as usize];
+                i > 0 && i <= self.font_params[f as usize]
+            });
+            if let Some(f) = of {
+                (a, b) = (f, a - self.param_base[f as usize]);
+            } else {
+                b = -1;
+            }
+        }
         self.bm_font_version = next_version(self.bm_font_version, [n, a, b, v], n == -4);
     }
 
@@ -5295,6 +5309,16 @@ impl Globals {
     /// (`font_used`, the PDF resource entries, a virtual font's packets).
     fn bm_font_key(&self, f: i32, w: i32) -> Vec<u64> {
         let fu = f as usize;
+        // Where its tables lie, from `w`: `font_info` fills up in the order
+        // the fonts are made. A stretched copy has its own widths, italic
+        // corrections and kerns; the rest is its font's, named by number.
+        let of = (self.param_base[fu] < w).then(|| {
+            let p = self.param_base[fu];
+            let mut fonts = self.fonts_made();
+            fonts.find(|&g| self.param_base[g as usize] == p)
+        });
+        let own = |x: i32| x.wrapping_sub(w);
+        let from = |x: i32| of.map_or(own(x), |g| g.unwrap_or(-1));
         let n = |x: i32| x as u32 as u64;
         let end = self.fmem_ptr.max(w);
         let mut k: Vec<u64> = Vec::with_capacity(64 + (end - w) as usize);
@@ -5322,15 +5346,15 @@ impl Globals {
                 self.font_bchar[fu],
                 self.font_false_bchar[fu],
                 self.bchar_label[fu],
-                self.char_base[fu],
-                self.width_base[fu],
-                self.height_base[fu],
-                self.depth_base[fu],
-                self.italic_base[fu],
-                self.lig_kern_base[fu],
-                self.kern_base[fu],
-                self.exten_base[fu],
-                self.param_base[fu],
+                from(self.char_base[fu]),
+                own(self.width_base[fu]),
+                from(self.height_base[fu]),
+                from(self.depth_base[fu]),
+                own(self.italic_base[fu]),
+                from(self.lig_kern_base[fu]),
+                own(self.kern_base[fu]),
+                from(self.exten_base[fu]),
+                from(self.param_base[fu]),
                 self.pdf_font_type[fu],
                 self.pdf_font_blink[fu],
                 self.pdf_font_elink[fu],
@@ -7054,7 +7078,7 @@ impl Globals {
             });
         }
         if found.is_empty() {
-            for f in 0..=self.font_ptr {
+            for f in self.fonts_made() {
                 if self.font_glue[f as usize] == e {
                     found.push(Val::GlueFrom(0, f));
                 }
@@ -7506,7 +7530,7 @@ impl Globals {
         for t in [k::glue_val, k::mu_val] {
             self.bm_sa_walk(t, &mut |_, e| v.push(self.bm_link(e + 1)));
         }
-        v.extend((0..=self.font_ptr).map(|f| self.font_glue[f as usize]));
+        v.extend(self.fonts_made().map(|f| self.font_glue[f as usize]));
         v.retain(|&q| q > LO_MEM_STAT_MAX);
         v.sort_unstable();
         v.dedup();

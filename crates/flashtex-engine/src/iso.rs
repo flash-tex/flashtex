@@ -1277,6 +1277,7 @@ struct Layout {
     param_stack: usize,
     cur_mark: usize,
     font_glue: usize,
+    font_at: usize,
     hyph_list: usize,
     hyph_word: usize,
     disc_ptr: usize,
@@ -1334,6 +1335,7 @@ impl Layout {
             param_stack: off("param_stack"),
             cur_mark: off("cur_mark"),
             font_glue: off("font_glue"),
+            font_at: off("font_at"),
             hyph_list: off("hyph_list"),
             hyph_word: off("hyph_word"),
             disc_ptr: off("disc_ptr"),
@@ -4408,7 +4410,9 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
         // font_glue[font_base..font_ptr]
         let fp = self.o.sc("font_ptr");
         self.eq("font_ptr", fp, self.n.sc("font_ptr"));
-        for k in 0..=fp.max(0) as usize {
+        for i in 0..=fp.max(0) as usize {
+            // (`font_at` is the same in both, or the states differ)
+            let k = self.o.i32_at(l.font_at, i) as usize;
             let (a, b) = (self.o.i32_at(l.font_glue, k), self.n.i32_at(l.font_glue, k));
             self.ptr(K::Glue, a, b);
         }
@@ -5272,6 +5276,7 @@ mod tests {
             param_stack: none,
             cur_mark: none,
             font_glue: none,
+            font_at: none,
             hyph_list: none,
             hyph_word: none,
             disc_ptr: none,
