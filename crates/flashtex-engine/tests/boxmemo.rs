@@ -1410,7 +1410,7 @@ fn calls_with_a_long_log_keep_only_what_they_leave() {
         "long-log",
         &[
             PRELUDE,
-            r"\countdef\k=4 \countdef\m=6 \showboxdepth=9 \showboxbreadth=99
+            r"\vsize=900pt \countdef\k=4 \countdef\m=6 \showboxdepth=9 \showboxbreadth=99
 \def\step{{\m=1 \def\a{x}\edef\b{\a\a}\global\let\c\b \let\d\a \global\advance\n1 }\advance\k-1 \ifnum\k>0 \expandafter\step\fi}
 \def\measure#1{\hbox{\k=3000 \step\vrule width #1 height\n sp depth 0pt}}
 \def\row{\hbox{\n=0 \measure{1pt}\n=0 \measure{2pt}\n=0 \measure{3pt}\n=0 \measure{4pt}\message{[\the\n|\the\k|\meaning\c]}}}
@@ -3494,10 +3494,10 @@ fn spans_that_are_the_last_of_a_macros_body_are_replayed() {
             "t.tex",
             &[
                 SPAN_PRELUDE,
-                r"\catcode`\&=4 \tabskip=0pt
+                r"\vsize=900pt \catcode`\&=4 \tabskip=0pt
 \def\end#1{\csname end#1\endcsname\endgroup\ifnum0=1 \fi}
-\def\plot#1#2{\kern1pt\begin{pic}\vrule width #1 height #2\global\advance\n1 \end{pic}}
-\def\more#1#2{\kern1pt\begin{pic}\vrule width #1 height #2\global\advance\n1 \end{pic}\kern3pt}
+\def\plot#1#2{\kern1pt\relax\begin{pic}\vrule width #1 height #2\global\advance\n1 \end{pic}}
+\def\more#1#2{\kern1pt\relax\begin{pic}\vrule width #1 height #2\global\advance\n1 \end{pic}\kern3pt}
 \def\wrap#1{[\hbox{#1}]}\def\last#1{\plot{#1}{4pt}}\def\after{\message{[\the\n|\the\dimen1]}}
 \def\row{\n=0 \plot{1pt}{2pt}\after\n=0 \plot{1pt}{2pt} \n=0 {\plot{3pt}{2pt}}\after
 \n=0 \wrap{\begin{pic}\vrule width 7pt\end{pic}}\n=0 \last{1pt}\after\n=0 \more{1pt}{2pt}\after}
@@ -3512,6 +3512,29 @@ fn spans_that_are_the_last_of_a_macros_body_are_replayed() {
         "pic",
     );
     assert!(stat(&s, "span_hits") >= 12, "{s}");
+}
+
+#[test]
+fn a_span_that_cannot_be_kept_does_not_stop_the_next_of_its_macro() {
+    // (§25) two pictures one macro draws on a line: the first is never kept
+    // (it writes to the terminal, as one that loads a font), and is not tried
+    // again. The second is another picture, and is replayed
+    let s = check_files(
+        "span-args",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                r"\def\plot#1{\begin{pic}#1\vrule width 3pt height 2pt\end{pic}}
+\def\row{\hbox{\global\dimen1=0pt \plot{\message{o}}\global\dimen1=0pt \plot{\kern1pt}}}
+\vsize=900pt \row\row\row\row\row\showlists\stop
+",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    assert!(stat(&s, "span_hits") >= 3, "{s}");
 }
 
 #[test]
