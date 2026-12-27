@@ -121,16 +121,18 @@ final class NarrowLayoutTests: XCTestCase {
     func testToggleBringsBackWhatTheNarrowWindowHid() {
         let key = SidebarSection.project.rawValue, before = UserDefaults.standard.object(forKey: key)
         defer { UserDefaults.standard.set(before, forKey: key) }
-        let model = ShellModel(startup: .untitledDocument, launchHooks: false)
         UserDefaults.standard.set(true, forKey: key)
+        let model = ShellModel(startup: .untitledDocument, launchHooks: false), other = ShellModel(startup: .untitledDocument, launchHooks: false)
         model.sidebarYielded = true
         model.toggleSidebar(.project)
-        XCTAssertTrue(UserDefaults.standard.bool(forKey: key), "switched on, only out of sight: it shows")
+        XCTAssertTrue(model.projectVisible, "switched on, only out of sight: it shows")
         XCTAssertTrue(model.sidebarForced)
         model.sidebarYielded = false
         model.toggleSidebar(.project)
-        XCTAssertFalse(UserDefaults.standard.bool(forKey: key))
+        XCTAssertFalse(model.projectVisible)
         XCTAssertFalse(model.sidebarForced)
+        XCTAssertTrue(other.projectVisible, "another project's window keeps its own")
+        XCTAssertFalse(ShellModel(startup: .untitledDocument, launchHooks: false).projectVisible, "a new window is like the last one toggled")
 
         model.togglePreview()
         XCTAssertTrue(model.previewHidden)

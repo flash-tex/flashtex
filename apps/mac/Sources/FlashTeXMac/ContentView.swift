@@ -18,10 +18,6 @@ import FlashTeXAccessibility
 struct ContentView: View {
     @Environment(ShellModel.self) var model
     @EnvironmentObject private var nearby: NearbyState
-    /// Tool-window visibility (the rail toggles them). The Outline ships
-    /// collapsed; the Project tree shows by default.
-    @AppStorage(SidebarSection.project.rawValue) private var projectVisible = true
-    @AppStorage(SidebarSection.outline.rawValue) private var outlineVisible = false
 
     var body: some View {
         let _ = ViewBodyProbe.note("ContentView") // KeystrokeInvalidationTests
@@ -32,14 +28,14 @@ struct ContentView: View {
             // occupy the transparent title bar).
             TitleBarRow()
             HStack(spacing: 0) {
-                ToolRail(projectVisible: projectVisible, outlineVisible: outlineVisible)
+                ToolRail(projectVisible: model.projectVisible, outlineVisible: model.outlineVisible)
                 // The structural splits are AppKit (WorkspaceSplit.swift):
                 // sidebar | editor | preview over the Problems panel, with
                 // real minimums, drag, persistence and the narrow-layout
                 // collapse. Split state follows the workspace flags.
                 WorkspaceSplitPane(nearby: nearby,
-                                   projectVisible: projectVisible,
-                                   outlineVisible: outlineVisible,
+                                   projectVisible: model.projectVisible,
+                                   outlineVisible: model.outlineVisible,
                                    problemsVisible: model.problemsVisible,
                                    narrowPreviewShown: model.narrowPreviewShown,
                                    previewHidden: model.previewHidden,
