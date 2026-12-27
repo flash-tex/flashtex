@@ -8157,6 +8157,83 @@ fn bibtex_then_reopen(name: &str, tools_env: impl FnOnce(&Path) -> Vec<(&'static
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane reopen-fix: an edit that changes the `.aux`'s length gives S₀'s key
+/// that length, S₀ itself kept. The stored S₀ had the old one still, and
+/// every S₁ and rung saved after the edit was refused ("the stored S0 is
+/// another"); a reopen refused the stored S₀ too, and compiled the whole
+/// document. Type, save, close, reopen: it goes on from S₁, and its pages,
+/// PDF and log equal a scratch compile's.
+#[test]
+fn a_reopen_after_an_edit_that_changed_the_aux_goes_on_from_s1() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1aux");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    let env = [("FLASHTEX_S0_CACHE", cache.to_str().unwrap())];
+    let (tx, notes) = std::sync::mpsc::channel();
+    let host = start_host_lines("s1auxa", &env, Some(tx));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for what in ["the open", "the edit"] {
+        if what == "the edit" {
+            let edited = main.replacen("The end.", "The end.\\label{typed}", 1);
+            assert_ne!(edited, main);
+            std::fs::write(proj.join("main.tex"), edited).unwrap();
+        }
+        s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+        let said = loop {
+            let l = notes
+                .recv_timeout(Duration::from_secs(900))
+                .expect("the host said nothing of S1");
+            if l.contains("\"saved_s1\"") || l.contains("\"no_s1\"") {
+                break l;
+            }
+        };
+        assert!(said.contains("\"saved_s1\""), "{what}: {said}");
+    }
+    let _ = c.bye();
+    drop(host);
+    let host = start_host_env("s1auxb", &env);
+    let scratch = start_host("s1auxs");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut r = req(1, &proj, &out, "main.tex");
+    r.viewport = Some(S1_VIEW);
+    let done = compile(&mut c, &mut view, &r).done;
+    assert_eq!(done.str_field("mode"), Some("open"), "{done}");
+    assert!(done.int_field("s1_pages").is_some(), "S1 not used: {done}");
+    let (p2, o2) = snapshot(&base, &proj, &out, "a");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the reopen",
+    );
+    let _ = c.bye();
+    drop(host);
+    let (pdf, log) = (
+        std::fs::read(out.join("main.pdf")).unwrap(),
+        std::fs::read(out.join("main.log")).unwrap(),
+    );
+    let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+    assert_same_pdf(&out, &pdf, &pdf0, "the reopen and a scratch compile");
+    assert!(log == log0, "the log differs from a scratch compile's");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Lane REOPEN-3: an image read on the first page and written only on the
 /// last (a figure read early that floats to the end) is open at every page
 /// checkpoint between, which no new process can go on from. The save took
