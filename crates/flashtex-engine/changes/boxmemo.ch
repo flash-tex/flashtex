@@ -786,14 +786,6 @@ eqtb[font_id_base+f]:=eqtb[u]; font_id_text(f):=t;
   if bm_on then flashtex_bm_loaded;
 @z
 
-@x pdftex.web l.34658 - so is \.{\\pdffontexpand}
-  pdf_font_expand_code: @<Implement \.{\\pdffontexpand}@>;
-@y
-  pdf_font_expand_code: begin if bm_on then flashtex_bm_font_changed;
-    @<Implement \.{\\pdffontexpand}@>;
-    end;
-@z
-
 @x pdftex.web l.34446 - an existing form a recording refers to is part of its key
     pdf_depth(tail) := obj_xform_depth(cur_val);
 end
@@ -1039,7 +1031,6 @@ procedure flashtex_bm_reg_read(@!t:integer;@!n:integer); external;
 procedure flashtex_bm_sa_read(@!p:pointer); external;
 procedure flashtex_bm_reg_loc(@!l:pointer;@!e:boolean); external;
 procedure flashtex_bm_abort(@!r:integer); external;
-procedure flashtex_bm_font_changed; external;
 procedure flashtex_bm_font_set(@!n:integer;@!a:integer;@!b:integer;@!v:integer); external;
 procedure flashtex_bm_font_new(@!f:integer;@!w:integer); external;
 procedure flashtex_bm_font_stretched(@!f:integer;@!w:integer); external;
