@@ -140,7 +140,7 @@ struct ToolWindowHeader<Trailing: View>: View {
             trailing()
         }
         .padding(.horizontal, DS.Space.l)
-        .frame(height: DS.Row.toolWindowHeader)
+        .frame(height: DS.Row.tab) // "Project" stands on one line with the tabs' names beside it
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(title) header")
     }

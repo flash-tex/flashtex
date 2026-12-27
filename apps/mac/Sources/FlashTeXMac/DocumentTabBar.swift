@@ -53,7 +53,10 @@ struct DocumentTabBar: View {
                 // toggle in the title bar's JetBrains style, not a bezel.
                 NarrowPreviewToggle()
             }
-            ProjectMenu()
+            // A document in one file has nothing to list here.
+            if ProjectMenu.isShown(active: model.activePath, entry: model.chrome.entryPath, includes: !model.chrome.closure.nodes.isEmpty) {
+                ProjectMenu()
+            }
             DocumentKindIndicator() // DocumentKinds.swift: helper-reported bibliography kind, read-only
             if model.documentURL == nil {
                 // No file identity yet: the one state the modified dot cannot carry.
@@ -224,6 +227,10 @@ private struct NarrowPreviewToggle: View {
 struct ProjectMenu: View {
     @Environment(ShellModel.self) var model
 
+    /// The entry file includes something, or another file is in front (the
+    /// menu saves and closes it).
+    static func isShown(active: String, entry: String, includes: Bool) -> Bool { includes || active != entry }
+
     var body: some View {
         Menu {
             // The transitive closure (chapter → section → …), depth-first in
@@ -245,14 +252,14 @@ struct ProjectMenu: View {
                     Text(indent + "\\\(n.reference.kind.rawValue){\(n.reference.argument)}: \(why)")
                 }
             }
-            if closure.truncated { Text("closure truncated at \(ProjectDocuments.maxClosureDocuments) documents") }
+            if closure.truncated { Text("Only the first \(ProjectDocuments.maxClosureDocuments) files are listed") }
             if closure.nodes.contains(where: { $0.state == .available }) {
                 Button("Open All Includes") { Task { await model.project.openDiscoveredIncludes() } }
-                    .help("Opens the whole include closure in this order; unresolvable references are reported in the footer note")
+                    .help("Opens every file in this list. The ones that could not be opened are listed below it.")
             }
             if let report = model.project.lastOpenReport, !report.unresolvable.isEmpty {
                 Divider()
-                Text("Open All: \(report.unresolvable.count) unresolvable")
+                Text("\(report.unresolvable.count) file\(report.unresolvable.count == 1 ? "" : "s") could not be opened")
                 ForEach(Array(report.unresolvable.enumerated()), id: \.offset) { _, line in Text(line) }
             }
             if model.activePath != model.chrome.entryPath {
@@ -262,8 +269,10 @@ struct ProjectMenu: View {
                 Button("Close \(model.activePath)") { model.closeTab(model.activePath) }
             }
         } label: {
-            Label("Included Files", systemImage: "doc.on.doc")
+            Label("Included Files", systemImage: "doc.on.doc").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
         }
+        .font(DS.Fonts.secondary)
+        .controlSize(.small)
         .menuStyle(.borderlessButton).fixedSize()
         .help("The files \(model.chrome.entryPath) includes: open one, or all of them")
     }

@@ -17,7 +17,7 @@ struct WordCountStatusItem: View {
         Button {
             showPopover = true
         } label: {
-            Label(labelText, systemImage: "textformat.abc")
+            Text(labelText).foregroundStyle(DS.Colors.textSecondary).fixedSize()
         }
         .buttonStyle(.plain)
         .help(helpText)
@@ -71,7 +71,7 @@ struct WordCountStatusItem: View {
     private var helpText: String {
         if model.wordCount.total?.totalWords == nil { return "Counting words…" }
         let files = model.wordCount.documentCount ?? 1
-        return "Word count across \(files <= 1 ? "this document" : "the entry file and the \(files - 1) file\(files == 2 ? "" : "s") it includes") — click for the breakdown by section"
+        return "Word count across \(files <= 1 ? "this document" : "the entry file and the \(files - 1) file\(files == 2 ? "" : "s") it includes"). Click for the count of each section"
     }
 }
 

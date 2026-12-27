@@ -68,4 +68,12 @@ final class DocumentTabBarScrollTests: XCTestCase {
         XCTAssertLessThanOrEqual(offset(), DS.Space.s, "back to the first tab (its padding may stay scrolled)")
         m.files.detachHelper()
     }
+
+    /// A document in one file shows no Included Files menu; one that includes
+    /// something does, and so does any other file in front.
+    func testIncludedFilesIsShownOnlyWhenThereIsSomethingInIt() {
+        XCTAssertFalse(ProjectMenu.isShown(active: "main.tex", entry: "main.tex", includes: false))
+        XCTAssertTrue(ProjectMenu.isShown(active: "main.tex", entry: "main.tex", includes: true))
+        XCTAssertTrue(ProjectMenu.isShown(active: "refs.bib", entry: "main.tex", includes: false))
+    }
 }

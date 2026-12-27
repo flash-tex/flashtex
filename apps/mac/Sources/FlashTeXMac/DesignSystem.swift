@@ -64,7 +64,8 @@ enum DS {
         static let tab: CGFloat = 35
         /// Status bar: 22 (VS Code `statusbarpart.css`).
         static let statusBar: CGFloat = 22
-        /// Tool-window header row (Project / Outline / Problems). JetBrains'
+        /// The Problems panel's header (Project and Outline have the tab
+        /// strip's height, which they stand beside). JetBrains'
         /// 41 includes a toolbar; ours carries only a label and one control,
         /// so 41 reads empty — 30 is the calm variant (owner: match the
         /// surface, not the number).

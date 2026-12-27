@@ -543,10 +543,25 @@ struct StatusBar: View {
                 Text(note).foregroundStyle(DS.Colors.textSecondary).lineLimit(1).help(note)
             }
             Spacer()
+            // What just happened comes first, so the items at the window's
+            // edge stay where they are while it comes and goes.
+            if model.exportSession.state.isRunning { // ShellModel+ExportSession.swift
+                ProgressView().controlSize(.small)
+                Text("Exporting PDF…")
+                    .foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
+                Button("Cancel") { model.cancelExactExport() }
+                    .ideSecondary()
+                    .help("Cancel the export; nothing is written to the destination")
+                    .accessibilityIdentifier("export.cancel")
+            } else {
+                PassingNote(note: chrome.captureNote, serial: chrome.captureNoteSerial)
+                    .layoutPriority(-1) // cut before what stands beside it
+            }
             LiveShareStatusItem() // who is co-editing (LiveShareViews.swift); absent outside a session
             WordCountStatusItem() // GH68: live word count + breakdown popover (WordCountStatusView.swift)
             if let ms = chrome.lastLatencyMs {
                 Label(String(format: "%.0f ms", ms), systemImage: "timer")
+                    .foregroundStyle(DS.Colors.textSecondary)
                     .help(chrome.latencyHelp)
             }
             // Classic or Unicode, and the switch (ProjectMode.swift).
@@ -567,31 +582,14 @@ struct StatusBar: View {
                     model.problemsVisible.toggle()
                 } label: {
                     HStack(spacing: DS.Space.s) {
-                        if problems.errors > 0 {
-                            Label("\(problems.errors)", systemImage: "xmark.octagon.fill").foregroundStyle(DS.Colors.severityError)
-                                .accessibilityLabel("\(problems.errors) error\(problems.errors == 1 ? "" : "s")")
-                        }
-                        if problems.warnings > 0 {
-                            Label("\(problems.warnings)", systemImage: "exclamationmark.triangle.fill").foregroundStyle(DS.Colors.severityWarning)
-                                .accessibilityLabel("\(problems.warnings) warning\(problems.warnings == 1 ? "" : "s")")
-                        }
-                        if problems.gaps > 0 { Label("\(problems.gaps)", systemImage: "puzzlepiece.extension").foregroundStyle(DS.Colors.textSecondary) }
+                        if problems.errors > 0 { ProblemCount(kind: .errors, count: problems.errors) }
+                        if problems.warnings > 0 { ProblemCount(kind: .warnings, count: problems.warnings) }
+                        if problems.gaps > 0 { ProblemCount(kind: .gaps, count: problems.gaps) }
                     }
                 }
                 .buttonStyle(.plain)
                 .help("Errors, warnings and commands FlashTeX does not support yet. Click to show or hide the Problems panel (⌘⇧M)")
                 .accessibilityHint("Shows or hides the Problems panel")
-            }
-            if model.exportSession.state.isRunning { // ShellModel+ExportSession.swift
-                ProgressView().controlSize(.small)
-                Text("Exporting PDF…")
-                    .foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
-                Button("Cancel") { model.cancelExactExport() }
-                    .ideSecondary()
-                    .help("Cancel the export; nothing is written to the destination")
-                    .accessibilityIdentifier("export.cancel")
-            } else {
-                PassingNote(note: chrome.captureNote, serial: chrome.captureNoteSerial)
             }
         }
         .font(DS.Fonts.secondary)
