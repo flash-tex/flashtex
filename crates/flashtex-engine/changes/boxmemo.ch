@@ -615,9 +615,14 @@ if bm_rec_on then flashtex_bm_new_graf(1);
   error_count:=0; if bm_rec_on then flashtex_bm_end_graf;
 @z
 
-@x pdftex.web l.30171 - ... and one whose list it moves (\.{\\unhbox}, \.{\\unvbox})
+@x pdftex.web l.30170 - ... one whose list it copies (\.{\\unhcopy}, \.{\\unvcopy}), or moves (\.{\\unhbox}, \.{\\unvbox})
+if c=copy_code then link(tail):=copy_node_list(list_ptr(p))
 else  begin link(tail):=list_ptr(p); change_box(null);
 @y
+if c=copy_code then
+  begin link(tail):=copy_node_list(list_ptr(p));
+  if bm_rec_on then flashtex_bm_box_use(cur_val,7);
+  end
 else  begin link(tail):=list_ptr(p); change_box(null);
   if bm_rec_on then flashtex_bm_box_use(cur_val,6);
 @z

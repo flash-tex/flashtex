@@ -2951,3 +2951,71 @@ and leaves only assignments.
   182.2 M to 148.0 M instructions from the edit to the edited page.
 
 Test: `tests/host_incremental.rs` `remembered_maths_fonts_are_the_ones_in_force`.
+
+## 23. A remembered call replayed inside a recording (lane INF-PAGE, 2026-12-27)
+
+Until now no call was offered while another was being recorded, so recording a call drew every
+picture and frame inside it again. Now a call whose key holds is replayed there (`bm_nest`); one that
+misses runs as before and is not recorded.
+
+- **What the recording is told.** Everything the inner entry's key holds is noted as read by the
+  recording, unless the recording made it: meanings and names, registers, absent names, box registers,
+  printed names, `\inputlineno`, the job name, the group, waiting contributions, forms and images, and
+  the lines a span read of the recording's own file. The inner entry's stack and pool room is added to
+  the depth the call is at.
+- **What it does** goes through the same `eq_define`, `unsave` and list code as any command, with the
+  recording's observers on. The value of an assignment is taken from the inner operation
+  (`Fast::nest_val`), not worked out again from the state.
+- **Refused:** an inner entry that copied a box made elsewhere or changed its dimensions, a picture
+  that begins a paragraph on the main vertical list (except inside a block), and a counter that would
+  have to be moved.
+- **Verification.** An entry with replays in it (`Entry::nested`) holds their compressed operations,
+  so its log is not compared operation by operation. What it leaves is: the output nodes, the span's
+  end, and on the command line the whole engine state. Nothing is replayed inside a verification.
+
+Test: `tests/boxmemo.rs` `blocks_replay_the_calls_in_them_while_they_are_recorded`.
+
+## 24. Blocks: whole environments between paragraphs (lane INF-PAGE, 2026-12-27)
+
+After an edit in a paragraph, the rest of its page is typeset again although nothing in it changed.
+Most of that rest is environments: definitions, examples, proofs, lists. `*` in
+`FLASHTEX_BOXMEMO_SPANS` (on by default) offers each of them as a span on the main vertical list. An
+environment named there explicitly (`tikzpicture`, `tikzcd`) keeps §19's rules. Leaving `*` out
+switches blocks off.
+
+**Where.** `\begin` read from a line of a file, in vertical mode at the outermost level, on a page
+that already has a box, with no contribution waiting, no insertion on the page and no output routine
+running. `document` is never a block.
+
+**The key** is a span's (§19: the lines, the line number, every meaning, register and parameter read,
+`\prevdepth`) and what a block can see of the page before its first node: `\lastskip`, `\lastkern`,
+`\lastpenalty`, `\lastnodetype`, `\prevgraf`. If it read `\pagetotal` or another page dimension, all
+eight are in the key, with the maximum depth the page began with (`page_max_depth`: a deep box moves
+the total by what is over it). So they are if a block replayed inside it (§23) has them in its key.
+
+`\pdfdest` looks its name up where it is read: if a page has placed a destination of that name, it
+complains and leaves nothing. The key holds each name looked up and what was found (`Entry::dests`).
+Nothing is shipped out during a recording, so what was found is what the call would find. A `fitr`
+destination keeps its width, height and depth; every other type's place is set when it is shipped.
+
+**The page.** The page builder runs many times while a block is read. It keeps nothing between runs
+but the page's own state, so one run over the same nodes leaves the same page, if it reads the same
+parameters (checked at every run) and the page does not end. A recording in which it ends is given up.
+At an offer, `bm_block_quiet` adds the block's nodes to the page's present sums as tex.web §1000 to §1007
+do, and refuses the entry if any legal breakpoint would end the page. A replay appends the
+nodes, runs the page builder once on those it took before, and leaves the rest waiting.
+
+**What it leaves.** Assignments, `\everypar`, flags such as `\if@endpe` and `\if@nobreak`,
+`\aftergroup` tokens, labels' `\write`s, link destinations and counters are the span's operations and
+nodes. `\prevdepth` and `\prevgraf` are set. Output to the log or terminal, an error, an overfull box,
+a mark, an insertion or a float means the block is not recorded.
+
+**When it is recorded.** At the second offer with the same text (`bm_block_settled`: a hash of its lines
+up to `\end{name}`, at most 512). A block being edited is therefore never recorded, and the pictures and
+frames in it are remembered by themselves first. A recording given up counts against its place, not
+against the environment; one given up because the page ended may be tried again (§19.15's gaps).
+
+**SyncTeX.** `get_node` stamps a node with the current line, so a span's rebuilt nodes all had the line
+of its `\begin`. `SpanEntry::lines` keeps each node's own line, for every span.
+
+Tests: `tests/boxmemo.rs` `blocks_*`, each run with memos off, on and in the whole-state verifier.
