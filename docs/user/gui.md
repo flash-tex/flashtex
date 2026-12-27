@@ -1008,7 +1008,7 @@ not shared** each one left out and why.
 | ⌘⇧Space | Signature help for the command whose argument the caret is in |
 | ⌘F / ⌘⌥F | Find… / Find and Replace… (native find bar in the editor) |
 | ⌘⇧F | Find in Project… (all open documents and project files; Match Case, Whole Word, Regular Expression; Replace with a preview of each change) |
-| ⌘Return | In Find in Project: replace the ticked matches |
+| ⌘Return | In Find in Project: replace the selected matches |
 | ⌘G / ⌘⇧G | Find next / previous match of the find bar's search |
 | ⌘E / ⌘J | Use selection for Find / jump to (center) the current selection |
 | ⌘/ | Comment or uncomment the selected lines |
