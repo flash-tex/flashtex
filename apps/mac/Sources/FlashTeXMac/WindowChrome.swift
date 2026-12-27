@@ -50,16 +50,17 @@ struct WindowChromeConfigurator: NSViewRepresentable {
             // Only real titled windows: hosted borderless snapshot surfaces
             // and panels keep their own chrome.
             guard window.styleMask.contains(.titled) else { return }
-            window.styleMask.insert(.fullSizeContentView)
-            window.titlebarAppearsTransparent = true
-            window.titleVisibility = .hidden
-            window.titlebarSeparatorStyle = .none
+            // It runs at every step of a resize: only what AppKit changed is set again.
+            if !window.styleMask.contains(.fullSizeContentView) { window.styleMask.insert(.fullSizeContentView) }
+            if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
+            if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
+            if window.titlebarSeparatorStyle != .none { window.titlebarSeparatorStyle = .none }
             // No toolbar at all: an NSToolbar installs asynchronously and
             // changes `contentLayoutRect` while the content is already laying
             // out (snapshot captures differed run to run by the 4pt that
             // costs). TitleBarRow reserves the title-bar region itself.
-            window.toolbar = nil
-            window.backgroundColor = DS.NSColors.windowChrome
+            if window.toolbar != nil { window.toolbar = nil }
+            if window.backgroundColor != DS.NSColors.windowChrome { window.backgroundColor = DS.NSColors.windowChrome }
         }
     }
 }

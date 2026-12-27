@@ -237,7 +237,7 @@ struct PackageSheet: View {
     var body: some View {
         let state = model.submissionPackage
         VStack(alignment: .leading, spacing: DS.Space.l) {
-            Text("Package for Submission").font(DS.Fonts.header)
+            Text("Package for Submission").font(.title2.bold())
             switch state.phase {
             case .choosing: PackageChooser(state: state)
             case .running(let stage): running(state, stage)

@@ -182,7 +182,7 @@ extension ShellModel {
         }
         let plans = replacePlans
         guard !plans.isEmpty else {
-            state.note = "Nothing to replace: the ticked matches already read that way."
+            state.note = "Nothing to replace: the selected matches already read that way."
             return
         }
         let outcome = await applyProjectEdits(plans, actionName: "Replace All")

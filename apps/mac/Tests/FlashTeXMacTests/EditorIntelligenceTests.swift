@@ -331,6 +331,14 @@ final class EditorIntelligenceTests: XCTestCase {
         let completing = try XCTUnwrap(tv as? CompletingTextView)
         XCTAssertEqual(completing.commandClickHandler?(10), true)
         XCTAssertEqual(probe.definitions.count, 4)
+        // The right-click menu does the same, and offers it nowhere else.
+        let click = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                     context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let menu = try XCTUnwrap(co.textView(tv, menu: NSMenu(), for: click, at: 29))
+        let item = try XCTUnwrap(menu.items.first { $0.title == "Go to Definition" })
+        co.goToDefinitionFromMenu(item)
+        XCTAssertEqual(probe.definitions.last, .citation(key: "knuth84"))
+        XCTAssertNil(co.textView(tv, menu: NSMenu(), for: click, at: 1)?.items.first { $0.title == "Go to Definition" })
     }
 
     func testReturnAutoIndentsAndClosesEnvironment() async throws {

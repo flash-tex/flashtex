@@ -90,7 +90,7 @@ extension ShellModel {
         if let why = modeSwitchRefusal { return refuseMode(why) }
         guard let root = project.projectRoot else { return refuseMode("the document is not saved") }
         if mode == .unicode, !unicodeModeAvailable {
-            return refuseMode("Unicode mode's engine (flashtex-host-unicode) is not installed with this build")
+            return refuseMode("Unicode mode is missing from this copy of FlashTeX. Reinstalling FlashTeX brings it back")
         }
         if let why = manifestEditRefusal(root: root) { return refuseMode(why) }
         let before = manifestBeforeRewrite(root: root)
@@ -123,7 +123,7 @@ extension ShellModel {
     /// (a bundle that copied an old build) answers "unknown operation".
     static func setModeFailure(_ why: String) -> String {
         if why.contains("unknown operation") {
-            return "The project-files helper in this build is out of date: it cannot write [project] mode to \(ProjectManifest.fileName). Rebuild crates/project-files and the app, or add mode = \"classic\" or \"unicode\" under [project] in \(ProjectManifest.fileName) yourself. (\(why))"
+            return "Part of this copy of FlashTeX is out of date and cannot change \(ProjectManifest.fileName). Reinstall FlashTeX, or add mode = \"classic\" or \"unicode\" under [project] in \(ProjectManifest.fileName) yourself. (\(why))"
         }
         return "Cannot write \(ProjectManifest.fileName): \(why)"
     }
@@ -244,7 +244,7 @@ struct ModeMenuItems: View {
         Text(mode.menuExplanation(main: model.project.entryPath))
         if let w = mode.warning { Text(w) }
         if let refusal { Text(refusal) }
-        if !unicode { Text("Unicode mode's engine is not installed with this build.") }
+        if !unicode { Text("Unicode mode is missing from this copy of FlashTeX.") }
         if let n = model.unicodeModeSuggestion {
             Text("This document uses \(n.what), which needs Unicode mode.")
         }

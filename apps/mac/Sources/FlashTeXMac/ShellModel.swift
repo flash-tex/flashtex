@@ -99,6 +99,10 @@ final class ShellModel {
     // Occurrence work from there too (DiagnosticsPanel.swift).
     /// Closed until asked for: the status bar's count opens it.
     var problemsVisible = false
+    /// This window's sidebar shows the Project tree and the Outline
+    /// (`toggleSidebar`): another project's window keeps its own.
+    var projectVisible = SidebarSection.project.shownInNewWindow
+    var outlineVisible = SidebarSection.outline.shownInNewWindow
     /// The sidebar gave its width to the preview in a narrow window
     /// (WorkspaceSplit.swift); the rail's buttons bring it back (`sidebarForced`).
     var sidebarYielded = false
@@ -838,7 +842,7 @@ final class ShellModel {
             loadFixtures(request: fixtures.appendingPathComponent("compile-request.json"),
                          result: fixtures.appendingPathComponent("compile-result.json"))
         } else {
-            loadError = "Could not locate protocol/fixtures (set FLASHTEX_REPO or use File > Open)."
+            loadError = "The sample document is missing. Choose File > Open to open one of yours."
             documents = [.init(path: "main.tex", text: "")]
         }
     }
@@ -1003,6 +1007,7 @@ final class ShellModel {
         if engineV3Enabled { MainThreadProbe.time("model.v3TextChanged") { engineV3.textChanged(model: self, activeText: text) } } // EngineV3Session.swift: first, before the model's own work
         guard let i = documents.firstIndex(where: { $0.path == activePath }) else { return }
         guard !MainThreadProbe.time("model.compare", { documents[i].text.sameBytes(as: text) }) else { return }
+        engineV3.forgetLastPlace()
         let old = documents[i].text, base = editorRevision
         MainThreadProbe.time("model.store") { documents[i].text = text }
         MainThreadProbe.time("model.revision") { editorRevision += 1 }
@@ -1259,8 +1264,7 @@ final class ShellModel {
 
     /// ⌘W (#2719): detaches the active tab, as its × button does, when it
     /// is not the entry and other tabs are open; returns whether ⌘W was
-    /// taken (a refusal, such as unsaved edits, is shown, and the window
-    /// stays). False: the entry or the only tab is active, so ⌘W closes
+    /// taken (a tab that could not be saved stays, and so does the window). False: the entry or the only tab is active, so ⌘W closes
     /// the window.
     func closeActiveTab() -> Bool {
         let path = activePath

@@ -79,7 +79,7 @@ extension ShellModel: CaptureSink, DestinationProvider {
             }
             return .success(received)
         } catch let f as BridgeClient.Failure {
-            captureInbox.noteFailure(submit.captureId, "bridge refused the capture: \(f.text)")
+            captureInbox.noteFailure(submit.captureId, "It could not be saved: \(f.text)")
             if case .bridge(let e) = f { return .failure(.init(code: e.code, message: e.message)) }
             return .failure(.init(code: "unavailable", message: "bridge: \(f.text)"))
         } catch {
@@ -194,7 +194,7 @@ extension ShellModel: CaptureSink, DestinationProvider {
         let journaled: Bool
         do { _ = try await bridge.status(captureId: item.id); journaled = true }
         catch let f as BridgeClient.Failure where f.code == "capture_missing" { journaled = false }
-        catch { captureNote = "Cannot reach the bridge journal: \((error as? BridgeClient.Failure)?.text ?? "\(error)")"; return .refused("bridge") }
+        catch { captureNote = "The capture could not be read: \((error as? BridgeClient.Failure)?.text ?? "\(error)")"; return .refused("bridge") }
         if !journaled {
             let submit = RuntimeV1.CaptureSubmit(captureId: item.id, destinationId: item.destinationId, baseRevision: editorRevision,
                                                  image: .init(mimeType: item.mimeType, dataBase64: item.image.base64EncodedString()),
@@ -202,7 +202,7 @@ extension ShellModel: CaptureSink, DestinationProvider {
             do { _ = try await bridge.submit(submit) } catch {
                 let why = (error as? BridgeClient.Failure)?.text ?? "\(error)"
                 captureInbox.noteFailure(item.id, "bridge refused the capture again: \(why)")
-                captureNote = "Cannot bind \(item.id) at the caret: \(why)"
+                captureNote = "The capture can't go at the caret: \(why)"
                 return .refused(why)
             }
         }

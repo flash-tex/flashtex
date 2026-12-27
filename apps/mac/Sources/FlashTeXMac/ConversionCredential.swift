@@ -18,8 +18,8 @@ enum ConversionProvider: String, CaseIterable, Equatable, Identifiable {
     /// The Preferences picker label.
     var label: String {
         switch self {
-        case .none: return "None (conversion disabled)"
-        case .xai: return "xAI (LLM)"
+        case .none: return "None"
+        case .xai: return "xAI"
         }
     }
 
@@ -168,8 +168,8 @@ enum ConversionCredential {
         var text: String {
             switch self {
             case .empty: return "the key is empty"
-            case .tooLong: return "the key exceeds \(ConversionCredential.maxKeyBytes) bytes"
-            case .controlCharacters: return "the key contains control characters"
+            case .tooLong: return "the key is too long"
+            case .controlCharacters: return "the key contains invisible characters; copy it again"
             }
         }
     }
@@ -214,7 +214,7 @@ enum ConversionCredential {
         status(for: provider, environment: environment, keychain: keychain).resolution
     }
 
-    /// What the Preferences window and the capture notes show.
+    /// What Settings › Images & Captures shows.
     struct Status: Equatable {
         var provider: ConversionProvider
         var resolution: Resolution?
@@ -223,13 +223,15 @@ enum ConversionCredential {
         var keychainProblem: String?
 
         var text: String {
-            guard provider.needsCredential else { return "conversion disabled: no provider selected" }
+            guard provider.needsCredential else { return "Captures are kept, not converted." }
             let label = "\(provider.displayName) API key"
-            if let resolution { return "\(label): \(resolution.description)" }
-            var where_ = keychainSkipped ? "Keychain skipped (\(ConversionCredential.keychainOffVariable)=1)" : "no Keychain item \(provider.keychainService)"
-            if let keychainProblem { where_ += " (\(keychainProblem))" }
-            let names = ([ConversionCredential.environmentName] + provider.legacyEnvironmentNames).joined(separator: " / ")
-            return "\(label): absent — \(where_); \(names) unset"
+            switch resolution?.source {
+            case .keychain: return "\(label): saved in your Keychain"
+            case .environment: return "\(label): set outside FlashTeX, by the environment it was started from"
+            case nil: break
+            }
+            if let keychainProblem { return "\(label): the Keychain could not be read (\(keychainProblem))" }
+            return "\(label): none saved yet"
         }
     }
 
@@ -323,8 +325,8 @@ enum ConversionCredential {
         case keychain(KeychainError)
         var text: String {
             switch self {
-            case .invalid(let e): return "not stored: \(e.text)"
-            case .keychain(let e): return "Keychain: \(e.text)"
+            case .invalid(let e): return "Not saved: \(e.text)."
+            case .keychain(let e): return "The Keychain could not be changed: \(e.text)"
             }
         }
     }

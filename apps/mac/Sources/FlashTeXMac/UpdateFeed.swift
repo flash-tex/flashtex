@@ -24,6 +24,8 @@ enum UpdateFeed {
     static let owner = "flash-tex"
     static let repository = "flashtex"
     static let latestReleaseURL = URL(string: "https://api.github.com/repos/\(owner)/\(repository)/releases/latest")!
+    /// The newest release's page, for a person to download the app from.
+    static let latestReleasePage = URL(string: "https://github.com/\(owner)/\(repository)/releases/latest")!
     static let releasesURL = URL(string: "https://api.github.com/repos/\(owner)/\(repository)/releases?per_page=10")!
     /// Every asset must live under this prefix or the release is rejected.
     static let trustedDownloadPrefix = "https://github.com/\(owner)/\(repository)/releases/download/"

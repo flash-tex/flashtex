@@ -46,28 +46,28 @@ struct EditorThemeSettingsView: View {
                     }
                 }
                 .accessibilityLabel("Code theme")
-                .accessibilityHint("Colours of commands, math, comments and the rest of the source, and of the editor itself. Applies at once to every open editor.")
+                .help("Colours of commands, math, comments and the rest of the source, and of the editor itself. Applies at once to every open editor.")
                 Picker("Preview", selection: $variant) {
                     Text("Light").tag(EditorColorTheme.Variant.light)
                     Text("Dark").tag(EditorColorTheme.Variant.dark)
                 }
                 .pickerStyle(.segmented)
                 .accessibilityLabel("Preview and edit the light or dark colours")
-                .accessibilityHint("Every theme has light and dark colours; General > Appearance decides which one the editor shows.")
+                .help("Every theme has light and dark colours; General > Appearance decides which one the editor shows.")
                 ThemePreview(theme: effectiveTheme, variant: variant, font: prefs.font, lineHeight: prefs.lineHeight,
                              lineNumbers: prefs.showLineNumbers, currentLine: prefs.highlightCurrentLine,
                              invisibles: prefs.showInvisibles)
                 HStack {
                     Button("Import Theme…") { importTheme() }
-                        .accessibilityHint("Adds a theme file (.json) to your themes folder and selects it.")
+                        .help("Adds a theme file (.json) to your themes folder and selects it.")
                     Button("Export Theme…") { exportTheme() }
-                        .accessibilityHint("Saves the selected theme, with your colour overrides, as a theme file you can edit and import.")
+                        .help("Saves the selected theme, with your colour overrides, as a theme file you can edit and import.")
                     Button("Show Themes Folder") { library.revealFolder() }
-                        .accessibilityHint("Opens the folder FlashTeX reads theme files from in Finder.")
+                        .help("Opens the folder FlashTeX reads theme files from in Finder.")
                 }
                 if !selectedTheme.isBuiltIn, library.theme(id: prefs.codeThemeID) != nil {
                     Button("Delete Theme…", role: .destructive) { confirmDelete = true }
-                        .accessibilityHint("Removes this theme's file from your themes folder.")
+                        .help("Removes this theme's file from your themes folder.")
                 }
                 if let message {
                     Text(message).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
@@ -88,7 +88,7 @@ struct EditorThemeSettingsView: View {
                     prefs.themeOverrides = o
                 }
                 .disabled(prefs.themeOverrides[variant].isEmpty)
-                .accessibilityHint("Removes every colour override for this appearance.")
+                .help("Removes every colour override for this appearance.")
             }
         }
         .formStyle(.grouped)

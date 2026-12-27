@@ -46,13 +46,17 @@ final class EngineV3CompileCommandTests: XCTestCase {
         XCTAssertTrue(why.hasPrefix("FlashTeX can't find its typesetting engine."), why)
     }
 
-    /// Build instructions are for developers; a release only says what to do.
-    func testTheMissingEngineMessageIsPlainOutsideADebugBuild() {
-        for mode in [EngineV3Mode.classic, .unicode] {
-            XCTAssertEqual(EngineV3Session.missingHostMessage(mode, developer: false),
-                           "FlashTeX can't find its typesetting engine. Reinstall FlashTeX.")
-            XCTAssertTrue(EngineV3Session.missingHostMessage(mode, developer: true).contains("cargo build"))
-        }
+    /// Without the engine's program the preview offers the download, in plain
+    /// words; another failure keeps its reason and Try Again.
+    func testAMissingEngineOffersTheDownload() {
+        env.set("FLASHTEX_HOST", "none")
+        let model = ShellModel()
+        defer { model.engineV3.stop() }
+        model.engineV3Enabled = true
+        model.compileCommand()
+        XCTAssertEqual(PreviewBlankState.reason(phase: model.engineV3.phase, summary: model.compileSummary), .engineMissing)
+        XCTAssertFalse(EngineV3Session.missingHostMessage.contains("FLASHTEX") || EngineV3Session.missingHostMessage.contains("cargo"))
+        XCTAssertEqual(PreviewBlankState.reason(phase: .failed("crashed"), summary: model.compileSummary), .engineStopped("crashed"))
     }
 
     func testCanCompileWithoutAWorkerOnlyUnderV3() {

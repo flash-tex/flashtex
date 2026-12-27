@@ -17,7 +17,7 @@ struct WordCountStatusItem: View {
         Button {
             showPopover = true
         } label: {
-            Label(labelText, systemImage: "textformat.abc")
+            Text(labelText).foregroundStyle(DS.Colors.textSecondary).fixedSize()
         }
         .buttonStyle(.plain)
         .help(helpText)
@@ -61,9 +61,9 @@ struct WordCountStatusItem: View {
 
     private var labelText: String {
         guard let total = model.wordCount.total?.totalWords else { return "…" }
-        if let selected = selectionCount { return "\(selected) of \(total) words" }
-        if model.caretLengthUTF16 > 0 { return "… of \(total) words" } // a long selection being counted
-        return "\(total) word\(total == 1 ? "" : "s")"
+        if let selected = selectionCount { return "\(selected.formatted()) of \(total.formatted()) words" }
+        if model.caretLengthUTF16 > 0 { return "… of \(total.formatted()) words" } // a long selection being counted
+        return "\(total.formatted()) word\(total == 1 ? "" : "s")"
     }
 
     private struct SelectionKey: Equatable { var path: String; var location: Int; var length: Int; var revision: Int }
@@ -71,7 +71,7 @@ struct WordCountStatusItem: View {
     private var helpText: String {
         if model.wordCount.total?.totalWords == nil { return "Counting words…" }
         let files = model.wordCount.documentCount ?? 1
-        return "Word count across \(files <= 1 ? "this document" : "the entry file and the \(files - 1) file\(files == 2 ? "" : "s") it includes") — click for the breakdown by section"
+        return "Word count across \(files <= 1 ? "this document" : "the entry file and the \(files - 1) file\(files == 2 ? "" : "s") it includes"). Click for the count of each section"
     }
 }
 
@@ -82,6 +82,7 @@ struct WordCountStatusItem: View {
 /// (`SectionBreakdown.documentPath`); a single document does not.
 struct WordCountPopover: View {
     @Environment(ShellModel.self) var model
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.m) {
@@ -132,16 +133,45 @@ struct WordCountPopover: View {
 
     @ViewBuilder
     private func sectionRow(_ section: DocumentStatistics.SectionBreakdown) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: DS.Space.s) {
-            if let path = section.documentPath {
-                Text(path).font(DS.Fonts.header).foregroundStyle(DS.Colors.textSecondary)
+        Button {
+            dismiss()
+            Task { await model.reveal(counted: section) }
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: DS.Space.s) {
+                if let path = section.documentPath {
+                    Text(path).font(DS.Fonts.header).foregroundStyle(DS.Colors.textSecondary)
+                }
+                Text(section.title)
+                    .lineLimit(1)
+                    .padding(.leading, CGFloat(max(0, section.level)) * DS.Space.m)
+                Spacer(minLength: 8)
+                Text("\(section.counts.totalWords)").monospacedDigit().foregroundStyle(.secondary)
             }
-            Text(section.title)
-                .lineLimit(1)
-                .padding(.leading, CGFloat(max(0, section.level)) * DS.Space.m)
-            Spacer(minLength: 8)
-            Text("\(section.counts.totalWords)").monospacedDigit().foregroundStyle(.secondary)
+            .font(DS.Fonts.secondary)
+            .contentShape(Rectangle())
         }
-        .font(DS.Fonts.secondary)
+        .buttonStyle(.plain)
+        .help("Go to this section")
+    }
+}
+
+extension ShellModel {
+    /// A row of the word count: its heading in the editor, the nearest of its
+    /// level to where the count found it (it may have been edited since).
+    func reveal(counted section: DocumentStatistics.SectionBreakdown) async {
+        let path = section.documentPath ?? project.entryPath
+        if path != activePath {
+            guard await openAndSwitch(path, role: .included(from: project.entryPath), onRefusal: { navigationNote = $0 }),
+                  activePath == path else { return } // refused, or the user went elsewhere meanwhile
+        }
+        let text = activeText
+        let place = text.utf8.index(text.startIndex, offsetBy: section.offset, limitedBy: text.endIndex) ?? text.endIndex
+        let at = place.utf16Offset(in: text)
+        let headings = DocumentOutline.scan(text).filter { $0.kind == .section && $0.level == section.level }
+        guard let item = headings.min(by: { abs($0.utf16.location - at) < abs($1.utf16.location - at) }) else {
+            navigationNote = "\(section.title) is no longer in \(path)."
+            return
+        }
+        reveal(outlineItem: item)
     }
 }

@@ -126,6 +126,22 @@ final class FindInProjectTests: XCTestCase {
         XCTAssertEqual(m.selection?.nsRange, NSRange(location: 0, length: 5))
     }
 
+    /// Return before the typed query was searched for opened a row of the
+    /// query before it, still listed.
+    func testReturnRightAfterTypingOpensTheNewQuerysMatch() async throws {
+        let (m, _) = try alphaProject()
+        let state = m.projectSearch
+        state.query = "alpha"
+        _ = await state.searchNow()
+        state.shown = true
+        state.query = "chapter one"
+        await m.openSelectedSearchHit()?.value
+        for _ in 0 ..< 200 where m.selection?.path != "ch1.tex" { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(m.activePath, "ch1.tex")
+        XCTAssertEqual(m.selection?.nsRange.length, ("chapter one" as NSString).length)
+        XCTAssertFalse(state.shown)
+    }
+
     func testReplaceGoesThroughTheActiveEditOtherBuffersAndTheDisk() async throws {
         let (m, root) = try alphaProject()
         _ = await m.project.openDocument("ch1.tex")
