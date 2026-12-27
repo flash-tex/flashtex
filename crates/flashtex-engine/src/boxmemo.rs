@@ -225,7 +225,9 @@ pub const DEFAULT_NAMES: &[&str] = &[
 /// is unset: TikZ's pictures and tikz-cd's diagrams. A picture that is not
 /// replayed is recorded less and less (`bm_span_fruitful`, §19.15), which
 /// bounds what an edit inside one costs (§19.16).
-pub const DEFAULT_SPANS: &[&str] = &["tikzpicture", "tikzcd"];
+/// `*` is every other environment that is a block (§24): between two
+/// paragraphs, on the main vertical list.
+pub const DEFAULT_SPANS: &[&str] = &["tikzpicture", "tikzcd", "*"];
 
 /// Whether BOX-MEMO is on when `FLASHTEX_BOXMEMO` does not say: in the
 /// engine host (`set_default_on`, where it records only in an edit's
@@ -242,6 +244,8 @@ pub fn set_default_on() {
 pub struct Stats {
     pub offers: u64,
     pub hits: u64,
+    /// Of them, those inside a recording (§23).
+    pub nested_hits: u64,
     pub replayed_ops: u64,
     pub recordings: u64,
     pub committed: u64,
@@ -1041,9 +1045,11 @@ struct Entry {
     /// A recording of this key was abandoned (`bm_abort`): the call reads
     /// the same values up to the same refusal, so a call that matches it is
     /// expanded for real without recording again, and the calls inside it
-    /// are offered (a recording would refuse them). Its operations are
-    /// empty.
+    /// are offered. Its operations are empty.
     doomed: bool,
+    /// Calls inside it were replayed while it was recorded (§23): its
+    /// operations are theirs, compressed, not the normal path's.
+    nested: bool,
     /// How far above `first`, `pool_ptr` and `str_ptr` the call goes: an
     /// offer replays only where its normal path would not overflow the
     /// buffer, the pool or the string table (`crate::capacity`, #2308).
@@ -1334,13 +1340,73 @@ struct Graf {
 /// fragment's), then the paragraph's list head and its fragment's.
 type Positions = Vec<crate::displaylist::SidePos>;
 
+/// One of the nodes a block gave the page, as the page builder reads it
+/// (tex.web §1000 ff.): enough to say where the page would end
+/// ([`Globals::bm_block_quiet`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageItem {
+    /// A box or a rule: its height and depth.
+    Box(i32, i32),
+    /// A whatsit.
+    Mark,
+    /// Its natural width and its (finite) shrink.
+    Glue(i32, i32),
+    Kern(i32),
+    Penalty(i32),
+}
+
+/// What a block reads of the page it goes on: what `\\lastskip`,
+/// `\\lastkern`, `\\lastpenalty` and `\\lastnodetype` are there before its
+/// first node (the page builder's, with no contribution waiting), and the
+/// main vertical list's `\\prevgraf`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BlockStart {
+    skip: Option<[i32; 5]>,
+    kern: i32,
+    penalty: i32,
+    node_type: i32,
+    pg: i32,
+    /// `ls_pack_tag` (`crate::lineshift`) names the block's file.
+    pack: bool,
+}
+
+/// A block: a span on the main vertical list, an environment between two
+/// paragraphs (§24).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Block {
+    start: BlockStart,
+    /// `\\pagegoal`, `\\pagetotal` & co. at the call, when it read one.
+    page: Option<[i32; 8]>,
+    /// The nodes the page builder took; the others of its output wait on
+    /// the contribution list.
+    items: Vec<PageItem>,
+    /// `\\prevgraf` after it, and [`BlockStart::pack`].
+    pg: i32,
+    pack: bool,
+}
+
+/// A block's recording ([`Block`]).
+struct BlockRec {
+    start: BlockStart,
+    page0: [i32; 8],
+    page_read: bool,
+    /// `page_tail`, `insert_penalties`, `dead_cycles` and `total_pages` at
+    /// the call.
+    page_tail: i32,
+    pages: [i32; 3],
+}
+
 /// What a span keeps besides a call's entry (§19).
 #[derive(Clone, Debug)]
 struct SpanEntry {
+    block: Option<Block>,
     file: SpanFile,
     end: SpanEnd,
     graf: Option<Graf>,
     pos: Positions,
+    /// The SyncTeX line of each node of `pos` (0: it has none): `get_node`
+    /// gives a rebuilt node the line of the span's first.
+    lines: Vec<i32>,
     /// The foreign box registers whose `\copy` its output holds
     /// (`Node::Copy`, in order, §19.6).
     copies: Vec<i32>,
@@ -1363,6 +1429,7 @@ struct GlueRec {
     spec: i32,
     spec_words: [u64; 4],
     pos: crate::displaylist::SidePos,
+    line: i32,
 }
 
 /// What a span's recording noted of the paragraphs `new_graf` began on the
@@ -1383,6 +1450,7 @@ type PageParams = [i64; 10];
 
 /// A span's recording: the file level's input-stack index and file.
 struct SpanRec {
+    block: Option<BlockRec>,
     f: i32,
     index: i32,
     file: SpanFile,
@@ -1527,6 +1595,12 @@ struct Rec {
     created: Vec<i32>,
     /// The call packed a box (`hpack`, `vpackage`), so it set `last_badness`.
     packed: bool,
+    /// A call was replayed inside the recording ([`Entry::nested`]); the
+    /// room the replayed ones take from the recording's start, on TeX's
+    /// stacks and in the buffer, the pool and the string table.
+    nested: bool,
+    nest_room: Room,
+    nest_cap: crate::capacity::Need,
     /// The deepest `cur_level` above the start's at which the call opened a
     /// group (`flashtex_bm_group`), -1 for none; and `param_ptr` at the
     /// start ([`Room`]).
@@ -1671,6 +1745,9 @@ struct Fruit {
     /// hundreds of thousands of operations first, and a key that differs
     /// in any of them cost that again at every keystroke (§19.23).
     abandoned: Option<u64>,
+    /// A block's text at the last offer that found no entry (§24): it is
+    /// recorded only once it is offered with the same text again.
+    text: Option<u64>,
 }
 
 /// The recording's hot state, outside `ST`'s `RefCell` borrow: the body's
@@ -1708,6 +1785,16 @@ pub struct Fast {
     /// (`eqtb`'s glue entries, e-TeX's sparse glue registers, the fonts'
     /// interword glue), sorted: [`Globals::bm_spec_from_state`].
     start_specs: Vec<i32>,
+    /// A call is being replayed inside the recording ([`Globals::bm_nest`]):
+    /// the value the operation being replayed assigns, for the observer of
+    /// its assignment; and why the recording is to be given up after it.
+    nesting: bool,
+    /// The span offered last is a block (§24), and so is the recording in
+    /// progress.
+    block_offer: bool,
+    block: bool,
+    nest_val: Option<Val>,
+    nest_why: Option<&'static str>,
 }
 
 /// `p`'s meaning is in K3 in full (or it is the macro itself).
@@ -2008,6 +2095,9 @@ fn font_name_number(name: &[i32]) -> i32 {
     let n = t.len() as i32;
     *t.entry(name.into()).or_insert(n)
 }
+
+/// The longest block that is recorded, in lines of its file (§24).
+const MAX_BLOCK_LINES: usize = 512;
 
 thread_local! {
     /// The name the first font made at each font number on this thread got,
@@ -4663,6 +4753,16 @@ impl Globals {
         {
             return;
         }
+        if self.host.bm.block {
+            // (a block begins with nothing waiting and may give the page
+            // what it likes, §24; every run reads the same parameters)
+            let params = self.bm_page_params();
+            let same = self.bm_with_rec(|r| r.span.as_ref().is_some_and(|s| s.params0 == params));
+            if same != Some(true) || self.output_active {
+                self.bm_abort("Page");
+            }
+            return;
+        }
         // (first: the refusal's entry is keyed by `contrib` too, so it
         // does not turn away the same call where nothing waits)
         self.bm_with_rec(|r| r.built_page = true);
@@ -4913,11 +5013,18 @@ impl Globals {
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_call(&mut self, n: i32, scanner: i32, warn: i32) {
-        // Never inside a recording, BOX-MEMO's or the intrinsics' (the
-        // boundary with MACRO-REPLAY, BOX-MEMO.md §1); never with ML\TeX or
-        // encTeX on, whose state the recorder does not observe (see
+        // Never inside a recording of the intrinsics' (the boundary with
+        // MACRO-REPLAY, BOX-MEMO.md §1); never with ML\TeX or encTeX on,
+        // whose state the recorder does not observe (see
         // `flashtex_intr_call`).
-        if self.bm_rec_on || self.intr_rec_on || self.mltex_enabled_p || self.enctex_enabled_p {
+        if self.intr_rec_on || self.mltex_enabled_p || self.enctex_enabled_p {
+            return;
+        }
+        // Inside one of BOX-MEMO's, a call is only replayed, never recorded
+        // (§23); not where the recording verifies an entry, which compares
+        // the normal path.
+        let nested = self.bm_rec_on;
+        if nested && self.bm_with_rec(|r| r.verify.is_some()) != Some(false) {
             return;
         }
         // (a run made again after `main memory size`: `crate::capacity`)
@@ -5165,6 +5272,12 @@ impl Globals {
         if doomed {
             return self.bm_miss("Doomed");
         }
+        if nested {
+            if let Some(i) = found.filter(|&i| moved.is_none() && self.bm_nests(cs, i)) {
+                self.bm_nest(cs, i, scanner, ctx.ign);
+            }
+            return;
+        }
         if let Some(i) = found {
             if let Some(place) = span_key.as_deref().map(|k| span_place(k, ctx.mode)) {
                 ST.with(|s| s.borrow_mut().fruit.remove(&(cs, place)));
@@ -5306,6 +5419,9 @@ impl Globals {
         }
         let place = span_key.as_deref().map(|k| span_place(k, ctx.mode));
         if let Some(place) = place {
+            if self.host.bm.block_offer && !self.bm_block_settled(cs, place) {
+                return;
+            }
             if !Self::bm_span_fruitful(cs, place, hash) {
                 return;
             }
@@ -5393,6 +5509,7 @@ impl Globals {
         verify: Option<usize>,
     ) {
         let start = self.bm_frame();
+        self.host.bm.block = spanning && self.host.bm.block_offer;
         let span = if spanning {
             // (`bm_span_offer` checked the level below the body)
             let f = self.input_ptr - 1;
@@ -5410,6 +5527,13 @@ impl Globals {
                 (path, at, None)
             };
             Some(SpanRec {
+                block: self.host.bm.block.then(|| BlockRec {
+                    start: self.bm_block_start(),
+                    page0: self.bm_page_sums(),
+                    page_read: false,
+                    page_tail: self.page_tail,
+                    pages: [self.insert_penalties, self.dead_cycles, self.total_pages],
+                }),
                 f,
                 index,
                 file: SpanFile {
@@ -5492,6 +5616,9 @@ impl Globals {
             whole: WholeLog::default(),
             created: vec![],
             packed: false,
+            nested: false,
+            nest_room: Room::default(),
+            nest_cap: Default::default(),
             peak_level: -1,
             param0: self.param_ptr,
             ends_graf: false,
@@ -5528,11 +5655,16 @@ impl Globals {
         self.bm_rec_on = true;
     }
 
-    fn bm_abort(&mut self, why: &str) {
+    fn bm_abort(&mut self, why: &'static str) {
         if !self.bm_rec_on {
             return;
         }
         self.bm_rec_on = false;
+        if self.host.bm.nesting {
+            // (the store must not change under the replay: `bm_nest`)
+            self.host.bm.nest_why = Some(why);
+            return;
+        }
         self.rs_log_drop();
         let dbg = debug();
         let rec = ST.with(|s| s.borrow_mut().rec.take());
@@ -5584,10 +5716,20 @@ impl Globals {
                     }
                 }
             } else {
-                *s.aborts.entry(rec.cs).or_default() += 1;
+                let block = rec.span.as_ref().is_some_and(|s| s.block.is_some());
                 if let Some(f) = rec.place.and_then(|p| s.fruit.get_mut(&(rec.cs, p))) {
-                    f.abandoned = f.seen_recorded;
+                    // (a page that ends in a block may end elsewhere at the
+                    // next key, with nothing the block read changed)
+                    if !(block && why == "Page") {
+                        f.abandoned = f.seen_recorded;
+                    }
                 }
+                if block {
+                    // (an environment's blocks are as many different calls:
+                    // each is held back at its own place)
+                    return;
+                }
+                *s.aborts.entry(rec.cs).or_default() += 1;
                 // (what the call read up to the refusal is its key: the same
                 // reads take it to the same refusal)
                 s.clock += 1;
@@ -5597,6 +5739,7 @@ impl Globals {
                 let entry = Entry {
                     peaks: crate::stackpeak::NO_PEAKS,
                     doomed: true,
+                    nested: rec.nested,
                     cap: Default::default(),
                     hash: key_hash(&rec.k1, &rec.ctx, &[], &[]),
                     k2hash,
@@ -5646,6 +5789,7 @@ impl Globals {
                     // lines take it there again)
                     span: rec.span.map(|sp| {
                         Box::new(SpanEntry {
+                            block: None,
                             file: sp.file,
                             end: SpanEnd {
                                 buf: vec![],
@@ -5661,6 +5805,7 @@ impl Globals {
                             },
                             graf: None,
                             pos: vec![],
+                            lines: vec![],
                             copies: vec![],
                             toks: None,
                             params: vec![],
@@ -6279,6 +6424,10 @@ impl Globals {
 
     /// The value assignment `(t, e)` stores, kept by value.
     fn bm_val(&mut self, p: i32, t: i32, e: i32) -> Result<Val, &'static str> {
+        // (a replay inside the recording: the operation's own, §23)
+        if let Some(v) = self.host.bm.nest_val.take() {
+            return Ok(v);
+        }
         if t == GLUE_REF {
             if e <= LO_MEM_STAT_MAX {
                 return Ok(Val::StaticGlue(e));
@@ -7021,8 +7170,9 @@ impl Globals {
         if c == k::last_item {
             let ok = match chr {
                 // \lastpenalty \lastkern \lastskip \lastnodetype: of a list
-                // the call made, never the one it was called in
-                0..=3 => self.nest_ptr > outer,
+                // the call made, never the one it was called in (a block's
+                // key holds what they are before its first node)
+                0..=3 => self.nest_ptr > outer || self.host.bm.block,
                 // \pdftexversion, \eTeXversion, \gluestretchorder,
                 // \glueshrinkorder, \fontchar.., \parshape..,
                 // \gluestretch, \glueshrink, \mutoglue, \gluetomu, the
@@ -7054,9 +7204,15 @@ impl Globals {
             && Self::bm_is_register(chr)
         {
             self.bm_note_reg(RegId::Eqtb(chr));
+        } else if c == k::set_page_dimen && self.host.bm.block {
+            self.bm_with_rec(|r| {
+                if let Some(b) = r.span.as_mut().and_then(|s| s.block.as_mut()) {
+                    b.page_read = true;
+                }
+            });
         } else if c == k::set_page_dimen || c == k::set_page_int || c == k::set_prev_graf {
             self.bm_abort("Page");
-        } else if c == k::set_aux && self.nest_ptr <= outer {
+        } else if c == k::set_aux && self.nest_ptr <= outer && !self.host.bm.block {
             self.bm_abort("OuterList");
         }
     }
@@ -7085,6 +7241,11 @@ impl Globals {
     pub fn flashtex_bm_command(&mut self) {
         let (c, chr) = (self.cur_cmd, self.cur_chr);
         self.bm_with_rec(|r| r.commanded = true);
+        let block = self.host.bm.block;
+        if block && self.output_active {
+            // (the page ended inside it)
+            return self.bm_abort("Page");
+        }
         // `\\ignorespaces` as the body's last command reads the tokens after
         // the call: the recording ends before it runs (`bm_finish`'s
         // trailer), and a replay runs it again
@@ -7143,6 +7304,7 @@ impl Globals {
                 k::pdf_refximage_node,
             ]
             .contains(&chr)
+                || (block && chr == k::pdf_dest_node)
         } else if [
             k::stop,
             k::in_stream,
@@ -7195,7 +7357,8 @@ impl Globals {
             // numerator: on an empty list `tail = head` before and after
             // (#2556; `bm_finish`'s `aux` comparison, #2266, refuses them
             // too)
-            self.nest_ptr > outer
+            // (a block's key holds `\\prevdepth`)
+            self.nest_ptr > outer || (block && c == k::set_aux)
         } else if c == k::limit_switch || c == k::sup_mark || c == k::sub_mark {
             // (lane AUDIT-MATH) in the list the call began in, these change
             // the node before the call in place: `\\limits` its subtype
@@ -7421,6 +7584,7 @@ impl Globals {
         }
         let end = self.bm_frame();
         let (start, scanner) = self.bm_with_rec(|r| (r.start.clone(), r.scanner)).unwrap();
+        let block = self.host.bm.block;
         // A span (§19): its file level must still be there; begun in
         // vertical mode inside a box, it may leave a paragraph begun (§19.3)
         let (span_f, start_aux, start_etex, span_toks) = self
@@ -7502,12 +7666,14 @@ impl Globals {
             Some("State")
         } else if (end.nest_ptr != start.nest_ptr
             || end.mode != start.mode
-            || end.prev_graf != start.prev_graf
-            || self.bm_with_rec(|r| r.pg_zeroed).unwrap_or(false))
+            || (!block
+                && (end.prev_graf != start.prev_graf
+                    || self.bm_with_rec(|r| r.pg_zeroed).unwrap_or(false))))
             && !graf
         {
             Some("OuterList")
         } else if end.tail != start.tail
+            && !block
             && start.mode.abs() != k::hmode
             && (start.mode != -k::vmode || span_f.is_some())
             && !(span_f.is_some() && (start.mode.abs() == k::mmode || graf))
@@ -7545,7 +7711,11 @@ impl Globals {
             .unwrap_or(false)
         {
             Some("BoxContent")
-        } else if end.page != *page_then.as_ref().filter(|_| graf).unwrap_or(&start.page) {
+        } else if if block {
+            !self.bm_block_page_ok()
+        } else {
+            end.page != *page_then.as_ref().filter(|_| graf).unwrap_or(&start.page)
+        } {
             Some("Page")
         } else if end.fonts != start.fonts || end.font_glue != start.font_glue {
             Some("Fonts")
@@ -7670,6 +7840,7 @@ impl Globals {
         // box's list, and the paragraph's own list, with the holes
         let mut span_graf = None;
         let mut pos: Positions = vec![];
+        let mut lines: Vec<i32> = vec![];
         let dl = crate::displaylist::enabled();
         // (a span's `\copy`s of foreign boxes, and the SyncTeX tag
         // `get_node` writes at its file level, which every other node it
@@ -7699,9 +7870,10 @@ impl Globals {
                     }
                     q = self.bm_link(q);
                 }
+                let mut at = vec![];
+                self.bm_nodes(first, &[], &mut at);
+                lines = at.iter().map(|&p| self.bm_node_line(p)).collect();
                 if dl {
-                    let mut at = vec![];
-                    self.bm_nodes(first, &[], &mut at);
                     pos = at.iter().map(|&p| self.dl_side_pos(p)).collect();
                 }
                 match self.frag_take(first, 0, &[], &rec.new_objs) {
@@ -7712,6 +7884,7 @@ impl Globals {
                 let Some(note) = note else {
                     return self.bm_abort_taken(rec, "OuterList");
                 };
+                lines = note.glues.iter().map(|g| g.line).collect();
                 if dl {
                     pos = note.glues.iter().map(|g| g.pos).collect();
                 }
@@ -7732,9 +7905,10 @@ impl Globals {
                 Ok(f) => f,
                 Err(w) => return self.bm_abort_taken(rec, w),
             };
+            let mut at = vec![head];
+            self.bm_nodes(self.bm_link(head), &skip, &mut at);
+            lines.extend(at.iter().map(|&p| self.bm_node_line(p)));
             if dl {
-                let mut at = vec![head];
-                self.bm_nodes(self.bm_link(head), &skip, &mut at);
                 pos.extend(at.iter().map(|&p| self.dl_side_pos(p)));
             }
             span_graf = Some(Graf {
@@ -7747,7 +7921,18 @@ impl Globals {
         }
         // a draw call's output, with its holes
         let mut frag = None;
-        if !graf && (end.tail != start.tail || !rec.holes.is_empty()) {
+        // (a block's: on the page and the contribution list, §24)
+        let mut block_out = None;
+        if block {
+            if !rec.holes.is_empty() {
+                return self.bm_abort_taken(rec, "Hole");
+            }
+            match self.bm_block_take(&rec, &copied, span_tag) {
+                Ok((f, p, l, b)) => (frag, pos, lines, block_out) = (f, p, l, Some(b)),
+                Err(w) => return self.bm_abort_taken(rec, w),
+            }
+        }
+        if !block && !graf && (end.tail != start.tail || !rec.holes.is_empty()) {
             let holes: Vec<i32> = rec.holes.iter().map(|h| h.1).collect();
             if end.tail == start.tail {
                 return self.bm_abort_taken(rec, "Hole");
@@ -7770,10 +7955,13 @@ impl Globals {
                 Ok(_) => return self.bm_abort_taken(rec, "Tail"),
                 Err(w) => return self.bm_abort_taken(rec, w),
             }
-            if dl && rec.span.is_some() {
+            if rec.span.is_some() {
                 let mut at = vec![];
                 self.bm_nodes(first, &skip, &mut at);
-                pos = at.iter().map(|&p| self.dl_side_pos(p)).collect();
+                lines = at.iter().map(|&p| self.bm_node_line(p)).collect();
+                if dl {
+                    pos = at.iter().map(|&p| self.dl_side_pos(p)).collect();
+                }
             }
         }
         let aux = self.cur_list.aux_field.0;
@@ -7787,10 +7975,12 @@ impl Globals {
         };
         let span = rec.span.as_ref().map(|s| {
             Box::new(SpanEntry {
+                block: block_out,
                 file: s.file.clone(),
                 end: self.bm_span_end(s),
                 graf: span_graf,
                 pos,
+                lines,
                 copies: rec.copies.iter().map(|c| c.0).collect(),
                 toks: span_read,
                 params: span_params,
@@ -7938,12 +8128,13 @@ impl Globals {
     fn bm_room_of(&self, rec: &Rec) -> Room {
         let more = save_words_more(&rec.ops);
         let s = &rec.start;
+        let n = &rec.nest_room;
         Room {
             level: rec.peak_level,
-            save: (self.max_save_stack - s.save_ptr).max(0) + more,
-            input: (self.max_in_stack - rec.base).max(0),
-            param: (self.max_param_stack - rec.param0).max(0),
-            nest: (self.max_nest_stack - s.nest_ptr).max(0),
+            save: n.save.max((self.max_save_stack - s.save_ptr).max(0) + more),
+            input: n.input.max(self.max_in_stack - rec.base),
+            param: n.param.max(self.max_param_stack - rec.param0),
+            nest: n.nest.max(self.max_nest_stack - s.nest_ptr),
         }
     }
 
@@ -7964,14 +8155,15 @@ impl Globals {
     /// (`crate::capacity`), a span's buffer measured by its high mark
     /// instead (`Globals::cap_need_span`).
     fn bm_cap_need(&self, rec: &Rec) -> Option<crate::capacity::Need> {
-        if rec.span.is_some() || rec.call != rec.cs {
+        let n = if rec.span.is_some() || rec.call != rec.cs {
             self.cap_need_span(&rec.cap)
         } else {
             self.cap_need(&rec.cap)
-        }
+        };
+        n.map(|n| n.max(&rec.nest_cap))
     }
 
-    fn bm_abort_taken(&mut self, rec: Rec, why: &str) {
+    fn bm_abort_taken(&mut self, rec: Rec, why: &'static str) {
         ST.with(|s| s.borrow_mut().rec = Some(rec));
         self.bm_rec_on = true;
         self.bm_abort(why);
@@ -8173,6 +8365,7 @@ impl Globals {
             let entry = Entry {
                 peaks: rec.pk_rel.unwrap_or(crate::stackpeak::NO_PEAKS),
                 doomed: false,
+                nested: rec.nested,
                 cap,
                 hash: key_hash(&rec.k1, &rec.ctx, &[], &[]),
                 k2hash,
@@ -8336,7 +8529,10 @@ impl Globals {
                 return;
             };
             let mut diffs = vec![];
-            if e.ops.len() != rec.ops.len() {
+            if e.nested {
+                // (its operations are the replayed calls', §23: only what it
+                // leaves can be compared)
+            } else if e.ops.len() != rec.ops.len() {
                 diffs.push(format!(
                     "operations: recorded {} normal path {}",
                     e.ops.len(),
@@ -8349,7 +8545,8 @@ impl Globals {
                 .into_iter()
                 .flatten()
                 .collect();
-            for (j, (a, b)) in e.ops.iter().zip(&rec.ops).enumerate() {
+            let ops = if e.nested { &[][..] } else { &e.ops[..] };
+            for (j, (a, b)) in ops.iter().zip(&rec.ops).enumerate() {
                 let (a, inner) = match moved.get(&j) {
                     Some(m) => (m, false),
                     None => (a, !rec.moved.is_empty()),
@@ -8385,6 +8582,7 @@ impl Globals {
                     if a.file != b.file
                         || a.toks != b.toks
                         || a.params != b.params
+                        || a.block != b.block
                         || a.copies != b.copies
                     {
                         diffs.push("the span's lines differ".to_string());
@@ -8425,7 +8623,7 @@ impl Globals {
                         }
                         _ => diffs.push("the span's paragraph: one path began one".to_string()),
                     }
-                    if a.pos != b.pos {
+                    if a.pos != b.pos || a.lines != b.lines {
                         diffs.push("the span's source positions differ".to_string());
                     }
                 }
@@ -8524,13 +8722,13 @@ impl Globals {
         // reused: made null on both paths (the convergence test's
         // `temp_head` and `backup_head` rule, iso.rs, for one more head)
         self.bm_null_hold_head();
-        // The page builder's best break so far: a call never moves it (the
-        // recording's end check compares it with its start), so both paths
-        // hold the same pointer; but between the page builder's runs it may
-        // point at a node `iso.rs` does not reach from its roots (it is
-        // compared only where pages ship, where it is dead). Left out of
-        // the comparison, and put back.
-        let bpb = self.best_page_break;
+        // The page builder's best break so far: between the page builder's
+        // runs it may point at a node `iso.rs` does not reach from its roots
+        // (it is compared only where pages ship, where it is dead). Left out
+        // of that comparison, compared by its place on the page, and put
+        // back as the replay left it (a block's nodes are made again).
+        let place = self.bm_break_place();
+        let mut bpb = self.best_page_break;
         self.best_page_break = 0;
         let result = (|| -> Result<usize, String> {
             let n = self.checkpoint()?;
@@ -8549,9 +8747,12 @@ impl Globals {
             pop_used_up(self);
             scratch.put(self);
             self.bm_null_hold_head();
-            self.best_page_break = 0;
-            let r = self
-                .rs_covers(&normal)
+            let same_break = self.bm_break_place() == place;
+            bpb = std::mem::take(&mut self.best_page_break);
+            let r = same_break
+                .then_some(())
+                .ok_or_else(|| "the best page break differs".to_string())
+                .and_then(|()| self.rs_covers(&normal))
                 .and_then(|()| crate::incr::same_state(self, n));
             if r.is_err() && debug() {
                 self.bm_locate_debug(r.as_ref().err().unwrap());
@@ -8607,12 +8808,16 @@ impl Globals {
             return Err(None);
         }
         let name: Vec<i32> = arg.iter().map(|&t| t % 256).collect();
-        let offered = with_config(|c| {
-            c.spans
-                .iter()
-                .any(|s| s.len() == name.len() && s.iter().zip(&name).all(|(&a, &b)| a as i32 == b))
+        let is =
+            |s: &[u8]| s.len() == name.len() && s.iter().zip(&name).all(|(&a, &b)| a as i32 == b);
+        let (named, any) = with_config(|c| {
+            (
+                c.spans.iter().any(|s| is(s)),
+                c.spans.iter().any(|s| s == b"*"),
+            )
         });
-        if !offered {
+        self.host.bm.block_offer = !named && any && !is(b"document") && self.bm_block_place();
+        if !named && !self.host.bm.block_offer {
             return Err(None);
         }
         let Some(env) = self.bm_find_cs(&name) else {
@@ -8748,6 +8953,7 @@ impl Globals {
                     && (sp.end.max_buf.is_some() || sp.end.max_buf0 <= high)
                     // (a paragraph begun on the main vertical list: the
                     // page builder's run there must fire nothing, §19.3)
+                    && self.bm_block_holds(sp.block.as_ref())
                     && sp
                         .graf
                         .as_ref()
@@ -8767,6 +8973,10 @@ impl Globals {
     pub fn flashtex_bm_new_graf(&mut self, k: i32) {
         if k == 2 {
             return self.bm_new_graf_start();
+        }
+        if self.host.bm.block {
+            // (a block's nodes on the page are taken at its end)
+            return;
         }
         let Some(Some((n0, tail0))) = self.bm_with_rec(|r| {
             r.span.as_ref().map(|s| {
@@ -8816,6 +9026,7 @@ impl Globals {
                     spec,
                     spec_words: [sw(0), sw(1), sw(2), sw(3)],
                     pos: self.dl_side_pos(q),
+                    line: self.bm_node_line(q),
                 });
                 q = self.bm_link(q);
             }
@@ -9068,6 +9279,342 @@ impl Globals {
         }
         // (of the paragraph's skips only the first can follow a box)
         !after_box || h - shrink <= goal
+    }
+
+    // -- blocks (§24) --------------------------------------------------------
+
+    /// Whether an environment that begins here can be a block: on the main
+    /// vertical list, on a page with a box on it (nothing is discarded, the
+    /// goal is set), with nothing waiting to go on the page, no insertion
+    /// there, and no output routine at work.
+    fn bm_block_place(&self) -> bool {
+        self.cur_list.mode_field == k::vmode
+            && self.nest_ptr == 0
+            && !self.output_active
+            && self.page_contents == k::box_there
+            && !self.bm_contrib_waits()
+            && self.bm_link(k::page_ins_head) == k::page_ins_head
+            && self.insert_penalties < k::inf_penalty
+            && self.input_stack[(self.input_ptr - 1).max(0) as usize].state_field != TOKEN_LIST
+    }
+
+    /// `\pagegoal`, `\pagetotal`, .., `\pagedepth` (`page_so_far`).
+    fn bm_page_sums(&self) -> [i32; 8] {
+        std::array::from_fn(|i| self.page_so_far[i])
+    }
+
+    fn bm_block_start(&self) -> BlockStart {
+        let file = &self.input_stack[(self.input_ptr - 1).max(0) as usize];
+        let g = self.last_glue;
+        BlockStart {
+            skip: (g != k::max_halfword).then(|| self.bm_glue_fields(g)),
+            kern: self.last_kern,
+            penalty: self.last_penalty,
+            node_type: self.last_node_type,
+            pg: self.cur_list.pg_field,
+            pack: self.ls_pack_tag == file.synctex_tag_field,
+        }
+    }
+
+    /// Whether the page is as a block's entry saw it, and would not end in
+    /// the block (an entry that is none: yes).
+    fn bm_block_holds(&self, b: Option<&Block>) -> bool {
+        b.is_none_or(|b| {
+            self.host.bm.block_offer
+                && b.start == self.bm_block_start()
+                && b.page.is_none_or(|p| p == self.bm_page_sums())
+                && self.bm_block_quiet(&b.items)
+        })
+    }
+
+    /// Whether the page builder, given `items` on the page as it is now,
+    /// would not end it: tex.web §1000-§1007 with the page's own sums. It
+    /// ends a page at a legal breakpoint where the page is past its goal by
+    /// more than it can shrink (`b=awful_bad`), and at a penalty that
+    /// forces a break.
+    fn bm_block_quiet(&self, items: &[PageItem]) -> bool {
+        let p = self.bm_page_sums().map(|x| x as i64);
+        let (goal, mut total, mut shrink, mut depth) = (p[0], p[1], p[6], p[7]);
+        let max_depth = self.page_max_depth as i64;
+        // (`precedes_break(page_tail)`)
+        let mut after_box = self.mem[self.page_tail as usize].hh().b0() < k::math_node;
+        for (i, &x) in items.iter().enumerate() {
+            let breaks = match x {
+                PageItem::Glue(..) => after_box,
+                PageItem::Kern(_) => matches!(items.get(i + 1), Some(PageItem::Glue(..))),
+                PageItem::Penalty(p) if p <= -k::inf_penalty => return false,
+                PageItem::Penalty(p) => p < k::inf_penalty,
+                _ => false,
+            };
+            if breaks && total - goal > shrink {
+                return false;
+            }
+            match x {
+                PageItem::Box(h, d) => {
+                    total += depth + h as i64;
+                    depth = d as i64;
+                }
+                PageItem::Glue(w, s) => {
+                    shrink += s as i64;
+                    total += depth + w as i64;
+                    depth = 0;
+                }
+                PageItem::Kern(w) => {
+                    total += depth + w as i64;
+                    depth = 0;
+                }
+                PageItem::Mark | PageItem::Penalty(_) => {}
+            }
+            if depth > max_depth {
+                total += depth - max_depth;
+                depth = max_depth;
+            }
+            after_box = matches!(x, PageItem::Box(..) | PageItem::Mark);
+        }
+        true
+    }
+
+    /// The page after a block's recording: the same page, still open, with
+    /// the parameters the page builder read at the call.
+    fn bm_block_page_ok(&mut self) -> bool {
+        let params = self.bm_page_params();
+        let now = [self.insert_penalties, self.dead_cycles, self.total_pages];
+        !self.output_active
+            && self.page_contents == k::box_there
+            && self.bm_link(k::page_ins_head) == k::page_ins_head
+            && self.bm_with_rec(|r| {
+                let s = r.span.as_ref()?;
+                Some(s.params0 == params && s.block.as_ref()?.pages == now)
+            }) == Some(Some(true))
+    }
+
+    /// How many nodes of the page `best_page_break` stands after; `None`
+    /// where it is not on it.
+    fn bm_break_place(&self) -> Option<usize> {
+        std::iter::successors(Some(self.bm_link(PAGE_HEAD)), |&p| {
+            Some(self.bm_link(p)).filter(|&q| p != 0 && q != PAGE_HEAD)
+        })
+        .take_while(|&p| p != 0)
+        .position(|p| p == self.best_page_break)
+    }
+
+    /// Node `p` as the page builder reads it.
+    fn bm_page_item(&self, p: i32) -> Result<PageItem, &'static str> {
+        if p >= self.hi_mem_min {
+            return Err("Page");
+        }
+        let int = |i: i32| self.mem[(p + i) as usize].int();
+        Ok(match self.mem[p as usize].hh().b0() {
+            // (width, depth, height)
+            t if t == k::hlist_node || t == k::vlist_node || t == k::rule_node => {
+                PageItem::Box(int(3), int(2))
+            }
+            t if t == k::whatsit_node && !self.bm_snaps(p) => PageItem::Mark,
+            t if t == k::glue_node => {
+                let q = self.mem[(p + 1) as usize].hh().lh();
+                if self.bm_infinite_shrink(q) {
+                    return Err("Page");
+                }
+                PageItem::Glue(
+                    self.mem[(q + 1) as usize].int(),
+                    self.mem[(q + 3) as usize].int(),
+                )
+            }
+            t if t == k::kern_node => PageItem::Kern(int(1)),
+            t if t == k::penalty_node => PageItem::Penalty(int(1)),
+            _ => return Err("Page"),
+        })
+    }
+
+    /// The word that holds node `p`'s SyncTeX line, if it has one.
+    fn bm_sync_line(&self, p: i32) -> Option<i32> {
+        if p >= self.hi_mem_min {
+            return None;
+        }
+        let t = self.mem[p as usize].hh().b0();
+        let size = if t == k::hlist_node || t == k::vlist_node || t == k::unset_node {
+            k::box_node_size
+        } else if t == k::rule_node {
+            k::rule_node_size
+        } else if t == k::glue_node
+            || t == k::kern_node
+            || t == k::math_node
+            || t == k::penalty_node
+        {
+            k::medium_node_size
+        } else {
+            return None;
+        };
+        Some(p + size - 1)
+    }
+
+    /// Node `p`'s SyncTeX line; 0 if it has none.
+    fn bm_node_line(&self, p: i32) -> i32 {
+        (self.bm_sync_line(p)).map_or(0, |w| self.mem[w as usize].int())
+    }
+
+    /// Give the nodes a span's replay rebuilt (in `bm_nodes`'s order) the
+    /// SyncTeX lines the normal path gave them.
+    fn bm_put_lines(&mut self, at: &[i32], lines: &[i32]) {
+        for (&p, &l) in at.iter().zip(lines) {
+            if let Some(w) = self.bm_sync_line(p) {
+                self.mem[w as usize].set_int(l);
+            }
+        }
+    }
+
+    /// What a block's recording left on the main vertical list: the nodes
+    /// after the call's `page_tail`, on the page and then waiting to go
+    /// there.
+    #[allow(clippy::type_complexity)]
+    fn bm_block_take(
+        &mut self,
+        rec: &Rec,
+        copied: &[i32],
+        tag: Option<i32>,
+    ) -> Result<(Option<crate::boxfrag::Frag>, Positions, Vec<i32>, Block), &'static str> {
+        let span = rec.span.as_ref().ok_or("Page")?;
+        let b = span.block.as_ref().ok_or("Page")?;
+        let first = self.bm_link(b.page_tail);
+        let waiting = self.bm_link(CONTRIB_HEAD);
+        let mut items = vec![];
+        let (mut q, mut last) = (first, b.page_tail);
+        while q != 0 {
+            items.push(self.bm_page_item(q)?);
+            last = q;
+            q = self.bm_link(q);
+        }
+        // (a kern the page builder took only because something followed it:
+        // a replay's run would leave it waiting)
+        let kern = waiting != 0 && matches!(items.last(), Some(PageItem::Kern(_)));
+        if last != self.page_tail || kern {
+            return Err("Page");
+        }
+        let block = Block {
+            start: b.start,
+            page: b.page_read.then_some(b.page0),
+            items,
+            pg: self.cur_list.pg_field,
+            pack: self.ls_pack_tag
+                == if self.input_ptr == span.f {
+                    self.cur_input.synctex_tag_field
+                } else {
+                    self.input_stack[span.f as usize].synctex_tag_field
+                },
+        };
+        if first == 0 && waiting == 0 {
+            return Ok((None, vec![], vec![], block));
+        }
+        // (one list while it is taken; and `last_glue`'s own reference,
+        // which the page builder makes again, is not another list's)
+        self.mem[last as usize].set_hh_rh(waiting);
+        let glue = Some(self.last_glue).filter(|&g| g != k::max_halfword);
+        if let Some(g) = glue {
+            let n = self.bm_link(g) - 1;
+            self.mem[g as usize].set_hh_rh(n);
+        }
+        let list = if first != 0 { first } else { waiting };
+        let frag = self.frag_take_span(list, 0, &[], copied, &rec.new_objs, tag);
+        let mut at = vec![];
+        self.bm_nodes(list, copied, &mut at);
+        if let Some(g) = glue {
+            let n = self.bm_link(g) + 1;
+            self.mem[g as usize].set_hh_rh(n);
+        }
+        self.mem[last as usize].set_hh_rh(0);
+        let lines = at.iter().map(|&p| self.bm_node_line(p)).collect();
+        let pos = if crate::displaylist::enabled() {
+            at.iter().map(|&p| self.dl_side_pos(p)).collect()
+        } else {
+            vec![]
+        };
+        Ok((Some(frag?), pos, lines, block))
+    }
+
+    /// A block's replay, its nodes appended to the contribution list: the
+    /// page builder takes those it took on the normal path, in one run
+    /// (it keeps nothing between runs but the page's own state).
+    fn bm_block_page(&mut self, b: &Block) {
+        self.cur_list.pg_field = b.pg;
+        if b.pack {
+            self.ls_pack_tag = self.cur_input.synctex_tag_field;
+        }
+        if b.items.is_empty() {
+            return;
+        }
+        let mut last = CONTRIB_HEAD;
+        for _ in &b.items {
+            last = self.bm_link(last);
+        }
+        let (rest, tail) = (self.bm_link(last), self.cur_list.tail_field);
+        self.mem[last as usize].set_hh_rh(0);
+        self.cur_list.tail_field = last;
+        self.build_page();
+        assert!(
+            self.page_tail == last && self.bm_link(CONTRIB_HEAD) == 0 && !self.output_active,
+            "boxmemo: a replayed block's page is not the normal path's"
+        );
+        if rest != 0 {
+            self.mem[CONTRIB_HEAD as usize].set_hh_rh(rest);
+            self.cur_list.tail_field = tail;
+        }
+    }
+
+    /// Whether a block that found no entry is offered with the text it had
+    /// at its last offer: the environment being edited is not recorded at
+    /// every key, only one that stays as it is.
+    fn bm_block_settled(&mut self, cs: i32, place: u64) -> bool {
+        let Some(text) = self.bm_block_text() else {
+            return false;
+        };
+        ST.with(|s| {
+            let mut s = s.borrow_mut();
+            // (`bm_span_fruitful` tells one text from another by it)
+            s.span_lines = Some(text);
+            if s.fruit.len() >= FRUITLESS_PLACES && !s.fruit.contains_key(&(cs, place)) {
+                s.fruit.clear();
+            }
+            let f = s.fruit.entry((cs, place)).or_default();
+            f.text.replace(text) == Some(text)
+        })
+    }
+
+    /// A hash of the block's lines, from its `\begin` to the first
+    /// `\end` of the same name; `None` if there is none within
+    /// [`MAX_BLOCK_LINES`].
+    fn bm_block_text(&mut self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let fl = self.input_stack[(self.input_ptr - 1) as usize];
+        let mut arg = vec![];
+        if !self.bm_tokens(self.param_stack[(self.param_ptr - 1) as usize], &mut arg) {
+            return None;
+        }
+        let end: Vec<u8> = (b"\\end{".iter().copied())
+            .chain(arg.iter().map(|&t| (t % 256) as u8))
+            .chain([b'}'])
+            .collect();
+        let ends = |l: &[u8]| l.windows(end.len()).any(|w| w == end);
+        let line: Vec<u8> = (fl.loc_field..=fl.limit_field)
+            .map(|j| self.buffer[j as usize] as u8)
+            .collect();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        line.hash(&mut h);
+        if ends(&line) {
+            return Some(h.finish());
+        }
+        let file = &mut self.input_file[(fl.index_field - 1) as usize];
+        let mut n = 32;
+        loop {
+            let next = file.peek_lines(n)?;
+            if let Some(i) = next.iter().position(|(l, _)| ends(l)) {
+                next[..=i].hash(&mut h);
+                return Some(h.finish());
+            }
+            if next.len() < n || n >= MAX_BLOCK_LINES {
+                return None;
+            }
+            n *= 4;
+        }
     }
 
     /// Whatsit `p` is a snap node (pdfTeX's `\\pdfsnapy`, `\\pdfsnapycomp`).
@@ -9514,10 +10061,211 @@ impl Globals {
         (!read && e.rs.carries(n, was, now)).then_some((n, now - was))
     }
 
+    // -- replays inside a recording (§23) ------------------------------------
+
+    /// Whether entry `i` of `cs`, whose key holds, can be replayed inside
+    /// the recording in progress: everything it reads and does is something
+    /// the recording's observers can be told ([`Self::bm_nest`]). Not one
+    /// that copied a foreign box or changed its dimensions; and a span that
+    /// reads a file's lines only from the file level the recording, a span
+    /// too, reads itself.
+    fn bm_nests(&self, cs: i32, i: usize) -> bool {
+        let level = self.input_ptr - 1;
+        ST.with(|s| {
+            let s = s.borrow();
+            let e = &s.store[&cs][i];
+            let own_file = s
+                .rec
+                .as_ref()
+                .and_then(|r| r.span.as_ref())
+                .is_some_and(|o| o.f == level && o.toks.is_none());
+            e.kc.is_empty()
+                && e.span.as_ref().is_none_or(|p| {
+                    // (a paragraph begun on the main vertical list is
+                    // noted where `new_graf` begins it, or a block's)
+                    p.copies.is_empty()
+                        && (p.toks.is_some() || own_file)
+                        && (p.graf.is_none() || self.nest_ptr != 0 || self.host.bm.block)
+                })
+                && !e.fast.iter().any(|o| matches!(o, Op::BoxDim { .. }))
+        })
+    }
+
+    /// Replay entry `i` of `cs` inside the recording in progress (§23), at
+    /// the call `macro_call` just fed (its body's scanner status `scanner`).
+    /// The recording is told what the call would have read (its key), and
+    /// its observers see the replay's assignments, groups and boxes as they
+    /// would the call's. A recording given up on the way is given up once
+    /// the replay is done: that puts an entry in the store.
+    fn bm_nest(&mut self, cs: i32, i: usize, scanner: i32, ign: bool) {
+        let peaks = ST.with(|s| s.borrow().store[&cs][i].peaks);
+        if self.peaks_overflow(self.stack_levels(), peaks) {
+            return;
+        }
+        crate::capacity::note_replay();
+        self.host.bm.nesting = true;
+        self.bm_nest_reads(cs, i);
+        if ign && ST.with(|s| s.borrow().store[&cs][i].commanded) {
+            self.bm_ign_stop = true;
+        }
+        let trailer = self.bm_replay(cs, i, None);
+        self.host.bm.nesting = false;
+        if let Some(why) = self.host.bm.nest_why.take() {
+            self.bm_rec_on = true;
+            self.bm_abort(why);
+        }
+        // (the call was the last thing in the recorded body: the recording
+        // ends here, as `flashtex_bm_popped` ends it on the normal path)
+        let over = self
+            .bm_with_rec(|r| match &r.span {
+                Some(s) => (s.f, r.start.cur_level),
+                None => (r.base - 1, r.start.cur_level),
+            })
+            .is_some_and(|(f, level)| self.input_ptr <= f && self.cur_level == level);
+        if over && self.bm_rec_on {
+            let save = self.scanner_status;
+            self.scanner_status = scanner;
+            self.bm_finish(trailer);
+            self.scanner_status = save;
+        }
+        if let Some(t) = trailer {
+            self.cur_tok = t;
+            self.back_input();
+        }
+    }
+
+    /// Tell the recording what entry `i` of `cs` reads: each part of its key
+    /// is an input of the recording too, unless the recording made it.
+    fn bm_nest_reads(&mut self, cs: i32, i: usize) {
+        struct Key {
+            k3: Vec<(i32, Meaning)>,
+            kr: Vec<RegId>,
+            absent: Vec<Absent>,
+            boxes: Vec<(i32, i32)>,
+            names: Vec<i32>,
+            built_page: bool,
+        }
+        let (depth, input) = (self.cur_level, self.input_ptr);
+        let (save, param, nest) = (self.save_ptr, self.param_ptr, self.nest_ptr);
+        let at = self.input_stack[(input - 1) as usize].index_field;
+        let at = match self.input_file.get_mut((at - 1).max(0) as usize) {
+            Some(f) if self.input_stack[(input - 1) as usize].state_field != TOKEN_LIST => {
+                f.read_offset()
+            }
+            _ => None,
+        };
+        let key = ST.with(|s| {
+            let mut s = s.borrow_mut();
+            let s = &mut *s;
+            let e = &s.store[&cs][i];
+            let r = s.rec.as_mut()?;
+            r.nested = true;
+            r.commanded |= e.commanded;
+            r.line_read |= e.line.is_some();
+            r.job_read |= e.job.is_some();
+            r.group_read |= e.group.is_some();
+            r.packed |= e.last_badness.is_some();
+            r.ends_graf |= e.ends_graf;
+            r.mag_set = r.mag_set.or(e.mag_set);
+            for o in &e.obj_refs {
+                if !r.obj_refs.contains(o) {
+                    r.obj_refs.push(o.clone());
+                }
+            }
+            if e.room.level >= 0 {
+                r.peak_level = r.peak_level.max(depth - r.start.cur_level + e.room.level);
+            }
+            let n = &mut r.nest_room;
+            n.save = n.save.max(save - r.start.save_ptr + e.room.save);
+            n.input = n.input.max(input - r.base + e.room.input);
+            n.param = n.param.max(param - r.param0 + e.room.param);
+            n.nest = n.nest.max(nest - r.start.nest_ptr + e.room.nest);
+            r.nest_cap = r.nest_cap.max(&self.cap_since(&r.cap, &e.cap));
+            // (the lines a span reads of the recording's own file level)
+            if let (Some(o), Some(p)) = (r.span.as_mut(), e.span.as_ref()) {
+                if p.toks.is_none() {
+                    let by = at? - o.at;
+                    let lines = p.file.lines.iter().map(|(l, x)| (l.clone(), by + x));
+                    o.file.lines.extend(lines);
+                }
+            }
+            Some(Key {
+                k3: e.k3.clone(),
+                kr: e.kr.iter().map(|r| r.0).collect(),
+                absent: e.absent.clone(),
+                // (each as the call used it: void, measured, moved out)
+                boxes: (e.voids.iter().map(|&n| (n, 0)))
+                    .chain(e.kb.iter().map(|b| (b.0, 1)))
+                    .chain(e.holes.iter().map(|b| (b.0, 3)))
+                    .collect(),
+                names: e.names.iter().map(|n| n.0).collect(),
+                built_page: e.contrib.is_some(),
+            })
+        });
+        let Some(key) = key else {
+            return self.bm_abort("SpanFile");
+        };
+        for (p, m) in key.k3 {
+            match m {
+                Meaning::Name(name) => {
+                    self.bm_with_rec(|r| {
+                        if !r.created.contains(&p) && r.k3_names.insert(p) {
+                            r.k3.push((p, Meaning::Name(name)));
+                        }
+                    });
+                }
+                Meaning::Token => self.bm_note_cs(p, true),
+                Meaning::AnyMacro => self.bm_note_any_macro(p),
+                _ => self.bm_note_cs(p, false),
+            }
+        }
+        for r in key.kr {
+            self.bm_note_reg(r);
+        }
+        self.bm_with_rec(|r| {
+            for a in key.absent {
+                if !r.absent.iter().any(|n| n.name == a.name) {
+                    r.absent.push(a);
+                }
+            }
+        });
+        for p in key.names {
+            self.flashtex_bm_print_cs(p);
+        }
+        for (n, k) in key.boxes {
+            self.flashtex_bm_box(n);
+            if k != 0 {
+                self.flashtex_bm_box_use(n, k);
+            }
+        }
+        if key.built_page {
+            self.flashtex_bm_build_page();
+        }
+    }
+
+    /// The operation being replayed inside a recording assigns `v`: what the
+    /// observer of its assignment logs ([`Self::bm_val`]), and the control
+    /// sequence a `\let` copies. (Two names that share a list are logged
+    /// with a list each: a difference in memory only.)
+    fn bm_nest_val(&mut self, v: &Val) {
+        self.cur_cs = match v {
+            Val::LetCs(p) => *p,
+            _ => 0,
+        };
+        self.host.bm.nest_val = match v {
+            Val::Shared(_, l) => Some(Val::FreshList(l.clone())),
+            Val::Box(_) => None,
+            v => Some(v.clone()),
+        };
+    }
+
     /// Replay entry `i` of `cs`, its counters `moved`; its trailer token, if any, for the caller
     /// to back up (`main_control` then runs it).
     fn bm_replay(&mut self, cs: i32, i: usize, mut moved: Option<Moved>) -> Option<i32> {
         let t0 = std::time::Instant::now();
+        // (inside a recording, whose observers see what the replay does: §23)
+        let nesting = self.host.bm.nesting;
+        let cur_cs = self.cur_cs;
         // Take the entry's operations (an entry is never replayed inside
         // itself: a replay runs no recorded hook).
         let marked_same = ST.with(|s| {
@@ -9578,6 +10326,9 @@ impl Globals {
                 Op::Def { p, t, v, kind } => {
                     let (lt, e) = self.bm_value(v);
                     let t = lt.unwrap_or(*t);
+                    if nesting {
+                        self.bm_nest_val(v);
+                    }
                     match kind {
                         0 => self.eq_define(*p, t, e),
                         1 => self.eq_word_define(*p, e),
@@ -9599,6 +10350,9 @@ impl Globals {
                     self.find_sa_element(*t, *n, true);
                     let q = self.cur_ptr;
                     let (_, e) = self.bm_value(v);
+                    if nesting {
+                        self.bm_nest_val(v);
+                    }
                     match kind {
                         0 => self.sa_def(q, e),
                         1 => self.sa_w_def(q, e),
@@ -9615,6 +10369,10 @@ impl Globals {
                     }
                 }
             }
+        }
+        if nesting {
+            self.host.bm.nest_val = None;
+            self.cur_cs = cur_cs;
         }
         if let Some(b) = last_badness {
             self.last_badness = b;
@@ -9656,6 +10414,8 @@ impl Globals {
                 sp.pos.clone(),
                 sp.copies.clone(),
                 sp.toks.as_ref().map(Vec::len),
+                sp.block.clone(),
+                sp.lines.clone(),
             ))
         });
         let dl = crate::displaylist::enabled();
@@ -9678,6 +10438,9 @@ impl Globals {
         let mut objs = vec![];
         if let Some((_, _, _, n, last)) = &draw {
             objs = (0..*n).map(|_| self.pdf_new_objnum()).collect();
+            if nesting {
+                self.bm_with_rec(|r| r.new_objs.extend(&objs));
+            }
             if let Some(l) = last {
                 self.pdf_last_link = objs[*l];
             }
@@ -9698,11 +10461,12 @@ impl Globals {
                 self.cur_list.tail_field = last;
             }
             self.cur_list.aux_field = crate::generated::types::memory_word(*aux);
-            if let Some((_, _, _, pos, _, _)) = &span {
+            if let Some((_, _, _, pos, _, _, _, lines)) = &span {
+                let mut at = vec![];
+                let skip: Vec<i32> = nodes.iter().chain(&copies).copied().collect();
+                self.bm_nodes(first, &skip, &mut at);
+                self.bm_put_lines(&at, lines);
                 if dl && !pos.is_empty() {
-                    let mut at = vec![];
-                    let skip: Vec<i32> = nodes.iter().chain(&copies).copied().collect();
-                    self.bm_nodes(first, &skip, &mut at);
                     self.bm_put_positions(&at, pos);
                 }
             }
@@ -9717,7 +10481,12 @@ impl Globals {
                 self.cur_list.aux_field = crate::generated::types::memory_word(*aux);
             }
         }
-        if let (Some((holes, None, _, _, _)), Some((_, _, Some(g), pos, _, _))) = (&draw, &span) {
+        if let Some((_, _, _, _, _, _, Some(b), _)) = &span {
+            self.bm_block_page(b);
+        }
+        if let (Some((holes, None, _, _, _)), Some((_, _, Some(g), pos, _, _, _, lines))) =
+            (&draw, &span)
+        {
             // §19.3: the paragraph skip on the box's list, then the
             // paragraph `new_graf` began, its list with the holes
             let mut nodes = vec![];
@@ -9731,6 +10500,9 @@ impl Globals {
             // `push_nest`, the paragraph's level; and on the main vertical
             // list the page builder, which reads only what the key and the
             // recording's checks hold, §19.3)
+            if nesting {
+                self.bm_new_graf_start();
+            }
             self.cur_list.pg_field = 0;
             let (first, last) = self.frag_make(&g.outer, &[], &objs);
             if first != 0 {
@@ -9739,15 +10511,13 @@ impl Globals {
                 self.cur_list.tail_field = last;
             }
             // (the skips' positions now: the page builder may free them)
-            let n_outer = if dl && !pos.is_empty() {
-                let mut at = vec![];
-                self.bm_nodes(first, &[], &mut at);
-                let n = at.len().min(pos.len());
-                self.bm_put_positions(&at[..n], &pos[..n]);
-                n
-            } else {
-                0
-            };
+            let mut at = vec![];
+            self.bm_nodes(first, &[], &mut at);
+            let n_outer = at.len().min(lines.len());
+            self.bm_put_lines(&at[..n_outer], &lines[..n_outer]);
+            if dl && !pos.is_empty() {
+                self.bm_put_positions(&at[..n_outer], &pos[..n_outer]);
+            }
             self.push_nest();
             self.cur_list.mode_field = k::hmode;
             self.cur_list.aux_field = crate::generated::types::memory_word(g.aux);
@@ -9763,14 +10533,15 @@ impl Globals {
                 self.mem[head as usize].set_hh_rh(ifirst);
                 self.cur_list.tail_field = ilast;
             }
+            let mut at = vec![head];
+            let skip: Vec<i32> = nodes.iter().chain(&copies).copied().collect();
+            self.bm_nodes(ifirst, &skip, &mut at);
+            self.bm_put_lines(&at, &lines[n_outer..]);
             if dl && !pos.is_empty() {
-                let mut at = vec![head];
-                let skip: Vec<i32> = nodes.iter().chain(&copies).copied().collect();
-                self.bm_nodes(ifirst, &skip, &mut at);
                 self.bm_put_positions(&at, &pos[n_outer..]);
             }
         }
-        if let Some((n, end, _, _, _, toks)) = &span {
+        if let Some((n, end, _, _, _, toks, _, _)) = &span {
             // (the line-shift journal's entries, as the normal path made
             // them: reads of the file level's lines, whose first is `line`
             // now, the key's)
@@ -9802,6 +10573,7 @@ impl Globals {
                 span = e.span.is_some();
             }
             s.stats.hits += 1;
+            s.stats.nested_hits += u64::from(nesting);
             s.stats.moved += u64::from(moved.is_some());
             s.stats.span_hits += u64::from(span);
             s.stats.replayed_ops += n;

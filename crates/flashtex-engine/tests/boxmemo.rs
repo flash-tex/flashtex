@@ -152,7 +152,7 @@ fn check_in(d: &Path, tag: &str, files: &[(&str, &str)], spans: &str) -> (String
     );
     assert_eq!(
         stat(&verify.stats, "verified"),
-        stat(&on.stats, "hits"),
+        stat(&on.stats, "hits") - stat(&on.stats, "nested_hits"),
         "{tag}: {}\n{}",
         verify.stats,
         on.stats
@@ -4339,4 +4339,143 @@ fn a_box_copied_to_itself_is_what_its_copy_is() {
          \\measure\\measure\\try{5}\\try{255}\\try{300}\\try{30000}\\measure\\end\n",
     );
     assert!(stat(&s, "hits") >= 1, "{s}");
+}
+
+/// A block (BOX-MEMO.md §24): an environment between two paragraphs, with
+/// what LaTeX's lists and theorems do around theirs.
+const BLOCK: &str = "\\begin{thm}\\w\\w\\hbox{\\w}\\w\\hfil\\penalty-10000 \\w\n\
+    \\special{s}\\global\\advance\\n by 1 \\def\\x{y}\n\
+    \n\
+    \\noindent\\setbox2\\hbox{\\vrule height 9pt depth 3pt width 1pt}\\copy2 \\w\\g\\w\\w\\w\\w\\w\\par\\kern1pt\\penalty10000 \\vskip2pt\n\
+    \\end{thm}\n";
+
+/// `\block` reads it once; `thm` puts back a skip before it, sets
+/// `\everypar` and a flag for the next paragraph, and reads the page.
+const BLOCK_PRELUDE: &str =
+    "\\def\\w{\\vrule width23pt height7pt\\hskip3pt plus2pt\\relax}\\def\\g{\\vrule width9pt height4pt depth2pt\\hskip3pt\\relax}\n\
+     \\hsize=120pt \\parindent=10pt \\baselineskip=12pt \\lineskip=1pt\n\
+     \\parskip=1pt plus 1pt \\maxdepth=2pt \\topskip=10pt \\tolerance=10000 \\hbadness=10000\n\
+     \\output={\\message{[page \\the\\pagetotal]}\\showbox255 \\shipout\\box255}\n\
+     \\def\\aftertrue{\\let\\ifafter\\iftrue}\\def\\afterfalse{\\let\\ifafter\\iffalse}\\afterfalse\n\
+     \\def\\thm{\\par\\ifdim\\lastskip<5pt \\vskip-\\lastskip\\vskip5pt minus1pt \\fi\\penalty-51 \\parindent=0pt }\n\
+     \\def\\endthm{\\par\\ifdim\\lastskip>0pt \\vskip-\\lastskip \\fi\\penalty-50 \\vskip4pt plus1pt \\prevdepth=1pt\n\
+       \\global\\aftertrue\\global\\everypar{\\setbox0\\lastbox\\global\\afterfalse\\global\\everypar{}}}\n\
+     \\def\\block{\\n=0 \\input p \\message{[\\the\\n|\\the\\lastskip|\\the\\lastpenalty|\\the\\prevdepth|\\ifafter y\\else n\\fi]}}\n";
+
+fn check_block(tag: &str, block: &str, setup: &str, calls: &str) -> String {
+    check_files(
+        tag,
+        &[
+            ("p.tex", block),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    BLOCK_PRELUDE,
+                    setup,
+                    "\n",
+                    calls,
+                    "\\par\\showlists\\vfill\\penalty-10000 \\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic,*",
+    )
+}
+
+#[test]
+fn blocks_replay_between_paragraphs() {
+    // the page's glue, \prevdepth, \everypar and the flags the block leaves
+    // for the next paragraph, a paragraph or another block after it
+    let s = check_block(
+        "block",
+        BLOCK,
+        "\\vsize=400pt",
+        "\\w\\par\\block \\w\\par\\block \\w\\par\\block \\w\\par\\block \\w\\par\\block\\block\\block\\block \\w\\par\n",
+    );
+    assert!(stat(&s, "hits") >= 3, "{s}");
+}
+
+#[test]
+fn blocks_after_another_skip_or_depth_are_other_calls() {
+    let s = check_block(
+        "block-before",
+        BLOCK,
+        "\\vsize=900pt \\long\\def\\four#1{#1\\block#1\\block#1\\block#1\\block}",
+        "\\w\\par\\four{\\w\\par}\\four{\\w\\par\\vskip3pt\\par}\\four{\\w\\par\\vskip7pt\\penalty4 }\\four{\\g\\par\\kern2pt\\penalty0 }\\four{\\w\\par\\prevdepth=-1000pt }\n",
+    );
+    assert!(stat(&s, "hits") >= 5, "{s}");
+}
+
+#[test]
+fn blocks_where_the_page_ends() {
+    // pages a few blocks long: replayed where the page goes on after them,
+    // read normally where it ends in them, and its sums the normal ones
+    for v in ["95pt", "110pt", "131pt", "150pt"] {
+        let s = check_block(
+            &format!("block-page-{v}"),
+            BLOCK,
+            &format!("\\vsize={v}"),
+            &"\\w\\par\\block \\w\\w\\w\\w\\w\\w\\w\\w\\w\\par\\block ".repeat(12),
+        );
+        assert!(stat(&s, "hits") >= 1, "{s}");
+    }
+}
+
+#[test]
+fn blocks_that_read_the_page_are_for_that_page() {
+    let s = check_block(
+        "block-reads-page",
+        "\\begin{thm}\\w\\par\\ifdim\\pagetotal>60pt \\vskip9pt \\fi \\w\\par\n\\end{thm}\n",
+        "\\vsize=300pt",
+        &"\\w\\par\\block ".repeat(12),
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
+fn blocks_replay_the_calls_in_them_while_they_are_recorded() {
+    // a picture and a measured call, seen before the block, are replayed
+    // inside the block's recording: the block's entry reads and leaves what
+    // they do
+    let inner = "\\measure{\\vrule width 1pt\\global\\advance\\n1 \\def\\x{y}}";
+    let s = check_block(
+        "block-nested",
+        &format!(
+            "\\begin{{thm}}\\w{inner}\\w \\begin{{pic}}\\vrule width 3pt height 2pt\\kern2pt\n\
+             \\vrule height 5pt width 1pt\\global\\advance\\n by 1 \\def\\x{{y}}\n\\end{{pic}}\n\
+             \\w{inner}\\par\n\\end{{thm}}\n"
+        ),
+        "\\vsize=900pt \\def\\measure#1{\\begingroup\\setbox2\\hbox{#1}\\dimen0=\\wd2 \\box2 \\endgroup}\\def\\q{1}",
+        "\\w\\par\\block \\w\\par\\block \\w\\par\\block \\w\\par\\block\n\
+         \\def\\q{2}\\w\\par\\block \\message{\\meaning\\x}\\w\\par\\block \\w\\par\\block\\block\\block\n",
+    );
+    assert!(stat(&s, "hits") >= 6, "{s}");
+}
+
+#[test]
+fn blocks_with_an_error_or_a_warning_are_read_normally() {
+    for (tag, b) in [
+        ("error", "\\begin{thm}\\w\\undefinedcs\\par\n\\end{thm}\n"),
+        (
+            "overfull",
+            "\\begin{thm}\\hbadness=0 \\hbox to 1pt{\\vrule width 9pt}\\par\n\\end{thm}\n",
+        ),
+        ("mark", "\\begin{thm}\\w\\mark{m}\\par\n\\end{thm}\n"),
+        (
+            "insert",
+            "\\begin{thm}\\w\\insert7{\\hbox{y}}\\par\n\\end{thm}\n",
+        ),
+        ("open", "\\begin{thm}\\w\\par\n\\end{thm}\\noindent\n"),
+    ] {
+        let s = check_block(
+            &format!("block-{tag}"),
+            b,
+            "\\vsize=300pt",
+            &"\\w\\par\\block ".repeat(6),
+        );
+        let hits = if tag == "open" { 6 } else { 0 };
+        assert!(stat(&s, "hits") <= hits, "{tag}: {s}");
+    }
 }
