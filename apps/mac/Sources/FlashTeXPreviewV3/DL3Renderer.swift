@@ -1357,7 +1357,7 @@ public enum DL3Renderer {
                             place = ctx.ctm.concatenating(base.inverted())
                             ctx.concatenate(place.inverted())
                         }
-                        island = form.placed(place, prefix: prefix, alphas: alphas)
+                        island = form.placed(place, prefix: prefix, alphas: alphas, page: pageSize)
                     } else if !prefix.isEmpty || alphas != nil {
                         island = DL3PageIsland.page(pdfPage, key: img.key, prefix: prefix, alphas: alphas)
                     }
