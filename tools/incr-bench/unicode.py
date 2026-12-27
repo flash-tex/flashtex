@@ -40,12 +40,12 @@ directory by a second host whose runs are processes of their own
 (`FLASHTEX_UNICODE_INPROCESS=0`, no spares): every file the compiles leave
 in the output directory (PDF, log, aux, toc, ...) byte for byte, and every
 frame the host sent but `STARTED` and `DONE`'s timings (fonts, images,
-forms, pages, diagnostics), in order. Both hosts pin the clock
+forms, pages, diagnostics), in order, each source span as the file and
+line it names (a resident engine may number them otherwise). Both hosts pin the clock
 (`FLASHTEX_PIN_CLOCK`). As the app lays a project out, the sources are in
 `DIR/src` and the output in `DIR/out`; the reference's DIR is another of
 the same length, and its path is read as the measured one's in what it
-wrote (the logs name it). The source map (`SOURCES` frames) is also
-compared on its own (`source-map`). A mismatch's files go to BASE/mm/.
+wrote (the logs name it). A mismatch's files go to BASE/mm/.
 
 `--callgrind DIR` (Linux, where `proc_pid_rusage` is not; GitHub's runners
 cannot count with `perf`): the measured host runs under valgrind's
@@ -459,14 +459,80 @@ def as_work(b):
     return b.replace(REF_ROOT, WORK_ROOT)
 
 
+# the length of each ITEMS opcode's operands (crates/display-list-v3's page.rs), where it is fixed
+OPERANDS = {0x01: 14, 0x02: 17, 0x03: 4, 0x04: 4, 0x05: 8, 0x06: 8, 0x07: 0, 0x08: 0, 0x0B: 4, 0x0C: 4,
+            0x0D: 1, 0x0E: 4, 0x11: 8, 0x12: 8, 0x15: 8}
+SPAN = 0x0C
+ITEMS, LINKS = 3, 4
+
+
+def u32(b, at):
+    return struct.unpack_from('<I', b, at)[0]
+
+
+def span_places(b):
+    """Where a PAGE or FORM frame's body holds a span number: its SPAN items' and its links'."""
+    at = 124
+    for _ in range(u32(b, 120)):
+        kind, n = struct.unpack_from('<II', b, at)
+        at += 8
+        end = at + n
+        if kind == ITEMS:
+            p = at
+            while p < end:
+                op = b[p]
+                p += 1
+                if op == SPAN:
+                    yield p
+                if op in OPERANDS:
+                    p += OPERANDS[op]
+                elif op in (0x09, 0x0A):
+                    p += 1 + 8 * b[p]
+                elif op in (0x0F, 0x10):
+                    p += 5 + 8 * b[p + 4]
+                elif op in (0x13, 0x17):
+                    p += 28 + 8 * struct.unpack_from('<H', b, p + 18)[0]
+                elif op == 0x14:
+                    p += 8 + u32(b, p + 4)
+                elif op == 0x16:
+                    n1 = u32(b, p)
+                    n2 = u32(b, p + 4 + n1)
+                    p += 9 + n1 + n2 + 8 * b[p + 8 + n1 + n2]
+                else:
+                    raise ValueError('item opcode 0x%02x' % op)
+        elif kind == LINKS:
+            p = at + 4
+            for _ in range(u32(b, at)):
+                yield p + 16
+                p += 21
+                p += 4 + u32(b, p)
+                p += 4 + u32(b, p)
+        at = end
+
+
 def comparable(frames, fix=lambda b: b):
     """The frames a from-scratch compile must send alike: all but STARTED
-    (pid, argv) and TOOL; DIAGNOSTIC without its id."""
+    (pid, argv) and TOOL; DIAGNOSTIC without its id; a page's or form's
+    spans as the files and lines they name (SOURCES), which a resident
+    engine may number otherwise."""
     out = []
+    files, spans = {}, {0: ('', 0)}
     for k, b in frames:
         if k in (STARTED, TOOL):
             continue
         b = fix(b)
+        if k == SOURCES:
+            j = json.loads(b)
+            files.update(j.get('files', []))
+            spans.update((s[0], (files[s[1]], s[2])) for s in j.get('spans', []))
+            continue
+        if k in (PAGE, FORM):
+            b = bytearray(b)
+            for at in span_places(b):
+                name, line = spans[u32(b, at)]
+                named = hashlib.sha256(('%s:%d' % (name, line)).encode()).digest()
+                b[at:at + 4] = named[:4]
+            b = bytes(b)
         if k == DIAG:
             j = json.loads(b)
             j.pop('id', None)
@@ -746,12 +812,6 @@ def main():
                     for side, snap in (('got', got), ('ref', want)):
                         if name in snap:
                             open(os.path.join(base, 'mm', '%s.%s.%s' % (safe, side, name.replace('/', '_'))), 'wb').write(snap[name])
-            # the source map on its own (each page's spans and columns are
-            # in its PAGE frame; the files and lines in the SOURCES before)
-            src = [b for k, b in comparable(frames) if k == SOURCES]
-            rsrc = [b for k, b in comparable(rframes, as_work) if k == SOURCES]
-            if src != rsrc:
-                bad.append('source-map')
             if comparable(frames) != comparable(rframes, as_work):
                 bad.append('display-list')
             if done_fields(d) != done_fields(rd):
