@@ -610,7 +610,7 @@ final class ProjectDocuments {
 
     /// Text a document contributes to discovery: the open buffer, else the
     /// rooted disk file. Nil when the text is not available.
-    nonisolated private static func discoveryText(for path: String, _ inputs: DiscoveryInputs) -> String? {
+    nonisolated static func discoveryText(for path: String, _ inputs: DiscoveryInputs) -> String? {
         if let text = inputs.texts[path] { return text }
         guard let root = inputs.root, case .file(let url) = Self.rootedFile(path, under: root),
               let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
