@@ -356,7 +356,7 @@ struct Ser<'a> {
     /// its own nodes carry: a node with another (of a box it did not make,
     /// taken apart) is refused
     copies: &'a [i32],
-    tag: Option<i32>,
+    tag: Option<&'a [i32]>,
     bad_tag: bool,
     /// the objects the call made, in order (`Ref::NewObj`)
     new_objs: &'a [i32],
@@ -526,7 +526,7 @@ impl Ser<'_> {
         if synctex
             && self
                 .tag
-                .is_some_and(|t| self.g.mem[(p + copy) as usize].int() != t)
+                .is_some_and(|t| !t.contains(&self.g.mem[(p + copy) as usize].int()))
         {
             self.bad_tag = true;
         }
@@ -738,7 +738,8 @@ impl Globals {
 
     /// [`Globals::frag_take`] for a span (§19.6): `copies` are the copies
     /// of foreign boxes it made, each kept as `Node::Copy`, and `tag` the
-    /// SyncTeX tag every other node it made carries.
+    /// SyncTeX tags every other node may carry: its own, and those of the
+    /// foreign boxes whose lists it copied.
     pub(crate) fn frag_take_span(
         &self,
         first: i32,
@@ -746,7 +747,7 @@ impl Globals {
         holes: &[i32],
         copies: &[i32],
         new_objs: &[i32],
-        tag: Option<i32>,
+        tag: Option<&[i32]>,
     ) -> Result<Frag, &'static str> {
         self.frag_take_with(first, stop, holes, copies, new_objs, tag, false)
     }
@@ -760,7 +761,7 @@ impl Globals {
         stop: i32,
         foreign: &[i32],
         new_objs: &[i32],
-        tag: Option<i32>,
+        tag: Option<&[i32]>,
     ) -> Result<Frag, &'static str> {
         self.frag_take_with(first, stop, foreign, &[], new_objs, tag, true)
     }
@@ -773,7 +774,7 @@ impl Globals {
         holes: &[i32],
         copies: &[i32],
         new_objs: &[i32],
-        tag: Option<i32>,
+        tag: Option<&[i32]>,
         none_of: bool,
     ) -> Result<Frag, &'static str> {
         let mut s = Ser {

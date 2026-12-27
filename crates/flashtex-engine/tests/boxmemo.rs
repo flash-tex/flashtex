@@ -4455,6 +4455,22 @@ fn blocks_replay_the_calls_in_them_while_they_are_recorded() {
 }
 
 #[test]
+fn blocks_copy_a_foreign_boxs_list_and_take_back_a_skip() {
+    // LaTeX's `\\strut` (`\\unhcopy` of a box made elsewhere, in another
+    // file: its nodes keep that file's SyncTeX tag) and `\\unskip` of the
+    // block's own last skip, and with nothing of its own there; another
+    // strut is another call
+    let s = check_block(
+        "block-strut",
+        "\\begin{thm}\\w\\par\\vskip4pt\\unskip\\penalty5 \\unskip\\unhcopy9 \\w\\unhcopy9 \\par\\kern3pt\\unkern\n\\end{thm}\n",
+        "\\vsize=900pt \\setbox9\\hbox{\\vrule height9pt depth4pt width0pt}",
+        "\\w\\par\\block \\w\\par\\block \\w\\par\\block \\w\\par\\block\n\
+         \\setbox9\\hbox{\\vrule height8pt depth3pt width0pt}\\w\\par\\block \\w\\par\\block \\w\\par\\block \\w\\par\\block\n",
+    );
+    assert!(stat(&s, "hits") >= 4, "{s}");
+}
+
+#[test]
 fn blocks_with_an_error_or_a_warning_are_read_normally() {
     for (tag, b) in [
         ("error", "\\begin{thm}\\w\\undefinedcs\\par\n\\end{thm}\n"),

@@ -1110,7 +1110,7 @@ struct Entry {
     /// moved into the output (the holes, in order): by `box_key`.
     kb: Vec<(i32, Vec<i32>)>,
     /// Foreign box registers a span copied, by contents (§19.6).
-    kc: Vec<(i32, crate::boxfrag::Frag, Positions)>,
+    kc: Vec<(i32, BoxContents)>,
     holes: Vec<(i32, Vec<i32>)>,
     /// A draw call's output: the nodes it appended to the current list,
     /// and the list's `aux` after them.
@@ -1340,6 +1340,17 @@ struct Graf {
 /// fragment's), then the paragraph's list head and its fragment's.
 type Positions = Vec<crate::displaylist::SidePos>;
 
+/// The SyncTeX tag and line of each of those nodes: [`OWN_TAG`] for the tag
+/// `get_node` writes at the span's file level, with line 0 where the node
+/// has neither.
+type Synced = Vec<(i32, i32)>;
+const OWN_TAG: i32 = -1;
+
+/// A box by its contents and positions; and its SyncTeX fields, where the
+/// span's output has them (a copy of its list; else none here: a `\\copy` is
+/// made again from the box).
+type BoxContents = (crate::boxfrag::Frag, Positions, Synced);
+
 /// One of the nodes a block gave the page, as the page builder reads it
 /// (tex.web §1000 ff.): enough to say where the page would end
 /// ([`Globals::bm_block_quiet`]).
@@ -1404,9 +1415,10 @@ struct SpanEntry {
     end: SpanEnd,
     graf: Option<Graf>,
     pos: Positions,
-    /// The SyncTeX line of each node of `pos` (0: it has none): `get_node`
-    /// gives a rebuilt node the line of the span's first.
-    lines: Vec<i32>,
+    /// The nodes' SyncTeX fields: `get_node` gives a rebuilt node the line
+    /// of the span's first, and a list copied out of a foreign box
+    /// (`\\unhcopy`) keeps that box's.
+    lines: Synced,
     /// The foreign box registers whose `\copy` its output holds
     /// (`Node::Copy`, in order, §19.6).
     copies: Vec<i32>,
@@ -1429,7 +1441,7 @@ struct GlueRec {
     spec: i32,
     spec_words: [u64; 4],
     pos: crate::displaylist::SidePos,
-    line: i32,
+    sync: (i32, i32),
 }
 
 /// What a span's recording noted of the paragraphs `new_graf` began on the
@@ -1581,11 +1593,14 @@ struct Rec {
     alter: Option<i32>,
     kb: Vec<(i32, Vec<i32>)>,
     /// Foreign box registers a span copied (`\copy`), by contents (§19.6).
-    kc: Vec<(i32, crate::boxfrag::Frag, Positions)>,
+    kc: Vec<(i32, BoxContents)>,
     /// (register, copy) of each `\copy` of a foreign register a span made,
     /// and the register of the one being made (§19.6).
     copies: Vec<(i32, i32)>,
     copying: Option<i32>,
+    /// The SyncTeX tags in the foreign boxes whose lists the span copied
+    /// (`\\unhcopy`, `\\unvcopy`): its output may hold them.
+    tags: Vec<i32>,
     /// (register, box node, key) of each box moved out of a foreign register
     holes: Vec<(i32, i32, Vec<i32>)>,
     ops: Vec<Op>,
@@ -5114,6 +5129,7 @@ impl Globals {
         let k4_now = self.bm_k4();
         // contributions wait in the main vertical list (`Entry::built_page`)
         let contrib_waits = self.bm_contrib_waits();
+        let own_tag = self.bm_level_tag((self.input_ptr - 1).max(0));
         // (the most recent variant whose whole key holds; whether one held
         // up to K3 or K7 but not them)
         ST.with(|s| {
@@ -5199,12 +5215,13 @@ impl Globals {
                         .chain(&e.holes)
                         .all(|(n, v)| self.bm_box_key(self.bm_box_value(*n)) == *v)
                     && self.bm_k3_holds(&e.k3)
-                    && e.kc.iter().all(|(n, f, pos)| {
+                    && e.kc.iter().all(|(n, (f, pos, sync))| {
                         let b = self.bm_box_value(*n);
                         b != 0
-                            && self.bm_box_contents(b).is_ok_and(|(g, ps)| {
+                            && self.bm_box_contents(b).is_ok_and(|(g, ps, _)| {
                                 crate::boxfrag::frag_diff(f, &g).is_none() && ps == *pos
                             })
+                            && (sync.is_empty() || *sync == self.bm_box_sync(b, own_tag))
                     })
                     && e.obj_refs
                         .iter()
@@ -5611,6 +5628,7 @@ impl Globals {
             kc: vec![],
             copies: vec![],
             copying: None,
+            tags: vec![],
             holes: vec![],
             ops: vec![],
             whole: WholeLog::default(),
@@ -6817,14 +6835,14 @@ impl Globals {
     /// dimension (`\wd` & co.), 2 for a test (`\ifvoid`, `\ifhbox`), 3 for a
     /// move (`\box`, which voids the register), 4 a copy, 5 a dimension
     /// assigned, 6 a move of its list (`\unhbox`, `\unvbox`, which void it
-    /// too).
+    /// too), 7 a copy of its list (`\unhcopy`, `\unvcopy`).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_box_use(&mut self, n: i32, k: i32) {
         // (a register the call wrote, holding a hole: a move takes the hole
         // node along, its contents unread)
         if let Some(Some((m, is_hole))) = self.bm_with_rec(|r| r.pending_own.take()) {
-            if m != n || k == 4 || (is_hole && (k == 5 || k == 6)) {
+            if m != n || k == 4 || k == 7 || (is_hole && (k == 5 || k == 6)) {
                 // (`\\unhbox` of the hole itself moves its list into the
                 // output, and `\\copy` copies the hole: the contents, which
                 // the key does not hold; a dimension assigned to the hole
@@ -6880,6 +6898,31 @@ impl Globals {
             });
             return;
         }
+        if k == 7 {
+            // `\unhcopy` or `\unvcopy` of one (LaTeX's `\strut`): keyed
+            // the same way, its list then by value in the output, with the
+            // SyncTeX fields it has in the box
+            let Some(f) = self.bm_with_rec(|r| r.span.as_ref().map(|s| s.f)).flatten() else {
+                return self.bm_abort("BoxContent");
+            };
+            let mut key = match self.bm_box_contents(p) {
+                Ok(key) => key,
+                Err(w) => return self.bm_abort(w),
+            };
+            key.2 = self.bm_box_sync(p, self.bm_level_tag(f));
+            self.bm_with_rec(|r| {
+                for &(t, _) in key.2.iter().filter(|x| x.0 != OWN_TAG) {
+                    if !r.tags.contains(&t) {
+                        r.tags.push(t);
+                    }
+                }
+                match r.kc.iter_mut().find(|x| x.0 == n) {
+                    Some(old) => old.1 .2 = key.2,
+                    None => r.kc.push((n, key)),
+                }
+            });
+            return;
+        }
         if k == 4 {
             // `\copy` of a box the call did not make: a span keys the box
             // by its contents (amsmath's `\Mathstrut@` copies
@@ -6889,7 +6932,7 @@ impl Globals {
             }
             self.bm_with_rec(|r| r.copying = Some(n));
             let known = self
-                .bm_with_rec(|r| r.kc.iter().any(|(x, _, _)| *x == n))
+                .bm_with_rec(|r| r.kc.iter().any(|(x, _)| *x == n))
                 .unwrap_or(false);
             if known {
                 return;
@@ -6898,7 +6941,7 @@ impl Globals {
                 Ok(key) => key,
                 Err(w) => return self.bm_abort(w),
             };
-            self.bm_with_rec(|r| r.kc.push((n, key.0, key.1)));
+            self.bm_with_rec(|r| r.kc.push((n, key)));
             return;
         }
         let key = self.bm_box_key(p);
@@ -6982,7 +7025,7 @@ impl Globals {
 
     /// Box `p` (a register's) by value, with its nodes' source positions:
     /// what a `\copy` of it reads (§19.6).
-    fn bm_box_contents(&self, p: i32) -> Result<(crate::boxfrag::Frag, Positions), &'static str> {
+    fn bm_box_contents(&self, p: i32) -> Result<BoxContents, &'static str> {
         let f = self.frag_take(p, self.bm_link(p), &[], &[])?;
         let pos = if crate::displaylist::enabled() {
             let mut at = vec![];
@@ -6991,7 +7034,25 @@ impl Globals {
         } else {
             vec![]
         };
-        Ok((f, pos))
+        Ok((f, pos, vec![]))
+    }
+
+    /// The SyncTeX fields of box `p` and what it holds, `own` the span's tag.
+    fn bm_box_sync(&self, p: i32, own: i32) -> Synced {
+        let mut at = vec![];
+        self.bm_nodes_one(p, &mut at);
+        at.iter()
+            .map(|&q| self.bm_node_sync(q, Some(own)))
+            .collect()
+    }
+
+    /// The SyncTeX tag `get_node` writes at input level `f`.
+    fn bm_level_tag(&self, f: i32) -> i32 {
+        if self.input_ptr == f {
+            self.cur_input.synctex_node_tag_field
+        } else {
+            self.input_stack[f as usize].synctex_node_tag_field
+        }
     }
 
     /// Node `p` and what it holds, in `bm_nodes`'s order.
@@ -7357,8 +7418,11 @@ impl Globals {
             // numerator: on an empty list `tail = head` before and after
             // (#2556; `bm_finish`'s `aux` comparison, #2266, refuses them
             // too)
-            // (a block's key holds `\\prevdepth`)
-            self.nest_ptr > outer || (block && c == k::set_aux)
+            // (a block's key holds `\\prevdepth`; and `\\unskip` & co. there
+            // take a node still waiting to go on the page, the block's own,
+            // or with none do nothing or complain by `last_glue` & co., which
+            // its key holds too)
+            self.nest_ptr > outer || (block && c != k::above)
         } else if c == k::limit_switch || c == k::sup_mark || c == k::sub_mark {
             // (lane AUDIT-MATH) in the list the call began in, these change
             // the node before the call in place: `\\limits` its subtype
@@ -7840,7 +7904,7 @@ impl Globals {
         // box's list, and the paragraph's own list, with the holes
         let mut span_graf = None;
         let mut pos: Positions = vec![];
-        let mut lines: Vec<i32> = vec![];
+        let mut lines: Synced = vec![];
         let dl = crate::displaylist::enabled();
         // (a span's `\copy`s of foreign boxes, and the SyncTeX tag
         // `get_node` writes at its file level, which every other node it
@@ -7848,13 +7912,11 @@ impl Globals {
         // own `synctex_tag`: once the SyncTeX controller is off, a file
         // keeps the node tag of the level that opened it, changes/synctex.ch)
         let copied: Vec<i32> = rec.copies.iter().map(|c| c.1).collect();
-        let span_tag = rec.span.as_ref().map(|s| {
-            if self.input_ptr == s.f {
-                self.cur_input.synctex_node_tag_field
-            } else {
-                self.input_stack[s.f as usize].synctex_node_tag_field
-            }
-        });
+        let own = rec.span.as_ref().map(|s| self.bm_level_tag(s.f));
+        // (.. or one of a foreign box's whose list it copied)
+        let tags: Option<Vec<i32>> =
+            own.map(|t| std::iter::once(t).chain(rec.tags.iter().copied()).collect());
+        let span_tags = tags.as_deref();
         if graf {
             let holes: Vec<i32> = rec.holes.iter().map(|h| h.1).collect();
             let skip: Vec<i32> = holes.iter().chain(&copied).copied().collect();
@@ -7872,7 +7934,7 @@ impl Globals {
                 }
                 let mut at = vec![];
                 self.bm_nodes(first, &[], &mut at);
-                lines = at.iter().map(|&p| self.bm_node_line(p)).collect();
+                lines = at.iter().map(|&p| self.bm_node_sync(p, own)).collect();
                 if dl {
                     pos = at.iter().map(|&p| self.dl_side_pos(p)).collect();
                 }
@@ -7884,7 +7946,7 @@ impl Globals {
                 let Some(note) = note else {
                     return self.bm_abort_taken(rec, "OuterList");
                 };
-                lines = note.glues.iter().map(|g| g.line).collect();
+                lines = note.glues.iter().map(|g| g.sync).collect();
                 if dl {
                     pos = note.glues.iter().map(|g| g.pos).collect();
                 }
@@ -7900,14 +7962,14 @@ impl Globals {
                 &holes,
                 &copied,
                 &rec.new_objs,
-                span_tag,
+                span_tags,
             ) {
                 Ok(f) => f,
                 Err(w) => return self.bm_abort_taken(rec, w),
             };
             let mut at = vec![head];
             self.bm_nodes(self.bm_link(head), &skip, &mut at);
-            lines.extend(at.iter().map(|&p| self.bm_node_line(p)));
+            lines.extend(at.iter().map(|&p| self.bm_node_sync(p, own)));
             if dl {
                 pos.extend(at.iter().map(|&p| self.dl_side_pos(p)));
             }
@@ -7927,7 +7989,7 @@ impl Globals {
             if !rec.holes.is_empty() {
                 return self.bm_abort_taken(rec, "Hole");
             }
-            match self.bm_block_take(&rec, &copied, span_tag) {
+            match self.bm_block_take(&rec, &copied, own, span_tags) {
                 Ok((f, p, l, b)) => (frag, pos, lines, block_out) = (f, p, l, Some(b)),
                 Err(w) => return self.bm_abort_taken(rec, w),
             }
@@ -7950,7 +8012,7 @@ impl Globals {
             }
             let first = self.bm_link(start.tail);
             let skip: Vec<i32> = holes.iter().chain(&copied).copied().collect();
-            match self.frag_take_span(first, 0, &holes, &copied, &rec.new_objs, span_tag) {
+            match self.frag_take_span(first, 0, &holes, &copied, &rec.new_objs, span_tags) {
                 Ok(f) if self.cur_list.tail_field == end.tail => frag = Some(f),
                 Ok(_) => return self.bm_abort_taken(rec, "Tail"),
                 Err(w) => return self.bm_abort_taken(rec, w),
@@ -7958,7 +8020,7 @@ impl Globals {
             if rec.span.is_some() {
                 let mut at = vec![];
                 self.bm_nodes(first, &skip, &mut at);
-                lines = at.iter().map(|&p| self.bm_node_line(p)).collect();
+                lines = at.iter().map(|&p| self.bm_node_sync(p, own)).collect();
                 if dl {
                     pos = at.iter().map(|&p| self.dl_side_pos(p)).collect();
                 }
@@ -8106,7 +8168,7 @@ impl Globals {
             .map(|h| h.1)
             .chain(rec.copies.iter().map(|c| c.1))
             .collect();
-        let f = self.frag_take_own(e, self.bm_link(e), &foreign, &rec.new_objs, Some(tag))?;
+        let f = self.frag_take_own(e, self.bm_link(e), &foreign, &rec.new_objs, Some(&[tag]))?;
         if f.nodes.len() != 1 || !crate::boxfrag::self_contained(&f) {
             return Err("GlobalBoxShared");
         }
@@ -9026,7 +9088,7 @@ impl Globals {
                     spec,
                     spec_words: [sw(0), sw(1), sw(2), sw(3)],
                     pos: self.dl_side_pos(q),
-                    line: self.bm_node_line(q),
+                    sync: (OWN_TAG, self.bm_node_sync(q, None).1),
                 });
                 q = self.bm_link(q);
             }
@@ -9448,16 +9510,23 @@ impl Globals {
         Some(p + size - 1)
     }
 
-    /// Node `p`'s SyncTeX line; 0 if it has none.
-    fn bm_node_line(&self, p: i32) -> i32 {
-        (self.bm_sync_line(p)).map_or(0, |w| self.mem[w as usize].int())
+    /// Node `p`'s SyncTeX fields ([`Synced`]), `own` the span's tag.
+    fn bm_node_sync(&self, p: i32, own: Option<i32>) -> (i32, i32) {
+        let Some(w) = self.bm_sync_line(p) else {
+            return (OWN_TAG, 0);
+        };
+        let (tag, line) = (self.mem[(w - 1) as usize].int(), self.mem[w as usize].int());
+        (if own == Some(tag) { OWN_TAG } else { tag }, line)
     }
 
     /// Give the nodes a span's replay rebuilt (in `bm_nodes`'s order) the
-    /// SyncTeX lines the normal path gave them.
-    fn bm_put_lines(&mut self, at: &[i32], lines: &[i32]) {
-        for (&p, &l) in at.iter().zip(lines) {
+    /// SyncTeX fields the normal path gave them.
+    fn bm_put_lines(&mut self, at: &[i32], lines: &[(i32, i32)]) {
+        for (&p, &(t, l)) in at.iter().zip(lines) {
             if let Some(w) = self.bm_sync_line(p) {
+                if t != OWN_TAG {
+                    self.mem[(w - 1) as usize].set_int(t);
+                }
                 self.mem[w as usize].set_int(l);
             }
         }
@@ -9471,8 +9540,9 @@ impl Globals {
         &mut self,
         rec: &Rec,
         copied: &[i32],
-        tag: Option<i32>,
-    ) -> Result<(Option<crate::boxfrag::Frag>, Positions, Vec<i32>, Block), &'static str> {
+        own: Option<i32>,
+        tags: Option<&[i32]>,
+    ) -> Result<(Option<crate::boxfrag::Frag>, Positions, Synced, Block), &'static str> {
         let span = rec.span.as_ref().ok_or("Page")?;
         let b = span.block.as_ref().ok_or("Page")?;
         let first = self.bm_link(b.page_tail);
@@ -9514,7 +9584,7 @@ impl Globals {
             self.mem[g as usize].set_hh_rh(n);
         }
         let list = if first != 0 { first } else { waiting };
-        let frag = self.frag_take_span(list, 0, &[], copied, &rec.new_objs, tag);
+        let frag = self.frag_take_span(list, 0, &[], copied, &rec.new_objs, tags);
         let mut at = vec![];
         self.bm_nodes(list, copied, &mut at);
         if let Some(g) = glue {
@@ -9522,7 +9592,7 @@ impl Globals {
             self.mem[g as usize].set_hh_rh(n);
         }
         self.mem[last as usize].set_hh_rh(0);
-        let lines = at.iter().map(|&p| self.bm_node_line(p)).collect();
+        let lines = at.iter().map(|&p| self.bm_node_sync(p, own)).collect();
         let pos = if crate::displaylist::enabled() {
             at.iter().map(|&p| self.dl_side_pos(p)).collect()
         } else {
@@ -10079,15 +10149,13 @@ impl Globals {
                 .as_ref()
                 .and_then(|r| r.span.as_ref())
                 .is_some_and(|o| o.f == level && o.toks.is_none());
-            e.kc.is_empty()
-                && e.span.as_ref().is_none_or(|p| {
-                    // (a paragraph begun on the main vertical list is
-                    // noted where `new_graf` begins it, or a block's)
-                    p.copies.is_empty()
-                        && (p.toks.is_some() || own_file)
-                        && (p.graf.is_none() || self.nest_ptr != 0 || self.host.bm.block)
-                })
-                && !e.fast.iter().any(|o| matches!(o, Op::BoxDim { .. }))
+            e.span.as_ref().is_none_or(|p| {
+                // (a paragraph begun on the main vertical list is
+                // noted where `new_graf` begins it, or a block's)
+                p.copies.is_empty()
+                    && (p.toks.is_some() || own_file)
+                    && (p.graf.is_none() || self.nest_ptr != 0 || self.host.bm.block)
+            }) && !e.fast.iter().any(|o| matches!(o, Op::BoxDim { .. }))
         })
     }
 
@@ -10196,6 +10264,7 @@ impl Globals {
                 // (each as the call used it: void, measured, moved out)
                 boxes: (e.voids.iter().map(|&n| (n, 0)))
                     .chain(e.kb.iter().map(|b| (b.0, 1)))
+                    .chain(e.kc.iter().map(|b| (b.0, 7)))
                     .chain(e.holes.iter().map(|b| (b.0, 3)))
                     .collect(),
                 names: e.names.iter().map(|n| n.0).collect(),
