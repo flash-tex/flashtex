@@ -6,7 +6,7 @@ struct EditorMenuCommands: Commands {
     var model: ShellModel
     var body: some Commands {
         CommandMenu("Editor") {
-            LineCommandMenuItems()
+            LineCommandMenuItems(model: model)
             Divider()
             ChangeEnvironmentMenuItems(model: model)
             Divider()
@@ -20,37 +20,50 @@ struct EditorMenuCommands: Commands {
 }
 
 struct LineCommandMenuItems: View {
+    var model: ShellModel
     var body: some View {
-        Button("Duplicate Line") { EditorLineCommandAction.duplicateBelow() }
+        Button("Duplicate Line") { model.changeText(.duplicateLine) { EditorLineCommandAction.duplicateBelow() } }
+            .disabled(model.sheetIsOpen)
             .keyboardShortcut(.downArrow, modifiers: [.option, .shift])
-        Button("Duplicate Line Up") { EditorLineCommandAction.duplicateAbove() }
+        Button("Duplicate Line Up") { model.changeText(.duplicateLineUp) { EditorLineCommandAction.duplicateAbove() } }
+            .disabled(model.sheetIsOpen)
             .keyboardShortcut(.upArrow, modifiers: [.option, .shift])
-        Button("Move Line Up") { EditorLineCommandAction.moveUp() }
+        Button("Move Line Up") { model.changeText(.moveLineUp) { EditorLineCommandAction.moveUp() } }
+            .disabled(model.sheetIsOpen)
             .keyboardShortcut(.upArrow, modifiers: [.command, .option])
-        Button("Move Line Down") { EditorLineCommandAction.moveDown() }
+        Button("Move Line Down") { model.changeText(.moveLineDown) { EditorLineCommandAction.moveDown() } }
+            .disabled(model.sheetIsOpen)
             .keyboardShortcut(.downArrow, modifiers: [.command, .option])
-        Button("Delete Line") { EditorLineCommandAction.deleteLines() }
+        Button("Delete Line") { model.changeText(.deleteLine) { EditorLineCommandAction.deleteLines() } }
+            .disabled(model.sheetIsOpen)
             .keyboardShortcut("k", modifiers: [.control, .command])
-        Button("Join Lines") { EditorLineCommandAction.joinLines() }
+        Button("Join Lines") { model.changeText(.joinLines) { EditorLineCommandAction.joinLines() } }
+            .disabled(model.sheetIsOpen)
             .keyboardShortcut("j", modifiers: [.control])
         Divider()
-        Button("Sort Lines Ascending") { EditorLineCommandAction.sortAscending() }
-        Button("Sort Lines Descending") { EditorLineCommandAction.sortDescending() }
-        Button("Trim Trailing Whitespace") { EditorLineCommandAction.trimTrailingWhitespace() }
+        Button("Sort Lines Ascending") { model.changeText(.sortLinesAscending) { EditorLineCommandAction.sortAscending() } }
+            .disabled(model.sheetIsOpen)
+        Button("Sort Lines Descending") { model.changeText(.sortLinesDescending) { EditorLineCommandAction.sortDescending() } }
+            .disabled(model.sheetIsOpen)
+        Button("Trim Trailing Whitespace") { model.changeText(.trimTrailingWhitespace) { EditorLineCommandAction.trimTrailingWhitespace() } }
+            .disabled(model.sheetIsOpen)
     }
 }
 
 struct ChangeEnvironmentMenuItems: View {
     var model: ShellModel
     var body: some View {
-        Button("Change Environment…") { model.presentChangeEnvironment() }
+        Button("Change Environment…") { model.changeText(.changeEnvironment) { model.presentChangeEnvironment() } }
+            .disabled(model.sheetIsOpen)
             .keyboardShortcut("e", modifiers: [.control, .command])
         // The table around the caret as a grid, or a new table (EditorTableEditor.swift).
-        Button("Edit Table…") { model.presentTableEditor() }
+        Button("Edit Table…") { model.changeText(.editTable) { model.presentTableEditor() } }
+            .disabled(model.sheetIsOpen)
             .keyboardShortcut("b", modifiers: [.control, .command])
         // TeXpand (TeXpandPrompt.swift): the structure editor inside a grid,
         // the abbreviation prompt elsewhere. Off until Settings › Abbreviations.
-        Button("Expand Abbreviation or Edit Structure…") { TeXpandCommandAction.run() }
+        Button("Expand Abbreviation or Edit Structure…") { model.changeText(.texpandCommand) { TeXpandCommandAction.run() } }
+            .disabled(model.sheetIsOpen)
             .keyboardShortcut("t", modifiers: [.control, .command])
     }
 }
@@ -61,7 +74,8 @@ struct ChangeEnvironmentMenuItems: View {
 struct AddCitationMenuItems: View {
     var model: ShellModel
     var body: some View {
-        Button("Add Citation…") { model.addCitation.present() }
+        Button("Add Citation…") { model.changeText(.addCitation) { model.addCitation.present() } }
+            .disabled(model.sheetIsOpen)
             .keyboardShortcut("c", modifiers: [.control, .command])
     }
 }

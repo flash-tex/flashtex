@@ -1,11 +1,10 @@
 # Editor themes
 
 Settings ▸ Themes picks the **code theme** (the colours of the LaTeX source and
-of the editor itself), overrides individual **editor colours** on top of it,
-and holds the **display** switches: line height, font ligatures, line numbers,
-current-line highlight and invisible characters. Font family, size, tab width
-and soft wrap stay in Settings ▸ Editor. Everything applies at once to every
-open editor.
+of the editor itself) and overrides individual **editor colours** on top of it.
+Font, line height, ligatures, line numbers, current-line highlight, invisible
+characters, tab width and soft wrap are in Settings ▸ Editor. Everything applies
+at once to every open editor.
 
 ## Built-in themes
 
@@ -18,8 +17,8 @@ open editor.
 | Dracula / Alucard | Alucard | Dracula | MIT |
 | Nord | derived from Snow Storm | Nord | Arctic Ice Studio, MIT |
 
-Every theme has a light and a dark palette. Settings ▸ Editor ▸ Editor
-appearance (System, Light, Dark) decides which one the editor shows; the
+Every theme has a light and a dark palette. Settings ▸ General ▸ Appearance
+(System, Light, Dark) decides which one the app shows; the
 Themes pane's Light/Dark switch only chooses which palette the preview shows
 and the colour wells edit. Nord ships no light editor theme, so its light
 palette is derived from the same colours (darker Frost and Aurora hues on
