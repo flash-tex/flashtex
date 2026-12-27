@@ -672,7 +672,10 @@ final class LineNumberGutter: NSRulerView {
     /// Left to right: the problem dots, the line numbers, and the fold
     /// arrows beside the text. The dot covered the arrow of a heading with a
     /// problem, which could not be seen or clicked then.
-    static let dotColumn: CGFloat = 17
+    static let dotColumn: CGFloat = 18
+    static let dotFrame = (x: CGFloat(4), size: CGFloat(7))
+    /// The ring around a dot whose problem has a fix: its gap and thickness.
+    static let fixRing = (inset: CGFloat(2.5), width: CGFloat(1.5))
     static let foldColumn: CGFloat = 14
 
     /// Adjusts the width to the line count and the editor font.
@@ -767,21 +770,21 @@ final class LineNumberGutter: NSRulerView {
                 drawFoldMark(folded: foldedLines.contains(line), midY: inRuler.midY)
             }
             if let severity = severities[line] {
-                let d: CGFloat = 7
-                let dot = NSRect(x: 6, y: inRuler.midY - d / 2, width: d, height: d)
+                let d = Self.dotFrame.size
+                let dot = NSRect(x: Self.dotFrame.x, y: inRuler.midY - d / 2, width: d, height: d)
                 (severity == .error ? DS.NSColors.severityError : DS.NSColors.severityWarning).setFill()
                 NSBezierPath(ovalIn: dot).fill()
                 if fixLines.contains(line) {
                     // Fix available: an accent ring around the dot (shape, not
                     // colour alone). Tab with the caret on the line applies it.
                     DS.NSColors.fixRing.setStroke()
-                    let ring = NSBezierPath(ovalIn: dot.insetBy(dx: -2.5, dy: -2.5))
-                    ring.lineWidth = 1.5
+                    let ring = NSBezierPath(ovalIn: dot.insetBy(dx: -Self.fixRing.inset, dy: -Self.fixRing.inset))
+                    ring.lineWidth = Self.fixRing.width
                     ring.stroke()
                 }
             } else if gapLines.contains(line) {
                 DS.NSColors.gapDot.setFill()
-                NSBezierPath(ovalIn: NSRect(x: 7.5, y: inRuler.midY - 2, width: 4, height: 4)).fill()
+                NSBezierPath(ovalIn: NSRect(x: Self.dotFrame.x + Self.dotFrame.size / 2 - 2, y: inRuler.midY - 2, width: 4, height: 4)).fill()
             }
             line += 1
         }

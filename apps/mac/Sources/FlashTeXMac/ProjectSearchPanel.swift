@@ -62,7 +62,9 @@ final class ProjectSearchState {
     /// The highlighted result row (`ProjectSearch.Hit.id`).
     var selected: String?
     /// The outcome of the last replace.
-    var note: String?
+    var note: String? { didSet { noteDetails = "" } }
+    /// The files behind `note`, shown when the pointer rests on it.
+    private(set) var noteDetails = ""
     /// Replaces applied, as their summaries (tests).
     private(set) var replacesApplied: [String] = []
 
@@ -237,9 +239,10 @@ final class ProjectSearchState {
         return parts.joined(separator: " ")
     }
 
-    func recordReplace(_ summary: String, changed: [ProjectSearch.FileEdits], root: URL?) {
+    func recordReplace(_ summary: String, outcome: ProjectEditOutcome, changed: [ProjectSearch.FileEdits], root: URL?) {
         replacesApplied.append(summary)
-        note = summary
+        note = outcome.brief
+        noteDetails = outcome.details
         carryUnticked(through: changed)
         if !changed.isEmpty { lastReplace = Replaced(files: changed, root: root) }
     }
@@ -479,7 +482,7 @@ struct ProjectSearchSheet: View {
                     .help("Replace the ticked matches (⌘Return)")
                     .accessibilityIdentifier(Self.identifier + ".replace")
                     .confirmationDialog(asked.title, isPresented: $asking) {
-                        Button("Replace") { Task { await model.replaceInProject() } }
+                        Button(asked.action) { Task { await model.replaceInProject() } }
                     } message: {
                         Text(asked.message)
                     }
@@ -494,6 +497,7 @@ struct ProjectSearchSheet: View {
                     .font(DS.Fonts.secondary)
                     .foregroundStyle(state.problem == nil ? DS.Colors.textSecondary : DS.Colors.severityWarning)
                     .fixedSize(horizontal: false, vertical: true)
+                    .help(state.note == nil ? "" : state.noteDetails)
                     .accessibilityIdentifier(Self.identifier + ".status")
                 Spacer()
                 if state.searching { ProgressView().controlSize(.small).accessibilityLabel("Searching") }

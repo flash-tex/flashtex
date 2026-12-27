@@ -1455,8 +1455,10 @@ struct SourceEditorView: NSViewRepresentable {
                 rect = union.isNull ? .zero : union
             }
             var band = rect.offsetBy(dx: 0, dy: tv.textContainerInset.height)
-            band.origin.x = 0
-            band.size.width = tv.bounds.width
+            // Only as wide as the text area: after an edit TextKit redraws that
+            // area and not the margins beside it, where the old band stayed.
+            band.origin.x = tv.textContainerOrigin.x
+            band.size.width = max(0, tv.bounds.width - 2 * band.origin.x)
             return band
         }
 

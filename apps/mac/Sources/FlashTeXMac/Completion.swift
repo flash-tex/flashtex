@@ -2736,7 +2736,7 @@ final class CompletionPopup: NSPanel, NSTableViewDataSource, NSTableViewDelegate
         docBody.autoresizingMask = [.width, .minYMargin]
         doc.addSubview(docBody)
         docHint.font = DS.NSFonts.secondary
-        docHint.textColor = .tertiaryLabelColor
+        docHint.textColor = DS.Palette.textSecondary
         docHint.frame = NSRect(x: 10, y: 2, width: Self.width - 20, height: 13)
         docHint.autoresizingMask = [.width, .minYMargin]
         doc.addSubview(docHint)
@@ -2906,11 +2906,12 @@ final class CompletionPopup: NSPanel, NSTableViewDataSource, NSTableViewDelegate
         docBody.stringValue = doc.body
     }
 
-    /// The documentation pane's text for a candidate: its syntax as inserted
+    /// The documentation pane's text for a candidate: its syntax (a command's
+    /// label has its arguments already, `\frac{num}{den}`)
     /// and a sentence built from the kind and the candidate's origin (`detail`).
     static func documentationPane(for s: Completion.Suggestion) -> (title: String, body: String) {
         switch s.kind {
-        case .command: return (s.label + "{…}", "Command · \(s.detail).")
+        case .command: return (s.label, "Command · \(s.detail).")
         case .environment: return (s.label, "Environment · \(s.detail). Completes the \\end for an open \\begin.")
         case .reference: return ("\\ref{\(s.label)}", "Label · \(s.detail). Defined in this project; Go to Matching (⌘⇧D) jumps between \\label and \\ref.")
         case .citation: return ("\\cite{\(s.label)}", "Citation key · \(s.detail).")

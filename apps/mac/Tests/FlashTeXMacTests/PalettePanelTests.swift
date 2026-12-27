@@ -89,6 +89,10 @@ final class PalettePanelTests: XCTestCase {
         XCTAssertEqual(row(.commandPalette).shortcut, "⌘⇧P")
         for command in AccessibilityCommand.allCases { XCTAssertFalse(row(command).shortcut?.contains(">") ?? false, "\(command)") }
 
+        let updates = AccessibilityCommand.allCases.map(row).filter { "\($0)".localizedCaseInsensitiveContains("for updates") }
+        XCTAssertEqual(updates.count, 1)
+        XCTAssertEqual("\(updates)".lowercased().components(separatedBy: "check for updates").count - 1, 1, "\(updates)")
+
         let cell = PaletteCellView()
         cell.configure(with: row(.commandPalette))
         var pressed = 0
