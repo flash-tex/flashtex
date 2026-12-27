@@ -131,7 +131,7 @@ private struct PreviewV3Notice: View {
     @Environment(ShellModel.self) var model
 
     /// The engine's phase as the box shows it; nil: nothing to say.
-    private enum Wait: Equatable { case starting(Date), long, stopped(String), ended(String), tool(String) }
+    private enum Wait: Equatable { case starting(Date), long, stopped(String), ended(String) }
 
     private func wait(_ session: EngineV3Session) -> Wait? {
         switch session.phase {
@@ -139,7 +139,7 @@ private struct PreviewV3Notice: View {
         case .starting(let since): return .starting(since)
         case .ready:
             if session.compileRunningLong { return .long }
-            return PreviewCompileEnd.text(session).map(Wait.ended) ?? session.toolNote.map(Wait.tool) // bibtex, biber, makeindex (protocol 3.2)
+            return PreviewCompileEnd.text(session).map(Wait.ended)
         case .failed(let why): return model.chrome.hasResult ? .stopped(why) : nil // with no pages, PreviewBlankState says it
         }
     }
@@ -180,7 +180,7 @@ private struct PreviewV3Notice: View {
                         Text(why).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                         Button("Try Again") { model.compileCommand() }
                     }
-                case .ended(let note), .tool(let note):
+                case .ended(let note):
                     Text(note).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 case nil:
                     EmptyView()

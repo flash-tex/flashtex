@@ -165,23 +165,31 @@ struct ModeStatusItem: View {
     var body: some View {
         let mode = model.documentMode
         let suggestion = model.unicodeModeSuggestion
-        Menu {
-            ModeMenuItems(model: model)
-        } label: {
-            Label(mode.mode.title, systemImage: suggestion == nil ? mode.mode.symbol : "exclamationmark.triangle.fill")
-                .font(DS.Fonts.secondary)
-                .foregroundStyle(suggestion == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(DS.Colors.severityWarning))
+        if Self.isShown(mode, suggestion: suggestion) {
+            Menu {
+                ModeMenuItems(model: model)
+            } label: {
+                Label(mode.mode.title, systemImage: suggestion == nil ? mode.mode.symbol : "exclamationmark.triangle.fill")
+                    .font(DS.Fonts.secondary)
+                    .foregroundStyle(suggestion == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(DS.Colors.severityWarning))
+            }
+            .font(DS.Fonts.secondary)
+            .controlSize(.small)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help(Self.help(mode, suggestion: suggestion))
+            .accessibilityLabel("Mode: \(mode.mode.title)")
+            .accessibilityValue(suggestion.map { "suggestion: Unicode mode, the document uses \($0.what)" } ?? mode.sourceLine)
+            .accessibilityHint("Choose how this project is typeset: like pdfLaTeX or like XeLaTeX.")
+            .accessibilityIdentifier("mode.item")
         }
-        .font(DS.Fonts.secondary)
-        .controlSize(.small)
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help(Self.help(mode, suggestion: suggestion))
-        .accessibilityLabel("Mode: \(mode.mode.title)")
-        .accessibilityValue(suggestion.map { "suggestion: Unicode mode, the document uses \($0.what)" } ?? mode.sourceLine)
-        .accessibilityHint("Choose how this project is typeset: like pdfLaTeX or like XeLaTeX.")
-        .accessibilityIdentifier("mode.item")
+    }
+
+    /// The default mode with nothing to say about it is not news: View >
+    /// Mode for This Document has the choice.
+    static func isShown(_ mode: EngineV3Mode.Resolution, suggestion: UnicodeFontsNeed?) -> Bool {
+        mode.source != "default" || mode.warning != nil || suggestion != nil
     }
 
     static func help(_ mode: EngineV3Mode.Resolution, suggestion: UnicodeFontsNeed?) -> String {

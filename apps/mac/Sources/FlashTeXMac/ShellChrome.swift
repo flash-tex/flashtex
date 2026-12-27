@@ -41,6 +41,16 @@ final class ShellChrome {
     /// `navigationNote ?? editorMarkReport.staleNote`.
     private(set) var note: String?
     private(set) var captureNote: String?
+    /// Counts the capture notes, so the same words said twice show twice.
+    private(set) var captureNoteSerial = 0
+    /// bibtex, biber or makeindex running or failing, else a file being fetched.
+    private(set) var toolNote: String?
+    /// Where the caret is: "Ln 12, Col 5". Set once the caret has rested
+    /// (StatusBreadcrumb), never by the refresh.
+    struct CaretPlace: Equatable { var line: Int, column: Int }
+    var caretPlace: CaretPlace?
+    /// The text `caretPlace` was read from (`editorRevision`).
+    @ObservationIgnored var caretPlaceRevision = -1
     /// `editorMarkReport.carried?.line` (the diagnostics list's retention note).
     private(set) var carriedLine: String?
 
@@ -102,11 +112,9 @@ final class ShellChrome {
         case .ready:
             if s.editsWaiting { text = "edited — ⌘B to compile" }
             else if s.staleCount > 0 { text = "\(s.staleCount) stale page\(s.staleCount == 1 ? "" : "s")" }
-            // Errors are the Problems panel's and the text's marks, not the page's.
-            else if let t = s.toolNote { text = t } // bibtex, biber, makeindex
-            else if let t = s.bundleProgressNote { text = t } // a file the bundle fetches on demand
-            else { text = nil }
+            else { text = nil } // errors are the Problems panel's and the text's marks, not the page's
         }
+        set(\.toolNote, s.phase == .ready ? s.toolNote ?? s.bundleProgressNote : nil)
         set(\.staleText, text)
         set(\.staleHighlighted, highlighted)
     }
@@ -125,6 +133,7 @@ final class ShellChrome {
         set(\.compiling, false)
         set(\.staleText, nil)
         set(\.staleHighlighted, false)
+        set(\.toolNote, nil)
     }
 
     /// Copies what the chrome shows; assigns a field only when it changed.
@@ -142,6 +151,7 @@ final class ShellChrome {
         set(\.problems, ProblemCounts(errors: errors, warnings: warnings, gaps: gaps))
         set(\.note, MainThreadProbe.time("chrome.marks") { model.navigationNote ?? model.editorMarkReport.staleNote })
         set(\.captureNote, model.captureNote)
+        set(\.captureNoteSerial, model.captureNoteSerial)
         set(\.carriedLine, model.editorMarkReport.carried?.line)
         set(\.loadError, model.loadError)
 
