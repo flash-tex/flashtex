@@ -120,7 +120,9 @@ enum PreviewCompileEnd {
         let note = session.statusNote
         if note == EngineV3Session.userStoppedNote { return "The compile was stopped. Press \u{2318}B to compile again." }
         if note.hasPrefix("stopped · ") { return session.firstError ?? note }
-        return note.hasPrefix("error: ") ? note : nil
+        guard note.hasPrefix("error: ") else { return nil } // "error: <code> <message>"
+        let message = note.split(separator: " ", maxSplits: 2).dropFirst(2).first ?? ""
+        return "The compile did not start" + (message.isEmpty ? "." : ": \(message)")
     }
 }
 
@@ -770,24 +772,26 @@ final class EngineV3PagesView: NSView {
     // MARK: reverse search (preview → source)
 
     override func mouseDown(with event: NSEvent) {
-        // Double-click: Fit Width, as on the v2 pane (gap C4); its first
-        // click has already done what a single click does.
-        if event.clickCount == 2 {
-            session?.model?.previewFitWidth()
-            return
-        }
+        // A double-click on a link or on text does what its first click did,
+        // once; anywhere else, where the first click does nothing, it is Fit Width.
+        let first = event.clickCount < 2
         let p = convert(event.locationInWindow, from: nil)
-        guard let session, let i = frames.firstIndex(where: { $0.contains(p) }) else { return super.mouseDown(with: event) }
+        guard let session, let i = frames.firstIndex(where: { $0.contains(p) }) else {
+            if event.clickCount == 2 { session?.model?.previewFitWidth(); return }
+            return super.mouseDown(with: event)
+        }
         let pagePoint = self.pagePoint(i, view: p)
         // A hyperref link takes the click (as on the v2 pane); elsewhere it reverse-searches.
         if let link = session.pages[i].flatMap({ EngineV3Links.hit($0.page, at: pagePoint) }) {
-            activate(link)
+            if first { activate(link) }
             return
         }
         guard let src = session.source(page: i, at: pagePoint) else {
+            if event.clickCount == 2 { session.model?.previewFitWidth(); return }
             session.model?.navigationNote = "Nothing here maps to the source."
             return
         }
+        guard first else { return }
         if let g = session.sourceIndex(page: i)?.hit(pagePoint) {
             flash(viewRect(page: i, g.cell))
         }

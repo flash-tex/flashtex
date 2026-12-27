@@ -849,7 +849,12 @@ final class ProjectDocuments {
         }
         for (path, url) in current where implicitWatchers[path]?.url != url {
             let watcher = implicitWatchers[path] ?? DocumentWatcher()
-            watcher.onChange = { [weak self] in self?.scheduleImplicitRecompile() }
+            watcher.onChange = { [weak self] in
+                // Opened since, it is the member watcher's: its first autosave
+                // is no outside change.
+                guard let self, !isOpen(path) else { return }
+                scheduleImplicitRecompile()
+            }
             watcher.watch(url)
             implicitWatchers[path] = watcher
         }
