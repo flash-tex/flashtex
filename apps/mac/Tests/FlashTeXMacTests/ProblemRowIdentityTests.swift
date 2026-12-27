@@ -101,6 +101,35 @@ final class ProblemRowIdentityTests: XCTestCase {
         XCTAssertEqual(m.navigationNote?.hasPrefix("2 of 2: main.tex line 3"), true, m.navigationNote ?? "nil")
     }
 
+    /// A letter typed on line 1 moves the problems below it, and no row looks
+    /// different: the list is not published again (each key's compile rebuilt
+    /// the visible rows, 37 ms the next key waited), and a click and Fix… on
+    /// the old list still find the text where it is now. A new line is news.
+    func testTypingThatMovesTheRowsLeavesTheListAndItsActions() throws {
+        let m = ShellModel(), text = "word\n" + Self.text
+        m.replaceProject(entryText: text)
+        compile(m)
+        let listed = m.problems, group = try XCTUnwrap(listed.groups.first), revision = m.problemsRevision
+        func publish(_ text: String) {
+            m.updateActiveText(text)
+            m.setEngineV3CompiledDocuments(["main.tex": text])
+            m.publishEngineV3Problems(ProblemsModel(diagnostics: Self.rows(of: text), texts: ["main.tex": text],
+                                                    documentOrder: listed.documentOrder, last: m.engineV3Problems))
+        }
+        publish("words\n" + Self.text)
+        publish("words w\n" + Self.text)
+        m.showLatestProblems()
+        XCTAssertTrue(m.problems === listed, "no row looks different")
+        XCTAssertEqual(m.problemsRevision, revision)
+        let slot = DiagnosticRow(group: group, occurrences: listed.diagnostics, problems: listed, status: .ok, panel: m.problemsPanel).fixSlot
+        XCTAssertEqual(m.engineV3Problems.current(slot.occurrence, of: slot.group, in: slot.problems)?.source?.startByte, 8)
+        m.goToOccurrence(1, of: group, panel: m.problemsPanel, in: listed)
+        XCTAssertEqual(selectedLine(m), "\\alpah two")
+        publish("words\nw\n" + Self.text)
+        m.showLatestProblems()
+        XCTAssertTrue(m.problems === m.engineV3Problems, "every row's line number changed")
+    }
+
     /// Return and the row's own number follow the problem when the list changes.
     func testTheRowStaysOnItsOccurrenceWhenTheListChanges() throws {
         let m = model()

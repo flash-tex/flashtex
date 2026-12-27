@@ -220,6 +220,35 @@ final class CaretFollowControllerTests: XCTestCase {
         super.tearDown()
     }
 
+    /// A document opens at the top, or at the last page read: its pages
+    /// landing move nothing until the user edits or moves the caret.
+    func testAnOpenedDocumentStaysWhereItOpensUntilYouMove() {
+        var line = 40, shown: CaretFollow.Target?
+        controller.currentLine = { line }
+        controller.target = { shown }
+        controller.documentOpened()
+        line = 1
+        controller.noteCaretMove() // the editor puts the caret where the document opens
+        clock.advance(1)
+        shown = target
+        controller.note(.recompile)
+        clock.advance(1)
+        XCTAssertEqual(controller.follows, 0)
+
+        controller.noteCaretMove() // along the same line
+        clock.advance(1)
+        XCTAssertEqual(controller.follows, 0)
+        line = 2
+        controller.noteCaretMove()
+        clock.advance(1)
+        XCTAssertEqual(controller.follows, 1)
+
+        controller.documentOpened()
+        controller.note(.edit)
+        clock.advance(1)
+        XCTAssertEqual(controller.follows, 2)
+    }
+
     func testOneBurstOfTypingProducesExactlyOneFollowAfterTheTypistStops() {
         // 12 keystrokes 80 ms apart, each followed 5 ms later by the recompiled
         // preview landing (the compiler answers in ~1–9 ms for this size).
