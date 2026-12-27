@@ -798,6 +798,24 @@ final class DocumentFilesState {
         })
     }
 
+    /// `manifest(for:entry:)` without holding the main thread, for a re-read
+    /// of a project that is open already. `completion` gets the result on main.
+    func manifestInBackground(for root: URL, entry: String,
+                              completion: @escaping @MainActor (Result<ProjectFilesV1.Manifest, ProjectManifest.Failure>) -> Void) {
+        let url = root.appendingPathComponent(ProjectManifest.fileName)
+        guard case .client(let client) = acquire(for: url) else { return completion(manifest(for: root, entry: entry)) }
+        let job = BackgroundRequest<ProjectFilesV1.Manifest>(url: url, isSave: false, timeout: helperTimeout) { [weak self] outcome, _ in
+            switch outcome {
+            case .reply(let m): completion(.success(m))
+            case .failed(let f): completion(.failure(.init(f.text)))
+            case .timedOut(let t): completion(.failure(.init("no reply from the project-files helper within \(String(format: "%.1f", t)) s")))
+            }
+            self?.onSaveSettledLate?() // a watcher check parked while this was in flight runs now
+        }
+        sendInBackground(job, client: client, prepare: { ("", { ProjectFilesV1.ManifestRequest(id: $0, entry: entry) }) },
+                         late: { [weak self] result, _ in self?.lateReplies.append("manifest: \(Self.describe(result))") })
+    }
+
     /// Applies `job`'s outcome once it is due (`BackgroundJob.take`).
     private func settle(_ job: BackgroundJob, waiting: Bool) {
         guard let finish = job.take(waiting: waiting) else { return }
