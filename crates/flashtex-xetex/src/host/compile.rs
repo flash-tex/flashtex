@@ -1271,6 +1271,8 @@ pub struct Outcome {
     /// It wrote an auxiliary file it had read with other content: a settled
     /// export's next run reads it.
     pub unsettled: bool,
+    /// Its next pass waits for a tool that is due ([`compile`]).
+    pub deferred: bool,
 }
 
 impl Outcome {
@@ -1287,6 +1289,7 @@ impl Outcome {
             fatal: false,
             last: None,
             unsettled: false,
+            deferred: false,
         }
     }
 }
@@ -1392,10 +1395,13 @@ pub fn compile(
     held: &mut Held,
     // the passes made before these (a settled export's)
     before: usize,
+    // whether an external tool would run now
+    tools_due: &dyn Fn() -> bool,
 ) -> Outcome {
     let mut passes = 0;
     let mut last;
     let mut unsettled = false;
+    let mut deferred = false;
     let mut first_page_ms = None;
     let mut starts = vec![];
     loop {
@@ -1487,6 +1493,13 @@ pub fn compile(
         if !unsettled || passes >= MAX_PASSES || job.settle {
             break;
         }
+        // A tool that is due runs before the next pass, as latexmk's do:
+        // that pass then reads the tool's output with the new `.aux`, not
+        // in passes of its own after the `.aux` has settled.
+        deferred = tools_due();
+        if deferred {
+            break;
+        }
     }
     if !last.cancelled && !job.export && last.exit_code.is_some() {
         // (the last pass sent every page of the document, the ones before
@@ -1519,6 +1532,7 @@ pub fn compile(
         fatal: false,
         last: job.settle.then_some(last),
         unsettled,
+        deferred,
     }
 }
 

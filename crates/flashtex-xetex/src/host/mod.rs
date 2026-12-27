@@ -890,6 +890,12 @@ fn run_job(
             host.engine.as_ref(),
             held,
             passes,
+            // (an export runs no tools)
+            &|| {
+                !job.export
+                    && rounds < compile::MAX_ROUNDS
+                    && tools::due(job, auto, &host.programs, memory)
+            },
         );
         if job.settle {
             passes += o.passes;
@@ -952,7 +958,8 @@ fn run_job(
             running,
         );
         ran_any |= ran;
-        if !changed || rounds >= compile::MAX_ROUNDS || running.lock().unwrap().cancelled {
+        let again = changed || o.deferred;
+        if !again || rounds >= compile::MAX_ROUNDS || running.lock().unwrap().cancelled {
             if job.external_tools.is_some() {
                 let mut f = vec![
                     ("id".to_string(), Json::Int(job.id)),
@@ -960,7 +967,7 @@ fn run_job(
                     ("ran".to_string(), Json::Bool(ran_any)),
                     ("rounds".to_string(), Json::Int(rounds as i64)),
                 ];
-                if changed && rounds >= compile::MAX_ROUNDS {
+                if again && rounds >= compile::MAX_ROUNDS {
                     f.push(("limit".into(), Json::Bool(true)));
                 }
                 send_json(out, kind::TOOL, &Json::Obj(f));

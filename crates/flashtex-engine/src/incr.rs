@@ -14427,7 +14427,12 @@ fn consumed_nothing_changed(
         // change, was consumed, unless what was read of it is the same.
         let upto = r.reads.0.min(j.files.len());
         if !open_before {
-            let len = now.map(|v| v.len() as u64);
+            // (text for as much other text. An edit of nothing stands for a
+            // key to come (`Session::attend`), as the last key does for the
+            // next (`prepare_next`): that one changes the length.)
+            let len = now
+                .filter(|_| e.is_some_and(|e| e.old_mid == e.new_mid && e.new_mid > 0))
+                .map(|v| v.len() as u64);
             if e.is_some_and(|e| closed_before(&j.files[..upto], p, e.prefix, len)) {
                 continue;
             }
