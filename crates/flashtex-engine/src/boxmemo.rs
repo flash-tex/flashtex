@@ -8286,6 +8286,10 @@ impl Globals {
             s.file.lines.iter().map(|l| 40 + l.0.len()).sum::<usize>()
                 + 4 * s.end.buf.len()
                 + 16 * s.pos.len()
+                + 8 * s.lines.len()
+                + s.block
+                    .as_ref()
+                    .map_or(0, |b| std::mem::size_of_val(&b.items[..]) + 256)
                 + s.graf
                     .as_ref()
                     .map_or(0, |g| g.outer.bytes() + g.inner.bytes() + 64)
@@ -8296,6 +8300,9 @@ impl Globals {
                 .filter(|_| span.is_some())
                 .map_or(0, |f| f.bytes())
             + 4 * (rec.k1.len() + rec.k2.len() + rec.k4.len())
+            + (rec.kc.iter())
+                .map(|(_, c)| c.0.bytes() + 16 * c.1.len() + 8 * c.2.len())
+                .sum::<usize>()
             // (a macro's tokens are shared: `intern_tokens` counts them once)
             + 16 * rec.k3.len()
             + ops_cost
