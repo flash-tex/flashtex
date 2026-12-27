@@ -899,6 +899,7 @@ mod tests {
     use super::super::page::tests::{page_bytes, special, NoTfm};
     use super::super::page::Builder;
     use super::super::pdf::{geometry, place};
+    use super::push_matrix;
     use flashtex_display_list::page::{flags, paint, Item};
 
     #[test]
@@ -1208,9 +1209,11 @@ mod tests {
             assert_eq!(p.color, [1.0, 0.0, 0.0]);
             assert_eq!(p.content, b"0 0 m 3 3 l S");
             let (x, y) = b.sup.dpx_form.as_ref().map_or((0.0, 0.0), |f| f.origin);
-            let m = format!("/Matrix [1 0 0 1 {} {}]", 2.0 - x, -y);
+            let mut m = b"/Matrix [".to_vec();
+            push_matrix(&mut m, &[1.0, 0.0, 0.0, 1.0, 2.0 - x, 0.0 - y]);
+            let m = String::from_utf8_lossy(&m);
             let d = String::from_utf8_lossy(&p.dict);
-            assert!(d.contains(&m), "{d} has {m}");
+            assert!(d.contains(&*m), "{d} has {m}");
             assert!(matches!(items[at + 1], Item::Path(_)), "{items:?}");
             let ops = b"/pgfprgb cs 1 0 0 /pgfpat1 scn";
             assert_eq!(b.sup.item_ops[&at].ops, ops);
