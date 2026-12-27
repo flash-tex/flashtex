@@ -8081,7 +8081,8 @@ impl Session {
         if far(self, near).is_none() {
             let fixed = self.fixed_inputs.clone();
             // (as the pass finds it, `compile_pass_once`)
-            let after_s0 = self.s1_open.is_none() && self.s0.as_ref().is_some_and(|s| s.id != near);
+            let after_s0 =
+                !self.s1_fills_pending() && self.s0.as_ref().is_some_and(|s| s.id != near);
             let alone = after_s0 && matches!(self.arm_window(edits, here, None), Ok(None));
             match self.revalidation(near, edits, here, None, &[]) {
                 Some(pr) if alone && self.trusts(&pr, &fixed) => near = pr.p2,
@@ -10170,9 +10171,14 @@ impl Session {
             }
         }
         // READ-REVALIDATE: a later restart point, if what holds this one
-        // back left nothing behind (`crate::revalidate`)
+        // back left nothing behind (`crate::revalidate`). Not while the pages
+        // before a stored S₁ are still to be filled; where the fills are
+        // skipped (a reopen that showed its kept pages) `s1_open` stays for
+        // the whole session, and every key restarted where its chapter's
+        // file is opened: page 261 for page 272 of Infinite Descent.
+        let s1_pending = self.s1_fills_pending();
         let probe =
-            if ordinary == Some(r) && patch.is_none() && !forced && !self.no_tests && !s1_open {
+            if ordinary == Some(r) && patch.is_none() && !forced && !self.no_tests && !s1_pending {
                 self.revalidation(r, &edits, &changed, bad_lookup, &[])
             } else {
                 None
