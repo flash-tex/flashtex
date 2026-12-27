@@ -13314,6 +13314,70 @@ fn a_call_that_makes_expanded_fonts_after_their_maker_is_gone() {
     }
 }
 
+/// (BOX-MEMO.md §36) A paragraph that no longer needs one of its stretched
+/// fonts gives every font made after it another number in pdfTeX: the pages
+/// after it must name them so in the PDF (`/F<n>`, compared by its bytes),
+/// and a call that uses one, or sets a stretched line of its own, is still
+/// put back.
+#[test]
+fn a_stretched_font_gone_renames_the_later_fonts_in_the_pdf_only() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("stretched-font-gone");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let after: String = (0..60).map(|i| para(i, "beta")).collect();
+    // (\W: one line, set 1.0#1 times as wide as it is)
+    let doc = |x: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newcommand\\W[1]{{\\setbox1\\hbox{{Words to stretch}}\\pdfadjustspacing=2 \
+             \\hsize=1.0#1\\wd1 \\parfillskip=0pt \\tolerance=10000 \\hbadness=10000 \
+             \\noindent Words to stretch\\par}}\n\
+             \\newcommand\\measure[1]{{\\begingroup\\setbox0\\vbox{{#1\\par}}\\global\\dimen3=\\ht0 \\endgroup}}\n\
+             \\begin{{document}}\n\\pdffontexpand\\font 50 50 1 autoexpand\n\
+             Some text.\n\n{{\\W{x}}}\n\n{{\\W4}}\n\n\
+             {{\\Large A large word\\relax\\measure{{Some large words}} \\the\\dimen3\\par}}\n\
+             A\\relax\\measure{{\\W4}} \\the\\dimen3\\par\n\
+             {{\\small Small text loaded later, $x^2$.\\par}}\n{after}{{\\Large The end}}\n\\end{{document}}\n"
+        )
+    };
+    let stats = dir.with_extension("bmstats");
+    let _ = std::fs::remove_file(&stats);
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[
+            ("FLASHTEX_BOXMEMO", "on"),
+            ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+            ("FLASHTEX_BOXMEMO_STATS", stats.to_str().unwrap()),
+        ],
+    );
+    // (4: the first line takes the second's font, one copy fewer)
+    let mut names = std::collections::HashMap::new();
+    for x in ["2", "2", "3", "4", "2", "4", "3", "4"] {
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(x))], x);
+        // (the fonts' names in the pages' resources)
+        let pdf = std::fs::read(dir.join("doc.pdf")).unwrap();
+        let pdf = String::from_utf8_lossy(&pdf);
+        let of: std::collections::BTreeSet<String> = (pdf.split("/F").skip(1))
+            .map(|s| s.chars().take_while(|c| c.is_ascii_digit()).collect())
+            .collect();
+        names.insert(x, of);
+    }
+    assert_eq!(names["2"], names["3"]);
+    assert_ne!(names["2"], names["4"], "pdfTeX's numbers did not move");
+    drop(h);
+    let s = std::fs::read_to_string(&stats).unwrap();
+    let hits = s.split(" hits: ").nth(1).unwrap();
+    let hits: usize = hits.split(',').next().unwrap().parse().unwrap();
+    // (two calls in each of the six edits, but for those that record them
+    // or load a font first)
+    assert!(hits >= 8, "{s}");
+}
+
 /// (lane F-FONTKEY, the note on #2338) `get_expand_font` links an expanded
 /// font into its base font's list, and when `load_expand_font` finds the
 /// font already made for another base font of the same name and size (a
