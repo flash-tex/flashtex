@@ -3085,18 +3085,29 @@ Assigning a void box instead would make no entry where the register was void bef
 Tests (tests/boxmemo.rs): `a_watermark_behind_every_page_replays`,
 `a_box_the_call_moved_out_again_leaves_its_register_void`.
 
-## 28. What the store counts (2026-12-27)
+## 28. What the entries share (2026-12-27)
 
 A store smaller than what one key needs keeps nothing: each entry is dropped just before it is asked for
 again (§19.24). The plots paper 2406.11852v2 is one: `tabularx` typesets its tables several times, each
-time with new node names, and one key draws some 180 pgfplots pictures of 0.95 MB each.
+time with new node names, so that one key draws some 180 pgfplots pictures, and each was 0.92 MB.
 
-One of its pictures, as counted: token lists 290 kB, 7,300 operations 234 kB, 7,800 meanings 125 kB, the
-box and the rest 270 kB.
+One of them, as counted: token lists 290 kB, 7,300 operations 234 kB, 7,800 meanings 125 kB, the box and
+the rest 270 kB. But they are nearly the same picture. Between two passes over one plot 12 of 8,051
+operations differ; of the operations of 33 plots in pieces of 64, 7 % are distinct.
 
-**Lists.** The entries have shared equal token lists since §19.20, but the budget still counted each
-list in every entry that holds it. Now it counts a list once, as it counts a macro's body (`pool_bytes`).
+So the entries share what is equal (src/boxpool.rs):
+
+- an entry's operations and its meanings are lists of pieces of 64 (`Pieces`), and its box is one
+  value; a pool holds each distinct one once;
+- the token lists and the macro bodies are in such a pool already (§19.20);
+- the budget counts what the pools hold, once, and an entry's own part. Until now it counted a token
+  list in every entry that holds it. An operation and a meaning count what they take (40 and 32 bytes,
+  not 32 and 16);
+- a replay takes the list of pieces, not the operations. Where counters moved, it sets the new values in
+  its own copy.
+
 The lists of the logs only verification keeps have their own pool, so that verification keeps the
-entries a run without it keeps.
+entries a run without it keeps. `MAX_SPAN_BYTES` still limits an entry by its size with nothing shared.
 
-Test: `the_stores_lists_are_held_once` (src/boxmemo.rs).
+Tests: `equal_pieces_are_held_and_counted_once` (src/boxpool.rs), `the_stores_lists_are_held_once`
+(src/boxmemo.rs).
