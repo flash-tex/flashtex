@@ -128,14 +128,14 @@ struct ProjectSection: View {
         let kinds = model.documentKinds
         let closure = model.chrome.closure
         let packages = model.chrome.packageInputs
+        let folder = model.folderFiles, away = model.project.movedAway
         VStack(spacing: 0) {
             ToolWindowHeader(title: "Project", icon: "folder") {
-                Text("\(listing.count)").font(DS.Fonts.monoSecondary).foregroundStyle(DS.Colors.textTertiary)
                 Button { treeMode.toggle() } label: {
                     Image(systemName: treeMode ? "list.bullet" : "list.bullet.indent")
                         .font(DS.Fonts.base)
                         .foregroundStyle(DS.Colors.textSecondary)
-                        .frame(width: DS.Size.inlineIconButton, height: DS.Size.inlineIconButton)
+                        .frame(width: DS.Size.toolbarButton, height: DS.Size.toolbarButton)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle(cornerRadius: DS.Radius.control))
@@ -146,7 +146,7 @@ struct ProjectSection: View {
                     Image(systemName: "plus")
                         .font(DS.Fonts.base)
                         .foregroundStyle(DS.Colors.textSecondary)
-                        .frame(width: DS.Size.inlineIconButton, height: DS.Size.inlineIconButton)
+                        .frame(width: DS.Size.toolbarButton, height: DS.Size.toolbarButton)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle(cornerRadius: DS.Radius.control))
@@ -156,8 +156,11 @@ struct ProjectSection: View {
                 .accessibilityIdentifier("project.newfile")
             }
             let scope = model.project.projectRoot?.path ?? ""
-            SidebarTree(rows: treeMode ? Self.treeRows(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: model.activePath)
-                                       : Self.rows(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: model.activePath),
+            SidebarTree(rows: (treeMode ? Self.treeRows(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: model.activePath,
+                                                        folder: folder.items, figures: folder.figuresUsed, movedAway: away)
+                                        : Self.rows(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: model.activePath,
+                                                    folder: folder.items, figures: folder.figuresUsed, movedAway: away))
+                            + (folder.incomplete ? [Self.moreFiles] : []),
                         selectedID: model.activePath,
                         onSelect: { id in select(id, listing: listing, closure: closure) },
                         onBrowse: { id in select(id, listing: listing, closure: closure, keepsKeyboard: true) },
@@ -174,7 +177,12 @@ struct ProjectSection: View {
                         keepsExpansion: { ProjectTreeExpansion.folderExists(id: $0, root: model.project.projectRoot) },
                         onExpansionChange: { ProjectTreeExpansion.save($0, scope: scope) })
         }
+        .task(id: model.project.projectRoot) { model.folderFiles.follow(model.project.projectRoot) }
     }
+
+    private static let moreFiles = SidebarTree.Row(
+        id: "packages:more", icon: "ellipsis", iconColor: DS.Palette.textTertiary,
+        title: "Only the first \(ProjectFolderFiles.limit) files are shown", dimmed: true, selectable: false)
 
     /// A row drags as its file when the rename rules allow a move now (not
     /// the entry, no unsaved edits); missing-file rows never drag.
@@ -197,8 +205,10 @@ struct ProjectSection: View {
     /// and package inputs a prefixed reference so they never collide with
     /// an open path.
     static func rows(listing: [ProjectDocument], kinds: DocumentKinds, closure: ProjectDocuments.Closure,
-                     packages: [ProjectManifest.Row] = [], activePath: String) -> [SidebarTree.Row] {
-        let parts = entries(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: activePath)
+                     packages: [ProjectManifest.Row] = [], activePath: String,
+                     folder: [ProjectFileTree.Item] = [], figures: Set<String> = [], movedAway: Set<String> = []) -> [SidebarTree.Row] {
+        let parts = entries(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: activePath,
+                            folder: folder, figures: figures, movedAway: movedAway)
         var rows = parts.files.map(\.row)
         // Resolved packages under one caption row, after the project's files
         // and before the missing includes (the flat list's order).
@@ -212,8 +222,10 @@ struct ProjectSection: View {
     /// Tree mode: the same rows grouped under folder rows by path; resolved
     /// packages become one expandable "Packages" folder after the project's.
     static func treeRows(listing: [ProjectDocument], kinds: DocumentKinds, closure: ProjectDocuments.Closure,
-                         packages: [ProjectManifest.Row] = [], activePath: String) -> [SidebarTree.Row] {
-        let parts = entries(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: activePath)
+                         packages: [ProjectManifest.Row] = [], activePath: String,
+                         folder: [ProjectFileTree.Item] = [], figures: Set<String> = [], movedAway: Set<String> = []) -> [SidebarTree.Row] {
+        let parts = entries(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: activePath,
+                            folder: folder, figures: figures, movedAway: movedAway)
         var rows = ProjectFileTree.build(parts.files + parts.missing)
         if var group = parts.packagesGroup {
             group.icon = "shippingbox"
@@ -226,7 +238,8 @@ struct ProjectSection: View {
 
     /// The rows by section, each file row with the path that places it.
     private static func entries(listing: [ProjectDocument], kinds: DocumentKinds, closure: ProjectDocuments.Closure,
-                                packages: [ProjectManifest.Row], activePath: String)
+                                packages: [ProjectManifest.Row], activePath: String,
+                                folder: [ProjectFileTree.Item], figures: Set<String>, movedAway: Set<String>)
         -> (files: [ProjectFileTree.Item], packagesGroup: SidebarTree.Row?, packages: [ProjectFileTree.Item], missing: [ProjectFileTree.Item]) {
         var files: [ProjectFileTree.Item] = listing.map { doc in
             let style = FileTypeStyle.of(path: doc.path, entry: doc.role == .entry,
@@ -251,10 +264,9 @@ struct ProjectSection: View {
             let from = n.from + (more == 0 ? "" : " and \(more) more place\(more == 1 ? "" : "s")")
             files.append(.init(path: name, row: SidebarTree.Row(
                 id: "closed:\(name)",
-                icon: "doc.badge.plus",
-                iconColor: DS.Palette.textTertiary,
+                icon: FileTypeStyle.of(path: name).systemImage,
+                iconColor: FileTypeStyle.of(path: name).nsColor,
                 title: name,
-                dimmed: true,
                 tooltip: "\\\(n.reference.kind.rawValue){\(n.reference.argument)} from \(from) — click to open",
                 accessibilityLabel: "\(name), not open, included from \(from); activate to open")))
         }
@@ -268,7 +280,6 @@ struct ProjectSection: View {
                 icon: style.systemImage,
                 iconColor: style.nsColor,
                 title: bib,
-                dimmed: true,
                 tooltip: "Bibliography of this project — click to open",
                 accessibilityLabel: "\(bib), bibliography, not open; activate to open")))
         }
@@ -286,6 +297,19 @@ struct ProjectSection: View {
                 dimmed: true,
                 tooltip: p.tooltip,
                 accessibilityLabel: p.spoken)))
+        }
+        // Every other file of the folder: dimmed, unless a page shows it.
+        if !folder.isEmpty {
+            let shown = Set(files.map { ProjectSearchSources.foldedKey($0.path) })
+            for item in folder where !shown.contains(ProjectSearchSources.foldedKey(item.path)) {
+                var item = item
+                if figures.contains(item.path) {
+                    item.row.dimmed = false
+                    item.row.tooltip = "Used by the document — double-click to open it in its own app"
+                    item.row.accessibilityLabel = item.path
+                }
+                files.append(item)
+            }
         }
         // Resolved packages (ProjectPackages.swift) under one caption row:
         // not project files, so never openable; the tooltip says where each
@@ -306,13 +330,13 @@ struct ProjectSection: View {
         }
         // One row per missing file, however many places load it.
         var missing: [ProjectFileTree.Item] = []
-        let absent = closure.missing
+        let absent = closure.missing.filter { !movedAway.contains($0.missingPath) }
         for n in absent where listed.insert("missing:" + n.missingPath).inserted {
             let name = n.missingPath, more = absent.filter { $0.missingPath == name }.count - 1
             let from = n.from + (more == 0 ? "" : " and \(more) more place\(more == 1 ? "" : "s")")
             missing.append(.init(path: name, row: SidebarTree.Row(
                 id: "missing:\(n.reference.argument):\(n.from)",
-                icon: "doc.badge.plus",
+                icon: "exclamationmark.triangle",
                 iconColor: DS.Palette.severityWarning,
                 title: "\(name) — missing, create",
                 dimmed: true,
@@ -328,6 +352,13 @@ struct ProjectSection: View {
             let name = String(id.dropFirst("closed:".count))
             let from = closure.nodes.first { ($0.resolvedPath ?? $0.reference.argument) == name && $0.state == .available }?.from ?? model.chrome.entryPath
             Task { await model.openAndSwitch(name, role: .included(from: from), keepsKeyboard: keepsKeyboard) { model.captureNote = $0 } }
+        } else if id.hasPrefix(ProjectFolderFiles.idPrefix) {
+            let path = String(id.dropFirst(ProjectFolderFiles.idPrefix.count))
+            if ProjectFolderFiles.opensElsewhere(path) {
+                openInItsApp(path)
+            } else {
+                Task { await model.openAndSwitch(path, role: .opened, keepsKeyboard: keepsKeyboard) { model.captureNote = $0 } }
+            }
         } else if id.hasPrefix("bib:") {
             let path = String(id.dropFirst("bib:".count))
             Task { await model.openAndSwitch(path, role: .opened, keepsKeyboard: keepsKeyboard) { model.captureNote = $0 } }
@@ -355,6 +386,13 @@ struct ProjectSection: View {
         }
     }
 
+    private func openInItsApp(_ path: String) {
+        guard let url = RevealInFinder.target(path: path, root: model.project.projectRoot), NSWorkspace.shared.open(url) else {
+            model.captureNote = "\(path) could not be opened."
+            return
+        }
+    }
+
     private func menu(for id: String, listing: [ProjectDocument]) -> [SidebarTree.MenuItem] {
         guard let doc = listing.first(where: { $0.path == id }) else {
             var items: [SidebarTree.MenuItem] = [.init(title: "New File…", action: { model.scaffold.presentNewFile() })]
@@ -365,6 +403,12 @@ struct ProjectSection: View {
                 items.append(.divider)
                 items.append(.init(title: "Move to…", action: { model.scaffold.presentMove(path) }))
                 items += focusItems(path) // EngineV3FocusChapter.swift
+            }
+            if id.hasPrefix(ProjectFolderFiles.idPrefix) {
+                let path = String(id.dropFirst(ProjectFolderFiles.idPrefix.count))
+                items.append(.divider)
+                if ProjectFolderFiles.opensElsewhere(path) { items.append(.init(title: "Open in Its Own App", action: { openInItsApp(path) })) }
+                items.append(.init(title: "Reveal in Finder", action: { RevealInFinder.reveal(path: path, root: model.project.projectRoot) }))
             }
             // Tree mode's folder rows: the folder itself, when it is on disk.
             if id.hasPrefix(ProjectFileTree.folderPrefix) {

@@ -132,14 +132,14 @@ final class ProjectScaffoldState {
 
     func presentRename(_ path: String) {
         if let why = model.project.changeRefusal(for: path) { model.navigationNote = "Cannot rename \(path): \(why)"; return }
-        note = nil; renameTo = path; references = model.project.references(to: path); sheet = .rename(path: path)
+        note = nil; renameTo = path; references = model.project.references(to: path, changing: .name); sheet = .rename(path: path)
     }
 
     /// Move to… (the keyboard route to what dragging a row does; ProjectMove.swift).
     func presentMove(_ path: String, intoFolder folder: String? = nil) {
         if let why = model.project.changeRefusal(for: path) { model.navigationNote = "Cannot move \(path): \(why)"; return }
         note = nil; moveTo = folder ?? MoveTarget.folder(of: path)
-        references = model.project.references(to: path)
+        references = model.project.references(to: path, changing: .folder)
         sheet = .move(path: path)
     }
 
@@ -147,14 +147,32 @@ final class ProjectScaffoldState {
     /// refers to it, else the Move to… sheet asks first and names the files
     /// that would change.
     func dropMove(_ path: String, intoFolder folder: String) async {
-        guard model.project.references(to: path).isEmpty else { presentMove(path, intoFolder: folder); return }
+        guard model.project.references(to: path, changing: .folder).isEmpty else { presentMove(path, intoFolder: folder); return }
         let outcome = await model.project.moveDocument(path, intoFolder: folder, reviewed: .init())
+        offerUndo(outcome)
         if case .refused(let why) = outcome, model.project.unreadableCaptures { // the sheet has Move Anyway
             presentMove(path, intoFolder: folder)
             refused(why)
             return
         }
         model.navigationNote = model.project.status
+    }
+
+    /// The window's own Undo (⌘Z while the tree has the keyboard, as after a
+    /// drag; the editor has one of its own). Tests give one.
+    @ObservationIgnored var undoManager: UndoManager?
+
+    /// Edit › Undo Move: the file goes back, and the references to it with it.
+    private func offerUndo(_ outcome: ProjectDocuments.MoveOutcome) {
+        guard case .moved(let from, let to, _, _, _) = outcome,
+              let undo = undoManager ?? model.windows?.entry(for: model)?.window?.undoManager else { return }
+        undo.registerUndo(withTarget: self) { state in
+            Task {
+                _ = await state.model.project.renameDocument(to, to: from)
+                state.model.navigationNote = state.model.project.status
+            }
+        }
+        undo.setActionName("Move of \((to as NSString).lastPathComponent)")
     }
 
     /// The tree's "missing, create" row: makes the file at once when the
@@ -274,16 +292,18 @@ final class ProjectScaffoldState {
         case .renamed: sheet = nil; model.navigationNote = model.project.status
         case .refused(let why):
             refused(why)
-            references = model.project.references(to: path)
+            references = model.project.references(to: path, changing: .name)
         }
     }
 
     func move(_ path: String, leavingCaptures: Bool = false) async {
-        switch await model.project.moveDocument(path, intoFolder: moveTo, reviewed: references, leavingCaptures: leavingCaptures) {
+        let outcome = await model.project.moveDocument(path, intoFolder: moveTo, reviewed: references, leavingCaptures: leavingCaptures)
+        offerUndo(outcome)
+        switch outcome {
         case .moved: sheet = nil; model.navigationNote = model.project.status
         case .refused(let why):
             refused(why)
-            references = model.project.references(to: path)
+            references = model.project.references(to: path, changing: .folder)
         }
     }
 
