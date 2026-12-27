@@ -117,8 +117,16 @@ pub struct Old {
     /// The page checkpoint (an index into `pages`) this run is only to
     /// come to in the old run's state (`resident::Engine::nearer`).
     pub compare_at: Option<usize>,
-    /// It did.
-    pub verified: bool,
+    /// It then stops, for one from nearer the edit.
+    pub go_back: bool,
+    /// Whether it did.
+    pub verified: Option<bool>,
+    /// The reads by the last size read that is out of date
+    /// (`resident::Engine::old_sizes`): no jump before it.
+    pub old_sizes: usize,
+    /// Whether the first test found the old run's state, with no value of
+    /// its own that the old run does not read.
+    pub alike: Option<bool>,
     /// The output files the old run opened, in order, and how many of them
     /// before the restart point.
     pub old_opens: Vec<String>,
@@ -384,8 +392,8 @@ impl Globals {
             if on() {
                 eprintln!("[conv] page {pages}, before the edit: {r:?}");
             }
-            c.verified = r.is_ok();
-            if r.is_err() {
+            c.verified = Some(r.is_ok());
+            if r.is_err() || !c.go_back {
                 c.compare_at = None;
             } else if let Some(r) = self.host.resident.as_mut() {
                 r.conv = Some(c);
@@ -410,7 +418,9 @@ impl Globals {
         if worth {
             let old = c.pages.iter().position(|p| p.pages == pages);
             // (not where a jump goes no further: `Old::target`)
-            if let Some(i) = old.filter(|&i| !c.before_edit(i) && c.target(i) > i) {
+            if let Some(i) = old.filter(|&i| {
+                !c.before_edit(i) && c.pages[i].reads.0 >= c.old_sizes && c.target(i) > i
+            }) {
                 let t = Instant::now();
                 let mut dormant = None;
                 let mut reg_jump = None;
@@ -453,6 +463,8 @@ impl Globals {
                     }
                 }
                 let ok = r.is_ok();
+                let same = dormant.is_none() && reg_jump.is_none() && glue_jump.is_none();
+                c.alike.get_or_insert(ok && same && raise.is_none());
                 c.tests.push((pages, r, ms));
                 if ok {
                     c.claim = Some((pages, i));
