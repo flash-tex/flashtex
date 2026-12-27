@@ -262,6 +262,64 @@ fn compile_and_check(
     report
 }
 
+/// Pages a compile typeset, those it went on live to the end with too.
+fn typeset_pages(report: &str) -> usize {
+    ["rerun_pages", "tail_pages"]
+        .iter()
+        .map(|k| field(report, k).parse::<usize>().unwrap())
+        .sum()
+}
+
+/// The app's layout: the project in `root`/src, the output directory beside
+/// it, `root`/out, named by its absolute path.
+fn out_flag(root: &Path) -> String {
+    format!("-output-directory={}", root.join("out").display())
+}
+
+/// Compile in the app's layout (`out_flag`) and compare the outputs with
+/// scratch runs on a copy.
+fn beside_and_check(e: &Env, h: &mut Host, root: &Path, what: &str) -> String {
+    // (a directory whose name is as long: the log breaks its lines at 79)
+    let name = root.file_name().unwrap().to_str().unwrap();
+    let other: String = format!("ref-{name}").chars().take(name.len()).collect();
+    assert_ne!(name, other);
+    let scratch = root.with_file_name(&other);
+    copy_dir(root, &scratch);
+    let r = h.cmd("compile");
+    let mut seen = vec![];
+    for _ in 0..5 {
+        seen.push(dir_state(&scratch.join("out")));
+        let mut c = Command::new(e.fmt.join("pdftex"));
+        c.arg(out_flag(&scratch))
+            .args(ARGS)
+            .current_dir(scratch.join("src"));
+        engine_env(&mut c, e);
+        c.env("FLASHTEX_PREVIEW", "1");
+        c.stdin(Stdio::null()).stdout(Stdio::null());
+        c.status().unwrap();
+        if seen.contains(&dir_state(&scratch.join("out"))) {
+            break;
+        }
+    }
+    for ext in ["pdf", "aux", "log"] {
+        let read = |dir: &Path| {
+            let b = std::fs::read(dir.join(format!("out/doc.{ext}"))).unwrap();
+            if ext == "log" {
+                // (the directory's name may be broken over two lines)
+                let t = String::from_utf8(strict_log(&b)).unwrap().replace('\n', "");
+                t.replace(&other, name).into_bytes()
+            } else {
+                b
+            }
+        };
+        assert!(
+            read(root) == read(&scratch),
+            "{what}: doc.{ext} differs from a scratch run\n{r}"
+        );
+    }
+    r
+}
+
 /// Run the reference chain in `reference` (a copy of the directory the
 /// compile should be equal to a from-scratch run on) and compare `dir`'s
 /// outputs with it.
@@ -3915,15 +3973,12 @@ fn a_character_no_longer_used_converges() {
     ];
     let root = e.dir.join("lost-chars");
     let (dir, out) = (root.join("src"), root.join("out"));
-    // (a directory whose name is as long: the log breaks its lines at 79)
-    let scratch = e.dir.join("cold-chars");
-    let flag = |r: &Path| format!("-output-directory={}", r.join("out").display());
     for (what, page_6, later, converges) in cases {
         let _ = std::fs::remove_dir_all(&root);
         for d in [&dir, &out] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let mut h = Host::start_engine(&e, &dir, &[], &[&flag(&root)], UNTIMED, Stdio::null());
+        let mut h = Host::start_engine(&e, &dir, &[], &[&out_flag(&root)], UNTIMED, Stdio::null());
         let with = |k: usize, more: &[(usize, &'static str)]| {
             let mut at = vec![(6, page_6[k])];
             at.extend_from_slice(later);
@@ -3949,39 +4004,7 @@ fn a_character_no_longer_used_converges() {
         for (step, text, edit) in steps {
             let what = format!("{what}: {step}");
             std::fs::write(dir.join("doc.tex"), text).unwrap();
-            copy_dir(&root, &scratch);
-            let r = h.cmd("compile");
-            let mut seen = vec![];
-            for _ in 0..5 {
-                seen.push(dir_state(&scratch.join("out")));
-                let mut c = Command::new(e.fmt.join("pdftex"));
-                c.arg(flag(&scratch))
-                    .args(ARGS)
-                    .current_dir(scratch.join("src"));
-                engine_env(&mut c, &e);
-                c.env("FLASHTEX_PREVIEW", "1");
-                c.stdin(Stdio::null()).stdout(Stdio::null());
-                c.status().unwrap();
-                if seen.contains(&dir_state(&scratch.join("out"))) {
-                    break;
-                }
-            }
-            for ext in ["pdf", "aux", "log"] {
-                let read = |r: &Path| {
-                    let b = std::fs::read(r.join(format!("out/doc.{ext}"))).unwrap();
-                    if ext == "log" {
-                        // (the directory's name may be broken over two lines)
-                        let t = String::from_utf8(strict_log(&b)).unwrap().replace('\n', "");
-                        t.replace("cold-chars", "lost-chars").into_bytes()
-                    } else {
-                        b
-                    }
-                };
-                assert!(
-                    read(&root) == read(&scratch),
-                    "{what}: doc.{ext} differs from a scratch run\n{r}"
-                );
-            }
+            let r = beside_and_check(&e, &mut h, &root, &what);
             if edit && *converges {
                 let n: usize = field(&r, "rerun_pages").parse().unwrap();
                 assert!(
@@ -13007,6 +13030,57 @@ fn changed_aux_entries_converge() {
                     "{what}: no barrier at page {b}: {r}"
                 ),
             }
+        }
+    }
+}
+
+/// AUX-SHIFT, RECONVERGE: the second pass converges again after a barrier
+/// when the output directory is an absolute path outside the project, as the
+/// app's is. (The `.aux`'s old content was kept for files in the project
+/// only, so the change had no known place, and the pass typeset the rest of
+/// the document: 560 pages of *Infinite Descent*.) The page is added between
+/// the `\pageref` on page 34, the barrier, and its label.
+#[test]
+fn the_second_pass_converges_again_beside_the_project() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |edit: bool, key: bool| {
+        auxshift_doc(edit, AuxLater::Label, key)
+            .replace("\\begin{document}", "\\pdftrailerid{}\n\\begin{document}")
+    };
+    let root = e.dir.join("again-beside");
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("src");
+    for d in [&dir, &root.join("out")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let mut h = Host::start_engine(&e, &dir, &[], &[&out_flag(&root)], UNTIMED, Stdio::null());
+    for (edit, key, what) in [
+        (false, false, "settle"),
+        (false, false, "settle again"),
+        (true, false, "a page added"),
+        (true, true, "a key after it"),
+        (false, true, "the page taken out"),
+        (false, false, "a key after that"),
+        (true, false, "added again"),
+        (false, false, "taken out again"),
+    ] {
+        std::fs::write(dir.join("doc.tex"), doc(edit, key)).unwrap();
+        let r = beside_and_check(&e, &mut h, &root, what);
+        if what.starts_with("settle") {
+            continue;
+        }
+        let n = typeset_pages(&r);
+        assert!(n < 25, "{what}: {n} pages typeset: {r}");
+        if !what.starts_with("a key") {
+            assert!(
+                reconverged(&r)
+                    .iter()
+                    .any(|&(from, _)| from < 34 && from > 29),
+                "{what}: no test after the barrier on page 34: {r}"
+            );
         }
     }
 }
