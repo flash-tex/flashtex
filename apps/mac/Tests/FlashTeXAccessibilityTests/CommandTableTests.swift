@@ -334,6 +334,28 @@ final class CommandTableTests: XCTestCase {
         }
     }
 
+    /// The window's list is the command table's keys, each command once, and
+    /// `testMenuItemsMatchTheShellWiring` holds the table to the menus.
+    func testHelpListsEveryKeyboardShortcut() {
+        let groups = AccessibilityHelpView.shortcuts()
+        XCTAssertEqual(groups.map(\.menu), ["FlashTeX", "File", "Edit", "View", "Editor", "Navigate"])
+        let listed = Set(groups.flatMap(\.shortcuts).flatMap(\.keys))
+        XCTAssertEqual(listed, AccessibilityCommand.allShortcuts.filter { !$0.contains(" > ") && !$0.hasPrefix("Click") })
+        XCTAssertTrue(listed.isSuperset(of: ["⌘B", "⌘S", "⌘⇧P", "⌘⇧]"]))
+        XCTAssertEqual(AccessibilityHelpView.shortcuts(matching: "save as").flatMap(\.shortcuts).map(\.keys), [["⌘⇧S"]])
+        XCTAssertTrue(AccessibilityHelpView.shortcuts(matching: "no such command").isEmpty)
+    }
+
+    /// What a writer reads in the help window and the palette names nothing internal.
+    func testHelpTextHasNoInternalNames() {
+        let shown = AccessibilityHelpView.voiceOverNotes + AccessibilityCommand.entries.map(\.helpLine)
+        for text in shown {
+            for word in ["engine-v3", "ProjectDocuments", "nearby-v1", "capture_", "anchor", "byte count", "advertis"] {
+                XCTAssertFalse(text.localizedCaseInsensitiveContains(word), "“\(word)” in: \(text)")
+            }
+        }
+    }
+
     // MARK: panel focus order
 
     /// The panel tables list every interactive control of the panel views in
@@ -381,7 +403,7 @@ final class CommandTableTests: XCTestCase {
         }
         XCTAssertEqual(PanelFocusOrder.helpLines.count, 2)
         XCTAssertTrue(PanelFocusOrder.helpLines[1].hasPrefix("Nearby Companion (⌘⇧N): opens with focus on Show Pairing Code (Return)"), PanelFocusOrder.helpLines[1])
-        XCTAssertTrue(PanelFocusOrder.helpLines[1].contains("Advertise on the local network (switch) → "), PanelFocusOrder.helpLines[1])
+        XCTAssertTrue(PanelFocusOrder.helpLines[1].contains("Allow nearby devices to connect (switch) → "), PanelFocusOrder.helpLines[1])
         XCTAssertTrue(PanelFocusOrder.helpLines[0].hasPrefix("Settings (⌘,): opens with focus on the font family pop-up. Tab order: Editor font family → "))
     }
 

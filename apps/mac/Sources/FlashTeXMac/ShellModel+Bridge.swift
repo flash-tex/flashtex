@@ -58,7 +58,7 @@ extension ShellModel {
     struct LedgerLaunch { var executable: URL; var arguments: [String] = [] }
 
     /// Launches `executable arguments... --store <storeDirectory>` plus the
-    /// edit-ledger helper for the active document, adopts/aligns the durable
+    /// edit-ledger helper for the active document, aligns the durable
     /// document, runs the contract's restart reconciliation, then opens the
     /// active document on the bridge.
     func attachBridge(executable: URL, arguments: [String] = [], storeDirectory: URL, provider: ConversionProvider = .none,
@@ -102,9 +102,9 @@ extension ShellModel {
             guard let self, let session, self.bridge === session, self.documentURL == url else { return }
             self.savedText = text
         }
-        session.onAdoptDocument = { [weak self, weak session] text in
-            guard let self, let session, self.bridge === session else { return }
-            self.adoptDurableDocument(text, session: session)
+        session.onKeptInsertions = { [weak self, weak session] in
+            guard let self, let session else { return }
+            self.insertKeptCaptures(session)
         }
         // Relaunch after an abnormal helper exit (mac-bridge-recovery): the
         // reconciled ledger may raise the revision floor; the user is told.
@@ -145,7 +145,9 @@ extension ShellModel {
             captureNote = "Bridge could not open \(activePath): \((error as? BridgeClient.Failure)?.text ?? "\(error)")"
             return false
         }
-        return bridge === session
+        guard bridge === session else { return false }
+        insertKeptCaptures(session)
+        return true
     }
 
     /// The text of the project's `path` as it is now and the editor's
@@ -159,7 +161,9 @@ extension ShellModel {
     /// (`bridgeLedgerStores`: the one this attach used for it before), which
     /// holds that file alone. False when `session` is no longer the bridge.
     private func openBridgeLedger(_ session: BridgeSession, ledger: LedgerLaunch, path: String) async -> Bool {
-        let stores = bridgeLedgerStores[path].map { [$0] }
+        let unsaved = documentURL == nil && path == project.entryPath ? editorDocumentIDs.id(for: path) : nil
+        let before = bridgeUnsavedStore.flatMap { $0.document == unsaved && $0.store.path.hasPrefix(session.storeDirectory.path + "/") ? $0.store : nil }
+        let stores = (bridgeLedgerStores[path] ?? before).map { [$0] }
             ?? EditLedgerClient.storeDirectories(under: session.storeDirectory, documentURL: documentURL, path: path, isEntry: path == project.entryPath)
         for store in stores {
             let source = bridgeSource(path, session: session)
@@ -170,13 +174,10 @@ extension ShellModel {
             guard bridge === session else { return false }
             if session.ledgerHoldsAnotherFile, store != stores.last { continue }
             bridgeLedgerStores[path] = store
+            if let unsaved { bridgeUnsavedStore = (unsaved, store) }
             switch outcome {
             case .fresh(let r), .aligned(let r), .bufferReplacedStore(let r):
                 advanceEditorRevision(atLeast: r)
-            case .adoptDurable(let text, let r):
-                advanceEditorRevision(atLeast: r)
-                captureNote = "Edit ledger: the durable document (with unconfirmed insertions) replaced the buffer; ⌘Z undoes the adoption."
-                adoptDurableDocument(text, session: session)
             case .unavailable(let why):
                 captureNote = "Edit ledger unavailable: \(why). Capture insertion is disabled."
             }
@@ -200,6 +201,10 @@ extension ShellModel {
             }
             guard await openBridgeLedger(session, ledger: ledger, path: path),
                   await reconcileBridge(session, path: path) else { return false }
+            if insertKeptCaptures(session) {
+                captureNote = (captureNote ?? "") + " Then insert this one again."
+                return false
+            }
         }
         guard activePath == path else { return false } // another tab came to the front meanwhile
         session.followLedger(path: path, text: activeText, revision: editorRevision)
@@ -234,16 +239,45 @@ extension ShellModel {
         return true
     }
 
-    /// Replaces the whole buffer with the durable document as one undoable
-    /// editor operation. The change is flagged so it is not persisted again.
-    /// The ledger's file comes to the front first: another tab may be there.
-    func adoptDurableDocument(_ text: String, session: BridgeSession) {
-        guard bridge === session else { return }
-        if let path = session.ledgerPath, path != activePath, documents.contains(where: { $0.path == path }) { activePath = path }
-        guard session.ledgerPath ?? activePath == activePath, text != activeText else { return }
-        session.expectAdoption(of: text)
-        let whole = NSRange(location: 0, length: (activeText as NSString).length)
-        pendingEdit = .init(path: activePath, nsRange: whole, text: text, token: nextEditToken())
+    /// Makes the insertions the ledger kept (`BridgeSession.keptInsertions`) in
+    /// their file as it is now, as one undoable edit; the file comes to the
+    /// front. One whose place was changed is not made, and `captureNote` says
+    /// so. One this window made already is not made again (it may have been
+    /// undone since). True when the editor has, or will get, an edit to apply.
+    @discardableResult
+    func insertKeptCaptures(_ session: BridgeSession) -> Bool {
+        guard bridge === session, let kept = session.keptInsertions else { return false }
+        guard pendingEdit == nil else {
+            project.afterPendingEdit { [weak self, weak session] in
+                guard let self, let session else { return }
+                self.insertKeptCaptures(session)
+            }
+            return true
+        }
+        session.keptInsertions = nil
+        let owed = kept.owed.filter { !appliedCaptureIDs.contains($0.edit.captureId) }
+        guard let path = session.ledgerPath, let text = documents.first(where: { $0.path == path })?.text, !owed.isEmpty else { return false }
+        let outcome = KeptInsertions.place(owed, ledger: kept.ledgerText, in: text)
+        func names(_ edits: [TransferV1.CaptureEdit]) -> String {
+            (edits.count == 1 ? "Capture " : "Captures ") + edits.map(\.captureId).joined(separator: ", ")
+        }
+        var notes = session.reconciliationIncomplete ? [captureNote].compactMap { $0 } : []
+        if !outcome.lost.isEmpty {
+            notes.append("\(names(outcome.lost)) could not be inserted in \(path): the text around the insertion point has changed. "
+                + "Send \(outcome.lost.count == 1 ? "it" : "them") again, or paste: " + outcome.lost.map(\.replacement).joined(separator: " "))
+        }
+        defer { if !notes.isEmpty { captureNote = notes.joined(separator: " ") } }
+        let made = owed.map(\.edit).filter { !outcome.lost.contains($0) }
+        appliedCaptureIDs.formUnion(made.map(\.captureId))
+        guard outcome.text != text else { return false }
+        let change = SourceMapping.changedRegion(from: text, to: outcome.text)
+        guard let range = text.nsRange(utf8Bytes: .init(path: path, startByte: change.startByte, endByte: change.oldEndByte)) else { return false }
+        if activePath != path { activePath = path }
+        let token = nextEditToken()
+        session.postedInsertions = (token, owed, kept.ledgerText)
+        pendingEdit = .init(path: path, nsRange: range, text: change.replacement, token: token, revision: editorRevision)
+        notes.append("\(names(made)), waiting from before, \(made.count == 1 ? "goes" : "go") into \(path) now (undo with ⌘Z).")
+        return true
     }
 
     /// Re-runs restart reconciliation for entries a transport failure left
@@ -294,9 +328,46 @@ extension ShellModel {
                 return
             }
             bridge.abandonExpectedApplication("buffer changed differently than the durable document")
-            captureNote = "Durable edit \(expected.edit.editId) was not adopted as committed; reattach the bridge to adopt the durable document."
+            captureNote = "Durable edit \(expected.edit.editId) was not adopted as committed; attach the bridge again to insert it."
         }
         bridge.edited(path: path, oldText: old, newText: new, base: base, revision: revision)
+    }
+
+    /// The editor refused `edit`. True when it was a bridge insertion, which
+    /// is settled here: the edit ledger holds it already, so it cannot be
+    /// reviewed again. When only another document came to the front (its own
+    /// text is still the one the insertion was made for), that document is
+    /// shown and the edit posted once more, but never over another edit that
+    /// is waiting: the two would keep replacing each other. Otherwise it
+    /// stays owed: no capture can be inserted until the bridge is attached
+    /// again with its file on screen (`insertKeptCaptures`).
+    func bridgeInsertionRefused(_ edit: PendingEdit, reason: String) -> Bool {
+        if let bridge, let posted = bridge.postedInsertions, posted.token == edit.token {
+            bridge.postedInsertions = nil
+            appliedCaptureIDs.subtract(posted.owed.map(\.edit.captureId))
+            bridge.keptInsertions = (posted.owed, posted.ledgerText)
+            if edit.revision != editorRevision || pendingEdit != nil { // typed in meanwhile, or another edit took its turn: worked out again after that
+                insertKeptCaptures(bridge)
+            } else {
+                captureNote = "\(posted.owed.map(\.edit.captureId).joined(separator: ", ")) could not be inserted in \(edit.path): \(reason). To paste it yourself: "
+                    + posted.owed.map(\.edit.replacement).joined(separator: " ")
+            }
+            return true
+        }
+        guard let bridge, let expected = bridge.expectedApplication, expected.edit.path == edit.path,
+              edit.text == expected.edit.replacement || edit.text == expected.afterText else { return false }
+        if pendingEdit == nil, let document = edit.document, document != editorDocumentIdentity,
+           editorDocumentIDs.path(of: document) == edit.path,
+           SourceDigest.sha256Hex(editorText(of: document)) == expected.edit.documentBeforeSha256 {
+            activePath = edit.path
+            var again = edit
+            again.token = nextEditToken()
+            pendingEdit = again
+        } else {
+            bridge.abandonExpectedApplication(reason)
+            captureNote = "Capture \(expected.edit.captureId) was not inserted in \(edit.path): \(reason). To insert it, show \(edit.path) and choose Edit > Attach Capture Bridge. Other captures wait until the bridge is attached again."
+        }
+        return true
     }
 
     func bridgeDocumentReplaced() {
@@ -315,19 +386,21 @@ extension ShellModel {
         let text = activeText
         let end = text.utf8ByteRange(of: NSRange(location: caretUTF16, length: caretLengthUTF16))?.end ?? anchor.byteOffset
         Task { await bridgePinAndWait(destinationId: anchor.id, path: anchor.path, revision: anchor.revision,
-                                      startByte: anchor.byteOffset, endByte: max(end, anchor.byteOffset)) }
+                                      startByte: anchor.byteOffset, endByte: max(end, anchor.byteOffset), document: anchor.document) }
     }
 
     @discardableResult
     func bridgePinAndWait(destinationId: String, path: String, revision: Int, startByte: Int, endByte: Int,
-                          mode: TransferV1.AnchorMode = .fixed) async -> TransferV1.Anchor? {
+                          mode: TransferV1.AnchorMode = .fixed, document: String? = nil) async -> TransferV1.Anchor? {
         guard let bridge, bridge.running else { return nil }
+        let document = document ?? editorDocumentIDs.id(for: path)
         do {
             // The bridge takes a pin only at its own revision of a file it holds.
             if path == activePath, revision == editorRevision {
                 try await bridge.follow(path: path, text: activeText, revision: revision)
             }
             let a = try await bridge.pin(destinationId: destinationId, path: path, revision: revision, startByte: startByte, endByte: endByte, mode: mode)
+            if self.bridge === bridge { bridgePins[destinationId] = (document, path) }
             if mode == .fixed {
                 captureNote = "Pinned \(a.destinationId) on the bridge at \(a.path) bytes \(a.startByte)..<\(a.endByte) (revision \(a.pinnedRevision))."
             }
@@ -336,6 +409,29 @@ extension ShellModel {
             captureNote = "Bridge pin failed: \((error as? BridgeClient.Failure)?.text ?? "\(error)")"
             return nil
         }
+    }
+
+    /// Finds the document an explicit pin was made in, whatever it is called
+    /// now, and returns its path. The bridge knows files by name only, so a
+    /// renamed one is pinned again under its new name (in caret mode: a fixed
+    /// pin can never change its file). Nil, with `captureNote`, when the
+    /// document is closed or the pin's place in it is no longer known.
+    func followBridgePin(_ id: String, _ pin: (document: String, path: String)) async -> String? {
+        guard let bridge, let path = editorDocumentIDs.path(of: pin.document), documents.contains(where: { $0.path == path }) else {
+            captureNote = "\(pin.path), where this capture was to go, is no longer open. Nothing was inserted and the capture is still waiting for review: put the caret where it should go and click Insert at caret."
+            return nil
+        }
+        guard path != pin.path else { return path }
+        if let text = documents.first(where: { $0.path == path })?.text {
+            try? await bridge.follow(path: path, text: text, revision: editorRevision)
+        }
+        guard self.bridge === bridge, let d = bridge.destination, d.destinationId == id, d.valid, d.path == path, let held = bridge.shadow[path],
+              await bridgePinAndWait(destinationId: id, path: path, revision: held.revision, startByte: d.startByte, endByte: d.endByte,
+                                     mode: .caret, document: pin.document) != nil else {
+            captureNote = "\(pin.path) is \(path) now, and the pinned place in it was lost. Nothing was inserted and the capture is still waiting for review: put the caret where it should go and click Insert at caret."
+            return nil
+        }
+        return path
     }
 
     // MARK: approval-time wrap
@@ -489,9 +585,22 @@ extension ShellModel {
             return .refused("edited LaTeX")
         }
         guard bridge.expectedApplication == nil, bridge.pendingTransaction == nil else {
-            captureNote = "Another prepared edit is still being applied or committed."
+            captureNote = bridge.ledgerError.map { "Nothing was inserted: an earlier capture is unfinished (\($0)). Choose Edit > Attach Capture Bridge first." }
+                ?? "Another prepared edit is still being applied or committed."
             return .refused("edit in progress")
         }
+        let destinationId = captureDestinationId(proposal.captureId) ?? ""
+        // A pinned capture goes to the document it was pinned in, never to
+        // another one that has that name now.
+        if !Self.isAutomaticDestinationId(destinationId), let pin = bridgePins[destinationId] {
+            guard let path = await followBridgePin(destinationId, pin) else {
+                if self.bridge === bridge, bridge.destination?.destinationId == destinationId { bridge.invalidateDestination() }
+                return .needsReselection("the pinned document is gone")
+            }
+            guard self.bridge === bridge else { return .refused("bridge detached") }
+            if activePath != path { activePath = path }
+        }
+        let document = editorDocumentIdentity
         guard await bridgeFollowActiveDocument(), self.bridge === bridge else {
             return .refused("the bridge could not follow \(activePath)")
         }
@@ -501,7 +610,6 @@ extension ShellModel {
         }
         // The automatic destination is the caret *now*: re-pin it under the id
         // the capture was journaled with, then decide the wrap for that place.
-        let destinationId = captureDestinationId(proposal.captureId) ?? ""
         if Self.isAutomaticDestinationId(destinationId) {
             await rebindAutomaticDestination(destinationId)
             guard self.bridge === bridge else { return .refused("bridge detached") }
@@ -535,6 +643,10 @@ extension ShellModel {
             return .refused(f?.text ?? "\(error)")
         }
         guard self.bridge === bridge else { return .refused("bridge detached") }
+        guard edit.path != activePath || editorDocumentIdentity == document else { // (another path: `verify` refuses it)
+            captureNote = "Nothing was inserted: another document came to the front. The capture is still waiting for review."
+            return .refused("the document changed")
+        }
         let text = activeText
         switch BridgeSession.verify(edit, projectId: projectId, path: activePath, revision: editorRevision, text: text) {
         case .refused(let why):
@@ -564,6 +676,11 @@ extension ShellModel {
                 return .refused("ledger")
             }
             guard self.bridge === bridge else { return .refused("bridge detached") }
+            guard editorDocumentIDs.path(of: document) == edit.path else { // renamed or closed while the helper committed
+                bridge.abandonExpectedApplication("\(edit.path) was renamed or closed meanwhile")
+                captureNote = "Nothing was inserted: \(edit.path) was renamed or closed meanwhile. Attach the capture bridge again to recover the edit."
+                return .refused("the document changed")
+            }
             // Adopt the durable document: the prepared range when it matches, else the whole text.
             activePath = edit.path
             if applied.document.text == afterText,

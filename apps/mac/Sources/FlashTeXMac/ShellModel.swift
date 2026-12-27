@@ -50,6 +50,7 @@ final class ShellModel {
     }
     /// Which open document is which, for the editor's undo history (EditorDocuments.swift).
     @ObservationIgnored var editorDocumentIDs = EditorDocumentIDs()
+    @ObservationIgnored let editorLink = EditorLink() // EditorDocuments.swift
     /// Bumped by every document switch and every `openAndSwitch` request, so a
     /// slow open only switches if nothing navigated after it was requested.
     @ObservationIgnored var navigationToken = 0
@@ -209,6 +210,7 @@ final class ShellModel {
             guard caretUTF16 != oldValue else { return }
             caretFollow.noteCaretMove() // CaretFollow.swift: re-arms across a line/page boundary
             if engineV3Enabled { engineV3.scheduleCaretMark() } // the caret on the v3 page, outside SwiftUI (EngineV3CaretMark.swift)
+            if engineV3Enabled { engineV3.recheckHeldProblems() } // leaving a half-typed \begin{…} shows its problems (EngineV3ProblemHold.swift)
             projectPackages.caretMoved() // ProjectPackages.swift: leaving a half-typed \usepackage{…} shows its sheet
         }
     }
@@ -222,6 +224,10 @@ final class ShellModel {
     var pendingEdit: PendingEdit? {
         didSet {
             guard let edit = pendingEdit else { return }
+            if let old = oldValue, old.token != edit.token, editorLink.editor?.appliedEditToken != old.token {
+                // The editor never saw it. Next turn: the refusal can post an edit itself.
+                DispatchQueue.main.async { [weak self] in self?.editRefused(old, reason: "another edit was made before it was applied") }
+            }
             if edit.document == nil, let id = openDocumentID(edit.path) { pendingEdit?.document = id }
             if edit.showsEditor { revealEditor() } // EditorVisibility.swift
         }
@@ -257,6 +263,9 @@ final class ShellModel {
     var bridgeCaptures: [BridgeSession.Capture] = []
     var bridgeDestination: TransferV1.Anchor?
     private(set) var bridge: BridgeSession?
+    /// The document each destination was pinned in, by destination ID, and
+    /// the path the bridge process knows it by (`followBridgePin`).
+    @ObservationIgnored var bridgePins: [String: (document: String, path: String)] = [:]
     /// `attachBridge` has started an attach that has not finished yet (the
     /// session is made in a task): `prepareCaptureInbox` starts no second one.
     @ObservationIgnored var bridgeAttachPending = false
@@ -264,6 +273,10 @@ final class ShellModel {
     /// of the project's files (`openBridgeLedger`).
     @ObservationIgnored var bridgeLedgerLaunch: LedgerLaunch?
     @ObservationIgnored var bridgeLedgerStores: [String: URL] = [:]
+    /// The ledger store of an unsaved document, by its ID: nothing on disk
+    /// names one, and a capture kept in it is found there when the bridge is
+    /// attached again.
+    @ObservationIgnored var bridgeUnsavedStore: (document: String, store: URL)?
     /// Deadline for each `capture_status` during restart reconciliation.
     var bridgeStatusTimeout: TimeInterval = 15
 
@@ -321,7 +334,7 @@ final class ShellModel {
         let latest = engineV3Problems
         guard problems !== latest else { return }
         problemsPanel.carryOccurrences(from: problems, to: latest)
-        problemsLines = latest.lines(over: compiledDocuments)
+        problemsLines = latest.lines(over: problemTexts)
         problems = latest
     }
 
@@ -422,11 +435,19 @@ final class ShellModel {
         // a document opened): not at each reply while typing.
         didSet {
             // (The labels also hold the unopened files' texts, ProblemsModel.unopenedTexts.)
-            if Set(problemsLines.texts.keys) != Set(compiledDocuments.keys).union(problems.unopenedTexts.keys) {
-                problemsLines = problems.lines(over: compiledDocuments)
+            if compiledDocuments.isEmpty { problemsHeld = false }
+            let texts = problemTexts
+            if Set(problemsLines.texts.keys) != Set(texts.keys).union(problems.unopenedTexts.keys) {
+                problemsLines = problems.lines(over: texts)
             }
         }
     }
+
+    /// A newer compile's Problems are held back (EngineV3ProblemHold.swift):
+    /// the shown ones are an earlier compile's, in its texts.
+    private var problemsHeld = false
+    /// The texts the shown Problems' byte offsets refer to.
+    var problemTexts: [String: String] { problemsHeld ? engineV3Problems.texts : compiledDocuments }
 
     /// The engine's diagnostics of its last completed compile.
     var displayedDiagnostics: [RuntimeV1.Diagnostic] { engineV3Diagnostics }
@@ -474,7 +495,8 @@ final class ShellModel {
     private(set) var engineV3CompiledEditorRevision: Int?
     /// The revision a diagnostic's mechanical fix was computed against:
     /// "Fix…" and Tab apply it only while the editor is at that revision.
-    var fixCompiledRevision: Int? { engineV3CompiledEditorRevision }
+    /// (Never while a newer compile's rows are held: the shown ones are older.)
+    var fixCompiledRevision: Int? { problemsHeld ? nil : engineV3CompiledEditorRevision }
 
     /// The text the rows' byte offsets in `path` are in. Not
     /// `compiledDocuments`, which a DONE replaces before a long document's
@@ -577,6 +599,7 @@ final class ShellModel {
         bridge?.terminate()
         bridge = session
         bridgeDestination = nil
+        bridgePins = [:]
         bridgeCaptures = session?.captures ?? []
         bridgeStatus = session?.status ?? "no bridge attached"
     }
@@ -915,13 +938,22 @@ final class ShellModel {
     /// texts (EngineV3Session, at DONE): the baseline that the Problems panel's
     /// line labels and navigation rebase from, as an old result's request
     /// text was.
-    func setEngineV3CompiledDocuments(_ docs: [String: String]) {
+    /// `keepingProblems`: the shown Problems stay an earlier compile's, on its texts.
+    func setEngineV3CompiledDocuments(_ docs: [String: String], keepingProblems: Bool = false) {
         // The editor revision the compile's texts are, when the editor still
         // has them: a mechanical fix applies only then (`fixCompiledRevision`).
         let current = documents.allSatisfy { doc in docs[doc.path].map { $0.sameBytes(as: doc.text) } ?? true }
         engineV3CompiledEditorRevision = current ? editorRevision : nil
-        guard compiledDocuments != docs else { return }
+        guard compiledDocuments != docs || problemsHeld != keepingProblems else { return }
+        problemsHeld = keepingProblems
         compiledDocuments = docs
+        engineV3MarksRevision &+= 1
+    }
+
+    /// The held Problems are about to show: they are `compiledDocuments`'.
+    func showProblemsOfCompiledDocuments() {
+        guard problemsHeld else { return }
+        problemsHeld = false
         engineV3MarksRevision &+= 1
     }
 
@@ -1173,6 +1205,7 @@ final class ShellModel {
     /// now (and, after the host stopped, restarts).
     func compileCommand() {
         projectPackages.explicitRequest(compiling: true) // ProjectPackages.swift: ⌘B ends the typing grace period
+        engineV3.recheckHeldProblems(asked: true)
         engineV3.compileNow(model: self)
     }
 
@@ -1232,7 +1265,7 @@ final class ShellModel {
     /// Pins the current caret as the insertion destination (`destination_id`).
     func pinAnchorAtCaret() {
         guard let anchor = Insertion.makeAnchor(id: "mac-anchor-\(nextAnchorNumber)", path: activePath,
-                                                text: activeText, caretUTF16: caretUTF16, revision: editorRevision)
+                                                text: activeText, caretUTF16: caretUTF16, revision: editorRevision, document: editorDocumentIdentity)
         else { captureNote = "Caret position is not valid."; return }
         nextAnchorNumber += 1
         self.anchor = anchor
@@ -1317,8 +1350,14 @@ final class ShellModel {
             captureNote = "Capture \(proposal.captureId) belongs to the bridge; approve it through the bridge review."
             return .refused("bridge capture")
         }
-        guard let anchor else {
+        guard var anchor else {
             captureNote = "Pin an insertion point first (Edit > Pin Insertion Point)."; return .noAnchor
+        }
+        if let document = anchor.document {
+            guard let path = editorDocumentIDs.path(of: document) else {
+                captureNote = "Anchor document \(anchor.path) is not open."; return .needsReselection("document closed")
+            }
+            anchor.path = path
         }
         guard let doc = documents.first(where: { $0.path == anchor.path }) else {
             captureNote = "Anchor document \(anchor.path) is not open."; return .needsReselection("document closed")
@@ -1355,7 +1394,7 @@ final class ShellModel {
         reviewing = proposals.first
         // Keep the anchor after the inserted text so successive captures append in order.
         self.anchor = InsertionAnchor(id: anchor.id, path: anchor.path, byteOffset: byte + insert.utf8.count,
-                                      revision: editorRevision, contextAfter: anchor.contextAfter)
+                                      revision: editorRevision, contextAfter: anchor.contextAfter, document: anchor.document)
         captureNote = "Inserted \(proposal.captureId) at byte \(byte) (\(normalized.caret.label); undo with ⌘Z)."
             + (normalized.advisories.isEmpty ? "" : " " + normalized.advisories.joined(separator: " "))
         return .inserted(byteOffset: byte)
@@ -1373,8 +1412,9 @@ final class ShellModel {
             // is the path a refused capture insertion takes. navigationNote
             // alone only reaches the status bar, which is behind the modal
             // review sheet — the refusal looked like a dead Insert button.
-            navigationNote = "Edit not applied: \(reason)."
-            captureNote = "Nothing was inserted: \(reason)."
+            if bridgeInsertionRefused(edit, reason: reason) { return }
+            navigationNote = "Edit not applied to \(edit.path): \(reason)."
+            captureNote = "Nothing was inserted in \(edit.path): \(reason)."
             return
         }
         let id = refund.proposal.captureId
@@ -1396,7 +1436,7 @@ final class ShellModel {
         // The insertion is the edit that bumped the revision; the anchor is exact for it.
         if let a = anchor, a.path == edit.path {
             anchor = InsertionAnchor(id: a.id, path: a.path, byteOffset: a.byteOffset,
-                                     revision: editorRevision, contextAfter: a.contextAfter)
+                                     revision: editorRevision, contextAfter: a.contextAfter, document: a.document)
         }
     }
 

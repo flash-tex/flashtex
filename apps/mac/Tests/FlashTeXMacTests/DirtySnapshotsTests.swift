@@ -54,6 +54,27 @@ final class DirtySnapshotsTests: XCTestCase {
 
     private func disk(_ url: URL) throws -> String { try String(contentsOf: url, encoding: .utf8) }
 
+    /// After Save As, the snapshot of the old name was restored into the new file's buffer and used up.
+    func testASnapshotOfTheOldNameIsNotRestoredAfterSaveAs() throws {
+        let dir = try tempDir("save-as")
+        _ = privateStore(dir)
+        let main = dir.appendingPathComponent("main.tex"), copy = dir.appendingPathComponent("copy.tex")
+        try "on disk\n".write(to: main, atomically: true, encoding: .utf8)
+        let model = ShellModel()
+        model.files.policy = .disabled(reason: "test: no helper binary")
+        model.preserveDirtyText("never saved\n", at: main, reason: "test")
+        XCTAssertEqual(model.openTex(at: main), .opened)
+        let offered = try XCTUnwrap(model.files.offeredSnapshots.first)
+        let id = model.editorDocumentIdentity
+        XCTAssertTrue(model.saveTexAs(to: copy), model.captureNote ?? "")
+        XCTAssertFalse(model.restoreDirtySnapshot(offered))
+        XCTAssertEqual(model.activeText, "on disk\n")
+        XCTAssertNotNil(model.dirtySnapshots.read(for: main), "the snapshot is kept for its own file")
+        XCTAssertEqual(model.project.entryPath, "copy.tex")
+        XCTAssertEqual(model.activePath, "copy.tex")
+        XCTAssertEqual(model.editorDocumentIdentity, id, "the same document, so its undo history stays")
+    }
+
     // MARK: store
 
     func testStoreKeepsOneSnapshotPerFileAndListsByProject() throws {
