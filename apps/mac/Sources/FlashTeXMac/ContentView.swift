@@ -55,7 +55,7 @@ struct ContentView: View {
         .inspector(isPresented: $model.captureInboxVisible) { // Captures (CaptureInbox.swift): View > Captures, ⌘⇧I
             CaptureInboxPanel(inbox: model.captureInbox).inspectorColumnWidth(min: DS.Layout.inspectorMinWidth, ideal: DS.Layout.inspectorIdealWidth, max: DS.Layout.inspectorMaxWidth)
         }
-        .sheet(isPresented: $model.commandPaletteShown) { CommandPalette().environment(model) }
+        .modifier(CommandPalettePresenter()) // PalettePanel.swift
         .alert("The mode was not changed", isPresented: Binding(get: { model.modeSwitchFailure != nil }, set: { if !$0 { model.modeSwitchFailure = nil } })) {
             Button("OK", role: .cancel) { model.modeSwitchFailure = nil }
         } message: { Text(model.modeSwitchFailure ?? "") } // ProjectMode.swift: a refused mode switch
