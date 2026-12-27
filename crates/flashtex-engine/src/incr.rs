@@ -11787,6 +11787,9 @@ impl Session {
         if self.opts.debug {
             eprintln!("[incr] pass {} runs cold: {reason:?}", self.pass);
         }
+        // (a pass that left an earlier edit of its file out, `hold_back`, and
+        // could not go on: this run reads all of the file)
+        self.read_files_as_they_are();
         self.touched_from = 0;
         self.window_held = None;
         self.owed = None;

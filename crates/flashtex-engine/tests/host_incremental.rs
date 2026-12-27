@@ -1687,6 +1687,18 @@ fn write_book(proj: &Path, chapters: usize) {
     std::fs::write(proj.join("main.tex"), main + "\\end{document}\n").unwrap();
 }
 
+/// `write_book`'s chapters in its main file.
+fn put_in_one_file(proj: &Path, chapters: usize) {
+    let mut t = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    for c in 1..=chapters {
+        let ch = proj.join(format!("ch{c}.tex"));
+        let text = std::fs::read_to_string(&ch).unwrap();
+        t = t.replace(&format!("\\include{{ch{c}}}\n"), &text);
+        std::fs::remove_file(ch).unwrap();
+    }
+    std::fs::write(proj.join("main.tex"), t).unwrap();
+}
+
 /// Types without a pause: each of `edits` goes out as soon as the host has
 /// started the compile of the one before, so that newer work waits for every
 /// run but the last. Returns, for each compile that shipped page `page`, its
@@ -2264,14 +2276,7 @@ fn jump_between_chapters(out: &str, one_file: bool) {
     std::fs::create_dir_all(&out).unwrap();
     write_book(&proj, 8);
     if one_file {
-        let mut t = std::fs::read_to_string(proj.join("main.tex")).unwrap();
-        for c in 1..=8 {
-            let ch = proj.join(format!("ch{c}.tex"));
-            let text = std::fs::read_to_string(&ch).unwrap();
-            t = t.replace(&format!("\\include{{ch{c}}}\n"), &text);
-            std::fs::remove_file(ch).unwrap();
-        }
-        std::fs::write(proj.join("main.tex"), t).unwrap();
+        put_in_one_file(&proj, 8);
     }
     let (host, scratch) = (start_host("ju"), start_host("js"));
     let mut c = Client::connect(&host.1).unwrap();
@@ -2486,6 +2491,91 @@ fn jump_between_chapters(out: &str, one_file: bool) {
     wait(&mut c, &mut view, &mut sent, (id, None), None);
     near(&sent, from..id, a, "typed further up");
     settled(&mut view, &sent, id, "typed further up");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A paragraph put in early in a one-file paper and a letter far on: the
+/// first pass is for the letter alone, and reads the file's later lines as
+/// two further along. Another program has changed a file the run has open, so
+/// that pass cannot go on from a page and runs from the start, on the file as
+/// it is: every page names the lines a from-scratch compile does (those after
+/// the paragraph were two too far along).
+#[test]
+fn a_jump_within_a_file_that_runs_from_the_start_names_the_right_lines() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-jump-cold");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let base = std::fs::canonicalize(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    write_book(&proj, 8);
+    put_in_one_file(&proj, 8);
+    let text = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    let text = text.replace(
+        "\\begin{document}\n",
+        "\\begin{document}\n\\newwrite\\notes\n\\immediate\\openout\\notes=notes.txt\n\
+         \\immediate\\write\\notes{begun}\n",
+    );
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let (host, scratch) = (start_host("jcold"), start_host("jcolds"));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let place = |chapter: usize, p: usize| {
+        let from = text
+            .find(&format!("\\chapter{{Chapter {chapter}}}"))
+            .unwrap();
+        let of = |p| {
+            from + text[from..]
+                .find(&format!("end of paragraph {p}."))
+                .unwrap()
+        };
+        (p..p + 9)
+            .find_map(|p| {
+                let line = text[..of(p)].matches('\n').count() as u32 + 1;
+                Some((of(p) as u64, page_of_line(&view, line, "main.tex")?))
+            })
+            .expect("a paragraph on one page")
+    };
+    let ((at1, _), (at7, page)) = (place(1, 5), place(7, 30));
+    let more = "more words and glue here. ".repeat(80) + "\n\n";
+    let insert = |offset: u64, insert: &str| Edit {
+        path: "main.tex".into(),
+        offset,
+        delete: 0,
+        insert: insert.into(),
+    };
+    // (the last edit is the one typed)
+    let mut r = req(id + 1, &proj, &out, "main.tex");
+    r.viewport = Some(page);
+    r.edits = vec![insert(at1, &more), insert(at7 + more.len() as u64, "x")];
+    let notes = out.join("notes.txt");
+    let mut theirs = std::fs::read(&notes).unwrap();
+    theirs.extend_from_slice(b"another program's line\n");
+    std::fs::write(&notes, theirs).unwrap();
+    let o = compile(&mut c, &mut view, &r);
+    let why = o.done.str_field("cold_reason").unwrap_or_default();
+    assert!(
+        why.contains("cannot restore") && why.contains("notes.txt"),
+        "not from the start, or for another reason: {}",
+        o.done
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "jcold");
+    let what = "a jump within a file, from the start";
+    compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", what);
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }
