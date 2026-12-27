@@ -64,6 +64,11 @@ through every restore, jump, pass and thinning as the line, object and register 
 `names` seen; `outs`, the comparisons; `gens`, the sets the interval tracked throughout (the set
 at its start: a name derived during an interval is not tracked by it); `gen`, the set at its end.
 
+A name is journaled once an interval (`auxread::Held`, cleared at every checkpoint and
+restore): LaTeX's scratch macros are flagged too, since the `.aux` read changes them, and a page
+reads those thousands of times. Without it an ordinary key in *Infinite Descent* cost 4 to 6%
+more instructions.
+
 **The outcome hooks** run only while a digit macro's read waits (`ax_armed`):
 
 - `ax_note` (the read): the body is digits and `\tracingmacros` is off: the read waits, with the
