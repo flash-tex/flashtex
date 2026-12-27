@@ -12361,6 +12361,14 @@ impl Session {
                 .filter(|b| b.at >= rec.opens && !system::opened_before(rec.opens, &b.path)),
         )?;
         for (p, c) in &fixed_writes {
+            // (opened for output before `r`, like the files above: `r` may be
+            // later than the restart the list was made for (`revalidation`),
+            // past an `\include`'s `\openout`, and the read's bytes would go
+            // over those its stream wrote)
+            if system::opened_before(rec.opens, &system::out_key(p)) {
+                system::file_trace(|| format!("fixed {p}: opened for output before {r}"));
+                continue;
+            }
             // (not over another program's file, nor removing it:
             // `take_up_outside_writes`)
             if let Some(why) = system::written_by_other(p) {
