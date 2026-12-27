@@ -212,12 +212,8 @@ struct PerformanceSettingsSection: View {
             }
             .pickerStyle(.radioGroup)
             .accessibilityIdentifier("performance.mode")
-            Text(mode.explanation)
-                .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("Applies at once to open documents. Every mode typesets and draws the same pages; only memory use and speed differ.")
-                .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingsNote(mode.explanation)
+            SettingsNote("Applies at once to open documents. Every mode typesets and draws the same pages; only memory use and speed differ.")
         }
     }
 }

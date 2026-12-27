@@ -45,14 +45,13 @@ enum PreviewFontSmoothing {
     static let footnote = "Off matches the exported PDF pixel for pixel; on draws text the way Preview.app does, so ligatures such as “fi” differ slightly from the PDF."
 }
 
-/// The Settings rows (Settings > Editor > Preview).
+/// The Settings rows (Settings > Preview).
 struct PreviewFontSmoothingRows: View {
     @AppStorage(PreviewFontSmoothing.key) private var on = PreviewFontSmoothing.defaultValue
 
     var body: some View {
         Toggle("Smooth fonts in preview", isOn: $on)
             .onChange(of: on) { _, v in PreviewFontSmoothing.enabled = v }
-        Text(PreviewFontSmoothing.footnote)
-            .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+        SettingsNote(PreviewFontSmoothing.footnote)
     }
 }
