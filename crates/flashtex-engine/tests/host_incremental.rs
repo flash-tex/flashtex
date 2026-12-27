@@ -2405,22 +2405,22 @@ fn jump_between_chapters(out: &str) {
         settled(&mut view, &sent, id, what);
     }
 
-    // A letter some pages after the paragraph, and the first one far on, both
-    // while the paragraph's run is held for its page: that run lacks a letter
-    // it has typeset past. Kept for the pages before it, it was all there was
-    // of the document, and the next compile typeset every page up to the
-    // letter far on.
-    let (at1, a) = place(&view, "ch1.tex", 7);
-    let (at2, _) = place(&view, "ch1.tex", 14);
+    // A letter on the page after the paragraph's, and the first one far on,
+    // when the paragraph's run, from the chapter's start (page numbers moved
+    // in the last round), has typeset past both pages: that run lacks a
+    // letter behind it. Kept for the pages before it, it was all there was of
+    // the document, and the next compile typeset every page up to the letter
+    // far on.
+    let (at1, a) = place(&view, "ch1.tex", 28);
+    let (at2, _) = place(&view, "ch1.tex", 32);
     let (at7, p) = place(&view, "ch7.tex", 30);
-    id += 4;
-    for r in [
-        key(id - 3, "ch1.tex", at1, &more, a),
-        key(id - 2, "ch1.tex", at2 + more.len() as u64, "x", a + 2),
-        key(id - 1, "ch7.tex", at7, "x", p),
-    ] {
-        c.compile(&r).unwrap();
-    }
+    id += 1;
+    c.compile(&key(id, "ch1.tex", at1, &more, a)).unwrap();
+    wait(&mut c, &mut view, &mut sent, (id, Some(a + 3)), None);
+    id += 3;
+    let at2 = at2 + more.len() as u64;
+    c.compile(&key(id - 2, "ch1.tex", at2, "x", a + 1)).unwrap();
+    c.compile(&key(id - 1, "ch7.tex", at7, "x", p)).unwrap();
     wait(&mut c, &mut view, &mut sent, (id - 1, Some(p)), None);
     c.compile(&key(id, "ch7.tex", at7 + 1, "x", p)).unwrap();
     wait(&mut c, &mut view, &mut sent, (id, None), None);

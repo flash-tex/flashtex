@@ -98,6 +98,9 @@ without leaving the app, or open an existing `.tex` file.
    the same question then.
 4. **Rename… / Delete…** are in a member's context menu (not the entry);
    *File › Rename…* renames the active document.
+   A capture still waiting to be inserted goes with the file. If the folder
+   that keeps it can't be read, the file keeps its name and the sheet names
+   the folder; *Rename Anyway* (*Move Anyway*) leaves the capture there.
    Rename moves the file and rewrites every `\input`/`\include` that
    points at it in the open documents — one undoable edit per document
    (⌘Z undoes it there). Delete moves the file to the Trash after detaching
@@ -111,9 +114,11 @@ without leaving the app, or open an existing `.tex` file.
    for the folder instead. Every `\input`, `\include`, `\includegraphics`,
    `\bibliography`, `\addbibresource` and `\lstinputlisting` that resolved
    to the file (with or without its extension, `./`-prefixed or not) is
-   rewritten to the new path: one undoable edit per open document (⌘Z
+   rewritten to the new path, and so is every `\usepackage`,
+   `\RequirePackage`, `\documentclass` and `\LoadClass` that loads this
+   `.sty` or `.cls` (a TeX Live package of the same name is left alone): one undoable edit per open document (⌘Z
    there; the file itself stays moved), and closed documents of the
-   include tree are rewritten on disk — the footer note lists both. A drop
+   include tree and closed packages are rewritten on disk — the footer note lists both. A drop
    onto the file's own folder, onto a folder under it, or over an existing
    name is refused; so is moving the entry document.
 

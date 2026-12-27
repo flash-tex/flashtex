@@ -2128,8 +2128,12 @@ impl<'a> Writer<'a> {
                     }
                     c.extend_from_slice(b"Do Q\n");
                 }
-                Item::Unsupported(k) => {
-                    let Some(Some(raw)) = sup.raw.get(*k as usize) else {
+                Item::Unsupported(_) | Item::Shading { .. } | Item::SoftMask { .. } => {
+                    let raw = match it {
+                        Item::Unsupported(k) => sup.raw.get(*k as usize).and_then(Option::as_ref),
+                        _ => sup.item_ops.get(&idx),
+                    };
+                    let Some(raw) = raw else {
                         continue;
                     };
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
@@ -2139,12 +2143,18 @@ impl<'a> Writer<'a> {
                         c.extend_from_slice(b"q ");
                         write_matrix(&mut c, &off(raw.ctm));
                         c.extend_from_slice(b" cm\n");
+                        if let Some(m) = marks.as_deref_mut() {
+                            m.extend(raw_mark(it, &raw.ops, c.len(), idx));
+                        }
                         c.extend_from_slice(&raw.ops);
                         c.extend_from_slice(b"\nQ\n");
                     } else {
                         // the colours so far first, as the stream had them
                         sync!(true, true);
                         nl!();
+                        if let Some(m) = marks.as_deref_mut() {
+                            m.extend(raw_mark(it, &raw.ops, c.len(), idx));
+                        }
                         c.extend_from_slice(&raw.ops);
                         c.push(b'\n');
                         // it may set a colour (one the display list cannot
@@ -5048,6 +5058,20 @@ pub fn rule_geometry(p: &Page) -> Vec<[f64; 7]> {
         .collect()
 }
 
+/// The mark of item `item`, a shading or a soft mask written as the
+/// operators `ops` at offset `base`: its `sh` or `gs`.
+fn raw_mark(it: &Item, ops: &[u8], base: usize, item: usize) -> Option<Mark> {
+    let op: &[u8] = match it {
+        Item::Shading { .. } => b"sh",
+        Item::SoftMask { .. } => b"gs",
+        _ => return None,
+    };
+    let (at, _) = super::viewer::operators(ops)
+        .into_iter()
+        .find(|o| o.1 == op)?;
+    Some(Mark::place(base + at, item))
+}
+
 /// The content of form `b`, made only of specials' operators (`f`), as
 /// dvipdfmx writes it: `pdf_dev_reset_color(1)`, the specials' bytes, its
 /// `q`s left open closed (`pdf_dev_grestore_to`). Where it writes each
@@ -5089,7 +5113,8 @@ fn dpx_form_content(
 /// (a painting operator after `W` or `W*` is a path and its clip, or a
 /// clip alone for `n`; `n` alone none). None unless the items are
 /// exactly those the bytes paint, so that a special that draws otherwise
-/// keeps the builder's positions. `clip`: a `W` or `W*` of an earlier
+/// keeps the builder's positions. Each shading's `sh` and each
+/// soft mask's `gs` likewise, by itself. `clip`: a `W` or `W*` of an earlier
 /// special not yet followed by its painting operator.
 fn special_marks(
     bytes: &[u8],
@@ -5099,12 +5124,14 @@ fn special_marks(
     clip: &mut bool,
     marks: &mut Vec<Mark>,
 ) {
-    // the items, each Path, Clip, Image or Form
-    let want: Vec<(usize, u8)> = range
+    // the items, each Path, Clip, Image or Form, and the others
+    let mut want: Vec<(usize, u8)> = range
         .filter_map(|i| match items.get(i)? {
             Item::Path(_) => Some((i, b'p')),
             Item::Clip(_) => Some((i, b'c')),
             Item::Image { .. } | Item::Form { .. } => Some((i, b'x')),
+            Item::Shading { .. } => Some((i, b's')),
+            Item::SoftMask { .. } => Some((i, b'm')),
             _ => None,
         })
         .collect();
@@ -5114,6 +5141,8 @@ fn special_marks(
         match op {
             b"W" | b"W*" => *clip = true,
             b"Do" => got.push((at, b'x')),
+            b"sh" => got.push((at, b's')),
+            b"gs" => got.push((at, b'm')),
             b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" | b"n" => {
                 if op != b"n" {
                     got.push((at, b'p'));
@@ -5125,11 +5154,18 @@ fn special_marks(
             _ => {}
         }
     }
+    for kind in [b's', b'm'] {
+        let count = |v: &[(usize, u8)]| v.iter().filter(|x| x.1 == kind).count();
+        if count(&got) != count(&want) {
+            got.retain(|x| x.1 != kind);
+            want.retain(|x| x.1 != kind);
+        }
+    }
     if got.len() != want.len() || got.iter().zip(&want).any(|(g, w)| g.1 != w.1) {
         return;
     }
     for ((at, k), (i, _)) in got.into_iter().zip(want) {
-        marks.push(if k == b'x' {
+        marks.push(if matches!(k, b'x' | b's' | b'm') {
             Mark::place(base + at, i)
         } else {
             Mark::paint(base + at, i)
@@ -5381,7 +5417,8 @@ fn code_width(r: &FontRes, code: u16, agl: &dyn Fn() -> Arc<Agl>) -> Fx {
 /// matrices the PDF's numbers make, and a stroked glyph's LINE_STATE
 /// width the PDF's `w`; each rule's RULE_GEOMETRY and rectangle, and a
 /// rule under a transformation (a path) as the PDF's `re` or line under
-/// its CTM; an image's or form's matrix the CTM of its `Do`. What the PDF
+/// its CTM; an image's, form's, shading's or soft mask's matrix the CTM
+/// it is drawn or set under. What the PDF
 /// does not draw from this stream keeps the builder's position
 /// ([`rule_geometry`] for a rule).
 pub fn place(page: &mut Page, seen: &Seen) {
@@ -5536,7 +5573,10 @@ pub fn place(page: &mut Page, seen: &Seen) {
                     h: clamp((hx - b).to_sp()) - top,
                 });
             }
-            Item::Image { id, .. } | Item::Form { id, .. } => {
+            Item::Image { .. }
+            | Item::Form { .. }
+            | Item::Shading { .. }
+            | Item::SoftMask { .. } => {
                 // the CTM the PDF draws it with
                 while placed.next_if(|g| g.item < idx).is_some() {}
                 let Some(s) = placed.next_if(|g| g.item == idx) else {
@@ -5545,8 +5585,11 @@ pub fn place(page: &mut Page, seen: &Seen) {
                 };
                 let matrix = ctm_index(page, &mut ctms, s.ctm);
                 items.push(match it {
-                    Item::Image { .. } => Item::Image { id, matrix },
-                    _ => Item::Form { id, matrix },
+                    Item::Image { id, .. } => Item::Image { id, matrix },
+                    Item::Form { id, .. } => Item::Form { id, matrix },
+                    Item::Shading { dict, .. } => Item::Shading { matrix, dict },
+                    Item::SoftMask { form, .. } => Item::SoftMask { form, matrix },
+                    other => other,
                 });
             }
             Item::Path(n) => {
