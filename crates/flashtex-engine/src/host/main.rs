@@ -94,6 +94,7 @@ fn main() {
 /// The engine's driver, as `flashtex-initex`'s (src/main.rs).
 fn engine(argv: &[String]) -> ! {
     use flashtex_engine::system;
+    flashtex_engine::sched::start_child();
     let o = flashtex_engine::cli::parse(argv);
     system::configure(o);
     // (one run: the lookup memo would serve no later compile)

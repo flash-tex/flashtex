@@ -75,6 +75,29 @@ final class DocumentFilesState {
     /// Moves at every write of `conflict` (a save's outcome, a probe's, a
     /// resolution): a background probe sent before it moved is stale (REVIEW-E #2285).
     @ObservationIgnored private(set) var conflictEpoch = 0
+    /// Why the last save of a file failed, by the file's path, until a save
+    /// of it is answered otherwise (`SaveFailureBanner`).
+    private(set) var saveFailures: [String: String] = [:]
+    func saveFailure(of url: URL) -> String? { saveFailures[url.standardizedFileURL.path] }
+    /// Another project is open: its files start afresh.
+    func forgetSaveFailures() { if !saveFailures.isEmpty { saveFailures = [:] } }
+    /// The open files a save cannot change now, and why (the tabs' lock).
+    private(set) var locks: [URL: String] = [:]
+    func refreshLocks(of urls: [URL]) async {
+        let found = await Task.detached(priority: .utility) {
+            urls.reduce(into: [URL: String]()) { $0[$1] = SaveFailure.lock($1) }
+        }.value
+        guard !Task.isCancelled, found != locks else { return }
+        locks = found
+    }
+
+    private func recorded(_ result: SaveResult, of url: URL) -> SaveResult {
+        let key = url.standardizedFileURL.path
+        if case .failed(let why) = result {
+            if saveFailures[key] != why { saveFailures[key] = why }
+        } else if saveFailures[key] != nil { saveFailures[key] = nil }
+        return result
+    }
     /// Durable unsaved-text snapshots found for the open project that still
     /// differ from disk (DirtySnapshots.swift); the UI offers Restore/Discard.
     var offeredSnapshots: [DirtySnapshot] = []
@@ -498,6 +521,11 @@ final class DocumentFilesState {
     /// the entry's conflict.
     func save(_ url: URL, text: String, expected: ProjectFilesV1.Expected, force: Bool, recordsState: Bool = true,
               lateReceipt: @escaping @MainActor (String) -> Void = { _ in }) -> SaveResult {
+        recorded(attemptSave(url, text: text, expected: expected, force: force, recordsState: recordsState, lateReceipt: lateReceipt), of: url)
+    }
+
+    private func attemptSave(_ url: URL, text: String, expected: ProjectFilesV1.Expected, force: Bool, recordsState: Bool,
+                             lateReceipt: @escaping @MainActor (String) -> Void) -> SaveResult {
         switch acquire(for: url) {
         case .direct(let reason):
             note(reason)
@@ -525,6 +553,7 @@ final class DocumentFilesState {
         switch result {
         case .success(.saved(let receipt)) where receipt.sha256 == sent:
             note("late save receipt for \(name): the text sent \(Int(helperTimeout)) s ago is on disk (verified hash)")
+            _ = recorded(.saved(sha256: sent), of: url)
             lateReceipt(sent)
         case .success(.saved(let receipt)):
             note("late save receipt for \(name) reports hash \(receipt.sha256.prefix(12)), not the text sent; buffer kept unsaved")
@@ -718,7 +747,7 @@ final class DocumentFilesState {
         let job = BackgroundRequest<ProjectFilesV1.SaveOutcome>(url: url, isSave: true, timeout: helperTimeout) { [weak self] outcome, sent in
             // Always answered, so no caller awaiting it (a member's ⌘S) hangs.
             guard let self else { return completion(.failed("the window closed before the save of \(name) was answered")) }
-            completion(saveResult(outcome, url: url, sent: sent, recordsState: recordsState && applies()))
+            completion(recorded(saveResult(outcome, url: url, sent: sent, recordsState: recordsState && applies()), of: url))
             onSaveSettledLate?() // a watcher check parked while this save was in flight runs now
         }
         backgroundSavesSent += 1
@@ -946,8 +975,10 @@ final class DocumentFilesState {
             note("saved \(url.lastPathComponent) directly (no helper: best-effort conflict check, not locked)")
             return .saved(sha256: SourceDigest.sha256Hex(text))
         } catch {
-            note("direct save of \(url.lastPathComponent) failed: \(error.localizedDescription)")
-            return .failed(error.localizedDescription)
+            // Foundation's own sentence says only that it couldn't be saved.
+            let why = ((error as NSError).userInfo[NSUnderlyingErrorKey] as? Error)?.localizedDescription ?? error.localizedDescription
+            note("direct save of \(url.lastPathComponent) failed: \(why)")
+            return .failed(why)
         }
     }
 
@@ -1219,6 +1250,7 @@ extension ShellModel {
         savedText = text
         noteVersion(url: url, text: text) // what it was before any edit made here (VersionHistorySheet.swift)
         files.conflict = nil
+        files.forgetSaveFailures()
         files.noteDiskState(.unchanged)
         watchOpenDocument() // DocumentWatcher.swift: live external-change detection
         manifest.refresh() // ProjectManifest.swift: the flashtex.toml governing this project, before the first compile
@@ -1402,14 +1434,61 @@ extension ShellModel {
         if !saveTex(), files.conflict != nil { resolveConflictPanel() }
     }
 
+    /// Save As… for the document in the editor: its own name, in its own folder.
     @discardableResult
     func saveTexAs() -> Bool {
+        let member = activePath != project.entryPath && project.projectRoot != nil ? activePath : nil
+        let own = member.flatMap { project.projectRoot?.appendingPathComponent($0) } ?? documentURL
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [Self.texType]
-        panel.nameFieldStringValue = documentURL?.lastPathComponent ?? "main.tex"
-        if let documentURL { panel.directoryURL = documentURL.deletingLastPathComponent() } // the only folder allowed while chapters are open
+        panel.allowedContentTypes = [own.flatMap { UTType(filenameExtension: $0.pathExtension) } ?? Self.texType]
+        panel.nameFieldStringValue = own?.lastPathComponent ?? "main.tex"
+        if let own { panel.directoryURL = own.deletingLastPathComponent() }
         guard panel.runModal() == .OK, let url = panel.url else { return false }
-        return saveTexAs(to: url)
+        let saved = member.map { saveMemberAs($0, to: url) } ?? saveTexAs(to: url)
+        if !saved { // the panel is gone: a footer note alone reads as saved
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "\(url.lastPathComponent) was not saved"
+            alert.informativeText = files.saveFailure(of: url).map(SaveFailure.plain) ?? captureNote ?? ""
+            alert.runModal()
+        }
+        return saved
+    }
+
+    /// Save As for the chapter `path` (or a `.bib`, a package): its text goes
+    /// to `url`, and the file it had keeps what was last saved there. In the
+    /// project's folder the tab goes on in the new file, as the main file's
+    /// does; elsewhere, or in a Live Share session, `url` is a copy, because a
+    /// tab can only be a file of the project.
+    @discardableResult
+    func saveMemberAs(_ path: String, to url: URL) -> Bool {
+        guard let root = project.projectRoot, let doc = documents.first(where: { $0.path == path }) else { return false }
+        if Self.sameFile(root.appendingPathComponent(path), url) {
+            switch project.saveDocumentNow(path) {
+            case .saved: captureNote = "Saved \(path)"; return true
+            case .conflict(let c): captureNote = c.summary
+            case .failed(let why): captureNote = "Save of \(path) failed: \(why)"
+            }
+            return false
+        }
+        if let open = documents.map(\.path).first(where: { Self.sameFile($0 == project.entryPath ? documentURL ?? root : root.appendingPathComponent($0), url) }) {
+            captureNote = "Save As refused: \(open) is open in this project; saving \(path) over it would replace that document on disk."
+            return false
+        }
+        // (`.any`: the panel already asked about a file that is there.)
+        guard case .saved(let sha) = files.save(url, text: doc.text, expected: .any, force: false, recordsState: false) else {
+            captureNote = "Save of \(url.lastPathComponent) failed: \(files.saveFailure(of: url) ?? files.status)"
+            return false
+        }
+        let at = files.binding(for: url)
+        let inside = at.root.path == root.resolvingSymlinksInPath().path && Self.sameFile(root.appendingPathComponent(at.path), url)
+        if inside, project.readOnlyNote(for: path) == nil, liveShare.link(for: path) == nil {
+            project.continueMember(path, as: at.path, text: doc.text, sha256: sha)
+            captureNote = "Saved \(at.path). \(path) is as it was last saved; files that include it still do."
+        } else {
+            captureNote = "Saved a copy as \(url.path). This tab is still \(path)."
+        }
+        return true
     }
 
     /// Save As to a chosen `url` (the panel's answer). Writes the entry buffer.
@@ -1833,9 +1912,9 @@ extension ShellModel {
         }
     }
 
-    /// Modal resolution of `files.conflict`: Overwrite / Reload / Keep Editing.
-    /// The reload is reviewed: the alert shows what the disk snapshot would
-    /// change and the import is pinned to exactly that snapshot.
+    /// Modal resolution of `files.conflict` (`ConflictPanel`): both texts,
+    /// Keep Editing, Reload or Keep Mine. The reload is pinned to exactly the
+    /// disk text shown.
     func resolveConflictPanel() {
         // A member with its own save conflict (active tab) resolves per document.
         if activePath != project.entryPath, project.saveConflict(for: activePath) != nil {
@@ -1851,68 +1930,42 @@ extension ShellModel {
             return
         }
         let review = prepareReload()
-        let alert = NSAlert()
-        alert.messageText = "\(conflict.url.lastPathComponent) changed on disk"
-        alert.informativeText = conflict.summary + "\n\n" + (review?.summary ?? (captureNote ?? "Nothing on disk to reload."))
-        alert.addButton(withTitle: "Overwrite")
-        alert.addButton(withTitle: "Reload")
-        alert.addButton(withTitle: "Keep Editing")
-        alert.buttons[1].isEnabled = review != nil
-        switch alert.runModal() {
-        case .alertFirstButtonReturn: overwriteOnDisk()
-        case .alertSecondButtonReturn:
+        var note = "Your edits can be brought back with Edit › Restore Discarded Buffer."
+        if let members = review?.discardedMembers, !members.isEmpty {
+            note += " It also takes away the unsaved edits to \(members.joined(separator: ", ")); File › Restore Unsaved Snapshot… brings those back."
+        }
+        switch ConflictPanel.ask(conflict, mine: entryText, disk: review?.diskText, reloadNote: note) {
+        case .keepMine: overwriteOnDisk()
+        case .reload:
             guard let review else { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 await confirmReload(review, dirty: review.bufferDirty ? .discard : .none)
             }
-        default: break
+        case .keepEditing: break
         }
     }
 
     /// Modal resolution of a member's save conflict
-    /// (`ProjectDocuments.saveConflict(for:)`): Overwrite writes its buffer
+    /// (`ProjectDocuments.saveConflict(for:)`): Keep Mine writes its buffer
     /// over the disk file, Reload takes the disk text (the unsaved edits kept
     /// as a snapshot first), Keep Editing leaves both as they are. Without
     /// it a member's conflict could never be resolved: every save and the
     /// quit flow's Save were refused until Don't Save.
     func resolveDocumentConflictPanel(_ path: String) {
-        guard let review = memberConflictReview(path) else { return }
-        let alert = NSAlert()
-        alert.messageText = "\(path) changed on disk"
-        alert.informativeText = review
-        alert.addButton(withTitle: "Overwrite")
-        alert.addButton(withTitle: "Reload")
-        alert.addButton(withTitle: "Keep Editing")
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
+        guard let conflict = project.saveConflict(for: path), let buffer = documents.first(where: { $0.path == path })?.text else { return }
+        switch ConflictPanel.ask(conflict, mine: buffer, disk: project.diskText(of: path),
+                                 reloadNote: "Your edits can be brought back with File › Restore Unsaved Snapshot….") {
+        case .keepMine:
             switch project.overwriteDocumentOnDisk(path) {
             case .saved(let p, _): captureNote = "Overwrote \(p) on disk"
             case .conflict(let c): captureNote = c.summary
             case .failed(let why): captureNote = "Overwrite of \(path) failed: \(why)"
             }
-        case .alertSecondButtonReturn:
+        case .reload:
             captureNote = project.reloadDocumentFromDisk(path).map { "Reload of \(path) refused: \($0)" } ?? "Reloaded \(path) from disk"
-        default: break
+        case .keepEditing: break
         }
-    }
-
-    /// The text of a member's conflict panel (Compare…, File › Resolve
-    /// On-Disk Conflict…): the conflict, then what a reload would change, as
-    /// the entry's panel shows (#2786: it showed the conflict alone).
-    func memberConflictReview(_ path: String) -> String? {
-        guard let conflict = project.saveConflict(for: path) else { return nil }
-        let buffer = documents.first(where: { $0.path == path })?.text ?? ""
-        let review: String
-        if let disk = project.diskText(of: path) {
-            let change = Self.lineChanges(from: buffer, to: disk)
-            review = Self.memberReloadSummary(path: path, buffer: buffer, disk: disk, dirty: project.isDirty(path))
-                + (buffer == disk ? "" : " Lines only on disk: \(change.added); only in your buffer: \(change.removed).")
-        } else {
-            review = "\(path) is not readable on disk as UTF-8, so there is nothing to reload."
-        }
-        return conflict.summary + "\n\n" + review
-            + "\n\nOverwrite replaces the file with your text. Reload replaces your text with the file's; your unsaved edits are kept (File › Restore Unsaved Snapshot…)."
     }
 
     /// File › Resolve On-Disk Conflict…: the entry's conflict, or the active
