@@ -132,6 +132,10 @@ without leaving the app, or open an existing `.tex` file.
   is it — two or none is refused, naming them. If the current buffer is
   unsaved you are asked to Save / Discard / Cancel; a discarded buffer can be
   brought back with *Edit › Restore Discarded Buffer* until you quit.
+  If the disk is slow, the status bar shows *Opening …* with **Cancel**, and
+  you can go on typing: nothing in the window changes until the file has been
+  read. *Save As…* works the same way; what you type while it saves stays as
+  unsaved edits in the new file.
 - **`\input{…}` and `\include{…}`** are scanned lexically (no macro
   expansion; `\input{\jobname}` is reported as non-literal). Targets resolve
   against the project root, `name.tex` before `name`, never above the root
