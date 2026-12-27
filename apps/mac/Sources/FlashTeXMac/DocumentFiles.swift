@@ -1938,6 +1938,11 @@ extension ShellModel {
 
     private func directReload(_ review: ReloadReview, discarding: RecoverableBuffer?, ready: ProjectOnDisk? = nil) -> OpenOutcome {
         let url = review.url
+        // Committed after the reload, it would bring the old text back with it.
+        if isComposing(activePath) {
+            captureNote = "\(url.lastPathComponent) was not reloaded: a character is still being composed. Finish it, then reload."
+            return .blockedByUnsavedEdits
+        }
         switch ready.map(files.adopt) ?? files.read(url) {
         case .text(let text):
             guard SourceDigest.sha256Hex(text) == review.diskSha256 else {

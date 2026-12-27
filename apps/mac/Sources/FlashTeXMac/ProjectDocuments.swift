@@ -1427,6 +1427,8 @@ final class ProjectDocuments {
         prune()
         guard path != entryPath else { return "\(path) is the entry document; use Reload (ShellModel.reloadFromDisk)" }
         if let why = readOnlyNote(for: path) { return why }
+        // Committed after the reload, it would bring the old text back with it.
+        if model.isComposing(path) { return "a character is still being composed in it; finish it, then reload" }
         guard let doc = model.documents.first(where: { $0.path == path }) else { return "\(path) is not open" }
         guard let root = projectRoot else { return "no project root" }
         let url: URL
