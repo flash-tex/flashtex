@@ -772,9 +772,10 @@ final class ProjectWindows {
 
 extension ShellModel {
     /// The window holds nothing worth keeping: the untouched untitled
-    /// document (no file, no edits), or the contract fixture. Opening a file
+    /// document (no file, no edits, no word half typed with an input
+    /// method), or the contract fixture. Opening a file
     /// replaces it rather than leaving an empty window behind.
-    var holdsNothing: Bool { documentURL == nil && !hasUnsavedDocuments && !liveShareActive }
+    var holdsNothing: Bool { documentURL == nil && !hasUnsavedDocuments && !liveShareActive && !isComposing(project.entryPath) }
 }
 
 /// The root of a project window: its model (from `ProjectWindows`), handed
