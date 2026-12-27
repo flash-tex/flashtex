@@ -84,6 +84,9 @@ pub struct DlSource {
     /// File id - 1 → absolute path; name bytes → file id.
     files: Vec<String>,
     file_ids: HashMap<Vec<u8>, u32>,
+    /// The run reads this file (absolute) as a text whose lines from this
+    /// one on are so many further along in it (`resident::Engine::hold_back`).
+    moved: Option<(String, u32, i32)>,
     /// Span id - 1 → (file id, line); (file id, line) → span id.
     spans: Vec<(u32, u32)>,
     span_ids: HashMap<(u32, u32), u32>,
@@ -104,6 +107,17 @@ pub struct DlSource {
     /// the line's (name, line, start) and, for each character, that
     /// level's `loc` then and the character. Within one command.
     direct: (i32, i32, i32, Vec<(i32, i32)>),
+}
+
+/// A file's name as TeX opened it, absolute.
+fn absolute(name: &str) -> String {
+    match std::env::current_dir() {
+        Ok(cwd) if !name.starts_with('/') => {
+            let path = cwd.join(name.trim_start_matches("./"));
+            path.to_string_lossy().into_owned()
+        }
+        _ => name.to_string(),
+    }
 }
 
 /// A node's source position as a place: (file path, line, column and
@@ -253,19 +267,15 @@ impl DlSource {
         if let Some(&i) = self.file_ids.get(name) {
             return i;
         }
-        let mut path = String::from_utf8_lossy(name).into_owned();
-        if !path.starts_with('/') {
-            if let Ok(cwd) = std::env::current_dir() {
-                path = cwd
-                    .join(path.trim_start_matches("./"))
-                    .to_string_lossy()
-                    .into_owned();
-            }
-        }
-        self.files.push(path);
+        self.files.push(absolute(&String::from_utf8_lossy(name)));
         let id = self.files.len() as u32;
         self.file_ids.insert(name.to_vec(), id);
         id
+    }
+
+    /// The spans sent from here on name the file's lines ([`Self::moved`]).
+    pub fn lines_moved(&mut self, by: Option<(&str, u32, i32)>) {
+        self.moved = by.map(|(p, from, lines)| (absolute(p), from, lines));
     }
 
     fn span_id(&mut self, file: u32, line: u32) -> u32 {
@@ -430,6 +440,7 @@ impl DlSource {
             copied: 0,
             files,
             file_ids,
+            moved: None,
             spans,
             span_ids,
             last,
@@ -1062,9 +1073,14 @@ impl Globals {
             if s == 0 || !sent.insert(s) {
                 continue;
             }
-            let Some((file, line)) = d.span(s) else {
+            let Some((file, mut line)) = d.span(s) else {
                 continue;
             };
+            if let Some((path, from, by)) = &d.moved {
+                if line >= *from && d.file(file) == Some(path) {
+                    line = line.saturating_add_signed(*by);
+                }
+            }
             if files_sent.insert(file) {
                 if let Some(p) = d.file(file) {
                     src.files.push((file, p.to_string()));
