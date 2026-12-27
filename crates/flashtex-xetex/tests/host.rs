@@ -3166,7 +3166,8 @@ fn a_key_far_into_a_chapter_restarts_beside_it() {
 /// that edit, which the compile takes up after it. Stopped again and again,
 /// the runs still begin there. Every settled compile's pages and files are
 /// those of a compile from scratch: with the earlier edit in the same file,
-/// in another, in one read again at the end, and taken back.
+/// in another, in one read again at the end, and taken back. Where the
+/// earlier edit adds a line, the typed page's source lines are the file's.
 #[test]
 fn a_key_far_after_an_unsettled_edit_does_not_begin_at_it() {
     if !texlive() {
@@ -3179,6 +3180,7 @@ fn a_key_far_after_an_unsettled_edit_does_not_begin_at_it() {
         ("once", ""),
         ("again", "\\input{ch}\n"),
         ("size", "Size \\filesize{main.tex}.\n"),
+        ("line", ""),
     ] {
         let mut body = String::new();
         for i in 1..=100 {
@@ -3194,7 +3196,12 @@ fn a_key_far_after_an_unsettled_edit_does_not_begin_at_it() {
         let ch = format!("Chapter one. {}\n\n", para.repeat(5)).repeat(6);
         let long = format!("Chapter one, {} longer. {}", para.repeat(12), &ch[12..]);
         let far = |t: &str, m: &str| m.replacen("Q80 starts", t, 1);
-        let near = main.replacen("Q5 starts", &format!("Q5 {} starts", para.repeat(9)), 1);
+        let end = if name == "line" { "\n" } else { "" };
+        let near = main.replacen(
+            "Q5 starts",
+            &format!("Q5 {}{end} starts", para.repeat(9)),
+            1,
+        );
         // (each step: the texts, and where it is stopped: once a page before
         // this one is sent)
         let first = Some(usize::MAX);
@@ -3239,9 +3246,13 @@ fn a_key_far_after_an_unsettled_edit_does_not_begin_at_it() {
                 let mut r = request(id, &proj, &out);
                 r.incremental = true;
                 c.compile(&r).unwrap();
+                let mut lines = vec![];
                 if let Some(before) = stop {
                     loop {
                         let e = c.next_event().unwrap().expect("the host closed");
+                        if let Event::Sources(s) = &e {
+                            lines.extend(s.spans.iter().map(|x| x.2));
+                        }
                         if held.one(&e).is_some_and(|i| i < *before) {
                             break;
                         }
@@ -3261,13 +3272,23 @@ fn a_key_far_after_an_unsettled_edit_does_not_begin_at_it() {
                     let (_, l) = l.strip_prefix("[conv] start ")?.split_once("page ")?;
                     l.split(',').next()?.parse::<usize>().ok()
                 });
-                got.push((held.pages.clone(), files(), starts.collect::<Vec<_>>()));
+                got.push((
+                    held.pages.clone(),
+                    files(),
+                    starts.collect::<Vec<_>>(),
+                    lines,
+                ));
             }
             c.bye().unwrap();
             drop(h);
             got
         };
         let got = run("1", &steps, &dir.join("host.err"));
+        for k in [3, 4] {
+            let line = steps[k].0.lines().position(|l| l.starts_with("Q80 "));
+            let line = line.unwrap() as u32 + 1;
+            assert!(got[k].3.contains(&line), "{name}: compile {}: lines", k + 1);
+        }
         for (k, step) in steps
             .iter()
             .enumerate()
