@@ -8345,6 +8345,9 @@ impl Session {
             && self.line_shifts.is_empty()
             && self.owed.as_ref().is_none_or(|o| o.p1 == pr.p1)
             && !pr.old_files.iter().any(|f| fixed.contains(&f.path))
+            // (AUX-SHIFT: a `P1` whose kept state holds a correction is
+            // refused by the comparison, `probe_test`)
+            && self.defpatch.get(&pr.p1).is_none_or(|v| v.is_empty())
     }
 
     /// The run that just ended (or stopped, and is kept) ran the window of
