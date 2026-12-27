@@ -576,9 +576,11 @@ impl Body {
     pub fn set_packed(&self, mut z: Vec<u8>, sha: [u8; 32]) {
         // (kept until the page changes: no slack)
         z.shrink_to_fit();
+        // (the bytes are freed once the lock is let go: a keystroke may want it)
+        let _plain;
         let mut s = self.state();
         if matches!(*s, BodyState::Plain(_)) {
-            *s = BodyState::Packed { z, sha };
+            _plain = std::mem::replace(&mut *s, BodyState::Packed { z, sha });
         }
     }
 
@@ -3562,11 +3564,11 @@ impl interp::Env for WidthEnv<'_> {
         if f <= 0 || f > g.font_ptr {
             return true;
         }
-        if g.pdf_char_marked(f, code as i32) {
+        if g.ask_used_char(f, code as i32) {
             return true;
         }
         (1..=g.font_ptr)
-            .any(|k| g.pdf_font_num[k as usize] == -f && g.pdf_char_marked(k, code as i32))
+            .any(|k| g.pdf_font_num[k as usize] == -f && g.ask_used_char(k, code as i32))
     }
     fn image_is_pdf_page(&mut self, image: u32) -> bool {
         // By the IMAGE the display list names it with (`dl_image_info`).

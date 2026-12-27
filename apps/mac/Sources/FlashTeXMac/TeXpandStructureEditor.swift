@@ -289,6 +289,8 @@ extension CompletingTextView {
     /// The structure editor's write-back: one undo step, the caret at `caret`.
     func replaceTeXpandStructure(_ range: NSRange, with text: String, caret: Int) {
         breakUndoCoalescing()
+        blockStepPending = true // undo and redo leave a caret, not the structure selected
+        defer { blockStepPending = false }
         guard shouldChangeText(in: range, replacementString: text) else { return }
         textStorage?.replaceCharacters(in: range, with: text)
         didChangeText()

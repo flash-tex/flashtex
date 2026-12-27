@@ -32,6 +32,8 @@
 //! translation of Knuth's `tex.web` and so leaves out `pdftex/`.
 
 pub mod arena;
+#[cfg(not(feature = "tex82"))]
+pub mod auxread;
 #[cfg(all(feature = "bibtex", not(feature = "tex82")))]
 pub mod bibtex;
 #[cfg(not(feature = "tex82"))]
@@ -55,6 +57,8 @@ pub mod displaylist;
 pub mod dormant;
 #[cfg(not(feature = "tex82"))]
 pub mod fmtimage;
+#[cfg(feature = "distribution")]
+pub use flashtex_runtime::cachetidy;
 #[cfg(feature = "distribution")]
 pub use flashtex_runtime::formats;
 pub use flashtex_runtime::fswatch;
@@ -85,6 +89,8 @@ pub mod makeglossaries;
 #[cfg(all(feature = "makeindex", not(feature = "tex82")))]
 pub mod makeindex;
 #[cfg(not(feature = "tex82"))]
+pub mod marks;
+#[cfg(not(feature = "tex82"))]
 pub mod midline;
 #[cfg(not(feature = "tex82"))]
 pub mod objrows;
@@ -99,6 +105,7 @@ pub mod regshift;
 pub use flashtex_runtime::resolver;
 #[cfg(not(feature = "tex82"))]
 pub mod revalidate;
+pub mod sched;
 pub mod shellmemo;
 #[cfg(not(feature = "tex82"))]
 pub mod stackpeak;

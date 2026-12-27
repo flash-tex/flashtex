@@ -117,6 +117,30 @@ final class ProjectReplaceUndoTests: XCTestCase {
         XCTAssertEqual(text(seven, model), sevenNew)
     }
 
+    /// The status line says a version was restored until ⌘Z takes it back.
+    func testUndoingARestoreClearsItsNote() async throws {
+        let kept = VersionHistoryRecorder.shared
+        kept.directoryOverride = root.appendingPathComponent(".kept")
+        defer { kept.directoryOverride = nil }
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        try await type("A new end.", tv)
+        let state = model.versionHistory
+        model.showVersionHistory()
+        await state.loaded()
+        state.selected = state.versions.last?.id
+        await state.loaded()
+        await state.restore()
+        try await turn()
+        XCTAssertEqual(tv.string, oneText)
+        XCTAssertEqual(model.navigationNote?.hasPrefix("Restored \(one)"), true, model.navigationNote ?? "nil")
+        tv.undoManager?.undo()
+        try await turn()
+        XCTAssertEqual(tv.string, oneText + "A new end.")
+        XCTAssertNil(model.navigationNote)
+        await kept.after {}
+    }
+
     /// The smallest report: switching back and forth between open chapters,
     /// as a click in the Project tree does, records nothing to undo.
     func testSwitchingTabsLeavesNothingToUndo() async throws {

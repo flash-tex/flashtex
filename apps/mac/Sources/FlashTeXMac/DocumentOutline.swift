@@ -8,7 +8,7 @@ import FlashTeXProtocol
 /// with labels and a nesting level so the sidebar can indent sections.
 /// Comments are skipped (a `%` that is not `\%` ends the scanned part of a line).
 enum DocumentOutline {
-    enum Kind: String, Equatable, CaseIterable {
+    enum Kind: String, Equatable, CaseIterable, Sendable {
         case section, environment, label
 
         var title: String {
@@ -20,7 +20,7 @@ enum DocumentOutline {
         }
     }
 
-    struct Item: Equatable, Identifiable {
+    struct Item: Equatable, Identifiable, Sendable {
         var kind: Kind
         /// Section command name (`section`, `subsection`…), environment name, or "label".
         var command: String
@@ -35,6 +35,8 @@ enum DocumentOutline {
         /// For a float or theorem-like environment: its `\caption{…}`, the
         /// `\begin{thm}[title]` optional title, or the first words of its body.
         var caption: String? = nil
+        /// A slide's `\end{frame}`: what comes before it is on the slide.
+        var end: Int? = nil
 
         var id: String { "\(kind.rawValue):\(utf16.location)" }
         /// Sidebar text: the caption when there is one ("figure: Loss curves").
@@ -189,7 +191,13 @@ enum DocumentOutline {
         }
         for i in items.indices where items[i].kind == .environment {
             let name = items[i].title
-            if name == "frame" { items[i].caption = frameTitle(in: ns, after: NSMaxRange(items[i].utf16)); continue }
+            if name == "frame" {
+                let start = NSMaxRange(items[i].utf16)
+                items[i].caption = frameTitle(in: ns, after: start)
+                let end = ns.range(of: "\\end{frame}", options: .literal, range: NSRange(location: start, length: ns.length - start))
+                items[i].end = end.location == NSNotFound ? ns.length : end.location
+                continue
+            }
             let isFloat = floatEnvironments.contains(name), isTheorem = theoremNames.contains(name)
             guard isFloat || isTheorem else { continue }
             let start = NSMaxRange(items[i].utf16)
@@ -287,6 +295,15 @@ extension ShellModel {
     /// Outline of the active buffer (rescanned on each read; the sidebar
     /// reads it only when the editor revision changes).
     var outline: [DocumentOutline.Item] { DocumentOutline.scan(activeText) }
+
+    /// Goes to an item of any file of the project, opening the file if need be.
+    func reveal(outlineEntry entry: ProjectOutline.Entry) async {
+        if !documents.contains(where: { $0.path == entry.path }) {
+            guard await openAndSwitch(entry.path, role: .included(from: project.entryPath), onRefusal: { navigationNote = $0 }),
+                  activePath == entry.path else { return } // refused, or the user went elsewhere meanwhile
+        }
+        reveal(outlineItem: entry.item, in: entry.path)
+    }
 
     /// Sidebar/outline navigation: go to the item's command in the editor
     /// (switching documents first when it belongs to another member). The
