@@ -742,8 +742,9 @@ fn rewound_until(
     Some(buf)
 }
 
-/// Logs between two questions to `rewound_until`'s `stop` (about 0.3 ms).
-const STOP_LOGS: usize = 64;
+/// Logs between two questions to `rewound_until`'s `stop` (under 0.1 ms; an
+/// idle save's thread, in its slower class, takes about 0.5).
+const STOP_LOGS: usize = 16;
 
 /// Chunks copied between two questions to a `stop` (256 KB, tens of µs;
 /// lane P4-TYPING-200WPM: `prepare_restore` held a keystroke 42 M cycles in
@@ -3828,13 +3829,26 @@ impl Arena {
     /// chunk the logs since `id` hold, rewound through them, else the live
     /// chunk.
     pub fn view_at(&self, id: CheckpointId) -> Result<View<'_>, String> {
+        let v = self.view_at_unless(id, &mut || false)?;
+        Ok(v.expect("never stopped"))
+    }
+
+    /// [`view_at`](Self::view_at), `None` once `stop` says so.
+    pub fn view_at_unless(
+        &self,
+        id: CheckpointId,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<View<'_>>, String> {
         let core = self.live();
         let k = core
             .index_of(id)
             .ok_or_else(|| format!("checkpoint {id} is not retained"))?;
         let mut seen = vec![0u64; core.nchunks.div_ceil(64)];
         let mut cs: Vec<u32> = Vec::new();
-        for log in &core.logs[k..] {
+        for (i, log) in core.logs[k..].iter().enumerate() {
+            if i % STOP_LOGS == STOP_LOGS - 1 && stop() {
+                return Ok(None);
+            }
             for c in log.chunk_ids() {
                 if !bit(&seen, c as usize) {
                     set_bit(&mut seen, c as usize);
@@ -3844,12 +3858,12 @@ impl Arena {
         }
         cs.sort_unstable();
         let live = |c: u32| core.chunk_ptr(c as usize) as *const u64;
-        let bufs = rewound(core.nchunks, &cs, &live, &core.logs[k..]);
-        Ok(View {
+        let bufs = rewound_until(core.nchunks, &cs, &live, &core.logs[k..], stop);
+        Ok(bufs.map(|bufs| View {
             arena: self,
             cs,
             bufs,
-        })
+        }))
     }
 
     /// The chunks the open log holds (written since the newest checkpoint),

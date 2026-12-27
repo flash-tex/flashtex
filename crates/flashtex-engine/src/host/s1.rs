@@ -37,9 +37,11 @@ use crate::arena::{CheckpointId, CHUNK_BYTES};
 use crate::checkpoint::ExtRecord;
 use crate::generated::Globals;
 use crate::os::MappedFile;
+use crate::pdftex::fmtable::FmTable;
 use crate::persist::{Codec, Reader};
 use crate::system::{self, FileRead, ReadLog, StatSig, Stream};
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 /// v1: the first; v2: the configuration (#2058); v3: the S₀ file's content
 /// by hash (`Head::s0_data`); v4: the records hold the error count
@@ -76,7 +78,7 @@ pub fn delta(base: &[u8], new: &[u8]) -> Vec<DeltaOp> {
 /// 20 ms, and a key must not wait for them.
 fn delta_unless(base: &[u8], new: &[u8], stop: &dyn Fn() -> bool) -> Option<Vec<DeltaOp>> {
     // (between two looks at `stop`)
-    const LOOK: usize = 1 << 20;
+    const LOOK: usize = 1 << 16;
     const B: usize = 64;
     const K: u64 = 0x100000001b3;
     let mut ops: Vec<DeltaOp> = vec![];
@@ -179,23 +181,63 @@ pub struct RungBase<'a> {
 /// empty table, no file).
 pub struct MapTable {
     pub hash: [u64; 2],
-    pub bytes: Vec<u8>,
+    table: FmTable,
 }
 
 impl MapTable {
-    fn of(t: &crate::pdftex::fmtable::FmTable) -> MapTable {
-        if t.is_empty() {
-            return MapTable {
+    /// (its hash takes 8-11 ms, for the first save alone: every rung has the
+    /// same table, and so do most saves. Another thread computes it, so that
+    /// a save told to `stop` ends at once; what it found is there for the
+    /// next)
+    fn of(table: FmTable, stop: &dyn Fn() -> bool) -> Result<MapTable, String> {
+        static LAST: Mutex<Option<(FmTable, [u64; 2])>> = Mutex::new(None);
+        fn known(table: &FmTable) -> Option<[u64; 2]> {
+            let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            let (t, hash) = last.as_ref()?;
+            t.shares_all(table).then_some(*hash)
+        }
+        fn compute(table: FmTable) -> [u64; 2] {
+            let mut bytes = vec![];
+            table.encode_compact(&mut bytes);
+            let hash = crate::persist::hash128(&bytes);
+            *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((table, hash));
+            hash
+        }
+        if table.is_empty() {
+            return Ok(MapTable {
                 hash: [0, 0],
-                bytes: vec![],
-            };
+                table,
+            });
         }
+        if let Some(hash) = known(&table) {
+            return Ok(MapTable { hash, table });
+        }
+        let t = table.clone();
+        let worker = std::thread::Builder::new()
+            .name("map-hash".into())
+            .spawn(move || {
+                crate::sched::set(crate::sched::Work::Fill);
+                compute(t)
+            });
+        let Ok(worker) = worker else {
+            let hash = compute(table.clone());
+            return Ok(MapTable { hash, table });
+        };
+        while !worker.is_finished() {
+            if stop() {
+                return Err(GAVE_WAY.into());
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        let hash = worker.join().map_err(|_| "hashing the font map failed")?;
+        Ok(MapTable { hash, table })
+    }
+
+    /// The file's bytes after its header.
+    fn encoded(&self) -> Vec<u8> {
         let mut bytes = vec![];
-        t.encode_compact(&mut bytes);
-        MapTable {
-            hash: crate::persist::hash128(&bytes),
-            bytes,
-        }
+        self.table.encode_compact(&mut bytes);
+        bytes
     }
 }
 
@@ -239,7 +281,7 @@ pub fn write_map(p: &std::path::Path, m: &MapTable) -> Result<(), String> {
     let r = std::fs::File::create(&tmp)
         .and_then(|mut f| {
             f.write_all(&h)?;
-            f.write_all(&m.bytes)?;
+            f.write_all(&m.encoded())?;
             f.sync_all()
         })
         .and_then(|_| std::fs::rename(&tmp, p));
@@ -593,11 +635,21 @@ struct S0Chunks {
 /// The content hash of the S₀ file at `path` (`super::data_hash`, from its
 /// header): what an S₁ written over it must name (`File::check`).
 pub fn s0_data_hash(path: &str) -> Result<[u64; 2], String> {
-    S0Chunks::open(path).map(|c| c.data)
+    s0_data_hash_unless(path, &|| false)
+}
+
+/// [`s0_data_hash`], an error once `stop` says so.
+pub fn s0_data_hash_unless(path: &str, stop: &dyn Fn() -> bool) -> Result<[u64; 2], String> {
+    let go_on = || match stop() {
+        true => Err(GAVE_WAY.to_string()),
+        false => Ok(()),
+    };
+    S0Chunks::open(path, &go_on).map(|c| c.data)
 }
 
 impl S0Chunks {
-    fn open(path: &str) -> Result<S0Chunks, String> {
+    /// (`go_on`: asked between its parts, whose error ends it)
+    fn open(path: &str, go_on: &dyn Fn() -> Result<(), String>) -> Result<S0Chunks, String> {
         let map = MappedFile::open(path)?;
         let (key, present, pages, data, data_off) = {
             let bytes = map.bytes();
@@ -609,7 +661,11 @@ impl S0Chunks {
                 return Err("not an S0 file".into());
             }
             let key = Key::dec(&mut r)?;
-            ExtRecord::dec(&mut r)?;
+            go_on()?;
+            let rec = ExtRecord::dec(&mut r)?;
+            go_on()?;
+            drop(rec);
+            go_on()?;
             Vec::<(String, Vec<u8>)>::dec(&mut r)?;
             Vec::<u8>::dec(&mut r)?;
             Vec::<crate::diag::Note>::dec(&mut r)?;
@@ -617,8 +673,11 @@ impl S0Chunks {
             Vec::<String>::dec(&mut r)?;
             u64::dec(&mut r)?;
             u64::dec(&mut r)?;
+            go_on()?;
             Vec::<crate::displaylist::KeptForm>::dec(&mut r)?;
+            go_on()?;
             crate::displaylist::SidePlaces::dec(&mut r)?;
+            go_on()?;
             let present = Vec::<u32>::dec(&mut r)?;
             let pages = Vec::<u32>::dec(&mut r)?;
             let data = <[u64; 2]>::dec(&mut r)?;
@@ -695,7 +754,7 @@ pub fn prepare(g: &mut Globals, i: Input) -> Result<(S0Image, MapTable), String>
 pub const GAVE_WAY: &str = "a request came";
 
 /// How many chunks it goes through between two looks at `stop`.
-const LOOK_EVERY: usize = 256;
+const LOOK_EVERY: usize = 16;
 
 /// [`prepare`], with the header as encoded (a ladder's next rung is stored
 /// as a difference from it: `RungBase::head`), its hash and the font map table it
@@ -889,7 +948,7 @@ pub fn prepare_with_head(
         .collect();
     let outs = j.outputs[rec0.reads.2..rec.reads.2].to_vec();
     go_on()?;
-    let s0 = S0Chunks::open(i.s0_file)?;
+    let s0 = S0Chunks::open(i.s0_file, &go_on)?;
     go_on()?;
     if key_tag(&s0.key) != key_tag(i.s0_key) {
         return Err("the stored S0 is another".into());
@@ -903,11 +962,16 @@ pub fn prepare_with_head(
     // (an entry the same as at S₀ goes by place too: S₀'s file holds its
     // side table by place (S₀ v16, `displaylist::SidePlaces`), but a chunk
     // of S₁ replaces S₀'s whole, its side-table words blank)
-    let view = g.arena.view_at(i.id)?;
+    let view_at = |id| {
+        g.arena
+            .view_at_unless(id, &mut || stop())
+            .and_then(|v| v.ok_or_else(|| GAVE_WAY.to_string()))
+    };
+    let view = view_at(i.id)?;
     // (a rung over the one before: its chunks as that rung's file holds
     // them, the side table blanked)
     let base_view = match &i.base {
-        Some(b) if b.pages < i.pages => Some(g.arena.view_at(b.id)?),
+        Some(b) if b.pages < i.pages => Some(view_at(b.id)?),
         Some(_) => return Err("no page checkpoint after the rung before".into()),
         None => None,
     };
@@ -1038,9 +1102,11 @@ pub fn prepare_with_head(
         }
     }
     drop(view);
+    go_on()?;
     drop(base_view);
     go_on()?;
     let side_hash = side_hash(&side, &places, &name_hashes(&places));
+    go_on()?;
     // (a rung over the one before: the entries that differ from that
     // rung's, removed ones as `SIDE_REMOVED`, and only their places)
     let (side, places) = if side_over {
@@ -1066,9 +1132,8 @@ pub fn prepare_with_head(
     };
     go_on()?;
     // (the font map's table by hash, in a file of its own: `MapTable`)
-    let map = MapTable::of(&rec.cstate.fonts.map.fms);
+    let map = MapTable::of(std::mem::take(&mut rec.cstate.fonts.map.fms), stop)?;
     go_on()?;
-    rec.cstate.fonts.map.fms = Default::default();
     // (as S₀'s: a process that opens S₁ has its own read-set, empty; the
     // run it took from S₀ is another, `Dorm::epoch` 0)
     rec.rs = 0;
@@ -1108,7 +1173,10 @@ pub fn prepare_with_head(
             (b.pages as u64).enc(&mut h);
             map.hash.enc(&mut h);
             hash.enc(&mut h);
-            delta_unless(b.head, &hb, stop).ok_or(GAVE_WAY)?.enc(&mut h);
+            let ops = delta_unless(b.head, &hb, stop).ok_or(GAVE_WAY)?;
+            go_on()?;
+            ops.enc(&mut h);
+            go_on()?;
         }
         None => {
             MAGIC.to_vec().enc(&mut h);
@@ -1144,9 +1212,17 @@ pub fn prepare_with_head(
             h.len(),
             chunks.len(),
             i.base.as_ref().map(|b| b.pages),
-            map.bytes.len()
+            map.encoded().len()
         );
     }
+    // (what is freed here takes a millisecond or two of its own)
+    go_on()?;
+    drop(head);
+    go_on()?;
+    drop(s0);
+    go_on()?;
+    drop((place_at, by_word));
+    go_on()?;
     Ok((
         S0Image {
             head: h,
@@ -1255,10 +1331,13 @@ fn ladder_files(s1: &std::path::Path) -> Vec<(usize, std::path::PathBuf)> {
 }
 
 /// Remove the ladder's rungs after `page` pages (those of a later save are
-/// written over the last that stays).
-pub fn remove_ladder_after(s1: &std::path::Path, page: usize) {
-    for (k, p) in ladder_files(s1) {
+/// written over the last that stays), until `stop`.
+pub fn remove_ladder_after(s1: &std::path::Path, page: usize, stop: &dyn Fn() -> bool) {
+    for (k, p) in ladder_files(s1).into_iter().rev() {
         if k > page {
+            if stop() {
+                return;
+            }
             let _ = std::fs::remove_file(p);
         }
     }

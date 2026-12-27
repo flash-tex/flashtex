@@ -585,6 +585,18 @@ impl FmTable {
         Ok(FmTable::from_base(Arc::new(base)))
     }
 
+    /// Whether `o` is a copy of this table, nothing changed since.
+    pub fn shares_all(&self, o: &FmTable) -> bool {
+        (match (&self.base, &o.base) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }) && Shared::ptr_eq(&self.changed, &o.changed)
+            && Shared::ptr_eq(&self.added, &o.added)
+            && Shared::ptr_eq(&self.tfm, &o.tfm)
+            && Shared::ptr_eq(&self.ps, &o.ps)
+    }
+
     /// The compact form of the whole table (its entries and trees).
     pub fn encode_compact(&self, w: &mut Vec<u8>) {
         let fms = self.entries();
