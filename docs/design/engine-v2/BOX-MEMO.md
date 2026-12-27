@@ -3013,3 +3013,27 @@ against the environment; one given up because the page ended may be tried again 
 of its `\begin`. `SpanEntry::lines` keeps each node's own line, for every span.
 
 Tests: `tests/boxmemo.rs` `blocks_*`, each run with memos off, on and in the whole-state verifier.
+
+## 25. A picture that ends its macro's body (2026-12-27)
+
+arXiv 2406.11852v2 draws 45 pgfplots axes in a `tabularx`, each by a macro of its own:
+`\newcommand{\customBarPlotFour}[9]{ .. \begin{tikzpicture} .. \end{tikzpicture}% }`. Every key on
+that page took 5 to 6 s. Read from the code, not yet measured:
+
+- the macro's own call is refused (`GlobalBox`: a pgfplots axis leaves a box in a register it
+  assigned globally, which only a span's entry keeps, §19.18);
+- the picture inside is a span on the macro's body, a token list F (§19.10). Nothing follows it in two
+  of the five macros, so `macro_call`, when `\end` has read its argument, finds F used up and ends it
+  (tex.web §390, "conserve stack space"). The recording was given up there (`SpanFile`) every time.
+
+Now `flashtex_bm_list_ended` takes what the span read of F (the tokens it had left and the arguments
+they name) and the span goes on. From then on the level at F's place is the span's own (`base` is F),
+and the span ends where it would read a token of the level below. The recorded tokens are all F had, so
+the case that made §19.10 refuse this (F ended for another call of the same macro at its place) is told
+apart by its key. Not taken, and read normally as before: a list below that is used up too, which TeX
+ends in the same step; and one whose SyncTeX fields are not F's.
+
+An entry with `ended` is replayed only where F has those tokens and no more and the level below is not
+used up. The replay moves F past them and ends it (`end_token_list`), as TeX did.
+
+Test: `spans_that_are_the_last_of_a_macros_body_are_replayed` (tests/boxmemo.rs).

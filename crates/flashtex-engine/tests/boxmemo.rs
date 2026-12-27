@@ -3456,6 +3456,42 @@ fn spans_read_a_macros_parameters() {
 }
 
 #[test]
+fn spans_that_are_the_last_of_a_macros_body_are_replayed() {
+    // (§25) arXiv 2406.11852v2's table of plots, `\newcommand\plot[9]{..
+    // \begin{tikzpicture}..#1..\end{tikzpicture}%\n}`: nothing follows the
+    // picture in the macro, so `\end`, having read its argument, finds the
+    // macro's level used up and ends it. Also the last of an argument
+    // (`\scalebox`), with the next token a macro, a blank, a group's end or
+    // a cell's, and called by a macro that has nothing left either (which
+    // TeX ends too: read normally). Another argument is another picture,
+    // and so is one with a token after it
+    let s = check_files(
+        "span-last",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                r"\catcode`\&=4 \tabskip=0pt
+\def\end#1{\csname end#1\endcsname\endgroup\ifnum0=1 \fi}
+\def\plot#1#2{\kern1pt\begin{pic}\vrule width #1 height #2\global\advance\n1 \end{pic}}
+\def\more#1#2{\kern1pt\begin{pic}\vrule width #1 height #2\global\advance\n1 \end{pic}\kern3pt}
+\def\wrap#1{[\hbox{#1}]}\def\last#1{\plot{#1}{4pt}}\def\after{\message{[\the\n|\the\dimen1]}}
+\def\row{\n=0 \plot{1pt}{2pt}\after\n=0 \plot{1pt}{2pt} \n=0 {\plot{3pt}{2pt}}\after
+\n=0 \wrap{\begin{pic}\vrule width 7pt\end{pic}}\n=0 \last{1pt}\after\n=0 \more{1pt}{2pt}\after}
+\row\par\row\par\row\par
+\def\tab{\halign{\hfil##\hfil&##&##\cr\n=0 \plot{1pt}{2pt}&\n=0 \plot{2pt}{2pt}&\n=0 \plot{1pt}{2pt}\cr
+\n=0 \plot{1pt}{2pt} &\n=0 \more{2pt}{2pt}&\n=0 \plot{2pt}{2pt}\cr}\after}
+\tab\tab\tab\showlists\stop
+",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    assert!(stat(&s, "span_hits") >= 12, "{s}");
+}
+
+#[test]
 fn a_span_whose_macro_level_is_ended_for_another_call_is_not_kept() {
     // (review) the picture's macro body ends in `#3`, which calls the same
     // macro again: `macro_call` ends the used-up level F and makes the new
