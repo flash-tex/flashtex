@@ -95,12 +95,46 @@ final class EditorPreviewSplitViewController: ThinSplitViewController {
         }
     }
 
+    /// While `showEditor(keyboard: false)` shows the column.
+    private var keyboardStays = false
+
     /// Makes the editor's text view the window's first responder.
     func focusEditor() {
+        if keyboardStays { return }
         let pane = editorItem.viewController.view
         guard let window = view.window,
               let tv = TypingBenchDriver.findTextView(in: [pane]) ?? Self.textView(in: pane) else { return }
         if window.firstResponder !== tv { window.makeFirstResponder(tv) }
+    }
+
+    /// Shows the editor's column, however it was hidden (the narrow layout's
+    /// toggle, a divider dragged over it), and gives it the `keyboard`
+    /// (`ShellModel.revealEditor`).
+    func showEditor(keyboard: Bool = true) {
+        keyboardStays = !keyboard
+        defer { keyboardStays = false }
+        if previewShownWhileNarrow { previewShownWhileNarrow = false }
+        guard editorItem.isCollapsed else { return }
+        editorItem.isCollapsed = false
+        focusEditor()
+    }
+
+    /// The pages take the keyboard, so Page Up/Down and the arrows scroll them.
+    func focusPreview() {
+        guard let pages = Self.pages(in: previewItem.viewController.view) else { return }
+        view.window?.makeFirstResponder(pages)
+    }
+
+    private static func pages(in view: NSView) -> EngineV3PagesView? {
+        if let pages = view as? EngineV3PagesView { return pages }
+        for sub in view.subviews { if let found = Self.pages(in: sub) { return found } }
+        return nil
+    }
+
+    /// Whether the keyboard is in `item`'s column (its text, its find bar).
+    private func keyboard(isIn item: NSSplitViewItem) -> Bool {
+        guard let responder = view.window?.firstResponder as? NSView else { return false }
+        return responder.isDescendant(of: item.viewController.view)
     }
 
     /// The first text view under `view` that takes the keyboard (the source
@@ -148,8 +182,13 @@ final class EditorPreviewSplitViewController: ThinSplitViewController {
     func applyNarrow() {
         let collapseEditor = narrow && previewShownWhileNarrow
         let collapsePreview = narrow && !previewShownWhileNarrow
+        // The keyboard follows the column that shows: a hidden editor must not have it.
+        let toPreview = collapseEditor && !editorItem.isCollapsed && keyboard(isIn: editorItem)
+        let toEditor = !collapseEditor && editorItem.isCollapsed && keyboard(isIn: previewItem)
         if editorItem.isCollapsed != collapseEditor { editorItem.isCollapsed = collapseEditor }
         if previewItem.isCollapsed != collapsePreview { previewItem.isCollapsed = collapsePreview }
+        if toPreview { focusPreview() }
+        if toEditor { focusEditor() }
     }
 }
 
@@ -175,12 +214,25 @@ final class CenterSplitViewController: ThinSplitViewController {
     /// The Problems panel never takes more than its share of the window
     /// (DS.Layout.problemsMaxFraction) — at 1000×640 the editor keeps ~15
     /// lines instead of 10.
+    private var heightCap: NSLayoutConstraint?
     override func viewDidLoad() {
         super.viewDidLoad()
         let cap = problemsItem.viewController.view.heightAnchor.constraint(
             lessThanOrEqualTo: splitView.heightAnchor, multiplier: DS.Layout.problemsMaxFraction)
         cap.priority = NSLayoutConstraint.Priority(999)
-        cap.isActive = true
+        cap.isActive = !problemsItem.isCollapsed
+        heightCap = cap
+    }
+
+    /// Shows or hides the Problems panel. The share above holds only while it
+    /// shows: a hidden panel keeps its last height (260 pt), so the share made
+    /// the editor at least 650 pt tall, and in a shorter window the title bar
+    /// row and tabs went off the top.
+    func setProblemsCollapsed(_ collapsed: Bool) {
+        guard problemsItem.isCollapsed != collapsed else { return }
+        if collapsed { heightCap?.isActive = false }
+        problemsItem.isCollapsed = collapsed
+        if !collapsed { heightCap?.isActive = true }
     }
 
     /// First appearance with no autosaved position: give the panel its ideal
@@ -288,6 +340,7 @@ struct WorkspaceSplitPane: NSViewControllerRepresentable {
         let problems = NSHostingController(rootView: ProblemsPanel().environment(model).environmentObject(nearby))
         problems.sizingOptions = []
         let vc = WorkspaceSplitViewController(sidebar: sidebar, editor: editor, preview: preview, problems: problems)
+        model.editorColumn = vc.editorPreviewVC
         context.coordinator.sidebarHost = sidebar
         context.coordinator.sidebarInputs = .init(projectVisible: projectVisible, outlineVisible: outlineVisible,
                                                   model: ObjectIdentifier(model), nearby: ObjectIdentifier(nearby))
@@ -324,8 +377,7 @@ struct WorkspaceSplitPane: NSViewControllerRepresentable {
         }
         let sidebarCollapsed = !(projectVisible || outlineVisible)
         if vc.sidebarItem.isCollapsed != sidebarCollapsed { vc.sidebarItem.isCollapsed = sidebarCollapsed }
-        let problemsCollapsed = !problemsVisible
-        if vc.centerVC.problemsItem.isCollapsed != problemsCollapsed { vc.centerVC.problemsItem.isCollapsed = problemsCollapsed }
+        vc.centerVC.setProblemsCollapsed(!problemsVisible)
         if vc.editorPreviewVC.previewShownWhileNarrow != narrowPreviewShown {
             vc.editorPreviewVC.previewShownWhileNarrow = narrowPreviewShown
         }

@@ -25,6 +25,8 @@ struct ProblemsTable: NSViewRepresentable {
     let panel: DiagnosticsPanelState
     /// `panel.selection`, read by the panel's body so a change updates the table.
     let selection: String?
+    /// The occurrence the selected group stands on: its details are that one's.
+    let occurrence: Int?
     /// `ShellModel.problemsRevision`: the rows' model or line labels changed.
     let revision: Int
 
@@ -106,6 +108,10 @@ struct ProblemsTable: NSViewRepresentable {
             if reload {
                 selectedRow = row
                 table.reloadData()
+            } else if row == selectedRow, let row, last?.occurrence != next.occurrence {
+                // Another occurrence's details in the open row.
+                let height = measure(next, row: row, width: table.bounds.width)
+                if height != selectedHeight { selectedHeight = height; table.noteHeightOfRows(withIndexesChanged: [row]) }
             } else if row != selectedRow {
                 // The selected row opens to its details, the last one closes.
                 var changed = IndexSet()
@@ -131,7 +137,7 @@ struct ProblemsTable: NSViewRepresentable {
 
         private func content(_ t: ProblemsTable, row: Int) -> ProblemsRowContent {
             let g = t.groups[row], diags = t.problems.diagnostics
-            return ProblemsRowContent(row: DiagnosticRow(group: g, occurrences: g.occurrences.map { diags[$0] }, total: diags.count,
+            return ProblemsRowContent(row: DiagnosticRow(group: g, occurrences: g.occurrences.map { diags[$0] }, problems: t.problems,
                                                          status: t.status, panel: t.panel),
                                       model: t.model)
         }
@@ -211,7 +217,7 @@ final class ProblemsTableView: NSTableView {
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
-        case 36, 76: onReturn?() // Return, keypad Enter
+        case 36, 76: HeldKey.ignoreRepeats(of: event); onReturn?() // Return, keypad Enter
         case 53: onEscape?()
         default: super.keyDown(with: event)
         }

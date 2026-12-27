@@ -6,22 +6,26 @@ import FlashTeXProtocol
 /// later proposal can be rebased or rejected honestly.
 struct InsertionAnchor: Equatable {
     let id: String
-    let path: String
+    /// Where the document is (moved by a rename, `ProjectDocuments.retarget`).
+    var path: String
     let byteOffset: Int
     let revision: Int
     /// Short context after the anchor, used to re-find it if the buffer changed.
     let contextAfter: String
+    /// The document pinned in (`EditorDocumentIDs`): the insertion goes there
+    /// and never to another file that has taken its path. Nil when not known.
+    var document: String?
 }
 
 /// Pure insertion logic, kept out of the view model for testing.
 enum Insertion {
     static let contextLength = 24
 
-    static func makeAnchor(id: String, path: String, text: String, caretUTF16: Int, revision: Int) -> InsertionAnchor? {
+    static func makeAnchor(id: String, path: String, text: String, caretUTF16: Int, revision: Int, document: String? = nil) -> InsertionAnchor? {
         guard let r = Range(NSRange(location: caretUTF16, length: 0), in: text) else { return nil }
         let byte = text.utf8.distance(from: text.utf8.startIndex, to: r.lowerBound)
         let ctx = String(text[r.lowerBound...].prefix(contextLength))
-        return InsertionAnchor(id: id, path: path, byteOffset: byte, revision: revision, contextAfter: ctx)
+        return InsertionAnchor(id: id, path: path, byteOffset: byte, revision: revision, contextAfter: ctx, document: document)
     }
 
     enum Resolution: Equatable {

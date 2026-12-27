@@ -135,7 +135,7 @@ under `Contents/Resources/texmf/…`:
   document and unsaved edits. Tests: `ProjectScaffoldTests`.
 - Preview: the engine-v3 pane (`EngineV3Preview.swift`) draws the engine's
   display list exactly as Core Graphics draws the engine's PDF; clicking a
-  glyph selects the source character it came from; see
+  glyph puts the caret at the source character it came from; see
   [docs/engine-v3-preview.md](docs/engine-v3-preview.md).
 - Navigation converts the contract's zero-based end-exclusive UTF-8 byte offsets to
   a UTF-16 `NSRange` (`String.nsRange(utf8Bytes:)`). Offsets that are out of range,
@@ -348,8 +348,9 @@ open it for manual click-to-source, caret-sync and diagnostics checks.
 
 The everyday surface is the **Captures** inspector (`View > Toggle Captures`,
 ⌘⇧I, or the toolbar's Captures button; `CaptureInbox.swift`): opening it
-starts advertising and attaches the discovered bridge, *Pairing code…* opens
-the Nearby window with a code, and every companion capture appears there at
+attaches the discovered bridge and leaves the network alone (*Turn On* there,
+or pairing a device, makes this Mac visible), *Pair a Device…* opens the
+Nearby window with a code, and every companion capture appears there at
 once with its image, instruction and state (received → converting → proposal
 ready → inserted), the syntax-coloured proposal and *Insert at caret* /
 *Edit* / *Review…* / *Reject*. A companion's `destination_query` with nothing
@@ -726,13 +727,13 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 - **Go to Matching** (⌘⇧D): from `\ref{X}`-style commands to `\label{X}`; from
   `\label{X}` to its references in turn (wrapping); `\begin{X}` ↔ `\end{X}` with
   same-name nesting. Pure functions over the current buffer with byte-exact
-  ranges converted to UTF-16 for the selection; misses are explained in the footer.
+  ranges converted to UTF-16 for the editor; misses are explained in the footer.
 - **Next / Previous Diagnostic** (⌘⇧] / ⌘⇧[): cycles (wrapping) through the
   result's diagnostics that have a source in the active document, ordered by
   their position in the current buffer. Each jump goes through
   `ShellModel.navigate(to:expectedText:)`, so a diagnostic whose span overlaps an
   edit made since the compile is refused with "recompile to navigate" rather
-  than selected on the wrong text; the others stay reachable. Diagnostics with
+  than taken to the wrong text; the others stay reachable. Diagnostics with
   null `source` are skipped and counted in the footer note.
 - **Reveal Caret in Preview** (⌘⇧J): forward search — the engine-v3 pane
   scrolls to the caret's glyph and flashes it (the engine's source map,
@@ -775,10 +776,10 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | File > Package for Submission… | Package for Submission…: the paper's source as a ZIP or .tar.gz for arXiv or a journal, through `flashtex pack`: the files the paper reads (unsaved changes included), its `.bbl`, styles from the user's own TeX tree, optionally without comments; typeset by itself before it is saved, then listed with what was left out and the warnings (`PackageSubmission.swift`) |
 | ⌘⌥P | Pin insertion point at caret (capture destination anchor) |
 | Edit > Open Capture Proposal… | Open capture proposal… file (review sheet; ⏎ approves, inserts one undoable edit; no shortcut since ⌘⇧I moved to the Captures inspector) |
-| ⌘⇧I | Toggle Captures inspector (View; also the toolbar's Captures button): captures from the paired iPad with image, instruction and state (received → converting → proposal ready → inserted), the proposed LaTeX/TikZ, Insert at caret / Edit / Review… / Reject; opening it starts advertising and attaches the bridge; Pairing code… is one click |
+| ⌘⇧I | Toggle Captures inspector (View; also the toolbar's Captures button): captures from the paired iPad with image, instruction and state (received → converting → proposal ready → inserted), the proposed LaTeX/TikZ, Insert at caret / Edit / Review… / Reject; opening it attaches the bridge and leaves the network alone (Turn On, or pairing a device, makes this Mac visible) |
 | ⌘⇧U | Submit sample capture… (PNG/JPEG → `capture_submit` through the attached bridge) |
 | ⌘⌥G | Convert capture (`capture_convert` for the latest received capture; ⌘G / ⌘⇧G are Find Next / Previous) |
-| ⌘⇧N | Nearby Companion… (advertise, pairing code, paired devices, received captures; Return shows or resumes a pairing code, Esc cancels it or dismisses a banner, Tab walks Advertise → pairing controls → Forget → Clear; the step indicator, status row and every transition are VoiceOver text) |
+| ⌘⇧N | Nearby Companion… (allow nearby devices, pairing code, paired devices, received captures; Return shows or resumes a pairing code, Esc cancels it or dismisses a banner, Tab walks the switch → pairing controls → Forget → Show Captures → Clear; the step indicator, status row and every transition are VoiceOver text) |
 | ⌘⇧P | Command palette (View; also the toolbar's Commands button): scope tabs for Files, Sections, Labels, Citations and every command in this table; type to filter, Tab cycles scopes, ↑/↓ choose, Return opens or runs, Esc closes |
 | ⌘= | Zoom in preview (View; also the preview header's + button or a pinch): multiply the fit-width zoom by 1.25, up to 4x; wide pages scroll horizontally |
 | ⌘- | Zoom out preview (View; also the header's − button): divide by 1.25, down to 0.25x fit width |
@@ -835,7 +836,7 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌘⌥] / ⌘⌥[ | Next / previous occurrence within the diagnostics panel's selected group (wrapping; the row reads "k of n") |
 | ⌘⌥C | Copy diagnostics as text (`path:line: error/warning: message` lines for the selected row, all when none; ⌘C while the list has the keyboard) |
 | ⌘⇧J | Reveal caret in preview (scrolls the preview to the caret's glyph and flashes it) |
-| Click preview text | Select its source (UTF-8 span → UTF-16; refused if edited since compile) |
+| Click preview text | Go to its source: the caret lands beside the clicked letter, nothing selected (UTF-8 span → UTF-16; refused if edited since compile) |
 | Help > FlashTeX Accessibility Help | Help window: focus order, what VoiceOver reads in each pane, every command above |
 
 ## Editor keys

@@ -86,7 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             if model.project.isDirty(model.project.entryPath) {
-                if model.activePath != model.project.entryPath { model.project.switchDocument(to: model.project.entryPath) }
+                if model.activePath != model.project.entryPath { model.project.switchDocument(to: model.project.entryPath, passive: true) }
                 if !model.saveTex() {
                     allSaved = false
                     // The rooted save helper reported an on-disk conflict: resolve it first.
@@ -239,13 +239,13 @@ struct FlashTeXMacApp: App {
         .commands { ProjectCommands(windows: windows, openWindow: openWindow) }
         .commands { ProjectCommandsMore(windows: windows) }
         Window("Nearby Companion", id: "nearby") {
-            NearbyView().environmentObject(nearby).environment(windows.commandTarget(focused: nil))
+            NearbyView().environmentObject(nearby).environment(windows.commandTarget(focused: nil)).windowNotRestored()
         }
         .windowResizability(.contentSize)
         Window("Accessibility Help", id: AccessibilityHelpView.windowID) {
-            AccessibilityHelpView() // FlashTeXAccessibility: focus order, VoiceOver notes, command table
+            AccessibilityHelpView(captionColor: DS.Colors.textSecondary).windowNotRestored() // FlashTeXAccessibility: focus order, VoiceOver notes, command table
         }
-        Settings { SettingsRootView().environment(windows.commandTarget(focused: nil)) } // EditorPreferences.swift (⌘,): Editor, Compile and Conversion tabs, applying live
+        Settings { SettingsRootView().environment(windows.commandTarget(focused: nil)).windowNotRestored() } // EditorPreferences.swift (⌘,): Editor, Compile and Conversion tabs, applying live
     }
 
     /// Once per launch, with the first window's model: automation hooks,
@@ -385,7 +385,7 @@ struct ProjectCommands: Commands {
                 .keyboardShortcut("i")
             Button("Underline") { model.wrapSelectionUnderline() }
                 .keyboardShortcut("u")
-            Button("Wrap Selection in Command…") { model.editorNavigation.wrapCommandShown = true }
+            Button("Wrap Selection in Command…") { model.presentWrapInCommand() }
                 .keyboardShortcut("w", modifiers: [.command, .option]) // ⌘⇧W is Wrap Selection in Environment (Navigate)
             Divider()
             Button("Pin Insertion Point") { model.pinAnchorAtCaret() }

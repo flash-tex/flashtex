@@ -211,19 +211,6 @@ enum EditorNavigation {
             }
             return (span, out)
         }
-        /// `caret` (UTF-16, before the edit) after the renames: moved by the
-        /// length change of each occurrence before it; inside an occurrence,
-        /// at the same offset in its new name (clamped).
-        func caretAfter(_ caret: Int) -> Int {
-            let delta = (replacement as NSString).length
-            var shift = 0
-            for r in ranges {
-                if caret < r.location { break }
-                if caret < NSMaxRange(r) { return r.location + shift + min(caret - r.location, delta) }
-                shift += delta - r.length
-            }
-            return caret + shift
-        }
 
         func applied(to text: NSString) -> String? {
             guard let g = grouped(in: text) else { return nil }
@@ -236,9 +223,10 @@ enum EditorNavigation {
         var newName: String
         var documents: [DocumentEdits]
         /// The planned files that were not open (read from disk), in plan
-        /// order, and the text each was planned on (#2696).
+        /// order (#2696).
         var unopened: [String] = []
-        var diskTexts: [String: String] = [:]
+        /// The text each document was planned on, by path.
+        var texts: [String: String] = [:]
         var count: Int { documents.reduce(0) { $0 + $1.ranges.count } }
         var summary: String {
             "\(count) occurrence\(count == 1 ? "" : "s") in \(documents.count) file\(documents.count == 1 ? "" : "s")"

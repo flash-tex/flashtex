@@ -352,6 +352,162 @@ final class ProjectFileTreeTests: XCTestCase {
         m.files.detachHelper()
     }
 
+    /// One Up-arrow onto a "missing, create" row created the file. Moving
+    /// the selection, by any route, only selects it; Return creates it.
+    func testOnlyADeliberateActionCreatesAMissingFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("missing-row-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let entry = root.appendingPathComponent("main.tex")
+        try "\\input{absent}\n\\input{zeta}\n".write(to: entry, atomically: true, encoding: .utf8)
+        try "z\n".write(to: root.appendingPathComponent("zeta.tex"), atomically: true, encoding: .utf8)
+        let m = ShellModel()
+        XCTAssertEqual(m.openTex(at: entry), .opened)
+        defer { m.files.detachHelper() }
+        m.flushChrome()
+        UserDefaults.standard.set(true, forKey: ProjectTreeMode.defaultsKey)
+
+        let hostView = NSHostingView(rootView: ProjectSection().environment(m))
+        hostView.frame = NSRect(x: 0, y: 0, width: 280, height: 420)
+        let window = HostedWindowSupport.window(contentRect: hostView.frame, styleMask: [.titled, .closable])
+        window.isReleasedWhenClosed = false
+        window.contentView = hostView
+        window.orderFrontRegardless() // never makeKey
+        defer { window.orderOut(nil) }
+        hostView.layoutSubtreeIfNeeded()
+        var found: NSOutlineView?
+        let missing = "missing:absent:main.tex"
+        try await waitFor("the missing row is listed") {
+            found = Self.descendants(hostView).compactMap { $0 as? NSOutlineView }.first { $0.accessibilityLabel() == "Project tree" }
+            return (found?.dataSource as? SidebarTree.Coordinator)?.nodes[missing] != nil && found.map { self.selectedID($0) } == "main.tex"
+        }
+        let outline = try XCTUnwrap(found)
+        let coordinator = try XCTUnwrap(outline.dataSource as? SidebarTree.Coordinator)
+        let file = root.appendingPathComponent("absent.tex").path
+        func press(_ code: UInt16, _ character: Int) throws {
+            let c = String(UnicodeScalar(character)!)
+            outline.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                                 windowNumber: window.windowNumber, context: nil, characters: c,
+                                                                 charactersIgnoringModifiers: c, isARepeat: false, keyCode: code)))
+        }
+        func settle() async throws { try await Task.sleep(nanoseconds: 300_000_000) }
+
+        // The rows: absent.tex (missing), main.tex, zeta.tex.
+        XCTAssertEqual(coordinator.roots.map(\.row.id), [missing, "main.tex", "closed:zeta.tex"])
+        try press(126, NSUpArrowFunctionKey)
+        XCTAssertEqual(selectedID(outline), missing)
+        try await settle()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file), "an arrow key creates nothing")
+        XCTAssertEqual(m.activePath, "main.tex")
+        XCTAssertEqual(selectedID(outline), missing, "the selection rests on the row, so Return can act on it")
+
+        // Any other route to the row (type-select, VoiceOver, code) ends in the same selection change.
+        outline.deselectAll(nil)
+        outline.selectRowIndexes([0], byExtendingSelection: false)
+        try await settle()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file), "selecting creates nothing")
+
+        // An ordinary file still opens as the selection reaches it.
+        try press(125, NSDownArrowFunctionKey)
+        XCTAssertEqual(selectedID(outline), "main.tex")
+        try press(125, NSDownArrowFunctionKey)
+        try await waitFor("arrowing onto a file opens it") { m.activePath == "zeta.tex" }
+        try await waitFor("the opened file is selected") { self.selectedID(outline) == "zeta.tex" }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file))
+
+        // Return on the selected row creates.
+        outline.selectRowIndexes([outline.row(forItem: coordinator.nodes[missing])], byExtendingSelection: false)
+        XCTAssertEqual(selectedID(outline), missing)
+        try press(36, 13)
+        try await waitFor("Return creates the file") { FileManager.default.fileExists(atPath: file) }
+        try await waitFor("the created file is the active tab") { m.activePath == "absent.tex" }
+    }
+
+    /// A click and an accessibility press activate a row that selecting
+    /// does not; Return activates every row that is not a folder.
+    func testClickAndAccessibilityPressActivateARowSelectionDoesNot() async throws {
+        var activated: [String] = []
+        var rows = Self.bookRows
+        rows.append(SidebarTree.Row(id: "missing", icon: "doc", iconColor: .labelColor, title: "missing", selectionActivates: false))
+        let (window, outline, coordinator) = try await hostTree(SidebarTree(rows: rows, selectedID: nil, onSelect: { activated.append($0) },
+                                                                            accessibilityLabel: "Test tree"))
+        defer { window.orderOut(nil) }
+        let row = outline.row(forItem: coordinator.nodes["missing"])
+        outline.selectRowIndexes([row], byExtendingSelection: false)
+        XCTAssertEqual(activated, [])
+        coordinator.clicked(row: row, at: nil)
+        XCTAssertEqual(activated, ["missing"])
+        let cell = try XCTUnwrap(outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? TreeCellView)
+        XCTAssertEqual(cell.accessibilityRole(), .button)
+        XCTAssertTrue(cell.accessibilityPerformPress())
+        XCTAssertEqual(activated, ["missing", "missing"])
+        let main = outline.row(forItem: coordinator.nodes["main.tex"])
+        outline.selectRowIndexes([main], byExtendingSelection: false)
+        XCTAssertEqual(activated, ["missing", "missing", "main.tex"])
+        XCTAssertTrue(coordinator.activateSelection(), "Return opens an ordinary file too: arrowing onto it only showed it")
+        XCTAssertEqual(activated, ["missing", "missing", "main.tex", "main.tex"])
+        let plain = try XCTUnwrap(outline.view(atColumn: 0, row: main, makeIfNecessary: true) as? TreeCellView)
+        XCTAssertFalse(plain.accessibilityPerformPress())
+        XCTAssertEqual(plain.accessibilityRole(), .staticText)
+    }
+
+    /// The row the arrows are on is gone after its file moved: the active
+    /// row is selected again, not the row now at that place.
+    func testAMovedFilesRowGivesTheSelectionBackToTheActiveRow() async throws {
+        func row(_ id: String) -> SidebarTree.Row { .init(id: id, icon: "doc", iconColor: .labelColor, title: id) }
+        var browsed: [String] = [], activated: [String] = []
+        let (window, outline, coordinator) = try await hostTree(SidebarTree(rows: ["a", "b", "c", "d"].map(row), selectedID: "a",
+                                                                            onSelect: { activated.append($0) }, onBrowse: { browsed.append($0) },
+                                                                            accessibilityLabel: "Test tree"))
+        defer { window.orderOut(nil) }
+        XCTAssertTrue(window.makeFirstResponder(outline))
+        outline.selectRowIndexes([1], byExtendingSelection: false)
+        XCTAssertEqual(browsed, ["b"])
+        coordinator.reload(["a", "x", "b", "c", "d"].map(row))
+        coordinator.syncSelection(to: "a")
+        XCTAssertEqual(outline.selectedRow, 2, "a reload keeps the row the arrows are on")
+        coordinator.reload(["a", "c", "d", "sub/b"].map(row))
+        coordinator.syncSelection(to: "a")
+        XCTAssertEqual(outline.selectedRow, 0)
+        XCTAssertEqual(browsed, ["b"], "no other file is shown")
+        XCTAssertTrue(coordinator.activateSelection())
+        XCTAssertEqual(activated, ["a"])
+    }
+
+    /// Move To… into a folder that is closed in the tree: the file is active
+    /// under its new path before the rows show it, and no row was selected.
+    func testAFileMovedIntoAClosedFolderIsSelectedThere() async throws {
+        func rows(_ paths: [String]) -> [SidebarTree.Row] {
+            ProjectFileTree.build(paths.map { .init(path: $0, row: .init(id: $0, icon: "doc", iconColor: .labelColor, title: ($0 as NSString).lastPathComponent)) })
+        }
+        let (window, outline, coordinator) = try await hostTree(SidebarTree(rows: rows(["a/one.tex", "b/two.tex", "main.tex"]), selectedID: "a/one.tex",
+                                                                            onSelect: { _ in }, accessibilityLabel: "Test tree"))
+        defer { window.orderOut(nil) }
+        coordinator.syncSelection(to: "b/one.tex")
+        coordinator.reload(rows(["b/one.tex", "b/two.tex", "main.tex"]))
+        coordinator.syncSelection(to: "b/one.tex")
+        XCTAssertGreaterThanOrEqual(outline.selectedRow, 0, "a row is selected")
+        XCTAssertEqual(outline.selectedRow, outline.row(forItem: coordinator.nodes["b/one.tex"]))
+    }
+
+    /// A file's row changes its id as the file opens, before the file is the active one.
+    func testARowKeepsTheSelectionWhenItsFileOpens() async throws {
+        func row(_ id: String) -> SidebarTree.Row { .init(id: id, icon: "doc", iconColor: .labelColor, title: id) }
+        let (window, outline, coordinator) = try await hostTree(SidebarTree(rows: ["a", "closed:b", "closed:c"].map(row), selectedID: "a",
+                                                                            onSelect: { _ in }, onBrowse: { _ in }, accessibilityLabel: "Test tree"))
+        defer { window.orderOut(nil) }
+        XCTAssertTrue(window.makeFirstResponder(outline))
+        outline.selectRowIndexes([1], byExtendingSelection: false)
+        coordinator.reload(["a", "b", "closed:c"].map(row))
+        for active in ["a", "b"] {
+            coordinator.syncSelection(to: active)
+            XCTAssertEqual(outline.selectedRow, 1)
+        }
+        outline.selectRowIndexes([2], byExtendingSelection: false)
+        coordinator.syncSelection(to: "a")
+        XCTAssertEqual(outline.selectedRow, 2, "an earlier file becoming active does not take the selection")
+    }
+
     // MARK: hosted: SidebarTree's click and drop paths
 
     /// A three-level tree: `book/` holds `chapters/` (two files) and a file.
@@ -376,7 +532,7 @@ final class ProjectFileTreeTests: XCTestCase {
         var found: NSOutlineView?
         try await waitFor("the tree is hosted") {
             found = Self.descendants(hostView).compactMap { $0 as? NSOutlineView }.first
-            return (found?.dataSource as? SidebarTree.Coordinator)?.nodes["folder:book"] != nil
+            return (found?.dataSource as? SidebarTree.Coordinator)?.nodes.isEmpty == false
         }
         let outline = try XCTUnwrap(found)
         return (window, outline, try XCTUnwrap(outline.dataSource as? SidebarTree.Coordinator))

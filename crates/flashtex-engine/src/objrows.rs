@@ -226,6 +226,9 @@ pub fn dup_touches(
 pub struct Jump {
     pub words: Vec<(usize, u64)>,
     pub avl: Vec<crate::pdftex::avlstuff::KeyDiff>,
+    /// The words for each later stretch of kept states whose pool is
+    /// another run's, from its first checkpoint on (`translate_at`).
+    pub segs: Vec<(crate::arena::CheckpointId, Vec<(usize, u64)>)>,
 }
 
 const DEST: i32 = crate::generated::consts::obj_type_dest;
@@ -488,6 +491,33 @@ pub fn offset_words(g: &Globals, words: &[(usize, u64)]) -> Vec<(usize, u64)> {
         .collect()
 }
 
+/// RECONVERGE (`Session::after_run`): the position overrides `over` but
+/// those of the rows the jump's `words` put in. The old run's states after
+/// a barrier keep those rows as it wrote them; the other objects the new
+/// run wrote before converging lie where it wrote them in every later state.
+pub fn overrides_outside(
+    g: &Globals,
+    words: &[(usize, u64)],
+    over: &[(usize, u64)],
+) -> Vec<(usize, u64)> {
+    let Some(base) = g
+        .arena
+        .regions
+        .iter()
+        .find(|r| r.name == "obj_tab")
+        .map(|r| r.off)
+    else {
+        return over.to_vec();
+    };
+    let end = base + g.obj_tab.len() * ROW;
+    let row = |off: usize| (off >= base && off < end).then(|| (off - base) / ROW);
+    let rows: std::collections::HashSet<usize> = words.iter().filter_map(|w| row(w.0)).collect();
+    over.iter()
+        .copied()
+        .filter(|w| row(w.0).is_none_or(|r| !rows.contains(&r)))
+        .collect()
+}
+
 /// OBJ-RENUMBER.md §3 item 4: the words to put in, with every name (a named
 /// object's `obj_info`, minus a string number, and a `dest_names` entry's
 /// `objname`) as the old state's string of the same text. The two string
@@ -498,6 +528,64 @@ pub fn translate(
     g: &Globals,
     a: &Aside,
     old_avl: &crate::pdftex::avlstuff::State,
+) -> Result<Vec<(usize, u64)>, String> {
+    translate_with(g, a, old_avl, &|y| {
+        Ok(match a.old_first.get(&y) {
+            Some(&w) => w as u32 as i32,
+            None => g.obj_tab.raw().get(y as usize).map_or(0, |e| e.int0),
+        })
+    })
+}
+
+/// OBJ-RENUMBER.md §10.5: [`translate`] for the stretch of the old run's
+/// kept states that begins at its checkpoint `at`, after a pool boundary
+/// (`POOL_BREAK` in `at`'s record): those states are another run's, whose
+/// string pool numbers the names otherwise. Each name is that stretch's
+/// string of the same text, read from the state at `at`: the object its
+/// `avl` finds for the text, and that object's `obj_info` there.
+pub fn translate_at(
+    g: &Globals,
+    a: &Aside,
+    at: crate::arena::CheckpointId,
+) -> Result<Vec<(usize, u64)>, String> {
+    use crate::arena::CHUNK_BYTES;
+    let rec = g
+        .pending_record(at)
+        .ok_or_else(|| format!("no record of checkpoint {at}"))?;
+    let obj_base = g
+        .arena
+        .regions
+        .iter()
+        .find(|r| r.name == "obj_tab")
+        .map(|r| r.off)
+        .ok_or("no obj_tab region")?;
+    let chunks: std::cell::RefCell<HashMap<u32, Vec<u64>>> = Default::default();
+    let int0_of = |y: i32| -> Result<i32, String> {
+        let off = obj_base + y.max(0) as usize * ROW + INFO_AT;
+        let c = (off / CHUNK_BYTES) as u32;
+        if !chunks.borrow().contains_key(&c) {
+            let m = g
+                .pending_old_chunks(at, &[c], &mut || false)?
+                .ok_or("stopped")?;
+            chunks.borrow_mut().extend(m);
+        }
+        let b = chunks.borrow();
+        let w = b
+            .get(&c)
+            .and_then(|v| v.get((off % CHUNK_BYTES) / 8))
+            .ok_or_else(|| format!("no chunk {c} at checkpoint {at}"))?;
+        Ok(*w as u32 as i32)
+    };
+    translate_with(g, a, &rec.cstate.avl, &int0_of)
+}
+
+/// [`translate`] with the old state's `obj_info` of an object given by
+/// `int0_of`.
+fn translate_with(
+    g: &Globals,
+    a: &Aside,
+    old_avl: &crate::pdftex::avlstuff::State,
+    int0_of: &dyn Fn(i32) -> Result<i32, String>,
 ) -> Result<Vec<(usize, u64)>, String> {
     let base = |name: &str| {
         g.arena
@@ -516,10 +604,7 @@ pub fn translate(
                 String::from_utf8_lossy(&text)
             )
         })?;
-        let int0 = match a.old_first.get(&y) {
-            Some(&w) => w as u32 as i32,
-            None => g.obj_tab.raw().get(y as usize).map_or(0, |e| e.int0),
-        };
+        let int0 = int0_of(y)?;
         if int0 >= 0 {
             return Err(format!("the old run's object {y} has no name"));
         }

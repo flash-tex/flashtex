@@ -139,9 +139,9 @@ final class NavigationTests: XCTestCase {
         model.caretUTF16 = 0
         model.goToDiagnostic(forward: true)
         XCTAssertEqual(ns.substring(with: model.selection!.nsRange), "naïve")
-        XCTAssertEqual(model.navigationNote, "Warning 1 of 2, line 4: Suspicious word. — no provisional rendering")
+        XCTAssertEqual(model.navigationNote, "Warning 1 of 2, line 4: Suspicious word.")
         XCTAssertEqual(model.caretUTF16, model.selection!.nsRange.location)
-        XCTAssertEqual(model.caretLengthUTF16, "naïve".utf16.count)
+        XCTAssertEqual(model.caretLengthUTF16, 0)
         model.goToDiagnostic(forward: true)
         XCTAssertEqual(ns.substring(with: model.selection!.nsRange), "\\textbf{oops")
         XCTAssertTrue(model.navigationNote?.hasPrefix("Error 2 of 2, line 8: ") == true, model.navigationNote ?? "nil")
@@ -164,7 +164,7 @@ final class NavigationTests: XCTestCase {
         model.currentDiagnosticID = nil
         model.goToDiagnostic(forward: true)
         XCTAssertEqual((model.activeText as NSString).substring(with: model.selection!.nsRange), "naïve")
-        XCTAssertEqual(model.navigationNote, "Warning 1 of 2, line 5: Suspicious word. — no provisional rendering")
+        XCTAssertEqual(model.navigationNote, "Warning 1 of 2, line 5: Suspicious word.")
 
         // An edit inside the error's span: its mark is withheld, so stepping skips it
         // (wrapping onto the only remaining mark) and the note counts it.
@@ -173,7 +173,7 @@ final class NavigationTests: XCTestCase {
         model.currentDiagnosticID = nil
         model.goToDiagnostic(forward: true)
         XCTAssertEqual((model.activeText as NSString).substring(with: model.selection!.nsRange), "naïve")
-        XCTAssertEqual(model.navigationNote, "Warning 1 of 1, line 4: Suspicious word. — no provisional rendering (wrapped to start); 1 error under edited text not underlined until the next compile")
+        XCTAssertEqual(model.navigationNote, "Warning 1 of 1, line 4: Suspicious word. (wrapped to start); 1 error under edited text not underlined until the next compile")
         model.goToDiagnostic(forward: false)
         XCTAssertEqual((model.activeText as NSString).substring(with: model.selection!.nsRange), "naïve")
         // Both marks withheld: nothing can be selected and the note says why.
@@ -423,7 +423,7 @@ final class NavigationExactnessTests: XCTestCase {
         XCTAssertEqual(sel.path, "chapter.tex")
         XCTAssertEqual((model.activeText as NSString).substring(with: sel.nsRange), "\\label{sec:b}")
         XCTAssertEqual(model.caretUTF16, sel.nsRange.location)
-        XCTAssertEqual(model.caretLengthUTF16, sel.nsRange.length)
+        XCTAssertEqual(model.caretLengthUTF16, 0)
         // And back: the label's only reference is in main.tex.
         model.goToMatching()
         XCTAssertEqual(model.activePath, "main.tex")
@@ -450,11 +450,11 @@ final class NavigationExactnessTests: XCTestCase {
             XCTAssertEqual(model.activeText.utf8ByteRange(of: sel.nsRange)?.start, source.startByte)
             XCTAssertEqual(model.activeText.utf8ByteRange(of: sel.nsRange)?.end, source.endByte)
             XCTAssertEqual(model.caretUTF16, sel.nsRange.location)
-            XCTAssertEqual(model.caretLengthUTF16, sel.nsRange.length)
+            XCTAssertEqual(model.caretLengthUTF16, 0)
             let note = try XCTUnwrap(model.navigationNote)
             // The status bar names the line, never bytes or UTF-16 offsets.
             let line = MultiFileFixture.slice(source.path, 0, source.startByte).utf8.filter { $0 == 0x0A }.count + 1
-            XCTAssertTrue(note.hasPrefix("Selected \(source.path) line \(line)"), note)
+            XCTAssertTrue(note.hasPrefix("Went to \(source.path) line \(line)"), note)
             XCTAssertFalse(note.contains("bytes") || note.contains("UTF-16"), note)
             XCTAssertFalse(note.contains("widened"), note)
             if wasActive != source.path { switches += 1; XCTAssertTrue(note.contains("switched to \(source.path)"), note) }
@@ -544,7 +544,7 @@ final class NavigationExactnessTests: XCTestCase {
         XCTAssertEqual(model.activePath, "main.tex")
         XCTAssertEqual((model.activeText as NSString).substring(with: model.selection!.nsRange), "\u{FB01}le")
         XCTAssertEqual(model.caretUTF16, model.selection!.nsRange.location)
-        XCTAssertEqual(model.caretLengthUTF16, 3)
+        XCTAssertEqual(model.caretLengthUTF16, 0)
         XCTAssertTrue(model.navigationNote?.hasPrefix("Warning 1 of 1, line 4: '\u{FB01}' (U+FB01)") == true, model.navigationNote ?? "nil")
         XCTAssertFalse(model.navigationNote?.contains("wrapped") == true, model.navigationNote ?? "nil")
         // Past main.tex's only mark: the first mark of chapter.tex, switching documents.

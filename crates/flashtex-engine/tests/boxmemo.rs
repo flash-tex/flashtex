@@ -483,6 +483,90 @@ fn holes_changed_or_read_past_their_key_never_replay() {
 }
 
 #[test]
+fn a_dimension_of_a_box_around_the_hole_may_be_assigned() {
+    // pgf's `\\pgfsys@hboxsynced`: the box the call makes around the hole
+    // gets no size. The hole is unread and unchanged: `\\b`'s contents go
+    // into the frame recorded with `\\a`'s. The width read back is the one
+    // assigned, and the box may be inside another
+    let prelude = "\\def\\a{\\setbox9\\hbox{\\vrule width 2pt height 1pt}}\n\
+         \\def\\b{\\setbox9\\hbox{\\kern2pt\\vrule width 0pt height 1pt}}\n\
+         \\def\\c{\\setbox9\\hbox{\\vrule width 3pt height 1pt}}\n";
+    let cats = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n";
+    for (i, body) in [
+        "\\begingroup\\setbox2\\hbox{\\hskip1pt\\raise3pt\\hbox{\\box9}\\hskip0pt minus 1fil}\\wd2=0pt \\ht2=0pt \\dp2=0pt \\box2\\endgroup",
+        "\\begingroup\\setbox2\\hbox{\\box9}\\wd2=7pt \\dimen0=\\wd2 \\setbox3\\hbox{\\kern\\dimen0\\box2}\\ht3=4pt \\box3\\endgroup",
+        "\\begingroup\\setbox300\\hbox{\\box9}\\wd300=0pt \\box300\\endgroup",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let s = check(
+            &format!("hole-around-dimen-{i}"),
+            &[
+                cats,
+                HOLE_PRELUDE,
+                prelude,
+                "\\def\\measure{",
+                body,
+                "}\\one\\a\\one\\a\\one\\a\\one\\b\\one\\c\\one\\c\\one\\a\\end\n",
+            ]
+            .concat(),
+        );
+        assert!(stat(&s, "hits") >= 3, "{i}: {s}");
+    }
+    // read after the call, from a register the call set at its own level
+    // and gave a size: a call that moves a hole never leaves one (refused),
+    // with or without the hole in it; without a hole the call replays, and
+    // the box has the size it had at the end
+    for (i, (body, hits)) in [
+        ("\\setbox2\\hbox{\\box9}\\wd2=5pt \\ht2=0pt ", false),
+        ("\\setbox2\\hbox{\\box9}\\wd2=5pt \\setbox3\\hbox{\\box2}\\dp3=1pt \\box3 \\setbox2\\hbox{\\vrule width 4pt}\\wd2=6pt ", false),
+        ("\\setbox2\\hbox{\\vrule width 4pt}\\wd2=6pt \\ht2=0pt \\kern1pt ", true),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let s = check(
+            &format!("hole-around-dimen-after-{i}"),
+            &[
+                cats,
+                "\\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0\n\
+                 \\def\\one#1{#1\\setbox1\\hbox{\\relax\\measure\\global\\dimen7=\\wd2 \\global\\dimen8=\\ht2 \\global\\setbox4\\copy2 }\\showbox1 \\showbox4 \\showthe\\dimen7 \\showthe\\dimen8 }\n",
+                prelude,
+                "\\def\\measure{",
+                body,
+                "}\\one\\a\\one\\a\\one\\a\\one\\b\\one\\c\\end\n",
+            ]
+            .concat(),
+        );
+        assert_eq!(stat(&s, "hits") >= 1, *hits, "{i}: {s}");
+    }
+    // the hole's own dimension assigned changes the hole; a copy of the box
+    // around it reads its contents
+    for (i, body) in [
+        "\\begingroup\\setbox2\\box9 \\wd2=0pt \\box2\\endgroup",
+        "\\begingroup\\setbox2\\hbox{\\box9}\\wd2=0pt \\copy2\\box2\\endgroup",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let s = check(
+            &format!("hole-own-dimen-{i}"),
+            &[
+                cats,
+                HOLE_PRELUDE,
+                prelude,
+                "\\def\\measure{",
+                body,
+                "}\\one\\a\\one\\a\\one\\b\\one\\b\\end\n",
+            ]
+            .concat(),
+        );
+        assert_eq!(stat(&s, "hits"), 0, "{i}: {s}");
+    }
+}
+
+#[test]
 fn holes_in_a_formula_never_replay() {
     // (lane AUDIT-MATH) a box moved into a formula is a noad's `sub_box`:
     // `make_scripts` widens and shifts it (tex.web §756), and `clean_box`
@@ -1213,6 +1297,89 @@ fn call_level_runs_aftergroup_and_fis_before_a_trailing_ignorespaces() {
         .concat(),
     );
     assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn calls_after_ignorespaces_replay_there() {
+    // a call fed by `\ignorespaces`'s look-ahead (an array cell's first
+    // token comes after one): the body's spaces before its first command
+    // are skipped, and that command ends the look-ahead; a body with no
+    // command leaves it reading on, past the spaces after the call. The
+    // same call where `big_switch` reads it runs its spaces: kept apart
+    let s = check_files(
+        "ign-calls",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                "\\def\\measure#1{ #1}\n\
+                 \\def\\row{\\n=0 x\\ignorespaces\\measure{\\vrule width 1pt\\global\\advance\\n1 } y\
+                 \\ignorespaces\\measure{} \\measure{}  z\\ignorespaces \\begin{pic}\\vrule width 2pt\\end{pic} w\
+                 \\measure{\\vrule width 1pt\\global\\advance\\n1 }v\\measure{}u\
+                 \\message{[\\the\\n|\\the\\dimen1|\\the\\lastskip]}}\n\
+                 \\row\\row\\row\\row\\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    assert!(stat(&s, "span_hits") >= 3, "{s}");
+    assert!(stat(&s, "hits") >= 9, "{s}");
+}
+
+#[test]
+fn a_call_whose_own_ignorespaces_reads_past_it_is_not_cut_short() {
+    // (review) a body that runs `\ignorespaces` before its end, which is
+    // not its last command (`\else..\fi` still to come), whose look-ahead
+    // then pops the body and swallows the spaces after the call: called
+    // where `big_switch` reads it, and after another `\ignorespaces` whose
+    // look-ahead its `\relax` ends. Neither may end the recording without
+    // that `\ignorespaces`
+    let s = check_files(
+        "ign-inner",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                "\\def\\measure#1{\\iftrue#1\\ignorespaces\\else\\relax\\fi}\n\
+                 \\def\\row{\\n=0 a\\measure{}   b\\ignorespaces\\measure{\\relax}   c\
+                 \\message{[\\the\\lastskip]}}\n\
+                 \\row\\row\\row\\row\\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    let _ = s;
+}
+
+#[test]
+fn a_span_abandoned_at_its_place_is_not_recorded_again() {
+    // a picture that writes to the log (a character missing from
+    // \nullfont, with \tracinglostchars on: `Output`) and reads a register
+    // the caller changes between calls, so no doomed entry's key holds
+    // again. Its lines and context are the same: recorded once, not at
+    // every call
+    let s = check_files(
+        "span-abandoned",
+        &[
+            (
+                "p.tex",
+                "\\begin{pic}\\vrule width\\count6 sp{\\nullfont ;}\\kern1pt\n\\end{pic}\n",
+            ),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\tracinglostchars=1 \\count6=1 \\one\\count6=2 \\one\\count6=3 \\one\
+                     \\count6=4 \\one\\count6=5 \\one\\par\\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert_eq!(stat(&s, "Output"), 1, "{s}");
 }
 
 /// The calls below define `\reserved@a` before they read it, as LaTeX's
@@ -2830,8 +2997,8 @@ fn spans_change_a_foreign_boxs_dimension() {
 fn spans_in_a_macros_argument() {
     // `\scalebox{..}{\begin{pic}..\end{pic}}` in miniature: the picture is
     // read token by token from the argument (a token list), then the
-    // argument goes on; and from a macro's body. Another argument, or a
-    // body whose picture reads a parameter (`#1`), is not replayed
+    // argument goes on; and from a macro's body, whose picture may read a
+    // parameter (`#1`, keyed). Another argument is not replayed
     let s = check_files(
         "span-toks",
         &[(
@@ -2850,6 +3017,57 @@ fn spans_in_a_macros_argument() {
         "pic",
     );
     assert!(stat(&s, "hits") >= 4, "{s}");
+}
+
+#[test]
+fn spans_read_a_macros_parameters() {
+    // a picture in a macro's body that reads the macro's parameters
+    // (`#1`, twice, and `#2`), as a tikz picture drawn by a document's
+    // own `\newcommand` does: the arguments are part of the key. The
+    // same arguments replay; another first or second argument does not
+    let s = check_files(
+        "span-params",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                "\\def\\body#1#2{\\begin{pic}\\vrule width #1 height #2\\kern#1\\global\\advance\\n1 \\end{pic} }\n\
+                 \\def\\two#1#2{\\n=0 x\\body{#1}{#2}y\\message{[\\the\\n|\\the\\dimen1]}}\n\
+                 \\two{1pt}{2pt}\\two{1pt}{2pt}\\two{1pt}{2pt}\\two{1pt}{3pt}\\two{2pt}{2pt}\\two{1pt}{2pt}\n\
+                 \\two{1pt}{3pt}\\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    assert!(stat(&s, "span_hits") >= 3, "{s}");
+}
+
+#[test]
+fn a_span_whose_macro_level_is_ended_for_another_call_is_not_kept() {
+    // (review) the picture's macro body ends in `#3`, which calls the same
+    // macro again: `macro_call` ends the used-up level F and makes the new
+    // call's at its place, same body, same `param_start`, other arguments.
+    // The picture ends in the new call. Its arguments must not key the
+    // picture the first call drew (1pt), or the second line's picture
+    // (2pt) would replay it
+    let s = check_files(
+        "span-tailcall",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                "\\def\\skipbody#1;{}\n\
+                 \\def\\go#1#2#3{#1\\begin{pic}\\vrule width #2\\relax;#3}\n\
+                 \\def\\two{x\\go{\\relax}{1pt}{\\go{\\skipbody}{2pt}{\\end{pic}\\relax}}\\message{[\\the\\dimen1]}\
+                 \\go{\\relax}{2pt}{\\end{pic}\\relax}\\message{[\\the\\dimen1]}}\n\
+                 \\two\\two\\two\\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    let _ = s;
 }
 
 /// A paragraph of four inputs of `p.tex`; `pre` runs before the fourth.
@@ -3686,4 +3904,27 @@ fn a_span_in_a_longer_buffer_raises_its_high_mark() {
         "pic",
     );
     assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn a_box_copied_to_itself_is_what_its_copy_is() {
+    let s = check(
+        "self-copy",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0\n\
+         \\def\\measure{\\begingroup\\setbox2\\hbox{\\vrule width 1pt}\\dimen0=\\wd2 \\endgroup}\n\
+         \\def\\show#1{\\showbox#1 \\message{[\\the\\wd#1,\\the\\ht#1,\\the\\dp#1]}}\n\
+         \\def\\fill#1{\\setbox#1\\vbox{\\hbox{\\vrule width 2pt height 3pt\\hskip 1pt plus 1fil\\special{a}\\mark{m}}\n\
+           \\penalty3\\hrule\\insert7{\\hbox{}}\\kern2pt\\write3{\\a b}}}\n\
+         \\def\\try#1{\\fill#1 \\setbox#1=\\copy#1 \\ht#1=9pt \\show#1\n\
+           {\\setbox#1=\\copy#1 \\ht#1=8pt \\show#1 \\setbox#1=\\copy#1 \\wd#1=7pt \\show#1 }\\show#1\n\
+           {\\global\\setbox#1=\\copy#1 \\dp#1=1pt }\\show#1\n\
+           {\\setbox#1=\\copy#1 \\global\\setbox#1=\\copy#1 \\wd#1=2pt }\\show#1\n\
+           {\\fill#1 \\setbox#1=\\copy#1 \\setbox0=\\box#1 \\show#1 }\\show#1\n\
+           {\\globaldefs=1 \\setbox#1=\\copy#1 }{\\globaldefs=-1 \\global\\setbox#1=\\copy#1 \\wd#1=1pt }\\show#1\n\
+           \\setbox1=\\copy#1 \\setbox#1=\\copy1 \\setbox#1=\\copy#1 \\wd1=0pt \\show#1\n\
+           {\\tracingassigns=1 \\setbox#1=\\copy#1 }\\setbox#1=\\box9 \\setbox#1=\\copy#1 \\show#1 }\n\
+         \\measure\\measure\\try{5}\\try{255}\\try{300}\\try{30000}\\measure\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 1, "{s}");
 }

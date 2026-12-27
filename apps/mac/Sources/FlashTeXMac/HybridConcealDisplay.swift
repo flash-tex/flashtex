@@ -21,8 +21,8 @@ import ObjectiveC
 /// - **Styled** kept text (`\textbf{x}` → **x**): temporary attributes
 ///   (a hard one-point-wide `.shadow` in the text's colour for bold, `.obliqueness` for italic) painted with the
 ///   syntax colours over the same window, so nothing lays out differently.
-/// - **Dimmed comments**: the theme's comment colour at reduced alpha
-///   (`EditorThemeRuntime.commentAlpha`): a redraw, nothing else.
+/// - **Dimmed comments**: the theme's comment colour faded towards the
+///   ground, still readable (`EditorThemeRuntime.fadedComment`): a redraw, nothing else.
 ///
 /// ## Reveal
 ///

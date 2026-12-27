@@ -409,10 +409,8 @@ extension ShellModel {
     }
 
     /// Adds `\usepackage{graphicx}` to the entry document's buffer while
-    /// another document is active: a direct buffer write (as a multi-file
-    /// rename applies to open non-active buffers) that autosaves — and is not
-    /// on any undo stack: ⌘Z in the active editor does not remove it, which
-    /// the returned note says.
+    /// another document is active: an undo step of the entry document, so ⌘Z
+    /// in the active one does not remove it, which the returned note says.
     func ensureGraphicxInEntryBuffer() -> String? {
         let entry = project.entryPath
         guard entry != activePath, let i = documents.firstIndex(where: { $0.path == entry }) else { return nil }
@@ -420,8 +418,8 @@ extension ShellModel {
         guard let insertion = PasteImageFigure.graphicxInsertion(in: text) else {
             return PasteImageFigure.loadsGraphicx(in: text) ? nil : "Load graphicx in the root document's preamble."
         }
-        documents[i].text = (text as NSString).replacingCharacters(in: NSRange(location: insertion.location, length: 0), with: insertion.text)
-        scheduleAutosave() // `updateActiveText` does this for the active buffer only
+        guard let plan = ProjectSearch.FileEdits.make(path: entry, text: text, edits: [.init(location: insertion.location, length: 0, text: insertion.text)]),
+              editOpenDocument(plan, actionName: "Load graphicx") == nil else { return "Load graphicx in the root document's preamble." }
         return "Added \\usepackage{graphicx} to \(entry) (⌘Z here does not remove it)."
     }
 }
