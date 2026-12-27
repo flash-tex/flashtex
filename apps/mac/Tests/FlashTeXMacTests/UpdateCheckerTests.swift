@@ -218,9 +218,10 @@ final class UpdateCheckerTests: XCTestCase {
         XCTAssertNil(repaired.skippedUpdateVersion); XCTAssertNil(repaired.lastUpdateCheck)
         XCTAssertTrue(repaired.lastLoadRepairs.contains(.skippedUpdateVersion))
 
+        // Restoring the default settings turns the check off; it does not offer a skipped version again.
         reloaded.resetToDefaults()
-        XCTAssertFalse(reloaded.checkForUpdatesAutomatically); XCTAssertNil(reloaded.skippedUpdateVersion); XCTAssertNil(reloaded.lastUpdateCheck)
-        XCTAssertNil(defaults.object(forKey: EditorPreferences.Key.skippedUpdateVersion.storageKey))
+        XCTAssertFalse(reloaded.checkForUpdatesAutomatically)
+        XCTAssertEqual(reloaded.skippedUpdateVersion, "v0.1.8"); XCTAssertEqual(reloaded.lastUpdateCheck, t0)
     }
 
     func testSettingsFootnote() {

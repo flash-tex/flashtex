@@ -89,18 +89,18 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         ]
         case .abbreviations: [
             .init("Expand abbreviations", "texpand snippets shortcuts tab"),
-            .init("Abbreviations after the leader", "texpand"),
-            .init("Instant atoms", "texpand greek alpha"),
-            .init("Ligatures in math", "texpand arrows"),
-            .init("Postfix in math", "texpand hat"),
-            .init("Structure editor for matrices and tables", "texpand grid cases align"),
-            .init("Leader", "texpand semicolon"),
+            .init("Abbreviations finished with Tab", "texpand leader"),
+            .init("Math symbols without Tab", "texpand instant atoms greek alpha"),
+            .init("Arrows and signs in math", "texpand ligatures"),
+            .init("Endings in math", "texpand postfix hat"),
+            .init("Grid editor for matrices and tables", "texpand structure cases align"),
+            .init("Starting character", "texpand leader semicolon"),
             .init("Fractions", "texpand slash"),
             .init("Fraction operator", "texpand slash"),
             .init("Missing packages", "texpand preamble usepackage"),
             .init("Notation", "texpand derivative"),
-            .init("Packs", "texpand"),
-            .init("Open User Configuration", "texpand toml"),
+            .init("Sets of abbreviations", "texpand packs"),
+            .init("Open My Abbreviations", "texpand toml user configuration file"),
         ]
         case .preview: [
             .init("Preview follows the caret", "scroll sync"),
@@ -311,6 +311,7 @@ struct SettingsNote: View {
         Text(text)
             .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
+            .listRowSeparator(.hidden, edges: .top) // it belongs to the row above
     }
 }
 
@@ -327,7 +328,7 @@ struct GeneralSettingsPane: View {
                     ForEach(EditorPreferences.Appearance.allCases) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                .accessibilityHint("Applies to every FlashTeX window. New windows also start with the preview pages in this appearance.")
+                .help("Applies to every FlashTeX window. New windows also start with the preview pages in this appearance.")
             }
             Section("Saving") {
                 Toggle("Autosave", isOn: $prefs.autosave)
@@ -338,7 +339,7 @@ struct GeneralSettingsPane: View {
             Section("Sidebar") { ProjectTreeSettingsRows() } // ProjectFileTree.swift
             Section("Updates") {
                 Toggle("Check for updates automatically", isOn: $prefs.checkForUpdatesAutomatically) // UpdateChecker.swift
-                    .accessibilityHint("Once a day after launch, asks GitHub whether a newer FlashTeX exists. Nothing is downloaded or installed.")
+                    .help("Once a day after launch, asks GitHub whether a newer FlashTeX exists. Nothing is downloaded or installed.")
                 SettingsNote(UpdateChecker.settingsFootnote(current: AppVersion.current, lastCheck: prefs.lastUpdateCheck, skipped: prefs.skippedUpdateVersion))
             }
             Section {
@@ -346,10 +347,20 @@ struct GeneralSettingsPane: View {
             }
         }
         .confirmationDialog("Restore the default settings?", isPresented: $confirmRestore) {
-            Button("Restore Defaults", role: .destructive) { prefs.resetToDefaults() }
+            Button("Restore Defaults", role: .destructive) { Self.restoreDefaults(prefs) }
         } message: {
-            Text("Appearance, saving, updates, editor, typing, theme, conceal and caret settings go back to how FlashTeX shipped. Your theme files stay.")
+            Text("The General, Editor, Typing, Themes, Conceal and Preview pages go back to how FlashTeX shipped. The other pages and your theme files stay as they are.")
         }
+    }
+
+    /// Everything on the pages the dialog names: `prefs`, and the four switches kept outside it.
+    static func restoreDefaults(_ prefs: EditorPreferences) {
+        prefs.resetToDefaults()
+        UserDefaults.standard.set(ProjectTreeMode.defaultValue, forKey: ProjectTreeMode.defaultsKey)
+        ErrorLens.enabled = true
+        ErrorLens.showsWarnings = false
+        PreviewFontSmoothing.enabled = PreviewFontSmoothing.defaultValue
+        PreviewStaleDimming.enabled = PreviewStaleDimming.defaultValue
     }
 }
 
@@ -365,7 +376,7 @@ struct EditorSettingsPane: View {
                     ForEach(families, id: \.self) { family in Text(family).tag(String?.some(family)) }
                 }
                 .accessibilityLabel("Font family")
-                .accessibilityHint("Lists the monospaced fonts installed on this Mac.")
+                .help("Lists the monospaced fonts installed on this Mac.")
                 LabeledContent("Size") {
                     HStack {
                         Slider(value: $prefs.fontSize, in: EditorPreferences.fontSizeRange, step: 1) { Text("Size") }
@@ -391,7 +402,7 @@ struct EditorSettingsPane: View {
                     }
                 }
                 Toggle("Font ligatures", isOn: $prefs.ligatures)
-                    .accessibilityHint("When off, character pairs such as -> and != are drawn as separate characters.")
+                    .help("When off, character pairs such as -> and != are drawn as separate characters.")
                 Text("\\section{Sample} $x^2 + y^2 -> z^2$")
                     .font(Font(prefs.font))
                     .lineLimit(1)
@@ -400,14 +411,14 @@ struct EditorSettingsPane: View {
             }
             Section("Lines") {
                 Toggle("Wrap long lines", isOn: $prefs.lineWrapping)
-                    .accessibilityHint("When off, long lines run past the window's edge and scroll sideways.")
+                    .help("When off, long lines run past the window's edge and scroll sideways.")
                 Toggle("Line numbers", isOn: $prefs.showLineNumbers)
                 Toggle("Relative line numbers", isOn: $prefs.relativeLineNumbers)
                     .disabled(!prefs.showLineNumbers)
-                    .accessibilityHint("Shows each line's distance from the insertion point. The current line keeps its own number.")
+                    .help("Shows each line's distance from the insertion point. The current line keeps its own number.")
                 Toggle("Highlight current line", isOn: $prefs.highlightCurrentLine)
                 Toggle("Show invisible characters", isOn: $prefs.showInvisibles)
-                    .accessibilityHint("Draws faint marks for spaces, tabs and line ends. The text itself doesn't change.")
+                    .help("Draws faint marks for spaces, tabs and line ends. The text itself doesn't change.")
             }
             Section("Indentation") {
                 Stepper(value: $prefs.tabWidth, in: EditorPreferences.tabWidthRange) {
@@ -433,12 +444,12 @@ struct TypingSettingsPane: View {
         Form {
             Section("While you type") {
                 Toggle("Auto-close brackets & math", isOn: $prefs.autoCloseBraces)
-                    .accessibilityHint("Typing an opening brace, bracket, parenthesis or dollar sign also inserts the closing one.")
+                    .help("Typing an opening brace, bracket, parenthesis or dollar sign also inserts the closing one.")
                 Toggle("Show completion list", isOn: $prefs.completionPopup)
                 Toggle("Check spelling", isOn: $prefs.spellCheck)
-                    .accessibilityHint("Underlines misspelled words. Commands, math, comments and labels are skipped.")
+                    .help("Underlines misspelled words. Commands, math, comments and labels are skipped.")
                 Toggle("Vim keybindings", isOn: $prefs.vimKeybindings)
-                    .accessibilityHint("The status bar shows the current mode. Also in the View menu, Control-Command-V.")
+                    .help("The status bar shows the current mode. Also in the View menu, Control-Command-V.")
             }
             EnvironmentRulesSection(rules: $prefs.environmentRules) // EnvironmentRulesSettings.swift
         }

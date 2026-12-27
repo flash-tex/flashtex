@@ -684,8 +684,8 @@ final class EditorPreferences {
         codeThemeID = d.codeThemeID; themeOverrides = d.themeOverrides; lineHeight = d.lineHeight; ligatures = d.ligatures
         showLineNumbers = d.showLineNumbers; highlightCurrentLine = d.highlightCurrentLine; showInvisibles = d.showInvisibles
         conceal = d.conceal
-        let u = Self.defaultUpdateSettings
-        checkForUpdatesAutomatically = u.checkForUpdatesAutomatically; lastUpdateCheck = u.lastUpdateCheck; skippedUpdateVersion = u.skippedUpdateVersion
+        checkForUpdatesAutomatically = Self.defaultUpdateSettings.checkForUpdatesAutomatically
+        // Not `lastUpdateCheck` or `skippedUpdateVersion`: what was checked and skipped is history, not a setting.
     }
 
     /// Versioned migration. Absent stamp: nothing was ever stored (or only

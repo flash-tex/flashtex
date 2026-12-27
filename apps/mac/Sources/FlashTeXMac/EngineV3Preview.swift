@@ -184,7 +184,8 @@ private struct PreviewV3Notice: View {
                     HStack(spacing: DS.Space.s) {
                         ProgressView().controlSize(.small)
                         TimelineView(.periodic(from: since, by: 0.5)) { ctx in
-                            Text("\(session.bundleProgressNote ?? session.environmentNote) \(Int(ctx.date.timeIntervalSince(since)))s")
+                            let seconds = Int(ctx.date.timeIntervalSince(since))
+                            Text((session.bundleProgressNote ?? session.environmentNote) + (seconds < 5 ? "" : " \(seconds) s"))
                         }
                     }
                 case .long:
@@ -911,6 +912,28 @@ final class EngineV3PagesView: NSView {
     /// editor keeps the focus it has at launch.
     override var acceptsFirstResponder: Bool {
         Self.acceptsFocus(eventType: NSApp.currentEvent?.type, voiceOver: NSWorkspace.shared.isVoiceOverEnabled)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let took = super.becomeFirstResponder()
+        if took { showFocusRing(true) }
+        return took
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let gave = super.resignFirstResponder()
+        if gave { showFocusRing(false) }
+        return gave
+    }
+
+    /// Round the visible pane, not this view: it is as tall as the document.
+    private func showFocusRing(_ on: Bool) {
+        guard let scroll = enclosingScrollView else { return }
+        scroll.wantsLayer = true
+        scroll.effectiveAppearance.performAsCurrentDrawingAppearance {
+            scroll.layer?.borderColor = NSColor.keyboardFocusIndicatorColor.cgColor
+        }
+        scroll.layer?.borderWidth = on ? DS.Size.focusRing : 0
     }
 
     static func acceptsFocus(eventType: NSEvent.EventType?, voiceOver: Bool) -> Bool {
