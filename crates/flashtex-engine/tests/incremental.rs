@@ -9230,7 +9230,12 @@ fn a_comparison_after_the_run_finds_a_size_that_shows_after_all() {
         .iter()
         .map(|(a, b)| (a.as_str(), b.as_str()))
         .collect();
-    let mut h = Host::start_env(&e, &dir, UNTIMED);
+    // (segment checkpoints on, for the read points, but none by the time)
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[("FLASHTEX_SEGMENT_S", "1000"), ("FLASHTEX_TIMED_S", "0")],
+    );
     let mut step = |files: &[(&str, &str)], what: &str| {
         for (name, text) in files {
             std::fs::write(dir.join(name), text).unwrap();
