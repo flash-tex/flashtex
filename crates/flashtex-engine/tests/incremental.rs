@@ -941,6 +941,58 @@ fn a_key_late_in_a_box_restarts_before_its_line() {
     assert!(gap(&next) <= 3 * line, "{next}");
 }
 
+/// Keys in each paragraph around a page break. One that starts on the page
+/// above ships that page again, unchanged, with no checkpoint after it
+/// (`Obs::note_page`): the next key there, and one further down the edited
+/// page, equal scratch runs.
+#[test]
+fn keys_around_a_page_break_equal_scratch_runs() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("page-break");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |words: &[(usize, &str)]| -> String {
+        let body: String = (0..60)
+            .map(|i| {
+                let w = words.iter().find(|w| w.0 == i).map_or("alpha", |w| w.1);
+                para(i, w)
+            })
+            .collect();
+        format!("\\documentclass{{article}}\n\\begin{{document}}\n{body}\\end{{document}}\n")
+    };
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(&[]))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    // (the paragraphs of a page and more, so one of them is broken over two)
+    let mut above = 0;
+    for i in 14..30 {
+        for words in [
+            &[(i, "alphab")][..],
+            &[(i, "alphabe")][..],
+            &[(i, "alphabe"), (i + 3, "alphab")][..],
+        ] {
+            let what = format!("{words:?}");
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(words))], &what);
+            assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
+            let n = |f: &str| {
+                field(&r, f)
+                    .trim_start_matches('[')
+                    .parse::<usize>()
+                    .unwrap()
+            };
+            above += (n("edited") > n("restart_pages") + 1) as usize;
+        }
+    }
+    assert!(above > 0, "no key shipped the page above again");
+}
+
 /// The help lines an error leaves behind (tex.web §79: `help_line[k]` is
 /// read only for `k < help_ptr`, and `error` counts `help_ptr` down to 0)
 /// are no state once the error is over. The string pools differ after the

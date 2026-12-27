@@ -307,6 +307,11 @@ pub trait Observer {
     fn take_boxed(&mut self, _g: &mut Globals) -> bool {
         false
     }
+    /// A page shipped: whether the observer has noted it and wants no
+    /// checkpoint there.
+    fn note_page(&mut self, _g: &mut Globals) -> bool {
+        false
+    }
     /// Newer work may wait ([`REQ_PREEMPT`]): whether the observer would
     /// stop the run at a segment checkpoint taken here (it then takes one).
     fn stops_now(&mut self, _g: &mut Globals) -> bool {
@@ -2855,7 +2860,19 @@ impl Globals {
                     self.take_s0_point();
                 }
             }
-            REQ_SHIPOUT => self.hook_checkpoint(Point::Shipout),
+            REQ_SHIPOUT => {
+                let noted = match self.layer().observer.take() {
+                    Some(mut obs) => {
+                        let n = obs.note_page(self);
+                        self.layer().observer = Some(obs);
+                        n
+                    }
+                    None => false,
+                };
+                if !noted {
+                    self.hook_checkpoint(Point::Shipout);
+                }
+            }
             // (asked for before a BOX-MEMO span began: still asked for, and
             // taken at the first command after the span, where a replay of
             // the span, which runs no command, leaves it asked for too)

@@ -672,6 +672,8 @@ struct Obs {
     os_wait: Option<i32>,
     /// A test was skipped at a page shipped before the edited page.
     skipped_unchanged: bool,
+    /// `frame` of the page `note_page` left to `on_checkpoint`.
+    framed: Option<([u64; 2], u64)>,
     /// Lane REOPEN: test convergence with this old checkpoint only (a
     /// ladder's fill: `Session::s1_segments`).
     test_only: Option<CheckpointId>,
@@ -5338,6 +5340,58 @@ impl Observer for Obs {
         take
     }
 
+    /// A keystroke's paragraph that starts on the page above the edited one:
+    /// the run restarts just before it, reads it, and ships that page again,
+    /// unchanged. A checkpoint there lies after the edit, so the next key at
+    /// this place cannot restart from it, and it held the edited page back
+    /// (6 M instructions, 0.6 ms on Infinite Descent). As with a held
+    /// segment, none is taken; a key further down the edited page restarts
+    /// before the paragraph.
+    fn note_page(&mut self, g: &mut Globals) -> bool {
+        let j = self.pages_so_far() + 1;
+        self.framed = None;
+        if !self.first_incremental
+            || self.edit_out
+            || self.skipped_unchanged
+            || self.probe.is_some()
+            || self.focus.is_none()
+            || self.new_pages.len() + 1 >= PROTECT_PAGES
+            || self.before_the_edit(g)
+            || !self.past_focus(g)
+        {
+            return false;
+        }
+        let Ok(rec) = g.capture_ext() else {
+            return false;
+        };
+        let (frame, frame_len) = self.frame(&rec);
+        if self.old_frames.get(j - 1) != Some(&frame) {
+            self.framed = Some((frame, frame_len));
+            return false;
+        }
+        if let Some(p) = &self.progress {
+            p(self.pass, self.pages_so_far(), g);
+        }
+        self.new_pages.push(Page {
+            ckpt: None,
+            frame,
+            frame_len,
+            lists: None,
+        });
+        self.page_s = self.t0.elapsed().as_secs_f64();
+        self.page_times
+            .push((j, self.page_s, thread_cpu_s() - self.cpu0));
+        if self.shown.is_none() {
+            self.note_focus(g, false);
+        }
+        // (as `on_checkpoint`: on to the edited page, and no test here)
+        if self.stop_at == Some(j) {
+            self.stop_at = None;
+        }
+        self.skipped_unchanged = true;
+        true
+    }
+
     /// (before every edit of the files being read, as a segment checkpoint)
     fn take_boxed(&mut self, g: &mut Globals) -> bool {
         self.before_the_edit(g)
@@ -5482,7 +5536,8 @@ impl Observer for Obs {
             Ok(r) => r,
             Err(_) => return Action::Continue,
         };
-        let (frame, frame_len) = self.frame(&rec);
+        let framed = self.framed.take();
+        let (frame, frame_len) = framed.unwrap_or_else(|| self.frame(&rec));
         // (only where the run may test: a run from scratch or without
         // tests is never an old run that a test reads it from)
         let lists = if self.converge {
@@ -11473,6 +11528,7 @@ impl Session {
             typeset_instr: None,
             fails: 0,
             skipped_unchanged: false,
+            framed: None,
             test_only: self.fill_target.filter(|_| self.s1_filling),
             next_test: 0,
             os_wait: None,
