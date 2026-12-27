@@ -1117,6 +1117,7 @@ pub fn begin_rs_segment(g: &mut Globals) {
         g.rs_seen[p] = false;
     }
     g.layer().rs.begin_segment();
+    g.host.ax.forget();
 }
 
 /// The read-set's events (`incr::SeenMemo` keys its rebuilds by them).
@@ -1136,12 +1137,17 @@ impl Globals {
         // AUX-SHIFT (`crate::auxread`): a name the `.aux` read defined is
         // never seen, so that every read of it is journaled; the read-set
         // logs its first
+        let flagged = self.host.ax.has(p);
+        if flagged && self.ax_again(p) {
+            return;
+        }
         let k = name_key(self, p);
-        if self.host.ax.has(p) && self.ax_note(p, k, false) {
+        if flagged && self.ax_note(p, k, false) {
             let l = self.layer();
             if !l.rs.logged(k) {
                 l.rs.push(k, p);
             }
+            self.host.ax.logged(p);
             return;
         }
         self.rs_seen[p as usize] = true;

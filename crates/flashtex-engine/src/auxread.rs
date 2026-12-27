@@ -54,6 +54,45 @@ pub struct Host {
     /// any name is flagged
     on: bool,
     bits: Vec<u64>,
+    /// the expanding definitions being scanned: whether each read a flagged
+    /// name
+    defs: Vec<bool>,
+    /// what the interval's journals hold already
+    held: RefCell<Held>,
+}
+
+/// The flagged slots whose key the interval's journal holds (`SEEN`) and
+/// whose name the read-set's segment does (`LOGGED`), two bits each. The
+/// `.aux` read leaves LaTeX's scratch macros flagged too, and a page reads
+/// those thousands of times: once is enough for the journals.
+#[derive(Default, Debug)]
+struct Held {
+    bits: Vec<u64>,
+    /// a slot of each word in use
+    slots: Vec<i32>,
+}
+
+const SEEN: u64 = 1;
+const LOGGED: u64 = 2;
+
+impl Held {
+    #[inline(always)]
+    fn has(&self, p: i32, what: u64) -> bool {
+        let p = p as usize;
+        self.bits
+            .get(p >> 5)
+            .is_some_and(|w| (w >> ((p & 31) * 2)) & what == what)
+    }
+    fn add(&mut self, p: i32, what: u64) {
+        let i = p as usize;
+        if self.bits.len() <= i >> 5 {
+            self.bits.resize((i >> 5) + 1, 0);
+        }
+        if self.bits[i >> 5] == 0 {
+            self.slots.push(p);
+        }
+        self.bits[i >> 5] |= what << ((i & 31) * 2);
+    }
 }
 
 impl Host {
@@ -90,6 +129,19 @@ impl Host {
         self.bits.clear();
         self.on = false;
         self.armed.set(false);
+        self.defs.clear();
+        self.forget();
+    }
+    /// The interval's journals were taken, or the read-set began a segment.
+    pub fn forget(&self) {
+        let h = &mut *self.held.borrow_mut();
+        for p in h.slots.drain(..) {
+            h.bits[p as usize >> 5] = 0;
+        }
+    }
+    /// The read-set's segment has slot `p`'s name.
+    pub(crate) fn logged(&self, p: i32) {
+        self.held.borrow_mut().add(p, LOGGED);
     }
 }
 
@@ -185,9 +237,6 @@ struct St {
     pend: Option<Pend>,
     last: Option<Tag>,
     ids: i32,
-    /// the expanding definitions being scanned: whether each read a flagged
-    /// name
-    defs: Vec<bool>,
 }
 
 /// A flag set: its parent's names and one more, or (a root) the names the
@@ -319,7 +368,6 @@ pub fn restore(g: &mut Globals, gen: u64) {
         s.outs.clear();
         s.pend = None;
         s.last = None;
-        s.defs.clear();
     });
 }
 
@@ -516,6 +564,24 @@ pub fn digits_value(toks: &[crate::readset::Tok]) -> Option<i64> {
 }
 
 impl Globals {
+    /// A read of flagged slot `p`'s meaning that adds nothing to the
+    /// interval's journals: they hold the name, and no read waits for its
+    /// comparison. (A comparison of a name the interval has seen adds
+    /// nothing either: `reads` answers by the name.)
+    #[inline]
+    pub(crate) fn ax_again(&mut self, p: i32) -> bool {
+        let ax = &mut self.host.ax;
+        if ax.armed.get() || !ax.held.borrow().has(p, SEEN | LOGGED) {
+            return false;
+        }
+        if self.scanner_status != k::matching && self.scanner_status != k::skipping {
+            if let Some(d) = ax.defs.last_mut() {
+                *d = true;
+            }
+        }
+        true
+    }
+
     /// A read of flagged slot `p`'s meaning (`readset`'s hooks): `id` for
     /// `id_lookup`'s. Returns whether `p` is flagged (the caller leaves its
     /// `rs_seen` false).
@@ -527,13 +593,15 @@ impl Globals {
             return true;
         }
         let digits = self.ax_digit_body(p);
+        if let Some(d) = self.host.ax.defs.last_mut() {
+            *d = true;
+        }
+        let held = &mut *self.host.ax.held.borrow_mut();
         let armed = ST.with(|s| {
             let s = &mut *s.borrow_mut();
-            if let Some(d) = s.defs.last_mut() {
-                *d = true;
-            }
             if let Some(old) = s.pend.take() {
                 s.notes.push(old.key);
+                held.add(old.slot, SEEN);
             }
             s.last = None;
             match digits {
@@ -553,6 +621,7 @@ impl Globals {
                 }
                 None => {
                     s.notes.push(key);
+                    held.add(p, SEEN);
                     false
                 }
             }
@@ -628,10 +697,11 @@ impl Globals {
     #[cold]
     #[inline(never)]
     fn ax_write_slow(&mut self, p: i32) {
-        if !self.rs_on {
+        if !self.rs_on || self.host.ax.held.borrow().has(p, SEEN) {
             return;
         }
         let key = crate::readset::name_key_of(self, p);
+        self.host.ax.held.borrow_mut().add(p, SEEN);
         ST.with(|s| s.borrow_mut().notes.push(key));
     }
 
@@ -835,7 +905,7 @@ impl Globals {
     #[inline(always)]
     pub fn ax_def_begin(&mut self) {
         if self.host.ax.on {
-            ST.with(|s| s.borrow_mut().defs.push(false));
+            self.host.ax.defs.push(false);
         }
     }
 
@@ -850,7 +920,7 @@ impl Globals {
     #[cold]
     #[inline(never)]
     fn ax_def_end_slow(&mut self, p: i32) {
-        let hit = ST.with(|s| s.borrow_mut().defs.pop()).unwrap_or(false);
+        let hit = self.host.ax.defs.pop().unwrap_or(false);
         if !hit || !self.rs_on || self.host.ax.has(p) {
             return;
         }

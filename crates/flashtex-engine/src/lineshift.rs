@@ -405,13 +405,14 @@ pub fn record(g: &Globals) -> Rec {
         gens: Vec::new(),
         gen: 0,
     })
-    .with_names()
+    .with_names(g)
 }
 
 impl Rec {
     /// `record`'s AUX-SHIFT journal (`crate::auxread::take`).
-    fn with_names(mut self) -> Rec {
+    fn with_names(mut self, g: &Globals) -> Rec {
         let (names, outs, start, gen) = crate::auxread::take();
+        g.host.ax.forget();
         self.names = names;
         self.outs = outs;
         self.gens = vec![start];
