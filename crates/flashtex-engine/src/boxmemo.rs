@@ -1496,6 +1496,8 @@ struct SpanEntry {
     said: Option<Box<Said>>,
     /// [`Rec::files`].
     files: Option<Vec<DataFile>>,
+    /// [`Rec::unopened`].
+    unopened: u16,
 }
 
 /// What a span printed on the terminal and in the log (§32): the reports of
@@ -1740,6 +1742,11 @@ struct Rec {
     /// The files it opened with `\openin` (§34); `Some` once it used an
     /// input stream, all 16 of which were closed at the call.
     files: Option<Vec<DataFile>>,
+    /// The streams it wrote to with `\immediate\write` that no `\openout`
+    /// had open, a bit each: the text went to the terminal and the log, or
+    /// (stream 17, `\write-1`) the log alone, and is what the call printed
+    /// (`Said`, §32).
+    unopened: u16,
     /// The call packed a box (`hpack`, `vpackage`), so it set `last_badness`.
     packed: bool,
     /// A call was replayed inside the recording ([`Entry::nested`]); the
@@ -5627,6 +5634,9 @@ impl Globals {
                         let q = self.font_glue[*f as usize];
                         q > LO_MEM_STAT_MAX && self.bm_glue_fields(q) == *w
                     })
+                    && (e.span.as_ref()).is_none_or(|s| {
+                        (0..16).all(|j| s.unopened >> j & 1 == 0 || !self.write_open[j])
+                    })
                     && (e.span.as_ref().and_then(|s| s.files.as_ref())).is_none_or(|fs| {
                         let now = files_now.as_deref();
                         now.is_some_and(|now| fs.iter().all(|f| now.contains(f)))
@@ -6048,6 +6058,7 @@ impl Globals {
             created: vec![],
             strs: vec![],
             files: None,
+            unopened: 0,
             packed: false,
             nested: false,
             nest_room: Room::default(),
@@ -6244,6 +6255,7 @@ impl Globals {
                             copies: vec![],
                             toks: None,
                             files: None,
+                            unopened: 0,
                             params: vec![],
                             ended: false,
                             said: None,
@@ -7868,6 +7880,8 @@ impl Globals {
                 k::pdf_end_link_node,
                 k::pdf_refxform_node,
                 k::pdf_refximage_node,
+                // (`flashtex_bm_immediate`)
+                k::immediate_code,
             ]
             .contains(&chr)
                 || (block && chr == k::pdf_dest_node)
@@ -8565,6 +8579,7 @@ impl Globals {
                 ended: s.ended.is_some(),
                 said: said.clone(),
                 files: rec.files.clone(),
+                unopened: rec.unopened,
             })
         });
         if let Some(i) = rec.verify {
@@ -9246,8 +9261,8 @@ impl Globals {
                         }
                         _ => diffs.push("the span's paragraph: one path began one".to_string()),
                     }
-                    if a.files != b.files {
-                        diffs.push("the files the span opened differ".to_string());
+                    if (&a.files, a.unopened) != (&b.files, b.unopened) {
+                        diffs.push("the streams the span used differ".to_string());
                     }
                     if a.said != b.said {
                         diffs.push("what the span printed differs".to_string());
@@ -10589,6 +10604,28 @@ impl Globals {
         });
         if logged == Some(false) {
             self.bm_abort("Log");
+        }
+    }
+
+    /// `\immediate`, during a recording, before the command it takes:
+    /// `\write` alone, which `flashtex_bm_write` checks.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_immediate(&mut self) {
+        if (self.cur_cmd, self.cur_chr) != (k::extension, k::write_node) {
+            self.bm_abort("Command");
+        }
+    }
+
+    /// `write_out` writes to stream `j` during a recording: it may print,
+    /// not write to a file or run a command.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_write(&mut self, j: i32) {
+        if j == 18 || self.write_open[j as usize] {
+            self.bm_abort("Command");
+        } else if j < 16 {
+            self.bm_with_rec(|r| r.unopened |= 1 << j);
         }
     }
 

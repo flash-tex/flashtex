@@ -6038,6 +6038,9 @@ impl Globals {
         // §1618
         old_setting = self.selector;
         j = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_b0();
+        if self.bm_rec_on {
+            self.flashtex_bm_write(j);
+        }
         if (j == 18i32) {
             self.selector = new_string;
         } else {

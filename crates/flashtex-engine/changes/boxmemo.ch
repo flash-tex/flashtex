@@ -819,6 +819,24 @@ end
     if bm_rec_on then flashtex_bm_new_obj(k);
 @z
 
+@x pdftex.web l.36101 - a recording's \.{\write} only prints
+old_setting:=selector; j:=write_stream(p);
+@y
+old_setting:=selector; j:=write_stream(p);
+if bm_rec_on then flashtex_bm_write(j);
+@z
+
+@x pdftex.web l.36204 - ... and is all it does at once
+begin get_x_token;
+if cur_cmd=extension then begin
+    if cur_chr<=close_node then
+@y
+begin get_x_token;
+if bm_rec_on then flashtex_bm_immediate;
+if cur_cmd=extension then begin
+    if cur_chr<=close_node then
+@z
+
 @x pdftex.web l.38695 (after changes/intrinsics.ch) - \.{\\ifcsname} reads the meaning it tests
   if intr_rec_on then flashtex_intr_read(cur_cs);
   b:=(eq_type(cur_cs)<>undefined_cs);
@@ -1010,6 +1028,8 @@ procedure flashtex_bm_command; external;
 procedure flashtex_bm_open_in(@!n:integer); external;
 procedure flashtex_bm_read_ln(@!m:integer); external;
 procedure flashtex_bm_eof(@!n:integer); external;
+procedure flashtex_bm_immediate; external;
+procedure flashtex_bm_write(@!j:integer); external;
 procedure flashtex_bm_begin_box; external;
 procedure flashtex_bm_box(@!n:integer); external;
 procedure flashtex_bm_box_use(@!n:integer;@!k:integer); external;

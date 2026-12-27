@@ -6568,6 +6568,9 @@ impl Globals {
                 // §1624
                 {
                     self.get_x_token();
+                    if self.bm_rec_on {
+                        self.flashtex_bm_immediate();
+                    }
                     if (self.cur_cmd == extension) {
                         {
                             if (self.cur_chr <= close_node) {
