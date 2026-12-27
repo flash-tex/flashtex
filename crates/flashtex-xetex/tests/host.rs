@@ -1502,12 +1502,13 @@ fn a_key_after_a_run_stopped_before_the_end_writes_its_files() {
             .map(|i| {
                 let title = if i == 30 { heading } else { "Same" };
                 let key = if i == 20 { key } else { "" };
-                format!("\\section{{{title}}}\n{para}{key}\n\n{para}\n\n")
+                format!("\\section{{{title}}}\\label{{s{i}}}\n{para}{key}\n\n{para}\n\n")
             })
             .collect();
         format!(
-            "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\InputIfFileExists{{main.pre}}{{}}{{}}\n\
-             \\newwrite\\w \\newcount\\n\n\\begin{{document}}\n{body}\\clearpage\n\
+            "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\usepackage{{hyperref}}\n\\InputIfFileExists{{main.pre}}{{}}{{}}\n\
+             \\newwrite\\w \\newcount\\n\n\\begin{{document}}\n\
+             See \\nameref{{s30}}.\n\\tableofcontents\n{body}\\clearpage\n\
              \\loop\\setbox0\\hbox{{a}}\\ifnum\\n<1000000 \\advance\\n1 \\repeat\n\
              \\immediate\\openout\\w=main.pre \\immediate\\write\\w{{\\string\\def\\string\\was{{{heading}}}}}\n\
              \\end{{document}}\n"
@@ -1536,27 +1537,32 @@ fn a_key_after_a_run_stopped_before_the_end_writes_its_files() {
     let (start, jumped) = ("[conv] start ", "[conv] jumped at page ");
     let h = start_with(&dir, &env, &log);
     let mut c = Client::connect(&h.sock).unwrap();
-    let send = |c: &mut Client, id: i64, text: &str| {
+    let mut typist = c.canceller().unwrap();
+    let mut send = |id: i64, text: &str| {
         let mut r = request(id, &proj, &out);
         r.incremental = true;
         r.buffers = vec![("main.tex".into(), text.to_string())];
-        c.compile(&r).unwrap();
+        typist.compile(&r).unwrap();
     };
-    send(&mut c, 1, &doc("Same", ""));
+    send(1, &doc("Same", ""));
     assert_eq!(events(&mut c, 1).1.str_field("status"), Some("ok"));
+    // (another thread reads the pages, or the host waits for that)
+    let reader = std::thread::spawn(move || {
+        assert_eq!(events(&mut c, 4).1.str_field("status"), Some("ok"));
+        c.bye().unwrap();
+    });
     let n = notes(start, 0).len();
-    send(&mut c, 2, &doc("Other", ""));
+    send(2, &doc("Other", ""));
     // the pass that reads what the heading's run wrote
     wait(start, n, "format");
     let n = notes(jumped, 0).len();
-    send(&mut c, 3, &doc("Other", "x"));
+    send(3, &doc("Other", "x"));
     wait(jumped, n, "");
     let n = notes(start, 0).len();
-    send(&mut c, 4, &doc("Other", "xy"));
+    send(4, &doc("Other", "xy"));
     wait(start, n, "");
     let next = notes(start, n);
-    assert_eq!(events(&mut c, 4).1.str_field("status"), Some("ok"));
-    c.bye().unwrap();
+    reader.join().unwrap();
     drop(h);
     assert!(next[0].starts_with("page"), "{next:?}");
 }
