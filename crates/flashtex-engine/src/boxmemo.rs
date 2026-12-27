@@ -231,12 +231,12 @@ pub const DEFAULT_NAMES: &[&str] = &[
 ];
 
 /// The environments offered as spans (§19) when `FLASHTEX_BOXMEMO_SPANS`
-/// is unset: TikZ's pictures and tikz-cd's diagrams. A picture that is not
+/// is unset: TikZ's pictures, tikz-cd's diagrams and tables of them (§31). One that is not
 /// replayed is recorded less and less (`bm_span_fruitful`, §19.15), which
 /// bounds what an edit inside one costs (§19.16).
 /// `*` is every other environment that is a block (§24): between two
 /// paragraphs, on the main vertical list.
-pub const DEFAULT_SPANS: &[&str] = &["tikzpicture", "tikzcd", "*"];
+pub const DEFAULT_SPANS: &[&str] = &["tikzpicture", "tikzcd", "tabularx", "*"];
 
 /// Whether BOX-MEMO is on when `FLASHTEX_BOXMEMO` does not say: in the
 /// engine host (`set_default_on`, where it records only in an edit's
@@ -1262,6 +1262,9 @@ struct Frame {
     interaction: i32,
     arm: (i32, i32),
     outputs: (i32, i32, u64, usize, usize),
+    /// `selector`, and how many notes and warnings the run has given the
+    /// host so far (`crate::diag`), and errors.
+    said: (i32, usize, u64, u64),
     /// The line-shift journal (`crate::lineshift::journal_mark`).
     lines: (u64, Vec<(i32, i32)>, bool),
     /// The call's list's `aux` and `eTeX_aux`, and in math mode the words of
@@ -1474,6 +1477,46 @@ struct SpanEntry {
     params: Vec<(i32, Vec<i32>)>,
     /// Those tokens were F's last and TeX ended F inside the span (§25).
     ended: bool,
+    /// What it printed.
+    said: Option<Box<Said>>,
+}
+
+/// What a span printed on the terminal and in the log (§32): the reports of
+/// a table's overfull and underfull boxes, a package's messages. A replay
+/// writes the same bytes, so it must begin as the recording did: with the
+/// same `selector` and `history`, and at the same place of the output's
+/// line; or, where the text begins with a new line, at any but the first.
+#[derive(Clone, Debug, PartialEq)]
+struct Said {
+    log: Vec<u8>,
+    term: Vec<u8>,
+    selector: i32,
+    history: i32,
+    /// `file_offset` and `term_offset` at the start (-1: any but 0) and at
+    /// the end.
+    at: (i32, i32),
+    after: (i32, i32),
+    /// The host's notes of the reports, their places in the terminal's text
+    /// counted from the recording's start, and where the first and last
+    /// character of each report's box come from (a number of a place in
+    /// the source does not stay, §19.4).
+    notes: Vec<(crate::diag::Note, [crate::displaylist::SidePos; 2])>,
+    warnings: u64,
+}
+
+impl Said {
+    fn bytes(&self) -> usize {
+        let note = |n: &crate::diag::Note| {
+            let frames = n.frames.iter();
+            256 + n.text.len()
+                + frames
+                    .map(|f| 160 + f.name.len() + f.before.len() + f.after.len())
+                    .sum::<usize>()
+        };
+        128 + self.log.len()
+            + self.term.len()
+            + self.notes.iter().map(|(n, _)| note(n)).sum::<usize>()
+    }
 }
 
 /// A paragraph skip a span's `new_graf` appended to the main vertical
@@ -1668,6 +1711,8 @@ struct Rec {
     ops: Vec<Op>,
     /// The log's size, for its bound.
     whole: WholeLog,
+    /// What the log said before it was last shortened ([`Rec::shorten`]).
+    cut: Cut,
     /// The control sequences the call entered (`Op::NewCs`), in order.
     created: Vec<i32>,
     /// The call packed a box (`hpack`, `vpackage`), so it set `last_badness`.
@@ -1698,21 +1743,118 @@ struct Rec {
     pk_rel: Option<crate::stackpeak::Marks>,
 }
 
+/// What a finished recording takes from its whole log, kept of the
+/// operations [`Rec::shorten`] leaves out.
+#[derive(Default)]
+struct Cut {
+    /// How often it was shortened, and the operations it had each time,
+    /// added up.
+    times: u32,
+    ops: u32,
+    /// [`save_words_more`] of the log each time: the most.
+    more: i32,
+    /// [`log_locs`] and [`log_glue_fonts`].
+    locs: HashSet<i32, IntHash>,
+    glue_fonts: Vec<i32>,
+}
+
+/// The first name [`Rec::shorten`] gives a list several operations share
+/// ([`Val::Shared`]): past every place in a log.
+const CUT_IDS: u32 = 1 << 30;
+
 impl Rec {
-    /// Log `o`; or, where the log would grow past [`MAX_LOG_BYTES`], log
-    /// nothing and say so: the caller gives the recording up (`Log`).
+    /// Log `o`; or, where the log would grow past [`MAX_LOG_BYTES`], even
+    /// shortened, log nothing and say so: the caller gives the recording up
+    /// (`Log`).
     fn log(&mut self, o: Op) -> bool {
         let cap = self.whole.cap;
         if !self.whole.grow(&o) {
-            return false;
+            self.shorten();
+            // (one that stays long would be shortened again and again)
+            if self.whole.bytes() > MAX_LOG_BYTES / 2 || !self.whole.grow(&o) {
+                return false;
+            }
         }
         // (the log grows by doubling up to the bound, not past it)
         if self.whole.cap != cap {
-            self.ops.reserve_exact(self.whole.cap - self.ops.len());
+            self.ops
+                .reserve_exact(self.whole.cap.saturating_sub(self.ops.len()));
         }
         self.ops.push(o);
         true
     }
+
+    /// Put each group that ended in the place of its effect, as the end of
+    /// the recording does ([`compress_groups_with`]; BOX-MEMO.md §31). A
+    /// table of plots assigns some 10^6 times in its cells' groups, and a
+    /// few thousand assignments outlive them.
+    #[cold]
+    fn shorten(&mut self) {
+        let ops = std::mem::take(&mut self.ops);
+        self.cut.more = self.cut.more.max(save_words_more(&ops));
+        self.cut.locs.extend(log_locs(&ops));
+        for f in log_glue_fonts(&ops) {
+            if !self.cut.glue_fonts.contains(&f) {
+                self.cut.glue_fonts.push(f);
+            }
+        }
+        let n = ops.len() as u32;
+        let mut names_first = ops;
+        new_cs_first_in_place(&mut names_first);
+        let mut ops = compress_groups_with(&names_first, true);
+        // (it names a shared list by its place in the log it was given,
+        // where the next time another list may be)
+        let base = CUT_IDS + self.cut.ops;
+        for o in &mut ops {
+            if let Op::Def {
+                v: Val::Shared(id, _),
+                ..
+            } = o
+            {
+                if *id < CUT_IDS {
+                    *id += base;
+                }
+            }
+        }
+        self.cut.times += 1;
+        self.cut.ops += n;
+        self.whole = WholeLog::default();
+        for o in &ops {
+            self.whole.grow(o);
+        }
+        self.ops = ops;
+    }
+}
+
+/// The locations `ops` assign, and those whose meanings they take.
+fn log_locs(ops: &[Op]) -> impl Iterator<Item = i32> + '_ {
+    ops.iter()
+        .filter_map(|o| match o {
+            Op::Def { p, v, .. } => Some((
+                *p,
+                match v {
+                    Val::LetCs(s) => Some(*s),
+                    _ => None,
+                },
+            )),
+            _ => None,
+        })
+        .flat_map(|(p, s)| std::iter::once(p).chain(s))
+}
+
+/// The fonts whose interword glue `ops` share ([`Val::GlueFrom`]).
+fn log_glue_fonts(ops: &[Op]) -> impl Iterator<Item = i32> + '_ {
+    ops.iter().filter_map(|o| match o {
+        Op::Def {
+            v: Val::GlueFrom(0, f),
+            ..
+        }
+        | Op::Sa {
+            v: Val::GlueFrom(0, f),
+            ..
+        } => Some(*f),
+        _ => None,
+    })
 }
 
 /// The size of a recording's log, for its bound ([`Rec::log`]), counted as
@@ -1753,6 +1895,10 @@ impl WholeLog {
             } => 16 + 4 * pushed(l.len()),
             _ => op_heap_bytes(o),
         }
+    }
+
+    fn bytes(&self) -> usize {
+        self.len * WHOLE_OP_BYTES + self.heap
     }
 
     /// One operation more: whether the whole log stays within
@@ -2629,6 +2775,9 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         boxes: IntMap<Vec<usize>>,
         sparse: bool,
     }
+    /// What the locations a group assigned hold at a place in it, as values
+    /// (`None`: one that is none).
+    type Now = IntMap<Option<(i32, Val)>>;
     /// One location's operations, in order.
     #[derive(Default)]
     struct At {
@@ -2636,8 +2785,6 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         reads: Vec<usize>,
         /// Its assignments.
         writes: Vec<usize>,
-        /// A `\let` is among `reads`.
-        by_let: bool,
     }
     /// Whether one of the positions `at` is past `b` and before `e`.
     fn between(at: &[usize], b: usize, e: usize) -> bool {
@@ -2661,31 +2808,37 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
             }
         }
         /// `o`, at `i` in the group ops[b] begins, by a value that is not
-        /// the group's own; `None` when it has none.
-        fn resolve(&self, o: &Op, b: usize, i: usize, cur: &IntMap<(i32, Val)>) -> Option<Op> {
-            let Op::Def { p, kind, v, .. } = o else {
+        /// the group's own; `None` when it has none. (With `sparse`, one
+        /// from the state is then what the group's entry state gives, §31.)
+        fn resolve(&self, o: &Op, b: usize, i: usize, cur: &Now) -> Option<Op> {
+            let Op::Def { p, kind, v, t } = o else {
                 return Some(o.clone());
-            };
-            if self.is_from_entry(v, b, i) {
-                return Some(o.clone());
-            }
-            let Val::LetCs(q) = v else {
-                return None;
             };
             if !self.sparse {
-                return None;
+                return self.is_from_entry(v, b, i).then(|| o.clone());
             }
-            let (t, v) = cur.get(q)?;
-            self.is_from_entry(v, b, i).then(|| Op::Def {
-                p: *p,
-                t: *t,
-                v: v.clone(),
-                kind: *kind,
-            })
+            let q = match v {
+                Val::LetCs(q) => *q,
+                Val::GlueFrom(q, _) if *q > 0 => *q,
+                Val::GlueFrom(..) => return None,
+                _ => return Some(o.clone()),
+            };
+            match cur.get(&q) {
+                // (not assigned, or in groups that ended and only locally:
+                // it holds what it held at the group's start)
+                None => Some(o.clone()),
+                Some(None) => None,
+                Some(Some((t1, v1))) => Some(Op::Def {
+                    p: *p,
+                    t: if matches!(v, Val::LetCs(_)) { *t1 } else { *t },
+                    v: v1.clone(),
+                    kind: *kind,
+                }),
+            }
         }
-        /// Whether a `\let` reads `p`.
-        fn by_let(&self, p: i32) -> bool {
-            self.at.get(&p).is_some_and(|a| a.by_let)
+        /// Whether a value from the state reads `p`.
+        fn is_read(&self, p: i32) -> bool {
+            self.at.get(&p).is_some_and(|a| !a.reads.is_empty())
         }
     }
     // (`walk`'s `kept` and a group's `net` ask of a location whether an
@@ -2713,15 +2866,13 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                     log.end[b] = i;
                 }
             }
+            // (a sparse register may take a skip register's glue)
             Op::Def {
-                v: Val::LetCs(q), ..
-            } => {
-                let a = log.at.entry(*q).or_default();
-                a.reads.push(i);
-                a.by_let = true;
+                v: Val::LetCs(a) | Val::GlueFrom(a, _),
+                ..
             }
-            Op::Def {
-                v: Val::GlueFrom(a, _),
+            | Op::Sa {
+                v: Val::LetCs(a) | Val::GlueFrom(a, _),
                 ..
             } if *a > 0 => log.at.entry(*a).or_default().reads.push(i),
             Op::BoxDim { .. } => box_dims = true,
@@ -2785,11 +2936,25 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         // makes 10^5 assignments to a few thousand locations)
         let mut last: Vec<Option<Op>> = vec![];
         let mut at: IntMap<usize> = IntMap::default();
+        // (what `o` reads of the entry state is still there where it is
+        // made: no other one of these assigns it, or by the value it had.
+        // pgf's scopes put `\pgf@strokecolor@global` back so)
         let put = |p: i32, o: Op, last: &mut Vec<Option<Op>>, at: &mut IntMap<usize>| {
+            if let Op::Def {
+                v: Val::LetCs(q) | Val::GlueFrom(q, _),
+                ..
+            } = &o
+            {
+                let same = |i: &usize| matches!(&last[*i], Some(Op::Def { v: Val::LetCs(r) | Val::GlueFrom(r, _), .. }) if r == q);
+                if log.sparse && *q != p && !at.get(q).is_none_or(same) {
+                    return None;
+                }
+            }
             if let Some(i) = at.insert(p, last.len()) {
                 last[i] = None;
             }
             last.push(Some(o));
+            Some(())
         };
         // (a span's, §19.5: `cur` holds what each control sequence the
         // group assigned holds now, as a value; a `\let` from one of them
@@ -2798,7 +2963,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         // equal lists: a memory difference only, DESIGN.md §1.1. pgfplots'
         // `\global\let`s of macros its group defined kept every plot's
         // outermost group whole. Only what a `\let` reads is held)
-        let mut cur: IntMap<(i32, Val)> = IntMap::default();
+        let mut cur: Now = IntMap::default();
         // (does the group assign box register `n`? a `BoxDim` changes the
         // box it holds then)
         let assigns_box = |n: i32| log.boxes.get(&n).is_some_and(|w| between(w, b, e));
@@ -2819,8 +2984,8 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                         let o = log.resolve(o, b, i, &cur)?;
                         let p = match &o {
                             Op::Def { p, t, v, .. } => {
-                                if log.sparse && log.by_let(*p) {
-                                    cur.insert(*p, (*t, v.clone()));
+                                if log.sparse && log.is_read(*p) {
+                                    cur.insert(*p, Some((*t, v.clone())));
                                 }
                                 *p
                             }
@@ -2834,7 +2999,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                             }
                             _ => unreachable!(),
                         };
-                        put(p, o, &mut last, &mut at);
+                        put(p, o, &mut last, &mut at)?;
                     }
                     i = log.end[i] + 1;
                     continue;
@@ -2853,25 +3018,25 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                         }),
                         _ => log.resolve(&log.ops[i], b, i, &cur),
                     };
-                    if log.sparse && log.read[i] && log.by_let(*p) {
+                    if log.sparse && log.read[i] && log.is_read(*p) {
                         match &r {
                             Some(Op::Def { t, v, .. }) => {
-                                cur.insert(*p, (*t, v.clone()));
+                                cur.insert(*p, Some((*t, v.clone())));
                             }
                             _ => {
-                                cur.remove(p);
+                                cur.insert(*p, None);
                             }
                         }
                     }
                     if *kind > 1 {
-                        put(*p, r?, &mut last, &mut at);
+                        put(*p, r?, &mut last, &mut at)?;
                     }
                 }
                 Op::Sa { t, n, v, kind } if *kind > 1 => {
                     if !log.sparse || !by_value(v) {
                         return None;
                     }
-                    put(sa_loc(*t, *n), log.ops[i].clone(), &mut last, &mut at);
+                    put(sa_loc(*t, *n), log.ops[i].clone(), &mut last, &mut at)?;
                 }
                 Op::Sa { .. } => {}
                 Op::BoxDim { n, .. } => {
@@ -2921,6 +3086,9 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                 }
                 Op::Def { p, kind, .. }
                     if *kind <= 1
+                        // (a `BoxDim` in the group may change this box, not
+                        // the one behind it)
+                        && !log.boxes.contains_key(&(*p - BOX_BASE))
                         && kept.is_some_and(|(b, e)| {
                             !log.read[i] || log.at.get(p).is_none_or(|a| !between(&a.reads, b, e))
                         }) => {}
@@ -3201,6 +3369,12 @@ struct Slot {
     since: bool,
 }
 
+/// The words of `Seen::made`, a power of two. A page of plots enters some
+/// thousand names (pgfplots makes them for each axis): most of 1,024 bits
+/// were then set, and every name an entry holds was looked up at every
+/// offer.
+const MADE_WORDS: usize = 1024;
+
 /// A name a call looked up and did not find.
 #[derive(Clone, Debug)]
 struct Absent {
@@ -3222,7 +3396,7 @@ impl Absent {
         let h = name.iter().fold(0u32, |h, &c| {
             (h ^ c as u32).wrapping_mul(0x9e37_79b1).rotate_left(5)
         });
-        (h as usize >> 6 & 15, 1 << (h & 63))
+        (h as usize >> 6 & (MADE_WORDS - 1), 1 << (h & 63))
     }
 }
 
@@ -3250,7 +3424,7 @@ struct Seen {
     /// A number for `base`'s runs together (`Absent::known`).
     epoch: u64,
     /// The names entered since the restore, a bit each (`Absent::bit`).
-    made: [u64; 16],
+    made: Vec<u64>,
     /// The lists freed since the restore, a bit each, and their numbers.
     freed: Vec<u64>,
     freed_lists: Vec<i32>,
@@ -3280,7 +3454,8 @@ impl Seen {
 
     /// Nothing is freed or entered yet.
     fn fresh_run(&mut self) {
-        self.made = [0; 16];
+        self.made.clear();
+        self.made.resize(MADE_WORDS, 0);
         for e in self.freed_lists.drain(..) {
             self.freed[e as usize / 64] = 0;
         }
@@ -3338,7 +3513,7 @@ impl Seen {
 
     fn was_made(&self, name: &[i32]) -> bool {
         let (w, b) = Absent::bit(name);
-        self.made[w] & b != 0
+        self.made.get(w).is_none_or(|m| m & b != 0)
     }
 
     fn has_bit(&self, e: i32) -> bool {
@@ -4459,6 +4634,12 @@ impl Globals {
                 crate::system::terminal_len(),
                 crate::system::external_effects_len(),
             ),
+            said: (
+                self.selector,
+                crate::diag::len(),
+                crate::diag::warnings(),
+                crate::diag::errors(),
+            ),
             lines: crate::lineshift::journal_mark(),
             aux: self.cur_list.aux_field.0,
             eaux: self.cur_list.eTeX_aux_field,
@@ -4602,7 +4783,12 @@ impl Globals {
             let t = self.hash[(p - k::hash_base) as usize].rh() as usize;
             let (a, b) = (self.str_start[t] as usize, self.str_start[t + 1] as usize);
             let (w, bit) = Absent::bit(&self.str_pool[a..b]);
-            SEEN.with(|s| s.borrow_mut().made[w] |= bit);
+            SEEN.with(|s| {
+                // (none before the first restore: every name is looked up)
+                if let Some(m) = s.borrow_mut().made.get_mut(w) {
+                    *m |= bit;
+                }
+            });
         }
         if self.bm_rec_on {
             self.bm_note_new_cs(p);
@@ -5818,6 +6004,7 @@ impl Globals {
             holes: vec![],
             ops: vec![],
             whole: WholeLog::default(),
+            cut: Cut::default(),
             created: vec![],
             packed: false,
             nested: false,
@@ -6016,6 +6203,7 @@ impl Globals {
                             toks: None,
                             params: vec![],
                             ended: false,
+                            said: None,
                         })
                     }),
                     // (expanded for real: needs no room)
@@ -7946,6 +8134,9 @@ impl Globals {
                     .flatten()
                     .is_some_and(|e0| self.eof_seen[(index - 1) as usize] != e0)
         });
+        let said = (span_f.is_some() && end.outputs != start.outputs)
+            .then(|| self.bm_said(&start, &end))
+            .flatten();
         let why = if span_lost {
             Some("SpanFile")
         } else if span_eof {
@@ -8056,7 +8247,7 @@ impl Globals {
             Some("Objects")
         } else if end.interaction != start.interaction || end.arm != start.arm {
             Some("State")
-        } else if end.outputs != start.outputs {
+        } else if end.outputs != start.outputs && said.is_none() {
             Some("Output")
         } else if (end.lines != start.lines
             && (span_f.is_none()
@@ -8289,6 +8480,7 @@ impl Globals {
                 toks: span_read,
                 params: span_params,
                 ended: s.ended.is_some(),
+                said: said.clone(),
             })
         });
         if let Some(i) = rec.verify {
@@ -8452,7 +8644,7 @@ impl Globals {
     /// that group is open: its `unsave` pops them on either path
     /// ([`save_words_more`]).
     fn bm_room_of(&self, rec: &Rec) -> Room {
-        let more = save_words_more(&rec.ops);
+        let more = save_words_more(&rec.ops).max(rec.cut.more);
         let s = &rec.start;
         let n = &rec.nest_room;
         Room {
@@ -8513,7 +8705,7 @@ impl Globals {
         // An entry keeps its whole log only to be verified (§19.5, §26): a
         // pgfplots axis makes some 10^5 to 10^6 operations.
         let keep_ops = mode() == Mode::Verify;
-        let fast = if span.is_some() || rec.ops.len() > LARGE_CALL {
+        let fast = if span.is_some() || rec.ops.len() > LARGE_CALL || rec.cut.times > 0 {
             let t0 = std::time::Instant::now();
             // (what is read from the log below is the same in either order:
             // the names among themselves, the rest among themselves)
@@ -8525,9 +8717,10 @@ impl Globals {
             };
             if debug() {
                 eprintln!(
-                    "boxmemo: log of {} operations ({} bytes as counted) compressed in {:?}",
+                    "boxmemo: log of {} operations ({} bytes as counted) and {} left out before, compressed in {:?}",
                     rec.ops.len(),
                     rec.whole.cap * WHOLE_OP_BYTES + rec.whole.heap,
+                    rec.cut.ops,
                     t0.elapsed()
                 );
             }
@@ -8556,6 +8749,7 @@ impl Globals {
                 + 4 * s.end.buf.len()
                 + 16 * s.pos.len()
                 + 8 * s.lines.len()
+                + s.said.as_ref().map_or(0, |t| t.bytes())
                 + s.block
                     .as_ref()
                     .map_or(0, |b| std::mem::size_of_val(&b.items[..]) + 256)
@@ -8652,19 +8846,9 @@ impl Globals {
                 .unwrap_or_else(|| rec.k2.into());
             let font_glues: Vec<(i32, [i32; 5])> = {
                 let mut fs: Vec<i32> = frag.as_ref().map(|f| f.fonts.clone()).unwrap_or_default();
-                for o in &rec.ops {
-                    if let Op::Def {
-                        v: Val::GlueFrom(0, f),
-                        ..
-                    }
-                    | Op::Sa {
-                        v: Val::GlueFrom(0, f),
-                        ..
-                    } = o
-                    {
-                        if !fs.contains(f) {
-                            fs.push(*f);
-                        }
+                for f in log_glue_fonts(&rec.ops).chain(rec.cut.glue_fonts.iter().copied()) {
+                    if !fs.contains(&f) {
+                        fs.push(f);
                     }
                 }
                 fs.into_iter()
@@ -8682,13 +8866,8 @@ impl Globals {
                     bits.insert(*p);
                 }
                 bits.insert(rec.call);
-                for o in &rec.ops {
-                    if let Op::Def { p, v: val, .. } = o {
-                        bits.insert(*p);
-                        if let Val::LetCs(s) = val {
-                            bits.insert(*s);
-                        }
-                    }
+                for p in log_locs(&rec.ops).chain(rec.cut.locs.iter().copied()) {
+                    bits.insert(p);
                 }
                 // (the ones it entered: the replay's `id_lookup` tells the
                 // read-set, as the normal path's did, once they exist)
@@ -8971,6 +9150,9 @@ impl Globals {
                             }
                         }
                         _ => diffs.push("the span's paragraph: one path began one".to_string()),
+                    }
+                    if a.said != b.said {
+                        diffs.push("what the span printed differs".to_string());
                     }
                     if a.pos != b.pos || a.lines != b.lines {
                         diffs.push("the span's source positions differ".to_string());
@@ -9342,6 +9524,7 @@ impl Globals {
                     // (a paragraph begun on the main vertical list: the
                     // page builder's run there must fire nothing, §19.3)
                     && self.bm_block_holds(sp.block.as_ref())
+                    && sp.said.as_ref().is_none_or(|t| self.bm_said_holds(t))
                     && sp
                         .graf
                         .as_ref()
@@ -10154,6 +10337,103 @@ impl Globals {
         }
     }
 
+    /// What the recording printed between `start` and `end` (§32); `None`
+    /// where a replay could not say it again: something other than the
+    /// terminal or the log was written, there is no captured terminal to
+    /// take it from, `selector` changed, an error was reported, or a note
+    /// holds more than the key does.
+    fn bm_said(&mut self, start: &Frame, end: &Frame) -> Option<Box<Said>> {
+        let ((f0, t0, l0, c0, x0), (f1, t1, l1, c1, x1)) = (start.outputs, end.outputs);
+        let ((sel0, n0, w0, e0), (sel1, _, w1, e1)) = (start.said, end.said);
+        if x0 != x1
+            || (sel0, e0) != (sel1, e1)
+            || !crate::system::terminal_captured()
+            || !(k::term_only..=k::term_and_log).contains(&sel0)
+        {
+            return None;
+        }
+        let (line0, toks) = self.bm_with_rec(|r| {
+            let s = r.span.as_ref()?;
+            Some((s.line0, s.toks.is_some()))
+        })??;
+        // (a token list's: the notes show the levels below it)
+        if toks {
+            return None;
+        }
+        let log = self.log_file.written(l0, l1)?;
+        let term = crate::system::terminal_slice(c0, c1);
+        let any = |at: i32, text: &[u8]| {
+            if at > 0 && text.first().is_none_or(|&b| b == b'\n') {
+                -1
+            } else {
+                at
+            }
+        };
+        let mut notes = vec![];
+        for n in crate::diag::notes_from(n0) {
+            let mut n = (*n).clone();
+            // (the key holds the span's first line from `loc` on, and no
+            // place where a macro was defined: a package's stays)
+            let in_key = n.pos.as_ref().is_some_and(|p| p.line > line0);
+            let defs = n.frames.iter().filter_map(|f| f.def.as_ref());
+            let stays = |p: &crate::diag::Pos| {
+                p.file.first() == Some(&b'/') && p.file.windows(6).any(|w| w == b"/texmf")
+            };
+            if !in_key || !defs.into_iter().all(stays) || n.at < c0 {
+                return None;
+            }
+            let at = [n.first, n.last].map(|(s, c)| crate::displaylist::span_place(s, c));
+            (n.at, n.end) = (n.at - c0, n.end - c0);
+            (n.first, n.last) = Default::default();
+            notes.push((n, at));
+        }
+        Some(Box::new(Said {
+            at: (any(f0, &log), any(t0, &term)),
+            after: (f1, t1),
+            log,
+            term,
+            selector: sel0,
+            history: self.history,
+            notes,
+            warnings: w1 - w0,
+        }))
+    }
+
+    /// Whether what a span printed is what it would print here.
+    fn bm_said_holds(&self, t: &Said) -> bool {
+        let at = |want: i32, now: i32| if want < 0 { now > 0 } else { now == want };
+        (self.selector, self.history) == (t.selector, t.history)
+            && at(t.at.0, self.file_offset)
+            && at(t.at.1, self.term_offset)
+    }
+
+    /// Entry `i` of `cs` is replayed: print what it printed.
+    fn bm_say(&mut self, cs: i32, i: usize) {
+        let said = ST.with(|s| {
+            let s = s.borrow();
+            let e = s.store.get(&cs)?.get(i)?;
+            e.span.as_ref()?.said.clone()
+        });
+        let Some(t) = said else { return };
+        let from = crate::system::terminal_len();
+        for &b in &t.log {
+            crate::system::wr_char(&mut self.log_file, b);
+        }
+        for &b in &t.term {
+            crate::system::wr_char(&mut self.term_out, b);
+        }
+        (self.file_offset, self.term_offset) = t.after;
+        let notes: Vec<_> = (t.notes.into_iter())
+            .map(|(mut n, at)| {
+                (n.at, n.end) = (n.at + from, n.end + from);
+                [n.first, n.last] = at.map(crate::displaylist::place_span);
+                std::sync::Arc::new(n)
+            })
+            .collect();
+        crate::diag::append(&notes, 0);
+        crate::diag::set_warnings(crate::diag::warnings() + t.warnings);
+    }
+
     /// The line-shift journal's entries since `mark`, each a read of the
     /// span's file level's line (its SyncTeX tag, the file), as its line's
     /// distance from the span's first line; `None` when one is not, or a
@@ -10185,6 +10465,8 @@ impl Globals {
                         self.bm_nodes(self.mem[(p + 5) as usize].hh().rh(), holes, out);
                     } else if t == k::glue_node || t == k::ligature_node {
                         self.bm_nodes(w1.rh(), holes, out);
+                    } else if t == k::margin_kern_node {
+                        self.bm_nodes(self.mem[(p + 2) as usize].hh().lh(), holes, out);
                     } else if t == k::disc_node {
                         self.bm_nodes(w1.lh(), holes, out);
                         self.bm_nodes(w1.rh(), holes, out);
@@ -10975,6 +11257,7 @@ impl Globals {
                 self.bm_put_positions(&at, &pos[n_outer..]);
             }
         }
+        self.bm_say(cs, i);
         if let Some((n, end, _, _, _, toks, _, _, ended)) = &span {
             // (the line-shift journal's entries, as the normal path made
             // them: reads of the file level's lines, whose first is `line`
@@ -11049,259 +11332,63 @@ impl Globals {
 mod tests {
     use super::*;
 
-    /// `compress_groups_with` before §19.15 made each group's `net` once:
-    /// the memoized one must give the same log.
-    fn compress_groups_old(ops: &[Op], sparse: bool) -> Vec<Op> {
-        // (each `Begin`'s `End`)
-        let n = ops.len();
-        let mut end = vec![usize::MAX; n];
-        let mut stack = vec![];
-        for (i, o) in ops.iter().enumerate() {
-            match o {
-                Op::Begin(_) => stack.push(i),
+    /// What `ops` do to a state, by tex.web's rules (`eq_define`, §277;
+    /// `geq_define`, §279; `unsave`, §281 ff.; e-TeX's for the sparse
+    /// registers): each location's value and level, called at level 5 with
+    /// the locations at level 1, 3 or 5. `None`: an `End` of no group.
+    fn effect(ops: &[Op]) -> Option<HashMap<i32, (String, i32)>> {
+        type State = HashMap<i32, (String, i32)>;
+        fn at(s: &State, p: i32) -> (String, i32) {
+            let level = [1, 3, 5][p.unsigned_abs() as usize % 3];
+            s.get(&p).cloned().unwrap_or((format!("old{p}"), level))
+        }
+        let mut s = State::new();
+        let mut saved: Vec<Vec<(i32, (String, i32))>> = vec![];
+        for o in ops {
+            let level = 5 + saved.len() as i32;
+            let (p, v, kind) = match o {
+                Op::Begin(_) => {
+                    saved.push(vec![]);
+                    continue;
+                }
                 Op::End => {
-                    if let Some(b) = stack.pop() {
-                        end[b] = i;
+                    for (p, old) in saved.pop()?.into_iter().rev() {
+                        if at(&s, p).1 != 1 {
+                            s.insert(p, old);
+                        }
+                    }
+                    continue;
+                }
+                Op::BoxDim { n, c, v } => {
+                    let p = BOX_BASE + n;
+                    let (b, l) = at(&s, p);
+                    s.insert(p, (format!("{b}[{c}:{v}]"), l));
+                    continue;
+                }
+                Op::Def { p, v, kind, .. } => (*p, v, *kind),
+                Op::Sa { t, n, v, kind } if *t == BOX_VAL => (BOX_BASE + n, v, *kind),
+                Op::Sa { t, n, v, kind } => (sa_loc(*t, *n), v, *kind),
+                Op::NewCs { .. } | Op::AfterGroup(_) => continue,
+            };
+            let v = match v {
+                Val::LetCs(q) => at(&s, *q).0,
+                Val::GlueFrom(q, _) if *q > 0 => at(&s, *q).0,
+                Val::FreshList(l) | Val::Shared(_, l) => format!("{l:?}"),
+                v => format!("{v:?}"),
+            };
+            if kind > 1 {
+                s.insert(p, (v, 1));
+            } else {
+                let old = at(&s, p);
+                if old.1 != level {
+                    if let Some(g) = saved.last_mut() {
+                        g.push((p, old));
                     }
                 }
-                _ => {}
+                s.insert(p, (v, level));
             }
         }
-        // The net global assignments of the group ops[b] begins, in the order
-        // of their last assignment, and every location it assigned; `None`
-        // when it is replayed as recorded.
-        fn net(ops: &[Op], end: &[usize], b: usize, sparse: bool) -> Option<(Vec<Op>, IntSet)> {
-            let e = end[b];
-            if e == usize::MAX {
-                return None;
-            }
-            // (in the order of each location's last assignment: a location's
-            // earlier one is left as `None`, found by `at`; a pgfplots group
-            // makes 10^5 assignments to a few thousand locations)
-            let mut last: Vec<Option<Op>> = vec![];
-            let mut at: IntMap<usize> = IntMap::default();
-            // (a value from the state is the group's entry state's when nothing
-            // in the group assigned what it reads before it: it is then made
-            // where the group was, before what the group assigns after it)
-            let mut touched = IntSet::default();
-            let from_entry = |o: &Op, touched: &IntSet| match o {
-                Op::Def {
-                    v: Val::LetCs(q), ..
-                } => !touched.contains(q),
-                Op::Def {
-                    v: Val::GlueFrom(a, _),
-                    ..
-                } => *a > 0 && !touched.contains(a),
-                _ => true,
-            };
-            let put = |p: i32, o: &Op, last: &mut Vec<Option<Op>>, at: &mut IntMap<usize>| {
-                if let Some(i) = at.insert(p, last.len()) {
-                    last[i] = None;
-                }
-                last.push(Some(o.clone()));
-            };
-            // (a span's, §19.5: `cur` holds what each control sequence the
-            // group assigned holds now, as a value; a `\let` from one of them
-            // takes that value, as the normal path's `\let` takes the meaning
-            // it has then. Two locations that shared a token list then hold
-            // equal lists: a memory difference only, DESIGN.md §1.1. pgfplots'
-            // `\global\let`s of macros its group defined kept every plot's
-            // outermost group whole)
-            let mut cur: IntMap<Op> = IntMap::default();
-            let resolve = |o: &Op, touched: &IntSet, cur: &IntMap<Op>| -> Option<Op> {
-                if from_entry(o, touched) {
-                    return Some(o.clone());
-                }
-                let Op::Def {
-                    p,
-                    kind,
-                    v: Val::LetCs(q),
-                    ..
-                } = o
-                else {
-                    return None;
-                };
-                if !sparse {
-                    return None;
-                }
-                let Some(Op::Def { t, v, .. }) = cur.get(q) else {
-                    return None;
-                };
-                let r = Op::Def {
-                    p: *p,
-                    t: *t,
-                    v: v.clone(),
-                    kind: *kind,
-                };
-                from_entry(&r, touched).then_some(r)
-            };
-            // (does the group assign box register `n`? a `BoxDim` changes the
-            // box it holds then)
-            let assigns_box = |n: i32| {
-                ops[b + 1..e].iter().any(|o| match o {
-                    Op::Def { p, .. } => n < 256 && *p == BOX_BASE + n,
-                    Op::Sa { t, n: m, .. } => *t == BOX_VAL && *m == n,
-                    _ => false,
-                })
-            };
-            let mut i = b + 1;
-            while i < e {
-                match &ops[i] {
-                    Op::Begin(_) => {
-                        let (v, t) = net(ops, end, i, sparse)?;
-                        for o in v {
-                            let o = resolve(&o, &touched, &cur)?;
-                            let p = match &o {
-                                Op::Def { p, .. } => {
-                                    cur.insert(*p, o.clone());
-                                    *p
-                                }
-                                Op::Sa { t, n, .. } => sa_loc(*t, *n),
-                                Op::BoxDim { n, .. } => {
-                                    if assigns_box(*n) {
-                                        return None;
-                                    }
-                                    last.push(Some(o.clone()));
-                                    continue;
-                                }
-                                _ => unreachable!(),
-                            };
-                            put(p, &o, &mut last, &mut at);
-                        }
-                        // (a location the inner group assigned only locally
-                        // holds again what it held before it)
-                        touched.extend(t);
-                        i = end[i] + 1;
-                        continue;
-                    }
-                    Op::Def { p, kind, t, v } => {
-                        // (a list made here: named by where, for its sharers)
-                        let made;
-                        let o = match v {
-                            Val::FreshList(l) if sparse => {
-                                made = Op::Def {
-                                    p: *p,
-                                    t: *t,
-                                    v: Val::Shared(i as u32, l.clone()),
-                                    kind: *kind,
-                                };
-                                &made
-                            }
-                            _ => &ops[i],
-                        };
-                        let r = resolve(o, &touched, &cur);
-                        if *kind > 1 {
-                            put(*p, r.as_ref()?, &mut last, &mut at);
-                        }
-                        match r {
-                            Some(r) if sparse => {
-                                cur.insert(*p, r);
-                            }
-                            _ => {
-                                cur.remove(p);
-                            }
-                        }
-                        touched.insert(*p);
-                    }
-                    Op::Sa { t, n, v, kind } if sparse => {
-                        if *kind > 1 {
-                            if !by_value(v) {
-                                return None;
-                            }
-                            put(sa_loc(*t, *n), &ops[i], &mut last, &mut at);
-                        }
-                        touched.insert(sa_loc(*t, *n));
-                    }
-                    Op::Sa { kind, .. } if *kind > 1 => return None,
-                    Op::Sa { .. } => {}
-                    Op::BoxDim { n, .. } => {
-                        // (no group takes it back: it stays, in its order
-                        // among the others, unless the group assigns the
-                        // register, whose box it changes)
-                        if assigns_box(*n) {
-                            return None;
-                        }
-                        last.push(Some(ops[i].clone()));
-                    }
-                    Op::NewCs { .. } | Op::End | Op::AfterGroup(_) => return None,
-                }
-                i += 1;
-            }
-            Some((last.into_iter().flatten().collect(), touched))
-        }
-        // `kept`: inside a group replayed as recorded, the locations a value
-        // from the state reads anywhere in it (`None` at the call's level).
-        // There a local assignment to any other location is left out: the
-        // group's `unsave` takes it back, and nothing in the group reads it.
-        fn walk(
-            ops: &[Op],
-            end: &[usize],
-            from: usize,
-            to: usize,
-            kept: Option<&IntSet>,
-            out: &mut Vec<Op>,
-            sparse: bool,
-        ) {
-            let mut i = from;
-            while i < to {
-                match &ops[i] {
-                    Op::Begin(_) if end[i] != usize::MAX => {
-                        match net(ops, end, i, sparse) {
-                            Some((v, _)) => out.extend(v),
-                            None => {
-                                let read: IntSet = ops[i + 1..end[i]]
-                                    .iter()
-                                    .filter_map(|o| match o {
-                                        Op::Def {
-                                            v: Val::LetCs(q), ..
-                                        } => Some(*q),
-                                        Op::Def {
-                                            v: Val::GlueFrom(a, _),
-                                            ..
-                                        } if *a > 0 => Some(*a),
-                                        _ => None,
-                                    })
-                                    .collect();
-                                out.push(ops[i].clone());
-                                walk(ops, end, i + 1, end[i], Some(&read), out, sparse);
-                                out.push(Op::End);
-                            }
-                        }
-                        i = end[i] + 1;
-                        continue;
-                    }
-                    Op::Def { p, kind, .. }
-                        if *kind <= 1 && kept.is_some_and(|k| !k.contains(p)) => {}
-                    o => out.push(o.clone()),
-                }
-                i += 1;
-            }
-        }
-        let mut out = Vec::with_capacity(n);
-        walk(ops, &end, 0, n, None, &mut out, sparse);
-        if sparse {
-            // (a list only one operation holds is its own)
-            let mut uses: HashMap<u32, u32> = HashMap::new();
-            for o in &out {
-                if let Op::Def {
-                    v: Val::Shared(id, _),
-                    ..
-                } = o
-                {
-                    *uses.entry(*id).or_default() += 1;
-                }
-            }
-            for o in &mut out {
-                if let Op::Def { v, .. } = o {
-                    if let Val::Shared(id, l) = v {
-                        if uses[id] == 1 {
-                            *v = Val::FreshList(l.clone());
-                        }
-                    }
-                }
-            }
-        }
-        out
+        Some(s)
     }
 
     fn def(p: i32, w: i32, kind: i32) -> Op {
@@ -11373,19 +11460,24 @@ mod tests {
     }
 
     #[test]
-    fn groups_compress_as_before_their_nets_were_kept() {
-        // (§19.15) each group's `net` made once gives the log that making
-        // it again at each level gave
+    fn a_shortened_log_does_what_the_whole_one_does() {
+        // (§11.2, §19.5, §31)
         let (mut folded, mut kept) = (0, 0);
-        for seed in 0..20_000 {
+        for seed in 0..40_000 {
             let ops = random_log(seed);
+            let Some(whole) = effect(&ops) else { continue };
             for sparse in [false, true] {
                 let new = compress_groups_with(&ops, sparse);
-                assert_eq!(
-                    new,
-                    compress_groups_old(&ops, sparse),
-                    "seed {seed}, {ops:?}"
-                );
+                let short = effect(&new).unwrap();
+                for p in whole.keys().chain(short.keys()) {
+                    let level = [1, 3, 5][p.unsigned_abs() as usize % 3];
+                    let old = (format!("old{p}"), level);
+                    assert_eq!(
+                        short.get(p).unwrap_or(&old),
+                        whole.get(p).unwrap_or(&old),
+                        "seed {seed}, {p}: {ops:?}\n{new:?}"
+                    );
+                }
                 if new.iter().any(|o| matches!(o, Op::Begin(_))) {
                     kept += 1;
                 } else if ops.iter().any(|o| matches!(o, Op::Begin(_))) {
@@ -11876,9 +11968,8 @@ mod tests {
             vec![shared(7), list(6, 2, vec![3]), shared(5)]
         );
         assert_eq!(compress_groups_with(&ops, false), ops);
-        // a `\let` from one the inner group assigned only locally, which
-        // the span does not follow, or of a `\let` whose source changed
-        // since: kept
+        // a `\let` from one the inner group assigned only locally: it holds
+        // what it held (§31)
         let ops2 = vec![
             Op::Begin(1),
             Op::Begin(1),
@@ -11887,10 +11978,8 @@ mod tests {
             let_(5, 8, 2),
             Op::End,
         ];
-        assert_eq!(
-            compress_groups_with(&ops2, true),
-            vec![Op::Begin(1), let_(5, 8, 2), Op::End]
-        );
+        assert_eq!(compress_groups_with(&ops2, true), vec![let_(5, 8, 2)]);
+        // of a `\let` whose source changed since: what that was
         let ops3 = vec![
             Op::Begin(1),
             let_(8, 9, 0),
@@ -11898,16 +11987,25 @@ mod tests {
             let_(5, 8, 2),
             Op::End,
         ];
-        assert_eq!(
-            compress_groups_with(&ops3, true),
-            vec![
-                Op::Begin(1),
-                let_(8, 9, 0),
-                list(9, 0, vec![4]),
-                let_(5, 8, 2),
-                Op::End
-            ]
-        );
+        assert_eq!(compress_groups_with(&ops3, true), vec![let_(5, 9, 2)]);
+        // one put back to what it was, and one that takes what another
+        // was before the group assigned it for good: that is kept
+        let ops4 = vec![
+            Op::Begin(1),
+            let_(8, 9, 0),
+            list(9, 2, vec![4]),
+            let_(9, 8, 2),
+            Op::End,
+        ];
+        assert_eq!(compress_groups_with(&ops4, true), vec![let_(9, 9, 2)]);
+        let ops5 = vec![
+            Op::Begin(1),
+            let_(8, 9, 0),
+            list(9, 2, vec![4]),
+            let_(5, 8, 2),
+            Op::End,
+        ];
+        assert_eq!(compress_groups_with(&ops5, true), ops5);
     }
 
     #[test]
