@@ -69,11 +69,19 @@ pub type DeltaOp = (u64, u64, Vec<u8>);
 /// `new` by a rolling hash, each extended both ways as far as the bytes
 /// agree.
 pub fn delta(base: &[u8], new: &[u8]) -> Vec<DeltaOp> {
+    delta_unless(base, new, &|| false).expect("nothing stops it")
+}
+
+/// [`delta`], or `None` once `stop` holds: headers of 8-12 MB take some
+/// 20 ms, and a key must not wait for them.
+fn delta_unless(base: &[u8], new: &[u8], stop: &dyn Fn() -> bool) -> Option<Vec<DeltaOp>> {
+    // (between two looks at `stop`)
+    const LOOK: usize = 1 << 20;
     const B: usize = 64;
     const K: u64 = 0x100000001b3;
     let mut ops: Vec<DeltaOp> = vec![];
     if base.len() < B || new.len() < B {
-        return vec![(0, 0, new.to_vec())];
+        return Some(vec![(0, 0, new.to_vec())]);
     }
     let hash = |w: &[u8]| {
         w.iter()
@@ -82,11 +90,21 @@ pub fn delta(base: &[u8], new: &[u8]) -> Vec<DeltaOp> {
     let pow = (1..B).fold(1u64, |p, _| p.wrapping_mul(K));
     let mut at: HashMap<u64, usize> = HashMap::new();
     for o in (0..=base.len() - B).step_by(B) {
+        if o % LOOK == 0 && stop() {
+            return None;
+        }
         at.entry(hash(&base[o..o + B])).or_insert(o);
     }
     let (mut i, mut lit) = (0usize, 0usize);
     let mut h = hash(&new[..B]);
+    let mut look = 0;
     while i + B <= new.len() {
+        if i >= look {
+            if stop() {
+                return None;
+            }
+            look = i + LOOK;
+        }
         if let Some(&o0) = at.get(&h).filter(|&&o| base[o..o + B] == new[i..i + B]) {
             let (mut o, mut j, mut m) = (o0, i, B);
             while o + m < base.len() && j + m < new.len() && base[o + m] == new[j + m] {
@@ -119,7 +137,7 @@ pub fn delta(base: &[u8], new: &[u8]) -> Vec<DeltaOp> {
     if lit < new.len() {
         ops.push((0, 0, new[lit..].to_vec()));
     }
-    ops
+    Some(ops)
 }
 
 /// The bytes [`delta`]'s steps make over `base`.
@@ -680,13 +698,13 @@ pub const GAVE_WAY: &str = "a request came";
 const LOOK_EVERY: usize = 256;
 
 /// [`prepare`], with the header as encoded (a ladder's next rung is stored
-/// as a difference from it: `RungBase::head`) and the font map table it
+/// as a difference from it: `RungBase::head`), its hash and the font map table it
 /// names ([`MapTable`]), which the caller stores unless it is there.
 pub fn prepare_with_head(
     g: &mut Globals,
     i: Input,
     stop: &dyn Fn() -> bool,
-) -> Result<(S0Image, Vec<u8>, MapTable), String> {
+) -> Result<(S0Image, (Vec<u8>, [u64; 2]), MapTable), String> {
     // (nothing below changes the engine, so it can end at any of these)
     let go_on = || match stop() {
         true => Err(GAVE_WAY.to_string()),
@@ -1080,14 +1098,16 @@ pub fn prepare_with_head(
     let mut hb = vec![];
     head.enc(&mut hb);
     go_on()?;
+    let hash = crate::persist::hash128(&hb);
+    go_on()?;
     let mut h = vec![];
     match &i.base {
         Some(b) => {
             RUNG_MAGIC.to_vec().enc(&mut h);
             (b.pages as u64).enc(&mut h);
             map.hash.enc(&mut h);
-            crate::persist::hash128(&hb).enc(&mut h);
-            self::delta(b.head, &hb).enc(&mut h);
+            hash.enc(&mut h);
+            delta_unless(b.head, &hb, stop).ok_or(GAVE_WAY)?.enc(&mut h);
         }
         None => {
             MAGIC.to_vec().enc(&mut h);
@@ -1135,7 +1155,7 @@ pub fn prepare_with_head(
             all: true,
             dense: true,
         },
-        hb,
+        (hb, hash),
         map,
     ))
 }
@@ -1918,6 +1938,20 @@ mod delta_tests {
         }
         assert_eq!(undelta(b"", &delta(b"", b"abc")).unwrap(), b"abc");
         assert_eq!(undelta(b"abc", &delta(b"abc", b"")).unwrap(), b"");
+        // (stopped at any look: nothing; there are looks in both passes)
+        let (base, new) = (vec![7u8; 3 << 20], vec![8u8; 3 << 20]);
+        let looks = std::cell::Cell::new(0);
+        let mut n = 0;
+        while super::delta_unless(&base, &new, &|| {
+            looks.set(looks.get() + 1);
+            looks.get() > n
+        })
+        .is_none()
+        {
+            assert_eq!(looks.replace(0), n + 1, "it ends at the look");
+            n += 1;
+        }
+        assert_eq!(n, 6, "one look a megabyte of each");
     }
 
     /// A rung file whose first word is not a header length its file can

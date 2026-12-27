@@ -714,12 +714,8 @@ final class ProjectDocumentsTests: XCTestCase {
         XCTAssertEqual(model.savedText, "\\begin{document}\nMain.\n\\input{chapter}\n\\end{document}\n", "the entry baseline is untouched")
     }
 
-    private func waitUntil(timeout: TimeInterval = 15, _ cond: () -> Bool) async throws {
-        let start = Date()
-        while !cond() {
-            if Date().timeIntervalSince(start) > timeout { throw XCTSkip("timeout") }
-            try await Task.sleep(nanoseconds: 30_000_000)
-        }
+    private func waitUntil(timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line, _ cond: () -> Bool) async throws {
+        try await ShellModelBridgeTests.waitUntil(timeout: timeout, file: file, line: line, cond)
     }
 
     // MARK: implicit include-closure compile (lane mac-includes-auto)

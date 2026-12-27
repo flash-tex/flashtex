@@ -268,6 +268,7 @@ extension ShellModel {
         engineChoicePending = true
         documentURL = url
         engineDocumentSaved(from: before)
+        bridgeEntryMoved(from: before, entry: entry)
         captureNote = "\(old.lastPathComponent) was renamed to \(url.lastPathComponent) outside FlashTeX; it is saved under the new name."
         FlashTeXLog.write("files: \(old.lastPathComponent) renamed on disk to \(url.lastPathComponent); following it")
         watchOpenDocument()

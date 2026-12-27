@@ -6918,7 +6918,7 @@ impl Session {
 
     /// [`prepare_s1`](Self::prepare_s1), stored over the ladder's rung
     /// `base` (lane REOPEN: its checkpoint, pages and header as encoded)
-    /// when given; with S₁'s checkpoint and header as encoded.
+    /// when given; with S₁'s checkpoint and header as encoded, hashed.
     #[allow(clippy::type_complexity)]
     fn prepare_s1_over(
         &mut self,
@@ -6932,7 +6932,7 @@ impl Session {
             usize,
             CheckpointId,
             host::S0Image,
-            Vec<u8>,
+            (Vec<u8>, [u64; 2]),
             host::s1::MapTable,
         ),
         String,
@@ -7180,7 +7180,7 @@ impl Session {
     /// pages and header as encoded: `None` for the first, stored over S₀;
     /// and whether its side table may be the base's
     /// (`host::s1::RungBase::side_over`)); with its checkpoint and header
-    /// as encoded, for the next.
+    /// as encoded, hashed, for the next.
     #[allow(clippy::type_complexity)]
     pub fn prepare_rung(
         &mut self,
@@ -7193,7 +7193,7 @@ impl Session {
             usize,
             CheckpointId,
             host::S0Image,
-            Vec<u8>,
+            (Vec<u8>, [u64; 2]),
             host::s1::MapTable,
         ),
         String,
