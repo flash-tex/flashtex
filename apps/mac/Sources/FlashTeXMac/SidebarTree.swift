@@ -449,7 +449,9 @@ struct SidebarTree: NSViewRepresentable {
             guard let outline else { return }
             let moved = lastSyncedID != .some(id)
             lastSyncedID = .some(id)
-            if hierarchical, lastRevealedID != .some(id), let id {
+            // Not before its row is there: a moved file is active under its
+            // new path before the rows show it.
+            if hierarchical, lastRevealedID != .some(id), let id, nodes[id] != nil {
                 reveal(id)
                 lastRevealedID = .some(id)
             }
