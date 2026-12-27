@@ -26,6 +26,8 @@ struct PaletteResultsView: NSViewRepresentable {
     /// Keyboard selection moved by the table itself (type-select).
     var onSelect: (String) -> Void
     var label = "Palette results"
+    /// What was typed: a title's part that matches it is bold.
+    var query = ""
 
     func makeNSView(context: Context) -> NSScrollView {
         let table = PaletteTableView()
@@ -59,8 +61,9 @@ struct PaletteResultsView: NSViewRepresentable {
         let co = context.coordinator
         co.parent = self
         guard let table = co.table else { return }
-        if co.rows != rows {
+        if co.rows != rows || co.query != query {
             co.rows = rows
+            co.query = query
             table.reloadData()
         }
         co.syncSelection(to: selectedID)
@@ -72,6 +75,7 @@ struct PaletteResultsView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         var parent: PaletteResultsView
         var rows: [Row] = []
+        var query = ""
         weak var table: NSTableView?
         private var suppressSelectionCallback = false
 
@@ -83,7 +87,7 @@ struct PaletteResultsView: NSViewRepresentable {
             guard rows.indices.contains(row) else { return nil }
             let cell = (tableView.makeView(withIdentifier: PaletteCellView.reuseID, owner: nil) as? PaletteCellView) ?? PaletteCellView()
             let item = rows[row]
-            cell.configure(with: item)
+            cell.configure(with: item, query: query)
             cell.onPress = { [weak self] in self?.parent.onRun(item.id) }
             return cell
         }
@@ -224,11 +228,22 @@ final class PaletteCellView: NSTableCellView {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    func configure(with row: PaletteResultsView.Row) {
+    /// Where the words of `query` are in `title`, as the palette matches them.
+    static func matches(of query: String, in title: String) -> [NSRange] {
+        let ns = title as NSString
+        return query.split(whereSeparator: \.isWhitespace).map { ns.range(of: String($0), options: .caseInsensitive) }
+            .filter { $0.location != NSNotFound }
+    }
+
+    func configure(with row: PaletteResultsView.Row, query: String = "") {
         iconView.image = NSImage(systemSymbolName: row.icon, accessibilityDescription: nil)
         iconView.contentTintColor = row.iconColor
-        titleField.stringValue = row.title
-        titleField.textColor = DS.Palette.textPrimary
+        let line = NSMutableParagraphStyle()
+        line.lineBreakMode = .byTruncatingTail
+        let title = NSMutableAttributedString(string: row.title, attributes: [.font: DS.NSFonts.base, .foregroundColor: DS.Palette.textPrimary,
+                                                                              .paragraphStyle: line])
+        for range in Self.matches(of: query, in: row.title) { title.addAttribute(.font, value: DS.NSFonts.baseSemibold, range: range) }
+        titleField.attributedStringValue = title
         contextField.stringValue = row.context
         capField.isHidden = row.shortcut == nil
         capField.stringValue = row.shortcut.map { " \($0) " } ?? ""

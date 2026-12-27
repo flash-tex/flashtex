@@ -741,7 +741,8 @@ struct SymbolPickerSheet: View {
                 PaletteResultsView(rows: rows.map(\.resultRow), selectedID: selected,
                                    onRun: { id in if let e = rows.first(where: { $0.id == id }) { model.goToSymbol(e) } },
                                    onSelect: { selected = $0 },
-                                   label: "Headings, environments and labels")
+                                   label: "Headings, environments and labels",
+                                   query: query)
                 .accessibilityIdentifier(Self.identifier)
             }
         }

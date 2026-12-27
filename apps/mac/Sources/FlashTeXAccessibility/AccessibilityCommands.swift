@@ -454,7 +454,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Find and Replace…")
         case .findInProject:
             return Entry(command: self, title: "Find in project", shortcuts: ["⌘⇧F"], menu: "Edit",
-                         description: "Searches every open document (unsaved text included) and the project's .tex, .bib, .sty and .cls files, with Match Case, Whole Word and Regular Expression toggles; results are grouped by file with the line number and the line, ↑/↓ move, Return or a click opens the file at the match. Replace (⌘Return) changes every ticked match, previewed in its row ($1 inserts a regular-expression group): one undoable edit per open document; files that are not open are rewritten on disk, never when they changed since the search.",
+                         description: "Searches every open document (unsaved text included) and the project's .tex, .bib, .sty and .cls files, with Match Case, Whole Word and Regular Expression toggles; results are grouped by file with the line number and the line, ↑/↓ move, Return or a click opens the file at the match. Replace (⌘Return) changes every selected match, previewed in its row ($1 inserts a regular-expression group): one undoable edit per open document; files that are not open are rewritten on disk, never when they changed since the search.",
                          menuItem: "Find in Project…")
         case .findNext:
             return Entry(command: self, title: "Find Next", shortcuts: ["⌘G"], menu: "Edit",

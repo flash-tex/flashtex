@@ -499,7 +499,7 @@ struct ProjectSearchSheet: View {
                     }
                     .keyboardShortcut(.return, modifiers: [.command])
                     .disabled(state.chosenCount == 0 || state.searching || state.undoing)
-                    .help("Replace the ticked matches (⌘Return)")
+                    .help("Replace the selected matches (⌘Return)")
                     .accessibilityIdentifier(Self.identifier + ".replace")
                     .confirmationDialog(asked.title, isPresented: $asking) {
                         Button(asked.action) { Task { await model.replaceInProject() } }
