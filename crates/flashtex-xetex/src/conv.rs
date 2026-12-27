@@ -32,6 +32,7 @@ use crate::iso::{EqtbScan, HostSide, Iso};
 use crate::statediff::{ScalarSlot, WordDiff};
 use crate::system::Stream;
 use flashtex_engine::arena::{Branch, CheckpointId, ChunkDiff, CHUNK_BYTES};
+use flashtex_engine::lineshift::{LineRead, Shift};
 use flashtex_engine::system::{out_key_of, Instance, ReadLog};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -51,6 +52,8 @@ pub struct OldPage {
     pub dorm: flashtex_engine::dormant::Dorm,
     /// The register log's length then (`PageCk::regs`).
     pub regs: usize,
+    /// `PageCk::lines`.
+    pub lines: crate::lineshift::At,
     /// `PageCk::warns`.
     pub warns: [u64; 2],
     /// `PageCk::fix`.
@@ -133,13 +136,15 @@ pub struct Old {
     /// The user's files' edits, and every file read since S₀ that changed
     /// (an edit's or another's).
     pub edits: Vec<Edit>,
+    /// The edits that moved lines (`crate::lineshift`), in the old run's
+    /// numbering; where the old run read or printed one.
+    pub shifts: Vec<Shift>,
+    pub lines: Arc<Vec<LineRead>>,
     pub changed: HashSet<String>,
     /// The first lookup since S₀ whose answer changed (its index).
     pub lookup: Option<usize>,
     /// The old run's read journal.
     pub journal: Option<ReadLog>,
-    /// Its source map's span and file tables.
-    pub tables: crate::dlsource::Tables,
     /// The `eqtb` pointer entries of the restore target, and their macro
     /// bodies as far as known (`iso::Bodies`).
     pub eqtb_pointers: Arc<Vec<i32>>,
@@ -219,14 +224,26 @@ impl Old {
     /// Where a jump from the old page checkpoint `i` goes on from: the
     /// newest old page checkpoint with its external effects (which only
     /// grow), where what each file held that the old run opened for output
-    /// in between is known. The old run's later reads, lookups and opens run
-    /// live again, so the test reads only up to there.
+    /// in between is known, before the old run reads or prints a line an
+    /// edit moved, and whose lines can be put right. The old run's later
+    /// reads, lookups and opens run live again, so the test reads only up to
+    /// there.
     pub fn target(&self, i: usize) -> usize {
         let op = &self.pages[i];
+        let since = &self.lines[op.lines.log.min(self.lines.len())..];
+        let moved = |r: &LineRead| self.shifts.iter().any(|s| s.moves(r));
+        let lines_to = match self.shifts.is_empty() {
+            true => None,
+            false => since.iter().position(moved).map(|n| op.lines.log + n),
+        };
         (i..self.pages.len())
             .rev()
             .find(|&j| {
-                self.pages[j].rec.effects == op.rec.effects && self.opened_between(i, j).is_some()
+                let p = &self.pages[j];
+                lines_to.is_none_or(|n| p.lines.log <= n)
+                    && !self.shifts.iter().any(|s| p.lines.dirty(s))
+                    && p.rec.effects == op.rec.effects
+                    && self.opened_between(i, j).is_some()
             })
             .unwrap_or(i)
     }
@@ -383,7 +400,14 @@ impl Globals {
         let typed_out = (self.host.resident.as_ref()).is_none_or(|r| r.typed.is_none());
         let worth =
             c.pages.last().is_some_and(|l| l.pages >= pages + 2) && c.tests.len() < 8 && typed_out;
-        if c.claim.is_none() && worth {
+        // (the openings of the edited files so far: no page a convergence
+        // keeps opens one again)
+        let tagged = (c.shifts.iter())
+            .map(|s| crate::lineshift::with_tags(self, s))
+            .collect::<Result<Vec<_>, _>>();
+        let worth = worth && c.claim.is_none() && tagged.is_ok();
+        c.shifts = tagged.unwrap_or(c.shifts);
+        if worth {
             let old = c.pages.iter().position(|p| p.pages == pages);
             // (not where a jump goes no further: `Old::target`)
             if let Some(i) = old.filter(|&i| !c.before_edit(i) && c.target(i) > i) {
@@ -564,6 +588,7 @@ impl Globals {
         let new_ck = r.pages.last().ok_or("no page checkpoint")?;
         let (new_rec, new_reads, new_opens) = (new_ck.rec.clone(), new_ck.reads, new_ck.opens);
         let new_regs = new_ck.regs;
+        let new_lines = new_ck.lines.log;
         let new_warns = new_ck.warns;
         let out = self.host.out.as_ref().ok_or("no output")?;
         if out.doc.pages.len() != k || new_ck.pages != k {
@@ -613,12 +638,6 @@ impl Globals {
             .filter(|snaps: &Vec<Arc<crate::ckpt::OutSnap>>| {
                 snaps.last().is_none_or(|s| s.doc.images.fresh())
             });
-        if self.host.dl.on() {
-            let (_, old_dl) = self.host_vs(op.id)?;
-            if !self.host.dl.numbered_like(&c.tables, old_dl.lens()) {
-                return Err("the source map numbers spans or files otherwise".into());
-            }
-        }
         // the output files open at the convergence point: (path, new
         // length, old length), and their bytes after the jump
         let mut splice: Vec<(String, u64, u64)> = vec![];
@@ -727,6 +746,7 @@ impl Globals {
                 opens: shift(p.opens, opens_delta),
                 dorm: p.dorm,
                 regs: p.regs - op.regs + new_regs,
+                lines: (p.lines).carried(p.lines.log - op.lines.log + new_lines, &c.shifts),
                 warns: [0, 1].map(|k| {
                     p.warns[k]
                         .wrapping_sub(op.warns[k])
@@ -754,9 +774,17 @@ impl Globals {
         if let Some((w, _)) = &c.reg_jump {
             dormant_words.extend_from_slice(w);
         }
-        if self.host.regs.ev.len() != new_regs {
+        if self.host.regs.ev.len() != new_regs || self.host.lines.log.len() != new_lines {
             return Err("the register log is not as the records say".into());
         }
+        let mut lines = self.host.lines.log.clone();
+        lines.extend_from_slice(&c.lines[op.lines.log..l.lines.log]);
+        let l_lines = carried.last().map(|p| p.lines.clone());
+        // (pages whose lines cannot be put right are not restored)
+        let spoilt: Vec<CheckpointId> = (c.pages[i + 1..=j].iter())
+            .filter(|p| c.shifts.iter().any(|s| p.lines.dirty(s)))
+            .map(|p| p.id)
+            .collect();
         let carried_warns = carried.last().map(|p| p.warns);
         let l_fix = carried.last().map(|p| p.fix.clone()).unwrap_or_default();
         let l_rec = carried
@@ -783,6 +811,7 @@ impl Globals {
         notes.extend(crate::diag::shifted(
             &c.old_notes[op.rec.notes_len..],
             term_delta,
+            &c.shifts,
         ));
         let jo = c.journal.as_ref().ok_or("no journal of the old run")?;
         if flashtex_engine::system::reads_len() != new_reads
@@ -884,7 +913,6 @@ impl Globals {
             }
             flashtex_engine::system::stamp_output(&p);
         }
-        self.host.dl.set_tables(c.tables.clone());
         if let Err(e) = self.restore(l_id) {
             fail("restore", e);
         }
@@ -892,6 +920,7 @@ impl Globals {
         if !l_fix.is_empty() {
             self.put_fixes(&l_fix);
         }
+        self.lines_from(l_lines.as_ref(), &lines);
         if let Err(e) = self.restore_record(&l_rec, Some(&term), Some(&notes)) {
             fail("restore the files", e);
         }
@@ -989,7 +1018,11 @@ impl Globals {
             if let Some(last) = r.pages.last_mut() {
                 last.dorm = op_dorm;
             }
+            carried.retain(|p| !spoilt.contains(&p.id));
             r.pages.extend(carried);
+        }
+        if !spoilt.is_empty() {
+            self.retain_checkpoints(&|id| !spoilt.contains(&id));
         }
         Ok(lp)
     }
@@ -1247,9 +1280,17 @@ impl Globals {
         let n_words = words.len();
         let layout = crate::statediff::scalar_layout(self);
         let g: &Globals = self;
+        // (the old state's lines as a restore would put them, then as the
+        // edit moved them, which it has not before the edit)
+        let mut stages = op.lines.owes.to_vec();
+        if c.compare_at != Some(i) {
+            stages.extend_from_slice(&c.shifts);
+        }
+        let shifts = flashtex_engine::lineshift::Active::new(&stages);
         let left: Vec<WordDiff> = words
             .into_iter()
             .filter(|w| !dead_word(g, w) && !position_only(w))
+            .filter(|w| !crate::lineshift::shifted_word(g, w, &layout, &shifts))
             .collect();
         // (the unread rest of a dormant line, set aside)
         let (aside, left): (Vec<WordDiff>, Vec<WordDiff>) = match level {
@@ -1376,7 +1417,7 @@ impl Globals {
         };
         let side = |a: i32, b: i32| -> bool {
             let (x, y) = (old_dl.at(a), g.host.dl.at(b));
-            x == y && x == 0 || c.tables.place(x) == g.host.dl.place(y)
+            x == y || g.host.dl.place(x) == g.host.dl.place(y)
         };
         let host = HostSide {
             glyphs: Some(&glyphs),
@@ -1389,6 +1430,10 @@ impl Globals {
             }),
             dormant: level.map_or(-1, |l| l.j),
             overlay: (!overlay.words.is_empty()).then_some(&overlay),
+            lines: Some(crate::iso::MovedLines {
+                shifts: &shifts,
+                new: g,
+            }),
         };
         // (newer work does not wait for the walk: the run stops at its next
         // poll)
@@ -1402,7 +1447,7 @@ impl Globals {
         // node's source position (the side table's entry). Where both tables
         // agree entry for entry, it finds nothing; else it walks.
         let equal = left.is_empty()
-            && match same_outside(g, c, &old_handles, &old_dl) {
+            && match same_outside(g, &old_handles, &old_dl) {
                 Ok(()) => true,
                 Err(e) => {
                     if on() {
@@ -2170,7 +2215,6 @@ fn reach(
 /// differ, for the walk to decide.
 fn same_outside(
     g: &Globals,
-    c: &Old,
     old_handles: &crate::state::Handles,
     old_dl: &crate::dlsource::DlSnap,
 ) -> Result<(), String> {
@@ -2181,15 +2225,12 @@ fn same_outside(
     if !dl.on() {
         return Ok(());
     }
-    if !dl.numbered_like(&c.tables, old_dl.lens()) {
-        return Err("the source map numbers spans or files otherwise".into());
-    }
     let diffs = old_dl
         .side_diffs(dl, 256)
         .ok_or("over 256 side-table entries differ")?;
     for p in diffs {
         let (x, y) = (old_dl.at(p as i32), dl.at(p as i32));
-        if !(x == y && x == 0 || c.tables.place(x) == dl.place(y)) {
+        if dl.place(x) != dl.place(y) {
             return Err(format!(
                 "the side table's entry {p} differs ({x:#x} vs {y:#x})"
             ));
@@ -2219,6 +2260,13 @@ fn live_len(g: &Globals, region: &str) -> Option<usize> {
         "hc" | "hu" | "hyf" => 0,
         // XeTeX: the text of the native word being collected
         "native_text" => g.native_len,
+        // changes/lineshift.ch: the files of the open semantic levels',
+        // groups' and conditionals' lines, set as each begins, and of every
+        // SyncTeX tag given so far
+        "ls_nest_tag" => g.nest_ptr + 1,
+        "ls_grp_tag" => g.cur_level + 1,
+        "ls_cond_tag" => g.ls_cond_depth + 1,
+        "ls_tag_file" => g.synctex_tag_counter + 1,
         // changes/ext.ch: `apply_mapping`'s result, read by its caller
         // right after it (xetex.web's `new_native_character` and the main
         // loop's `collected:`), in the same command
@@ -2239,6 +2287,9 @@ fn dead_word(g: &Globals, w: &WordDiff) -> bool {
         // by the host at each page checkpoint and counted by `pop_input`,
         // read only by the host
         Some("dorm_level" | "pop_watch" | "dorm_fired") => return true,
+        // changes/lineshift.ch: how the hooks find a marked definition fast;
+        // the list of them is the host's, a checkpoint's own
+        Some("ls_taints" | "ls_taint_bits") => return true,
         Some(
             "max_buf_stack"
             | "max_in_stack"
