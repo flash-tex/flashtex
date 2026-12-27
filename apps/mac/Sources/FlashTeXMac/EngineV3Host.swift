@@ -281,6 +281,9 @@ final class EngineV3HostProcess: @unchecked Sendable {
                                      searchInRoots: EngineV3Session.areUntrustedRoots($0))
         }
             ?? Self.environment(host: executable)
+        // This host answers the user's keystrokes: it may run them at a
+        // front application's priority (the engine's `sched.rs`).
+        process.environment?["FLASHTEX_HOST_APP"] = "1"
         let out = Pipe(), err = Pipe()
         process.standardOutput = out
         process.standardError = err

@@ -917,7 +917,11 @@ pub fn whole_after_arm(arm: Option<usize>, i: usize, f: &system::FileRead) -> bo
 
 /// `Key::arm` of the reads `files`, from the one at `from` on
 /// ([`whole_after_arm`]).
-pub fn arm_reads(files: &[system::FileRead], from: usize, arm: Option<usize>) -> Vec<ArmRead> {
+pub fn arm_reads(
+    files: &[std::sync::Arc<system::FileRead>],
+    from: usize,
+    arm: Option<usize>,
+) -> Vec<ArmRead> {
     files
         .iter()
         .enumerate()

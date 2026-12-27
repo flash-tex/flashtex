@@ -624,10 +624,9 @@ fn env_on(name: &str) -> bool {
 }
 
 /// The journal `j` cut to its first `n` (files, lookups, outputs), to go on
-/// recording into (the pdfTeX engine's `incr::truncate_journal`): every
-/// path it keeps is marked read, so that a later read of one is listed
-/// again; the lookups' directories have no signature, so the next check
-/// makes them again.
+/// recording into (the pdfTeX engine's `incr::truncate_journal`): the
+/// lookups' directories have no signature, so the next check makes them
+/// again.
 fn truncate_journal(j: &ReadLog, n: (usize, usize, usize)) -> ReadLog {
     let mut out = ReadLog::keeping_content();
     out.files = j.files[..n.0.min(j.files.len())].to_vec().into();
@@ -639,10 +638,6 @@ fn truncate_journal(j: &ReadLog, n: (usize, usize, usize)) -> ReadLog {
         .iter()
         .map(|(d, _)| (d.clone(), StatSig::default()))
         .collect();
-    let paths: Vec<String> = out.files.iter().map(|f| f.path.clone()).collect();
-    for p in &paths {
-        out.mark_seen(p);
-    }
     out
 }
 
@@ -1350,6 +1345,7 @@ impl Engine {
                 let reads: Vec<&flashtex_engine::system::FileRead> = j.files
                     [..ck.reads.0.min(j.files.len())]
                     .iter()
+                    .map(|f| &**f)
                     .filter(|f| f.path == *p)
                     .collect();
                 // A file open at a persisted S₀ (the main file) was opened

@@ -103,6 +103,7 @@ pub mod regshift;
 pub use flashtex_runtime::resolver;
 #[cfg(not(feature = "tex82"))]
 pub mod revalidate;
+pub mod sched;
 pub mod shellmemo;
 #[cfg(not(feature = "tex82"))]
 pub mod stackpeak;
