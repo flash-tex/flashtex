@@ -369,6 +369,8 @@ pub struct Host {
     /// Every answer is checked against the current state, so a checkpoint
     /// does not save it.
     pub csx: crate::csindex::CsIndex,
+    /// The macro arguments' last cells (`changes/throughput.ch` [10]).
+    pub param_tails: crate::param_tails::ParamTails,
 }
 
 /// `-no-pdf`, true unless set otherwise.
@@ -653,6 +655,7 @@ impl Globals {
             .to_vec();
         let mut f = flashtex_engine::arena::Fill { src: &img, pos: 0 };
         self.visit_scalars(&mut f);
+        self.host.param_tails.forget();
     }
 }
 

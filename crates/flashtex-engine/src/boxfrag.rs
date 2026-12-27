@@ -604,6 +604,12 @@ impl Ser<'_> {
             t if t == k::kern_node || t == k::math_node || t == k::penalty_node => {
                 Ok(self.big(p, k::medium_node_size, true, vec![]))
             }
+            // (character protrusion's kern at a line's end, §31: the
+            // character it is for, a list of one)
+            t if t == k::margin_kern_node => {
+                let c = self.sub(self.hh(p + 2).lh())?;
+                Ok(self.big(p, k::margin_kern_node_size, false, vec![(2, true, c)]))
+            }
             t if t == k::ligature_node => {
                 let l = self.sub(self.hh(p + 1).rh())?;
                 Ok(self.big(p, k::small_node_size, false, vec![(1, false, l)]))
