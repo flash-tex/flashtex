@@ -352,6 +352,7 @@ impl Globals {
                         match self.conv_jump(&mut c, i) {
                             Ok(to) => {
                                 c.jumped = Some((pages, to));
+                                self.typed_out();
                                 if on() {
                                     eprintln!(
                                         "[conv] jumped at page {pages} to page {to} ({:.2} ms)",
