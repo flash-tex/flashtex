@@ -628,7 +628,6 @@ pub struct Report {
 /// back. Without it a key typed during that pass had no page to go on from.
 struct Aside {
     branch: flashtex_engine::arena::Branch,
-    tables: crate::dlsource::Tables,
     s0: Option<S0>,
     pages: Vec<PageCk>,
     /// Its log, which `Resident::guard_out` leaves out.
@@ -2037,7 +2036,6 @@ impl Engine {
             let restored = match start {
                 Start::Format => {
                     let p = self.point.as_ref().expect("checked");
-                    let tables = g.host.dl.tables();
                     let back = if keep {
                         g.restore_branch(p.id).map(Some)
                     } else {
@@ -2046,7 +2044,6 @@ impl Engine {
                     back.map(|branch| {
                         aside = branch.map(|branch| Aside {
                             branch,
-                            tables,
                             logs: logs(&self.pages),
                             s0: self.s0.take(),
                             pages: std::mem::take(&mut self.pages),
@@ -2555,7 +2552,6 @@ impl Engine {
             match aside {
                 Some(a) if rep.cancelled => match g.arena.reattach(a.branch) {
                     Ok(()) => {
-                        g.host.dl.set_tables(a.tables);
                         (self.s0, self.pages) = (a.s0, a.pages);
                         r.guard
                             .extend(a.logs.into_iter().map(|(p, d)| (p, Some(d))));
