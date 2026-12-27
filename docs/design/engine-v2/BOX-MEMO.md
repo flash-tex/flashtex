@@ -3141,9 +3141,11 @@ Every key holds the main version. An entry holds the whole version and `font_ptr
 Two states with one main version agree on whether a number is a stretched font's: a font made at a number
 whose first font was of the other sort changes the main version too. A font's limits, step and `autoexpand`
 decide how a paragraph breaks even where no line stretches, so `\pdffontexpand` names them in the main
-version (`flashtex_bm_font_limits`).
+version (`flashtex_bm_font_limits`). That is all it does to a font: the fresh version it also made, at each
+run, kept every picture after a font loaded behind the edit from ever being put back.
 
-Test: `a_font_stretched_elsewhere_does_not_miss` (tests/boxmemo.rs).
+Tests: `a_font_stretched_elsewhere_does_not_miss`, `a_fonts_limits_given_again_are_no_change`
+(tests/boxmemo.rs).
 
 ## 30. A box left in a register keeps its lines (2026-12-27)
 

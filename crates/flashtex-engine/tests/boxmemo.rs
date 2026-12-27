@@ -4856,6 +4856,27 @@ fn a_font_stretched_elsewhere_does_not_miss() {
 }
 
 #[test]
+fn a_fonts_limits_given_again_are_no_change() {
+    // (§29; microtype gives them at every font it sets up) the same limits
+    // again change nothing; another font's are a change
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "limits-again",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\scrollmode\n\
+         \\font\\f=cmr10 \\f \\def\\limits{\\pdffontexpand\\f 30 30 1 autoexpand }\\limits\n\
+         \\def\\measure{\\begingroup\\setbox0\\hbox{Aword}\\global\\dimen1=\\wd0 \\endgroup}\n\
+         \\def\\show{\\measure\\message{[\\the\\dimen1]}}\n\
+         \\show\\limits\\show\\limits\\show\n\
+         \\font\\g=cmr10 at 9pt \\pdffontexpand\\g 20 20 1 autoexpand \\show\\show\\end\n",
+        &[("cmr10.tfm", tfm)],
+    );
+    assert_eq!(stat(&s, "hits"), 3, "{s}");
+}
+
+#[test]
 fn a_table_whose_cells_assign_a_million_times_is_replayed() {
     // (§31) each cell's group takes its assignments back; what they leave
     // is a counter, a macro and a macro let to another. The whole log is

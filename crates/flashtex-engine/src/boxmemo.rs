@@ -5423,12 +5423,6 @@ impl Globals {
 
     #[cold]
     #[inline(never)]
-    pub fn flashtex_bm_font_changed(&mut self) {
-        self.bm_font_version = fresh_version();
-    }
-
-    #[cold]
-    #[inline(never)]
     pub fn flashtex_bm_hyph_changed(&mut self) {
         self.bm_hyph_version = fresh_version();
     }

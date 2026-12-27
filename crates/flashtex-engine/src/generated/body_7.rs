@@ -6893,14 +6893,8 @@ impl Globals {
                 }
             }
             pdf_font_expand_code => {
-                // §1529
-                {
-                    if self.bm_on {
-                        self.flashtex_bm_font_changed();
-                    }
-                    // §1536
-                    self.read_expand_font();
-                }
+                // §1536
+                self.read_expand_font();
             }
             pdf_include_chars_code => {
                 // §1589
