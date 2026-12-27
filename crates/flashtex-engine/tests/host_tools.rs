@@ -764,6 +764,92 @@ fn deferred_passes_run_after_tools_that_change_nothing() {
     }
 }
 
+/// A key's compile that ends while a tool still runs for the compile before
+/// it: when the tool changed its output, the host's follow-up compile and
+/// `settled` carry the newest compile's id. Before, both had the older id and
+/// the newest compile was never `settled` (the app's export waited for it
+/// until it gave up). The typed letter is in the source once.
+#[cfg(unix)]
+#[test]
+fn a_tools_follow_up_answers_the_newest_compile() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let Some(real) = tex_bin().map(|b| b.canonicalize().unwrap()) else {
+        common::no_texlive();
+        return;
+    };
+    // a TeX Live of links whose bibtex waits for the file `go`
+    let (d, tree) = (scratch("newest"), scratch("newest-tl"));
+    let bin = tree.join("bin").join(real.file_name().unwrap());
+    std::fs::create_dir_all(&bin).unwrap();
+    let link = |from: &Path, to: &Path, but: &str| {
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            if e.file_name() != but {
+                symlink(e.path(), to.join(e.file_name())).unwrap();
+            }
+        }
+    };
+    link(real.parent().unwrap().parent().unwrap(), &tree, "bin");
+    link(&real, &bin, "bibtex");
+    let go = d.join("go");
+    let slow = format!(
+        "#!/bin/sh\nn=0\nwhile [ ! -f '{}' ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done\n\
+         exec '{}' \"$@\"\n",
+        go.display(),
+        real.join("bibtex").display()
+    );
+    std::fs::write(bin.join("bibtex"), slow).unwrap();
+    std::fs::set_permissions(bin.join("bibtex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let host = start_host_env(
+        "newest",
+        &[],
+        &[
+            ("FLASHTEX_BIBTEX", "external"),
+            ("FLASHTEX_TEXLIVE_BIN", bin.to_str().unwrap()),
+        ],
+    );
+    std::fs::write(d.join("main.tex"), BIB_DOC).unwrap();
+    std::fs::write(d.join("refs.bib"), BIB).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    c.compile(&req(1, &d, "auto")).unwrap();
+    let mut text = BIB_DOC.to_string();
+    let edit = Edit {
+        path: "main.tex".into(),
+        offset: text.find("followed").unwrap() as u64,
+        delete: 0,
+        insert: "q".into(),
+    };
+    apply(&mut text, &edit);
+    let mut typed = req(2, &d, "auto");
+    typed.edits = vec![edit];
+    // (a `settled` for 1 after 2 ended is the fault)
+    let (mut ended, mut follow_ups) = (false, vec![]);
+    loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Tool(t) if t.str_field("event") == Some("run") && !ended => {
+                c.compile(&typed).unwrap();
+            }
+            Event::Done(j) if j.str_field("cause") == Some("tools") => {
+                follow_ups.push(j.int_field("id"));
+            }
+            Event::Done(j) if j.int_field("id") == Some(2) => {
+                ended = true;
+                std::fs::write(&go, "").unwrap();
+            }
+            Event::Tool(t) if t.str_field("event") == Some("settled") => {
+                assert_eq!(t.int_field("id"), Some(2), "{t}");
+                break;
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    }
+    assert!(!follow_ups.is_empty(), "bibtex's output was not taken up");
+    assert!(follow_ups.iter().all(|i| *i == Some(2)), "{follow_ups:?}");
+    assert_eq!(std::fs::read_to_string(d.join("main.tex")).unwrap(), text);
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&tree);
+}
+
 /// A tool that runs out of time is killed, reported (`status: timeout`),
 /// and its output is not used; the cycle still settles.
 #[test]
