@@ -2128,8 +2128,12 @@ impl<'a> Writer<'a> {
                     }
                     c.extend_from_slice(b"Do Q\n");
                 }
-                Item::Unsupported(k) => {
-                    let Some(Some(raw)) = sup.raw.get(*k as usize) else {
+                Item::Unsupported(_) | Item::Shading { .. } => {
+                    let raw = match it {
+                        Item::Unsupported(k) => sup.raw.get(*k as usize).and_then(Option::as_ref),
+                        _ => sup.item_ops.get(&idx),
+                    };
+                    let Some(raw) = raw else {
                         continue;
                     };
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
@@ -2139,6 +2143,12 @@ impl<'a> Writer<'a> {
                         c.extend_from_slice(b"q ");
                         write_matrix(&mut c, &off(raw.ctm));
                         c.extend_from_slice(b" cm\n");
+                        if let (Item::Shading { .. }, Some(m)) = (it, marks.as_deref_mut()) {
+                            let ops = super::viewer::operators(&raw.ops);
+                            if let Some((at, _)) = ops.into_iter().find(|o| o.1 == b"sh") {
+                                m.push(Mark::place(c.len() + at, idx));
+                            }
+                        }
                         c.extend_from_slice(&raw.ops);
                         c.extend_from_slice(b"\nQ\n");
                     } else {
@@ -5089,7 +5099,7 @@ fn dpx_form_content(
 /// (a painting operator after `W` or `W*` is a path and its clip, or a
 /// clip alone for `n`; `n` alone none). None unless the items are
 /// exactly those the bytes paint, so that a special that draws otherwise
-/// keeps the builder's positions. `clip`: a `W` or `W*` of an earlier
+/// keeps the builder's positions. Each shading's `sh` likewise, by itself. `clip`: a `W` or `W*` of an earlier
 /// special not yet followed by its painting operator.
 fn special_marks(
     bytes: &[u8],
@@ -5099,12 +5109,13 @@ fn special_marks(
     clip: &mut bool,
     marks: &mut Vec<Mark>,
 ) {
-    // the items, each Path, Clip, Image or Form
-    let want: Vec<(usize, u8)> = range
+    // the items, each Path, Clip, Image or Form, and the Shadings
+    let mut want: Vec<(usize, u8)> = range
         .filter_map(|i| match items.get(i)? {
             Item::Path(_) => Some((i, b'p')),
             Item::Clip(_) => Some((i, b'c')),
             Item::Image { .. } | Item::Form { .. } => Some((i, b'x')),
+            Item::Shading { .. } => Some((i, b's')),
             _ => None,
         })
         .collect();
@@ -5114,6 +5125,7 @@ fn special_marks(
         match op {
             b"W" | b"W*" => *clip = true,
             b"Do" => got.push((at, b'x')),
+            b"sh" => got.push((at, b's')),
             b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" | b"n" => {
                 if op != b"n" {
                     got.push((at, b'p'));
@@ -5125,11 +5137,16 @@ fn special_marks(
             _ => {}
         }
     }
+    let count = |v: &[(usize, u8)]| v.iter().filter(|x| x.1 == b's').count();
+    if count(&got) != count(&want) {
+        got.retain(|x| x.1 != b's');
+        want.retain(|x| x.1 != b's');
+    }
     if got.len() != want.len() || got.iter().zip(&want).any(|(g, w)| g.1 != w.1) {
         return;
     }
     for ((at, k), (i, _)) in got.into_iter().zip(want) {
-        marks.push(if k == b'x' {
+        marks.push(if k == b'x' || k == b's' {
             Mark::place(base + at, i)
         } else {
             Mark::paint(base + at, i)
@@ -5381,7 +5398,8 @@ fn code_width(r: &FontRes, code: u16, agl: &dyn Fn() -> Arc<Agl>) -> Fx {
 /// matrices the PDF's numbers make, and a stroked glyph's LINE_STATE
 /// width the PDF's `w`; each rule's RULE_GEOMETRY and rectangle, and a
 /// rule under a transformation (a path) as the PDF's `re` or line under
-/// its CTM; an image's or form's matrix the CTM of its `Do`. What the PDF
+/// its CTM; an image's, form's or shading's matrix the CTM it is drawn
+/// under. What the PDF
 /// does not draw from this stream keeps the builder's position
 /// ([`rule_geometry`] for a rule).
 pub fn place(page: &mut Page, seen: &Seen) {
@@ -5536,7 +5554,7 @@ pub fn place(page: &mut Page, seen: &Seen) {
                     h: clamp((hx - b).to_sp()) - top,
                 });
             }
-            Item::Image { id, .. } | Item::Form { id, .. } => {
+            Item::Image { .. } | Item::Form { .. } | Item::Shading { .. } => {
                 // the CTM the PDF draws it with
                 while placed.next_if(|g| g.item < idx).is_some() {}
                 let Some(s) = placed.next_if(|g| g.item == idx) else {
@@ -5545,8 +5563,10 @@ pub fn place(page: &mut Page, seen: &Seen) {
                 };
                 let matrix = ctm_index(page, &mut ctms, s.ctm);
                 items.push(match it {
-                    Item::Image { .. } => Item::Image { id, matrix },
-                    _ => Item::Form { id, matrix },
+                    Item::Image { id, .. } => Item::Image { id, matrix },
+                    Item::Form { id, .. } => Item::Form { id, matrix },
+                    Item::Shading { dict, .. } => Item::Shading { matrix, dict },
+                    other => other,
                 });
             }
             Item::Path(n) => {

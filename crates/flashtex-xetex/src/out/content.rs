@@ -2,14 +2,15 @@
 //! `pdf:literal`, `pdf:content`), read as a PDF viewer reads them into
 //! display-list items: the graphics state (`q`, `Q`, `cm`, line state,
 //! colours, constant alpha through `gs`), paths and their painting and
-//! clipping. What the display list cannot express (shadings, patterns,
-//! inline images, text shown by the operators, other `ExtGState` keys,
+//! clipping, and the shadings it carries (spec §4.8). What the display
+//! list cannot express (other shadings, patterns, inline images, text
+//! shown by the operators, other `ExtGState` keys,
 //! XObjects not made by the specials) is an UNSUPPORTED item whose
 //! operators the PDF writer copies ([`super::doc::Raw`]).
 
 use super::doc::{Col, Raw};
 use super::page::{Builder, Metrics};
-use super::pdfobj::{is_delim, is_white, Dict, Obj, Parser};
+use super::pdfobj::{is_delim, is_white, Dict, Obj, Parser, Writer};
 use super::special::scan_specials;
 use flashtex_display_list::page::{paint, Item, Path, Seg, StreamKind};
 use flashtex_engine::displaylist::fixed::{Fx, Mat};
@@ -318,7 +319,29 @@ impl<M: Metrics> Builder<'_, M> {
                     true,
                 );
             }
-            b"sh" => self.raw("a shading (sh)", text, true),
+            b"sh" => match self.carried_shading(a.last()) {
+                Some(dict) => {
+                    // The PDF paints the clip with the shading, in the space
+                    // of the CTM; the reader draws the dictionary itself
+                    // (spec §4.8), as from pdfTeX's `sh`.
+                    // It paints under the fill alpha (`ca`), told first.
+                    let ctm = self.cur_ref().gs.ctm.to_f64();
+                    let s = self.cur();
+                    s.sync_alpha(false);
+                    let matrix = s.matrix(ctm);
+                    let at = s.dl.items.len();
+                    s.sup.item_ops.insert(
+                        at,
+                        Raw {
+                            ops: text.to_vec(),
+                            ctm,
+                            paints: true,
+                        },
+                    );
+                    s.push(Item::Shading { matrix, dict });
+                }
+                None => self.raw("a shading (sh)", text, true),
+            },
             b"BMC" | b"BDC" | b"EMC" | b"MP" | b"DP" | b"ri" | b"i" | b"d0" | b"d1" | b"BX"
             | b"EX" => {}
             b"Tr" => {
@@ -389,6 +412,49 @@ impl<M: Metrics> Builder<'_, M> {
             let k = s.dl.paths.len() as u32 - 1;
             s.push(Item::Clip(k));
         }
+    }
+
+    /// Shading `/name` of the stream's resources as the display list
+    /// carries it ([`flashtex_engine::displaylist::carried_shading`]), its
+    /// `@name` references put in place; `None` for one it does not carry.
+    fn carried_shading(&self, name: Option<&Obj>) -> Option<Vec<u8>> {
+        let name = name?.as_name()?;
+        let res = &self.cur_ref().sup.resources;
+        let shadings = self.doc.deref(res.get(b"Shading")?);
+        let sh = self.doc.deref(shadings.as_dict()?.get(name)?);
+        let sh = self.direct(sh, 0)?;
+        // (as the inside of a resources dictionary)
+        let mut text = b"/Shading <</S ".to_vec();
+        Writer {
+            named: &mut |_| None,
+        }
+        .write(&sh, &mut text);
+        text.extend_from_slice(b">>");
+        flashtex_engine::displaylist::carried_shading(&text, b"S")
+    }
+
+    /// `o` with every `@name` reference replaced by the object it names;
+    /// `None` when something stays indirect (an `n g R`, a stream).
+    fn direct(&self, o: &Obj, depth: usize) -> Option<Obj> {
+        if depth > 16 {
+            return None;
+        }
+        Some(match self.doc.deref(o) {
+            Obj::Named(_) | Obj::Ref(..) => return None,
+            Obj::Array(a) => Obj::Array(
+                a.iter()
+                    .map(|e| self.direct(e, depth + 1))
+                    .collect::<Option<_>>()?,
+            ),
+            Obj::Dict(d) => {
+                let mut out = d.clone();
+                for (_, v) in out.0.iter_mut() {
+                    *v = self.direct(v, depth + 1)?;
+                }
+                Obj::Dict(out)
+            }
+            x => x.clone(),
+        })
     }
 
     /// The `/ExtGState` resources the current stream is still to get: a
@@ -801,5 +867,125 @@ mod tests {
         );
         let group = |k: usize| doc.forms[k].dl.flags & flags::GROUP != 0;
         assert!(!group(0) && group(1));
+    }
+
+    /// The page of specials `list` at magnification `mag`.
+    fn page_of(doc: &mut Doc, mag: i32, list: &[&str]) -> super::super::doc::Built {
+        let body: Vec<u8> = list.iter().flat_map(|s| special(s)).collect();
+        Builder::page(doc, &NoTfm, mag, 1, &page_bytes(&body)).unwrap()
+    }
+
+    const PGF_SHADING: &str =
+        "pdf:obj @pgfsh1 << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 10 0] \
+         /Domain [0 1] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> \
+         /Extend [true true] >>";
+
+    /// pgf's shadings through the dvipdfmx driver: a shading of the
+    /// stream's resources (an `@name` object, its function inline) is a
+    /// SHADING item with the dictionary written out, as pdfTeX's `sh` is;
+    /// the PDF writer keeps the `sh` it read.
+    #[test]
+    fn a_carried_shading_is_a_shading_item() {
+        let mut doc = Doc::new();
+        let built = page_of(
+            &mut doc,
+            1000,
+            &[
+                PGF_SHADING,
+                "pdf:put @resources << /Shading << /pgfsh1 @pgfsh1 /pgfsh2 << /ShadingType 1 >> >> \
+                 /ExtGState << /half << /ca 0.5 >> >> >>",
+                "pdf:code q 2 0 0 2 0 0 cm /half gs /pgfsh1 sh Q",
+                "pdf:code /pgfsh2 sh",
+            ],
+        );
+        let items = &built.dl.items;
+        let sh: Vec<usize> = (0..items.len())
+            .filter(|&k| matches!(items[k], Item::Shading { .. }))
+            .collect();
+        assert_eq!(sh.len(), 1, "{items:?}");
+        let Item::Shading { matrix, dict } = &items[sh[0]] else {
+            unreachable!()
+        };
+        let d = String::from_utf8_lossy(dict);
+        assert!(
+            d.starts_with("<</ShadingType 2/ColorSpace /DeviceRGB"),
+            "{d}"
+        );
+        assert!(d.contains("/Function <</FunctionType 2"), "{d}");
+        assert_eq!(built.dl.matrix(*matrix), [2.0, 0.0, 0.0, 2.0, 72.0, 720.0]);
+        assert_eq!(items[sh[0] - 1], Item::FillAlpha(0.5));
+        assert_eq!(built.sup.item_ops[&sh[0]].ops, b"/pgfsh1 sh");
+        // a type 1 (function-based) shading is not carried
+        assert_eq!(built.dl.unsupported, vec!["a shading (sh)".to_string()]);
+    }
+
+    /// The display list draws a shading under the CTM the PDF has at its
+    /// `sh`, whose translations xdvipdfmx writes with three decimals.
+    #[test]
+    fn a_shading_is_drawn_where_the_pdf_draws_it() {
+        for mag in [1000, 1200] {
+            let mut doc = Doc::new();
+            // (right 100000 sp: 1.52016... bp)
+            let mut body = vec![146, 0, 1, 0x86, 0xA0];
+            for s in [
+                PGF_SHADING,
+                "pdf:put @resources << /Shading << /pgfsh1 @pgfsh1 >> >>",
+                "pdf:bcontent",
+                "pdf:code q /pgfsh1 sh Q",
+                "pdf:econtent",
+            ] {
+                body.extend(special(s));
+            }
+            let built = Builder::page(&mut doc, &NoTfm, mag, 1, &page_bytes(&body)).unwrap();
+            let x = |p: &flashtex_display_list::page::Page| {
+                let sh = p.items.iter().find_map(|i| match i {
+                    Item::Shading { matrix, .. } => Some(p.matrix(*matrix)[4]),
+                    _ => None,
+                });
+                sh.unwrap()
+            };
+            let mut page = built.dl.clone();
+            place(&mut page, &geometry(&doc, &built));
+            let exact = 100_000.0 / 65536.0 * 72.0 / 72.27 * f64::from(mag) / 1000.0 + 72.0;
+            assert!((x(&built.dl) - exact).abs() < 1e-6, "{mag}");
+            if mag == 1000 {
+                assert_eq!(x(&page), 73.52);
+            } else {
+                assert!((x(&page) - exact).abs() < 1e-3, "{mag}");
+            }
+        }
+    }
+
+    /// A page background puts items in before the shading's: its `sh` moves
+    /// with it, so the PDF (away from `\mag` 1000, where the writer does
+    /// not copy the special's bytes) still paints it.
+    #[test]
+    fn a_page_background_keeps_the_shading_in_the_pdf() {
+        let mut doc = Doc::new();
+        let built = page_of(
+            &mut doc,
+            2000,
+            &[
+                "background rgb 1 1 0",
+                PGF_SHADING,
+                "pdf:put @resources << /Shading << /pgfsh1 @pgfsh1 >> >>",
+                "pdf:code q 0 0 10 10 re W n /pgfsh1 sh Q",
+            ],
+        );
+        assert!(built.sup.background.is_some());
+        let k = *built.sup.item_ops.keys().next().unwrap();
+        assert!(
+            matches!(built.dl.items[k], Item::Shading { .. }),
+            "{:?}",
+            built.dl.items
+        );
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = super::super::pdf::Options {
+            producer: String::new(),
+            date: None,
+            compress: false,
+        };
+        let pdf = super::super::pdf::write(&doc, &opts).unwrap().0;
+        assert!(pdf.windows(10).any(|w| w == b"/pgfsh1 sh"));
     }
 }

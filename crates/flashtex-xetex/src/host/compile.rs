@@ -264,6 +264,8 @@ impl Job {
 #[derive(Clone, Debug, Default)]
 pub struct Accept {
     pub color_spaces: bool,
+    /// `shading` (spec §4.8): SHADING items; without it each is UNSUPPORTED.
+    pub shading: bool,
     /// `alpha` (spec §11.3): FILL_ALPHA and STROKE_ALPHA alone, for a
     /// reader that takes no other part of `color-spaces` (the app).
     pub alpha: bool,
@@ -1046,6 +1048,22 @@ fn forward(
 /// `body` without the 3.3 items the client did not accept, or `None` when
 /// it has none.
 fn adapt(
+    body: &[u8],
+    sk: StreamKind,
+    accept: &Accept,
+    fonts: &HashMap<u16, [u8; 32]>,
+    images: &HashMap<u32, [u8; 32]>,
+) -> Option<Vec<u8>> {
+    if !accept.shading {
+        if let Some(b) = flashtex_display_list::page::without_shadings(sk, body) {
+            return Some(adapt_items(&b, sk, accept, fonts, images).unwrap_or(b));
+        }
+    }
+    adapt_items(body, sk, accept, fonts, images)
+}
+
+/// [`adapt`] for the items of `color-spaces`, `alpha` and `line-state`.
+fn adapt_items(
     body: &[u8],
     sk: StreamKind,
     accept: &Accept,
