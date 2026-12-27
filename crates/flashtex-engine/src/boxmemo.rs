@@ -34,7 +34,6 @@
 use crate::generated::consts as k;
 use crate::generated::Globals;
 use std::cell::RefCell;
-use std::collections::hash_map::Entry as Slot;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const BOX_BASE: i32 = k::box_base;
@@ -5523,12 +5522,12 @@ impl Globals {
             // Its meaning is kept when the call first assigns `src`
             // (`bm_note_cs_write`). Assigned already, and back since (an
             // `\endgroup`): now, before it is assigned again.
-            let known = self.bm_with_rec(|r| match r.sources.entry(src) {
-                Slot::Occupied(_) => true,
-                Slot::Vacant(v) => {
-                    v.insert(None);
-                    first
+            let known = self.bm_with_rec(|r| {
+                let known = r.sources.contains_key(&src);
+                if !known {
+                    r.sources.insert(src, None);
                 }
+                known || first
             });
             if known == Some(false) {
                 self.bm_keep_source(src);
