@@ -4539,6 +4539,77 @@ fn blocks_replay_the_calls_in_them_while_they_are_recorded() {
 }
 
 #[test]
+fn blocks_around_one_that_reads_the_page_are_for_that_page() {
+    // the outer block reads nothing of the page itself. While `\m` is 1 it
+    // is given up before the inner one (`\message`), which is recorded by
+    // itself; then the outer one is recorded, the inner one replayed in it;
+    // and then the page is another line down. The inner one shows
+    // `\pagetotal`, or asks for room as needspace.sty does
+    for (tag, inner) in [
+        ("total", "\\hbox{\\vrule width\\pagetotal height1pt}"),
+        (
+            "needspace",
+            "\\dimen3=\\pagegoal \\advance\\dimen3-\\pagetotal \\hbox{\\vrule width\\dimen3 height1pt}\\ifdim\\dimen3<152pt \\vskip9pt \\fi",
+        ),
+    ] {
+        let s = check_block(
+            &format!("block-inner-page-{tag}"),
+            &format!(
+                "\\begin{{thm}}\\ifnum\\m=1 \\message{{o}}\\fi\\w\\par\n\
+                 \\begin{{inn}}\\w\\par{inner}\\par\n\\end{{inn}}\n\\w\\par\n\\end{{thm}}\n"
+            ),
+            "\\vsize=200pt \\countdef\\m=6 \\def\\inn{\\par}\\def\\endinn{\\par}\\def\\pg#1{#1\\block\\vfill\\penalty-10000 }",
+            "\\m=1 \\pg{\\w\\par}\\pg{\\w\\par}\\pg{\\w\\par}\\pg{\\w\\par}\\pg{\\w\\par}\
+             \\m=0 \\pg{\\w\\par}\\pg{\\w\\par}\\pg{\\w\\par}\\pg{\\w\\par}\\pg{\\w\\par}\
+             \\pg{\\w\\par\\w\\par}\\pg{\\w\\par\\w\\par}\\pg{\\w\\par\\w\\par\\w\\par}\\pg{\\w\\par}\n",
+        );
+        assert!(stat(&s, "nested_hits") >= 1, "{tag}: {s}");
+        assert!(
+            stat(&s, "hits") > stat(&s, "nested_hits"),
+            "{tag}: {s}"
+        );
+    }
+}
+
+#[test]
+fn blocks_that_read_the_page_are_for_its_maximum_depth() {
+    // two pages with the same sums, begun with another \maxdepth: a deep
+    // box moves \pagetotal by another amount
+    let s = check_block(
+        "block-page-depth",
+        "\\begin{thm}\\w\\par\\hbox{\\vrule height4pt depth6pt width1pt}\\dimen3=\\pagetotal \\hbox{\\vrule width\\dimen3 height1pt}\\par\n\\end{thm}\n",
+        "\\vsize=200pt \\def\\pg#1{\\maxdepth=#1\\w\\par\\maxdepth=2pt \\block\\vfill\\penalty-10000 }",
+        "\\pg{2pt}\\pg{2pt}\\pg{2pt}\\pg{2pt}\\pg{9pt}\\pg{9pt}\\pg{2pt}\n",
+    );
+    assert!(stat(&s, "hits") >= 1, "{s}");
+}
+
+#[test]
+fn blocks_with_a_destination_keep_its_rectangle_and_its_name() {
+    // `fitr`'s rectangle: a replayed block's is the first of its name
+    // shipped out, the page of the recorded ones thrown away
+    let pdf = "\\vsize=300pt \\pdfoutput=1 \\pdfcompresslevel=0 \\pdfobjcompresslevel=0 \\countdef\\m=6 \
+               \\output={\\showbox255 \\ifnum\\m=1 \\global\\setbox1\\box255 \\else\\shipout\\box255 \\fi}";
+    let s = check_block(
+        "block-fitr",
+        "\\begin{thm}\\pdfdest name{a} fitr width 11pt height 12pt depth 13pt\\w\\par\n\\end{thm}\n",
+        pdf,
+        "\\m=1 \\w\\par\\block\\w\\par\\block\\w\\par\\block\\vfill\\penalty-10000 \\m=0 \\w\\par\\block\\w\\par\\vfill\\penalty-10000 \n",
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+    // a name a page has placed: `\pdfdest` complains where it is read and
+    // leaves nothing, so what was recorded before that page is another call
+    let s = check_block(
+        "block-dest-twice",
+        "\\begin{thm}\\w\\pdfdest name{a} fit\\w\\par\n\\end{thm}\n",
+        pdf,
+        "\\m=1 \\w\\par\\block\\w\\par\\block\\w\\par\\block\\vfill\\penalty-10000 \\m=0 \\w\\par\\block\\vfill\\penalty-10000 \
+         \\w\\par\\block\\w\\par\\block\\vfill\\penalty-10000 \n",
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
 fn blocks_copy_a_foreign_boxs_list_and_take_back_a_skip() {
     // LaTeX's `\\strut` (`\\unhcopy` of a box made elsewhere, in another
     // file: its nodes keep that file's SyncTeX tag) and `\\unskip` of the
