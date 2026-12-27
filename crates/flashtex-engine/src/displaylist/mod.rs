@@ -1878,10 +1878,22 @@ const FONT_MEMO_MAX: usize = 4096;
 /// [`CompileScope::font_changed`] says so, and the compile runs from the
 /// format.
 pub fn compile_scope() -> CompileScope {
-    let none = CompileScope { changed: None };
     if !enabled() {
-        return none;
+        return CompileScope {
+            on: false,
+            changed: None,
+        };
     }
+    CompileScope {
+        on: true,
+        changed: vouch_for_fonts(),
+    }
+}
+
+/// [`compile_scope`]'s work: a new compile, with the kept keys that hold in
+/// it, and why the pages shipped before hold a stale one. (No guard is made
+/// here: dropping one ends the compile it vouched for.)
+fn vouch_for_fonts() -> Option<String> {
     let Some((mut memo, mut type3, mut type3_encs)) = with(|st| {
         st.compile += 1;
         (
@@ -1890,7 +1902,7 @@ pub fn compile_scope() -> CompileScope {
             std::mem::take(&mut st.type3_encs),
         )
     }) else {
-        return none;
+        return None;
     };
     if memo.len() > FONT_MEMO_MAX {
         memo.clear();
@@ -1978,11 +1990,13 @@ pub fn compile_scope() -> CompileScope {
         st.type3_files = type3;
         st.type3_encs = type3_encs;
     });
-    CompileScope { changed }
+    changed
 }
 
 /// [`compile_scope`]'s guard: the compile's end.
 pub struct CompileScope {
+    /// The writer is on: the drop ends the compile.
+    on: bool,
     changed: Option<String>,
 }
 
@@ -1996,7 +2010,7 @@ impl CompileScope {
 
 impl Drop for CompileScope {
     fn drop(&mut self) {
-        if enabled() {
+        if self.on {
             with(|st| st.compile += 1);
         }
     }
@@ -5292,6 +5306,36 @@ mod tests {
             assert_eq!(k, kind::PAGE);
             assert_eq!(Page::decode(StreamKind::Page, &body).unwrap().flags, want);
         }
+    }
+
+    /// `compile_scope`: a font key kept from before holds until the compile
+    /// ends, so that every page of it does not look its font files up again.
+    /// (`ENABLED`, which the whole process shares, stays off.)
+    #[test]
+    fn a_kept_font_key_holds_until_the_compile_ends() {
+        DL.with(|d| *d.borrow_mut() = Some(Box::new(State::new())));
+        with(|st| {
+            let m = FontMemo {
+                key: [7; 32],
+                file: None,
+                sha: [0; 32],
+                enc: None,
+                compile: st.compile,
+            };
+            st.font_memo.insert(vec![1], m);
+        });
+        let holds = || with(|st| st.font_memo[&vec![1u8]].compile == st.compile).unwrap();
+        for _ in 0..2 {
+            let scope = CompileScope {
+                on: true,
+                changed: vouch_for_fonts(),
+            };
+            assert!(scope.font_changed().is_none());
+            assert!(holds(), "in the compile");
+            drop(scope);
+            assert!(!holds(), "after it");
+        }
+        DL.with(|d| *d.borrow_mut() = None);
     }
 
     /// `move_lines`: spans after an edit move with their lines, spans of
