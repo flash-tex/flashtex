@@ -4478,7 +4478,13 @@ fn reread_same(
             .iter()
             .any(|r| r.closed_at.is_none() && system::out_key(&r.path) == k);
     }
-    let Some(seen) = f.seen else {
+    // (read before the old run opened it for output -- LaTeX's
+    // `filecontents[overwrite]` looks for the file it is about to write --
+    // it held what the run before had left: the journal's own hash, never
+    // that of a file with an edit, which has none)
+    let first =
+        || Some(f.hash).filter(|h| *h != [0, 0] && f.content.is_some() && f.stamp.is_none());
+    let Some(seen) = f.seen.or_else(first) else {
         return false;
     };
     *now.entry(k)
