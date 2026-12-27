@@ -89,17 +89,20 @@ enum EditorDiagnostics {
         /// the compiler's own note, nil when it gave none.
         var recoveryLine: String? { EditorDiagnostics.recoveryLine(recovery: recovery) }
 
+        /// The message as the editor shows and speaks it.
+        var shownMessage: String { EngineV3DiagPresent.plainQuotes(message) }
+
         /// Tooltip text: message, then the recovery line, the explanation
         /// line and the carried-over line when present.
         var toolTip: String {
-            message + (recoveryLine.map { "\n↳ " + $0 } ?? "") + (explanation.map { "\n↳ " + $0 } ?? "")
+            shownMessage + (recoveryLine.map { "\n↳ " + $0 } ?? "") + (explanation.map { "\n↳ " + $0 } ?? "")
                 + (carried.map { "\n↳ " + $0.line } ?? "")
         }
 
         /// "Error: message — recovery: … — explanation — kept from revision N…"
         /// as the accessibility layer speaks it.
         var spokenDescription: String {
-            (severity == .error ? "Error: " : "Warning: ") + message
+            (severity == .error ? "Error: " : "Warning: ") + shownMessage
                 + (recoveryLine.map { " — " + $0 } ?? "") + (explanation.map { " — " + $0 } ?? "")
                 + (carried.map { " — " + $0.line } ?? "")
         }
@@ -1222,9 +1225,9 @@ extension EditorDiagnostics {
         let word = popoverSeverityWord(for: mark)
         let head: String
         if let ordinal, let total {
-            head = "\(word) \(ordinal) of \(total): \(mark.message)"
+            head = "\(word) \(ordinal) of \(total): \(mark.shownMessage)"
         } else {
-            head = "\(word): \(mark.message)"
+            head = "\(word): \(mark.shownMessage)"
         }
         let label = head + (mark.recoveryLine.map { " — " + $0 } ?? "") + (mark.explanation.map { " — " + $0 } ?? "")
             + (mark.carried.map { " — " + $0.line } ?? "")

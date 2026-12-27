@@ -130,7 +130,7 @@ enum PreviewCompileEnd {
         guard !session.compiling else { return nil }
         let note = session.statusNote
         if note == EngineV3Session.userStoppedNote { return "The compile was stopped. Press \u{2318}B to compile again." }
-        if note.hasPrefix("stopped · ") { return session.firstError ?? note }
+        if note.hasPrefix("stopped · ") { return EngineV3DiagPresent.plainQuotes(session.firstError ?? note) }
         guard note.hasPrefix("error: ") else { return nil } // "error: <code> <message>"
         let message = note.split(separator: " ", maxSplits: 2).dropFirst(2).first ?? ""
         return "The compile did not start" + (message.isEmpty ? "." : ": \(message)")
@@ -991,6 +991,7 @@ final class EngineV3PagesView: NSView {
 
     private func scroll(dx: CGFloat, dy: CGFloat) {
         guard let scroll = enclosingScrollView else { return }
+        session?.forgetLastPlace()
         let clip = scroll.contentView
         clip.scroll(to: CGPoint(x: min(max(0, clip.bounds.minX + dx), max(0, bounds.width - clip.bounds.width)),
                                 y: min(max(0, clip.bounds.minY + dy), max(0, bounds.height - clip.bounds.height))))

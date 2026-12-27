@@ -131,7 +131,7 @@ struct TeXpandSettingsSection: View {
         }
         .disabled(!settings.enabled)
         Section("How it expands") {
-            TextField("Starting character", text: leader)
+            TextField(text: leader) { Text("Starting character").font(.body) }
                 .font(.body.monospaced())
                 .help("The character that starts an abbreviation. One character, or empty for abbreviations triggered by Tab alone.")
             Picker("Fractions", selection: $settings.fractionTrigger) {

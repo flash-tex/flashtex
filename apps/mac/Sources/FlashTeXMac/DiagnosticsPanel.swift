@@ -212,11 +212,13 @@ extension EditorDiagnostics {
                                  status: RuntimeV1.Status, explanation: String? = nil,
                                  lines: Lines) -> DiagnosticRowAccessibility {
         let k = min(max(k, 0), group.count - 1)
-        let d = diagnostics[group.occurrences[k]]
+        var d = diagnostics[group.occurrences[k]]
+        let gap = isGap(d)
+        d.message = EngineV3DiagPresent.plainQuotes(d.message)
         let info = groupInfo(group, occurrence: k, in: diagnostics, lines: lines)
         let location = d.source == nil ? nil : occurrenceLocation(k, of: group, in: diagnostics, lines: lines)
         return DiagnosticRowAccessibility(d, index: index ?? group.first, total: total ?? diagnostics.count, status: status,
-                                         explanation: explanation, group: info, location: location, gap: isGap(d))
+                                         explanation: explanation, group: info, location: location, gap: gap)
     }
 }
 
@@ -346,7 +348,7 @@ extension ShellModel {
             currentDiagnosticID = id.key
         }
         let label = EditorDiagnostics.occurrenceLabel(k, of: group, in: result.diagnostics, lines: result.lines(over: problemTexts))
-        navigationNote = (group.count > 1 ? "\(label) — " : "") + group.message
+        navigationNote = (group.count > 1 ? "\(label) — " : "") + EngineV3DiagPresent.plainQuotes(group.message)
             + (navigationNote.map { " (" + $0 + ")" } ?? "")
     }
 
@@ -412,7 +414,7 @@ extension ShellModel {
         if k >= group.count { k = 0 }
         if k < 0 { k = group.count - 1 }
         goToOccurrence(k, of: group, panel: panel, in: engineV3Problems)
-        if group.count == 1 { navigationNote = "Only one place: " + (navigationNote ?? group.message) }
+        if group.count == 1 { navigationNote = "Only one place: " + (navigationNote ?? EngineV3DiagPresent.plainQuotes(group.message)) }
     }
 
     /// Return in the panel: the selected group's current occurrence.
@@ -713,7 +715,7 @@ struct DiagnosticRow: View {
                 // One line until selected: every unselected row has one
                 // height, so the table sizes thousands of rows without making
                 // them (ProblemsTable); the selected row shows it all.
-                Text(g.title).lineLimit(selected ? nil : 1)
+                Text(EngineV3DiagPresent.plainQuotes(g.title)).lineLimit(selected ? nil : 1)
                 Spacer(minLength: DS.Space.m)
                 // Row actions are JetBrains inline links, not bezelled push
                 // buttons (owner on #653: no glass/bezel controls).
@@ -788,11 +790,11 @@ struct DiagnosticRow: View {
                 VStack(alignment: .leading, spacing: DS.Space.xxs) {
                     if let notes = d.notes {
                         ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
-                            Text(note).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                            Text(EngineV3DiagPresent.plainQuotes(EditorDiagnostics.sentence(note))).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                         }
                     }
                     if let help = d.help?.message, !help.isEmpty {
-                        Text(EditorDiagnostics.sentence(help)).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                        Text(EngineV3DiagPresent.plainQuotes(EditorDiagnostics.sentence(help))).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                     }
                     if let recovery = d.recovery {
                         Text(EditorDiagnostics.sentence(recovery)).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
@@ -868,7 +870,7 @@ struct DiagnosticHelpFixSlot: View {
         if EditorDiagnostics.canApplyHelpReplacement(now, path: model.activePath, currentText: model.activeText,
                                                      compiledRevision: model.fixCompiledRevision, editorRevision: model.editorRevision) {
             InlineActionButton(title: "Fix…") { preview(in: model) }
-                .help(diagnostic.help?.message ?? "Preview a suggested fix")
+                .help(diagnostic.help.map { EngineV3DiagPresent.plainQuotes($0.message) } ?? "Preview a suggested fix")
         } else {
             MissingIncludeFixButton(diagnostic: diagnostic)
         }

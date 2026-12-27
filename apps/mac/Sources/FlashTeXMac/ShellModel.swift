@@ -58,6 +58,8 @@ final class ShellModel {
     /// Which open document is which, for the editor's undo history (EditorDocuments.swift).
     @ObservationIgnored var editorDocumentIDs = EditorDocumentIDs()
     @ObservationIgnored let editorLink = EditorLink() // EditorDocuments.swift
+    /// The files this window is opening or saving as, off the main thread (FileWork.swift).
+    @ObservationIgnored let fileWork = FileWork()
     /// Bumped by every document switch and every `openAndSwitch` request, so a
     /// slow open only switches if nothing navigated after it was requested.
     @ObservationIgnored var navigationToken = 0

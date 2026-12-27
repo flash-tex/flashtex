@@ -160,7 +160,7 @@ enum EditorIntelligence {
                           context: HoverContext = .init()) -> QuickInfo? {
         let hits = marks.filter { NSLocationInRange(utf16, $0.nsRange) }
         let diagnostics = hits.map { m in
-            QuickInfo.Diagnostic(severity: m.severity, message: m.message,
+            QuickInfo.Diagnostic(severity: m.severity, message: m.shownMessage,
                                  lines: [m.recovery, m.explanation, m.carried?.line].compactMap { $0 })
         }.sorted { $0.severity == .error && $1.severity != .error }
         let token = token(in: text, at: utf16, highlighter: highlighter)
