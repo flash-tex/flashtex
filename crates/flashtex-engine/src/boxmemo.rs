@@ -7892,7 +7892,7 @@ impl Globals {
                 k::immediate_code,
             ]
             .contains(&chr)
-                || (block && chr == k::pdf_dest_node)
+                || (chr == k::pdf_dest_node && self.bm_with_rec(|r| r.span.is_some()) == Some(true))
         } else if [
             k::stop,
             k::set_interaction,

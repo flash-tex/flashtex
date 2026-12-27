@@ -1565,6 +1565,23 @@ fn what_a_picture_writes_to_an_open_file_is_written_again() {
     assert_eq!(stat(&s, "hits"), 4, "{s}");
 }
 
+#[test]
+fn a_picture_with_a_link_target_is_replayed_until_a_page_has_the_name() {
+    // (a `\label` in a picture, with hyperref) once a page has placed the
+    // name, `\pdfdest` leaves nothing and warns
+    let pic = "\\begin{pic}\\pdfdest name{a} xyz\n\\vrule width3pt\n\\end{pic}\n";
+    let text = [
+        SPAN_PRELUDE,
+        "\\pdfoutput=1 \\pdfcompresslevel=0 \\pdfobjcompresslevel=0\n",
+        "\\setbox1\\vbox{\\one\\one\\one\\par}\\showbox1\n",
+        "\\setbox2\\vbox{\\pdfdest name{a} fit\\hbox{}}\\shipout\\box2\n",
+        "\\setbox1\\vbox{\\one\\one\\par}\\showbox1\\stop\n",
+    ]
+    .concat();
+    let s = check_files("span-dest", &[("p.tex", pic), ("t.tex", &text)], "pic");
+    assert_eq!(stat(&s, "hits"), 2, "{s}");
+}
+
 /// The calls below define `\reserved@a` before they read it, as LaTeX's
 /// `\@ifnextchar` and expl3's `\tl_set:Nn` do; between the calls the
 /// document gives it other meanings (BOX-MEMO.md §17).
