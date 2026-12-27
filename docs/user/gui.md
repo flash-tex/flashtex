@@ -184,8 +184,8 @@ without leaving the app, or open an existing `.tex` file.
   sources cannot be unpacked is reported as needing docstrip. See
   [the project manifest](project-manifest.md#packages).
 - **Saving** (⌘S) is compare-and-replace: if the file changed on disk since
-  it was read, you get *File › Resolve On-Disk Conflict…* with **Overwrite /
-  Reload / Keep Editing** instead of a silent overwrite. FlashTeX also watches
+  it was read, you get *File › Resolve On-Disk Conflict…* with **Keep Editing /
+  Reload / Overwrite File** instead of a silent overwrite. FlashTeX also watches
   open files and surfaces outside edits the same way; *File › Reload From
   Disk…* shows a line-count summary before importing.
 - **Unsaved text is never lost silently.** Discarding, detaching, an external

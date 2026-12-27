@@ -9810,6 +9810,79 @@ fn a_reopen_sends_the_kept_pages_and_runs_no_fills() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// gui-6: the app sends no `viewport` while its view is at the first page,
+/// so a book opened and closed there used to save no ladder and no kept
+/// pages (the idle save waited for a viewport), and its reopen typeset every
+/// page again. Now the ladder and the kept pages are saved without one: the
+/// reopen at the first page loads them and runs no fills.
+#[test]
+fn a_document_never_scrolled_still_saves_its_ladder_for_the_reopen() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1top");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+        // (as a long document: a short one's fills run after the open, each
+        // counted as a pass, `host::s1::LADDER_FILLS_BELOW`)
+        ("FLASHTEX_S1_LADDER_FILLS_BELOW", "0"),
+    ];
+    // open at the first page (no viewport) until nothing changes, then idle
+    {
+        let (tx, notes) = std::sync::mpsc::channel();
+        let host = start_host_lines("s1topa", &env, Some(tx));
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        for id in 1..=6 {
+            let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+            assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+            if o.done.str_field("mode") == Some("unchanged") {
+                break;
+            }
+        }
+        // (the pages, then the rungs, then why there is no S₁ at page 1)
+        said_all(
+            &notes,
+            &["\"saved_pages\"", "\"saved_ladder\"", "\"no_s1\""],
+        );
+        std::thread::sleep(Duration::from_secs(2));
+        let _ = c.bye();
+        drop(host);
+    }
+    let scratch = start_host("s1tops");
+    let (tx, _notes) = std::sync::mpsc::channel();
+    let host = start_host_lines("s1topb", &env, Some(tx));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
+    let n = o.done.int_field("s1_pages").expect("a ladder loaded");
+    assert_eq!(o.done.int_field("s1_kept_pages"), Some(n), "{}", o.done);
+    assert_eq!(o.done.int_field("passes"), Some(1), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "t0");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the reopen at the first page",
+    );
+    let _ = c.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Lane INCR-AUDIT-3: a kept page names its fonts by keys the display-list
 /// writer made from the font files when the page shipped, and no stored
 /// checkpoint's key covers those files (pdfTeX reads a Type 1 font's file

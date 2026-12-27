@@ -5,7 +5,7 @@ import FlashTeXProtocol
 /// A saved file changed on disk (git checkout, another editor; #2597): a
 /// buffer with no unsaved edits takes the disk text by itself and autosave
 /// goes on; a buffer with unsaved edits gets the conflict as the editor's
-/// banner (Keep Mine / Reload / Compare…), never only a footer note.
+/// banner (Overwrite File / Reload / Compare…), never only a footer note.
 /// The direct file layer, real temp files.
 @MainActor
 final class DiskChangeReloadTests: XCTestCase {

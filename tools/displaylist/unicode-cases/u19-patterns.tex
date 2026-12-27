@@ -1,0 +1,22 @@
+% u19-patterns: tiling patterns through the dvipdfmx driver: uncoloured and coloured, scaled, under an opacity, in a transparency group
+\documentclass{article}
+\usepackage{tikz}
+\usetikzlibrary{patterns,patterns.meta}
+\begin{document}
+\begin{tikzpicture}
+\fill[pattern=north west lines, pattern color=red] (0,0) rectangle (3,2);
+\draw[pattern=crosshatch dots, pattern color=blue] (4,1) circle (1);
+\fill[pattern=fivepointed stars, pattern color=green!60!black, scale=1.5, rotate=10] (4,0) rectangle (5.5,1);
+\fill[pattern={Lines[angle=30, distance=4pt, line width=1.2pt]}, pattern color=orange] (0,-3) rectangle (3,-1);
+\fill[pattern=checkerboard light gray] (4,-3) rectangle (6,-1);
+\fill[pattern=grid, pattern color=violet, opacity=0.5] (7,-3) rectangle (9,-1);
+\begin{scope}[transparency group, opacity=0.6]
+  \fill[yellow] (10,-3) rectangle (12,-1);
+  \fill[pattern=bricks, pattern color=brown] (10,-3) rectangle (12,-1);
+\end{scope}
+\node[draw, pattern=dots, pattern color=black!40] at (11,1) {Motif};
+\end{tikzpicture}
+
+\bigskip
+\rotatebox{20}{\tikz\draw[pattern=horizontal lines] (0,0) rectangle (2,1);} Text after the picture: Ünïcödé.
+\end{document}

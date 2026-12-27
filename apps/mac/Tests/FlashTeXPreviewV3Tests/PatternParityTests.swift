@@ -25,6 +25,8 @@ final class PatternParityTests: XCTestCase {
         /// The path's `cm`, and a form it is drawn in (its `cm` before `Do`).
         var m = CGAffineTransform.identity
         var form: CGAffineTransform?
+        /// The form is a transparency group (TikZ's `transparency group`).
+        var formGroup = false
         var alpha = 1.0
         var shape = PatternParityTests.shape
         /// The page's `/Group` (pdflatex writes one when an included image
@@ -59,7 +61,7 @@ final class PatternParityTests: XCTestCase {
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 \(size.width) \(size.height)]\(c.group) /Contents 4 0 R /Resources \(res) >>",
             stream("<< >>", content),
             stream(c.dict, c.cell),
-            stream("<< /Type /XObject /Subtype /Form /BBox [0 0 160 100] /Resources \(res) >>", fill),
+            stream("<< /Type /XObject /Subtype /Form\(c.formGroup ? " /Group << /S /Transparency >>" : "") /BBox [0 0 160 100] /Resources \(res) >>", fill),
         ]
         var out = "%PDF-1.4\n"
         var offsets: [Int] = []
@@ -85,6 +87,7 @@ final class PatternParityTests: XCTestCase {
         page.items = [.fillColor([0, 0, 1]), .path(0)]
         var s = DL3Page(kind: c.form == nil ? .page : .form, index: 1)
         s.box = [0, 0, size.width, size.height]
+        if c.formGroup { s.flags |= DL3Page.flagGroup }
         s.matrices = [mat(c.m)]
         s.paths = [DL3Path(paint: DL3Path.Paint.fill, matrix: 1, stroke: nil, segs: c.shape)]
         s.items = [.save] + (c.alpha != 1 ? [.fillAlpha(c.alpha)] : [])
@@ -128,6 +131,13 @@ final class PatternParityTests: XCTestCase {
         let group = " /Group << /S /Transparency /CS /DeviceRGB /I true >>"
         try assertSame(Case(m: CGAffineTransform(translationX: -170, y: 0), shape: band), "past the page")
         try assertSame(Case(m: CGAffineTransform(translationX: -170.3, y: -0.7), shape: band, group: group), "past the page, grouped")
+    }
+
+    /// A transparency group's pattern starts where the page's does.
+    func testAPatternInATransparencyGroupMatchesThePDF() throws {
+        let at = CGAffineTransform(translationX: 3.3, y: 4.7)
+        try assertSame(Case(form: at), "in a form")
+        try assertSame(Case(form: at, formGroup: true), "in a group")
     }
 
     func testAColouredPatternWithItsOwnMatrixMatchesThePDF() throws {

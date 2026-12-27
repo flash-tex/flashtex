@@ -2470,7 +2470,10 @@ impl Engine {
         doc.s0_when_idle = !save && (preamble || retaken || doc.s0_when_idle);
         // S₁ at the viewport once the host is idle (a stopped run is not
         // saved: `prepare_s1` says so, and the next compile asks again)
-        doc.s1_when_idle = self.cfg.s0_cache.is_some() && doc.viewport.is_some();
+        // (without a viewport too: the app sends none while its view is at
+        // the first page, and the ladder and the kept pages are for a
+        // reopen anywhere)
+        doc.s1_when_idle = self.cfg.s0_cache.is_some();
         doc.sigs_when_idle = self.cfg.s0_cache.is_some() && !stopped;
         doc.sigs_tries = 8;
         if save {
@@ -2663,10 +2666,12 @@ impl Engine {
         let Some(doc) = self.doc.as_mut() else {
             return true;
         };
-        let (Some(p0), Some(v)) = (path, doc.viewport) else {
+        let Some(p0) = path else {
             doc.s1_when_idle = false;
             return true;
         };
+        // (none: the view is at the first page, near which no S₁ is stored)
+        let v = doc.viewport.unwrap_or(0);
         let p1 = p0.with_extension("s1");
         // (S₁ is taken over the stored S₀: the one this process writes, first)
         // (the writer needs seconds on a busy Mac; nothing is changed yet)

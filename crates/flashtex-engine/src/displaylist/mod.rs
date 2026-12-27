@@ -52,6 +52,19 @@ pub fn carried_shading(resources: &[u8], name: &[u8]) -> Option<Vec<u8>> {
     pdfdict::shading(resources, name)
 }
 
+/// The base's components of pattern space `/<name>` of `spaces` (a
+/// `/ColorSpace` dictionary) when the display list carries it (spec §4.11);
+/// 0 for `/Pattern` alone.
+pub fn carried_pattern_space(spaces: &[u8], name: &[u8]) -> Option<u8> {
+    pdfdict::pattern_space(spaces, name)
+}
+
+/// Whether the inside `attr` of a pattern stream's dictionary is a tiling
+/// pattern the display list carries (spec §4.11).
+pub fn carried_tiling_pattern(attr: &[u8]) -> bool {
+    pdfdict::tiling_pattern(attr)
+}
+
 use crate::generated::Globals;
 use crate::resolver::Format;
 use crate::system::StatSig;
