@@ -1132,7 +1132,7 @@ final class ShellModel {
             }
             CFRunLoopWakeUp(CFRunLoopGetMain())
         }
-        let started = path == entry ? saveEntryTexInBackground(completion: next) : project.saveDocumentInBackground(path, completion: { _ in next() })
+        let started = path == entry ? saveEntryTexInBackground(autosave: true, completion: next) : project.saveDocumentInBackground(path, completion: { _ in next() })
         if !started { autosaveInBackground(rest, entry: entry, generation: generation) }
     }
 

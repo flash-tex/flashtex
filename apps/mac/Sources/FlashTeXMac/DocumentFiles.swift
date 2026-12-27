@@ -964,6 +964,10 @@ final class DocumentFilesState {
                 note("direct save of \(url.lastPathComponent) refused: the file is locked")
                 return .failed("\(url.lastPathComponent) is locked; unlock it in Finder (Get Info) to save")
             }
+            if replacing, SaveFailure.isReadOnly(url) {
+                note("direct save of \(url.lastPathComponent) refused: the file is read-only")
+                return .failed("the file is read-only")
+            }
             let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, replacing ? 0o600 : 0o666)
             guard fd >= 0 else { throw posixError(errno) }
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -1335,9 +1339,10 @@ extension ShellModel {
     /// hashed there too; the outcome is applied on main, as `write` applies
     /// it, when it comes. Nothing when the window opened another document
     /// meanwhile. Returns whether a save was started; `completion` runs
-    /// after its outcome was applied.
+    /// after its outcome was applied. `autosave`: a failure is left to the
+    /// banner (`SaveFailureBanner`), not noted again at every typing pause.
     @discardableResult
-    func saveEntryTexInBackground(completion: @escaping @MainActor () -> Void = {}) -> Bool {
+    func saveEntryTexInBackground(autosave: Bool = false, completion: @escaping @MainActor () -> Void = {}) -> Bool {
         guard let url = documentURL, let entry = documents.first(where: { $0.path == project.entryPath }),
               !files.backgroundSaveInFlight(for: url) else { return false }
         let text = entry.text, baseline = savedText, generation = projectGeneration
@@ -1357,7 +1362,7 @@ extension ShellModel {
                 _ = applyEntrySave(again, url: url, text: text, recreated: true)
                 return
             }
-            _ = applyEntrySave(result, url: url, text: text, recreated: false)
+            _ = applyEntrySave(result, url: url, text: text, recreated: false, notesFailure: !autosave)
         }
         return true
     }
@@ -2047,7 +2052,7 @@ extension ShellModel {
     }
 
     /// What a save of the entry's `text` to `url` did (`write`, the background autosave).
-    private func applyEntrySave(_ result: DocumentFilesState.SaveResult, url: URL, text: String, recreated: Bool) -> Bool {
+    private func applyEntrySave(_ result: DocumentFilesState.SaveResult, url: URL, text: String, recreated: Bool, notesFailure: Bool = true) -> Bool {
         switch result {
         case .saved:
             let before = documentURL, entry = project.entryPath
@@ -2076,7 +2081,8 @@ extension ShellModel {
             if url == documentURL { preserveDirtyText(entryText, at: url, reason: "save refused: file changed on disk") }
             return false
         case .failed(let reason):
-            captureNote = "Save failed: \(reason)"
+            if notesFailure { captureNote = "Save failed: \(reason)" }
+            if url == documentURL { keepUnsavedText(entryText, at: url) }
             return false
         }
     }
