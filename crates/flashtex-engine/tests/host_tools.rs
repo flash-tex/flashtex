@@ -1081,6 +1081,86 @@ fn a_latexminted_run_whose_inputs_repeat_is_replayed() {
     let _ = std::fs::remove_dir_all(&logs);
 }
 
+/// minted writes `_<hash>.data.minted` for each command it runs, and
+/// `latexminted config` on the first listing's page removes it. A key in a
+/// listing on page eight, typed while the last one's is still the text on
+/// disk, goes on from just before that listing: the pages between the two
+/// listings are as the run left them, the file gone
+/// (`system::Instance::Gone`), and are not typeset again from page two.
+#[cfg(unix)]
+#[test]
+fn a_file_a_command_removed_is_gone_at_the_pages_after_it() {
+    if tex_bin().is_none() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let d = scratch("removed-instance");
+    let bin = common::fresh_dir("flashtex-tools-removed-instance-bin");
+    let fake = bin.join("latexminted");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nd=\"$TEXMF_OUTPUT_DIRECTORY\"\ncase \"$1\" in\n\
+         config) rm -f \"$d/_$4.data.minted\";;\n\
+         highlight) cp \"$d/_$4.data.minted\" \"$d/_$4.highlight.minted\";;\nesac\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let host = start_host_env("removed-instance", &[], &[("PATH", &path)]);
+    let run = |command: &str, data: &str| {
+        format!(
+            "\\immediate\\openout9=_abc.data.minted\n\\immediate\\write9{{{data}}}\n\
+             \\immediate\\closeout9\n\
+             \\immediate\\write18{{latexminted {command} --timestamp 1 abc}}\n"
+        )
+    };
+    let mut text =
+        String::from("\\documentclass{article}\n\\begin{document}\nPage one.\\newpage\n");
+    text.push_str(&run("config", "settings"));
+    for p in 2..8 {
+        text.push_str(&format!("Page {p}.\\newpage\n"));
+    }
+    text.push_str(&run("highlight", "code"));
+    text.push_str("\\input{_abc.highlight.minted}\n\\end{document}\n");
+    std::fs::write(d.join("main.tex"), &text).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut code = "code".to_string();
+    for id in 1..5 {
+        let mut r = req(id, &d, "auto");
+        r.shell_escape = "on".into();
+        if id > 1 {
+            let e = Edit {
+                path: "main.tex".into(),
+                offset: (text.find(&code).unwrap() + code.len()) as u64,
+                delete: 0,
+                insert: "x".into(),
+            };
+            apply(&mut text, &e);
+            code.push('x');
+            r.edits = vec![e];
+        }
+        let cy = cycle(&mut c, &r);
+        let done = cy.dones.last().unwrap();
+        let shown = std::fs::read_to_string(d.join("out/_abc.highlight.minted")).unwrap();
+        assert_eq!(shown.trim(), code, "compile {id}");
+        if id > 1 {
+            let from = done.int_field("restart_page").unwrap();
+            assert!(from >= 6, "compile {id} went back to page {from}: {done}");
+        }
+    }
+    drop(host);
+    for d in [&d, &bin] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
 /// The commands minted runs for each key in a listing are run by one
 /// `latexminted` the host keeps ready (`latexminted`), each on the files of
 /// its moment, not by a new Python each; a project whose shell is off runs
