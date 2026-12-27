@@ -6747,12 +6747,17 @@ impl Session {
 
     /// `trim_caches`, and the spare tail buffers of the restores too (Low
     /// Memory's idle trim; `checkpoint::drop_spare_tails`).
-    pub fn trim_caches_deep(&mut self) {
-        self.trim_caches();
-        crate::checkpoint::drop_spare_tails();
+    pub fn trim_caches_deep(&mut self, stop: &dyn Fn() -> bool) -> bool {
+        let done = self.trim_caches(stop);
+        if done {
+            crate::checkpoint::drop_spare_tails();
+        }
+        done
     }
 
-    pub fn trim_caches(&mut self) {
+    /// The idle trim's caches. It ends early, with `false`, once `stop`
+    /// holds: what is left goes at the next trim.
+    pub fn trim_caches(&mut self, stop: &dyn Fn() -> bool) -> bool {
         // (the loaded format's image: the next run from the format loads it)
         crate::fmtimage::forget();
         if let Some(g) = self.g.as_mut() {
@@ -6760,10 +6765,14 @@ impl Session {
             // (a preparation newer work stopped: its copies of the chunks)
             g.arena.drop_stopped_preparation();
             // (pages TeX cleared: `hash`'s and `font_info`'s unused parts)
-            g.arena.release_zero_pages();
+            // (most of the trim: 9-16 of 11-22 ms on *Infinite Descent*)
+            if g.arena.release_zero_pages_unless(stop).is_none() {
+                return false;
+            }
             // (the undo-log slab's pages holding no chunk in use)
             g.arena.release_free_slab();
         }
+        true
     }
 
     /// The convergence tests' old chunks kept and rewound

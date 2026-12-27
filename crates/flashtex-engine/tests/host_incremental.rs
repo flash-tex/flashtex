@@ -8432,15 +8432,31 @@ fn an_edit_after_a_reopen_from_an_s1_ladder_converges_at_the_next_rung() {
 
 /// The next line a host says with `what` in it.
 fn said(notes: &std::sync::mpsc::Receiver<String>, what: &str) -> String {
+    said_all(notes, &[what]).remove(0)
+}
+
+/// The next line with each of `what`, in whichever order they come: the
+/// host says some from the engine's thread and some from the writer's.
+fn said_all(notes: &std::sync::mpsc::Receiver<String>, what: &[&str]) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(900);
+    let mut lines: Vec<Option<String>> = vec![None; what.len()];
     while Instant::now() < deadline {
         match notes.recv_timeout(Duration::from_millis(200)) {
-            Ok(l) if l.contains(what) => return l,
-            Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(e) => panic!("the host ended before it said {what}: {e}"),
+            Ok(l) => {
+                for (w, line) in what.iter().zip(&mut lines) {
+                    if line.is_none() && l.contains(w) {
+                        *line = Some(l.clone());
+                    }
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(e) => panic!("the host ended before it said {what:?}, only {lines:?}: {e}"),
+        }
+        if lines.iter().all(Option::is_some) {
+            return lines.into_iter().flatten().collect();
         }
     }
-    panic!("the host never said {what}");
+    panic!("the host never said {what:?}, only {lines:?}");
 }
 
 /// A letter typed in `text`'s third part, at the S₁ tests' viewport.
@@ -8579,9 +8595,8 @@ fn an_idle_save_cut_off_anywhere_leaves_a_sound_reopen() {
                 return looks;
             }
             if finish {
-                l = said(&notes, "\"idle_save\"");
+                l = said_all(&notes, &["\"idle_save\"", "\"saved_s1\""]).remove(0);
                 assert!(l.contains("done"), "{what}: {l}");
-                said(&notes, "\"saved_s1\"");
             }
             // (the host is killed, not told to end)
             drop(host);
