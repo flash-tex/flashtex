@@ -557,9 +557,32 @@ final class LaTeXSpellChecker: NSObject {
 }
 
 extension SourceEditorView.Coordinator {
-    /// Right-click on a flagged word shows spelling suggestions (LaTeXSpellChecker).
+    /// Right-click: Go to Definition on a reference, citation, command or
+    /// file name (what ⌘-click does), Show in Preview, and on a flagged word
+    /// spelling suggestions (LaTeXSpellChecker).
     @objc(textView:menu:forEvent:atIndex:)
     func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
-        spelling.decorate(menu, at: charIndex)
+        let text = view.string as NSString
+        var items: [NSMenuItem] = []
+        if charIndex >= 0, charIndex <= text.length {
+            if EditorIntelligence.definitionTarget(in: text, at: charIndex) != nil {
+                items.append(NSMenuItem(title: "Go to Definition", action: #selector(goToDefinitionFromMenu(_:)), keyEquivalent: ""))
+            }
+            if parent.showInPreview != nil {
+                items.append(NSMenuItem(title: "Show in Preview", action: #selector(showInPreviewFromMenu(_:)), keyEquivalent: ""))
+            }
+        }
+        for item in items { item.target = self; item.tag = charIndex }
+        if !items.isEmpty { items.append(.separator()) }
+        for (n, item) in items.enumerated() { menu.insertItem(item, at: n) }
+        return spelling.decorate(menu, at: charIndex)
+    }
+
+    @objc func goToDefinitionFromMenu(_ sender: NSMenuItem) { commandClick(at: sender.tag) }
+
+    @objc func showInPreviewFromMenu(_ sender: NSMenuItem) {
+        guard let tv = textView, sender.tag <= (tv.string as NSString).length else { return }
+        tv.setSelectedRange(NSRange(location: sender.tag, length: 0)) // onCaretChange → model.caretUTF16
+        parent.showInPreview?()
     }
 }
