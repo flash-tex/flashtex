@@ -1338,6 +1338,7 @@ final class ProjectDocuments {
             model.preserveDirtyText(current, at: url, reason: "save refused: file changed on disk")
             return noteSave(.conflict(c))
         case .failed(let why):
+            model.keepUnsavedText(model.documents.first(where: { $0.path == path })?.text ?? text, at: url)
             return noteSave(.failed(why))
         }
     }
