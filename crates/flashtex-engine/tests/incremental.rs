@@ -10742,7 +10742,9 @@ fn stopped_past_a_dormant_line(
         let passed = said_since(log, at)
             .lines()
             .any(|l| l.contains("a dormant line (") && l.contains(", kept to checkpoint"));
-        if passed && r.contains("\"preempted\":true") {
+        // (not one stopped after the jump, on its way to the end)
+        if passed && field(&r, "converged_at") == "null" {
+            assert_eq!(field(&r, "preempted"), "true", "{r}");
             return (h, r, word, line);
         }
         match passed {
