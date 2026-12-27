@@ -736,14 +736,15 @@ extension ShellModel {
                        open: (String, ProjectDocument.Role) async -> ProjectDocuments.OpenOutcome,
                        onRefusal: (String) -> Void) async -> Bool {
         navigationToken &+= 1
-        let token = navigationToken
+        let token = navigationToken, revision = editorRevision
         switch await open(path, role) {
         case .opened(let canonical), .alreadyOpen(let canonical):
             // Switch to the normalized member path (`./ch.tex` opens `ch.tex`),
             // and only if this is still the latest navigation: a newer open
             // request or any document switch meanwhile (even A→B→A, which
-            // lands back on the same path) supersedes it. The open still stands.
-            if navigationToken == token { switchOrNote(canonical, keepsKeyboard: keepsKeyboard) }
+            // lands back on the same path) supersedes it, and so does typing.
+            // The open still stands.
+            if navigationToken == token, editorRevision == revision { switchOrNote(canonical, keepsKeyboard: keepsKeyboard) }
             return true
         case .refused(let why):
             onRefusal(why)
