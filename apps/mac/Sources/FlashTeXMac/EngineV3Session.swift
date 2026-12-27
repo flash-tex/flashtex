@@ -709,8 +709,8 @@ final class EngineV3Session {
         phase = .starting(since: Date())
         bundleProgressNote = nil
         environmentNote = EngineChoice.texLiveInstalled() || EngineV3Bundle.configured() == nil
-            ? "Preparing the \(mode.mode.formatName) format from your TeX Live (the first use builds it; a few seconds)…"
-            : "Preparing the \(mode.mode.formatName) format from the TeX files (the first use downloads them and builds it)…"
+            ? "Getting TeX ready. The first time takes a few seconds."
+            : "Getting TeX ready. The first time, its files are downloaded."
         log("starting \(exe.path) (\(mode.mode.rawValue) mode: \(mode.source))")
         let ref = EngineV3WeakRef(self)
         hostGeneration &+= 1
