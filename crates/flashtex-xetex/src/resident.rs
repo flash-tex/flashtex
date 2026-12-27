@@ -285,6 +285,17 @@ impl Resident {
         self.guard.push((path.to_string(), std::fs::read(p).ok()));
     }
 
+    /// What the last complete run left in output file `path`: kept before
+    /// this run first wrote it, else on the disk.
+    pub(crate) fn left(&self, path: &str) -> Result<Vec<u8>, String> {
+        let key = |p| flashtex_engine::system::out_key_of(p);
+        match self.guard.iter().find(|(p, _)| key(p) == key(path)) {
+            Some((_, Some(d))) => Ok(d.clone()),
+            Some((_, None)) => Err(format!("{path}: the old run left no such file")),
+            None => std::fs::read(path).map_err(|e| format!("{path}: {e}")),
+        }
+    }
+
     /// The point after the format load this run took, if any.
     pub(crate) fn point(&self) -> Option<CheckpointId> {
         self.point.as_ref().map(|p| p.0)
@@ -1986,6 +1997,19 @@ impl Engine {
                                     }
                                 }
                             }
+                            let n = match start {
+                                Start::Page(i) => self.pages[i].opens,
+                                _ => self.s0.as_ref().map_or(0, |s| s.opens),
+                            };
+                            let mut opened: Vec<&str> =
+                                (self.opens.iter().skip(n)).map(String::as_str).collect();
+                            opened.sort_unstable();
+                            opened.dedup();
+                            let foreign = opened
+                                .into_iter()
+                                .filter(|p| flashtex_engine::system::left_otherwise(p).is_some())
+                                .map(flashtex_engine::system::out_key)
+                                .collect();
                             let old_out = self.pages.last().and_then(|p| p.out.as_ref());
                             let doc_pages =
                                 old_out.map(|o| o.doc.pages.clone()).unwrap_or_default();
@@ -2021,6 +2045,8 @@ impl Engine {
                                             .and_then(|id| old_ids.iter().position(|o| *o == id)),
                                         verified: false,
                                         old_opens: self.opens.clone(),
+                                        old_instances: self.instances.clone(),
+                                        foreign,
                                         from_opens: match start {
                                             Start::Page(i) => self.pages[i].opens,
                                             _ => self.s0.as_ref().map_or(0, |s| s.opens),
@@ -2474,7 +2500,7 @@ impl Engine {
             };
         }
         rep.run_again |= held_back && !rep.cancelled && rep.failure.is_none();
-        if crate::conv::on() && !rep.cancelled && rep.failure.is_none() {
+        if crate::conv::on() && !undone && !rep.cancelled && rep.failure.is_none() {
             self.last_pages = final_pages.unwrap_or_default();
         }
         // (the pointer entries of checkpoints no longer kept go)
