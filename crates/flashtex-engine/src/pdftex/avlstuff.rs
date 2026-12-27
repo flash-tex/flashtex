@@ -8,6 +8,7 @@
 
 use super::shared::ShardMap;
 use super::with_state;
+use crate::generated::consts as k;
 use crate::generated::Globals;
 use std::collections::HashMap;
 
@@ -72,6 +73,12 @@ impl Globals {
     pub fn avl_find_obj(&mut self, t: i32, i: i32, byname: i32) -> i32 {
         let key = self.avl_key(if byname > 0 { -i } else { i });
         crate::lineshift::note_avl_key(key_hash(t, &key));
+        // (BOX-MEMO: `\pdfdest` in a recording looks for a destination
+        // of its name already placed)
+        if self.bm_rec_on && (t == k::obj_type_dest || t == k::obj_type_struct_dest) {
+            let key = key.clone();
+            self.flashtex_bm_dest(DestKey { t, key });
+        }
         with_state(|s| {
             s.avl
                 .trees
@@ -80,6 +87,41 @@ impl Globals {
                 .copied()
                 .unwrap_or(0)
         })
+    }
+}
+
+/// A destination by its type and its name or number, whether it exists or
+/// not (BOX-MEMO.md §24).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DestKey {
+    t: i32,
+    key: Key,
+}
+
+impl DestKey {
+    /// Its size in the replay store.
+    pub fn bytes(&self) -> usize {
+        let name = match &self.key {
+            Key::Num(_) => 0,
+            Key::Name(b) => b.len(),
+        };
+        std::mem::size_of::<Self>() + name
+    }
+}
+
+impl Globals {
+    /// Whether a page shipped out has placed destination `d` (its row's
+    /// `obj_dest_ptr`): another of that name is then ignored.
+    pub fn dest_placed(&self, d: &DestKey) -> bool {
+        let n = with_state(|s| {
+            s.avl
+                .trees
+                .get(&d.t)
+                .and_then(|m| m.get(&d.key))
+                .copied()
+                .unwrap_or(0)
+        });
+        n != 0 && self.obj_tab[n as usize].int4 != k::null
     }
 }
 

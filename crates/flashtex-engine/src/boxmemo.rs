@@ -33,6 +33,7 @@
 
 use crate::generated::consts as k;
 use crate::generated::Globals;
+use crate::pdftex::avlstuff::DestKey;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -1142,6 +1143,9 @@ struct Entry {
     /// `\pdfrefximage`): each must still be one of its type with the same
     /// dimensions (part of the key).
     obj_refs: Vec<ObjRef>,
+    /// The destinations `\pdfdest` looked up, and whether a page had placed
+    /// each: it then complains, and leaves none.
+    dests: Vec<(DestKey, bool)>,
     /// Objects the call made (a `\pdfstartlink`'s), made again by a replay.
     new_objs: usize,
     /// The `obj_tab` rows and `avl` keys the call noted (OBJ-RENUMBER's
@@ -1393,8 +1397,9 @@ struct BlockStart {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Block {
     start: BlockStart,
-    /// `\\pagegoal`, `\\pagetotal` & co. at the call, when it read one.
-    page: Option<[i32; 8]>,
+    /// `\\pagegoal`, `\\pagetotal` & co. at the call, when it read one
+    /// ([`Globals::bm_page_sums`]).
+    page: Option<[i32; 9]>,
     /// The nodes the page builder took; the others of its output wait on
     /// the contribution list.
     items: Vec<PageItem>,
@@ -1406,7 +1411,7 @@ struct Block {
 /// A block's recording ([`Block`]).
 struct BlockRec {
     start: BlockStart,
-    page0: [i32; 8],
+    page0: [i32; 9],
     page_read: bool,
     /// `page_tail`, `insert_penalties`, `dead_cycles` and `total_pages` at
     /// the call.
@@ -1530,6 +1535,7 @@ struct Rec {
     /// table, whose markers measure it (`crate::capacity`).
     cap: crate::capacity::Probe,
     obj_refs: Vec<ObjRef>,
+    dests: Vec<(DestKey, bool)>,
     new_objs: Vec<i32>,
     last_link: i32,
     /// The input level of the body.
@@ -4732,6 +4738,20 @@ impl Globals {
         });
     }
 
+    /// A recording's `\pdfdest` looked destination `d` up. The key holds
+    /// what it found: nothing is shipped out while a call is recorded, so
+    /// it is what a lookup at the call finds.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_dest(&mut self, d: DestKey) {
+        let placed = self.dest_placed(&d);
+        self.bm_with_rec(|r| {
+            if !r.dests.iter().any(|x| x.0 == d) {
+                r.dests.push((d, placed));
+            }
+        });
+    }
+
     /// A recording packed a box (changes/boxmemo.ch: `hpack`, `vpackage`).
     #[cold]
     #[inline(never)]
@@ -5246,6 +5266,7 @@ impl Globals {
                     && e.obj_refs
                         .iter()
                         .all(|r| self.bm_obj_is(r.t, r.n) && self.bm_obj_dims(r.n) == r.dims)
+                    && e.dests.iter().all(|(d, v)| self.dest_placed(d) == *v)
                     && e.font_glues.iter().all(|(f, w)| {
                         let q = self.font_glue[*f as usize];
                         q > LO_MEM_STAT_MAX && self.bm_glue_fields(q) == *w
@@ -5608,6 +5629,7 @@ impl Globals {
             pg_zeroed: false,
             cap: self.cap_probe(),
             obj_refs: vec![],
+            dests: vec![],
             new_objs: vec![],
             last_link: self.pdf_last_link,
             base: self.input_ptr,
@@ -5816,6 +5838,7 @@ impl Globals {
                     new_cs: vec![],
                     last_link: None,
                     obj_refs: rec.obj_refs,
+                    dests: rec.dests,
                     new_objs: 0,
                     obj_notes: vec![],
                     rs: Default::default(),
@@ -8376,6 +8399,7 @@ impl Globals {
                 .sum::<usize>()
             // (a macro's tokens are shared: `intern_tokens` counts them once)
             + 16 * rec.k3.len()
+            + rec.dests.iter().map(|d| d.0.bytes()).sum::<usize>()
             + ops_cost
             + ops_bytes(&fast);
         let name = if debug() {
@@ -8545,6 +8569,7 @@ impl Globals {
                     .then(|| rec.new_objs.iter().position(|&o| o == self.pdf_last_link))
                     .flatten(),
                 obj_refs: rec.obj_refs,
+                dests: rec.dests,
                 new_objs: rec.new_objs.len(),
                 obj_notes: crate::lineshift::objs_since(rec.start.obj_notes).unwrap_or_default(),
                 rs,
@@ -9448,9 +9473,14 @@ impl Globals {
             && self.input_stack[(self.input_ptr - 1).max(0) as usize].state_field != TOKEN_LIST
     }
 
-    /// `\pagegoal`, `\pagetotal`, .., `\pagedepth` (`page_so_far`).
-    fn bm_page_sums(&self) -> [i32; 8] {
-        std::array::from_fn(|i| self.page_so_far[i])
+    /// `\pagegoal`, `\pagetotal`, .., `\pagedepth` (`page_so_far`), and the
+    /// maximum depth the page began with (`page_max_depth`), by which the
+    /// next deep box moves the total.
+    fn bm_page_sums(&self) -> [i32; 9] {
+        std::array::from_fn(|i| match i {
+            8 => self.page_max_depth,
+            _ => self.page_so_far[i],
+        })
     }
 
     fn bm_block_start(&self) -> BlockStart {
@@ -9485,7 +9515,7 @@ impl Globals {
     fn bm_block_quiet(&self, items: &[PageItem]) -> bool {
         let p = self.bm_page_sums().map(|x| x as i64);
         let (goal, mut total, mut shrink, mut depth) = (p[0], p[1], p[6], p[7]);
-        let max_depth = self.page_max_depth as i64;
+        let max_depth = p[8];
         // (`precedes_break(page_tail)`)
         let mut after_box = self.mem[self.page_tail as usize].hh().b0() < k::math_node;
         for (i, &x) in items.iter().enumerate() {
@@ -10313,6 +10343,7 @@ impl Globals {
             }
             _ => None,
         };
+        let mut page = true;
         let key = ST.with(|s| {
             let mut s = s.borrow_mut();
             let s = &mut *s;
@@ -10329,6 +10360,19 @@ impl Globals {
             for o in &e.obj_refs {
                 if !r.obj_refs.contains(o) {
                     r.obj_refs.push(o.clone());
+                }
+            }
+            for d in &e.dests {
+                if !r.dests.contains(d) {
+                    r.dests.push(d.clone());
+                }
+            }
+            // (a block for this page only: so is the one around it)
+            if (e.span.as_ref()).is_some_and(|p| p.block.as_ref().is_some_and(|b| b.page.is_some()))
+            {
+                match r.span.as_mut().and_then(|s| s.block.as_mut()) {
+                    Some(b) => b.page_read = true,
+                    None => page = false,
                 }
             }
             if e.room.level >= 0 {
@@ -10365,6 +10409,9 @@ impl Globals {
         let Some(key) = key else {
             return self.bm_abort("SpanFile");
         };
+        if !page {
+            return self.bm_abort("Page");
+        }
         for (p, m) in key.k3 {
             match m {
                 Meaning::Name(name) => {

@@ -2990,7 +2990,13 @@ running. `document` is never a block.
 **The key** is a span's (§19: the lines, the line number, every meaning, register and parameter read,
 `\prevdepth`) and what a block can see of the page before its first node: `\lastskip`, `\lastkern`,
 `\lastpenalty`, `\lastnodetype`, `\prevgraf`. If it read `\pagetotal` or another page dimension, all
-eight are in the key.
+eight are in the key, with the maximum depth the page began with (`page_max_depth`: a deep box moves
+the total by what is over it). So they are if a block replayed inside it (§23) has them in its key.
+
+`\pdfdest` looks its name up where it is read: if a page has placed a destination of that name, it
+complains and leaves nothing. The key holds each name looked up and what was found (`Entry::dests`).
+Nothing is shipped out during a recording, so what was found is what the call would find. A `fitr`
+destination keeps its width, height and depth; every other type's place is set when it is shipped.
 
 **The page.** The page builder runs many times while a block is read. It keeps nothing between runs
 but the page's own state, so one run over the same nodes leaves the same page, if it reads the same

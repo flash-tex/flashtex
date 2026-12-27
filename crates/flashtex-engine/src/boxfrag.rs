@@ -662,8 +662,9 @@ impl Ser<'_> {
                     Ok(self.big(p, k::pdf_refximage_node_size, false, vec![]))
                 }
                 // a destination (pdftex.web's "Implement \pdfdest"): its name
-                // or number, and nothing where the shipping sets its place
-                // (words 1 to 4) or its type leaves the zoom unset
+                // or number, `fitr`'s width, height and depth (words 1 to
+                // 3), and nothing where the shipping sets its place (words
+                // 1 to 4) or its type leaves the zoom unset
                 s if s == k::pdf_dest_node => {
                     let w = self.hh(p + 5);
                     let fields = if w.b1() > 0 {
@@ -671,10 +672,13 @@ impl Ser<'_> {
                     } else {
                         vec![]
                     };
-                    let xyz = w.b0() == k::pdf_dest_xyz;
+                    let (xyz, fitr) = (w.b0() == k::pdf_dest_xyz, w.b0() == k::pdf_dest_fitr);
                     let mut n = self.big(p, k::pdf_dest_node_size, false, fields);
                     if let Node::Big { words, .. } = &mut n {
-                        words[1..5].fill(0);
+                        for w in &mut words[1..4] {
+                            *w &= if fitr { 0xffff_ffff } else { 0 };
+                        }
+                        words[4] = 0;
                         if !xyz {
                             words[6] &= 0xffff_ffff;
                         }
