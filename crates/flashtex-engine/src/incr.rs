@@ -11366,6 +11366,10 @@ impl Session {
         // frame; `Globals::restorable`)
         let mut found = a;
         while a > lo && !g.restorable(ids[a]) {
+            if debug && a == found {
+                let why = g.unrestorable_why(ids[a]).unwrap_or_default();
+                eprintln!("[incr] restart point: not {}: {why}", ids[a]);
+            }
             a -= 1;
         }
         // The good checkpoints are not always a prefix: a file read long
