@@ -5159,7 +5159,7 @@ thread_local! {
 }
 
 /// What one instance of a rewritten output file held (`INSTANCES`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Instance {
     Bytes(std::sync::Arc<Vec<u8>>),
     /// No file: one of the run's own commands had removed it
