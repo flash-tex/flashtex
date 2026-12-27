@@ -28,7 +28,7 @@ text says so.
   level) and the slides, figures, tables and theorems of the active file with line numbers; click to jump. *Problems* shows error / warning /
   not-implemented counts; clicking one opens the panel filtered to it.
 - **Editor** (middle) with a tab per open file. Closing a tab (×) only
-  detaches the file for this session; includes are rediscovered from the entry
+  detaches the file for this session, and shows the tab beside it; includes are rediscovered from the entry
   document. The tab bar's *Project* menu lists the include tree, *Open All
   Includes*, and the file's kind.
 - **Preview** (right): the rendered pages. The window's **title bar** holds
@@ -121,6 +121,11 @@ without leaving the app, or open an existing `.tex` file.
    file, in a document that names it, or in the tree takes the whole move back. A drop
    onto the file's own folder, onto a folder under it, or over an existing
    name is refused; so is moving the entry document.
+6. **Bring files in** by dragging them from Finder onto the tree: they are
+   copied into the folder you drop them on, or the project root on empty
+   space. If a name is taken you are asked first (*Keep Both* numbers the
+   copy; *Replace* moves the old file to the Trash). ⌘Z in the tree takes
+   the copy back.
 
 ### Opening and working in a project
 
@@ -595,8 +600,9 @@ when you save. Developer details:
   same. Wide pages scroll horizontally.
 - **Copy text**: drag over text in the preview to select it, across pages if
   you like, and press ⌘C. Lines break where they do on the page, and a
-  two-column page is read one column at a time. Click, or press Esc, to
-  deselect.
+  two-column page is read one column at a time. For the whole document,
+  Control-click a page and choose *Select All* (or press ⌘A once you have
+  selected something), then copy. Click, or press Esc, to deselect.
 - **Click-to-source**: click any glyph in the preview to put the caret beside
   the source character it came from, opening an `\input`/`\include` file if
   it is not open yet. If you edited that region since the last compile the click is
@@ -1038,7 +1044,7 @@ not shared** each one left out and why.
 | ⌘⌥C | Copy diagnostics as text |
 | ⌘⇧J | Reveal caret in preview |
 | Click preview text | Go to its source |
-| Drag over preview text, then ⌘C | Select and copy it |
+| Drag over preview text, then ⌘C | Select and copy it (⌘A first takes the whole document) |
 | ⌘= / ⌘- | Zoom preview in / out (×1.25, 25–400 %) |
 | ⌘0 / ⌘9 | Preview actual size / fit width |
 | ⌘⌥= / ⌘⌥- / ⌘⌥0 | Editor font size larger / smaller / reset (13 pt) |
