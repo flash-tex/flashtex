@@ -698,7 +698,7 @@ private struct StatusBreadcrumb: View {
             ForEach(chain) { item in
                 Text("›").foregroundStyle(DS.Colors.textTertiary).accessibilityHidden(true)
                 Button { model.reveal(outlineItem: item) } label: {
-                    Text(item.displayTitle.isEmpty ? "(untitled)" : item.displayTitle)
+                    Text(item.isSlide ? item.name ?? "Untitled slide" : item.displayTitle.isEmpty ? "(untitled)" : item.displayTitle)
                         .lineLimit(1).truncationMode(.tail)
                         .foregroundStyle(DS.Colors.textSecondary)
                 }

@@ -24,8 +24,8 @@ text says so.
 - **Sidebar** (left, drag to resize). *Project* lists the open files — the
   entry document first, an orange dot for unsaved changes — followed by
   greyed rows for every `\input`/`\include` target that exists on disk but
-  is not open yet (click to open). *Outline* lists sections (indented by
-  level), environments and labels of the active file with line numbers; click to jump. *Problems* shows error / warning /
+  is not open yet (click to open). *Outline* lists the project's sections (indented by
+  level) and the slides, figures, tables and theorems of the active file with line numbers; click to jump. *Problems* shows error / warning /
   not-implemented counts; clicking one opens the panel filtered to it.
 - **Editor** (middle) with a tab per open file. Closing a tab (×) only
   detaches the file for this session; includes are rediscovered from the entry
@@ -102,8 +102,8 @@ without leaving the app, or open an existing `.tex` file.
    that keeps it can't be read, the file keeps its name and the sheet names
    the folder; *Rename Anyway* (*Move Anyway*) leaves the capture there.
    Rename moves the file and rewrites every `\input`/`\include` that
-   points at it in the open documents — one undoable edit per document
-   (⌘Z undoes it there). Delete moves the file to the Trash after detaching
+   points at it, and a package's own `\ProvidesPackage`. ⌘Z in the renamed
+   file, in a document that names it, or in the tree takes the whole rename back. Delete moves the file to the Trash after detaching
    it; references to it show as *missing — create* again. Both are refused
    while the file (or, for Rename, a document that references it) has
    unsaved edits, so nothing is rewritten under you.
@@ -184,8 +184,8 @@ without leaving the app, or open an existing `.tex` file.
   sources cannot be unpacked is reported as needing docstrip. See
   [the project manifest](project-manifest.md#packages).
 - **Saving** (⌘S) is compare-and-replace: if the file changed on disk since
-  it was read, you get *File › Resolve On-Disk Conflict…* with **Overwrite /
-  Reload / Keep Editing** instead of a silent overwrite. FlashTeX also watches
+  it was read, you get *File › Resolve On-Disk Conflict…* with **Keep Editing /
+  Reload / Overwrite File** instead of a silent overwrite. FlashTeX also watches
   open files and surfaces outside edits the same way; *File › Reload From
   Disk…* shows a line-count summary before importing.
 - **Unsaved text is never lost silently.** Discarding, detaching, an external
@@ -452,9 +452,11 @@ without leaving the app, or open an existing `.tex` file.
     ends it sooner). Not found, offline, a timeout and a busy or
     rate-limiting service each get their own message.
 - **Outline** (sidebar): parts, chapters, sections and subsections nest by
-  depth; theorem-like environments and figures/tables show their caption or
-  first line; the row of the caret's section is highlighted and clicking any
-  row jumps to it.
+  depth, with titles as they are printed; figures and tables show their
+  caption, and theorem-like environments their kind and the name you gave
+  them. The button in its header adds other environments and labels, or
+  leaves something out, and remembers the choice. The list opens at the
+  caret's section and follows it; clicking any row jumps to it.
 - **Keys in the project tree and the outline**: ↑/↓ show each file or place while
   the keyboard stays in the list. Return or a click moves the keyboard to the
   text.

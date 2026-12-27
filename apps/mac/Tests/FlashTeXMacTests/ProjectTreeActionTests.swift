@@ -324,7 +324,7 @@ final class ProjectTreeActionTests: XCTestCase {
         let named = ProjectDocuments.MoveReferences(open: ["main.tex"], skipped: ["notes.tex (not saved as UTF-8)"])
         XCTAssertEqual(model.project.references(to: two), named)
         XCTAssertTrue(named.sentence.hasSuffix(" Not updated: notes.tex (not saved as UTF-8). Change the name there yourself."), named.sentence)
-        XCTAssertEqual(ProjectDocuments.MoveReferences(skipped: ["a.tex (x)"]).sentence, ". Not updated: a.tex (x). Change the name there yourself.")
+        XCTAssertEqual(ProjectDocuments.MoveReferences(skipped: ["a.tex (x)"]).sentence, ". ⌘Z takes all of it back. Not updated: a.tex (x). Change the name there yourself.")
         await model.scaffold.dropMove(two, intoFolder: "appendix")
         XCTAssertEqual(model.scaffold.sheet, .move(path: two))
         XCTAssertNotNil(try disk()[two], "asked before anything moves")

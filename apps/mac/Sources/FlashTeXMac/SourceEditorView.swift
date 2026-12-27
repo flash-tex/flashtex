@@ -841,11 +841,29 @@ struct SourceEditorView: NSViewRepresentable {
                 if let move = edit.move, edit.before.sameBytes(as: edit.after) {
                     if !move.replayed, let undo = tv.undoManager { move.register(on: undo) }
                 } else {
-                    registerResetUndo(restoring: edit.before, places: edit.places, name: edit.name, move: edit.move, in: tv)
+                    registerChange(from: edit.before, to: edit.after, places: edit.places, name: edit.name, move: edit.move, in: tv)
                 }
                 at = edit.after
             }
             if !at.sameBytes(as: text) { registerResetUndo(restoring: at, in: tv) }
+        }
+
+        /// The text a step starts from, while it is taken for text that
+        /// changed already (`registerChange`).
+        private var steppedFrom: String?
+
+        /// The undo step for a change already made to the document's text. A
+        /// move or rename undone in another file takes this document's own
+        /// step for it instead of adding one.
+        private func registerChange(from before: String, to after: String, places: CompletingTextView.MultiPlaceStep,
+                                    name: String, move: FileMove?, in tv: NSTextView) {
+            if let move, move.isReplay, let undo = tv.undoManager, let step = move.ownStep(on: undo, restoring: after) {
+                steppedFrom = before
+                step()
+                steppedFrom = nil
+            } else {
+                registerResetUndo(restoring: before, places: places, name: name, move: move, in: tv)
+            }
         }
 
         /// Undo of a change the text view's own undo does not record (a reset
@@ -874,6 +892,7 @@ struct SourceEditorView: NSViewRepresentable {
             let document = lastDocumentID
             undo.registerUndo(withTarget: tv) { [weak self] tv in
                 guard let self, self.lastDocumentID == document else { return } // `other` is this document's text only
+                if let from = self.steppedFrom { return self.registerResetUndo(restoring: from, places: places, undoes: !undoes, name: name, move: move, in: tv) }
                 tv.breakUndoCoalescing()
                 tv.undoManager?.disableUndoRegistration()
                 if tv.hasMarkedText() { tv.unmarkText(); tv.inputContext?.discardMarkedText() }
@@ -898,9 +917,10 @@ struct SourceEditorView: NSViewRepresentable {
                     self.showNearest(of: undoes ? step.ranges : step.replacements, in: tv)
                 }
                 self.registerResetUndo(restoring: now, places: step, undoes: !undoes, name: name, move: move, in: tv) // the way back (redo while undoing)
-                move?.replay(undone: undoes)
+                move?.replay(undone: undoes, document: document)
             }
             undo.setActionName(name)
+            move?.mark(undo, restoring: other)
         }
 
         /// Scrolls to the nearest of `places` when none of them is on screen.
@@ -1579,7 +1599,7 @@ struct SourceEditorView: NSViewRepresentable {
                            selection: NSRange(location: start, length: end - start))
             tv.undoManager?.enableUndoRegistration()
             guard lastKnownText.sameBytes(as: plan.applied()) else { return "the editor did not take the change" }
-            registerResetUndo(restoring: plan.text, places: .init(plan.edits), name: actionName, move: move, in: tv)
+            registerChange(from: plan.text, to: plan.applied(), places: .init(plan.edits), name: actionName, move: move, in: tv)
             return nil
         }
 
