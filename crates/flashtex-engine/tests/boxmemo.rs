@@ -4723,3 +4723,35 @@ fn a_font_stretched_elsewhere_does_not_miss() {
     let lines = "\\vbox{\\hsize=60pt A word and a word and another word.\\par}";
     assert!(run("stretch-inside", lines) < 3);
 }
+
+#[test]
+fn a_table_whose_cells_assign_a_million_times_is_replayed() {
+    // (§32) each cell's group takes its assignments back; what they leave
+    // is a counter, a macro and a macro let to another. The whole log is
+    // past the bound, and was given up. (The names the cells make, the list
+    // two macros share and the glue of the font are what a log shortened on
+    // the way could lose.)
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let d = scratch("long-log");
+    std::fs::write(d.join("cmr10.tfm"), tfm).unwrap();
+    let src = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode \\let\\bgroup={ \\let\\egroup=} \\let\\stop\\end \\font\\f=cmr10 \\f\n\
+        \\def\\begin#1{\\begingroup\\csname#1\\endcsname}\\def\\end#1{\\csname end#1\\endcsname\\endgroup}\n\
+        \\def\\ten#1{#1#1#1#1#1#1#1#1#1#1}\n\
+        \\def\\cell{{\\ten{\\ten{\\dimen1=1pt \\def\\a{x}}}\\global\\advance\\count5 by1 \
+        \\ifnum\\count5<20 \\expandafter\\gdef\\csname c\\the\\count5\\endcsname{\\a}\\fi \
+        \\xdef\\b{\\the\\count5}\\global\\let\\d\\b \\skip3=\\fontdimen2\\f}}\n\
+        \\def\\pic{\\setbox0\\hbox\\bgroup\\ten{\\ten{\\ten{\\ten{\\cell}}}}}\n\
+        \\def\\endpic{\\egroup\\box0 }\n\
+        \\def\\one{\\global\\count5=0 \\setbox1\\hbox{A \\begin{pic}\\vrule width 3pt\\end{pic}}%\n\
+        \\message{[\\the\\count5|\\meaning\\d|\\ifx\\b\\d same\\fi|\\expandafter\\meaning\\csname c7\\endcsname]}}\n\
+        \\one\\one\\one\\stop\n";
+    let (s, log) = check_in(&d, "long-log", &[("t.tex", src)], "pic");
+    assert!(
+        log.contains("[10000|macro:->10000|same|macro:->\\a ]"),
+        "{log}"
+    );
+    assert!(stat(&s, "span_hits") >= 1, "{s}");
+}

@@ -236,7 +236,7 @@ pub const DEFAULT_NAMES: &[&str] = &[
 /// bounds what an edit inside one costs (§19.16).
 /// `*` is every other environment that is a block (§24): between two
 /// paragraphs, on the main vertical list.
-pub const DEFAULT_SPANS: &[&str] = &["tikzpicture", "tikzcd", "*"];
+pub const DEFAULT_SPANS: &[&str] = &["tikzpicture", "tikzcd", "tabularx", "*"];
 
 /// Whether BOX-MEMO is on when `FLASHTEX_BOXMEMO` does not say: in the
 /// engine host (`set_default_on`, where it records only in an edit's
@@ -1668,6 +1668,8 @@ struct Rec {
     ops: Vec<Op>,
     /// The log's size, for its bound.
     whole: WholeLog,
+    /// What the log said before it was last shortened ([`Rec::shorten`]).
+    cut: Cut,
     /// The control sequences the call entered (`Op::NewCs`), in order.
     created: Vec<i32>,
     /// The call packed a box (`hpack`, `vpackage`), so it set `last_badness`.
@@ -1698,21 +1700,118 @@ struct Rec {
     pk_rel: Option<crate::stackpeak::Marks>,
 }
 
+/// What a finished recording takes from its whole log, kept of the
+/// operations [`Rec::shorten`] leaves out.
+#[derive(Default)]
+struct Cut {
+    /// How often it was shortened, and the operations it had each time,
+    /// added up.
+    times: u32,
+    ops: u32,
+    /// [`save_words_more`] of the log each time: the most.
+    more: i32,
+    /// [`log_locs`] and [`log_glue_fonts`].
+    locs: HashSet<i32, IntHash>,
+    glue_fonts: Vec<i32>,
+}
+
+/// The first name [`Rec::shorten`] gives a list several operations share
+/// ([`Val::Shared`]): past every place in a log.
+const CUT_IDS: u32 = 1 << 30;
+
 impl Rec {
-    /// Log `o`; or, where the log would grow past [`MAX_LOG_BYTES`], log
-    /// nothing and say so: the caller gives the recording up (`Log`).
+    /// Log `o`; or, where the log would grow past [`MAX_LOG_BYTES`], even
+    /// shortened, log nothing and say so: the caller gives the recording up
+    /// (`Log`).
     fn log(&mut self, o: Op) -> bool {
         let cap = self.whole.cap;
         if !self.whole.grow(&o) {
-            return false;
+            self.shorten();
+            // (one that stays long would be shortened again and again)
+            if self.whole.bytes() > MAX_LOG_BYTES / 2 || !self.whole.grow(&o) {
+                return false;
+            }
         }
         // (the log grows by doubling up to the bound, not past it)
         if self.whole.cap != cap {
-            self.ops.reserve_exact(self.whole.cap - self.ops.len());
+            self.ops
+                .reserve_exact(self.whole.cap.saturating_sub(self.ops.len()));
         }
         self.ops.push(o);
         true
     }
+
+    /// Put each group that ended in the place of its effect, as the end of
+    /// the recording does ([`compress_groups_with`]; BOX-MEMO.md §32). A
+    /// table of plots assigns some 10^6 times in its cells' groups, and a
+    /// few thousand assignments outlive them.
+    #[cold]
+    fn shorten(&mut self) {
+        let ops = std::mem::take(&mut self.ops);
+        self.cut.more = self.cut.more.max(save_words_more(&ops));
+        self.cut.locs.extend(log_locs(&ops));
+        for f in log_glue_fonts(&ops) {
+            if !self.cut.glue_fonts.contains(&f) {
+                self.cut.glue_fonts.push(f);
+            }
+        }
+        let n = ops.len() as u32;
+        let mut names_first = ops;
+        new_cs_first_in_place(&mut names_first);
+        let mut ops = compress_groups_with(&names_first, true);
+        // (it names a shared list by its place in the log it was given,
+        // where the next time another list may be)
+        let base = CUT_IDS + self.cut.ops;
+        for o in &mut ops {
+            if let Op::Def {
+                v: Val::Shared(id, _),
+                ..
+            } = o
+            {
+                if *id < CUT_IDS {
+                    *id += base;
+                }
+            }
+        }
+        self.cut.times += 1;
+        self.cut.ops += n;
+        self.whole = WholeLog::default();
+        for o in &ops {
+            self.whole.grow(o);
+        }
+        self.ops = ops;
+    }
+}
+
+/// The locations `ops` assign, and those whose meanings they take.
+fn log_locs(ops: &[Op]) -> impl Iterator<Item = i32> + '_ {
+    ops.iter()
+        .filter_map(|o| match o {
+            Op::Def { p, v, .. } => Some((
+                *p,
+                match v {
+                    Val::LetCs(s) => Some(*s),
+                    _ => None,
+                },
+            )),
+            _ => None,
+        })
+        .flat_map(|(p, s)| std::iter::once(p).chain(s))
+}
+
+/// The fonts whose interword glue `ops` share ([`Val::GlueFrom`]).
+fn log_glue_fonts(ops: &[Op]) -> impl Iterator<Item = i32> + '_ {
+    ops.iter().filter_map(|o| match o {
+        Op::Def {
+            v: Val::GlueFrom(0, f),
+            ..
+        }
+        | Op::Sa {
+            v: Val::GlueFrom(0, f),
+            ..
+        } => Some(*f),
+        _ => None,
+    })
 }
 
 /// The size of a recording's log, for its bound ([`Rec::log`]), counted as
@@ -1753,6 +1852,10 @@ impl WholeLog {
             } => 16 + 4 * pushed(l.len()),
             _ => op_heap_bytes(o),
         }
+    }
+
+    fn bytes(&self) -> usize {
+        self.len * WHOLE_OP_BYTES + self.heap
     }
 
     /// One operation more: whether the whole log stays within
@@ -5818,6 +5921,7 @@ impl Globals {
             holes: vec![],
             ops: vec![],
             whole: WholeLog::default(),
+            cut: Cut::default(),
             created: vec![],
             packed: false,
             nested: false,
@@ -8452,7 +8556,7 @@ impl Globals {
     /// that group is open: its `unsave` pops them on either path
     /// ([`save_words_more`]).
     fn bm_room_of(&self, rec: &Rec) -> Room {
-        let more = save_words_more(&rec.ops);
+        let more = save_words_more(&rec.ops).max(rec.cut.more);
         let s = &rec.start;
         let n = &rec.nest_room;
         Room {
@@ -8513,7 +8617,7 @@ impl Globals {
         // An entry keeps its whole log only to be verified (§19.5, §26): a
         // pgfplots axis makes some 10^5 to 10^6 operations.
         let keep_ops = mode() == Mode::Verify;
-        let fast = if span.is_some() || rec.ops.len() > LARGE_CALL {
+        let fast = if span.is_some() || rec.ops.len() > LARGE_CALL || rec.cut.times > 0 {
             let t0 = std::time::Instant::now();
             // (what is read from the log below is the same in either order:
             // the names among themselves, the rest among themselves)
@@ -8525,9 +8629,10 @@ impl Globals {
             };
             if debug() {
                 eprintln!(
-                    "boxmemo: log of {} operations ({} bytes as counted) compressed in {:?}",
+                    "boxmemo: log of {} operations ({} bytes as counted) and {} left out before, compressed in {:?}",
                     rec.ops.len(),
                     rec.whole.cap * WHOLE_OP_BYTES + rec.whole.heap,
+                    rec.cut.ops,
                     t0.elapsed()
                 );
             }
@@ -8652,19 +8757,9 @@ impl Globals {
                 .unwrap_or_else(|| rec.k2.into());
             let font_glues: Vec<(i32, [i32; 5])> = {
                 let mut fs: Vec<i32> = frag.as_ref().map(|f| f.fonts.clone()).unwrap_or_default();
-                for o in &rec.ops {
-                    if let Op::Def {
-                        v: Val::GlueFrom(0, f),
-                        ..
-                    }
-                    | Op::Sa {
-                        v: Val::GlueFrom(0, f),
-                        ..
-                    } = o
-                    {
-                        if !fs.contains(f) {
-                            fs.push(*f);
-                        }
+                for f in log_glue_fonts(&rec.ops).chain(rec.cut.glue_fonts.iter().copied()) {
+                    if !fs.contains(&f) {
+                        fs.push(f);
                     }
                 }
                 fs.into_iter()
@@ -8682,13 +8777,8 @@ impl Globals {
                     bits.insert(*p);
                 }
                 bits.insert(rec.call);
-                for o in &rec.ops {
-                    if let Op::Def { p, v: val, .. } = o {
-                        bits.insert(*p);
-                        if let Val::LetCs(s) = val {
-                            bits.insert(*s);
-                        }
-                    }
+                for p in log_locs(&rec.ops).chain(rec.cut.locs.iter().copied()) {
+                    bits.insert(p);
                 }
                 // (the ones it entered: the replay's `id_lookup` tells the
                 // read-set, as the normal path's did, once they exist)
