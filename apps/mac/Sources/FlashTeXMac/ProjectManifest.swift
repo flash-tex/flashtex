@@ -172,10 +172,11 @@ final class ProjectManifest {
     }
 
     /// Re-reads the manifest for the current project root. No root (an
-    /// unsaved buffer): nothing to read, the snapshot is dropped.
-    func refresh() {
+    /// unsaved buffer): nothing to read, the snapshot is dropped. `ready`:
+    /// the manifest for that root, read off the main thread already (FileWork.swift).
+    func refresh(with ready: Result<ProjectFilesV1.Manifest, Failure>? = nil) {
         reading &+= 1
-        apply(model.project.projectRoot.map { ($0, read(root: $0, entry: model.project.entryPath)) })
+        apply(model.project.projectRoot.map { ($0, ready ?? read(root: $0, entry: model.project.entryPath)) })
     }
 
     /// `refresh` for a project that is open already (its files changed): the
@@ -323,10 +324,13 @@ final class ProjectManifest {
     /// the helper the folder's only `.tex` file still opens, and the
     /// refusal (if any) says the manifest could not be read.
     func resolveEntry(in folder: URL) -> Result<URL, Failure> {
-        switch read(root: folder, entry: "main.tex") {
-        case .success(let m): return Self.entry(in: folder, manifest: m)
-        case .failure(let f):
-            return Self.entry(in: folder, manifest: nil).mapError { Failure("\($0.why) (\(f.why))") }
+        Self.entry(in: folder, read: read(root: folder, entry: "main.tex"))
+    }
+
+    nonisolated static func entry(in folder: URL, read: Result<ProjectFilesV1.Manifest, Failure>) -> Result<URL, Failure> {
+        switch read {
+        case .success(let m): return entry(in: folder, manifest: m)
+        case .failure(let f): return entry(in: folder, manifest: nil).mapError { Failure("\($0.why) (\(f.why))") }
         }
     }
 

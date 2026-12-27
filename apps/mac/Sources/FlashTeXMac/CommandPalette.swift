@@ -103,7 +103,7 @@ enum CommandPaletteModel {
         case .moveFile: model.scaffold.presentMove(model.activePath) // ProjectMove.swift
         case .projectFonts: model.projectFonts.present() // ProjectFonts.swift
         case .save: model.saveTexInteractive()
-        case .saveAs: _ = model.saveTexAs()
+        case .saveAs: model.saveTexAsInBackground()
         case .close: (model.windows ?? .shared).closeCommand(in: NSApp.keyWindow) // ProjectWindows.swift
         case .showInFinder: model.showActiveDocumentInFinder() // RevealInFinder.swift
         case .compile: model.compileCommand()
