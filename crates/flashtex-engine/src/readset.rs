@@ -61,7 +61,7 @@ const UNDEFINED_CS: i32 = 104;
 const CALL: i32 = 114;
 const LONG_OUTER_CALL: i32 = 117;
 const LEVEL_ZERO: i32 = 0;
-const LEVEL_ONE: i32 = 1;
+pub(crate) const LEVEL_ONE: i32 = 1;
 /// A token list longer than this is not a `.aux` entry (and a cycle).
 const MAX_TOKENS: usize = 1 << 20;
 
@@ -529,17 +529,19 @@ impl Patch {
 
     /// This patch, then `later` (a later pass's) over it.
     pub fn then(&self, later: &Patch) -> Patch {
+        // (a book's labels: thousands of names in both)
+        let again = later.keys();
         let mut defs: Vec<(Name, Meaning)> = self
             .defs
             .iter()
-            .filter(|(n, _)| !later.defs.iter().any(|(m, _)| m == n))
+            .filter(|(n, _)| !again.contains(&n.key()))
             .cloned()
             .collect();
         defs.extend(later.defs.iter().cloned());
         let mut share: HashMap<u64, (i32, Name)> = self
             .share
             .iter()
-            .filter(|(k, _)| !later.defs.iter().any(|(m, _)| m.key() == **k))
+            .filter(|(k, _)| !again.contains(k))
             .map(|(k, v)| (*k, v.clone()))
             .collect();
         share.extend(later.share.iter().map(|(k, v)| (*k, v.clone())));
@@ -981,6 +983,10 @@ fn insert(g: &mut Globals, name: &Name) -> Result<i32, String> {
 /// it at every first read, and `rebuild_seen` for every event at each restore
 /// of a checkpoint a convergence kept: tens of thousands of events on a book,
 /// where building each name was most of a restore (P6-HYPEROPT).
+pub(crate) fn name_key_of(g: &Globals, p: i32) -> u64 {
+    name_key(g, p)
+}
+
 fn name_key(g: &Globals, p: i32) -> u64 {
     if p < SINGLE_BASE {
         key(b'A', std::iter::once((p - 1) as u8))
@@ -1024,6 +1030,8 @@ pub fn rebuild_seen(g: &mut Globals) {
     let seen: Vec<usize> = events[from..]
         .iter()
         .filter(|e| e.p > 0 && (e.p as usize) < n && name_key(g, e.p) == e.name)
+        // (AUX-SHIFT: a flagged name is never seen, `crate::auxread`)
+        .filter(|e| !g.host.ax.has(e.p))
         .map(|e| e.p as usize)
         .collect();
     g.layer().rs.events = events;
@@ -1048,7 +1056,7 @@ pub fn rebuild_seen_diff(g: &mut Globals) -> Vec<(u32, u8)> {
     let from = g.layer().rs.seg().min(events.len());
     let mut want = vec![0u8; n];
     for e in &events[from..] {
-        if e.p > 0 && (e.p as usize) < n && name_key(g, e.p) == e.name {
+        if e.p > 0 && (e.p as usize) < n && name_key(g, e.p) == e.name && !g.host.ax.has(e.p) {
             want[e.p as usize] = 1;
         }
     }
@@ -1109,6 +1117,7 @@ pub fn begin_rs_segment(g: &mut Globals) {
         g.rs_seen[p] = false;
     }
     g.layer().rs.begin_segment();
+    g.host.ax.forget();
 }
 
 /// The read-set's events (`incr::SeenMemo` keys its rebuilds by them).
@@ -1125,7 +1134,22 @@ impl Globals {
     #[cold]
     #[inline(never)]
     pub fn flashtex_cs_read(&mut self, p: i32) {
+        // AUX-SHIFT (`crate::auxread`): a name the `.aux` read defined is
+        // never seen, so that every read of it is journaled; the read-set
+        // logs its first
+        let flagged = self.host.ax.has(p);
+        if flagged && self.ax_again(p) {
+            return;
+        }
         let k = name_key(self, p);
+        if flagged && self.ax_note(p, k, false) {
+            let l = self.layer();
+            if !l.rs.logged(k) {
+                l.rs.push(k, p);
+            }
+            self.host.ax.logged(p);
+            return;
+        }
         self.rs_seen[p as usize] = true;
         self.layer().rs.push(k, p);
     }
@@ -1143,6 +1167,13 @@ impl Globals {
             return;
         }
         let k = key(b'M', (j..j + l).map(|i| self.buffer[i as usize] as u8));
+        if found && self.host.ax.has(p) && self.ax_note(p, k, true) {
+            let l = self.layer();
+            if !l.rs.logged(k) {
+                l.rs.push(k, p);
+            }
+            return;
+        }
         if found {
             self.rs_seen[p as usize] = true;
             self.layer().rs.push(k, p);
