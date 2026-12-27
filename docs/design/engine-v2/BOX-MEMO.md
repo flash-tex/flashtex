@@ -2885,3 +2885,25 @@ on (REVIEW-6's item 2).
   has also printed on the terminal, and what it ran through `\write18` stays done.
 - `FLASHTEX_MEM_RERUN=0` turns pieces 2 and 3 off; verify mode is not covered (it reports the
   drift).
+
+## 22. LaTeX's maths fonts for a size (lane INF-FIRST, 2026-12-27)
+
+`\mv@normal` and `\mv@bold` are offered. `\glb@settings` calls the maths version's macro at every
+change of size in maths: it builds and looks up 33 font names (eleven families, three sizes each)
+and leaves only assignments.
+
+- **Why it repeats.** amsmath's `\text` sets its argument four times (`\mathchoice`). In the two
+  small styles a formula inside it loads the maths fonts for that size, and the end of the group
+  loads the outer size's again: four times a `\text`, twice that in an `align`, which typesets its
+  rows once to measure them.
+- **Why this macro and not its callers.** `\glb@settings` runs `\every@math@size`, where amsmath
+  measures `\Mathstrutbox@`: a box, so the recording is refused (`BoxContent`). `\text@` with a formula
+  in it is refused for the same reason.
+- **What the key covers.** The sizes (`\tf@size`, `\sf@size`, `\ssf@size`) and every macro and name
+  the call reads are in the key, so another size, maths version or font declaration is another
+  entry. A call that loads a font for the first time is abandoned at `\font`, and one that would
+  print (`\tracingassigns`) is abandoned as output. Under a nonzero `\globaldefs` it is not offered.
+- **Measured** (*Infinite Descent*, page 273, 19 keys each, one binary with and without the names):
+  182.2 M to 148.0 M instructions from the edit to the edited page.
+
+Test: `tests/host_incremental.rs` `remembered_maths_fonts_are_the_ones_in_force`.

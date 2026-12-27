@@ -11048,6 +11048,77 @@ fn the_edited_page_follows_the_unchanged_page_asked_for_without_a_stop() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// LaTeX's maths fonts for a size (`\mv@normal`, `\mv@bold`) are remembered
+/// (BOX-MEMO.md §22): a key on a page of `\text`s takes them from the last
+/// one, and each page has the fonts a scratch compile gives it where the
+/// maths version, the size or the font's declaration changed between calls.
+#[test]
+fn remembered_maths_fonts_are_the_ones_in_force() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-maths-fonts");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let rows = "\\begin{align*} x &= y && \\text{since $a=b^{2}$} \\\\ z &= w && \\text{and $c^{x}$}\\end{align*}\n";
+    let small = "{\\fontsize{14}{17}\\selectfont Large $u$ and $\\text{$v$}$ here.\\par}\n";
+    let text = format!(
+        "\\documentclass{{article}}\n\\usepackage{{amsmath}}\n\\begin{{document}}\n\
+         Page one.\n{rows}{small}{rows}\\newpage\n\
+         \\boldmath Page two.\n{rows}{small}{rows}\\unboldmath\\newpage\n\
+         \\makeatletter\\expandafter\\let\\csname OML/cmm/m/it/7\\endcsname\\@undefined\\makeatother\n\
+         \\DeclareFontShape{{OML}}{{cmm}}{{m}}{{it}}{{<->cmmi5}}{{}}\n\
+         Page three.\n{rows}{small}{rows}\\end{{document}}\n"
+    );
+    let mut text = text;
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let host = start_host("maths-fonts");
+    let scratch = start_host("maths-fontss");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut r = req(1, &proj, &out, "main.tex");
+    compile(&mut c, &mut view, &r);
+    let hits = |d: &Json| {
+        d.get("stages")
+            .and_then(|s| s.get("boxmemo"))
+            .and_then(|b| b.as_array()?.get(1)?.as_i64())
+            .unwrap()
+    };
+    // (two keys a page: the first records what the second replays)
+    for (page, name) in ["one", "two", "three", "one"].iter().enumerate() {
+        let mut before = 0;
+        for key in 0..2 {
+            let at = text.find(&format!("Page {name}")).unwrap() + "Page ".len() + name.len();
+            text.insert(at, 'q');
+            r.id += 1;
+            r.edits = vec![Edit {
+                path: "main.tex".into(),
+                offset: at as u64,
+                delete: 0,
+                insert: "q".into(),
+            }];
+            let o = compile(&mut c, &mut view, &r);
+            assert_eq!(o.done.str_field("mode"), Some("incremental"), "{}", o.done);
+            // (four changes of size a `\text`, each row typeset twice)
+            assert!(
+                key == 0 || hits(&o.done) - before >= 32,
+                "page {name}: the maths fonts were made again: {}",
+                o.done
+            );
+            before = hits(&o.done);
+        }
+        std::fs::write(proj.join("main.tex"), &text).unwrap();
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("k{page}"));
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", name);
+    }
+    let _ = c.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A `COMPILE` the host may refuse: the ERROR it sent, or the DONE of the
 /// compile it ran (its pages not kept).
 fn compile_or_error(c: &mut Client, r: &CompileRequest) -> Result<Json, Json> {
