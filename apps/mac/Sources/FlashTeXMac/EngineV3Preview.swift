@@ -684,7 +684,10 @@ final class EngineV3PagesView: NSView {
     }
 
     @objc func scrolled() { updateVisible() }
-    @objc func userScrolled() { session?.model?.caretFollow.userDidScrollPreview() }
+    @objc func userScrolled() {
+        session?.forgetLastPlace()
+        session?.model?.caretFollow.userDidScrollPreview()
+    }
 
     /// A mouse wheel's scroll (#2814): a classic wheel's events have no
     /// phase, and AppKit posts no live-scroll notification for them, so the
@@ -693,9 +696,9 @@ final class EngineV3PagesView: NSView {
     /// a delta is the reader's scroll; only the first stops following (the
     /// controller notes where the caret was, a walk of the buffer).
     override func scrollWheel(with event: NSEvent) {
-        if event.scrollingDeltaY != 0 || event.scrollingDeltaX != 0,
-           let follow = session?.model?.caretFollow, follow.isArmed {
-            follow.userDidScrollPreview()
+        if event.scrollingDeltaY != 0 || event.scrollingDeltaX != 0 {
+            session?.forgetLastPlace()
+            if let follow = session?.model?.caretFollow, follow.isArmed { follow.userDidScrollPreview() }
         }
         super.scrollWheel(with: event)
     }
@@ -720,6 +723,7 @@ final class EngineV3PagesView: NSView {
     /// search, a link's destination).
     func reveal(_ target: CaretFollow.Target, explicit: Bool) {
         guard target.page >= 0, target.page < frames.count, let scroll = enclosingScrollView else { return }
+        session?.forgetLastPlace()
         var rect = viewRect(page: target.page, target.rect)
         rect.size = CGSize(width: max(rect.width, 2), height: max(rect.height, 2))
         let visible = scroll.contentView.bounds
@@ -959,6 +963,7 @@ final class EngineV3PagesView: NSView {
         guard let scroll = enclosingScrollView, i >= 0, i < frames.count else { return }
         let clip = scroll.contentView
         let y = min(max(0, frames[i].minY - margin), max(0, bounds.height - clip.bounds.height))
+        session?.forgetLastPlace()
         clip.scroll(to: CGPoint(x: clip.bounds.minX, y: y))
         scroll.reflectScrolledClipView(clip)
         updateVisible()

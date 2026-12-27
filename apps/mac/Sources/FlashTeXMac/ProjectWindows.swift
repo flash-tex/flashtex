@@ -74,6 +74,8 @@ final class ProjectWindows {
         var lastKey = 0
         /// The frame to give the window when it appears (a restored window).
         var pendingFrame: NSRect?
+        /// Its place among merged windows (a restored window), once `joinTabs` ran.
+        var pendingTab: Restorable.Tab?
         init(id: ProjectWindowID, model: ShellModel) { self.id = id; self.model = model }
     }
 
@@ -105,7 +107,14 @@ final class ProjectWindows {
     /// File > Open Recent. Changes only as a document opens or the menu is cleared.
     private(set) var recentDocuments: [URL] = []
 
-    init(defaults: UserDefaults? = nil, recents: RecentDocuments? = nil) { self.defaults = defaults; self.recents = recents }
+    /// Where you were in each file (ReadingPlaces.swift); nil keeps none (tests).
+    @ObservationIgnored let places: ReadingPlaces?
+
+    init(defaults: UserDefaults? = nil, recents: RecentDocuments? = nil) {
+        self.defaults = defaults
+        self.recents = recents
+        places = defaults.map { ReadingPlaces(defaults: $0) }
+    }
 
     /// A document opened, or was saved under a new name.
     func noteRecent(_ url: URL) {
@@ -230,7 +239,24 @@ final class ProjectWindows {
             e.pendingFrame = nil
             window.setFrame(frame, display: true) // AppKit keeps it on a screen
         }
+        if e.pendingTab != nil { // SwiftUI is still showing the window
+            DispatchQueue.main.async { [weak self, weak e] in if let e { self?.joinTabs(e) } }
+        }
         if window.isKeyWindow { becameKey(id) }
+    }
+
+    /// Puts a restored window back with the windows it was merged with
+    /// (Window > Merge All Windows), in the order the tabs had.
+    private func joinTabs(_ e: Entry) {
+        guard let tab = e.pendingTab, let window = e.window else { return }
+        let others = entries.filter { $0 !== e && $0.window != nil && $0.pendingTab?.group == tab.group }
+            .sorted { $0.pendingTab!.index < $1.pendingTab!.index }
+        if window.tabGroup?.windows.count ?? 1 > 1 { return }
+        if let left = others.last(where: { $0.pendingTab!.index < tab.index }) {
+            left.window?.addTabbedWindow(window, ordered: .above)
+        } else if let right = others.first {
+            right.window?.addTabbedWindow(window, ordered: .below)
+        }
     }
 
     /// Window `id` became key (`yours`: by your choice, as Open of a
@@ -302,6 +328,7 @@ final class ProjectWindows {
     /// let go. While the app quits the list is kept as it was, for the next launch.
     func closed(_ id: ProjectWindowID) {
         guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
+        if !terminating { places?.note(entries[i].model) }
         // Its host ends now and its project copy is released for a later
         // reopen (EngineV3Session.end); while quitting the next launch takes
         // the copies over anyway, and the app's exit ends the hosts.
@@ -329,6 +356,7 @@ final class ProjectWindows {
         guard !terminating else { return }
         restorableAtQuit = restorable
         terminating = true
+        for e in entries { places?.note(e.model) }
         saveRestorable()
     }
 
@@ -491,6 +519,10 @@ final class ProjectWindows {
         var members: [String]? = nil
         var activePath: String? = nil
         var frame: String? = nil
+        /// Its place in a window merged from several.
+        var tab: Tab? = nil
+
+        struct Tab: Codable, Equatable { var group: Int; var index: Int }
     }
 
     /// The windows to reopen, the most recently key last (so it ends up in
@@ -500,13 +532,20 @@ final class ProjectWindows {
     /// crash still reopens what was open.
     var restorable: [Restorable] {
         if let restorableAtQuit { return restorableAtQuit }
+        var groups: [NSWindowTabGroup] = []
+        func tab(of window: NSWindow?) -> Restorable.Tab? {
+            guard let window, let group = window.tabGroup, group.windows.count > 1, let index = group.windows.firstIndex(of: window) else { return nil }
+            if !groups.contains(where: { $0 === group }) { groups.append(group) }
+            return groups.firstIndex { $0 === group }.map { .init(group: $0, index: index) }
+        }
         return byRecency.reversed().compactMap { e in
             let m = e.model
             guard let url = m.documentURL else { return nil }
             let members = m.documents.map(\.path).filter { $0 != m.project.entryPath }
             return Restorable(path: url.path, members: members.isEmpty ? nil : members,
                               activePath: m.activePath == m.project.entryPath ? nil : m.activePath,
-                              frame: e.window.map { NSStringFromRect($0.frame) })
+                              frame: e.window.map { NSStringFromRect($0.frame) },
+                              tab: tab(of: e.window))
         }
     }
 
@@ -523,8 +562,10 @@ final class ProjectWindows {
         guard defaults != nil, tabsSave == nil, !terminating else { return }
         let timer = Timer(timeInterval: 1, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.tabsSave = nil
-                self?.saveRestorable()
+                guard let self else { return }
+                self.tabsSave = nil
+                self.saveRestorable()
+                for e in self.entries { self.places?.note(e.model) } // a crash keeps them too
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -628,6 +669,10 @@ final class ProjectWindows {
             }
             if let frame = r.frame.map(NSRectFromString), frame.width > 0, frame.height > 0, let e = entry(for: model) {
                 if let w = e.window { w.setFrame(frame, display: true) } else { e.pendingFrame = frame }
+            }
+            if let tab = r.tab, let e = entry(for: model) {
+                e.pendingTab = tab
+                joinTabs(e) // the launch window is up already; the others join as they appear
             }
         }
         restoring -= 1
