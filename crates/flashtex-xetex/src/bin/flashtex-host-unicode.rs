@@ -32,5 +32,9 @@ fn main() {
             !flashtex_engine::profile::allocator_returns_free_pages(),
         );
     }
+    #[cfg(unix)]
+    if !engine {
+        flashtex_engine::latexminted::enable();
+    }
     std::process::exit(flashtex_xetex::host::main(argv))
 }

@@ -2907,6 +2907,44 @@ fn a_jump_after_typing_in_a_paper_starts_beside_the_letter_typed() {
     });
 }
 
+/// A paper that looks at its own file's size near its start, as LaTeX's
+/// `\\include` does at a chapter's (*Infinite Descent*'s sections): a new
+/// paragraph, then a letter far on while the paragraph's pages are still
+/// made. The size holds every restart point back to its read, the letter's
+/// too, which hid that the letter is far from the paragraph: its page came
+/// after every page between the two (1.0 s in the book).
+#[test]
+fn a_jump_in_a_file_whose_size_was_read_starts_beside_the_letter_typed() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let mut paper = String::from("\\documentclass{article}\n\\begin{document}\n");
+    for n in 1..=70 {
+        paper += &format!("\\section{{Section {n}}}\n");
+        for k in 0..6 {
+            let words = "some words of a paragraph with $a_1+b^2$ in it, ".repeat(8);
+            paper += &format!("Paragraph {k} of section {n}: {words}\n\n");
+        }
+        if n == 3 {
+            paper += "\\ifnum\\pdffilesize{main.tex}>0 \\fi\n";
+        }
+        paper += &format!("What place {n} says is short.\n\\newpage\n");
+    }
+    paper += "\\end{document}\n";
+    let keys = [
+        (20, "x"),
+        (20, "\n\nHere is"),
+        (20, "y"),
+        (60, "x"),
+        (60, "y"),
+        (45, "z"),
+    ];
+    typed_as_the_last_one_shows("size", &paper, &keys, |view, _, line| {
+        page_of_line(view, line, "main.tex").expect("a line on one page")
+    });
+}
+
 /// While a paragraph typed in the first chapter waits for the pass after the
 /// one for letters typed in the seventh, an export has both, and a host that
 /// ends then leaves nothing that a reopen would take for the document.
@@ -14105,6 +14143,54 @@ fn a_picture_on_a_prepared_page_is_replayed_by_the_first_key() {
     assert!(boxmemo_hits(&done) > hits, "drawn again: {done}");
     let (p2, o2) = snapshot(&base, &proj, &out, "key");
     compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, "key");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A box a picture leaves in a register keeps the source lines of its
+/// letters: a replay made them all at the picture's first line, and a click
+/// on them in the page went there.
+#[test]
+fn a_box_a_picture_leaves_in_a_register_keeps_its_lines() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-boxlines");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let text = "\\documentclass{article}\n\\newbox\\mybox\n\
+                \\newenvironment{pic}{\\setbox0\\hbox\\bgroup}{\\egroup\\leavevmode\\box0 }\n\
+                \\begin{document}\nTyped here.\n\n\\begin{pic}\nfirst line\n\
+                \\global\\setbox\\mybox=\\hbox{word}\nlast line\n\\end{pic}\n\n\
+                Then \\copy\\mybox\\ is used.\n\\end{document}\n";
+    std::fs::write(proj.join(main), text).unwrap();
+    let env = [
+        ("FLASHTEX_BOXMEMO_NAMES", "none"),
+        ("FLASHTEX_BOXMEMO_SPANS", "pic"),
+    ];
+    let host = start_host_env("boxl", &env);
+    let scratch = start_host("boxls");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    let mut hits = 0;
+    for key in 0..3 {
+        let mut r = req(key + 2, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: main.into(),
+            offset: text.find("yped").unwrap() as u64,
+            delete: 0,
+            insert: "q".into(),
+        }];
+        hits = boxmemo_hits(&compile(&mut c, &mut view, &r).done);
+        let what = format!("key {key}");
+        let (p2, o2) = snapshot(&base, &proj, &out, &what);
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+    }
+    assert!(hits > 0, "the picture was drawn again at every key");
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }

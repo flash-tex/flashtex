@@ -40,8 +40,9 @@
 //! live run that changes anything else directly in a root (a file, a
 //! directory such as minted's cache, `_minted`) or that exits non-zero is
 //! not recorded. `highlight`, `styledef`, `clean` and `batch`, which read
-//! the cache directory, lexers and styles, always run live, as does any
-//! command line with `--debug`, shell syntax or a word that needs quoting.
+//! the cache directory, lexers and styles, always run live (in the host, in
+//! a process kept ready: `crate::latexminted`), as does any command line
+//! with `--debug`, shell syntax or a word that needs quoting.
 //!
 //! The command stays an external effect, a barrier to the incremental
 //! engine (`system::record_effect`): only the process is saved. The files
@@ -97,8 +98,12 @@ pub fn shell_status(cmd: &[u8]) -> i32 {
     if enabled() {
         if let Some(md5) = parse(cmd) {
             if let Some(state) = State::now(cmd, &md5) {
-                return replay_or_record(cmd, &md5, state);
+                let status = replay_or_record(cmd, &md5, state);
+                crate::latexminted::prepare();
+                return status;
             }
+        } else if let Some(status) = crate::latexminted::status(cmd) {
+            return status;
         }
     }
     live_status(cmd)
@@ -185,6 +190,20 @@ fn parse(cmd: &[u8]) -> Option<String> {
 
 /// [`parse`], with the subcommand.
 fn parse_sub(cmd: &[u8]) -> Option<(String, String)> {
+    match words(cmd)?.as_slice() {
+        ["latexminted", sub, "--timestamp", _, md5]
+            if KEPT.contains(sub) && !md5.starts_with('-') =>
+        {
+            Some((sub.to_string(), md5.to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// The words of a command line of plain words, each as it is or quoted by
+/// the restricted shell (`'...'`); `None` where a word holds anything the
+/// shell might read otherwise.
+pub(crate) fn words(cmd: &[u8]) -> Option<Vec<&str>> {
     let safe = |w: &[u8]| {
         !w.is_empty()
             && w.iter()
@@ -201,14 +220,23 @@ fn parse_sub(cmd: &[u8]) -> Option<(String, String)> {
         }
         words.push(std::str::from_utf8(w).ok()?);
     }
-    match words.as_slice() {
-        ["latexminted", sub, "--timestamp", _, md5]
-            if KEPT.contains(sub) && !md5.starts_with('-') =>
-        {
-            Some((sub.to_string(), md5.to_string()))
-        }
-        _ => None,
-    }
+    Some(words)
+}
+
+/// The `latexminted` the shell would run now.
+#[cfg(unix)]
+pub(crate) struct Program {
+    /// Everything a run of it reads before its command's own files: a
+    /// [`State::key`] of no command line and no `*.minted` file.
+    pub key: [u64; 2],
+    pub path: PathBuf,
+    /// What its `#!` line names, as found on `PATH`.
+    pub interpreter: Option<PathBuf>,
+}
+
+#[cfg(unix)]
+pub(crate) fn program_now() -> Option<Program> {
+    State::now_with(b"", "", Some((None, &|_| false))).map(|s| s.program)
 }
 
 /// Everything a kept run reads, as it is now: [`State::key`] names it.
@@ -219,6 +247,7 @@ struct State {
     roots: Vec<PathBuf>,
     /// Each `*.minted` file directly in a root, and its bytes.
     files: Vec<(PathBuf, Vec<u8>)>,
+    program: Program,
 }
 
 #[cfg(unix)]
@@ -248,11 +277,12 @@ impl State {
         put(&mut k, md5.as_bytes());
         let cwd = std::env::current_dir().ok()?.canonicalize().ok()?;
         put(&mut k, cwd.as_os_str().as_bytes());
-        // the environment, whole (a shell startup file it names: not kept)
+        // the environment, whole (a shell startup file it names, or a
+        // shell function it holds: not kept)
         let mut env: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().collect();
         env.sort();
         for (n, v) in &env {
-            if n == "BASH_ENV" || n == "ENV" {
+            if n == "BASH_ENV" || n == "ENV" || n.as_bytes().starts_with(b"BASH_FUNC_") {
                 return None;
             }
             put(&mut k, n.as_bytes());
@@ -366,6 +396,8 @@ impl State {
             match std::fs::read(&p) {
                 Ok(d) => {
                     k.push(1);
+                    // (where it really is decides whether it may be read)
+                    put(&mut k, p.canonicalize().ok()?.as_os_str().as_bytes());
                     k.extend_from_slice(&u64_pair(crate::persist::hash128(&d)));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => k.push(0),
@@ -390,13 +422,24 @@ impl State {
             put(&mut k, s.as_os_str().as_bytes());
             sig(&mut k, s)?;
         }
-        if let Some(interp) = interpreter(&real, &path, &cwd)? {
+        let interp = interpreter(&real, &path, &cwd)?;
+        if let Some(interp) = &interp {
             let ireal = interp.canonicalize().ok()?;
             put(&mut k, ireal.as_os_str().as_bytes());
             sig(&mut k, &ireal)?;
         }
         let key = crate::persist::hash128(&k);
-        Some(State { key, roots, files })
+        let program = Program {
+            key,
+            path: prog,
+            interpreter: interp,
+        };
+        Some(State {
+            key,
+            roots,
+            files,
+            program,
+        })
     }
 
     /// The `*.minted` files directly in the roots now, and their bytes.

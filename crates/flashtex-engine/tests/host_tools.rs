@@ -22,6 +22,7 @@ use flashtex_engine::resolver::find_texlive_bin;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 struct Host(Child, PathBuf);
 
@@ -86,12 +87,12 @@ fn start_host_env(name: &str, extra: &[&str], env: &[(&str, &str)]) -> Host {
     let mut child = Command::new(env!("CARGO_BIN_EXE_flashtex-host"))
         .args(["--socket", sock.to_str().unwrap(), "--no-warm"])
         .args(extra)
+        .env_remove("FLASHTEX_S0_CACHE")
         .envs(env.iter().copied())
         .env("FLASHTEX_POOL", pool())
         .env("FLASHTEX_FORMATS", fmt_dir())
         .env("SOURCE_DATE_EPOCH", "0")
         .env("FORCE_SOURCE_DATE", "1")
-        .env_remove("FLASHTEX_S0_CACHE")
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -383,6 +384,49 @@ Gamma\index{gamma} and alpha again\index{alpha}.
 \printindex
 \end{document}
 ";
+
+/// A document opened from its stored preamble has the `.idx` that
+/// `\makeindex` opened there: an entry typed after the reopen reaches the
+/// index. The opened run listed no file the preamble had written, so
+/// makeindex never ran again until a full run (lane WRONG-PAGES).
+#[test]
+fn an_entry_typed_after_a_reopen_reaches_the_index() {
+    if tex_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let cache = common::fresh_dir("flashtex-tools-idx-reopen-s0");
+    std::fs::create_dir_all(&cache).unwrap();
+    let env = [("FLASHTEX_S0_CACHE", cache.to_str().unwrap())];
+    let d = scratch("idx-reopen");
+    std::fs::write(d.join("main.tex"), IDX_DOC).unwrap();
+    {
+        let host = start_host_env("idx-reopen-1", &[], &env);
+        let mut c = Client::connect(&host.1).unwrap();
+        cycle(&mut c, &req(1, &d, "auto"));
+        let stored = || {
+            std::fs::read_dir(&cache)
+                .unwrap()
+                .any(|e| e.unwrap().path().extension().is_some_and(|x| x == "s0"))
+        };
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !stored() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = c.bye();
+    }
+    let host = start_host_env("idx-reopen-2", &[], &env);
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    assert_eq!(cy.dones[0].str_field("mode"), Some("open"), "{cy:?}");
+    let text = IDX_DOC.replace("Gamma", "Delta\\index{delta} gamma");
+    std::fs::write(d.join("main.tex"), text).unwrap();
+    cycle(&mut c, &req(2, &d, "auto"));
+    let ind = std::fs::read_to_string(d.join("out/main.ind")).unwrap();
+    assert!(ind.contains("\\item delta, 2"), "{ind}");
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&cache);
+}
 
 #[test]
 fn makeindex_runs_and_the_index_is_typeset() {
@@ -1079,6 +1123,193 @@ fn a_latexminted_run_whose_inputs_repeat_is_replayed() {
     let _ = std::fs::remove_dir_all(&d);
     let _ = std::fs::remove_dir_all(&bin);
     let _ = std::fs::remove_dir_all(&logs);
+}
+
+/// minted writes `_<hash>.data.minted` for each command it runs, and
+/// `latexminted config` on the first listing's page removes it. A key in a
+/// listing on page eight, typed while the last one's is still the text on
+/// disk, goes on from just before that listing: the pages between the two
+/// listings are as the run left them, the file gone
+/// (`system::Instance::Gone`), and are not typeset again from page two.
+#[cfg(unix)]
+#[test]
+fn a_file_a_command_removed_is_gone_at_the_pages_after_it() {
+    if tex_bin().is_none() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let d = scratch("removed-instance");
+    let bin = common::fresh_dir("flashtex-tools-removed-instance-bin");
+    let fake = bin.join("latexminted");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nd=\"$TEXMF_OUTPUT_DIRECTORY\"\ncase \"$1\" in\n\
+         config) rm -f \"$d/_$4.data.minted\";;\n\
+         highlight) cp \"$d/_$4.data.minted\" \"$d/_$4.highlight.minted\";;\nesac\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let host = start_host_env("removed-instance", &[], &[("PATH", &path)]);
+    let run = |command: &str, data: &str| {
+        format!(
+            "\\immediate\\openout9=_abc.data.minted\n\\immediate\\write9{{{data}}}\n\
+             \\immediate\\closeout9\n\
+             \\immediate\\write18{{latexminted {command} --timestamp 1 abc}}\n"
+        )
+    };
+    let mut text =
+        String::from("\\documentclass{article}\n\\begin{document}\nPage one.\\newpage\n");
+    text.push_str(&run("config", "settings"));
+    for p in 2..8 {
+        text.push_str(&format!("Page {p}.\\newpage\n"));
+    }
+    text.push_str(&run("highlight", "code"));
+    text.push_str("\\input{_abc.highlight.minted}\n\\end{document}\n");
+    std::fs::write(d.join("main.tex"), &text).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut code = "code".to_string();
+    for id in 1..5 {
+        let mut r = req(id, &d, "auto");
+        r.shell_escape = "on".into();
+        if id > 1 {
+            let e = Edit {
+                path: "main.tex".into(),
+                offset: (text.find(&code).unwrap() + code.len()) as u64,
+                delete: 0,
+                insert: "x".into(),
+            };
+            apply(&mut text, &e);
+            code.push('x');
+            r.edits = vec![e];
+        }
+        let cy = cycle(&mut c, &r);
+        let done = cy.dones.last().unwrap();
+        let shown = std::fs::read_to_string(d.join("out/_abc.highlight.minted")).unwrap();
+        assert_eq!(shown.trim(), code, "compile {id}");
+        if id > 1 {
+            let from = done.int_field("restart_page").unwrap();
+            assert!(from >= 6, "compile {id} went back to page {from}: {done}");
+        }
+    }
+    drop(host);
+    for d in [&d, &bin] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// The commands minted runs for each key in a listing are run by one
+/// `latexminted` the host keeps ready (`latexminted`), each on the files of
+/// its moment, not by a new Python each; a project whose shell is off runs
+/// nothing. A stand-in laid out as TeX Live has its own logs each start of
+/// Python and each command.
+#[cfg(unix)]
+#[test]
+fn a_key_in_a_listing_starts_no_python() {
+    let python = Command::new("python3").arg("-c").arg("pass").status();
+    if tex_bin().is_none() || !python.is_ok_and(|s| s.success()) {
+        eprintln!("skipped: no TeX Live or no python3");
+        return;
+    }
+    let d = scratch("ready");
+    let bin = common::fresh_dir("flashtex-tools-ready-bin");
+    let logs = common::fresh_dir("flashtex-tools-ready-log");
+    let log = logs.join("log");
+    let package = bin.join("latexminted-0-py3-none-any.whl/latexminted");
+    std::fs::create_dir_all(&package).unwrap();
+    for m in ["batch", "clean", "highlight", "styledef"] {
+        std::fs::write(package.join(format!("command_{m}.py")), "").unwrap();
+    }
+    std::fs::write(
+        package.join("__init__.py"),
+        format!(
+            "import os, sys\n\
+             def log(w):\n    with open({:?}, 'a') as f: f.write(w + '\\n')\n\
+             log('start')\n\
+             def main():\n\
+             \x20   if sys.argv[1] == '--version': sys.exit()\n\
+             \x20   log(' '.join(sys.argv[1:]))\n\
+             \x20   out = os.environ['TEXMF_OUTPUT_DIRECTORY']\n\
+             \x20   data = open(out + '/_abc.data.minted').read().strip()\n\
+             \x20   open(out + '/_abc.highlight.minted', 'w').write('\\\\def\\\\toolsaid{{' + data + '}}')\n",
+            log.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let launcher = bin.join("latexminted.py");
+    std::fs::write(
+        &launcher,
+        "#!/usr/bin/env python3\nimport pathlib, sys\n\
+         here = pathlib.Path(__file__).resolve().parent\n\
+         sys.path.insert(0, str(next(here.glob('*.whl'))))\n\
+         from latexminted import main\nmain()\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::os::unix::fs::symlink(&launcher, bin.join("latexminted")).unwrap();
+    // (a module of the project's is not the launcher's)
+    std::fs::write(d.join("pathlib.py"), "raise SystemExit(9)\n").unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let host = start_host_env("ready", &[], &[("PATH", &path)]);
+    let mut text = "\\documentclass{article}\n\\begin{document}\nPage one.\n\\newpage\n\
+                    \\immediate\\openout9=_abc.data.minted\n\
+                    \\immediate\\write9{code}\n\
+                    \\immediate\\closeout9\n\
+                    \\immediate\\write18{latexminted highlight --timestamp 1 abc}\n\
+                    \\input{_abc.highlight.minted}\n\
+                    \\immediate\\openout8=said.txt\\immediate\\write8{\\toolsaid}\\immediate\\closeout8\n\
+                    Page two.\n\\end{document}\n"
+        .to_string();
+    std::fs::write(d.join("main.tex"), &text).unwrap();
+    let logged = |what: &str| {
+        let l = std::fs::read_to_string(&log).unwrap_or_default();
+        l.lines().filter(|l| *l == what).count()
+    };
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut code = "code".to_string();
+    for id in 1..5 {
+        let mut r = req(id, &d, "auto");
+        r.shell_escape = "on".into();
+        if id > 1 {
+            let e = Edit {
+                path: "main.tex".into(),
+                offset: (text.find(&code).unwrap() + code.len()) as u64,
+                delete: 0,
+                insert: "x".into(),
+            };
+            apply(&mut text, &e);
+            code.push('x');
+            r.edits = vec![e];
+        }
+        cycle(&mut c, &r);
+        let said = std::fs::read_to_string(d.join("out/said.txt")).unwrap();
+        assert_eq!(said.trim(), code, "compile {id}");
+    }
+    let commands = logged("highlight --timestamp 1 abc");
+    assert!(commands >= 4, "{commands} commands");
+    assert_eq!(logged("start"), 1, "starts of Python");
+    let mut r = req(9, &d, "auto");
+    r.shell_escape = "off".into();
+    cycle(&mut c, &r);
+    assert_eq!(logged("highlight --timestamp 1 abc"), commands, "shell off");
+    drop(host);
+    for d in [&d, &bin, &logs] {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
 
 /// The stress document: two tables of contents (LaTeX opens the `.toc`

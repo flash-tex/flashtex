@@ -308,12 +308,11 @@ extension ShellModel {
             defer { closingTabs[path] = nil }
             var discarding = false
             if project.isDirty(path) {
-                switch EditorPreferences.shared.autosave ? .save : await ask(self, path) {
-                case .save:
-                    await saveDocumentInteractive(path)
-                    guard !project.isDirty(path) else { return .kept } // not saved: its note and banner say why
+                switch await saveBeforeClosing(path, ask: ask) {
+                case .save: break
                 case .dontSave: discarding = true
                 case .cancel: return .cancelled
+                case nil: return .kept
                 }
             }
             switch await project.detachDocument(path, discardingEdits: discarding) {
@@ -329,6 +328,16 @@ extension ShellModel {
         return closing
     }
 
+    /// Saves the unsaved edits of a document about to close, as autosave would
+    /// have in a moment; with autosave off `ask` decides. Nil: they could not
+    /// be saved, and its note and banner say why.
+    func saveBeforeClosing(_ path: String, ask: @MainActor (ShellModel, String) async -> CloseTabAnswer) async -> CloseTabAnswer? {
+        let answer = EditorPreferences.shared.autosave ? .save : await ask(self, path)
+        guard answer == .save else { return answer }
+        await saveDocumentInteractive(path)
+        return project.isDirty(path) ? nil : .save
+    }
+
     /// Closes every tab but `path`'s and the main file's. Cancel, when one
     /// asks, leaves the rest open too.
     @discardableResult
@@ -342,7 +351,7 @@ extension ShellModel {
     enum CloseTabOutcome: Equatable { case closed, kept, cancelled }
     enum CloseTabAnswer { case save, dontSave, cancel }
 
-    private static func askBeforeClosingTab(_ model: ShellModel, _ path: String) async -> CloseTabAnswer {
+    static func askBeforeClosingTab(_ model: ShellModel, _ path: String) async -> CloseTabAnswer {
         guard !runningUnderXCTest, let window = ProjectWindows.shared.entry(for: model)?.window ?? NSApp.keyWindow else { return .cancel }
         let alert = NSAlert()
         alert.messageText = "Save changes to \(path)?"

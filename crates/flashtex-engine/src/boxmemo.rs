@@ -31,6 +31,7 @@
 //! with the replay's (`verify_differences`); `FLASHTEX_BOXMEMO_VERIFY_FAIL=1`
 //! makes a difference fatal (exit status 3 at the end of the run).
 
+use crate::boxpool::{Pieces, Pool, Size};
 use crate::generated::consts as k;
 use crate::generated::Globals;
 use crate::pdftex::avlstuff::DestKey;
@@ -324,7 +325,7 @@ pub struct Stats {
 type List = std::rc::Rc<[i32]>;
 
 /// A value an assignment stored, kept by value.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Val {
     /// An integer or dimension (`eq_word_define`, `sa_w_def`).
     Word(i32),
@@ -360,7 +361,7 @@ enum Val {
     /// the box the register holds when the call ends, which nothing outside
     /// the call made or shares (§16). A replay makes it fresh, as the
     /// normal path's `box_end` made it.
-    Box(std::rc::Rc<crate::boxfrag::Frag>),
+    Box(std::rc::Rc<KeptBox>),
     /// While recording, such a box by its node; `bm_finish` takes it by
     /// value ([`Val::Box`]) or abandons the recording. Never in an entry.
     BoxNode(i32),
@@ -370,7 +371,7 @@ enum Val {
     Gone,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Op {
     Begin(i32),
     End,
@@ -412,13 +413,7 @@ enum Op {
 }
 
 thread_local! {
-    /// The macro bodies the kept keys read (K3), each once: a beamer slide's
-    /// `\colorlet` calls read the same few hundred xcolor and beamer macros,
-    /// so the variants share them. A body no entry holds any more is
-    /// dropped when the pool is pruned (`insert_entry`).
-    static TOKENS: RefCell<HashSet<std::rc::Rc<[i32]>>> = RefCell::new(HashSet::new());
-    /// The pool's size in bytes, roughly (part of `MAX_BYTES`).
-    static TOKEN_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static POOLS: RefCell<Pools> = RefCell::default();
     /// Is the recording's span's F a token list (§19.10)?
     static SPAN_TOKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// During a replay, the lists its `Val::Shared` operations made, by
@@ -426,28 +421,78 @@ thread_local! {
     static SHARED: RefCell<HashMap<u32, i32>> = RefCell::new(HashMap::new());
 }
 
-/// `v`, shared with the pool's equal body if there is one.
-fn intern_tokens(v: Vec<i32>) -> std::rc::Rc<[i32]> {
-    TOKENS.with(|t| {
-        let mut t = t.borrow_mut();
-        if let Some(r) = t.get(&v[..]) {
-            return r.clone();
-        }
-        let r: std::rc::Rc<[i32]> = v.into();
-        TOKEN_BYTES.with(|b| b.set(b.get() + 32 + 4 * r.len()));
-        t.insert(r.clone());
-        r
-    })
+/// What the store's entries share (`crate::boxpool`): each value is held
+/// once, and counted once in `MAX_BYTES`.
+#[derive(Default)]
+struct Pools {
+    /// The macro bodies the kept keys read (K3): a beamer slide's
+    /// `\colorlet` calls read the same few hundred xcolor and beamer
+    /// macros.
+    tokens: Pool<[i32]>,
+    /// The operations' token lists (`Val::FreshList`, `Val::Shared`). (A
+    /// pgfplots axis's entries held 122,000 lists, 2.8 M tokens, of 2,800
+    /// distinct lists of 400,000; §19.20.)
+    lists: Pool<[i32]>,
+    ops: Pool<[Op]>,
+    meanings: Pool<[(i32, Meaning)]>,
+    boxes: Pool<crate::boxfrag::Frag>,
+    /// The lists of the logs only verification keeps, which `verify_bytes`
+    /// counts where they are held: among `lists` they would take the
+    /// entries' room.
+    verify_lists: Pool<[i32]>,
 }
 
-thread_local! {
-    /// The token lists the store's entries hold (`Val::FreshList`,
-    /// `Val::Shared`), each once, and the pool's size when last pruned.
-    /// The budget counts each where it is held, as before the pool: what
-    /// the store keeps is the same, in less memory. (A pgfplots axis's
-    /// entries held 122,000 lists, 2.8 M tokens, of 2,800 distinct lists
-    /// of 400,000; §19.20.)
-    static LISTS: RefCell<(HashSet<List>, usize)> = RefCell::new((HashSet::new(), 0));
+impl Pools {
+    fn bytes(&self) -> usize {
+        self.tokens.bytes()
+            + self.lists.bytes()
+            + self.ops.bytes()
+            + self.meanings.bytes()
+            + self.boxes.bytes()
+    }
+
+    /// Let go of what no entry holds (the holders of the others first).
+    fn prune(&mut self) {
+        self.ops.prune();
+        self.meanings.prune();
+        self.boxes.prune();
+        self.tokens.prune();
+        self.lists.prune();
+        self.verify_lists.prune();
+    }
+}
+
+impl Size for [i32] {
+    fn size(&self) -> usize {
+        32 + 4 * self.len()
+    }
+}
+
+impl Size for [Op] {
+    fn size(&self) -> usize {
+        16 + ops_bytes(self, false)
+    }
+}
+
+impl Size for [(i32, Meaning)] {
+    fn size(&self) -> usize {
+        16 + std::mem::size_of_val(self)
+    }
+}
+
+impl Size for crate::boxfrag::Frag {
+    fn size(&self) -> usize {
+        self.bytes()
+    }
+}
+
+fn pools<R>(f: impl FnOnce(&mut Pools) -> R) -> R {
+    POOLS.with(|p| f(&mut p.borrow_mut()))
+}
+
+/// `v`, shared with the pool's equal body if there is one.
+fn intern_tokens(v: Vec<i32>) -> List {
+    pools(|p| p.tokens.share(v))
 }
 
 /// A set of locations, read out in increasing order: a list while it is
@@ -544,62 +589,27 @@ impl LocSet {
     }
 }
 
-/// The lists of `ops` and the names of `k3` ([`Meaning::Name`]), shared
-/// with the pool's equal ones.
-fn intern_lists(ops: &mut [Op], k3: &mut [(i32, Meaning)]) {
-    LISTS.with(|t| {
-        let mut t = t.borrow_mut();
-        let (pool, pruned) = &mut *t;
-        let mut intern = |l: &mut List| match pool.get(&l[..]) {
-            Some(r) => *l = r.clone(),
-            None => {
-                pool.insert(l.clone());
-            }
-        };
-        for o in ops {
-            if let Op::Def {
-                v: Val::FreshList(l) | Val::Shared(_, l),
-                ..
-            }
-            | Op::Sa {
-                v: Val::FreshList(l) | Val::Shared(_, l),
-                ..
-            } = o
-            {
-                intern(l);
-            }
+/// The lists of `ops`, shared with the pool's equal ones.
+fn intern_lists(ops: &mut [Op], pool: &mut Pool<[i32]>) {
+    for o in ops {
+        if let Op::Def {
+            v: Val::FreshList(l) | Val::Shared(_, l),
+            ..
         }
-        for (_, m) in k3 {
-            if let Meaning::Name(l) = m {
-                intern(l);
-            }
+        | Op::Sa {
+            v: Val::FreshList(l) | Val::Shared(_, l),
+            ..
+        } = o
+        {
+            *l = pool.share(l.clone());
         }
-        // (the lists only dropped entries held: out now and then, the pool
-        // never more than twice what the entries hold and a little)
-        if pool.len() > 2 * *pruned + 4096 {
-            pool.retain(|r| std::rc::Rc::strong_count(r) > 1);
-            *pruned = pool.len();
-        }
-    });
+    }
+    pool.prune_if_grown();
 }
 
-/// Drop the pooled bodies and lists no entry holds.
-fn prune_tokens() {
-    LISTS.with(|t| {
-        let mut t = t.borrow_mut();
-        t.0.retain(|r| std::rc::Rc::strong_count(r) > 1);
-        t.1 = t.0.len();
-    });
-    TOKENS.with(|t| {
-        let mut t = t.borrow_mut();
-        t.retain(|r| std::rc::Rc::strong_count(r) > 1);
-        let n: usize = t.iter().map(|r| 32 + 4 * r.len()).sum();
-        TOKEN_BYTES.with(|b| b.set(n));
-    });
-}
-
-/// Roughly what a log costs in the store's budget.
-fn ops_bytes(ops: &[Op]) -> usize {
+/// The size of `ops`, roughly; with their token lists (`lists`), or without
+/// (the entries' are counted once, [`Pools`]).
+fn ops_bytes(ops: &[Op], lists: bool) -> usize {
     ops.iter()
         .map(|o| match o {
             Op::Def {
@@ -609,15 +619,15 @@ fn ops_bytes(ops: &[Op]) -> usize {
             | Op::Sa {
                 v: Val::FreshList(l) | Val::Shared(_, l),
                 ..
-            } => 32 + 4 * l.len(),
+            } if lists => 32 + 4 * l.len(),
             Op::Def {
                 v: Val::FreshShape(l),
                 ..
             } => 32 + 4 * l.len(),
             // (and once more in `Entry::new_cs`)
             Op::NewCs { name, .. } => 2 * (32 + 4 * name.len()),
-            Op::Def { v: Val::Box(f), .. } => 32 + f.bytes(),
-            _ => 32,
+            Op::Def { v: Val::Box(b), .. } => 32 + b.bytes(),
+            _ => std::mem::size_of::<Op>(),
         })
         .sum()
 }
@@ -688,10 +698,10 @@ fn insert_entry(s: &mut State, cs: i32, entry: Entry) {
     s.store.entry(cs).or_default().push(entry);
     // over the budget: drop the least recently used entries (the pooled
     // bodies first pruned of the ones only dropped entries held)
-    if over_budget(s.bytes + TOKEN_BYTES.with(|b| b.get()), s.verify_bytes) {
-        prune_tokens();
+    if over_budget(s.bytes + pools(|p| p.bytes()), s.verify_bytes) {
+        pools(Pools::prune);
     }
-    while over_budget(s.bytes + TOKEN_BYTES.with(|b| b.get()), s.verify_bytes) {
+    while over_budget(s.bytes + pools(|p| p.bytes()), s.verify_bytes) {
         let victim = s
             .store
             .iter()
@@ -703,7 +713,7 @@ fn insert_entry(s: &mut State, cs: i32, entry: Entry) {
         s.bytes = s.bytes.saturating_sub(e.bytes);
         s.verify_bytes = s.verify_bytes.saturating_sub(e.verify_bytes);
         drop(e);
-        prune_tokens();
+        pools(Pools::prune);
     }
 }
 
@@ -730,7 +740,7 @@ impl RegId {
 }
 
 /// A control sequence's meaning as the key keeps it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Meaning {
     Plain(i32, i32),
     /// The control sequence a `\csname` (`id_lookup`) found by this name:
@@ -788,8 +798,8 @@ struct Moved {
 
 /// The operations of `ops` that change where the registers are moved `by`;
 /// `None` where one cannot be moved.
-fn moved_ops(
-    ops: &[Op],
+fn moved_ops<'a>(
+    ops: impl Iterator<Item = &'a Op> + Clone,
     rs: &crate::regshift::Replay,
     by: &[(i32, i32)],
 ) -> Option<Vec<(usize, Op)>> {
@@ -799,7 +809,7 @@ fn moved_ops(
         .collect();
     // (a list several operations share is moved for all of them)
     let mut shared: HashMap<u32, List> = HashMap::new();
-    for o in ops {
+    for o in ops.clone() {
         if let Op::Def { p, v, .. } = o {
             if let Some((_, places)) = made.iter().find(|m| m.0 == *p) {
                 match v {
@@ -813,7 +823,7 @@ fn moved_ops(
         }
     }
     let mut out = vec![];
-    for (i, o) in ops.iter().enumerate() {
+    for (i, o) in ops.enumerate() {
         let new = match o {
             Op::Sa { t: 0, n, v, kind } => {
                 let Some(b) = by.iter().find(|b| b.0 == *n) else {
@@ -905,17 +915,10 @@ struct Context {
     align_state: i32,
     scanner_status: i32,
     par_token: i32,
+    /// The fonts' version, but for the stretched ones ([`main_version`],
+    /// [`Entry::stretched`]).
     font_version: i32,
     hyph_version: i32,
-    /// `font_ptr` at the call (lane AUDIT-VF). The font versions name the
-    /// changes made to fonts, not how many there are: pdfTeX makes an
-    /// expanded font when a line first needs its ratio (`auto_expand_font`,
-    /// from `hpack`, pdftex.web §705), with no control sequence that K3
-    /// could see. A call recorded after another paragraph made the fonts
-    /// it needs makes none; after a restore that took them away, the normal
-    /// path makes them inside the call, and a replay would not, so every
-    /// later font would take another number.
-    font_ptr: i32,
     /// The current list's `aux` (`\spacefactor` and `clang`, or
     /// `\prevdepth`) at the call: a draw call's first spaces and lines
     /// depend on it.
@@ -1040,7 +1043,6 @@ fn key_hash(k1: &[i32], ctx: &Context, k2: &[i32], k4: &[i32]) -> u64 {
         ctx.par_token,
         ctx.font_version,
         ctx.hyph_version,
-        ctx.font_ptr,
         ctx.aux as i32,
         (ctx.aux >> 32) as i32,
         ctx.save_tail_null as i32,
@@ -1081,7 +1083,7 @@ struct Entry {
     k2: std::rc::Rc<[i32]>,
     k4: Vec<i32>,
     /// K3: the meanings looked at, by location.
-    k3: Vec<(i32, Meaning)>,
+    k3: Pieces<(i32, Meaning)>,
     /// Names looked up (`\ifcsname`) and not found.
     absent: Vec<Absent>,
     /// KR: the registers read, by value, first read first.
@@ -1109,17 +1111,20 @@ struct Entry {
     /// (lane AUDIT-MATH: a replay over waiting ones left them off the page,
     /// and `\pagetotal` after it was the normal path's of before them).
     contrib: Option<bool>,
-    /// `font_ptr` at the recording: an offer needs at least as many fonts.
-    /// The first font made at a number leaves the fonts' version alone
-    /// (`flashtex_bm_font_new`), so a state before it and one after it
-    /// share a version, and a call can find a font without reading `eqtb`:
-    /// pdfTeX's expansion finds `cmr10+10` through its parent's
-    /// `pdf_font_elink` (`get_expand_font`). After an edit's restore took
-    /// that font away, the normal path makes it again and the replay did
-    /// not, so the next font made took its number (x-review on #2272). With
-    /// as many fonts or more, every font up to this number is the one the
-    /// recording saw: another font made at one of them is a version change.
-    font_ptr: i32,
+    /// The fonts' whole version and `font_ptr` at the call, when what the
+    /// recording did depends on the stretched fonts there were
+    /// ([`Globals::bm_stretched_at`]). pdfTeX makes one when a line first
+    /// needs its ratio (`expand_font`, from `hpack`), with no control
+    /// sequence that K3 could see: a call recorded after another paragraph
+    /// made those it needs makes none; after a restore that took them away,
+    /// the normal path makes them inside the call, and a replay would not,
+    /// so every later font would take another number (lane AUDIT-VF,
+    /// x-review on #2272).
+    ///
+    /// Any other recording holds whatever stretched fonts there are: a
+    /// letter typed in one paragraph makes or drops some, and the pictures
+    /// after it do not look at them (§29).
+    stretched: Option<(i32, i32)>,
     /// Foreign box registers read for their dimensions or kind, and those
     /// moved into the output (the holes, in order): by `box_key`.
     kb: Vec<(i32, Vec<i32>)>,
@@ -1128,7 +1133,7 @@ struct Entry {
     holes: Vec<(i32, Vec<i32>)>,
     /// A draw call's output: the nodes it appended to the current list,
     /// and the list's `aux` after them.
-    frag: Option<crate::boxfrag::Frag>,
+    frag: Option<std::rc::Rc<crate::boxfrag::Frag>>,
     aux: u64,
     /// The call set `save_tail` to null where it was not (it appended a
     /// character, in a box of its own or in its output): a replay does too
@@ -1144,7 +1149,7 @@ struct Entry {
     ops: Vec<Op>,
     /// What a replay makes: `ops` without the groups that leave nothing
     /// behind or are known by their effect ([`compress_groups`]).
-    fast: Vec<Op>,
+    fast: Pieces<Op>,
     /// The control sequences the call entered (`Op::NewCs`: name,
     /// location), in order: an offer checks they would land where they
     /// did (`bm_new_cs_placeable`).
@@ -1360,6 +1365,23 @@ type Positions = Vec<crate::displaylist::SidePos>;
 /// What a span read of a token list's F (§19.10): its tokens (`None`: F is a
 /// file), and the arguments its `out_param` tokens name.
 type SpanRead = (Option<Vec<i32>>, Vec<(i32, Vec<i32>)>);
+
+/// A box a call left in a register, by value: what [`Val::Box`] makes again.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct KeptBox {
+    frag: crate::boxfrag::Frag,
+    /// Its nodes' source positions and SyncTeX fields where a span made it,
+    /// which reads many lines (empty for a macro call, whose nodes all have
+    /// the call's).
+    pos: Positions,
+    lines: Synced,
+}
+
+impl KeptBox {
+    fn bytes(&self) -> usize {
+        self.frag.bytes() + std::mem::size_of_val(&self.pos[..]) + 8 * self.lines.len()
+    }
+}
 
 /// The SyncTeX tag and line of each of those nodes: [`OWN_TAG`] for the tag
 /// `get_node` writes at the span's file level, with line 0 where the node
@@ -1592,6 +1614,10 @@ struct Rec {
     /// that value again (`bm_note_reg`, BOX-MEMO.md §17).
     reg_pre: HashMap<u64, Vec<i32>, IntHash>,
     line_read: bool,
+    /// The call broke lines with a stretched font
+    /// (`flashtex_bm_stretch`), and the fonts' version at the call.
+    stretch: bool,
+    fonts0: i32,
     /// The call ran the page builder (`flashtex_bm_build_page`), and
     /// whether contributions waited at the call (`Entry::contrib`).
     built_page: bool,
@@ -2049,7 +2075,7 @@ fn write_stats(force: bool) {
             return None;
         }
         s.stats.entries = s.store.values().map(|v| v.len()).sum();
-        s.stats.bytes = s.bytes;
+        s.stats.bytes = s.bytes + pools(|p| p.bytes());
         [
             s.stats.meanings_walked,
             s.stats.meanings_seen,
@@ -2102,15 +2128,44 @@ fn format_version(path: Option<&str>) -> i32 {
 /// version, and equal versions name equal font arrays. (A fresh number at
 /// every change, as revision 1 had it, kept every call after a font load
 /// in the window from ever hitting.)
-fn next_version(parent: i32, change: [i32; 4]) -> i32 {
+fn next_version(parent: i32, change: [i32; 4], stretched: bool) -> i32 {
     use std::collections::HashMap;
     use std::sync::Mutex;
     type Versions = HashMap<(i32, [i32; 4]), i32>;
     static TABLE: Mutex<Option<Versions>> = Mutex::new(None);
-    let mut t = TABLE.lock().unwrap_or_else(|e| e.into_inner());
-    *t.get_or_insert_with(HashMap::new)
-        .entry((parent, change))
-        .or_insert_with(fresh_version)
+    let named = |parent| {
+        let mut t = TABLE.lock().unwrap_or_else(|e| e.into_inner());
+        *t.get_or_insert_with(HashMap::new)
+            .entry((parent, change))
+            .or_insert_with(fresh_version)
+    };
+    let (v, main) = (named(parent), main_version(parent));
+    let main = if stretched { main } else { named(main) };
+    if main != v {
+        MAIN_VERSION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(v, main);
+    }
+    v
+}
+
+/// The main version of each version that is not its own
+/// ([`main_version`]).
+static MAIN_VERSION: std::sync::LazyLock<std::sync::Mutex<HashMap<i32, i32>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// What version `v` of the fonts says without the stretched fonts line
+/// breaking made: two states with the same one have the same other fonts,
+/// with the same parameters, codes, names and limits, at the same numbers
+/// (a number that is a stretched font's in one is no other font's in the
+/// other), and may differ in which stretched fonts there are.
+fn main_version(v: i32) -> i32 {
+    *MAIN_VERSION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&v)
+        .unwrap_or(&v)
 }
 
 /// The number that names font key `key` (`Globals::bm_font_key`): the same
@@ -2132,7 +2187,7 @@ thread_local! {
     /// number (`font_key_number`; `Globals::flashtex_bm_font_new`). An entry
     /// is never replaced: a version that no font made at `f` has changed
     /// then says that `f`, if it is there, is this font.
-    static FONT_FIRST: RefCell<HashMap<i32, i32>> = RefCell::new(HashMap::new());
+    static FONT_FIRST: RefCell<HashMap<i32, (i32, bool)>> = RefCell::new(HashMap::new());
 }
 
 /// The number that names a font identifier's name `name`: the same number
@@ -2443,7 +2498,14 @@ fn same_op(a: &Op, b: &Op) -> bool {
                 v: Val::Box(y),
                 kind: l,
             },
-        ) => p == q && t == u && kind == l && crate::boxfrag::frag_diff(x, y).is_none(),
+        ) => {
+            p == q
+                && t == u
+                && kind == l
+                && crate::boxfrag::frag_diff(&x.frag, &y.frag).is_none()
+                && x.pos == y.pos
+                && x.lines == y.lines
+        }
         _ => a == b,
     }
 }
@@ -4158,7 +4220,7 @@ impl Globals {
     }
 
     /// K3: every kept meaning holds now (one borrow of the entries for all).
-    fn bm_k3_holds(&self, k3: &[(i32, Meaning)]) -> bool {
+    fn bm_k3_holds(&self, k3: &Pieces<(i32, Meaning)>) -> bool {
         with_seen(self, |s| {
             k3.iter().all(|(p, m)| self.bm_meaning_is_in(s, *p, m))
         })
@@ -4323,9 +4385,8 @@ impl Globals {
             align_state: self.align_state,
             scanner_status: scanner,
             par_token: self.par_token,
-            font_version: self.bm_font_version,
+            font_version: main_version(self.bm_font_version),
             hyph_version: self.bm_hyph_version,
-            font_ptr: self.font_ptr,
             aux: self.cur_list.aux_field.0,
             save_tail_null: self.save_tail == 0,
             color_stacks: crate::pdftex::utils::color_stacks_used(),
@@ -4872,7 +4933,50 @@ impl Globals {
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_font_set(&mut self, n: i32, a: i32, b: i32, v: i32) {
-        self.bm_font_version = next_version(self.bm_font_version, [n, a, b, v]);
+        self.bm_font_version = next_version(self.bm_font_version, [n, a, b, v], n == -4);
+    }
+
+    /// Line breaking takes a font stretched or shrunk, or makes it: the
+    /// recording holds only with the stretched fonts there are now.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_stretch(&mut self) {
+        self.bm_with_rec(|r| r.stretch = true);
+    }
+
+    /// `\pdffontexpand` gave font `f` its limits, step and way of
+    /// stretching: what a paragraph set in it reads of them, with or
+    /// without a line that stretches.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_font_limits(&mut self, f: i32) {
+        let fu = f as usize;
+        let ratio = |k: i32| self.pdf_font_expand_ratio[k as usize];
+        let (most, least) = (
+            ratio(self.pdf_font_stretch[fu]),
+            ratio(self.pdf_font_shrink[fu]),
+        );
+        let (step, own) = (self.pdf_font_step[fu], ratio(f));
+        let auto = self.pdf_font_auto_expand[fu] as i32;
+        for change in [[-6, f, most, least], [-7, f, 2 * step + auto, own]] {
+            self.bm_font_version = next_version(self.bm_font_version, change, false);
+        }
+    }
+
+    /// The fonts' whole version and count at the call `rec` recorded, if
+    /// what it did, or a box it copied, or its output (`frag`), has to do
+    /// with a stretched font. (A box in a register names its fonts by
+    /// number, and only the whole version says which font a stretched
+    /// one's number is.)
+    fn bm_stretched_at(
+        &self,
+        rec: &Rec,
+        frag: Option<&crate::boxfrag::Frag>,
+    ) -> Option<(i32, i32)> {
+        let is = |f: i32| self.pdf_font_blink[f as usize] != k::null_font;
+        let copied = || rec.kc.iter().map(|(_, c)| &c.0);
+        (rec.stretch || copied().chain(frag).any(|f| f.has_font(&is)))
+            .then_some((rec.fonts0, rec.start.fonts.0))
     }
 
     /// Font `f` was made (`read_font_info`, pdfTeX's `auto_expand_font`,
@@ -4902,10 +5006,28 @@ impl Globals {
             self.bm_font_version = fresh_version();
             return;
         }
-        let id = font_key_number(self.bm_font_key(f, w));
-        let other = FONT_FIRST.with(|t| *t.borrow_mut().entry(f).or_insert(id) != id);
-        if other {
-            self.bm_font_version = next_version(self.bm_font_version, [-3, f, id, 0]);
+        self.bm_font_made(f, w, false);
+    }
+
+    /// Line breaking or a font's limits made font `f`, stretched
+    /// (`auto_expand_font`): [`Globals::flashtex_bm_font_new`], but it
+    /// changes only the whole version where the first font at this number
+    /// was a stretched one too ([`main_version`]).
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_font_stretched(&mut self, f: i32, w: i32) {
+        self.bm_font_made(f, w, true);
+    }
+
+    fn bm_font_made(&mut self, f: i32, w: i32, stretched: bool) {
+        let made = (font_key_number(self.bm_font_key(f, w)), stretched);
+        let first = FONT_FIRST.with(|t| *t.borrow_mut().entry(f).or_insert(made));
+        if first != made {
+            self.bm_font_version = next_version(
+                self.bm_font_version,
+                [-3, f, made.0, 0],
+                stretched && first.1,
+            );
         }
     }
 
@@ -5038,7 +5160,7 @@ impl Globals {
         }
         // (-5: -4 is `flashtex_bm_font_set`'s expanded-font link, #2500,
         // -3 a font made at another font's number, -1 `\\fontdimen`)
-        self.bm_font_version = next_version(self.bm_font_version, [-5, f, id, 0]);
+        self.bm_font_version = next_version(self.bm_font_version, [-5, f, id, 0], false);
         // A replay redoes a call's `eqtb` defines but not `font_id_text(f)`
         // nor this move of the version (REVIEW-4 of #2518): a call that
         // renames a font is not recorded, nor is an intrinsic hook's run.
@@ -5233,7 +5355,9 @@ impl Globals {
                         .group
                         .is_none_or(|g| g == (self.cur_level, self.cur_group))
                     || !e.contrib.is_none_or(|w| w == contrib_waits)
-                    || self.font_ptr < e.font_ptr
+                    || !e
+                        .stretched
+                        .is_none_or(|x| x == (self.bm_font_version, self.font_ptr))
                 {
                     continue;
                 }
@@ -5287,8 +5411,8 @@ impl Globals {
                     && self.sys_obj_ptr + e.new_objs as i32 <= k::sup_obj_tab_size
                     && self.bm_new_cs_placeable(&e.new_cs);
                 if rest_ok && !by.is_empty() {
-                    if let Some(fast) = moved_ops(&e.fast, &e.rs, &by) {
-                        if (m != Mode::Verify || moved_ops(&e.ops, &e.rs, &by).is_some())
+                    if let Some(fast) = moved_ops(e.fast.iter(), &e.rs, &by) {
+                        if (m != Mode::Verify || moved_ops(e.ops.iter(), &e.rs, &by).is_some())
                             && self.bm_marked_same(e)
                         {
                             moves.push((e.last_used, i, Moved { by, fast }));
@@ -5671,6 +5795,8 @@ impl Globals {
             gwritten: HashSet::default(),
             reg_pre: HashMap::default(),
             line_read: false,
+            stretch: false,
+            fonts0: self.bm_font_version,
             job_read: false,
             names: vec![],
             names_seen: HashSet::new(),
@@ -5814,6 +5940,7 @@ impl Globals {
                 let now = s.clock;
                 let k2hash = k2_hash_of(&rec.k2);
                 let bytes = 4 * (rec.k1.len() + rec.k2.len()) + 64;
+                let stretched = self.bm_stretched_at(&rec, None);
                 let entry = Entry {
                     peaks: crate::stackpeak::NO_PEAKS,
                     doomed: true,
@@ -5833,7 +5960,7 @@ impl Globals {
                         })
                         .unwrap_or_else(|| rec.k2.into()),
                     k4: rec.k4,
-                    k3: rec.k3,
+                    k3: pools(|p| Pieces::new(rec.k3, &mut p.meanings)),
                     absent: rec.absent,
                     kr: rec.kr,
                     kb: rec.kb,
@@ -5850,8 +5977,8 @@ impl Globals {
                     names: rec.names,
                     group: rec.group_read.then_some(rec.group0),
                     contrib: rec.built_page.then_some(rec.contrib_waits),
-                    font_ptr: rec.start.fonts.0,
-                    fast: vec![],
+                    stretched,
+                    fast: Pieces::default(),
                     new_cs: vec![],
                     last_link: None,
                     obj_refs: rec.obj_refs,
@@ -7981,6 +8108,7 @@ impl Globals {
         if self.bm_cap_need(&rec).is_none() {
             return self.bm_abort_taken(rec, "Capacity");
         }
+        let own = rec.span.as_ref().map(|s| self.bm_level_tag(s.level()));
         for n in gboxes {
             if n < 256 {
                 let e = self.bm_box_value(n);
@@ -7988,7 +8116,7 @@ impl Globals {
                     Val::Plain(0)
                 } else {
                     match self.bm_global_box(&rec, n, e) {
-                        Ok(f) => Val::Box(std::rc::Rc::new(f)),
+                        Ok(f) => self.bm_kept_box(e, f, own),
                         Err(w) => return self.bm_abort_taken(rec, w),
                     }
                 };
@@ -8011,6 +8139,7 @@ impl Globals {
         if let Err(w) = self.bm_outer_boxes(
             &mut rec.ops,
             rec.holes.is_empty() && rec.new_objs.is_empty() && rec.copies.is_empty(),
+            own,
         ) {
             return self.bm_abort_taken(rec, w);
         }
@@ -8026,7 +8155,6 @@ impl Globals {
         // own `synctex_tag`: once the SyncTeX controller is off, a file
         // keeps the node tag of the level that opened it, changes/synctex.ch)
         let copied: Vec<i32> = rec.copies.iter().map(|c| c.1).collect();
-        let own = rec.span.as_ref().map(|s| self.bm_level_tag(s.level()));
         // (.. or one of a foreign box's whose list it copied)
         let tags: Option<Vec<i32>> =
             own.map(|t| std::iter::once(t).chain(rec.tags.iter().copied()).collect());
@@ -8190,7 +8318,12 @@ impl Globals {
     /// earlier assignment of the register at that level is replayed with the
     /// same box: the next one at the level destroys it (`eq_destroy`) on both
     /// paths, and a fresh box is never "reassigning".
-    fn bm_outer_boxes(&self, ops: &mut [Op], alone: bool) -> Result<(), &'static str> {
+    fn bm_outer_boxes(
+        &self,
+        ops: &mut [Op],
+        alone: bool,
+        own: Option<i32>,
+    ) -> Result<(), &'static str> {
         let mut regs: Vec<i32> = ops
             .iter()
             .filter_map(|o| match o {
@@ -8229,7 +8362,7 @@ impl Globals {
                     if f.nodes.len() != 1 || !crate::boxfrag::self_contained(&f) {
                         return Err("OuterBoxShared");
                     }
-                    Val::Box(std::rc::Rc::new(f))
+                    self.bm_kept_box(e, f, own)
                 }
                 _ => return Err("OuterBox"),
             };
@@ -8242,6 +8375,22 @@ impl Globals {
             }
         }
         Ok(())
+    }
+
+    /// Box `e`, taken as `frag`, as an operation's value; `own` the SyncTeX
+    /// tag of the span that made it, if one did.
+    fn bm_kept_box(&self, e: i32, frag: crate::boxfrag::Frag, own: Option<i32>) -> Val {
+        let mut at = vec![];
+        if own.is_some() {
+            self.bm_nodes_one(e, &mut at);
+        }
+        let pos = if crate::displaylist::enabled() {
+            at.iter().map(|&p| self.dl_side_pos(p)).collect()
+        } else {
+            vec![]
+        };
+        let lines = at.iter().map(|&p| self.bm_node_sync(p, own)).collect();
+        Val::Box(std::rc::Rc::new(KeptBox { frag, pos, lines }))
     }
 
     /// The box `e` a span leaves in register `n`, which it assigned
@@ -8360,6 +8509,7 @@ impl Globals {
         let line = self.line;
         let room = self.bm_room_of(&rec);
         let line_read = rec.line_read && span.is_none();
+        let stretched = self.bm_stretched_at(&rec, frag.as_ref());
         // An entry keeps its whole log only to be verified (§19.5, §26): a
         // pgfplots axis makes some 10^5 to 10^6 operations.
         let keep_ops = mode() == Mode::Verify;
@@ -8385,16 +8535,20 @@ impl Globals {
         } else {
             compress_call_level(compress_groups(&rec.ops))
         };
-        // (kept as long as the entry is: without the spare room it was
-        // made with, up to half of it, §19.18; its lists the store's own)
         let mut fast = fast;
-        fast.shrink_to_fit();
-        rec.k3.shrink_to_fit();
-        intern_lists(&mut fast, &mut rec.k3);
-        if keep_ops {
-            intern_lists(&mut rec.ops, &mut []);
-        }
-        let ops_cost = if keep_ops { ops_bytes(&rec.ops) } else { 0 };
+        let mut ops_cost = 0;
+        pools(|p| {
+            intern_lists(&mut fast, &mut p.lists);
+            for (_, m) in &mut rec.k3 {
+                if let Meaning::Name(l) = m {
+                    *l = p.lists.share(l.clone());
+                }
+            }
+            if keep_ops {
+                intern_lists(&mut rec.ops, &mut p.verify_lists);
+                ops_cost = ops_bytes(&rec.ops, true);
+            }
+        });
         // (the store keeps the entries it would keep without them)
         let verify_bytes = ops_cost;
         let span_bytes = span.as_ref().map_or(0, |s| {
@@ -8409,20 +8563,19 @@ impl Globals {
                     .as_ref()
                     .map_or(0, |g| g.outer.bytes() + g.inner.bytes() + 64)
         });
+        // (what `Pools` holds is counted there, once)
         let mut bytes = span_bytes
-            + frag
-                .as_ref()
-                .filter(|_| span.is_some())
-                .map_or(0, |f| f.bytes())
             + 4 * (rec.k1.len() + rec.k2.len() + rec.k4.len())
             + (rec.kc.iter())
                 .map(|(_, c)| c.0.bytes() + 16 * c.1.len() + 8 * c.2.len())
                 .sum::<usize>()
-            // (a macro's tokens are shared: `intern_tokens` counts them once)
-            + 16 * rec.k3.len()
             + rec.dests.iter().map(|d| d.0.bytes()).sum::<usize>()
-            + ops_cost
-            + ops_bytes(&fast);
+            + ops_cost;
+        // (the size it has where it shares nothing and is not verified)
+        let whole = bytes - ops_cost
+            + frag.as_ref().map_or(0, |f| f.bytes())
+            + std::mem::size_of_val(&rec.k3[..])
+            + ops_bytes(&fast, true);
         let name = if debug() {
             Some(self.cs_name_string(rec.cs))
         } else {
@@ -8464,12 +8617,11 @@ impl Globals {
                 fast.len()
             );
         }
-        // (the size it has where it is not verified)
-        if bytes - ops_cost > MAX_SPAN_BYTES {
+        if whole > MAX_SPAN_BYTES {
             if let Some(n) = &name {
                 eprintln!(
                     "boxmemo: \\{n} too large to keep: {} bytes, {} operations replayed",
-                    bytes - ops_cost,
+                    whole,
                     fast.len()
                 );
             }
@@ -8547,6 +8699,16 @@ impl Globals {
                 bytes += 4 * v.len();
                 v
             };
+            let (k3, fast) = pools(|p| {
+                p.ops.prune_if_grown();
+                p.meanings.prune_if_grown();
+                p.boxes.prune_if_grown();
+                (
+                    Pieces::new(rec.k3, &mut p.meanings),
+                    Pieces::new(fast, &mut p.ops),
+                )
+            });
+            bytes += k3.bytes() + fast.bytes();
             let entry = Entry {
                 peaks: rec.pk_rel.unwrap_or(crate::stackpeak::NO_PEAKS),
                 doomed: false,
@@ -8558,13 +8720,13 @@ impl Globals {
                 ctx: rec.ctx,
                 k2,
                 k4: rec.k4,
-                k3: rec.k3,
+                k3,
                 absent: rec.absent,
                 kr: rec.kr,
                 kb: rec.kb,
                 kc: rec.kc,
                 holes: rec.holes.iter().map(|h| (h.0, h.2.clone())).collect(),
-                frag,
+                frag: frag.map(|f| pools(|p| p.boxes.share(f))),
                 aux,
                 // (`bm_finish` let it through: null, or as it was)
                 clear_save_tail: self.save_tail == 0 && rec.start.save_tail != 0,
@@ -8576,7 +8738,7 @@ impl Globals {
                 names: rec.names,
                 group: rec.group_read.then_some(rec.group0),
                 contrib: rec.built_page.then_some(rec.contrib_waits),
-                font_ptr: rec.start.fonts.0,
+                stretched,
                 fast,
                 new_cs: rec
                     .ops
@@ -8618,7 +8780,7 @@ impl Globals {
                 // call's level, and those from the state)
                 let mut depth = 0;
                 let (mut groups, mut top, mut state) = (0, 0, 0);
-                for o in &entry.fast {
+                for o in entry.fast.iter() {
                     match o {
                         Op::Begin(_) => {
                             groups += usize::from(depth == 0);
@@ -8643,7 +8805,7 @@ impl Globals {
             if name.is_some() && entry.span.is_some() {
                 let (mut newcs, mut glob, mut loc, mut grp, mut toks) = (0, 0, 0, 0, 0usize);
                 let mut locs = HashSet::new();
-                for o in &entry.fast {
+                for o in entry.fast.iter() {
                     match o {
                         Op::NewCs { .. } => newcs += 1,
                         Op::Begin(_) => grp += 1,
@@ -8726,7 +8888,7 @@ impl Globals {
                 ));
             }
             let moved: HashMap<usize, Op> = (!rec.moved.is_empty())
-                .then(|| moved_ops(&e.ops, &e.rs, &rec.moved))
+                .then(|| moved_ops(e.ops.iter(), &e.rs, &rec.moved))
                 .flatten()
                 .into_iter()
                 .flatten()
@@ -8925,7 +9087,7 @@ impl Globals {
             let moved = ST.with(|s| {
                 let s = s.borrow();
                 let e = s.store.get(&cs)?.get(i).filter(|_| !by.is_empty())?;
-                let fast = moved_ops(&e.fast, &e.rs, &by)?;
+                let fast = moved_ops(e.fast.iter(), &e.rs, &by)?;
                 Some(Moved { by, fast })
             });
             self.bm_replay(cs, i, moved);
@@ -10207,14 +10369,23 @@ impl Globals {
                 }
                 (None, q)
             }
-            Val::Box(f) => {
+            Val::Box(kept) => {
                 // (as the draw calls' fragments are made: SyncTeX's and the
                 // display list's fields are `get_node`'s, at the call's
-                // place, which the normal path's nodes have too)
+                // place, which a macro call's nodes have on the normal path
+                // too, and a span's do not)
                 let save = self.scanner_status;
                 self.scanner_status = 0;
-                let (b, _) = self.frag_make(f, &[], &[]);
+                let (b, _) = self.frag_make(&kept.frag, &[], &[]);
                 self.scanner_status = save;
+                if !kept.lines.is_empty() {
+                    let mut at = vec![];
+                    self.bm_nodes_one(b, &mut at);
+                    self.bm_put_lines(&at, &kept.lines);
+                    if crate::displaylist::enabled() && !kept.pos.is_empty() {
+                        self.bm_put_positions(&at, &kept.pos);
+                    }
+                }
                 (None, b)
             }
             Val::BoxNode(_) => unreachable!("boxmemo: a box by its node in an entry"),
@@ -10241,9 +10412,8 @@ impl Globals {
     /// comparison is a full walk (`incr::same_state`'s periodic one), and a
     /// difference ends the entry's replays, so the swap is met by the
     /// restricted walk.
-    fn bm_swap(ops: &[Op], what: Swap) -> Vec<Op> {
+    fn bm_swap(mut ops: Vec<Op>, what: Swap) -> Vec<Op> {
         static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let mut ops = ops.to_vec();
         if SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
             return ops;
         }
@@ -10380,7 +10550,7 @@ impl Globals {
     /// is an input of the recording too, unless the recording made it.
     fn bm_nest_reads(&mut self, cs: i32, i: usize) {
         struct Key {
-            k3: Vec<(i32, Meaning)>,
+            k3: Pieces<(i32, Meaning)>,
             kr: Vec<RegId>,
             absent: Vec<Absent>,
             boxes: Vec<(i32, i32)>,
@@ -10405,6 +10575,7 @@ impl Globals {
             r.nested = true;
             r.commanded |= e.commanded;
             r.line_read |= e.line.is_some();
+            r.stretch |= e.stretched.is_some();
             r.job_read |= e.job.is_some();
             r.group_read |= e.group.is_some();
             r.packed |= e.last_badness.is_some();
@@ -10465,12 +10636,13 @@ impl Globals {
         if !page {
             return self.bm_abort("Page");
         }
-        for (p, m) in key.k3 {
+        for (p, m) in key.k3.iter() {
+            let p = *p;
             match m {
                 Meaning::Name(name) => {
                     self.bm_with_rec(|r| {
                         if !r.created.contains(&p) && r.k3_names.insert(p) {
-                            r.k3.push((p, Meaning::Name(name)));
+                            r.k3.push((p, Meaning::Name(name.clone())));
                         }
                     });
                 }
@@ -10521,7 +10693,7 @@ impl Globals {
 
     /// Replay entry `i` of `cs`, its counters `moved`; its trailer token, if any, for the caller
     /// to back up (`main_control` then runs it).
-    fn bm_replay(&mut self, cs: i32, i: usize, mut moved: Option<Moved>) -> Option<i32> {
+    fn bm_replay(&mut self, cs: i32, i: usize, moved: Option<Moved>) -> Option<i32> {
         let t0 = std::time::Instant::now();
         // (inside a recording, whose observers see what the replay does: §23)
         let nesting = self.host.bm.nesting;
@@ -10541,15 +10713,15 @@ impl Globals {
             e.last_used = now;
             e.hits += 1;
             Some((
-                std::mem::take(&mut e.fast),
+                e.fast.clone(),
                 e.last_badness,
                 std::mem::take(&mut e.rs_locs),
             ))
         });
         let (mut ops, last_badness, rs_locs) = taken?;
-        // (the operations of moved counters in their place, until the end)
-        for (j, o) in moved.iter_mut().flat_map(|m| &mut m.fast) {
-            std::mem::swap(&mut ops[*j], o);
+        // (the operations of moved counters in their place)
+        for (j, o) in moved.iter().flat_map(|m| &m.fast) {
+            ops.set(*j, o.clone());
         }
         // the stack marks the normal path would raise from here
         // (`crate::stackpeak`; an offer checked it would not overflow)
@@ -10572,14 +10744,11 @@ impl Globals {
                 }
             }
         }
-        let swapped;
-        let run: &[Op] = if let Some(what) = with_config(|c| c.fault_swap) {
-            swapped = Self::bm_swap(&ops, what);
-            &swapped
-        } else {
-            &ops
-        };
-        for o in run {
+        if let Some(what) = with_config(|c| c.fault_swap) {
+            let swapped = Self::bm_swap(ops.iter().cloned().collect(), what);
+            ops = pools(|p| Pieces::new(swapped, &mut p.ops));
+        }
+        for o in ops.iter() {
             match o {
                 Op::Begin(c) => self.new_save_level(*c),
                 Op::End => self.unsave(),
@@ -10830,16 +10999,12 @@ impl Globals {
                 self.end_token_list();
             }
         }
-        for (j, o) in moved.iter_mut().flat_map(|m| &mut m.fast) {
-            std::mem::swap(&mut ops[*j], o);
-        }
         let n = ops.len() as u64;
         let clear_save_tail = ST.with(|s| {
             let mut s = s.borrow_mut();
             let mut clear = false;
             let mut span = false;
             if let Some(e) = s.store.get_mut(&cs).and_then(|v| v.get_mut(i)) {
-                e.fast = ops;
                 e.rs_locs = rs_locs;
                 clear = e.clear_save_tail;
                 span = e.span.is_some();
@@ -11286,9 +11451,7 @@ mod tests {
 
     #[test]
     fn the_stores_lists_are_held_once() {
-        // (§19.20) equal lists in two entries' operations, and equal names
-        // in their K3, are one allocation; the pool lets go of the lists
-        // no entry holds
+        // (§19.20) equal lists in two entries' operations are one allocation
         let mk = |tok: i32| Op::Def {
             p: 3,
             t: 0,
@@ -11296,10 +11459,9 @@ mod tests {
             kind: 0,
         };
         let (mut a, mut b) = (vec![mk(5), mk(6)], vec![mk(5)]);
-        let name = |n: i32| (1, Meaning::Name(vec![n, n].into()));
-        let (mut ka, mut kb) = (vec![name(4)], vec![name(4)]);
-        intern_lists(&mut a, &mut ka);
-        intern_lists(&mut b, &mut kb);
+        let mut pool = Pool::default();
+        intern_lists(&mut a, &mut pool);
+        intern_lists(&mut b, &mut pool);
         let list = |o: &Op| match o {
             Op::Def {
                 v: Val::FreshList(l),
@@ -11309,15 +11471,10 @@ mod tests {
         };
         assert!(std::rc::Rc::ptr_eq(&list(&a[0]), &list(&b[0])));
         assert!(!std::rc::Rc::ptr_eq(&list(&a[0]), &list(&a[1])));
-        let (Meaning::Name(x), Meaning::Name(y)) = (&ka[0].1, &kb[0].1) else {
-            unreachable!()
-        };
-        assert!(std::rc::Rc::ptr_eq(x, y));
-        let held = |l: &[i32]| LISTS.with(|t| t.borrow().0.contains(l));
-        assert!(held(&[6, 1, 2]));
+        assert_eq!(pool.bytes(), 2 * (32 + 4 * 3));
         drop(a);
-        prune_tokens();
-        assert!(!held(&[6, 1, 2]) && held(&[5, 1, 2]));
+        pool.prune();
+        assert!(!pool.holds(&[6, 1, 2]) && pool.holds(&[5, 1, 2]));
         // (an operation holds no more than its largest value: a list's
         // vector no longer sets it)
         assert!(

@@ -39,9 +39,13 @@ final class ProjectReplaceUndoTests: XCTestCase {
     private func exists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path) }
 
     private func open() async throws -> (ShellModel, NSTextView) {
-        HostedWindowSupport.prepare()
         let model = ShellModel(launchHooks: false)
         XCTAssertEqual(model.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        return (model, try await editor(of: model))
+    }
+
+    private func editor(of model: ShellModel) async throws -> NSTextView {
+        HostedWindowSupport.prepare()
         let window = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled],
                                                 backing: .buffered, defer: false)
         window.contentView = NSHostingView(rootView: EditorPane().environment(model))
@@ -49,7 +53,7 @@ final class ProjectReplaceUndoTests: XCTestCase {
         windows.append(window)
         var found: NSTextView?
         try await waitUntil("the editor") { found = TypingBenchDriver.findTextView(in: [window.contentView!]); return found != nil }
-        return (model, try XCTUnwrap(found))
+        return try XCTUnwrap(found)
     }
 
     private func waitUntil(_ what: String, _ cond: @escaping @MainActor () -> Bool) async throws {
@@ -1217,6 +1221,46 @@ final class ProjectReplaceUndoTests: XCTestCase {
             tv.unmarkText()
             try await waitUntil("\(path) taken from disk") { self.text(path, model) == theirs && tv.string == theirs }
         }
+    }
+
+    /// Reload while a word is half typed: committing it brought the old text
+    /// back, and the next save wrote that over the other program's file.
+    func testAReloadDuringACompositionDoesNotOverwriteTheFile() async throws {
+        for path in [seven, "main.tex"] {
+            let (model, tv) = try await open()
+            try await show(path, model, tv)
+            func reload() async {
+                if path == "main.tex" { await model.reloadInBackground() } else { await model.project.reloadDocumentInBackground(path) }
+            }
+            tv.setMarkedText("\u{304B}", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: 0, length: 0))
+            let theirs = "% theirs, \(path)\n\\begin{document}\nTheirs.\n\\end{document}\n"
+            try write(path, theirs)
+            await reload()
+            try await turn()
+            tv.insertText("\u{304B}", replacementRange: NSRange(location: NSNotFound, length: 0))
+            try await turn()
+            if path == "main.tex" { model.saveTex() } else { _ = model.project.saveDocumentNow(path) }
+            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8), theirs, "\(path) on disk is the other program's")
+            XCTAssertTrue(text(path, model)?.hasPrefix("\u{304B}") ?? false, "what was typed is still in the editor")
+            await reload()
+            XCTAssertEqual(text(path, model), theirs, "the word is finished: reloaded")
+        }
+    }
+
+    /// A file opened from Finder, or at launch from a slow disk, while the
+    /// first word is half typed in the empty window: it gets its own window.
+    func testAFileOpenedDuringACompositionDoesNotTakeTheWindow() async throws {
+        let projects = ProjectWindows(defaults: nil)
+        projects.makeModel = { _ in ShellModel(startup: .untitledDocument, launchHooks: false) }
+        let first = projects.model(for: ProjectWindowID())
+        let tv = try await editor(of: first)
+        tv.setMarkedText("\u{304B}", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: 0, length: 0))
+        let opened = projects.open(root.appendingPathComponent("main.tex"), from: first)
+        tv.insertText("\u{304B}", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await turn()
+        XCTAssertTrue(first.activeText.hasPrefix("\u{304B}"), "what was typed is kept")
+        XCTAssertNil(first.documentURL)
+        XCTAssertFalse(opened.model === first)
     }
 
     // MARK: Vim, across a switch

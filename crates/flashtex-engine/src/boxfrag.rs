@@ -35,7 +35,7 @@ const SYNCTEX_FIELDS: i32 = 2;
 const COPY_KEEP: [u64; 7] = [0xffff_ffff, 0, 0, 0, 0, 0xffff_ffff, 0];
 
 /// A glue specification the fragment points at.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Spec {
     /// `zero_glue` & co. (below `lo_mem_stat_max`)
     Static(i32),
@@ -51,7 +51,7 @@ pub enum Spec {
 }
 
 /// What a pointer field of a node refers to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Ref {
     Null,
     List(Vec<Node>),
@@ -69,7 +69,7 @@ pub enum Ref {
 /// A link's action structure (pdftex.web's `scan_action`): its four words
 /// (the pointer fields set again) and its token-list fields, which
 /// `delete_action_ref` names as the structure's own.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Action {
     pub words: [u64; 4],
     pub fields: Vec<Field>,
@@ -77,14 +77,14 @@ pub struct Action {
 
 /// A pointer field: the word, which half (`true`: the left half, `info`),
 /// and what it refers to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Field {
     pub word: i32,
     pub left: bool,
     pub to: Ref,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Node {
     /// A character node: its `info` (font and character).
     Char(i32),
@@ -107,7 +107,7 @@ pub enum Node {
     Copy(usize, [u64; 7]),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Frag {
     pub nodes: Vec<Node>,
     /// glue specifications: width, stretch, shrink, and the word with the
@@ -122,6 +122,24 @@ pub struct Frag {
 }
 
 impl Frag {
+    /// Whether a character or ligature in it has a font that `is` holds of.
+    pub fn has_font(&self, is: &impl Fn(i32) -> bool) -> bool {
+        fn list(v: &[Node], is: &impl Fn(i32) -> bool) -> bool {
+            v.iter().any(|n| match n {
+                Node::Char(info) => is(info >> 16 & 0xffff),
+                Node::Big { words, fields, .. } => {
+                    let half = |w: u64, by: u32| (w >> by) as i32 & 0xffff;
+                    half(words[0], 48) == k::ligature_node && is(half(words[1], 48))
+                        || fields
+                            .iter()
+                            .any(|f| matches!(&f.to, Ref::List(l) if list(l, is)))
+                }
+                Node::Hole(_) | Node::Copy(..) => false,
+            })
+        }
+        list(&self.nodes, is)
+    }
+
     /// Rough size in bytes (the store's budget).
     pub fn bytes(&self) -> usize {
         fn n(v: &[Node]) -> usize {
