@@ -2016,9 +2016,8 @@ fn a_call_whose_command_reads_a_parameter_after_it_never_replays() {
 fn boxes_at_the_calls_level_not_its_own_never_replay() {
     // a box left at the call's level that is not the call's alone: one
     // moved out of a register it did not make (`\\box9`, a hole), one whose
-    // glue is a register's (`\\hskip\\skip3` shares the specification),
-    // and one the call moved out again (`\\box8` voids the register behind
-    // `eq_define`'s back). Each is abandoned, and nothing replays
+    // glue is a register's (`\\hskip\\skip3` shares the specification).
+    // Each is abandoned, and nothing replays
     let s = check(
         "outer-box-shared",
         "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
@@ -2028,11 +2027,28 @@ fn boxes_at_the_calls_level_not_its_own_never_replay() {
          \\one\\one\\one\n\
          \\def\\measure#1{\\setbox8\\hbox{\\hskip\\skip3 \\kern#1}}\n\
          \\def\\one{\\setbox1\\hbox{\\measure{1pt}\\showbox8 }\\showbox1 }\n\
-         \\one\\one\\one\n\
-         \\def\\measure#1{\\setbox8\\hbox{\\kern#1}\\box8 }\n\
          \\one\\one\\one\\end\n",
     );
     assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
+fn a_box_the_call_moved_out_again_leaves_its_register_void() {
+    // (§27) graphics' `\\rotatebox`: `\\box8` voids the register behind
+    // `eq_define`'s back. The call leaves it void to the end of the group it
+    // is in, which gives back the box of before the call (or none): with a
+    // box there, void, set at this level or another, moved out in a group
+    // of the call's, set and moved twice, and called inside another call
+    let s = check(
+        "outer-box-gone",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0\n\
+         \\def\\measure#1{\\setbox8\\hbox{\\kern#1}\\begingroup\\setbox8\\hbox{\\kern2pt\\box8 }\\box8 \\endgroup\
+         \\setbox7\\hbox{\\kern3pt}\\box7 \\setbox7\\hbox{\\kern#1}\\unhbox7 }\n\
+         \\def\\one{\\setbox1\\hbox{\\measure{1pt}\\showbox8 \\showbox7 \\setbox8\\hbox{\\kern5pt}\\measure{1pt}\\showbox8 {\\measure{1pt}\\showbox7 }\\showbox8 }\\showbox1 \\showbox8 \\showbox7 }\n\
+         \\one\\one\\setbox8\\hbox{\\kern9pt}\\one\\one\\setbox7\\hbox{\\kern8pt}\\one{\\one\\showbox8 }\\one\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 6, "{s}");
 }
 
 #[test]
@@ -2323,6 +2339,35 @@ fn a_replayed_paragraph_in_another_language_matches_the_normal_path() {
         log.contains("[13.88889pt] [42.36104pt] [13.88889pt] [42.36104pt]"),
         "{log}"
     );
+}
+
+#[test]
+fn a_watermark_behind_every_page_replays() {
+    // `\DraftwatermarkStdMark` in miniature, where draftwatermark calls it:
+    // in the output routine, in a box that `\put` then places, whose
+    // `\unskip` takes back glue from before it. `\rotatebox` and
+    // `\scalebox` set boxes 0 and 2 at the call's level and move them out
+    // again. Every page has the same one; another text is another call
+    let s = check(
+        "watermark",
+        &[
+            PRELUDE,
+            r"\pdfoutput=1 \hsize=100pt \vsize=90pt \topskip=0pt \maxdepth=2pt \parindent=0pt
+\def\rotate#1{\setbox0\hbox{{#1}}\begingroup\dimen0=\wd0 \setbox0\hbox{\kern\dimen0 \raise1pt\hbox{\pdfsave\pdfsetmatrix{0 1 -1 0}\box0 \pdfrestore}}\ht0=9pt \wd0=5pt \box0 \endgroup}
+\def\scale#1{\setbox0\hbox{{#1}}\setbox2\hbox{\pdfsave\pdfsetmatrix{2 0 0 2}\hbox to0pt{\copy0 \hss}\pdfrestore}\ht2=2\ht0 \hbox to2\wd0{\box2 \kern2\wd0 \hss}}
+\def\measure#1{\rotate{\scale{\begingroup\pdfliteral{0.9 g}\vrule width #1 height 4pt\endgroup}}}
+\def\put#1{\unskip\raise-20pt\hbox to0pt{\kern30pt #1\hss}\ignorespaces}
+\def\printwm{\setbox5\hbox{\raise2pt\hbox{\measure{\mark}}}\put{\copy5 }}
+\def\mark{9pt}
+\output={\shipout\vbox{\hbox{\kern1pt\hskip3pt\printwm  \vrule width\wd5 height\ht5}\box255}\global\advance\count0 1 }
+\def\page{\hrule height 20pt \vfil\penalty-10000 }
+\page\page\page\page
+\def\mark{5pt}\page\page\end
+",
+        ]
+        .concat(),
+    );
+    assert!(stat(&s, "hits") >= 3, "{s}");
 }
 
 #[test]
