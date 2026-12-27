@@ -186,6 +186,7 @@ struct EditorPane: View {
                 pendingEdit: model.pendingEdit,
                 isOpenDocument: { model.editorDocumentIDs.path(of: $0) != nil },
                 activeDocument: { model.editorDocumentIdentity },
+                editorLink: model.editorLink,
                 documentID: document, // a reload's reset is undoable, a switch's or an open's is not (#2744)
                 marks: model.editorMarks,
                 editorRevision: model.editorRevision,

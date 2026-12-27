@@ -41,7 +41,85 @@ struct EditorDocumentIDs {
     }
 }
 
+/// The model's way to the editor on screen, and what it changed in documents
+/// the editor was not showing.
+@MainActor
+final class EditorLink {
+    /// Set by the view when it is made.
+    weak var editor: SourceEditorView.Coordinator?
+
+    /// One edit of a hidden document: an undo step when it is shown next.
+    struct HiddenEdit: Equatable { var before: String; var after: String; var name: String }
+    /// By document ID, oldest first.
+    private var hidden: [String: [HiddenEdit]] = [:]
+
+    func record(_ edit: HiddenEdit, in document: String) { hidden[document, default: []].append(edit) }
+
+    /// The edits `document` had while hidden; the editor asks once, when it shows it.
+    func takeHiddenEdits(of document: String?) -> [HiddenEdit] {
+        guard let document else { return [] }
+        return hidden.removeValue(forKey: document) ?? []
+    }
+
+    /// Forgets the documents closed since.
+    func prune(keeping isOpen: (String) -> Bool) { hidden = hidden.filter { isOpen($0.key) } }
+}
+
 extension ShellModel {
+    /// Changes an open document's text now, whether the editor shows it or
+    /// not, as one undo step of that document. The tab on screen and the
+    /// caret's place in the text stay. Every edit across the project's files
+    /// goes through here: nothing is posted, so nothing can be applied to the
+    /// wrong document or counted before it is done. Returns why not, and then
+    /// nothing was changed; nil when it was.
+    func editOpenDocument(_ plan: ProjectSearch.FileEdits, actionName: String) -> String? {
+        if let why = refusalToEdit(plan.path) { return why }
+        guard let id = openDocumentID(plan.path), let i = documents.firstIndex(where: { $0.path == plan.path }) else { return "it is not open" }
+        guard documents[i].text.sameBytes(as: plan.text) else { return "changed since the search" }
+        // The view can lag the model by an update (a reload): then it shows
+        // the edited text at that update, as for a hidden document.
+        if let editor = editorLink.editor, editor.lastDocumentID == id, editor.lastKnownText.sameBytes(as: plan.text) {
+            return editor.apply(plan, actionName: actionName)
+        }
+        let new = plan.applied()
+        editorLink.record(.init(before: plan.text, after: new, name: actionName), in: id)
+        if id == editorDocumentIdentity {
+            updateActiveText(new)
+        } else {
+            documents[i].text = new // the next compile sends it
+            scheduleAutosave() // `updateActiveText` does this for the active document
+        }
+        liveShare.reconcile() // to the peers now; nothing outside a session
+        return nil
+    }
+
+    /// Why the open document at `path` cannot be edited now; nil when it can.
+    func refusalToEdit(_ path: String) -> String? {
+        guard let id = openDocumentID(path) else { return "it is not open" }
+        if !liveShare.canEdit { return "a Live Share viewer cannot edit" }
+        if let why = project.readOnlyNote(for: path) { return why }
+        if isComposing(path) { return "a character is still being composed in it; finish it, then try again" }
+        if pendingEdit?.document == id || (editorLink.editor?.lastDocumentID == id && editorLink.editor?.awaitingEditDelivery == true) {
+            return "another edit is still being applied; try again"
+        }
+        return nil
+    }
+
+    /// Whether an input method has text half typed in the document at `path`.
+    /// The model does not have that text yet, so the document counts as edited.
+    func isComposing(_ path: String) -> Bool {
+        guard let editor = editorLink.editor, editor.composing, let id = openDocumentID(path) else { return false }
+        return editor.lastDocumentID == id
+    }
+
+    /// Runs `action` once nothing is being composed in the document at `path`.
+    func afterComposition(in path: String, _ action: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self else { return }
+            if self.isComposing(path) { self.afterComposition(in: path, action) } else { action() }
+        }
+    }
+
     /// The ID of the document the editor shows (`EditorDocumentIDs`).
     var editorDocumentIdentity: String { editorDocumentIDs.id(for: activePath) }
 
@@ -56,7 +134,7 @@ extension ShellModel {
     func refuseEditOfHiddenDocument() {
         DispatchQueue.main.async { [weak self] in
             guard let self, let edit = self.pendingEdit, edit.document != self.editorDocumentIdentity else { return }
-            self.editRefused(edit, reason: "\(edit.path) is no longer the file shown")
+            self.editRefused(edit, reason: "it is no longer the file shown")
         }
     }
 

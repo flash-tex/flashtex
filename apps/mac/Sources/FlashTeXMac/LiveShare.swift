@@ -1110,7 +1110,9 @@ final class LiveShareController {
     /// Local edits made outside the editor (Find in Project, a rename across
     /// files) to open buffers no editor shows: their difference from the
     /// CRDT is local, since remote text reaches those buffers at once.
-    private func reconcile() {
+    /// Every second, and right after such an edit (`editOpenDocument`): text
+    /// arriving from a peer in between would replace it.
+    func reconcile() {
         guard let model, let session, opened, canEdit else { return }
         if isHost, sources.isUnsettled(open: busyFiles) { scheduleSourceScan() }
         for doc in model.documents {

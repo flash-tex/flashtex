@@ -122,10 +122,7 @@ final class AddCitationTests: XCTestCase {
         state.key = "knuth84"
         await state.primary()
         XCTAssertEqual(disk(root, "refs.bib"), refs + "\n@article{knuth84,\n    author = {Knuth, D. E.},\n    title = {Literate Programming},\n    journal = {The Computer Journal},\n    volume = {27},\n    number = {2},\n    pages = {97--111},\n    publisher = {Oxford University Press (OUP)},\n    year = {1984},\n    month = feb,\n    doi = {10.1093/comjnl/27.2.97}\n}\n")
-        let edit = try XCTUnwrap(m.pendingEdit, "the \\cite is one undoable edit in the active document")
-        XCTAssertEqual(edit.text, "\\cite{knuth84}")
-        XCTAssertEqual(edit.nsRange, NSRange(location: (main as NSString).range(of: "in .").location + 3, length: 0))
-        XCTAssertEqual(edit.caretAfter, edit.nsRange.location + 14, "the caret after the citation")
+        XCTAssertEqual(m.activeText, main.replacingOccurrences(of: "in .", with: "in \\cite{knuth84}."))
         XCTAssertFalse(state.shown)
         XCTAssertEqual(state.added, ["Added knuth84 to refs.bib and inserted \\cite{knuth84} at the caret."])
         XCTAssertEqual(m.navigationNote, state.added.first)
@@ -144,7 +141,7 @@ final class AddCitationTests: XCTestCase {
         await state.add()
         XCTAssertEqual(m.documents.first { $0.path == "refs.bib" }?.text.hasSuffix("\n\n@article{knuth1984literate,\n    author = {Knuth, D. E.},\n    title = {Literate Programming},\n    journal = {The Computer Journal},\n    volume = {27},\n    number = {2},\n    pages = {97--111},\n    publisher = {Oxford University Press (OUP)},\n    year = {1984},\n    month = feb,\n    doi = {10.1093/comjnl/27.2.97}\n}\n"), true)
         XCTAssertEqual(disk(root, "refs.bib"), refs, "an open .bib changes in its buffer, saved by autosave")
-        XCTAssertEqual(m.pendingEdit?.text, ",knuth1984literate", "only the key, inside the cite's braces")
+        XCTAssertEqual(m.activeText, text.replacingOccurrences(of: "lamport94}", with: "lamport94,knuth1984literate}"), "only the key, inside the cite's braces")
         XCTAssertEqual(state.added.last, "Added knuth1984literate to refs.bib and added the key to the \\cite at the caret.")
     }
 
@@ -184,7 +181,7 @@ final class AddCitationTests: XCTestCase {
         XCTAssertEqual(state.existing?.key, "knuth84")
         XCTAssertEqual(state.primaryTitle, "Cite Existing")
         await state.primary()
-        XCTAssertEqual(m.pendingEdit?.text, "\\cite{knuth84}")
+        XCTAssertTrue(m.activeText.contains("\\cite{knuth84}"), m.activeText)
         XCTAssertEqual(disk(root, "refs.bib"), bib, "nothing added")
         XCTAssertEqual(state.added, ["knuth84 is already in refs.bib; nothing was added and inserted \\cite{knuth84} at the caret."])
     }
