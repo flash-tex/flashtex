@@ -123,8 +123,10 @@ final class JumpCaretTests: XCTestCase {
         print("[jump-caret] \(c.on)[\(c.letter)]: part \(hit.part) of \(hit.of), line \(s.sourceMap.location(of: g.span)?.line ?? -1) col \(g.col)")
         let p = CGPoint(x: g.cell.minX + g.cell.width * (CGFloat(hit.part) + c.side) / CGFloat(hit.of), y: g.cell.midY)
         let v = try XCTUnwrap(pages.viewPoint(page: 0, p))
-        pages.mouseDown(with: try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: pages.convert(v, to: nil), modifierFlags: [], timestamp: 0,
-                                                              windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: pages.convert(v, to: nil), modifierFlags: [], timestamp: 0,
+                                                     windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        pages.mouseDown(with: event)
+        pages.mouseUp(with: event)
     }
 
     private func check(_ clicks: [Click]) async throws {
