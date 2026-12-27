@@ -11781,3 +11781,99 @@ fn the_first_key_at_an_attended_place_restarts_on_its_page() {
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// `ATTEND` during the idle save: the save gives way, the place is prepared,
+/// and the save is finished at the next idle moment. The first key at the
+/// place then starts on its page, and a reopen from the files, stored around
+/// a preparation that took new checkpoints early or late in the document,
+/// equals a scratch compile.
+#[test]
+fn an_attend_during_the_idle_save_is_prepared_and_the_save_goes_on() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1attend");
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    let scratch = start_host("s1atts");
+    for (part, key) in [(3, false), (12, false), (3, true), (12, true)] {
+        let what = format!("part {part}, key {key}");
+        for d in ["proj", "out", "s0"] {
+            let _ = std::fs::remove_dir_all(base.join(d));
+        }
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let (main, side) = s1_doc();
+        std::fs::write(proj.join("main.tex"), &main).unwrap();
+        std::fs::write(proj.join("side.tex"), &side).unwrap();
+        let place = {
+            let h = format!("\\section{{Part {part}}}\n\n");
+            (main.find(&h).unwrap() + h.len()) as u64
+        };
+        let slow = [
+            ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+            ("FLASHTEX_S1_LADDER", "3"),
+            ("FLASHTEX_SAVE_SLOW", "100"),
+            ("FLASHTEX_DENSE", "1"),
+            ("FLASHTEX_FAR", "2"),
+            ("FLASHTEX_SEGMENT_S", "0"),
+        ];
+        let (tx, notes) = std::sync::mpsc::channel();
+        let host = start_host_lines("s1atta", &slow, Some(tx));
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut id = 0;
+        s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while !std::fs::read_dir(&cache).is_ok_and(|d| {
+            d.flatten()
+                .any(|e| e.file_name().to_string_lossy().contains(".s1r"))
+        }) {
+            assert!(Instant::now() < deadline, "{what}: no rung was stored");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        c.attend(0, Some(("main.tex", place))).unwrap();
+        let l = said(&notes, "\"idle_save\"");
+        assert!(
+            l.contains("gave way"),
+            "{what}: the save was over first: {l}"
+        );
+        let l = said(&notes, "\"idle_save\"");
+        assert!(l.contains("done"), "{what}: {l}");
+        said(&notes, "\"saved_s1\"");
+        if key {
+            let mut r = req(id + 1, &proj, &out, "main.tex");
+            r.edits = vec![Edit {
+                path: "main.tex".into(),
+                offset: place + 3,
+                delete: 0,
+                insert: "q".into(),
+            }];
+            let done = compile(&mut c, &mut view, &r).done;
+            assert_eq!(
+                done.get("restart_mid_page").and_then(Json::as_bool),
+                Some(true),
+                "{what}: the place was not prepared: {done}"
+            );
+        }
+        drop(host); // (killed, not told to end)
+        let host = start_host_env("s1attb", &slow[..2]);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        let o = compile(&mut c, &mut view, &r);
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{what}: {}", o.done);
+        if !key {
+            assert!(o.done.int_field("s1_pages").is_some(), "{what}: {}", o.done);
+        }
+        let (p2, o2) = snapshot(&base, &proj, &out, "r");
+        let w = format!("{what}, reopened");
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", &w);
+        for d in [p2, o2] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        let _ = c.bye();
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
