@@ -4347,12 +4347,8 @@ fn put_back<'a>(bs: impl Iterator<Item = &'a Baseline>) -> Result<(), String> {
         }
         let Some(bytes) = &b.bytes else {
             system::file_trace(|| format!("put back {}: removed", b.path));
-            match std::fs::remove_file(&b.path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(format!("{}: {e}", b.path));
-                }
-                _ => continue,
-            }
+            system::remove_whole(&b.path)?;
+            continue;
         };
         system::file_trace(|| format!("put back {} ({} bytes)", b.path, bytes.len()));
         system::write_whole(&b.path, bytes)?;
@@ -8220,6 +8216,28 @@ impl Session {
         }
     }
 
+    /// The host ends with a run stopped: the output files it had begun to
+    /// rewrite hold again what the complete run before it left. That run
+    /// comes back (`abandon_paused`), or, where it is not in memory (a pass
+    /// from S₀), what those files held was kept for a settle
+    /// (`system::guard_every_output`). `false`: neither.
+    pub fn give_back(&mut self) -> Result<bool, String> {
+        if self.paused.is_none() {
+            return Ok(false);
+        }
+        if self.can_abandon() {
+            return self.abandon_paused(false).map(|_| true);
+        }
+        let Some(before) = system::guard_every_output(false) else {
+            return Ok(false);
+        };
+        let files: Vec<Baseline> = before
+            .into_iter()
+            .map(|(path, bytes)| Baseline { path, at: 0, bytes })
+            .collect();
+        put_back(files.iter()).map(|()| true)
+    }
+
     /// Whether `abandon_paused` can bring the complete run back (else it
     /// settles the paused run).
     fn can_abandon(&mut self) -> bool {
@@ -11604,12 +11622,7 @@ impl Session {
                 Some(c) => {
                     system::write_whole(&p, &c)?;
                 }
-                None => match std::fs::remove_file(&p) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(format!("{p}: {e}"));
-                    }
-                    _ => {}
-                },
+                None => system::remove_whole(&p)?,
             }
         }
         self.s0 = None;
@@ -11932,12 +11945,8 @@ impl Session {
                 // (a file the run it stands for found missing, `base_force`,
                 // `created_before`)
                 system::file_trace(|| format!("fixed {p}: removed"));
-                match std::fs::remove_file(p) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(format!("{p}: {e}"));
-                    }
-                    _ => continue,
-                }
+                system::remove_whole(p)?;
+                continue;
             };
             system::write_whole(p, c)?;
         }

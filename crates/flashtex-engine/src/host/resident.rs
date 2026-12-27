@@ -594,6 +594,9 @@ struct Doc {
     /// is to be persisted for it once the host is idle.
     viewport: Option<usize>,
     s1_when_idle: bool,
+    /// The user edited the document (what the app sends as it opens it is
+    /// no edit): a host that ends saves it first (`super::leave`).
+    edited: bool,
     /// How the last save of S₁ went (`save_s1`: the page it was taken at,
     /// or why there is none), which every later DONE says (`s1_save`): a
     /// refusal is otherwise only in the host's stderr. Shared with the
@@ -824,10 +827,11 @@ fn save_pages(
     s0_data: Option<[u64; 2]>,
     lean: bool,
     waiting: &dyn Fn() -> bool,
-) {
+) -> bool {
     let refuse = |why: &str| {
         eprintln!("flashtex-host: no kept pages: {why}");
         super::pages::remove(p1);
+        true
     };
     let Some(s0_data) = s0_data else {
         return refuse("no S0 file");
@@ -852,6 +856,9 @@ fn save_pages(
     }) else {
         return refuse("a page the host does not have");
     };
+    if waiting() {
+        return false;
+    }
     // (the forms they draw, and those those draw)
     let mut forms: Vec<Emitted> = vec![];
     let mut seen = std::collections::HashSet::new();
@@ -872,6 +879,9 @@ fn save_pages(
         }
     }
     forms.sort_by_key(|e| e.index);
+    if waiting() {
+        return false;
+    }
     let (mut fonts, mut images) = (vec![], vec![]);
     let (mut seen_f, mut seen_i) = (
         std::collections::HashSet::new(),
@@ -899,6 +909,9 @@ fn save_pages(
         return refuse("no writer");
     };
     drop(live);
+    if waiting() {
+        return false;
+    }
     let frames = session
         .pages
         .iter()
@@ -940,6 +953,7 @@ fn save_pages(
     } else {
         super::s0write::submit_work(&key, work, done);
     }
+    true
 }
 
 /// [`Doc::ladder`]'s rung: page, checkpoint, header as encoded (empty
@@ -1190,6 +1204,11 @@ impl Engine {
                 Req::Closed(id) => {
                     self.peers.remove(&id);
                 }
+                Req::Leave(said) => {
+                    let done = self.leave(&said);
+                    let _ = said.send(done);
+                    break;
+                }
                 Req::Profile {
                     conn,
                     profile,
@@ -1435,6 +1454,7 @@ impl Engine {
         // directory, which the run writes at every compile, is stat'ed at
         // every check, unless it is the document's directory: `fswatch`)
         let out = job.root.join(&job.out_dir);
+        super::damaged::remove_damaged(&job.root, &job.out_dir, &job.jobname);
         let out_c = std::fs::canonicalize(&out).ok();
         if out_c.is_none() || out_c != std::fs::canonicalize(&job.root).ok() {
             crate::fswatch::exclude(&out.to_string_lossy());
@@ -1461,6 +1481,7 @@ impl Engine {
             s0_when_idle: false,
             viewport: None,
             s1_when_idle: false,
+            edited: false,
             s1_saved: Default::default(),
             sigs_when_idle: false,
             sigs_tries: 0,
@@ -1577,6 +1598,7 @@ impl Engine {
             // (the project's stored files: never pruned while it is open,
             // and used now, `super::s0cache`)
             if let Some(p) = &s0_path {
+                super::leave::opened(p);
                 super::s0cache::hold(&[p, &p.with_extension("s1")]);
             }
             if let Err(e) = self.open(job.clone()) {
@@ -1584,6 +1606,7 @@ impl Engine {
             }
         }
         let doc = self.doc.as_mut().unwrap();
+        doc.edited |= has_edits(&req) && doc.compiles > 0;
         // Source spans follow their lines through the edits.
         let t_moved = Instant::now();
         move_spans(doc, &self.written);
@@ -2633,6 +2656,37 @@ impl Engine {
         done
     }
 
+    /// The app has quit (`super::leave`): the files a stopped compile had
+    /// begun to rewrite are put back, or the idle save due for an edited
+    /// document is made, within `leave::SAVE`.
+    fn leave(&mut self, said: &mpsc::Sender<&'static str>) -> &'static str {
+        let Some(doc) = self.doc.as_mut() else {
+            return "no document";
+        };
+        if doc.session.is_paused() {
+            return match doc.session.give_back() {
+                Ok(true) => "a stopped run's files put back",
+                Ok(false) => "a stopped run left as it was",
+                Err(_) => "a stopped run's files not put back",
+            };
+        }
+        if !doc.edited {
+            return "not edited";
+        }
+        if !(doc.s0_when_idle || doc.s1_when_idle || doc.sigs_when_idle) {
+            return "saved before";
+        }
+        let _ = said.send(super::leave::SAVING);
+        let end = Instant::now() + super::leave::SAVE;
+        let late = || Instant::now() >= end;
+        self.save_idle(&late);
+        super::s0write::flush_unless(None, super::leave::SAVE, &late);
+        while !self.save_sigs() && !late() {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        "saved for the next open"
+    }
+
     /// Persist the resident document's S₀ (`--s0-cache`), with one line
     /// for a supervisor (and the measurements). `false`: it gave way to a
     /// request, and is still due (`Doc::s0_when_idle`).
@@ -2749,21 +2803,37 @@ impl Engine {
                 return false;
             }
         }
-        doc.s1_when_idle = false;
         // Lane REOPEN-2: what this save keeps of the last (the S₀ file it
         // was stored over is this one, the font map file it names is
         // there, and no run since reached its checkpoint).
-        let s0_data = super::s1::s0_data_hash(&p0.to_string_lossy()).ok();
+        let s0_data = super::s1::s0_data_hash_unless(&p0.to_string_lossy(), waiting).ok();
+        if waiting() {
+            return false;
+        }
+        doc.s1_when_idle = false;
         let map_there =
             |h: [u64; 2]| h == [0, 0] || super::s1::map_stored(&super::s1::map_path(&p1, h), h);
         let mut maps_used: Vec<[u64; 2]> = vec![];
         // (a font map table this save names, stored unless it is there)
-        let store_map = |m: &super::s1::MapTable, used: &mut Vec<[u64; 2]>| {
+        let store_map = |m: super::s1::MapTable, used: &mut Vec<[u64; 2]>| {
             if !used.contains(&m.hash) {
                 used.push(m.hash);
                 if !map_there(m.hash) {
-                    if let Err(e) = super::s1::write_map(&super::s1::map_path(&p1, m.hash), m) {
-                        eprintln!("flashtex-host: saving the font map: {e}");
+                    let at = super::s1::map_path(&p1, m.hash);
+                    let key = at.to_string_lossy().into_owned();
+                    let done: super::s0write::Done = Box::new(|r, _| {
+                        if let Err(e) = r {
+                            eprintln!("flashtex-host: saving the font map: {e}");
+                        }
+                    });
+                    let work: super::s0write::Work =
+                        Box::new(move |_| super::s1::write_map(&at, &m).map(|()| (0, 0)));
+                    // (before the files that name it, which the writer
+                    // writes after it)
+                    if lean {
+                        done(work(waiting), 0.0);
+                    } else {
+                        super::s0write::submit_work(&key, work, done);
                     }
                 }
             }
@@ -2856,7 +2926,7 @@ impl Engine {
         for r in &kept {
             maps_used.push(r.3);
         }
-        super::s1::remove_ladder_after(&p1, kept.last().map_or(0, |r| r.0));
+        super::s1::remove_ladder_after(&p1, kept.last().map_or(0, |r| r.0), waiting);
         if waiting() {
             return give_way(doc, kept);
         }
@@ -2866,7 +2936,9 @@ impl Engine {
             // rungs, which take seconds on a book (lane reopen-fix): a host
             // ended while it wrote them left the pages of the save before,
             // and the reopen typeset every page again.
-            save_pages(&self.live, &doc.session, &p1, s0_data, lean, waiting);
+            if !save_pages(&self.live, &doc.session, &p1, s0_data, lean, waiting) || waiting() {
+                return give_way(doc, kept);
+            }
             let from = kept.last().map_or(0, |r| r.0);
             let mut targets: Vec<usize> = (1..)
                 .map(|i| i * n)
@@ -2916,7 +2988,8 @@ impl Engine {
                         .prepare_rung(p, &p0.to_string_lossy(), over, waiting)
                     {
                         Ok((k, id, image, (head, hh), map)) => {
-                            store_map(&map, &mut maps_used);
+                            let map_hash = map.hash;
+                            store_map(map, &mut maps_used);
                             let at = super::s1::rung_path(&p1, k);
                             written += 1;
                             bytes += image.bytes();
@@ -2951,7 +3024,7 @@ impl Engine {
                                 b.2 = Vec::new();
                                 kept.push(b);
                             }
-                            base = Some((k, id, head, map.hash, true, hh));
+                            base = Some((k, id, head, map_hash, true, hh));
                             why = None;
                             break;
                         }
@@ -3065,7 +3138,8 @@ impl Engine {
                 return true;
             }
         };
-        store_map(&map, &mut maps_used);
+        let map_hash = map.hash;
+        store_map(map, &mut maps_used);
         // (and the one the S₁ there names, until the write below replaces
         // it: a crash before then leaves that S₁ whole)
         if let Some(h) = super::s1::file_map_hash(&p1) {
@@ -3076,7 +3150,7 @@ impl Engine {
             page,
             total,
             s0_data,
-            map: map.hash,
+            map: map_hash,
         });
         let shown = p1.display().to_string();
         let done: super::s0write::Done = Box::new(move |r, write_s| match r {

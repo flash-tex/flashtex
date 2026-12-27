@@ -449,19 +449,26 @@ fn after_write(path: &str, end: u64) {
 
 /// Cut `path` to its logical end, keeping the old bytes a pending restore
 /// needs first; the file's length is its logical one from then on (while
-/// a restore is pending, its kept tail is all in memory).
+/// a restore is pending, its kept tail is all in memory). Only ever a cut:
+/// a file shorter than that is not what the length was recorded of, and
+/// lengthened it would end in NULs.
 pub fn cut_to_logical(path: &str) {
     let k = out_key(path);
     let Some(len) = logical_len(path) else {
         return;
     };
     save_kept(path);
-    let cut = std::fs::OpenOptions::new()
-        .write(true)
-        .open(path)
-        .and_then(|f| f.set_len(len));
-    file_trace(|| format!("cut_to_logical {path} {len}: {cut:?}"));
-    stamp_output(path);
+    let disk = disk_len(path);
+    if disk.is_some_and(|d| d > len) {
+        let cut = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|f| f.set_len(len));
+        file_trace(|| format!("cut_to_logical {path} {len}: {cut:?}"));
+        stamp_output(path);
+    } else {
+        file_trace(|| format!("cut_to_logical {path} {len}: not cut, disk {disk:?}"));
+    }
     own_length(&k);
 }
 
@@ -490,6 +497,21 @@ pub fn write_whole(path: &str, data: &[u8]) -> Result<(), String> {
     std::fs::write(path, data).map_err(|e| format!("{path}: {e}"))?;
     own_length(&out_key(path));
     stamp_output(path);
+    Ok(())
+}
+
+/// Remove output file `path`, put back as an earlier run found it: missing.
+/// The logical end recorded for it goes too: the next file of that name (a
+/// tool's, a command's) is not the one it was recorded of.
+pub fn remove_whole(path: &str) -> Result<(), String> {
+    save_kept(path);
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("{path}: {e}"));
+        }
+        _ => {}
+    }
+    own_length(&out_key(path));
     Ok(())
 }
 
@@ -2838,9 +2860,14 @@ fn record_file(prefix: &str, name: &str) {
 /// for `\input sub`, `INPUT ./sub.tex` for `\input ./sub`).
 fn record_file_as(prefix: &str, path: &str, listed: &str) {
     if prefix == "INPUT" {
-        // a file the run wrote, read back: as a cut would have left it
+        // a file the run wrote, read back: as a cut would have left it (one
+        // a tool or another program has written since is read as it is)
         if logical_len(path).is_some() {
-            cut_to_logical(path);
+            if outside_change(path).is_some() {
+                own_length(&out_key(path));
+            } else {
+                cut_to_logical(path);
+            }
         }
         note_file(path);
     } else {
