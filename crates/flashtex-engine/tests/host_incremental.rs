@@ -6391,10 +6391,7 @@ fn a_reopen_at_the_first_page_runs_the_passes_a_cut_toc_needs() {
     }
     assert!(stored(&cache, "s0"), "no S0 was stored");
     let scratch = start_host("s0tocs");
-    for (tag, modes) in [
-        ("whole", &["open"][..]),
-        ("cut", &["open", "incremental"][..]),
-    ] {
+    for tag in ["whole", "cut"] {
         if tag == "cut" {
             std::fs::write(out.join("main.toc"), "").unwrap();
         }
@@ -6412,8 +6409,19 @@ fn a_reopen_at_the_first_page_runs_the_passes_a_cut_toc_needs() {
             .collect();
         let (p2, o2) = snapshot(&base, &proj, &out, tag);
         compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", tag);
-        // (compared above first: without the pass, `cut`'s pages are wrong)
-        assert_eq!(ran, modes, "{tag}: {}", o.done);
+        eprintln!("{tag}: {}", o.done);
+        if tag == "whole" {
+            // (one run, every page once)
+            assert!(ran.len() <= 1, "{}", o.done);
+            assert_eq!(
+                o.done.int_field("typeset_pages"),
+                o.done.int_field("pages"),
+                "{}",
+                o.done
+            );
+        } else {
+            assert_eq!(ran, ["open", "incremental"], "{}", o.done);
+        }
         let _ = c.bye();
     }
     let (pdf, log) = (
@@ -6424,6 +6432,144 @@ fn a_reopen_at_the_first_page_runs_the_passes_a_cut_toc_needs() {
     assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
     assert!(log == log0, "the log differs from a scratch compile's");
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Lane reopen-fix: a reopen from the ladder and its kept pages, with no
+/// `viewport`, is owed no pass and runs none: it typesets the pages after
+/// the last rung only (as a document of 200 pages or more, no fills).
+#[test]
+fn a_reopen_at_the_first_page_from_kept_pages_runs_one_pass() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1one");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store_env(
+        &proj,
+        &out,
+        &cache,
+        "s1onea",
+        &[("FLASHTEX_S1_LADDER", "3")],
+    );
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+        ("FLASHTEX_S1_LADDER_FILLS_BELOW", "0"),
+    ];
+    let scratch = start_host("s1ones");
+    let host = start_host_env("s1oneb", &env);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
+    eprintln!("kept pages: {}", o.done);
+    let n = o.done.int_field("s1_kept_pages").expect("kept pages shown");
+    assert_eq!(o.done.int_field("passes"), Some(1), "{}", o.done);
+    assert_eq!(
+        o.done.int_field("typeset_pages"),
+        o.done.int_field("pages").map(|p| p - n),
+        "{}",
+        o.done
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "one");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the reopen",
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Lane reopen-fix: a document closed (its host killed) while its first
+/// compile ran, in the first pass or a later one, or while an edit's did,
+/// reopens at the first page as a scratch compile has it, whatever files the
+/// stopped run left.
+#[test]
+fn a_reopen_after_closing_in_a_compile_equals_a_scratch_compile() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let scratch = start_host("clss");
+    // (the pages received before the close)
+    for (name, edited, pages) in [("first", false, 8), ("later", false, 30), ("edit", true, 1)] {
+        let base = common::fresh_dir(&format!("flashtex-host-closed-{name}"));
+        let _ = std::fs::remove_dir_all(&base);
+        let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let (main, side) = s1_doc();
+        std::fs::write(proj.join("main.tex"), &main).unwrap();
+        std::fs::write(proj.join("side.tex"), &side).unwrap();
+        let env = [("FLASHTEX_S0_CACHE", cache.to_str().unwrap())];
+        let host = start_host_env("clsa", &env);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        if edited {
+            for id in 1..=6 {
+                let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+                if o.done.str_field("mode") == Some("unchanged") {
+                    break;
+                }
+            }
+            let deadline = Instant::now() + Duration::from_secs(600);
+            while !stored(&cache, "s0") && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(stored(&cache, "s0"), "no S0 was stored");
+            let mark = "\\section{Part 8}";
+            r = req(9, &proj, &out, "main.tex");
+            r.edits = vec![Edit {
+                path: "main.tex".into(),
+                offset: (main.find(mark).unwrap() + mark.len() + 2) as u64,
+                delete: 0,
+                insert: "Enough new words to move the pages after them along. ".repeat(80),
+            }];
+        }
+        c.compile(&r).unwrap();
+        let done = edit_fuzz::receive_until(&mut c, &mut view, None, Some(pages));
+        assert!(done.is_none(), "{name}: the compile was done");
+        drop(host);
+        let text = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+        assert_eq!(text.contains("Enough new words"), edited, "{name}");
+        let host = start_host_env("clsb", &env);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let o = compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
+        eprintln!("closed, {name}: {}", o.done);
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+        let (p2, o2) = snapshot(&base, &proj, &out, "c");
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", name);
+        let (pdf, log) = (
+            std::fs::read(out.join("main.pdf")).unwrap(),
+            std::fs::read(out.join("main.log")).unwrap(),
+        );
+        let _ = c.bye();
+        drop(host);
+        let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+        assert!(
+            pdf == pdf0,
+            "{name}: the PDF differs from a scratch compile's"
+        );
+        assert!(
+            log == log0,
+            "{name}: the log differs from a scratch compile's"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
 
 // ---------------------------------------------------------------------------
