@@ -291,7 +291,8 @@ extension ShellModel {
         if activePath != path { activePath = path }
         let token = nextEditToken()
         session.postedInsertions = (token, .init(path: path, owed: owed, ledgerText: kept.ledgerText))
-        pendingEdit = .init(path: path, nsRange: range, text: change.replacement, token: token, revision: editorRevision)
+        pendingEdit = .init(path: path, nsRange: range, text: change.replacement, token: token, revision: editorRevision,
+                            actionName: PendingEdit.insertCapture)
         notes.append("\(names(made)), waiting from before, \(made.count == 1 ? "goes" : "go") into \(path) now (undo with ⌘Z).")
         if !session.keptInsertions.isEmpty { insertKeptCaptures(session) } // the next, once this one is in
         return true
@@ -703,10 +704,10 @@ extension ShellModel {
             activePath = edit.path
             if applied.document.text == afterText,
                let ns = text.nsRange(utf8Bytes: .init(path: edit.path, startByte: edit.startByte, endByte: edit.endByte)) {
-                pendingEdit = .init(path: edit.path, nsRange: ns, text: edit.replacement, token: nextEditToken())
+                pendingEdit = .init(path: edit.path, nsRange: ns, text: edit.replacement, token: nextEditToken(), actionName: PendingEdit.insertCapture)
             } else {
                 let whole = NSRange(location: 0, length: (text as NSString).length)
-                pendingEdit = .init(path: edit.path, nsRange: whole, text: applied.document.text, token: nextEditToken())
+                pendingEdit = .init(path: edit.path, nsRange: whole, text: applied.document.text, token: nextEditToken(), actionName: PendingEdit.insertCapture)
             }
             proposals.removeAll { $0.captureId == proposal.captureId }
             reviewing = proposals.first

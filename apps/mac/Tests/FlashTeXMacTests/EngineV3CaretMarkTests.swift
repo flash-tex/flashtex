@@ -317,7 +317,7 @@ final class EngineV3CaretMarkTests: XCTestCase {
         hosting.frame = NSRect(x: 300, y: 0, width: 600, height: 800)
         let tv = NSTextView(usingTextLayoutManager: false) // TextKit 1, as the editor
         tv.frame = NSRect(x: 0, y: 0, width: 300, height: 800)
-        tv.setAccessibilityLabel("LaTeX source")
+        tv.identifier = SourceEditorView.editorIdentifier
         tv.string = Self.doc
         container.addSubview(tv)
         container.addSubview(hosting)
@@ -367,7 +367,7 @@ final class EngineV3CaretMarkTests: XCTestCase {
         hosting.frame = NSRect(x: 300, y: 0, width: 600, height: 800)
         let tv = NSTextView(usingTextLayoutManager: false)
         tv.frame = NSRect(x: 0, y: 0, width: 300, height: 800)
-        tv.setAccessibilityLabel("LaTeX source")
+        tv.identifier = SourceEditorView.editorIdentifier
         tv.string = model.activeText
         container.addSubview(tv)
         container.addSubview(hosting)
