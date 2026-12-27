@@ -3129,14 +3129,16 @@ A picture that breaks no line does not see those copies. So the version has two 
 - its **main version** (`main_version`): the same without the changes that make a stretched font
   (`flashtex_bm_font_stretched`) or link it to its font (`flashtex_bm_font_set` with -4).
 
-Every key holds the main version. An entry holds the whole version and `font_ptr` too
-(`Entry::stretched`) when its recording
+Every key holds the main version. An entry also lists stretched fonts (`Entry::stretched`), each with what it
+is (`bm_stretched_is`: the font it copies, the ratio, and what was copied from that font when it was made),
+and is put back only while each of them is there and still that. They are the ones its recording
 
-- took a stretched font for a line, made then or found (`expand_font`'s hook, `flashtex_bm_stretch`);
-- copied a box with a character in one, or has one in its output (`Frag::has_font`). A box is keyed by
-  its contents, which name a font by its number, and only the whole version says which stretched font
-  has that number;
-- replayed an entry that holds them.
+- took for a line, made then or found (`expand_font`'s hook, `flashtex_bm_stretch`);
+- has in its output or in a box it copied (`Frag::has_font`), which name a font by its number;
+- got from an entry replayed inside it.
+
+(Until §36 such an entry held the whole version and `font_ptr` instead: any copy more or less, anywhere before
+it, kept it from being put back.)
 
 Two states with one main version agree on whether a number is a stretched font's: a font made at a number
 whose first font was of the other sort changes the main version too. A font's limits, step and `autoexpand`
@@ -3265,3 +3267,37 @@ Refused still: `\inputlineno` in it (`LineShift`), and `\tracingscantokens`. A m
 none.
 
 Test: `a_picture_that_scans_its_text_again_is_replayed` (tests/boxmemo.rs).
+
+## 36. Stretched fonts have numbers of their own (2026-12-27)
+
+pdfTeX numbers fonts as they are made. When a paragraph no longer needs one of its stretched copies, every
+font made after it gets another number: on the circuits exam, one key in eight kept all pictures behind the
+paragraph from being put back, because the fonts loaded there had moved down by one.
+
+So a copy made by `auto_expand_font` takes its number from the top of the range (`changes/font-numbers.ch`,
+`src/fontnumbers.rs`), the same number each time for the same font and ratio, and the other fonts are numbered
+among themselves. `FLASHTEX_FONT_NUMBERS=pdftex` turns it off. INITEX numbers every font as pdfTeX does, so a
+format's fonts are 1, 2, ...
+
+What pdfTeX does with a number stays as it is:
+
+| Where the number shows | What is used |
+|---|---|
+| `/F<n>` in the pages and their resources, `\pdffontname`, the font numbers of a DVI file | `font_seq[f]`: the order the fonts were made in |
+| the search for a font loaded before (`\font`, `tfm_lookup`), the merging of used characters at the end of the PDF, a DVI file's list of fonts | loops over `font_at`, the inverse of `font_seq` |
+| "maximum internal font number", the log's count of fonts | `font_ptr`, still how many fonts there are. A number is free while its `font_seq` is 0, and a copy whose own number is taken gets the next free one, so the two ends meet at `font_max` fonts |
+| `\fontdimen` past a font's last parameter, allowed for the last font only | `font_seq[f] < font_ptr` |
+| the display list, which names fonts as the page's `/F<n>` does | `font_numbered` |
+
+A copy that goes away still changes pdfTeX's numbers of the fonts after it. The pages after it must then be
+written again with other `/F` names: `font_seq` and `font_at` are part of the state that convergence compares,
+so the run does not converge before such a font and typesets those pages again.
+
+Where a font's tables lie in `font_info` moves with the copies too. A font's key (`bm_font_key`) and the name
+of a `\fontdimen` assignment therefore no longer hold addresses. Stored starting points (S0, S1) hold font
+numbers, so their versions are raised.
+
+A copy that pdfTeX reads from a TFM file of its own (`\pdffontexpand` without `autoexpand`) is numbered as
+before.
+
+Test: `a_stretched_font_gone_renames_the_later_fonts_in_the_pdf_only` (tests/incremental.rs).

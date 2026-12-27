@@ -16,29 +16,47 @@ fn apart() -> bool {
     *ON.get_or_init(|| std::env::var("FLASHTEX_FONT_NUMBERS").as_deref() != Ok("pdftex"))
 }
 
+/// The numbers stretched fonts got on this thread: a copy keeps its own when
+/// another is no longer made.
+struct Given {
+    /// By font and ratio.
+    of: HashMap<(i32, i32), i32>,
+    /// The next to give.
+    next: i32,
+}
+
 thread_local! {
-    /// The number font `f` stretched by `e` got on this thread: it keeps it
-    /// when another copy is no longer made.
-    static GIVEN: RefCell<HashMap<(i32, i32), i32>> = RefCell::new(HashMap::new());
+    static GIVEN: RefCell<Given> = RefCell::new(Given { of: HashMap::new(), next: k::font_max });
 }
 
 impl Globals {
-    /// The number to give font `f` stretched by `e` if it is free (0: the
-    /// next ordinary one). Never in INITEX: a format's fonts are 1, 2, ...
+    /// The number to give font `f` stretched by `e` (0: the next ordinary
+    /// one). Never in INITEX: a format's fonts are 1, 2, ...
     #[cold]
     #[inline(never)]
     pub fn flashtex_stretched_number(&mut self, f: i32, e: i32) -> i32 {
         if self.ini_version() || !apart() {
             return 0;
         }
+        let free = |n: &i32| self.font_seq[*n as usize] == 0;
+        // (the lower half is left to the ordinary fonts)
+        let below = |n: i32| (k::font_max / 2..=n).rev().find(free);
         GIVEN.with(|g| {
             let mut g = g.borrow_mut();
-            // (the lower half is left to the ordinary fonts)
-            if g.len() as i32 >= k::font_max / 2 {
-                g.clear();
+            // (a state another process stored may have a copy at it)
+            if let Some(n) = g.of.get(&(f, e)).copied().filter(free) {
+                return n;
             }
-            let next = k::font_max - g.len() as i32;
-            *g.entry((f, e)).or_insert(next)
+            let n = below(g.next).or_else(|| {
+                g.of.clear();
+                below(k::font_max)
+            });
+            let Some(n) = n else {
+                return 0;
+            };
+            g.of.insert((f, e), n);
+            g.next = n - 1;
+            n
         })
     }
 
