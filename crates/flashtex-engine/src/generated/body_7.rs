@@ -3237,6 +3237,7 @@ impl Globals {
                                     p = self.cur_cs;
                                     if (n == normal) {
                                         {
+                                            self.bm_weak = true;
                                             loop {
                                                 self.get_token();
                                                 if (self.cur_cmd != spacer) { break; }
@@ -3249,6 +3250,7 @@ impl Globals {
                                                     }
                                                 }
                                             }
+                                            self.bm_weak = false;
                                         }
                                     } else {
                                         {

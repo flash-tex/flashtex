@@ -107,6 +107,9 @@ const EXCLUDED_SCALARS: &[&str] = &[
     // is D9's: set before each one, and read only by `macro_call` to offer
     // a call to BOX-MEMO, which runs or replays it alike (changes/boxmemo.ch)
     "bm_at_switch",
+    // ... and its flag for `\noexpand`'s and `\let`'s `get_token`: set before
+    // each one and cleared after it
+    "bm_weak",
 ];
 
 const EXCLUDED_REGIONS: &[&str] = &[
