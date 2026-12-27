@@ -355,15 +355,16 @@ final class ProjectScaffoldTests: XCTestCase {
         await expect(unsaved.project.newFile("a", insertReference: false), .refused("cannot create a.tex: the entry document is not saved, so there is no project root; save it first (⌘S)"))
         unsaved.scaffold.presentNewFile()
         XCTAssertNil(unsaved.scaffold.sheet)
-        XCTAssertEqual(unsaved.navigationNote, "Save the entry document first (⌘S): a new file needs a project folder to live in.")
+        XCTAssertEqual(unsaved.navigationNote, "Save this document first (⌘S). A new file goes in its folder.")
     }
 
     func testNewFileWithoutReferenceSwitchesAtOnceAndTheSheetDefaultsFollowTheActiveDocument() async throws {
         let m = model()
         _ = try openProject(m)
+        m.caretUTF16 = (m.text as NSString).range(of: "Main.").location
         m.scaffold.presentNewFile()
         XCTAssertEqual(m.scaffold.sheet, .newFile)
-        XCTAssertTrue(m.scaffold.insertReference, "entry active: insert on by default")
+        XCTAssertTrue(m.scaffold.insertReference, "the caret is in the main file's body: insert on by default")
         await expect(m.project.newFile("appendix", insertReference: false), .created(path: "appendix.tex"))
         XCTAssertNil(m.pendingEdit)
         XCTAssertEqual(m.activePath, "appendix.tex")
