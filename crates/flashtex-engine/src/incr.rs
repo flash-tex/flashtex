@@ -171,16 +171,17 @@ pub fn diff_edit_at(path: &str, old: &[u8], new: &[u8], at: usize, del: usize, i
 /// Two edits of one file, far apart, taken one at a time (`hold_back`): a
 /// text with the later one only. The old text's bytes `same` (offsets in it)
 /// lie between them, `shift` bytes further along in the file as it is now.
-struct Later {
+/// (The XeTeX engine's too: `flashtex_xetex::resident`.)
+pub struct Later {
     old: std::sync::Arc<Vec<u8>>,
     /// The old text up to `same`, then the file's from there on.
-    text: std::sync::Arc<Vec<u8>>,
+    pub text: std::sync::Arc<Vec<u8>>,
     /// What makes `text` of the old text.
     edit: Edit,
     same: u64,
-    shift: i64,
+    pub shift: i64,
     /// `shift`, in lines.
-    lines: i64,
+    pub lines: i64,
 }
 
 impl Later {
@@ -188,7 +189,7 @@ impl Later {
     /// stretch of text that ends there. Looked for from the last whole line
     /// before `typed`: in `old` it lies as far from the end as in `new`, but
     /// for what was typed after it.
-    fn find(
+    pub fn find(
         path: &str,
         old: std::sync::Arc<Vec<u8>>,
         new: std::sync::Arc<Vec<u8>>,
@@ -1053,7 +1054,7 @@ const SETTLE_LEAST: std::time::Duration = std::time::Duration::from_millis(30);
 /// one typed now (`Session::hold_back`): with more, the pages from the
 /// earlier edit on are left to a later pass; and a stopped run that has to go
 /// on to the edit is held for this many pages at a time.
-const FAR_PAGES: usize = 8;
+pub const FAR_PAGES: usize = 8;
 
 /// Whether newer work waits: (pass, pages the run shipped) -> stop now.
 pub type Preempt = std::rc::Rc<dyn Fn(usize, usize) -> bool>;
@@ -8092,7 +8093,8 @@ impl Session {
         if far(self, near).is_none() {
             let fixed = self.fixed_inputs.clone();
             // (as the pass finds it, `compile_pass_once`)
-            let after_s0 = self.s1_open.is_none() && self.s0.as_ref().is_some_and(|s| s.id != near);
+            let after_s0 =
+                !self.s1_fills_pending() && self.s0.as_ref().is_some_and(|s| s.id != near);
             let alone = after_s0 && matches!(self.arm_window(edits, here, None), Ok(None));
             match self.revalidation(near, edits, here, None, &[]) {
                 Some(pr) if alone && self.trusts(&pr, &fixed) => near = pr.p2,
@@ -10184,9 +10186,14 @@ impl Session {
             }
         }
         // READ-REVALIDATE: a later restart point, if what holds this one
-        // back left nothing behind (`crate::revalidate`)
+        // back left nothing behind (`crate::revalidate`). Not while the pages
+        // before a stored S₁ are still to be filled; where the fills are
+        // skipped (a reopen that showed its kept pages) `s1_open` stays for
+        // the whole session, and every key restarted where its chapter's
+        // file is opened: page 261 for page 272 of Infinite Descent.
+        let s1_pending = self.s1_fills_pending();
         let probe =
-            if ordinary == Some(r) && patch.is_none() && !forced && !self.no_tests && !s1_open {
+            if ordinary == Some(r) && patch.is_none() && !forced && !self.no_tests && !s1_pending {
                 self.revalidation(r, &edits, &changed, bad_lookup, &[])
             } else {
                 None
