@@ -609,14 +609,20 @@ struct PasteImageSettingsSection: View {
             Toggle("Paste images as figures", isOn: $preferences.enabled)
                 .help("When on, pasting an image into a saved document saves it in the project and inserts a figure. Text pastes are never affected.")
             Group {
-                TextField("Image folder", text: $preferences.folder, prompt: Text(PasteImageFigure.Options.defaultFolder))
-                    .help("Folder inside the project where pasted images are saved. A \\graphicspath in the root document that does not list it takes precedence.")
+                LabeledContent("Image folder") {
+                    TextField("Image folder", text: $preferences.folder, prompt: Text(PasteImageFigure.Options.defaultFolder))
+                        .labelsHidden().textFieldStyle(.roundedBorder).frame(width: DS.Layout.settingsFieldWidth)
+                }
+                .help("Folder inside the project where pasted images are saved. A \\graphicspath in the root document that does not list it takes precedence.")
                 if !preferences.folderIsValid {
                     Text("Not a project-relative folder TeX can read; “\(PasteImageFigure.Options.defaultFolder)” is used.")
                         .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                 }
-                TextField("Width", text: $preferences.width, prompt: Text(PasteImageFigure.Options.defaultWidth))
-                    .help("The includegraphics width. Leave empty for none, or type a full option list such as height=4cm.")
+                LabeledContent("Width") {
+                    TextField("Width", text: $preferences.width, prompt: Text(PasteImageFigure.Options.defaultWidth))
+                        .labelsHidden().textFieldStyle(.roundedBorder).frame(width: DS.Layout.settingsFieldWidth)
+                }
+                .help("The includegraphics width. Leave empty for none, or type a full option list such as height=4cm.")
                 Toggle("Wrap in a figure environment", isOn: $preferences.wrapInFigure)
                     .help("Adds a centred figure with a caption and label. Inside a figure, a table or math, only the includegraphics line is inserted.")
             }

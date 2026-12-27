@@ -8,7 +8,7 @@ import FlashTeXProtocol
 /// has only `main.tex` loaded. Nothing in this window opens such a document
 /// at the exact text the preview was compiled from, so the hit is a typed
 /// refusal: the caret is never guessed, and the note says how to open the
-/// document (File > Open All Includes) to navigate.
+/// document (Included Files > Open All Includes).
 enum UnopenedNavigation {
     /// The typed verdict before any caret is placed.
     enum Verdict: Equatable {
@@ -22,7 +22,7 @@ enum UnopenedNavigation {
             case .alreadyOpen(let path):
                 return "\(path) is already open"
             case .notAttached(let path):
-                return "\(path) is not open in this window, so it cannot be opened exactly; open it (File > Open All Includes) to navigate."
+                return "\(path) is not open in this window. To go there, open it first: Included Files › Open All Includes, beside the tabs."
             }
         }
     }

@@ -512,7 +512,7 @@ public struct AccessibilityHelpView: View {
         for group in menus {
             let menu = group.menu
             let found = group.entries.compactMap { e -> Shortcut? in
-                let keys = e.shortcuts.filter { !$0.contains(" > ") && !$0.hasPrefix("Click") }
+                let keys = e.shortcuts.filter { !$0.contains(" › ") && !$0.hasPrefix("Click") }
                 guard !keys.isEmpty else { return nil }
                 guard term.isEmpty || ([e.name, e.title, menu] + keys).contains(where: { $0.localizedCaseInsensitiveContains(term) }) else { return nil }
                 return Shortcut(command: e.command, title: e.name, keys: keys)

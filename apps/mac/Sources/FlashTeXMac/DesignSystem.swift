@@ -606,6 +606,9 @@ enum DS {
         /// Fits the longest pane name; the sidebar never gets narrower.
         static let settingsSidebarWidth: CGFloat = 220
         static let settingsSidebarMaxWidth: CGFloat = 280
+        /// A short text field of a settings row, and one for a single character.
+        static let settingsFieldWidth: CGFloat = 180
+        static let settingsCharacterFieldWidth: CGFloat = 44
         /// The release-notes scroller inside the Check for Updates alert (UpdateChecker.swift).
         static let updateNotesWidth: CGFloat = 440
         static let updateNotesHeight: CGFloat = 180

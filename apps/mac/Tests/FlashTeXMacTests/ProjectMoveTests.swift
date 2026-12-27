@@ -360,7 +360,7 @@ final class ProjectMoveTests: XCTestCase {
     }
 
     func testMoveFileIsACommandWithoutAKeyEquivalent() {
-        XCTAssertEqual(AccessibilityCommand.moveFile.entry.shortcuts, ["File > Move To…"])
+        XCTAssertEqual(AccessibilityCommand.moveFile.entry.shortcuts, ["File › Move To…"])
         XCTAssertEqual(AccessibilityCommand.moveFile.entry.menuItem, "Move To…")
         XCTAssertTrue(CommandPaletteModel.isRunnable(.moveFile))
         XCTAssertTrue(CommandPaletteModel.rows(matching: "move").map(\.id).contains(.moveFile))

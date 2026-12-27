@@ -322,7 +322,7 @@ private struct BridgeBar: View {
             }
             if model.latestConvertibleCapture?.state == .received {
                 Button("Convert") { model.convertLatestCapture() }.ideSecondary()
-                    .help("Turn the latest capture into LaTeX (File > Captures > Convert Capture)")
+                    .help("Turn the latest capture into LaTeX (File › Captures › Convert Capture)")
             }
         }
         .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.xxs)
@@ -881,7 +881,7 @@ struct VimStatusLine: View {
             HStack(spacing: DS.Space.m) {
                 Text(indicator)
                     .fontWeight(.semibold)
-                    .help("Vim keybindings are on (Settings, or View > Toggle Vim Keybindings ⌃⌘V)")
+                    .help("Vim keybindings are on (Settings, or View › Toggle Vim Keybindings ⌃⌘V)")
                     .accessibilityIdentifier("status.vimMode")
                 if let line = status.commandLine, !line.isEmpty {
                     Text(line).lineLimit(1).accessibilityIdentifier("status.vimCommandLine")

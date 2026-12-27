@@ -848,7 +848,7 @@ final class ShellModel {
             loadFixtures(request: fixtures.appendingPathComponent("compile-request.json"),
                          result: fixtures.appendingPathComponent("compile-result.json"))
         } else {
-            loadError = "The sample document is missing. Choose File > Open to open one of yours."
+            loadError = "The sample document is missing. Choose File › Open to open one of yours."
             documents = [.init(path: "main.tex", text: "")]
         }
     }
@@ -1409,7 +1409,7 @@ final class ShellModel {
             return .refused("bridge capture")
         }
         guard var anchor else {
-            captureNote = "Pin an insertion point first (File > Captures > Pin Insertion Point)."; return .noAnchor
+            captureNote = "Pin an insertion point first (File › Captures › Pin Insertion Point)."; return .noAnchor
         }
         if let document = anchor.document {
             guard let path = editorDocumentIDs.path(of: document) else {

@@ -131,9 +131,12 @@ struct TeXpandSettingsSection: View {
         }
         .disabled(!settings.enabled)
         Section("How it expands") {
-            TextField(text: leader) { Text("Starting character").font(.body) }
-                .font(.body.monospaced())
-                .help("The character that starts an abbreviation. One character, or empty for abbreviations triggered by Tab alone.")
+            LabeledContent("Starting character") {
+                TextField("Starting character", text: leader)
+                    .labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced())
+                    .multilineTextAlignment(.center).frame(width: DS.Layout.settingsCharacterFieldWidth)
+            }
+            .help("The character that starts an abbreviation. One character, or empty for abbreviations triggered by Tab alone.")
             Picker("Fractions", selection: $settings.fractionTrigger) {
                 Text("On Tab").tag(TeXpand.Settings.FractionTrigger.tab)
                 Text("As you type").tag(TeXpand.Settings.FractionTrigger.auto)

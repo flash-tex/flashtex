@@ -77,17 +77,17 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          requires: "a saved entry document (a project root)",
                          menuItem: "New File…")
         case .renameFile:
-            return Entry(command: self, title: "Rename file", shortcuts: ["File > Rename…"], menu: "File",
+            return Entry(command: self, title: "Rename file", shortcuts: ["File › Rename…"], menu: "File",
                          description: "Opens the Rename sheet for the active document (also “Rename…” in a project row's context menu): a rooted name, subfolders allowed, never above the project root; the file keeps its extension unless another is typed. References are rewritten as by Move To…: one undoable edit per open document, closed documents of the include tree on disk. Refused for the entry document, with unsaved edits, or onto an existing file.",
                          requires: "a saved entry document (a project root) and an active document that is not the entry",
                          menuItem: "Rename…")
         case .moveFile:
-            return Entry(command: self, title: "Move file", shortcuts: ["File > Move To…"], menu: "File",
+            return Entry(command: self, title: "Move file", shortcuts: ["File › Move To…"], menu: "File",
                          description: "Opens the Move to… sheet for the active document (also “Move to…” in a project row's context menu; dragging a row onto another row moves it into that row's folder, onto the tree's empty space to the project root): a rooted folder, never above the project root; every \\input, \\include, \\includegraphics, \\bibliography, \\addbibresource and \\lstinputlisting that resolved to the file is rewritten — one undoable edit per open document, closed documents of the include tree on disk. Refused for the entry document, with unsaved edits, or onto an existing file.",
                          requires: "a saved entry document (a project root) and an active document that is not the entry",
                          menuItem: "Move To…")
         case .projectFonts:
-            return Entry(command: self, title: "Project fonts", shortcuts: ["File > Project > Project Fonts…"], menu: "File",
+            return Entry(command: self, title: "Project fonts", shortcuts: ["File › Project › Project Fonts…"], menu: "File",
                          description: "Opens the Project Fonts sheet: the manifest's [fonts] table as four rows — Text, Math, Sans, Mono — each a searchable picker over the installed families the engine's own index finds (the Math row lists the families with an OpenType MATH table), with a sample line in the chosen family and “Class default” first. Apply writes the table into flashtex.toml (created from the template when absent; nothing is written for “Class default” everywhere without a manifest) and the preview recompiles. The document's own \\setmainfont, \\setmathfont, \\setsansfont and \\setmonofont still win.",
                          requires: "a saved entry document (a project root)",
                          menuItem: "Project Fonts…")
@@ -124,12 +124,12 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          requires: "the engine ready with pages",
                          menuItem: "Export PDF…")
         case .exportAccessiblePDF:
-            return Entry(command: self, title: "Export accessible PDF", shortcuts: ["File > Export > Export Accessible PDF…"], menu: "File",
+            return Entry(command: self, title: "Export accessible PDF", shortcuts: ["File › Export › Export Accessible PDF…"], menu: "File",
                          description: "Saves the paper as it is in the editor as a tagged PDF (PDF/UA), which a screen reader can read in order and by headings, and lists what only its author can give: descriptions of the pictures, a title, tables' headings, headings that skip a level. Return on one goes to its line, or its page in the preview; the list is kept for the next. The paper is not changed.",
                          requires: "a saved document",
                          menuItem: "Export Accessible PDF…")
         case .exportWebPage:
-            return Entry(command: self, title: "Export as web page or e-book", shortcuts: ["File > Export > Export as Web Page or E-Book…"], menu: "File",
+            return Entry(command: self, title: "Export as web page or e-book", shortcuts: ["File › Export › Export as Web Page or E-Book…"], menu: "File",
                          description: "Saves the paper as it is in the editor as a file to read on a screen: a web page whose text fits a phone as well as a wide window, an e-book (EPUB), or a web page with the PDF's pages as they are, from which slides can be shown. Each is one file that needs nothing else. The paper is not changed.",
                          requires: "a saved document",
                          menuItem: "Export as Web Page or E-Book…")
@@ -144,27 +144,27 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          requires: "the engine ready with pages",
                          menuItem: "Present")
         case .printSource:
-            return Entry(command: self, title: "Print Source", shortcuts: ["File > Print Source…"], menu: "File",
+            return Entry(command: self, title: "Print Source", shortcuts: ["File › Print Source…"], menu: "File",
                          description: "Prints the editor text with line numbers in a monospaced font from a copy of the buffer, so the live editor layout is untouched.",
                          requires: "an open document",
                          menuItem: "Print Source…")
         case .compareWith:
-            return Entry(command: self, title: "Compare with an earlier version", shortcuts: ["File > Compare With…"], menu: "File",
+            return Entry(command: self, title: "Compare with an earlier version", shortcuts: ["File › Compare With…"], menu: "File",
                          description: "Compares the document as it is in the editor, unsaved changes included, with the last commit, another commit that touched the project, or another file or folder: the changes are listed (added, removed, changed; renumbered and moved apart) beside the PDF with them marked, a click scrolls to one, and Save Marked PDF… keeps the PDF. Nothing in the project is written.",
                          requires: "a saved document",
                          menuItem: "Compare With…")
         case .versionHistory:
-            return Entry(command: self, title: "Version history of this file", shortcuts: ["File > Version History…"], menu: "File",
+            return Entry(command: self, title: "Version history of this file", shortcuts: ["File › Version History…"], menu: "File",
                          description: "Lists the active file's earlier saved texts by day, kept on this Mac each time it is opened or saved, and shows line by line what the editor's text changed of the chosen one. Restore This Version puts it back as one undoable edit.",
                          requires: "a saved document",
                          menuItem: "Version History…")
         case .checkBeforeSubmitting:
-            return Entry(command: self, title: "Check before submitting", shortcuts: ["File > Check Before Submitting…"], menu: "File",
+            return Entry(command: self, title: "Check before submitting", shortcuts: ["File › Check Before Submitting…"], menu: "File",
                          description: "Typesets the paper as it is in the editor and lists what TeX does not say: words written twice, notes and filler left in, figures and tables the text never refers to, labels before their caption, fonts that are not embedded, Type 3 fonts and pictures with too few pixels, with undefined references and lines that stick out. Return on one goes to its line, or its page in the preview; the list is kept for the next. Nothing is written.",
                          requires: "a saved document",
                          menuItem: "Check Before Submitting…")
         case .packageForSubmission:
-            return Entry(command: self, title: "Package for submission", shortcuts: ["File > Export > Package for Submission…"], menu: "File",
+            return Entry(command: self, title: "Package for submission", shortcuts: ["File › Export › Package for Submission…"], menu: "File",
                          description: "Saves the paper's source as a ZIP or .tar.gz for arXiv or a journal: the files the paper reads as it is in the editor, the bibliography bibtex made and styles from your own TeX tree, without the comments if you like. The archive is typeset by itself first and saved only if it gives the same pages; the sheet then lists what went in, what was left out and anything to know before submitting.",
                          requires: "a saved document",
                          menuItem: "Package for Submission…")
@@ -173,7 +173,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Captures from your iPad or iPhone go where the caret is now, wherever you move it later; the capture bar says where.",
                          menuItem: "Pin Insertion Point")
         case .openCaptureProposal:
-            return Entry(command: self, title: "Open capture proposal", shortcuts: ["File > Captures > Open Capture Proposal…"], menu: "File",
+            return Entry(command: self, title: "Open capture proposal", shortcuts: ["File › Captures › Open Capture Proposal…"], menu: "File",
                          description: "Opens a saved capture so you can review its LaTeX; Return in the sheet inserts it, as one edit you can undo.",
                          menuItem: "Open Capture Proposal…")
         case .toggleCaptures:
@@ -183,7 +183,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
         case .submitSampleCapture:
             return Entry(command: self, title: "Submit sample capture", shortcuts: ["⌘⇧U"], menu: "File",
                          description: "Sends a PNG or JPEG you choose, as if it came from your iPad, to try the conversion to LaTeX.",
-                         requires: "image conversion on (File > Captures > Turn On Conversion)",
+                         requires: "image conversion on (File › Captures › Turn On Conversion)",
                          menuItem: "Submit Sample Capture…")
         case .convertCapture:
             return Entry(command: self, title: "Convert capture", shortcuts: ["⌘⌥G"], menu: "File",
@@ -202,15 +202,15 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Opens the palette: scope tabs for Files, Sections, Labels, Citations and every command in this table with its menu and shortcut; type to filter, Tab cycles scopes, ↑/↓ choose, Return opens or runs, Esc closes. Editor keys and the preview click are listed as hints only.",
                          menuItem: "Command Palette…")
         case .toggleProject:
-            return Entry(command: self, title: "Toggle Project tree", shortcuts: ["View > Toggle Project"], menu: "View",
+            return Entry(command: self, title: "Toggle Project tree", shortcuts: ["View › Toggle Project"], menu: "View",
                          description: "Shows or hides the project tree in the sidebar, as the rail's Project button does.",
                          menuItem: "Toggle Project")
         case .toggleOutline:
-            return Entry(command: self, title: "Toggle Outline", shortcuts: ["View > Toggle Outline"], menu: "View",
+            return Entry(command: self, title: "Toggle Outline", shortcuts: ["View › Toggle Outline"], menu: "View",
                          description: "Shows or hides the outline of the active document in the sidebar, as the rail's Outline button does.",
                          menuItem: "Toggle Outline")
         case .togglePreview:
-            return Entry(command: self, title: "Toggle Preview", shortcuts: ["View > Toggle Preview"], menu: "View",
+            return Entry(command: self, title: "Toggle Preview", shortcuts: ["View › Toggle Preview"], menu: "View",
                          description: "Shows or hides the preview; the editor takes its width. In a window too narrow for both, the two change places.",
                          menuItem: "Toggle Preview")
         case .toggleProblems:
@@ -238,7 +238,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Zooms so the tallest page's full height fits the pane (within the 0.25x…4x bounds); also in the preview header on hover.",
                          menuItem: "Fit Page")
         case .toggleDarkPreview:
-            return Entry(command: self, title: "Toggle dark preview", shortcuts: ["View > Toggle Dark Preview"], menu: "View",
+            return Entry(command: self, title: "Toggle dark preview", shortcuts: ["View › Toggle Dark Preview"], menu: "View",
                          description: "Draws the preview pages dark or light; pictures keep their colours and exports are unaffected.",
                          menuItem: "Toggle Dark Preview")
         case .increaseEditorFontSize:
@@ -295,15 +295,15 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Joins the selection's lines, or the caret's line with the next, with a single space. Every non-last line is right-trimmed and a trailing % is dropped only when it ends that line; every line after the first is left-trimmed.",
                          menuItem: "Join Lines")
         case .sortLinesAscending:
-            return Entry(command: self, title: "Sort Lines Ascending", shortcuts: ["Editor > Sort Lines Ascending"], menu: "Editor",
+            return Entry(command: self, title: "Sort Lines Ascending", shortcuts: ["Editor › Sort Lines Ascending"], menu: "Editor",
                          description: "Sorts the full lines the selection touches ascending with a stable, locale-aware compare, as one undo step.",
                          menuItem: "Sort Lines Ascending")
         case .sortLinesDescending:
-            return Entry(command: self, title: "Sort Lines Descending", shortcuts: ["Editor > Sort Lines Descending"], menu: "Editor",
+            return Entry(command: self, title: "Sort Lines Descending", shortcuts: ["Editor › Sort Lines Descending"], menu: "Editor",
                          description: "Sorts the full lines the selection touches descending with a stable, locale-aware compare, as one undo step.",
                          menuItem: "Sort Lines Descending")
         case .trimTrailingWhitespace:
-            return Entry(command: self, title: "Trim Trailing Whitespace", shortcuts: ["Editor > Trim Trailing Whitespace"], menu: "Editor",
+            return Entry(command: self, title: "Trim Trailing Whitespace", shortcuts: ["Editor › Trim Trailing Whitespace"], menu: "Editor",
                          description: "Removes trailing spaces and tabs from every line of the document, leaving verbatim bodies and a line that is only \\\\ plus spaces unchanged.",
                          menuItem: "Trim Trailing Whitespace")
         case .reindentLines:
@@ -311,7 +311,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Reindents the selected lines, or the caret's line when nothing is selected, with LaTeX-aware rules (environments, braces, verbatim bodies, the document exception) as one undo step. ⌃I is Xcode's re-indent and is not Tab; Vim does not bind it. ⌘⇧I remains Toggle Captures.",
                          menuItem: "Re-indent Lines")
         case .reindentDocument:
-            return Entry(command: self, title: "Re-indent Document", shortcuts: ["Edit > Re-indent Document"], menu: "Edit",
+            return Entry(command: self, title: "Re-indent Document", shortcuts: ["Edit › Re-indent Document"], menu: "Edit",
                          description: "Applies the same LaTeX-aware reindent rules as Re-indent Lines to the whole buffer as one undo step.",
                          menuItem: "Re-indent Document")
         case .fold:
@@ -352,12 +352,12 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          requires: "a preview showing the document",
                          menuItem: "Go to Page…")
         case .nextPage:
-            return Entry(command: self, title: "Next page", shortcuts: ["Navigate > Next Page"], menu: "Navigate",
+            return Entry(command: self, title: "Next page", shortcuts: ["Navigate › Next Page"], menu: "Navigate",
                          description: "Puts the next page at the top of the preview, as Page Down does while the preview has the keyboard.",
                          requires: "a preview showing the document",
                          menuItem: "Next Page")
         case .previousPage:
-            return Entry(command: self, title: "Previous page", shortcuts: ["Navigate > Previous Page"], menu: "Navigate",
+            return Entry(command: self, title: "Previous page", shortcuts: ["Navigate › Previous Page"], menu: "Navigate",
                          description: "Puts the top of this page, then the previous page, at the top of the preview, as Page Up does while the preview has the keyboard.",
                          requires: "a preview showing the document",
                          menuItem: "Previous Page")
@@ -444,12 +444,12 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          requires: "a preview showing the document",
                          menuItem: "Reveal Caret in Preview")
         case .restoreDiscardedBuffer:
-            return Entry(command: self, title: "Restore Discarded Buffer", shortcuts: ["Edit > Restore Discarded Buffer"], menu: "Edit",
+            return Entry(command: self, title: "Restore Discarded Buffer", shortcuts: ["Edit › Restore Discarded Buffer"], menu: "Edit",
                          description: "Brings back the unsaved text replaced by a Discard decision when another file was opened; the restored buffer stays unsaved.",
                          requires: "a discarded buffer from this session",
                          menuItem: "Restore Discarded Buffer")
         case .accessibilityHelp:
-            return Entry(command: self, title: "Help window", shortcuts: ["Help > FlashTeX Accessibility Help"], menu: "Help",
+            return Entry(command: self, title: "Help window", shortcuts: ["Help › FlashTeX Accessibility Help"], menu: "Help",
                          description: "Opens the Accessibility Help window: focus order, what VoiceOver reads in each pane, and every command in this table.",
                          menuItem: "FlashTeX Accessibility Help")
         case .selectPreviewItemSource:
@@ -460,8 +460,8 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
             return Entry(command: self, title: "Settings", shortcuts: ["⌘,"], menu: "FlashTeX",
                          description: "Opens the editor preferences (the system Settings item): font family and size, wrapping, tab width and indent style, appearance, auto-close braces, completion list, Restore Defaults; Tab walks the controls top to bottom, ⌘W closes and the editor keeps the keyboard.")
         case .checkForUpdates:
-            return Entry(command: self, title: "Check for updates", shortcuts: ["FlashTeX > Check for Updates…"], menu: "FlashTeX",
-                         description: "Asks GitHub Releases for the newest FlashTeX and shows the installed and available versions with the release notes; Download opens the release page in the browser, Skip This Version silences the background check for that version. Nothing is downloaded or installed by the app. The background check is Settings > Updates (off by default, at most once a day).",
+            return Entry(command: self, title: "Check for updates", shortcuts: ["FlashTeX › Check for Updates…"], menu: "FlashTeX",
+                         description: "Asks GitHub Releases for the newest FlashTeX and shows the installed and available versions with the release notes; Download opens the release page in the browser, Skip This Version silences the background check for that version. Nothing is downloaded or installed by the app. The background check is Settings › Updates (off by default, at most once a day).",
                          menuItem: "Check for Updates…")
         case .find:
             return Entry(command: self, title: "Find", shortcuts: ["⌘F"], menu: "Edit",
@@ -564,7 +564,7 @@ public enum FocusOrder {
              container: "PreviewPane", sourceMarker: "PreviewV3Pane("),
         Pane(name: "Problems",
              contents: "Header with counts, a severity filter (All / Errors / Warnings) and Hide; then the list of the compile result's diagnostics, identical ones folded into one row: “Diagnostic n of m: Error/Warning: message, 12 places, 3 of 12, main.tex line 41”, the recovery note as the value, “Go to source” when it has a source. ↑/↓ select a row, Return jumps to its current occurrence, Esc returns the keyboard to the editor, ⌘C copies the selection as path:line: message lines.",
-             rationale: "Comes after the preview because the preview is still shown when errors exist; diagnostics refine, not replace, it. View > Toggle Problems (⌘⇧M) hides and shows it.",
+             rationale: "Comes after the preview because the preview is still shown when errors exist; diagnostics refine, not replace, it. View › Toggle Problems (⌘⇧M) hides and shows it.",
              container: "ProblemsPanel", sourceMarker: "problemsList(", sourceFile: "ProblemsPanel.swift"),
     ]
 
@@ -573,7 +573,7 @@ public enum FocusOrder {
     public static let statusLines: [String] = [
         "Toolbar: in the title bar, Compile (⌘B), the project's name, Export PDF (⌘⇧E) and the Captures inspector toggle. The command palette (⌘⇧P) has every other command; the zoom, Dark Preview and chapter focus are in the View menu.",
         "Preview HUD (over the pages): a quiet compile spinner and the engine's state line (preparing the format, stale pages, a failure) when they apply; the page indicator on pointer-over and briefly after scrolling.",
-        "Status bar (bottom): the breadcrumb, then the last navigation note, the stale-diagnostics note, or the preview-click hint; the word count, the keystroke-to-page latency, the Classic/Unicode mode, the editor revision (with View > Show Preview Debug Status), error and warning counts (a button that shows the Problems panel); capture notes and the export progress on the right.",
+        "Status bar (bottom): the breadcrumb, then the last navigation note, the stale-diagnostics note, or the preview-click hint; the word count, the keystroke-to-page latency, the Classic/Unicode mode, the editor revision (with View › Show Preview Debug Status), error and warning counts (a button that shows the Problems panel); capture notes and the export progress on the right.",
     ]
 
     /// "Sidebar → Tabs → Editor → Capture bar → Bridge bar → Preview → Problems"

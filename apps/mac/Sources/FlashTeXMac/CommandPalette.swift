@@ -506,7 +506,7 @@ struct CommandPalette: View {
         case .command(let command):
             guard CommandPaletteModel.isRunnable(command) else {
                 let e = command.entry
-                model.navigationNote = "\(e.name) is a key inside the \(e.menu.lowercased()); see Help > FlashTeX Accessibility Help."
+                model.navigationNote = "\(e.name) is a key inside the \(e.menu.lowercased()); see Help › FlashTeX Accessibility Help."
                 dismiss(); return
             }
             dismiss()
