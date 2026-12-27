@@ -105,6 +105,9 @@ final class VersionHistoryState {
 
     @ObservationIgnored private weak var model: ShellModel?
     @ObservationIgnored private var history: VersionHistory?
+    /// The open document the versions are of (`EditorDocumentIDs`). Not
+    /// `path`: another file can take that name while the sheet is up.
+    @ObservationIgnored private var document: String?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var comparing: Task<Void, Never>?
@@ -116,6 +119,7 @@ final class VersionHistoryState {
     func open() {
         guard let model, let url = model.historyURL else { return }
         path = model.activePath
+        document = model.openDocumentID(path)
         history = VersionHistoryRecorder.shared.history(for: url)
         keepVersions = VersionHistoryRecorder.shared.enabled
         note = nil
@@ -161,7 +165,10 @@ final class VersionHistoryState {
     }
 
     /// The editor's text for the file.
-    private var text: String? { model?.documents.first { $0.path == path }?.text }
+    private var text: String? {
+        guard let model, let document, let path = model.editorDocumentIDs.path(of: document) else { return nil }
+        return model.documents.first { $0.path == path }?.text
+    }
 
     private func refreshRows() {
         comparing?.cancel()
@@ -189,14 +196,16 @@ final class VersionHistoryState {
     /// Puts the chosen version into the editor, as one edit. The text it
     /// replaces is kept as a version first.
     func restore() async {
-        guard let model, let history, let current = text, let v = versions.first(where: { $0.id == selected }) else { return }
+        guard let model, let history, let v = versions.first(where: { $0.id == selected }) else { return }
+        guard let current = text, let now = document.flatMap({ model.editorDocumentIDs.path(of: $0) }) else { note = "Not restored: \(path) is no longer open."; return }
+        path = now // renamed since the sheet opened
         guard let old = history.text(v) else { note = "This version can no longer be read."; return }
         guard let e = VersionHistory.edit(from: current, to: old),
               let plan = ProjectSearch.FileEdits.make(path: path, text: current,
                                                       edits: [.init(location: e.range.location, length: e.range.length, text: e.text)])
         else { return }
         if let url = model.historyURL, model.activePath == path { VersionHistoryRecorder.shared.note(url, current) }
-        let outcome = await model.applyProjectEdits([plan])
+        let outcome = await model.applyProjectEdits([plan], actionName: "Restore Version")
         if let why = outcome.skipped.first {
             note = "Not restored: \(why)."
         } else {
