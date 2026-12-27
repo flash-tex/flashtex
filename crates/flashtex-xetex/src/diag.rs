@@ -39,6 +39,7 @@ use crate::generated::Globals;
 use flashtex_engine::diag::{
     Frame, Kind, Note, Pos, Site, FLAG_NOT_ON_TERMINAL, FLAG_OUTPUT_ACTIVE,
 };
+use flashtex_engine::lineshift::Shift;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -239,6 +240,16 @@ impl DiagState {
         }
     }
 
+    /// The definition sites in the numbering of the files as edited since.
+    pub fn move_lines(&mut self, lines: &[Shift]) {
+        if lines.is_empty() {
+            return;
+        }
+        for d in self.defs.values_mut() {
+            d.line = line_moved(&self.files[d.file as usize], d.line, lines);
+        }
+    }
+
     /// Whether no definition site is known (a new engine).
     pub fn no_sites(&self) -> bool {
         self.defs.is_empty()
@@ -255,20 +266,40 @@ impl DiagState {
 }
 
 /// Notes `v` with their terminal offsets moved by `shift` (a convergence
-/// splices the old run's later notes in after the new run's terminal).
-pub fn shifted(v: &[Arc<Note>], shift: i64) -> Vec<Arc<Note>> {
+/// splices the old run's later notes in after the new run's terminal), and
+/// their places by `lines` (`crate::lineshift`).
+pub fn shifted(v: &[Arc<Note>], shift: i64, lines: &[Shift]) -> Vec<Arc<Note>> {
+    let place = |p: &mut Pos| p.line = line_moved(&p.file, p.line, lines);
     v.iter()
         .map(|n| {
-            if shift == 0 {
+            if shift == 0 && lines.is_empty() {
                 n.clone()
             } else {
                 let mut m = (**n).clone();
+                m.pos.iter_mut().for_each(place);
+                for f in &mut m.frames {
+                    f.pos.iter_mut().for_each(place);
+                    if let Some(d) = &mut f.def {
+                        d.line = line_moved(&d.file, d.line, lines);
+                    }
+                }
                 m.at = (m.at as i64 + shift).max(0) as usize;
                 m.end = (m.end as i64 + shift).max(0) as usize;
                 Arc::new(m)
             }
         })
         .collect()
+}
+
+/// Where line `line` of `file` is after `lines`.
+fn line_moved(file: &[u8], line: i32, lines: &[Shift]) -> i32 {
+    let f = String::from_utf8_lossy(file);
+    let by = lines.iter().filter(|s| {
+        line >= s.after
+            && s.names()
+                .any(|n| flashtex_engine::lineshift::same_path(&f, n))
+    });
+    line + by.map(|s| s.delta).sum::<i32>()
 }
 
 /// The places (file path, line) of the source map's spans that `notes`

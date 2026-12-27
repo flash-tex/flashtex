@@ -1877,7 +1877,10 @@ impl Globals {
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
         if (__av_mem[crate::ix::U((p) as usize)].hh_lh() == (268435455i32).wrapping_neg()) {
-            self.flush_list(p);
+            {
+                self.ls_free(p);
+                self.flush_list(p);
+            }
         } else {
             { let __v65 = (__av_mem[crate::ix::U((p) as usize)].hh_lh()).wrapping_sub(1i32); __av_mem[crate::ix::U((p) as usize)].set_hh_lh(__v65); }
         }
@@ -2413,6 +2416,7 @@ impl Globals {
         self.cur_list.tail_field = self.cur_list.head_field;
         self.cur_list.pg_field = 0i32;
         self.cur_list.ml_field = self.line;
+        { let __ix99 = self.nest_ptr; let __v100 = self.cur_input.synctex_tag_field; self.ls_nest_tag[crate::ix::U((__ix99) as usize)] = __v100; }
         self.cur_list.eTeX_aux_field = (268435455i32).wrapping_neg();
     }
 
@@ -2428,7 +2432,7 @@ impl Globals {
             if self.intr_churn {
                 self.flashtex_intr_cell(self.cur_list.head_field, (1i32).wrapping_neg());
             }
-            { let __ix99 = self.cur_list.head_field; let __v100 = self.avail; __av_mem[crate::ix::U((__ix99) as usize)].set_hh_rh(__v100); }
+            { let __ix101 = self.cur_list.head_field; let __v102 = self.avail; __av_mem[crate::ix::U((__ix101) as usize)].set_hh_rh(__v102); }
             self.avail = self.cur_list.head_field;
             self.dyn_used = (self.dyn_used).wrapping_sub(1i32);
         }
@@ -2449,7 +2453,7 @@ impl Globals {
         let mut __av_eqtb = self.eqtb.view::<9606998>();
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
-        { let __ix101 = self.nest_ptr; let __v102 = self.cur_list; self.nest[crate::ix::U((__ix101) as usize)] = __v102; }
+        { let __ix103 = self.nest_ptr; let __v104 = self.cur_list; self.nest[crate::ix::U((__ix103) as usize)] = __v104; }
         self.print_nl(65626i32);
         self.print_ln();
         {
@@ -2461,6 +2465,7 @@ impl Globals {
                     a = (*self.nest.at::<1001>(crate::ix::U((p) as usize))).aux_field;
                     self.print_nl(65661i32);
                     self.print_mode(m);
+                    self.ls_print_unknown((*self.nest.at::<1001>(crate::ix::U((p) as usize))).ml_field);
                     self.print(65662i32);
                     self.print_int(((*self.nest.at::<1001>(crate::ix::U((p) as usize))).ml_field).wrapping_abs());
                     if (m == hmode) {
@@ -2874,10 +2879,10 @@ impl Globals {
         #[allow(unused_mut)]
         let mut __av_eqtb = self.eqtb.view::<9606998>();
         { let mut __f0 = ::core::mem::take(&mut self.sys_time); let mut __f1 = ::core::mem::take(&mut self.sys_day); let mut __f2 = ::core::mem::take(&mut self.sys_month); let mut __f3 = ::core::mem::take(&mut self.sys_year); let __r = self.date_and_time(&mut __f0, &mut __f1, &mut __f2, &mut __f3); self.sys_time = __f0; self.sys_day = __f1; self.sys_month = __f2; self.sys_year = __f3; __r };
-        { let __v103 = self.sys_time; __av_eqtb[crate::ix::U(((7892284i32) - 1) as usize)].set_int(__v103); }
-        { let __v104 = self.sys_day; __av_eqtb[crate::ix::U(((7892285i32) - 1) as usize)].set_int(__v104); }
-        { let __v105 = self.sys_month; __av_eqtb[crate::ix::U(((7892286i32) - 1) as usize)].set_int(__v105); }
-        { let __v106 = self.sys_year; __av_eqtb[crate::ix::U(((7892287i32) - 1) as usize)].set_int(__v106); }
+        { let __v105 = self.sys_time; __av_eqtb[crate::ix::U(((7892284i32) - 1) as usize)].set_int(__v105); }
+        { let __v106 = self.sys_day; __av_eqtb[crate::ix::U(((7892285i32) - 1) as usize)].set_int(__v106); }
+        { let __v107 = self.sys_month; __av_eqtb[crate::ix::U(((7892286i32) - 1) as usize)].set_int(__v107); }
+        { let __v108 = self.sys_year; __av_eqtb[crate::ix::U(((7892287i32) - 1) as usize)].set_int(__v108); }
     }
 
     /// \TeX\ is occasionally supposed to print diagnostic information that
@@ -4295,9 +4300,9 @@ impl Globals {
             XeTeX_math_given => {
                 {
                     self.print_esc(65845i32);
-                    { let __a107_0 = self.math_class_field(chr_code); self.print_hex(__a107_0) };
-                    { let __a108_0 = self.math_fam_field(chr_code); self.print_hex(__a108_0) };
-                    { let __a109_0 = self.math_char_field(chr_code); self.print_hex(__a109_0) };
+                    { let __a109_0 = self.math_class_field(chr_code); self.print_hex(__a109_0) };
+                    { let __a110_0 = self.math_fam_field(chr_code); self.print_hex(__a110_0) };
+                    { let __a111_0 = self.math_char_field(chr_code); self.print_hex(__a111_0) };
                 }
             }
             def_code => {

@@ -519,6 +519,8 @@ pub struct Iso<'a, O: Space, N: Space> {
     /// whose `limit`, and the stale `limit`s of the token lists above it other
     /// than macros', the comparison leaves out.
     dormant: i32,
+    /// [`HostSide::lines`].
+    lines: Option<MovedLines<'a>>,
     /// Asked every [`STOP_EVERY`] tasks: newer work stops the walk
     /// ([`STOPPED`]).
     stop: Option<&'a mut dyn FnMut() -> bool>,
@@ -635,6 +637,7 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             eqtb_scan: None,
             scratch_heads_dead: false,
             dormant: -1,
+            lines: None,
             equal_tokens: false,
             differ: None,
             skip_bodies: false,
@@ -750,9 +753,11 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
     /// equal, or moved by an edit of that file (DESIGN.md §5.3 rule (c),
     /// `crate::lineshift::held_ok`).
     fn eq_line(&mut self, what: &'static str, tag: i32, x: i32, y: i32) {
-        // (no line shifts in the XeTeX engine: lines compare as they are)
-        let _ = tag;
-        self.eq(what, x, y);
+        match &self.lines {
+            Some(l) if l.shifts.held(tag, x) == y => {}
+            Some(_) if x == y => fail!(self, "{what}: an edit moved line {x}, the same in both"),
+            _ => self.eq(what, x, y),
+        }
     }
 
     fn cover(&mut self, a: i32, b: i32, size: i32) {
@@ -1427,6 +1432,17 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
     /// The conditional stack (§489): `link` the enclosing one, type
     /// `if_limit`, subtype `cur_if`, then `if_line`.
     fn cond(&mut self, mut a: i32, mut b: i32) {
+        // the conditional whose line node `b` keeps: from the top, the
+        // `ls_cond_depth - 1`st on down (a walk may start below the top,
+        // from `if_stack`)
+        let mut k = self.lines.as_ref().map_or(0, |l| {
+            let (mut p, mut k) = (l.new.cond_ptr, l.new.ls_cond_depth - 1);
+            while p != NULL && p != b {
+                p = rh(self.n.mem(p));
+                k -= 1;
+            }
+            k
+        });
         loop {
             if a == NULL && b == NULL {
                 return;
@@ -1443,7 +1459,12 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             let (x, y) = (self.o.mem(a), self.n.mem(b));
             self.eq("conditional", lh(x), lh(y));
             let (x1, y1) = (self.o.mem(a + 1), self.n.mem(b + 1));
-            self.eq("if_line", int(x1), int(y1));
+            let tag = self
+                .lines
+                .as_ref()
+                .map_or(-1, |l| crate::lineshift::cond_tag(l.new, k));
+            self.eq_line("if_line", tag, int(x1), int(y1));
+            k -= 1;
             a = rh(x);
             b = rh(y);
         }
@@ -2069,6 +2090,7 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
         self.eq("save_ptr", so, sn);
         let (bo, bn) = (self.o.sc("cur_boundary"), self.n.sc("cur_boundary"));
         self.eq("cur_boundary", bo, bn);
+        let mut level = self.n.sc("cur_level");
         let (go, gn) = (self.o.sc("cur_group"), self.n.sc("cur_group"));
         self.eq("cur_group", go, gn);
         if self.err.is_some() {
@@ -2171,9 +2193,13 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             let base = bnd - if etex { 1 } else { 0 };
             if etex {
                 let (x, y) = (self.o.save(bnd - 1), self.n.save(bnd - 1));
-                let tag = -1;
+                let tag = self
+                    .lines
+                    .as_ref()
+                    .map_or(-1, |l| crate::lineshift::group_tag(l.new, level));
                 self.eq_line("saved line", tag, int(x), int(y));
             }
+            level -= 1;
             for k in 1..=extras {
                 let (x, y) = (self.o.save(base - k), self.n.save(base - k));
                 if grp == MATH_GROUP {
@@ -2233,10 +2259,13 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
         }
     }
 
-    fn nest_record(&mut self, _k: i32, x: &list_state_record, y: &list_state_record) {
+    fn nest_record(&mut self, k: i32, x: &list_state_record, y: &list_state_record) {
         self.eq("mode", x.mode_field, y.mode_field);
         self.eq("prev_graf", x.pg_field, y.pg_field);
-        let tag = -1;
+        let tag = self
+            .lines
+            .as_ref()
+            .map_or(-1, |l| crate::lineshift::nest_tag(l.new, k));
         self.eq_line("mode_line", tag, x.ml_field, y.ml_field);
         self.ptr(K::List, x.head_field, y.head_field);
         self.later("tail", x.tail_field, y.tail_field);
@@ -2561,6 +2590,16 @@ pub struct HostSide<'a> {
     /// The old state's words read as these instead (`crate::conv`'s skip
     /// registers).
     pub overlay: Option<&'a Overlay>,
+    /// The lines an edit moved.
+    pub lines: Option<MovedLines<'a>>,
+}
+
+/// The line shifts the comparison allows (`crate::lineshift`), and the new
+/// state, whose tags say which file each line is of.
+#[derive(Clone, Copy)]
+pub struct MovedLines<'a> {
+    pub shifts: &'a flashtex_engine::lineshift::Active,
+    pub new: &'a Globals,
 }
 
 /// The display list's side table for [`Iso::check`]: the chunks of it either
@@ -2646,6 +2685,7 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
             w.scratch_heads_dead = true;
             w.equal_tokens = true;
             w.dormant = host.dormant;
+            w.lines = host.lines;
             w.stop = Some(&mut *stop);
             w.side_written = side_written;
             w.differ = differ.clone();

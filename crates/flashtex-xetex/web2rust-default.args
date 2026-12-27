@@ -61,6 +61,10 @@
 # input stack and help, for diag-v1.
 --change crates/flashtex-xetex/changes/diagnostics.ch
 
+# Where the engine reads or prints a line number, and which file each line it
+# holds is of (src/lineshift.rs): the convergence past a typed new line.
+--change crates/flashtex-xetex/changes/lineshift.ch
+
 # The engine's state outside the word space (src/state.rs; PLAN.md 4.7): a
 # field `host` of Globals, so that the crate has no process-wide state.
 --host-state crate::state::Host

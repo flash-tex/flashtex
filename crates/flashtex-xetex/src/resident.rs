@@ -628,7 +628,6 @@ pub struct Report {
 /// back. Without it a key typed during that pass had no page to go on from.
 struct Aside {
     branch: flashtex_engine::arena::Branch,
-    tables: crate::dlsource::Tables,
     s0: Option<S0>,
     pages: Vec<PageCk>,
     /// Its log, which `Resident::guard_out` leaves out.
@@ -670,6 +669,8 @@ pub struct Engine {
     /// The last run's register log (`crate::regtrack`), as `journal`: the
     /// page checkpoints' `regs` count into it.
     regs: Arc<crate::regtrack::Log>,
+    /// Its line numbers read and printed (`crate::lineshift`).
+    lines: Arc<Vec<flashtex_engine::lineshift::LineRead>>,
     /// The output files the runs opened, in order (as `journal`).
     opens: Vec<String>,
     /// Beside each: what that instance of the file held when the run opened
@@ -853,6 +854,7 @@ impl Engine {
             pages: vec![],
             journal: None,
             regs: Arc::default(),
+            lines: Arc::default(),
             opens: vec![],
             instances: vec![],
             texts: HashMap::new(),
@@ -901,6 +903,7 @@ impl Engine {
         self.s0_saved = None;
         self.journal = None;
         self.regs = Arc::default();
+        self.lines = Arc::default();
         self.opens.clear();
         self.instances.clear();
         // (a new engine's checkpoint ids start again: what was kept by
@@ -2013,7 +2016,9 @@ impl Engine {
                     })
                     .collect();
                 if let Some(ch) = ch {
-                    conv_changes = Some((edits, ch.files.into_keys().collect(), ch.lookup));
+                    let shifts = crate::lineshift::between(&self.texts, now);
+                    let changed = ch.files.into_keys().collect();
+                    conv_changes = Some((edits, shifts, changed, ch.lookup));
                 }
             }
         }
@@ -2031,7 +2036,6 @@ impl Engine {
             let restored = match start {
                 Start::Format => {
                     let p = self.point.as_ref().expect("checked");
-                    let tables = g.host.dl.tables();
                     let back = if keep {
                         g.restore_branch(p.id).map(Some)
                     } else {
@@ -2040,7 +2044,6 @@ impl Engine {
                     back.map(|branch| {
                         aside = branch.map(|branch| Aside {
                             branch,
-                            tables,
                             logs: logs(&self.pages),
                             s0: self.s0.take(),
                             pages: std::mem::take(&mut self.pages),
@@ -2072,7 +2075,7 @@ impl Engine {
                     };
                     let notes_base = base.map(|_| &self.notes[..]);
                     match conv_changes.take() {
-                        Some((edits, changed, lookup)) => {
+                        Some((edits, shifts, changed, lookup)) => {
                             let old: Vec<crate::conv::OldPage> = later
                                 .iter()
                                 .map(|c| crate::conv::OldPage {
@@ -2084,12 +2087,12 @@ impl Engine {
                                     reads: c.reads,
                                     dorm: c.dorm,
                                     regs: c.regs,
+                                    lines: c.lines.clone(),
                                     warns: c.warns,
                                     fix: c.fix.clone(),
                                 })
                                 .collect();
                             let old_ids: Vec<CheckpointId> = later.iter().map(|c| c.id).collect();
-                            let tables = g.host.dl.tables();
                             // the old run's files as it left them, before
                             // the restore cuts them back
                             let mut old_files = HashMap::new();
@@ -2162,10 +2165,11 @@ impl Engine {
                                         from_reads,
                                         pages: old,
                                         edits,
+                                        shifts,
+                                        lines: self.lines.clone(),
                                         changed,
                                         lookup,
                                         journal: self.journal.clone(),
-                                        tables,
                                         eqtb_pointers: ptrs,
                                         eqtb_bodies: bodies,
                                         claim: None,
@@ -2336,6 +2340,15 @@ impl Engine {
         let moved = lines_moved.as_ref().map(|(p, from, by)| (&**p, *from, *by));
         let dl = &mut self.g.as_mut().expect("made above").host.dl;
         dl.lines_moved(moved);
+        let g = self.g.as_mut().expect("made above");
+        match start {
+            Start::Page(i) => {
+                let at = &self.pages[i].lines;
+                g.lines_from(Some(at), &self.lines[..at.log.min(self.lines.len())]);
+            }
+            _ => g.lines_from(None, &[]),
+        }
+        g.follow_lines(&self.texts);
         let mut resumed = Ok(());
         if let (Start::Page(i), Some(o)) = (start, out.as_mut()) {
             // the pages before the restart point, sent again from the
@@ -2425,6 +2438,7 @@ impl Engine {
             None
         };
         let mut g_regs = std::mem::take(&mut g.host.regs);
+        let g_lines = std::mem::take(&mut g.host.lines.log);
         if crate::conv::on() {
             eprintln!("[conv] end: history {}", g.history);
         }
@@ -2516,7 +2530,6 @@ impl Engine {
                     // the document to its end with no key pressed)
                     Some(b) if rep.cancelled => match g.arena.reattach(b) {
                         Ok(()) => {
-                            g.host.dl.set_tables(c.tables);
                             self.pages.append(&mut later_pages);
                             // (its log too, which `guard_out` leaves: a jump
                             // to its pages goes on from it)
@@ -2539,7 +2552,6 @@ impl Engine {
             match aside {
                 Some(a) if rep.cancelled => match g.arena.reattach(a.branch) {
                     Ok(()) => {
-                        g.host.dl.set_tables(a.tables);
                         (self.s0, self.pages) = (a.s0, a.pages);
                         r.guard
                             .extend(a.logs.into_iter().map(|(p, d)| (p, Some(d))));
@@ -2706,6 +2718,7 @@ impl Engine {
             if !undone {
                 self.journal = journal;
                 self.regs = Arc::new(std::mem::take(&mut g_regs));
+                self.lines = Arc::new(g_lines);
             }
             // the user's files this run read for the first time
             if let Some(j) = &self.journal {
@@ -2721,6 +2734,7 @@ impl Engine {
             self.pages.clear();
             self.journal = None;
             self.regs = Arc::default();
+            self.lines = Arc::default();
         }
         // (not between a comparison and the run it is for)
         if !rep.run_again {
