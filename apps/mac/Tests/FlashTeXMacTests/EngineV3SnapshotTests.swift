@@ -204,7 +204,7 @@ final class EngineV3SnapshotTests: XCTestCase {
         s.showStored(found)
         XCTAssertEqual(s.pageCount, n)
         XCTAssertEqual(s.staleCount, n)
-        s.handle(.started(.object(["keep": .bool(false)])))
+        s.handle(.started(.object(["id": .int(1), "keep": .bool(false)])))
         XCTAssertEqual(s.staleCount, n, "STARTED keep:false before the first PAGE")
         XCTAssertEqual(s.stale, Set(0 ..< n))
         s.handle(.pages(.object(["count": .int(Int64(n)), "current": .array([.array([.int(0), .int(Int64(n - 1))])])])))
@@ -216,7 +216,7 @@ final class EngineV3SnapshotTests: XCTestCase {
         XCTAssertEqual(s.stale, Set(1 ..< n), "a DONE without those pages keeps them stale")
         XCTAssertNotNil(s.snapshot)
 
-        s.handle(.started(.object(["keep": .bool(true)])))
+        s.handle(.started(.object(["id": .int(2), "keep": .bool(true)])))
         for i in 1 ..< n { s.handle(.page(pages[i], compileID: 2, timing: .init(), image: nil)) }
         XCTAssertEqual(s.stale, [])
         s.handle(.done(.object(["status": .string("ok"), "pages": .int(Int64(n))]), compileID: 2))

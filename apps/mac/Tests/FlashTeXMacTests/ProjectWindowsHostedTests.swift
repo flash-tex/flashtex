@@ -101,6 +101,16 @@ final class ProjectWindowsHostedTests: XCTestCase {
 
     // MARK: windows, without a host
 
+    /// After a crash macOS brought back Nearby Companion, and no project
+    /// window opened. What macOS does with the setting shows only in a real restart.
+    func testTheAppIgnoresTheWindowsMacOSSaved() throws {
+        let suite = "project-windows-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        ProjectWindows.ignoreSavedWindows(in: defaults)
+        XCTAssertTrue(defaults.bool(forKey: "ApplePersistenceIgnoreState"))
+        XCTAssertNil(UserDefaults.standard.persistentDomain(forName: suite), "set for this run only, nothing is written")
+    }
+
     func testEachWindowHasItsOwnProjectAndClosingOneLeavesTheOthers() throws {
         env.set("FLASHTEX_HOST", "none")
         let windows = makeWindows()

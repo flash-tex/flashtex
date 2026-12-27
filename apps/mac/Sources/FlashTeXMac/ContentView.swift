@@ -179,12 +179,14 @@ struct EditorPane: View {
             // the strip says where it really lives (ShellModel+PackageNavigation.swift).
             if let note = model.project.readOnlyNote(for: model.activePath) { ReadOnlyBanner(note: note) }
             DiskConflictBanner() // the file changed on disk under unsaved edits: autosave paused until you choose (#2597)
+            MissingPackagesBanner() // a package the document uses is not on this Mac (ProjectPackages.swift)
             SourceEditorView(
                 text: model.editorTextBinding(of: document),
                 selection: model.selection,
                 pendingEdit: model.pendingEdit,
                 isOpenDocument: { model.editorDocumentIDs.path(of: $0) != nil },
                 activeDocument: { model.editorDocumentIdentity },
+                editorLink: model.editorLink,
                 documentID: document, // a reload's reset is undoable, a switch's or an open's is not (#2744)
                 marks: model.editorMarks,
                 editorRevision: model.editorRevision,
@@ -271,9 +273,9 @@ private struct CaptureBar: View {
                 .help("Use the caret as the destination for capture proposals (⌘⌥P)")
             if let a = model.anchor {
                 Text("anchor \(a.id) · \(a.path) byte \(a.byteOffset) @ rev \(a.revision)")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(DS.Colors.textSecondary)
             } else {
-                Text("no insertion point pinned").font(.caption).foregroundStyle(.secondary)
+                Text("no insertion point pinned").font(.caption).foregroundStyle(DS.Colors.textSecondary)
             }
             Spacer()
             if !model.proposals.isEmpty {
@@ -305,11 +307,11 @@ private struct BridgeBar: View {
                 .foregroundStyle(model.bridgeAttached ? DS.Colors.textSecondary : DS.Colors.severityWarning).lineLimit(1)
             if let d = model.bridgeDestination {
                 Text("· destination \(d.destinationId) bytes \(d.startByte)..<\(d.endByte) @ rev \(d.pinnedRevision)\(d.valid ? "" : " (invalid)")")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .font(.caption).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
             }
             Spacer()
             if let c = model.bridgeCaptures.last {
-                Text("\(c.captureId): \(c.state.rawValue) — \(c.note)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text("\(c.captureId): \(c.state.rawValue) — \(c.note)").font(.caption).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
                     .help(c.note)
             }
             if model.latestConvertibleCapture?.state == .received {
@@ -384,13 +386,13 @@ struct PreviewPane: View {
             if let p = model.quickFix {
                 VStack(alignment: .leading, spacing: DS.Space.m) {
                     Text("Suggested fix").font(.headline)
-                    Text(p.summary).font(.caption).foregroundStyle(.secondary)
+                    Text(p.summary).font(.caption).foregroundStyle(DS.Colors.textSecondary)
                     Text("Before").font(.caption.bold())
                     Text(p.before).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                     Text("After").font(.caption.bold())
                     Text(p.after).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                     Text("Heuristic suggestion from the explanation catalogue; applied as one undoable edit only when you choose Apply.")
-                        .font(.caption2).foregroundStyle(.tertiary)
+                        .font(.caption2).foregroundStyle(DS.Colors.textTertiary)
                     HStack {
                         Spacer()
                         Button("Cancel") { model.quickFix = nil }.keyboardShortcut(.cancelAction).ideSecondary()
@@ -536,7 +538,7 @@ struct StatusBar: View {
             StatusBreadcrumb()
             Divider().frame(height: DS.Size.inlineDividerHeight)
             Text(chrome.note ?? "Click text in the preview to go to it in the source.")
-                .foregroundStyle(.secondary).lineLimit(1)
+                .foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
             Spacer()
             LiveShareStatusItem() // who is co-editing (LiveShareViews.swift); absent outside a session
             WordCountStatusItem() // GH68: live word count + breakdown popover (WordCountStatusView.swift)
@@ -571,13 +573,13 @@ struct StatusBar: View {
             if model.exportSession.state.isRunning { // ShellModel+ExportSession.swift
                 ProgressView().controlSize(.small)
                 Text("Exporting PDF…")
-                    .foregroundStyle(.secondary).lineLimit(1)
+                    .foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
                 Button("Cancel") { model.cancelExactExport() }
                     .ideSecondary()
                     .help("Cancel the export; nothing is written to the destination")
                     .accessibilityIdentifier("export.cancel")
             } else if let note = chrome.captureNote {
-                Text(note).foregroundStyle(.secondary).lineLimit(1).help(note)
+                Text(note).foregroundStyle(DS.Colors.textSecondary).lineLimit(1).help(note)
             }
         }
         .font(DS.Fonts.secondary)
@@ -679,9 +681,9 @@ private struct ProposalReviewSheet: View {
             Text("Review capture \(proposal.captureId)").font(.headline)
             if model.isBridgeCapture(proposal.captureId) {
                 Text("Bridge capture: approval asks the bridge for a prepared edit, verifies revision, SHA-256 and removed text, then inserts once. The LaTeX must stay as proposed.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(DS.Colors.textSecondary)
                 if let d = model.bridgeDestination {
-                    Text("Bridge destination \(d.destinationId): \(d.path) bytes \(d.startByte)..<\(d.endByte)").font(.caption).foregroundStyle(.secondary)
+                    Text("Bridge destination \(d.destinationId): \(d.path) bytes \(d.startByte)..<\(d.endByte)").font(.caption).foregroundStyle(DS.Colors.textSecondary)
                 }
                 if let cr = proposal.contextRevision {
                     Text("Context revision \(cr)\(cr == model.editorRevision ? "" : " (editor is at \(model.editorRevision))")").font(.caption).foregroundStyle(cr == model.editorRevision ? DS.Colors.textSecondary : DS.Colors.severityWarning)
@@ -692,7 +694,7 @@ private struct ProposalReviewSheet: View {
                     switch preview.decision {
                     case .wrap(let w):
                         Text("Inserts \(w.caption): \(preview.text.replacingOccurrences(of: "\n", with: "⏎"))")
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
+                            .font(.caption).foregroundStyle(DS.Colors.textSecondary).lineLimit(2).textSelection(.enabled)
                             .accessibilityIdentifier("review.wrap")
                     case .unsafe(let why):
                         Label(why, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(DS.Colors.severityWarning)
@@ -701,7 +703,7 @@ private struct ProposalReviewSheet: View {
                 }
             }
             if let a = model.anchor {
-                Text("Inserts at \(a.path) byte \(a.byteOffset) (anchor \(a.id))").font(.caption).foregroundStyle(.secondary)
+                Text("Inserts at \(a.path) byte \(a.byteOffset) (anchor \(a.id))").font(.caption).foregroundStyle(DS.Colors.textSecondary)
             } else {
                 Label("No insertion point pinned — approve will fail until you pin one.", systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(DS.Colors.severityWarning)

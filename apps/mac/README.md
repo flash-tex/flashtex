@@ -348,8 +348,9 @@ open it for manual click-to-source, caret-sync and diagnostics checks.
 
 The everyday surface is the **Captures** inspector (`View > Toggle Captures`,
 ⌘⇧I, or the toolbar's Captures button; `CaptureInbox.swift`): opening it
-starts advertising and attaches the discovered bridge, *Pairing code…* opens
-the Nearby window with a code, and every companion capture appears there at
+attaches the discovered bridge and leaves the network alone (*Turn On* there,
+or pairing a device, makes this Mac visible), *Pair a Device…* opens the
+Nearby window with a code, and every companion capture appears there at
 once with its image, instruction and state (received → converting → proposal
 ready → inserted), the syntax-coloured proposal and *Insert at caret* /
 *Edit* / *Review…* / *Reject*. A companion's `destination_query` with nothing
@@ -755,6 +756,7 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌘⌥N | New Project… sheet (folder, name, template: Blank article / Article with sections / Report with chapters / Homework sheet; writes `<folder>/<name>/main.tex` plus its `\input`/`\include` members, opens `main.tex` as the entry document with the include tree in the sidebar; asks before replacing existing template files) |
 | ⌃⌘N | New Window: an untitled document in a new window; each window is its own project with its own engine host |
 | ⌘N | New File… sheet (also the sidebar's + button and the project row's context menu): a rooted `.tex` name, subfolders allowed, never above the project root; "Insert `\input` at the caret" (on by default while the entry document is active) is one undoable edit; the file opens in a tab |
+| File > Rename… | Rename file: the active document gets another name (also "Rename…" in a project row's context menu); the references to it are rewritten |
 | File > Move To… | Move file: the active document into another folder of the project (also "Move to…" in a project row's context menu; dragging a row onto another row moves it into that row's folder, onto the tree's empty space to the project root). Every `\input`/`\include`/`\includegraphics`/`\bibliography`/`\addbibresource`/`\lstinputlisting` that resolved to the file is rewritten to the new rooted path — one undoable edit per open document (⌘Z there), closed documents of the include tree on disk; refused for the entry document, with unsaved edits, or onto an existing file |
 | File > Project Fonts… | Project fonts sheet: the manifest's `[fonts]` table as four rows (Text, Math, Sans, Mono), each a searchable picker over the installed families the engine's index finds (Math lists the families with an OpenType MATH table) with a sample line in that family and "Class default" first; Apply writes the table into `flashtex.toml` (created from the template when absent; "Class default" everywhere without a manifest writes nothing) and the preview recompiles. The document's own `\setmainfont`/`\setmathfont`/`\setsansfont`/`\setmonofont` still win |
 | ⌘S / ⌘⇧S | Save / Save As… (UTF-8; header shows "— edited" when dirty) |
@@ -775,10 +777,10 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | File > Package for Submission… | Package for Submission…: the paper's source as a ZIP or .tar.gz for arXiv or a journal, through `flashtex pack`: the files the paper reads (unsaved changes included), its `.bbl`, styles from the user's own TeX tree, optionally without comments; typeset by itself before it is saved, then listed with what was left out and the warnings (`PackageSubmission.swift`) |
 | ⌘⌥P | Pin insertion point at caret (capture destination anchor) |
 | Edit > Open Capture Proposal… | Open capture proposal… file (review sheet; ⏎ approves, inserts one undoable edit; no shortcut since ⌘⇧I moved to the Captures inspector) |
-| ⌘⇧I | Toggle Captures inspector (View; also the toolbar's Captures button): captures from the paired iPad with image, instruction and state (received → converting → proposal ready → inserted), the proposed LaTeX/TikZ, Insert at caret / Edit / Review… / Reject; opening it starts advertising and attaches the bridge; Pairing code… is one click |
+| ⌘⇧I | Toggle Captures inspector (View; also the toolbar's Captures button): captures from the paired iPad with image, instruction and state (received → converting → proposal ready → inserted), the proposed LaTeX/TikZ, Insert at caret / Edit / Review… / Reject; opening it attaches the bridge and leaves the network alone (Turn On, or pairing a device, makes this Mac visible) |
 | ⌘⇧U | Submit sample capture… (PNG/JPEG → `capture_submit` through the attached bridge) |
 | ⌘⌥G | Convert capture (`capture_convert` for the latest received capture; ⌘G / ⌘⇧G are Find Next / Previous) |
-| ⌘⇧N | Nearby Companion… (advertise, pairing code, paired devices, received captures; Return shows or resumes a pairing code, Esc cancels it or dismisses a banner, Tab walks Advertise → pairing controls → Forget → Clear; the step indicator, status row and every transition are VoiceOver text) |
+| ⌘⇧N | Nearby Companion… (allow nearby devices, pairing code, paired devices, received captures; Return shows or resumes a pairing code, Esc cancels it or dismisses a banner, Tab walks the switch → pairing controls → Forget → Show Captures → Clear; the step indicator, status row and every transition are VoiceOver text) |
 | ⌘⇧P | Command palette (View; also the toolbar's Commands button): scope tabs for Files, Sections, Labels, Citations and every command in this table; type to filter, Tab cycles scopes, ↑/↓ choose, Return opens or runs, Esc closes |
 | ⌘= | Zoom in preview (View; also the preview header's + button or a pinch): multiply the fit-width zoom by 1.25, up to 4x; wide pages scroll horizontally |
 | ⌘- | Zoom out preview (View; also the header's − button): divide by 1.25, down to 0.25x fit width |

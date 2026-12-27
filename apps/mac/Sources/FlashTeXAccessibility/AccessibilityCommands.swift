@@ -6,7 +6,7 @@ import Foundation
 /// "Accessibility help" list; the test target checks it against the README.
 public enum AccessibilityCommand: String, CaseIterable, Equatable {
     case editorPreferences, checkForUpdates
-    case openLaTeXFile, newProject, newWindow, newFile, moveFile, projectFonts, save, saveAs, close, showInFinder
+    case openLaTeXFile, newProject, newWindow, newFile, renameFile, moveFile, projectFonts, save, saveAs, close, showInFinder
     case compile, stopCompile
     case exportPDF, exportAccessiblePDF, exportWebPage, printDocument, printSource, compareWith, versionHistory, checkBeforeSubmitting, packageForSubmission
     case pinInsertionPoint, openCaptureProposal, submitSampleCapture, convertCapture, nearbyCompanion
@@ -71,6 +71,11 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Opens the New File sheet (also the sidebar's + button and the project row's context menu): a rooted .tex name, subfolders allowed, never above the project root; “Insert \\input at the caret” (on by default while the entry document is active) posts one undoable edit, then the new file opens in a tab.",
                          requires: "a saved entry document (a project root)",
                          menuItem: "New File…")
+        case .renameFile:
+            return Entry(command: self, title: "Rename file", shortcuts: ["File > Rename…"], menu: "File",
+                         description: "Opens the Rename sheet for the active document (also “Rename…” in a project row's context menu): a rooted name, subfolders allowed, never above the project root; the file keeps its extension unless another is typed. References are rewritten as by Move To…: one undoable edit per open document, closed documents of the include tree on disk. Refused for the entry document, with unsaved edits, or onto an existing file.",
+                         requires: "a saved entry document (a project root) and an active document that is not the entry",
+                         menuItem: "Rename…")
         case .moveFile:
             return Entry(command: self, title: "Move file", shortcuts: ["File > Move To…"], menu: "File",
                          description: "Opens the Move to… sheet for the active document (also “Move to…” in a project row's context menu; dragging a row onto another row moves it into that row's folder, onto the tree's empty space to the project root): a rooted folder, never above the project root; every \\input, \\include, \\includegraphics, \\bibliography, \\addbibresource and \\lstinputlisting that resolved to the file is rewritten — one undoable edit per open document, closed documents of the include tree on disk. Refused for the entry document, with unsaved edits, or onto an existing file.",
@@ -105,8 +110,8 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Compile")
         case .stopCompile:
             return Entry(command: self, title: "Stop compile", shortcuts: ["⌘."], menu: "File",
-                         description: "Ends a compile that runs too long under the engine-v3 preview (an endless macro loop, say); the next edit or ⌘B compiles again.",
-                         requires: "the engine-v3 preview and a compile running",
+                         description: "Ends a compile that runs too long (an endless macro loop, say); the next edit or ⌘B compiles again.",
+                         requires: "a compile running",
                          menuItem: "Stop Compile")
         case .exportPDF:
             return Entry(command: self, title: "Export PDF", shortcuts: ["⌘⇧E"], menu: "File",
@@ -160,29 +165,29 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Package for Submission…")
         case .pinInsertionPoint:
             return Entry(command: self, title: "Pin insertion point", shortcuts: ["⌘⌥P"], menu: "Edit",
-                         description: "Records the caret as the destination anchor for capture proposals; the capture bar reads it back.",
+                         description: "Captures from your iPad or iPhone go where the caret is now, wherever you move it later; the capture bar says where.",
                          menuItem: "Pin Insertion Point")
         case .openCaptureProposal:
             return Entry(command: self, title: "Open capture proposal", shortcuts: ["Edit > Open Capture Proposal…"], menu: "Edit",
-                         description: "Queues a capture_proposal file for review; Return in the sheet approves and inserts one undoable edit.",
+                         description: "Opens a saved capture so you can review its LaTeX; Return in the sheet inserts it, as one edit you can undo.",
                          menuItem: "Open Capture Proposal…")
         case .toggleCaptures:
             return Entry(command: self, title: "Toggle Captures inspector", shortcuts: ["⌘⇧I"], menu: "View",
-                         description: "Shows or hides the Captures inspector: every capture the paired iPad sent with its image, instruction and state (received, converting, proposal ready, inserted), the proposed LaTeX/TikZ, and Insert at caret / Edit / Review… / Reject. Opening it starts advertising and attaches the capture bridge; Pairing code… opens the Nearby window with a code.",
+                         description: "Shows or hides the Captures panel: each drawing or photo your iPad or iPhone sent, its LaTeX, and buttons to insert, edit or reject it. Opening it does not make this Mac visible on the network: Turn On in the panel does.",
                          menuItem: "Toggle Captures")
         case .submitSampleCapture:
             return Entry(command: self, title: "Submit sample capture", shortcuts: ["⌘⇧U"], menu: "Edit",
-                         description: "Sends a chosen PNG/JPEG as capture_submit through the attached bridge.",
-                         requires: "an attached capture bridge",
+                         description: "Sends a PNG or JPEG you choose, as if it came from your iPad, to try the conversion to LaTeX.",
+                         requires: "image conversion on (Attach Capture Bridge)",
                          menuItem: "Submit Sample Capture…")
         case .convertCapture:
             return Entry(command: self, title: "Convert capture", shortcuts: ["⌘⌥G"], menu: "Edit",
-                         description: "Sends capture_convert for the latest received capture; the proposal opens for review.",
+                         description: "Converts the latest capture to LaTeX and opens it for review.",
                          requires: "a received capture",
                          menuItem: "Convert Capture")
         case .nearbyCompanion:
             return Entry(command: self, title: "Nearby Companion", shortcuts: ["⌘⇧N"], menu: "Edit",
-                         description: "Opens the window that advertises this Mac to a paired iPad/iPhone companion: pairing code (also as a QR image; Copy code or ⌘C on the code copies the digits), paired devices with a per-companion permission pop-up (Captures allowed / View only), received captures (nearby-v1 proposal). Return shows or resumes a pairing code, Esc cancels it or dismisses a banner; the status row, step indicator and every announcement are VoiceOver text.",
+                         description: "Opens the window where you pair an iPad or iPhone with this Mac: turn on nearby connections, show a pairing code (or its QR image), and choose what each paired device may do. Return shows or resumes a code; Esc cancels it.",
                          menuItem: "Nearby Companion…")
         case .undo:
             return Entry(command: self, title: "Undo", shortcuts: ["⌘Z"], menu: "Edit",
@@ -490,7 +495,7 @@ public enum FocusOrder {
              rationale: "Leads the window because it decides what the window shows; it is the keyboard path to every tool window, so no panel is reachable only by mouse.",
              container: "ContentView", sourceMarker: "ToolRail("),
         Pane(name: "Sidebar",
-             contents: "The tool column. Project: every open member as a row (“main.tex, entry, edited, active”; bibliography members say so) plus not-yet-open \\input/\\include targets (“chapter1.tex, not open, included from main.tex; activate to open”). Stacked under it when shown (it ships collapsed), Outline: Sections, Environments and Labels of the active buffer as disclosure groups, each row “section Title, line n” and activation selects it in the editor. Problems counts moved to the status bar; the list is the bottom panel.",
+             contents: "The tool column. Project: every open member as a row (“main.tex, entry, edited, active”; bibliography members say so) plus not-yet-open \\input/\\include targets (“chapter1.tex, not open, included from main.tex; activate to open”). Stacked under it when shown (it ships collapsed), Outline: Sections, Environments and Labels of the active buffer as disclosure groups, each row “section Title, line n”. In both, ↑/↓ show the file or place and the keyboard stays in the list; Return or a click moves it to the text. Problems counts moved to the status bar; the list is the bottom panel.",
              rationale: "Answers “where am I in the project” before editing; every row is a button that drives an existing operation (switch, open include, select) so nothing is reachable only by mouse.",
              container: "WorkspaceSidebar", sourceMarker: "ProjectSection()", sourceFile: "WorkspaceSidebar.swift"),
         Pane(name: "Tabs",
@@ -574,34 +579,43 @@ public enum PanelFocusOrder {
     }
 
     public static let panels: [Panel] = [
-        Panel(name: "Settings", windowTitle: "Editor Preferences", command: .editorPreferences,
-              initialFocus: "the font family pop-up",
+        Panel(name: "Settings", windowTitle: "Settings", command: .editorPreferences,
+              initialFocus: "the search field; the list of panes follows, then the selected pane",
               closing: "⌘W closes the window; the editor text view is first responder again.",
               controls: [
-                Control(name: "Editor font family", sourceMarker: "Picker(\"Family\""),
-                Control(name: "Editor font size (slider)", sourceMarker: "Slider(value: $prefs.fontSize"),
-                Control(name: "Editor font size stepper", sourceMarker: "Stepper(value: $prefs.fontSize"),
-                Control(name: "Wrap long lines", sourceMarker: "Toggle(\"Wrap long lines\""),
-                Control(name: "Tab width", sourceMarker: "Stepper(value: $prefs.tabWidth"),
-                Control(name: "Indent style (radio group)", sourceMarker: "Picker(\"Indent with\""),
-                Control(name: "Editor appearance (segments)", sourceMarker: "Picker(\"Editor appearance\""),
-                Control(name: "Auto-close brackets & math", sourceMarker: "Toggle(\"Auto-close brackets & math\""),
-                Control(name: "Show completion list", sourceMarker: "Toggle(\"Show completion list\""),
-                Control(name: "Check spelling", sourceMarker: "Toggle(\"Check spelling\""),
-                Control(name: "Relative line numbers", sourceMarker: "Toggle(\"Relative line numbers\""),
-                Control(name: "Vim keybindings", sourceMarker: "Toggle(\"Vim keybindings\""),
-                Control(name: "Preview follows the caret", sourceMarker: "Toggle(\"Preview follows the caret\""),
-                Control(name: "Highlight the caret's line in the preview", sourceMarker: "Toggle(\"Highlight the caret's line in the preview\""),
-                Control(name: "Autosave", sourceMarker: "Toggle(\"Autosave\""),
-                Control(name: "Check for updates automatically", sourceMarker: "Toggle(\"Check for updates automatically\""),
-                Control(name: "Restore Defaults", sourceMarker: "Button(\"Restore Defaults\""),
+                Control(name: "Panes", sourceMarker: "List(selection: $selection)"),
+                Control(name: "Appearance (segments)", sourceMarker: "Picker(\"Appearance\"", when: "in General"),
+                Control(name: "Autosave", sourceMarker: "Toggle(\"Autosave\"", when: "in General"),
+                Control(name: "Check for updates automatically", sourceMarker: "Toggle(\"Check for updates automatically\"", when: "in General"),
+                Control(name: "Restore Default Settings", sourceMarker: "Button(\"Restore Default Settings…\"", when: "in General"),
+                Control(name: "Restore Defaults", sourceMarker: "Button(\"Restore Defaults\"", when: "in General, to confirm"),
+                Control(name: "Font family", sourceMarker: "Picker(\"Family\"", when: "in Editor"),
+                Control(name: "Font size (slider)", sourceMarker: "Slider(value: $prefs.fontSize", when: "in Editor"),
+                Control(name: "Font size (stepper)", sourceMarker: "Stepper(value: $prefs.fontSize", when: "in Editor"),
+                Control(name: "Line height (slider)", sourceMarker: "Slider(value: $prefs.lineHeight", when: "in Editor"),
+                Control(name: "Font ligatures", sourceMarker: "Toggle(\"Font ligatures\"", when: "in Editor"),
+                Control(name: "Wrap long lines", sourceMarker: "Toggle(\"Wrap long lines\"", when: "in Editor"),
+                Control(name: "Line numbers", sourceMarker: "Toggle(\"Line numbers\"", when: "in Editor"),
+                Control(name: "Relative line numbers", sourceMarker: "Toggle(\"Relative line numbers\"", when: "in Editor"),
+                Control(name: "Highlight current line", sourceMarker: "Toggle(\"Highlight current line\"", when: "in Editor"),
+                Control(name: "Show invisible characters", sourceMarker: "Toggle(\"Show invisible characters\"", when: "in Editor"),
+                Control(name: "Tab width", sourceMarker: "Stepper(value: $prefs.tabWidth", when: "in Editor"),
+                Control(name: "Indent with (segments)", sourceMarker: "Picker(\"Indent with\"", when: "in Editor"),
+                Control(name: "Auto-close brackets & math", sourceMarker: "Toggle(\"Auto-close brackets & math\"", when: "in Typing"),
+                Control(name: "Show completion list", sourceMarker: "Toggle(\"Show completion list\"", when: "in Typing"),
+                Control(name: "Check spelling", sourceMarker: "Toggle(\"Check spelling\"", when: "in Typing"),
+                Control(name: "Vim keybindings", sourceMarker: "Toggle(\"Vim keybindings\"", when: "in Typing"),
+                Control(name: "Preview follows the caret", sourceMarker: "Toggle(\"Preview follows the caret\"", when: "in Preview"),
+                Control(name: "Highlight the caret's line in the preview", sourceMarker: "Toggle(\"Highlight the caret's line in the preview\"", when: "in Preview"),
+                Control(name: "Auto-compile after edits", sourceMarker: "Toggle(\"Auto-compile after edits\"", when: "in Compile"),
+                Control(name: "Stop at the first error", sourceMarker: "Toggle(\"Stop at the first error\"", when: "in Compile"),
               ],
-              sourceFile: "EditorPreferences.swift"),
+              sourceFile: "SettingsView.swift"),
         Panel(name: "Nearby Companion", windowTitle: "Nearby Companion", command: .nearbyCompanion,
               initialFocus: "Show Pairing Code (Return); focus follows the pairing state: the code while it is shown or verified, Resume when interrupted, Dismiss on paired/error, Cancel while receiving",
               closing: "Esc cancels the current pairing step (or dismisses a banner); ⌘W closes the window; the editor text view is first responder again. The whole pairing is keyboard-only: Return shows or resumes a code, Esc cancels it.",
               controls: [
-                Control(name: "Advertise on the local network (switch)", sourceMarker: "Toggle(\"Advertise\""),
+                Control(name: "Allow nearby devices to connect (switch)", sourceMarker: "Toggle(\"Allow nearby devices to connect\""),
                 Control(name: "Dismiss", sourceMarker: "accessibilityIdentifier(\"nearby.pairing.dismiss\")", when: "after an error"),
                 Control(name: "Show New Code", sourceMarker: "showCodeButton(title: \"Show New Code\")", when: "after an error"),
                 Control(name: "Dismiss", sourceMarker: "accessibilityIdentifier(\"nearby.pairing.dismiss\")", when: "paired banner"),
@@ -616,6 +630,7 @@ public enum PanelFocusOrder {
                 Control(name: "Show New Code", sourceMarker: "showCodeButton(title: \"Show New Code\")", when: "interrupted, code expired"),
                 Control(name: "Permission for <companion> (pop-up: Captures allowed / View only)", sourceMarker: "Picker(\"Permission\"", when: "one per paired companion"),
                 Control(name: "Forget <companion>", sourceMarker: "Button(\"Forget\")", when: "one per paired companion"),
+                Control(name: "Show Captures", sourceMarker: "Button(\"Show Captures\")"),
                 Control(name: "Clear refused captures", sourceMarker: "Button(\"Clear\")", when: "after a refused capture"),
               ],
               sourceFile: "NearbyView.swift"),

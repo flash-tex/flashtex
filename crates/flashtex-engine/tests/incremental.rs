@@ -148,11 +148,24 @@ impl Host {
     }
 
     fn cmd(&mut self, c: &str) -> String {
+        let line = self.answer(c);
+        assert!(!line.contains("\"error\""), "{c}: {line}");
+        line
+    }
+
+    /// The host's answer to `c`, an error too. What a document's `\write18`
+    /// prints is on the same output and is no answer: bibtex's "I couldn't
+    /// open file name" was taken for one, and on a loaded machine the PDF
+    /// was compared while the compile still wrote it.
+    fn answer(&mut self, c: &str) -> String {
         writeln!(self.stdin, "{c}").unwrap();
         self.stdin.flush().unwrap();
         let mut line = String::new();
-        self.stdout.read_line(&mut line).unwrap();
-        assert!(!line.contains("\"error\""), "{c}: {line}");
+        while !line.starts_with('{') {
+            line.clear();
+            let n = self.stdout.read_line(&mut line).unwrap();
+            assert!(n > 0, "{c}: the host is gone");
+        }
         line
     }
 }
@@ -260,6 +273,64 @@ fn compile_and_check(
     let report = h.cmd("compile");
     check_against(e, dir, &reference, &report, what);
     report
+}
+
+/// Pages a compile typeset, those it went on live to the end with too.
+fn typeset_pages(report: &str) -> usize {
+    ["rerun_pages", "tail_pages"]
+        .iter()
+        .map(|k| field(report, k).parse::<usize>().unwrap())
+        .sum()
+}
+
+/// The app's layout: the project in `root`/src, the output directory beside
+/// it, `root`/out, named by its absolute path.
+fn out_flag(root: &Path) -> String {
+    format!("-output-directory={}", root.join("out").display())
+}
+
+/// Compile in the app's layout (`out_flag`) and compare the outputs with
+/// scratch runs on a copy.
+fn beside_and_check(e: &Env, h: &mut Host, root: &Path, what: &str) -> String {
+    // (a directory whose name is as long: the log breaks its lines at 79)
+    let name = root.file_name().unwrap().to_str().unwrap();
+    let other: String = format!("ref-{name}").chars().take(name.len()).collect();
+    assert_ne!(name, other);
+    let scratch = root.with_file_name(&other);
+    copy_dir(root, &scratch);
+    let r = h.cmd("compile");
+    let mut seen = vec![];
+    for _ in 0..5 {
+        seen.push(dir_state(&scratch.join("out")));
+        let mut c = Command::new(e.fmt.join("pdftex"));
+        c.arg(out_flag(&scratch))
+            .args(ARGS)
+            .current_dir(scratch.join("src"));
+        engine_env(&mut c, e);
+        c.env("FLASHTEX_PREVIEW", "1");
+        c.stdin(Stdio::null()).stdout(Stdio::null());
+        c.status().unwrap();
+        if seen.contains(&dir_state(&scratch.join("out"))) {
+            break;
+        }
+    }
+    for ext in ["pdf", "aux", "log"] {
+        let read = |dir: &Path| {
+            let b = std::fs::read(dir.join(format!("out/doc.{ext}"))).unwrap();
+            if ext == "log" {
+                // (the directory's name may be broken over two lines)
+                let t = String::from_utf8(strict_log(&b)).unwrap().replace('\n', "");
+                t.replace(&other, name).into_bytes()
+            } else {
+                b
+            }
+        };
+        assert!(
+            read(root) == read(&scratch),
+            "{what}: doc.{ext} differs from a scratch run\n{r}"
+        );
+    }
+    r
 }
 
 /// Run the reference chain in `reference` (a copy of the directory the
@@ -1608,13 +1679,15 @@ fn a_command_reading_a_file_a_later_page_writes_runs_again() {
         std::fs::write(dir.join("refs.bib"), bib).unwrap();
         let mut h = Host::start(&e, &dir);
         for _ in 0..3 {
-            compile_and_check(
+            let r = compile_and_check(
                 &e,
                 &mut h,
                 &dir,
                 &[("doc.tex", &doc(cmd, input, write, &entry("a"), "lorem"))],
                 &format!("{cmd}: settle"),
             );
+            // (not a line the command printed: `Host::answer`)
+            assert!(r.contains("\"mode\":"), "{cmd}: {r}");
         }
         let log = std::fs::read_to_string(dir.join("doc.log")).unwrap_or_default();
         assert!(
@@ -3789,6 +3862,63 @@ fn a_convergence_test_leaves_out_the_unchanged_macro_bodies() {
     );
 }
 
+/// A macro defined more than once on a page: the last text can go into the
+/// cells an earlier definition freed, and the macro's `eqtb` entry then
+/// holds the word it held before the page, whatever the text (#3211). The
+/// walk that leaves out the bodies of such entries (`iso::toks_first`) must
+/// not hold when the edit changes that text: a later page typesets it. Then
+/// a label an edit moves to the next page, moved back and again, whose
+/// `.aux` entry later pages typeset. `FLASHTEX_TOKS_WALK=check` aborts the
+/// host if the walk without the bodies holds where the full one does not.
+#[test]
+fn a_macro_text_in_the_cells_of_an_earlier_one_is_compared() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |at_9: &str, moved: bool| -> String {
+        let mut s =
+            String::from("\\documentclass{article}\n\\gdef\\mine{abc}\n\\begin{document}\n");
+        for p in 1..=20 {
+            if p == 9 {
+                s.push_str(at_9);
+            }
+            if p == 12 + usize::from(moved) {
+                s.push_str("\\label{m}");
+            }
+            s.push_str(&para(p, "lorem"));
+            if p == 3 || p == 16 {
+                s.push_str("Mine: \\mine, on page \\pageref{m}.\n\n");
+            }
+            s.push_str("\\newpage\n");
+        }
+        s + "\\end{document}\n"
+    };
+    let earlier = "\\gdef\\mine{xyz}";
+    let texts =
+        |n: usize, last: &str| format!("{}\\gdef\\mine{{{last}}}%\n", earlier.repeat(n - 1));
+    let mut cases: Vec<(String, [String; 2])> = (1..=4)
+        .map(|n| {
+            let docs = ["uvw", "uvx"].map(|last| doc(&texts(n, last), false));
+            (format!("{n} definitions"), docs)
+        })
+        .collect();
+    cases.push(("a label".into(), [doc("", false), doc("", true)]));
+    for walk in ["on", "check"] {
+        for (what, [one, two]) in &cases {
+            let what = format!("{what}, walk {walk}");
+            let dir = e.dir.join("macro-text");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let env = [("FLASHTEX_TIMED_S", "0"), ("FLASHTEX_TOKS_WALK", walk)];
+            let mut h = Host::start_env(&e, &dir, &env);
+            for text in [one, one, two, one, two] {
+                compile_and_check(&e, &mut h, &dir, &[("doc.tex", text)], &what);
+            }
+        }
+    }
+}
+
 /// BEAMER-V3: a form (`\pdfxform`) is shipped after the page that first
 /// refers to it, which flushes its box and deletes (and nulls) its
 /// attribute and resource token lists; `pdf_mem` keeps the box pointer,
@@ -4476,11 +4606,99 @@ fn a_run_that_replayed_and_ends_near_main_memorys_end_is_compiled_again() {
 /// from the format without replays.
 #[test]
 fn a_converged_pass_that_replayed_and_ends_near_main_memorys_end_is_compiled_again() {
+    converged_pass_near_main_memorys_end(
+        "memory-near-converged",
+        &[("FLASHTEX_BOXMEMO_NAMES", "measure")],
+    );
+}
+
+/// (#2566) [`a_converged_pass_that_replayed_and_ends_near_main_memorys_end_is_compiled_again`]
+/// with BOX-MEMO and D9 off: no call is replayed, and the old run's later
+/// pages that the converged passes keep still ran with the room the
+/// previous document left them, more than the edited one leaves (pdfTeX,
+/// running the edited document, could stop in them). The compile is made
+/// again from the format all the same; before, only a run that replayed
+/// was.
+#[test]
+fn a_converged_pass_that_ends_near_main_memorys_end_is_compiled_again() {
+    converged_pass_near_main_memorys_end(
+        "memory-near-converged-no-replay",
+        &[("FLASHTEX_BOXMEMO", "off"), ("FLASHTEX_INTRINSICS", "off")],
+    );
+}
+
+/// (#2566) The first pass, from the format, ends within an eighth of main
+/// memory's end with no debt; the second reads the `.aux` line that puts a
+/// box of about 660,000 words on page 1 (as in the test above), converges,
+/// and keeps the seventh page, whose macros pdfTeX then has no room for: a
+/// scratch run stops there, as TeX Live's does. A debt any pass has asks
+/// for the compile from the format, not only the first pass that came near.
+#[test]
+fn a_later_pass_that_converges_past_main_memorys_end_is_compiled_again() {
     let Some(e) = env() else {
         common::no_texlive();
         return;
     };
-    let dir = e.dir.join("memory-near-converged");
+    let doc = |fill: usize| {
+        format!(
+            "\\documentclass{{article}}\n\\newcount\\kc \\newcount\\fc\n\
+             \\def\\kloop{{\\ifnum\\kc<150000\\relax \\advance\\kc 1 \\kern0.1pt \\expandafter\\kloop\\fi}}\n\
+             \\def\\T{{{}}}\n\\def\\lim{{{fill}}}\n\
+             \\def\\fill{{\\ifnum\\fc<\\lim\\relax \\advance\\fc 1 \\message{{\\the\\fc}}\
+             \\expandafter\\edef\\csname m\\the\\fc\\endcsname{{\\T}}\\expandafter\\fill\\fi}}\n\
+             \\gdef\\flag{{0}}\n\\begin{{document}}\nPage one.\\par\n\
+             \\immediate\\write\\csname @auxout\\endcsname{{\\gdef\\string\\flag{{1}}}}\n\
+             \\ifnum\\flag=1 \\begingroup\\kc=0 \\setbox9\\hbox{{\\kloop}}\\endgroup\\fi\n\
+             \\gdef\\flag{{0}}\\kc=0 \\newpage\n{}\\fill\nThe macros.\\newpage\nThe last page.\n\
+             \\end{{document}}\n",
+            "t".repeat(10_000),
+            "A page.\\newpage\n".repeat(5),
+        )
+    };
+    let full = "TeX capacity exceeded, sorry [main memory size=5000000]";
+    let dir = e.dir.join("memory-near-later-pass");
+    let start = |fill: usize| {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("doc.tex"), doc(fill)).unwrap();
+        // (an earlier run's, with the page count: else the second pass
+        // finds an `.aux` that was not there, and does not converge)
+        let aux = "\\relax \n\\gdef \\@abspage@last{8}\n";
+        std::fs::write(dir.join("doc.aux"), aux).unwrap();
+    };
+    // the step a scratch run without the box runs out at
+    start(10_000);
+    let mut c = Command::new(e.fmt.join("pdftex"));
+    c.args(ARGS).current_dir(&dir);
+    engine_env(&mut c, &e);
+    c.stdin(Stdio::null()).stdout(Stdio::null());
+    c.status().unwrap();
+    let log = std::fs::read_to_string(dir.join("doc.log")).unwrap();
+    let at = log.find(full).expect("the scratch run runs out");
+    let last: usize = log[..at]
+        .split_whitespace()
+        .rev()
+        .find_map(|w| w.parse().ok())
+        .expect("the last step's number");
+    // 50 macros fewer: about 500,000 words of room without the box
+    let fill = last - 50;
+    start(fill);
+    let no_replays = [("FLASHTEX_BOXMEMO", "off"), ("FLASHTEX_INTRINSICS", "off")];
+    let mut h = Host::start_env(&e, &dir, &no_replays);
+    let r = compile_and_check(&e, &mut h, &dir, &[], "the later pass");
+    assert!(r.contains("in a converged compile: again"), "{r}");
+    let log = std::fs::read_to_string(dir.join("doc.log")).unwrap();
+    assert!(log.contains(full), "{log}");
+}
+
+/// The tests of a converged pass near main memory's end, with the host's
+/// environment `host_env`.
+fn converged_pass_near_main_memorys_end(tag: &str, host_env: &[(&str, &str)]) {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join(tag);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let doc = |word: &str, extra: bool, fill: &str| -> String {
@@ -4507,8 +4725,7 @@ fn a_converged_pass_that_replayed_and_ends_near_main_memorys_end_is_compiled_aga
             },
         )
     };
-    let env = [("FLASHTEX_BOXMEMO_NAMES", "measure")];
-    let mut h = Host::start_env(&e, &dir, &env);
+    let mut h = Host::start_env(&e, &dir, host_env);
     let full = "TeX capacity exceeded, sorry [main memory size=5000000]";
     // from the format: the step a scratch run runs out at
     let r = compile_and_check(
@@ -6474,10 +6691,7 @@ fn preamble_patch_title_keystrokes_equal_scratch_runs() {
     // S₀ holds the old title: not persisted
     let s0 = dir.with_extension("s0");
     let _ = std::fs::remove_file(&s0);
-    writeln!(h.stdin, "save {}", s0.display()).unwrap();
-    h.stdin.flush().unwrap();
-    let mut saved = String::new();
-    h.stdout.read_line(&mut saved).unwrap();
+    let saved = h.answer(&format!("save {}", s0.display()));
     if saved.contains("\"saved\"") {
         let dir2 = e.dir.join("prepatch-title-open");
         let _ = std::fs::remove_dir_all(&dir2);
@@ -8534,10 +8748,7 @@ fn a_stored_s0_with_images_reopens() {
     // An image changed after the save: a new host does not open S₀.
     test_image(&dir, "png-rgb8.png", "img-b.png");
     let mut h = Host::start(&e, &dir);
-    writeln!(h.stdin, "open {}", s0.display()).unwrap();
-    h.stdin.flush().unwrap();
-    let mut line = String::new();
-    h.stdout.read_line(&mut line).unwrap();
+    let line = h.answer(&format!("open {}", s0.display()));
     assert!(
         line.contains("\"error\"") && line.contains("img-b.png"),
         "S0 opened with a changed image: {line}"
@@ -8669,10 +8880,7 @@ fn the_recorder_leaves_the_journal_keys_alone() {
         copy_dir(&dir, &reference);
         let before = fls_files(&dir);
         // (not `cmd`: an error is an answer here)
-        writeln!(h.stdin, "open {}", s0.display()).unwrap();
-        h.stdin.flush().unwrap();
-        let mut r = String::new();
-        h.stdout.read_line(&mut r).unwrap();
+        let r = h.answer(&format!("open {}", s0.display()));
         if recorder {
             assert!(
                 r.contains("\"error\"") && r.contains("-recorder"),
@@ -8729,10 +8937,7 @@ fn a_stored_beamer_s0_reopens() {
 /// `needle`.
 fn rv_refused(e: &Env, dir: &Path, s0: &Path, needle: &str, what: &str) -> Host {
     let mut h = Host::start(e, dir);
-    writeln!(h.stdin, "open {}", s0.display()).unwrap();
-    h.stdin.flush().unwrap();
-    let mut line = String::new();
-    h.stdout.read_line(&mut line).unwrap();
+    let line = h.answer(&format!("open {}", s0.display()));
     assert!(
         line.contains("\"error\"") && line.contains(needle),
         "{what}: S0 opened: {line}"
@@ -9532,6 +9737,85 @@ fn a_destination_shipped_under_a_matrix_after_a_box_memo_replay() {
     assert!(!field(&r, "cold_reason").contains("unset words"), "{r}");
 }
 
+/// `\setbox n=\copy n` keeps its list in an edit's pages
+/// (changes/boxself.ch): the freed copy pdfTeX makes there is not made, so a
+/// destination made after it has other unset words. A document whose
+/// `\pdfsetmatrix` never holds a destination is not redone; one that gets
+/// its first with an edit is, once; one opened with them never keeps a
+/// list, and is not redone. Every compile equals scratch runs.
+#[test]
+fn a_destination_shipped_under_a_matrix_after_a_box_kept_by_its_copy() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |word: &str, dests: bool| {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\usepackage{hyperref}\n\\newcount\\k\n\\begin{document}\n",
+        );
+        for i in 0..30 {
+            s.push_str(&para(i, if i == 10 { word } else { "alpha" }));
+            if i >= 10 {
+                s.push_str(
+                    "\\setbox1\\vbox{\\hbox{\\vrule width 7pt height 3pt}\\kern1pt\\hbox{abc}}%\n\
+                     \\setbox1=\\copy1 \\ht1=5pt {\\setbox1=\\copy1 \\setbox1=\\copy1 \\dp1=1pt \\copy1 }\\setbox1=\\copy1 \\wd1=9pt \\box1\n\
+                     \\global\\advance\\k by 1 \\noindent\\pdfsave\\pdfsetmatrix{-1 0 0 -1}\\hbox to0pt{",
+                );
+                if dests {
+                    s.push_str("\\pdfdest name{d\\the\\k} ");
+                }
+                s.push_str("xyz\\hss}\\pdfrestore\\par\n");
+            }
+        }
+        s + "\\end{document}\n"
+    };
+    for opened_with in [false, true] {
+        let dir = e.dir.join(format!("boxself-dest-matrix-{opened_with}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // (no macro named: only the kept lists change the memory)
+        let mut h = Host::start_env(
+            &e,
+            &dir,
+            &[
+                ("FLASHTEX_BOXMEMO_NAMES", "none"),
+                ("FLASHTEX_BOXMEMO_SPANS", ""),
+            ],
+        );
+        for k in 0..4 {
+            let r = compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc("alpha", opened_with))],
+                "settle",
+            );
+            if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+                break;
+            }
+        }
+        for (word, dests, redone) in [
+            ("gamma", opened_with, false),
+            ("alpha", opened_with, false),
+            ("gamma", true, !opened_with),
+            ("alpha", true, false),
+        ] {
+            let r = compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc(word, dests))],
+                "an edit",
+            );
+            assert_eq!(
+                field(&r, "cold_reason").contains("unset words"),
+                redone,
+                "{opened_with} {word} {dests}: {r}"
+            );
+        }
+    }
+}
+
 /// Review of #1724: a whole read between `\document`'s start and S₀'s
 /// anchor is left out of S₀'s key (`host::whole_after_arm`: `\document`'s
 /// `\IfFileExists{\jobname.aux}` takes the `.aux`'s size). One that keeps
@@ -10251,10 +10535,7 @@ fn finish_with_no_run_paused_is_refused() {
         + &(0..10).map(|i| para(i, "beta")).collect::<String>()
         + "\\end{document}\n";
     let (dir, mut h) = settled(&e, "gaps-finish", &[("doc.tex", &doc)]);
-    writeln!(h.stdin, "finish").unwrap();
-    h.stdin.flush().unwrap();
-    let mut line = String::new();
-    h.stdout.read_line(&mut line).unwrap();
+    let line = h.answer("finish");
     assert!(line.contains("no run is paused"), "{line}");
     let r = compile_and_check(&e, &mut h, &dir, &[], "after the refusal");
     assert!(r.contains("\"mode\":\"unchanged\""), "{r}");
@@ -10454,10 +10735,7 @@ fn open_changed_s0(e: &Env, dir: &Path, s0: &Path, needle: &str, what: &str) {
     let mut h = Host::start(e, dir);
     let reference = dir.with_extension("ref");
     copy_dir(dir, &reference);
-    writeln!(h.stdin, "open {}", s0.display()).unwrap();
-    h.stdin.flush().unwrap();
-    let mut line = String::new();
-    h.stdout.read_line(&mut line).unwrap();
+    let line = h.answer(&format!("open {}", s0.display()));
     if line.contains("\"error\"") {
         assert!(
             line.contains(needle),
@@ -12652,6 +12930,133 @@ fn shifted_counters_converge() {
     }
 }
 
+/// REG-SHIFT and BOX-MEMO: a call that is replayed runs none of the hooks
+/// that journal which counters a page reads, so its replay journals what
+/// the call did when it was recorded. `shifted_counters_converge`'s
+/// document, with a registered call `\memo` on page 20 that the old run
+/// replayed there (two edits on that page record it and replay it):
+///
+/// * `Other`: it draws with another sparse counter and leaves the pictures'
+///   alone: no barrier, the whole old run is kept. (Before, any such call
+///   was replayed as reading every counter: on *Infinite Descent* no run
+///   after an edit that adds a picture ended before the document did.)
+/// * `Reads`: it compares the pictures' counter: a barrier, page 20.
+/// * `Names`: it advances the counter and leaves a name made from it;
+///   `Copy`: it copies such a name. Page 22 typesets the name it left: the
+///   barrier is there, and the names kept until then have the new digits.
+/// * `Literal`: `Copy`, but the replayed call was recorded where the name
+///   was the same characters typed by hand, which no counter shifts: what
+///   its replay would journal is not known, so page 20 is a barrier.
+///
+/// Every compile equals scratch runs.
+#[test]
+fn a_replay_journals_the_counters_its_call_reads() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |case: &str, edit: bool, word: &str, literal: bool| -> String {
+        let memo = match case {
+            "Other" => {
+                "\\begingroup\\setbox0\\hbox{\\other=4 \\advance\\other by 1 \\the\\other}\
+                 \\global\\dimen1=\\wd0 \\global\\advance\\another by 1 \\endgroup"
+            }
+            "Reads" => {
+                "\\begingroup\\setbox0\\hbox{\\ifnum\\serial>51 wide\\else i\\fi}\
+                 \\global\\dimen1=\\wd0 \\endgroup"
+            }
+            "Names" => "\\global\\advance\\serial by 1 \\xdef\\held{pid\\the\\serial}",
+            _ => "\\xdef\\held{\\picid}",
+        };
+        let mut s = format!(
+            "\\documentclass{{article}}\n\\countdef\\serial=300 \\serial=10\n\
+             \\countdef\\other=301 \\countdef\\another=302 \\def\\held{{}}\n\
+             \\def\\pic{{\\global\\advance\\serial by 1 \\edef\\picid{{pid\\the\\serial}}%\n\
+             \\xdef\\lastpic{{\\picid}}\\ifx\\lastpic\\picid\\else\\errmessage{{bad}}\\fi}}\n\
+             \\def\\memo{{{memo}}}\n\\begin{{document}}\n"
+        );
+        for p in 1..=24 {
+            s.push_str(&para(p, if p == 20 { word } else { "lorem" }));
+            s.push_str("\\pic\\pic\n");
+            if p == 3 && edit {
+                s.push_str("\\pic\\pic\n");
+            }
+            if p == 20 {
+                if literal {
+                    s.push_str("\\def\\picid{pid50}\n");
+                }
+                s.push_str("A\\relax\\memo\\the\\dimen1.\n\n");
+            }
+            if p == 22 {
+                s.push_str("Held \\held.\n\n");
+            }
+            s.push_str("\\newpage\n");
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    for case in ["Other", "Reads", "Names", "Copy", "Literal"] {
+        let dir = e.dir.join(format!("regshift-replay-{case}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stats = dir.with_extension("bmstats");
+        let _ = std::fs::remove_file(&stats);
+        let stats_s = stats.to_string_lossy().into_owned();
+        let mut h = Host::start_env(
+            &e,
+            &dir,
+            &[
+                UNTIMED[0],
+                UNTIMED[1],
+                ("FLASHTEX_BOXMEMO", "on"),
+                ("FLASHTEX_BOXMEMO_NAMES", "memo"),
+                ("FLASHTEX_BOXMEMO_STATS", &stats_s),
+            ],
+        );
+        let first = case == "Literal";
+        for (word, literal) in [
+            ("lorem", first),
+            ("ipsum", first),
+            ("lorem", first),
+            ("ipsum", first),
+            ("lorem", false),
+        ] {
+            let d = doc(case, false, word, literal);
+            let what = format!("settle {word} ({case})");
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &d)], &what);
+        }
+        let s = std::fs::read_to_string(&stats).unwrap_or_default();
+        let hits = s.lines().find_map(|l| {
+            let (k, v) = l.trim().trim_end_matches(',').split_once(':')?;
+            (k.trim().trim_matches('"') == "hits").then(|| v.trim().parse::<u64>().ok())?
+        });
+        assert!(hits >= Some(1), "{case}: the call was not replayed:\n{s}");
+        for (edit, what) in [(true, "two more pictures"), (false, "back")] {
+            let what = format!("{what} ({case})");
+            let d = doc(case, edit, "lorem", false);
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &d)], &what);
+            let at: usize = field(&r, "converged_at")
+                .parse()
+                .unwrap_or_else(|_| panic!("{what}: no convergence: {r}"));
+            assert!(at <= 5, "{what}: converged late: {r}");
+            let kept = field(&r, "rerun_from");
+            if case == "Other" {
+                assert_eq!(kept, "null", "{what}: {r}");
+                continue;
+            }
+            let k: usize = kept
+                .parse()
+                .unwrap_or_else(|_| panic!("{what}: kept past what reads the counter: {r}"));
+            // (`Literal`, back: the run before made page 20's call itself)
+            match case {
+                "Reads" => assert!(k < 20, "{what}: page 20 was kept: {r}"),
+                "Literal" if edit => assert!(k < 20, "{what}: page 20 was kept: {r}"),
+                _ => assert!((20..22).contains(&k), "{what}: {r}"),
+            }
+        }
+    }
+}
+
 /// `a_run_converges_again_after_a_barrier`'s document with an index: as
 /// `renumber_doc(edit, Later::Link)`, with an index entry on every page
 /// (page 3's changed by the edit) and makeindex run on page 30.
@@ -12777,6 +13182,229 @@ fn a_run_converges_again_after_a_barrier() {
     }
 }
 
+/// RECONVERGE: a follow-up pass converges again after a barrier when the
+/// output directory is an absolute path outside the project, as the app's
+/// is. The edit on page 30 changes the `.toc`, which decides whether page 2
+/// or page 3 places two destinations: the second pass starts at page 1,
+/// renumbers them, and page 20 links to one by its number (the barrier). The
+/// `.toc`'s old content was kept for files in the project only, so its change
+/// had no known place, and the pass typeset the document to its end.
+#[test]
+fn a_follow_up_pass_converges_again_beside_the_project() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |edit: bool| {
+        let mut s = String::from(
+            "\\pdfobjcompresslevel=0\n\\documentclass{article}\n\\pdftrailerid{}\n\
+             \\begin{document}\n\\gdef\\where{2}\\tableofcontents\n",
+        );
+        for p in 1..=40 {
+            if p == 2 || p == 3 {
+                s.push_str(&format!(
+                    "\\ifnum\\where={p} \\pdfdest num 7 xyz\\pdfdest num 9 xyz\\fi\n"
+                ));
+            }
+            if p == 4 {
+                s.push_str("\\gdef\\where{0}\\pdfdest num 8 xyz\n");
+            }
+            s.push_str(&para(p, "lorem"));
+            if p == 20 {
+                s.push_str("A \\pdfstartlink goto num 7 link\\pdfendlink.\n\n");
+            }
+            if p == 30 {
+                let on = if edit { 3 } else { 2 };
+                s.push_str(&format!(
+                    "\\addtocontents{{toc}}{{\\protect\\gdef\\protect\\where{{{on}}}}}\n"
+                ));
+            }
+            s.push_str("\\newpage\n");
+        }
+        s + "\\end{document}\n"
+    };
+    let root = e.dir.join("again-beside");
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("src");
+    for d in [&dir, &root.join("out")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let mut h = Host::start_engine(&e, &dir, &[], &[&out_flag(&root)], UNTIMED, Stdio::null());
+    for (edit, what) in [
+        (false, "settle"),
+        (false, "settle again"),
+        (true, "the edit"),
+        (false, "moved back"),
+        (true, "the edit again"),
+    ] {
+        std::fs::write(dir.join("doc.tex"), doc(edit)).unwrap();
+        let r = beside_and_check(&e, &mut h, &root, what);
+        if what.starts_with("settle") {
+            continue;
+        }
+        let n = typeset_pages(&r);
+        assert!(
+            r.contains("\"reconverged\":[[19,21]]") && n < 20,
+            "{what}: {n} pages typeset: {r}"
+        );
+    }
+}
+
+/// RECONVERGE: a run after a barrier that newer work stops holds the edit's
+/// pages from before the barrier. Whatever comes next (the edit undone,
+/// changed again before or after the barrier, nothing more), and when that
+/// run is stopped too, the compile that ends equals scratch runs: the
+/// document as it was before the edit does not come back with the edit's
+/// pages in it.
+#[test]
+fn a_run_stopped_after_a_barrier_is_not_taken_back() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    // (page 20 reads the clock, or runs a command, which every run does
+    // again; the edit adds a line to page 3)
+    fn barrier(edit: bool, what: &str) -> String {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        for p in 1..=30 {
+            s.push_str(&para(p, "lorem"));
+            if p == 3 && edit {
+                s.push_str("A line more.\n\n");
+            }
+            if p == 20 {
+                s.push_str(what);
+            }
+            s.push_str("\\newpage\n");
+        }
+        s + "\\end{document}\n"
+    }
+    type Doc = fn(bool) -> String;
+    // (page 5 reads what page 9 wrote the pass before, so the edit takes a
+    // second pass, which rejoins the first one after page 5)
+    fn second_pass(edit: bool) -> String {
+        let made = if edit { "more here" } else { "here" };
+        barrier(edit, "\\ifnum\\pdfelapsedtime<0 Never.\\fi\n\n")
+            .replace(
+                &para(5, "lorem"),
+                &format!(
+                    "{}\\InputIfFileExists{{made.tex}}{{}}{{}}\n\n",
+                    para(5, "lorem")
+                ),
+            )
+            .replace(
+                &para(9, "lorem"),
+                &format!(
+                    "{}\\newwrite\\W\\immediate\\openout\\W=made.tex \
+                     \\immediate\\write\\W{{Made {made}.}}\\immediate\\closeout\\W\n\n",
+                    para(9, "lorem")
+                ),
+            )
+    }
+    // (how often each case below is tried, and the pass stopped)
+    let docs: [(&str, usize, usize, Doc); 5] = [
+        ("index", 2, 1, recon_index_doc),
+        ("link", 1, 1, |edit| renumber_doc(edit, Later::Link)),
+        ("clock", 1, 1, |edit| {
+            barrier(edit, "\\ifnum\\pdfelapsedtime<0 Never.\\fi\n\n")
+        }),
+        ("command", 1, 1, |edit| {
+            barrier(edit, "\\immediate\\write18{kpsewhich no-such-file.xyz}\n\n")
+        }),
+        ("second pass", 1, 2, second_pass),
+    ];
+    let mut wrong = vec![];
+    for (name, rounds, pass, doc) in docs {
+        let (base, first) = (doc(false), doc(true));
+        let on = |t: &str, p: usize, word: &str| {
+            let was = para(p, "lorem");
+            assert!(t.contains(&was), "{name}: page {p}");
+            t.replacen(&was, &para(p, word), 1)
+        };
+        // (the texts typed after the stop, each but the last stopped too)
+        let nexts = [
+            ("undone", vec![base.clone()]),
+            ("changed again", vec![on(&first, 3, "ipsum dolor")]),
+            ("undone, later", vec![base.clone()]),
+            ("page 26 changed", vec![on(&first, 26, "ipsum dolor")]),
+            ("nothing more", vec![first.clone()]),
+            (
+                "changed again, stopped, undone",
+                vec![on(&first, 3, "ipsum dolor"), base.clone()],
+            ),
+            (
+                "undone, stopped, done again",
+                vec![base.clone(), first.clone()],
+            ),
+            (
+                "changed twice, stopped twice",
+                vec![
+                    on(&first, 3, "ipsum dolor"),
+                    on(&first, 3, "ipsum"),
+                    on(&base, 5, "ipsum"),
+                ],
+            ),
+        ];
+        // (the stop points: those of the run before the barrier come first,
+        // and those after it are gone through again when they run out)
+        let (mut hits, mut nth, mut past) = (0, 0, None);
+        while pass > 1 || hits < rounds * nexts.len() {
+            nth += 1;
+            let dir = e
+                .dir
+                .join(format!("recon-stop-{}-{nth}", name.replace(' ', "-")));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut h = Host::start_env(&e, &dir, UNTIMED);
+            for _ in 0..2 {
+                compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], "settle");
+            }
+            let reference = dir.with_extension("ref");
+            copy_dir(&dir, &reference);
+            std::fs::write(dir.join("doc.tex"), &first).unwrap();
+            let r = h.cmd(&format!("compile-interrupt {pass} 1 {nth}"));
+            if field(&r, "paused") != "true" {
+                // (the report does not say where a later pass was stopped:
+                // the edit is undone after each of its stops)
+                if pass > 1 {
+                    assert!(hits > 10, "{name}: {hits} stops");
+                    break;
+                }
+                nth = past.expect("no stop after the barrier") - 1;
+                continue;
+            }
+            // (stopped before it converged after the barrier)
+            if pass == 1 && !r.contains(",0]") {
+                continue;
+            }
+            past = past.or(Some(nth));
+            let (what, texts) = &nexts[if pass == 1 { hits % nexts.len() } else { 0 }];
+            hits += 1;
+            let what = format!("{name}, stop {nth}, {what}");
+            // (before the next run's first page, and after it)
+            let at = ["1 0", "1 1 2"][usize::from(hits > nexts.len())];
+            let (last, stopped) = texts.split_last().unwrap();
+            for text in stopped {
+                std::fs::write(dir.join("doc.tex"), text).unwrap();
+                let r = h.cmd(&format!("compile-interrupt {at}"));
+                assert_eq!(field(&r, "paused"), "true", "{what}: not stopped: {r}");
+            }
+            std::fs::write(dir.join("doc.tex"), last).unwrap();
+            std::fs::write(reference.join("doc.tex"), last).unwrap();
+            let r2 = h.cmd("compile");
+            // (every case is tried, to tell which of them are wrong)
+            let check = std::panic::AssertUnwindSafe(|| {
+                check_against(&e, &dir, &reference, &r2, &what);
+                compile_and_check(&e, &mut h, &dir, &[], &what);
+                compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], &what);
+            });
+            if std::panic::catch_unwind(check).is_err() {
+                wrong.push(format!("{what}: {}", field(&r2, "mode")));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "wrong: {wrong:#?}");
+}
+
 /// RECONVERGE: a run after a barrier that newer work stops, and that goes
 /// on later (`finish`), moves the definition sites no further than one
 /// that does not stop: the first jump of the pass moved them already. The
@@ -12822,10 +13450,7 @@ fn a_stopped_run_after_a_barrier_moves_the_definitions_once() {
     };
     let def_line = |h: &mut Host| -> Option<i64> {
         // (not `cmd`: the diagnostics hold `"error"`)
-        writeln!(h.stdin, "diagnostics").unwrap();
-        h.stdin.flush().unwrap();
-        let mut d = String::new();
-        h.stdout.read_line(&mut d).unwrap();
+        let d = h.answer("diagnostics");
         let at = d.find("bodydef")?;
         let rest = &d[at..];
         let def = rest.find("\"def\":")?;

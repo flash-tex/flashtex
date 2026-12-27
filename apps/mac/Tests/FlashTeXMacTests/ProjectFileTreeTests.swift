@@ -424,7 +424,7 @@ final class ProjectFileTreeTests: XCTestCase {
     }
 
     /// A click and an accessibility press activate a row that selecting
-    /// does not; Return leaves every other row alone.
+    /// does not; Return activates every row that is not a folder.
     func testClickAndAccessibilityPressActivateARowSelectionDoesNot() async throws {
         var activated: [String] = []
         var rows = Self.bookRows
@@ -444,10 +444,68 @@ final class ProjectFileTreeTests: XCTestCase {
         let main = outline.row(forItem: coordinator.nodes["main.tex"])
         outline.selectRowIndexes([main], byExtendingSelection: false)
         XCTAssertEqual(activated, ["missing", "missing", "main.tex"])
-        XCTAssertFalse(coordinator.activateSelection(), "Return keeps its usual handling on an ordinary file")
+        XCTAssertTrue(coordinator.activateSelection(), "Return opens an ordinary file too: arrowing onto it only showed it")
+        XCTAssertEqual(activated, ["missing", "missing", "main.tex", "main.tex"])
         let plain = try XCTUnwrap(outline.view(atColumn: 0, row: main, makeIfNecessary: true) as? TreeCellView)
         XCTAssertFalse(plain.accessibilityPerformPress())
         XCTAssertEqual(plain.accessibilityRole(), .staticText)
+    }
+
+    /// The row the arrows are on is gone after its file moved: the active
+    /// row is selected again, not the row now at that place.
+    func testAMovedFilesRowGivesTheSelectionBackToTheActiveRow() async throws {
+        func row(_ id: String) -> SidebarTree.Row { .init(id: id, icon: "doc", iconColor: .labelColor, title: id) }
+        var browsed: [String] = [], activated: [String] = []
+        let (window, outline, coordinator) = try await hostTree(SidebarTree(rows: ["a", "b", "c", "d"].map(row), selectedID: "a",
+                                                                            onSelect: { activated.append($0) }, onBrowse: { browsed.append($0) },
+                                                                            accessibilityLabel: "Test tree"))
+        defer { window.orderOut(nil) }
+        XCTAssertTrue(window.makeFirstResponder(outline))
+        outline.selectRowIndexes([1], byExtendingSelection: false)
+        XCTAssertEqual(browsed, ["b"])
+        coordinator.reload(["a", "x", "b", "c", "d"].map(row))
+        coordinator.syncSelection(to: "a")
+        XCTAssertEqual(outline.selectedRow, 2, "a reload keeps the row the arrows are on")
+        coordinator.reload(["a", "c", "d", "sub/b"].map(row))
+        coordinator.syncSelection(to: "a")
+        XCTAssertEqual(outline.selectedRow, 0)
+        XCTAssertEqual(browsed, ["b"], "no other file is shown")
+        XCTAssertTrue(coordinator.activateSelection())
+        XCTAssertEqual(activated, ["a"])
+    }
+
+    /// Move To… into a folder that is closed in the tree: the file is active
+    /// under its new path before the rows show it, and no row was selected.
+    func testAFileMovedIntoAClosedFolderIsSelectedThere() async throws {
+        func rows(_ paths: [String]) -> [SidebarTree.Row] {
+            ProjectFileTree.build(paths.map { .init(path: $0, row: .init(id: $0, icon: "doc", iconColor: .labelColor, title: ($0 as NSString).lastPathComponent)) })
+        }
+        let (window, outline, coordinator) = try await hostTree(SidebarTree(rows: rows(["a/one.tex", "b/two.tex", "main.tex"]), selectedID: "a/one.tex",
+                                                                            onSelect: { _ in }, accessibilityLabel: "Test tree"))
+        defer { window.orderOut(nil) }
+        coordinator.syncSelection(to: "b/one.tex")
+        coordinator.reload(rows(["b/one.tex", "b/two.tex", "main.tex"]))
+        coordinator.syncSelection(to: "b/one.tex")
+        XCTAssertGreaterThanOrEqual(outline.selectedRow, 0, "a row is selected")
+        XCTAssertEqual(outline.selectedRow, outline.row(forItem: coordinator.nodes["b/one.tex"]))
+    }
+
+    /// A file's row changes its id as the file opens, before the file is the active one.
+    func testARowKeepsTheSelectionWhenItsFileOpens() async throws {
+        func row(_ id: String) -> SidebarTree.Row { .init(id: id, icon: "doc", iconColor: .labelColor, title: id) }
+        let (window, outline, coordinator) = try await hostTree(SidebarTree(rows: ["a", "closed:b", "closed:c"].map(row), selectedID: "a",
+                                                                            onSelect: { _ in }, onBrowse: { _ in }, accessibilityLabel: "Test tree"))
+        defer { window.orderOut(nil) }
+        XCTAssertTrue(window.makeFirstResponder(outline))
+        outline.selectRowIndexes([1], byExtendingSelection: false)
+        coordinator.reload(["a", "b", "closed:c"].map(row))
+        for active in ["a", "b"] {
+            coordinator.syncSelection(to: active)
+            XCTAssertEqual(outline.selectedRow, 1)
+        }
+        outline.selectRowIndexes([2], byExtendingSelection: false)
+        coordinator.syncSelection(to: "a")
+        XCTAssertEqual(outline.selectedRow, 2, "an earlier file becoming active does not take the selection")
     }
 
     // MARK: hosted: SidebarTree's click and drop paths
@@ -474,7 +532,7 @@ final class ProjectFileTreeTests: XCTestCase {
         var found: NSOutlineView?
         try await waitFor("the tree is hosted") {
             found = Self.descendants(hostView).compactMap { $0 as? NSOutlineView }.first
-            return (found?.dataSource as? SidebarTree.Coordinator)?.nodes["folder:book"] != nil
+            return (found?.dataSource as? SidebarTree.Coordinator)?.nodes.isEmpty == false
         }
         let outline = try XCTUnwrap(found)
         return (window, outline, try XCTUnwrap(outline.dataSource as? SidebarTree.Coordinator))
@@ -736,7 +794,7 @@ final class ProjectFileTreeTests: XCTestCase {
 
 /// The parts of a drag `SidebarTree` reads: its source and its pasteboard.
 @MainActor
-private final class FakeDrag: NSObject, @preconcurrency NSDraggingInfo {
+final class FakeDrag: NSObject, @preconcurrency NSDraggingInfo {
     let source: AnyObject
     let pasteboard = NSPasteboard.withUniqueName()
 

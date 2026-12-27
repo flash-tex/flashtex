@@ -602,6 +602,19 @@ extension ShellModel {
     }
 }
 
+extension ProjectWindows {
+    /// macOS brings back no windows at launch; the app reopens the last
+    /// projects itself. After a crash or a force quit, macOS restores the
+    /// windows it saved, and SwiftUI then opens no project window: with Nearby
+    /// Companion open the app came back with that window alone. Marking the
+    /// windows not restorable is not enough, as the saved state is still there.
+    /// Called before the app launches. The key is the one behind Xcode's
+    /// "Launch application without state restoration".
+    static func ignoreSavedWindows(in defaults: UserDefaults = .standard) {
+        defaults.register(defaults: ["ApplePersistenceIgnoreState": true])
+    }
+}
+
 /// Tells `ProjectWindows` about the window's AppKit side: the `NSWindow`
 /// (to bring it forward), when it becomes key, and when it closes.
 struct ProjectWindowAccessor: NSViewRepresentable {
