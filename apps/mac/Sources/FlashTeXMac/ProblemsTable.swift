@@ -217,7 +217,7 @@ final class ProblemsTableView: NSTableView {
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
-        case 36, 76: onReturn?() // Return, keypad Enter
+        case 36, 76: HeldKey.ignoreRepeats(of: event); onReturn?() // Return, keypad Enter
         case 53: onEscape?()
         default: super.keyDown(with: event)
         }

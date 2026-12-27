@@ -23,8 +23,13 @@ const INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
 \end
 "#;
 
-fn run_dir() -> PathBuf {
-    let d = std::env::temp_dir().join(format!("flashtex-xetex-outdl-{}", std::process::id()));
+/// An empty folder for one test. The tests of this file run at the same time
+/// in one process, so each passes its own `name`.
+fn run_dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!(
+        "flashtex-xetex-outdl-{name}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -32,7 +37,7 @@ fn run_dir() -> PathBuf {
 
 #[test]
 fn pdf_mode_writes_the_display_list_of_a_page() {
-    let dir = run_dir();
+    let dir = run_dir("page");
     let font =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/mac/Fonts/lmmono10-regular.otf");
     std::fs::copy(&font, dir.join("lmmono10-regular.otf")).unwrap();
@@ -153,9 +158,7 @@ fn pdf_mode_writes_the_display_list_of_a_page() {
 #[test]
 fn pdf_mode_sends_the_borders_of_links() {
     use flashtex_display_list::page::LinkBorder;
-    let dir = run_dir().with_extension("borders");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = run_dir("borders");
     let font =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/mac/Fonts/lmmono10-regular.otf");
     std::fs::copy(&font, dir.join("lmmono10-regular.otf")).unwrap();
@@ -227,9 +230,7 @@ fn pdf_mode_sends_the_borders_of_links() {
 /// different from such a run.
 #[test]
 fn a_form_used_before_it_is_made_is_sent_again_once_made() {
-    let dir = std::env::temp_dir().join(format!("flashtex-xetex-outdl-res-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = run_dir("form");
     std::fs::write(
         dir.join("t.tex"),
         r#"\catcode`\{=1 \catcode`\}=2
