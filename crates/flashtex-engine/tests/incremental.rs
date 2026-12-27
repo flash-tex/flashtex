@@ -14134,7 +14134,8 @@ fn attending_before_a_barrier_changes_nothing() {
         ("none", ""),
         ("time", "Time \\the\\pdfelapsedtime.\n\n"),
         ("clock", "\\ifnum\\pdfelapsedtime<0 Never.\\fi\n\n"),
-        ("command", "\\immediate\\write18{kpsewhich article.cls}\n\n"),
+        // (one that prints nothing: the host's answers are on its output too)
+        ("command", "\\immediate\\write18{kpsewhich no-such-file.xyz}\n\n"),
     ] {
         let doc = text(late, 0);
         let (mut h, dir) = host(&format!("attend-barrier-{kind}"), &doc);
