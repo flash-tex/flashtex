@@ -3965,7 +3965,13 @@ impl Globals {
             return None;
         }
         FULL_NAME_OF_FILE.with(|f| *f.borrow_mut() = Some(s.clone()));
-        record_file("INPUT", cmd);
+        if crate::shellmemo::asked_variable(cmd.as_bytes()).is_some() {
+            // (its inputs are known: `ExternalEffect::inputs`; noted as a
+            // file, which none of that name is, it changed at every check)
+            recorder_line("INPUT", cmd);
+        } else {
+            record_file("INPUT", cmd);
+        }
         let mut child = run_popen(cmd, true)?;
         f.input = Some(TextIn::Pipe(BufReader::new(child.stdout.take()?)));
         // (waited for when the file is closed, as texmfmp.c's `pclose`:
@@ -6298,6 +6304,19 @@ pub fn settle_missfont() {
 /// Number of external effects (`\write18`, pipes, mktex) so far.
 pub fn external_effects_len() -> usize {
     EXTERNAL_EFFECTS.lock().unwrap().len()
+}
+
+/// The commands and clock reads among the first `effects` external effects
+/// that a state after them cannot be kept across: all but a question for a
+/// texmf.cnf variable (`shellmemo::asked_variable`), which a restore checks
+/// ([`stale_command_before`]). One the list no longer holds is `external`.
+pub fn barriers_before(effects: usize) -> Vec<String> {
+    let fx = EXTERNAL_EFFECTS.lock().unwrap();
+    (0..effects)
+        .map(|i| fx.get(i))
+        .filter(|e| e.is_none_or(|e| crate::shellmemo::asked_variable(&e.command).is_none()))
+        .map(|e| e.map_or("external", |e| e.kind).to_string())
+        .collect()
 }
 
 /// Forget the external effects after the first `n` (restoring).

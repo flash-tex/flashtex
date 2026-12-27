@@ -10885,7 +10885,7 @@ impl Session {
             }
             let mut rec = g.record_of(id)?;
             // an external command before it: S₀'s key's barriers
-            if rec.effects_len > 0 {
+            if !system::barriers_before(rec.effects_len).is_empty() {
                 continue;
             }
             // PREAMBLE-MIDLINE: a checkpoint in the middle of the main

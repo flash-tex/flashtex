@@ -126,7 +126,7 @@ pub fn kept(cmd: &[u8]) -> bool {
 /// `max_print_line` in, so every tufte-latex document does). It reads the
 /// environment and texmf.cnf, which the engine reads once per process, and
 /// writes nothing.
-fn asked_variable(cmd: &[u8]) -> Option<&str> {
+pub fn asked_variable(cmd: &[u8]) -> Option<&str> {
     let arg = cmd.strip_prefix(b"kpsewhich ")?;
     let arg = match arg {
         [b'\'', inner @ .., b'\''] => inner,
@@ -143,8 +143,8 @@ fn asked_variable(cmd: &[u8]) -> Option<&str> {
 
 /// What a kept command line reads that the run does not write before it, as
 /// it is now (`None`: not a kept command, or some of it cannot be known).
-/// For kpsewhich's [`asked_variable`], the environment and the variable's
-/// value. For `latexminted`: its state ([`State`]) without the `*.minted` files,
+/// For kpsewhich's [`asked_variable`], where it finds texmf.cnf and the
+/// variable's value. For `latexminted`: its state ([`State`]) without the `*.minted` files,
 /// but for `config`'s data file where `own` (the run opened it for output
 /// before the command) does not take it. The others are not read: `config`
 /// removes them, and `cleanconfig` and `cleantemp` only remove. A restore
@@ -152,10 +152,15 @@ fn asked_variable(cmd: &[u8]) -> Option<&str> {
 /// (`system::stale_command_before`).
 pub fn inputs_key(cmd: &[u8], own: &dyn Fn(&Path) -> bool) -> Option<[u64; 2]> {
     if let Some(name) = asked_variable(cmd) {
-        let mut env: Vec<_> = std::env::vars_os().collect();
-        env.sort();
-        let all = format!("{env:?} {name} {:?}", crate::system::texmf_var(name));
-        return Some(crate::persist::hash128(all.as_bytes()));
+        let env = |n: &str| std::env::var_os(n);
+        let all = [
+            env("PATH"),
+            env("TEXMFCNF"),
+            env(name),
+            env(&format!("{name}_kpsewhich")),
+            crate::system::texmf_var(name).map(Into::into),
+        ];
+        return Some(crate::persist::hash128(format!("{all:?}").as_bytes()));
     }
     #[cfg(unix)]
     {
