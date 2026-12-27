@@ -227,6 +227,10 @@ struct Keep {
     /// the file again every time (open, seek, read, close; lane
     /// T7-HEADROOM).
     file: Option<File>,
+    /// The same descriptor again, for the stream the restore reopens on the
+    /// file (`reopen_out`, which takes it: one stream's position is not
+    /// another's; `file` is read at given offsets only).
+    writer: Option<File>,
 }
 
 impl Keep {
@@ -347,6 +351,7 @@ pub fn keep_tail(path: &str, base: u64) -> Result<(), String> {
                     old_len,
                     saved: Vec::new(),
                     end,
+                    writer: if cfg!(unix) { f.try_clone().ok() } else { None },
                     file: Some(f),
                 }),
             },
@@ -444,28 +449,70 @@ fn after_write(path: &str, end: u64) {
 
 /// Cut `path` to its logical end, keeping the old bytes a pending restore
 /// needs first; the file's length is its logical one from then on (while
-/// a restore is pending, its kept tail is all in memory).
+/// a restore is pending, its kept tail is all in memory). Only ever a cut:
+/// a file shorter than that is not what the length was recorded of, and
+/// lengthened it would end in NULs.
 pub fn cut_to_logical(path: &str) {
     let k = out_key(path);
     let Some(len) = logical_len(path) else {
         return;
     };
     save_kept(path);
-    let cut = std::fs::OpenOptions::new()
-        .write(true)
-        .open(path)
-        .and_then(|f| f.set_len(len));
-    file_trace(|| format!("cut_to_logical {path} {len}: {cut:?}"));
-    stamp_output(path);
+    let disk = disk_len(path);
+    if disk.is_some_and(|d| d > len) {
+        let cut = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|f| f.set_len(len));
+        file_trace(|| format!("cut_to_logical {path} {len}: {cut:?}"));
+        stamp_output(path);
+    } else {
+        file_trace(|| format!("cut_to_logical {path} {len}: not cut, disk {disk:?}"));
+    }
+    own_length(&k);
+}
+
+/// The file of `out_key` `k` ends where it is meant to: its own length is
+/// its logical one.
+fn own_length(k: &str) {
     LOGICAL.with(|m| {
         let mut m = m.borrow_mut();
-        if let Some(l) = m.get_mut(&k) {
+        if let Some(l) = m.get_mut(k) {
             l.len = None;
             if l.keep.is_none() {
-                m.remove(&k);
+                m.remove(k);
             }
         }
     });
+}
+
+/// Write output file `path` whole, as the engine's own: what an earlier run
+/// read or left there, put back before a run that reads it. The logical end
+/// a stopped run left for it is not this content's: cut to that at its next
+/// read ([`record_file_as`]), a shorter file was filled up with NULs (a
+/// `.out` that then stopped every later compile) and a longer one lost its
+/// last lines.
+pub fn write_whole(path: &str, data: &[u8]) -> Result<(), String> {
+    save_kept(path);
+    std::fs::write(path, data).map_err(|e| format!("{path}: {e}"))?;
+    own_length(&out_key(path));
+    stamp_output(path);
+    Ok(())
+}
+
+/// Remove output file `path`, put back as an earlier run found it: missing.
+/// The logical end recorded for it goes too: the next file of that name (a
+/// tool's, a command's) is not the one it was recorded of.
+pub fn remove_whole(path: &str) -> Result<(), String> {
+    save_kept(path);
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("{path}: {e}"));
+        }
+        _ => {}
+    }
+    own_length(&out_key(path));
+    Ok(())
 }
 
 /// `path`'s bytes up to its logical end (all of them for a file whose
@@ -2813,9 +2860,14 @@ fn record_file(prefix: &str, name: &str) {
 /// for `\input sub`, `INPUT ./sub.tex` for `\input ./sub`).
 fn record_file_as(prefix: &str, path: &str, listed: &str) {
     if prefix == "INPUT" {
-        // a file the run wrote, read back: as a cut would have left it
+        // a file the run wrote, read back: as a cut would have left it (one
+        // a tool or another program has written since is read as it is)
         if logical_len(path).is_some() {
-            cut_to_logical(path);
+            if outside_change(path).is_some() {
+                own_length(&out_key(path));
+            } else {
+                cut_to_logical(path);
+            }
         }
         note_file(path);
     } else {
@@ -5583,6 +5635,12 @@ pub fn set_keep_removed(on: bool) {
 /// and inode, the stamp `outside_change` compares.
 pub fn remove_output(path: &str) {
     let k = out_key(path);
+    // (a stream reopened on it opens what has its name then)
+    LOGICAL.with(|m| {
+        if let Some(l) = m.borrow_mut().get_mut(&k).and_then(|l| l.keep.as_mut()) {
+            l.writer = None;
+        }
+    });
     let ours = KEEP_REMOVED.with(|k| k.get())
         && STAMPS.with(|m| m.borrow().contains_key(&k))
         && !FOREIGN.with(|f| f.borrow().contains(&k));
@@ -6046,15 +6104,7 @@ fn before_truncate(path: &str) {
     // the truncation cuts the kept tail's old bytes off: keep them first
     save_kept(path);
     // (the file is the new stream's own from here on)
-    LOGICAL.with(|m| {
-        let mut m = m.borrow_mut();
-        if let Some(l) = m.get_mut(&k) {
-            l.len = None;
-            if l.keep.is_none() {
-                m.remove(&k);
-            }
-        }
-    });
+    own_length(&k);
 }
 
 /// How a resident run ends: the exit status `final_end` would have given
@@ -7894,6 +7944,24 @@ fn reopen_out(path: &str, len: u64, at: u64) -> Result<Tracked, String> {
             disk_len(path)
         )
     });
+    // (the restore has just checked the file and kept its tail from `len`
+    // on, `keep_tail`: its descriptor, with nothing asked or opened again)
+    let kept = LOGICAL.with(|m| {
+        let mut m = m.borrow_mut();
+        let l = m.get_mut(&out_key(path))?;
+        let k = l
+            .keep
+            .as_mut()
+            .filter(|k| l.len == Some(len) && k.base == len)?;
+        k.writer.take()
+    });
+    if let Some(mut f) = kept.filter(|_| at <= len) {
+        f.seek(std::io::SeekFrom::Start(at))
+            .map_err(|e| format!("{path}: {e}"))?;
+        let mut t = Tracked::new(f, path);
+        t.logical = true;
+        return Ok(t);
+    }
     // Never extend: the first `len` bytes must still be what the run
     // wrote (a file cut shorter since -- a failed run removes its PDF --
     // would come back zero-filled, issue #1294).
@@ -8591,6 +8659,39 @@ mod output_subdir_tests {
         ] {
             assert_eq!(output_subdir("/o", name), None, "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod reopen_tests {
+    use super::*;
+    use std::io::Seek;
+
+    /// Two streams a restore reopens on one file whose tail it kept: each
+    /// writes from its own place (only one takes `keep_tail`'s descriptor),
+    /// and an abandon has the old bytes back.
+    #[test]
+    fn streams_reopened_on_a_kept_file_keep_their_own_places() {
+        let d = std::env::temp_dir().join(format!("flashtex-reopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("a.aux").to_string_lossy().into_owned();
+        std::fs::write(&p, b"0123456789").unwrap();
+        stamp_output(&p);
+        keep_tail(&p, 4).unwrap();
+        let mut a = reopen_out(&p, 4, 4).unwrap();
+        let mut b = reopen_out(&p, 4, 1).unwrap();
+        a.write_all(b"ab").unwrap();
+        b.write_all(b"X").unwrap();
+        a.write_all(b"c").unwrap();
+        assert_eq!(a.stream_position().unwrap(), 7);
+        assert_eq!(b.stream_position().unwrap(), 2);
+        assert_eq!(&read_logical(&p).unwrap(), b"0X23abc");
+        assert_eq!(kept_tail(&p, 4, 0).unwrap(), b"456789");
+        assert!(put_back_kept(&p, 4).unwrap());
+        assert_eq!(std::fs::read(&p).unwrap(), b"0X23456789");
+        assert!(reopen_out(&p, 11, 11).is_err(), "a file is never extended");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
 

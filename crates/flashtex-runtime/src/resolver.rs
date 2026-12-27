@@ -903,6 +903,9 @@ mod kpse {
         /// expanded their search paths to on disk (`refresh_disk_dirs`), as
         /// of the last check.
         disk: (std::collections::BTreeSet<c_int>, Vec<DiskDir>),
+        /// What the last check that found every one of them unchanged had
+        /// asked (`fswatch::Asked`), and for how many formats.
+        disk_asked: Option<(crate::fswatch::Asked, usize)>,
         /// Per format looked up, the set of directories kpathsea has
         /// expanded its search path to on disk (`flashtex_kpse_disk_dirs`),
         /// as it is until kpathsea forgets its expansions
@@ -1438,6 +1441,7 @@ mod kpse {
                 what,
                 memo: Memo::default(),
                 disk: Default::default(),
+                disk_asked: None,
                 searched: HashMap::new(),
             }
         }
@@ -2081,8 +2085,18 @@ mod kpse {
         fn refresh_disk_dirs(&mut self) {
             use crate::statsig::StatSig;
             self.memo.last = None;
+            // (the same formats, whose expansions kpathsea keeps until it is
+            // told to forget them, below)
+            let formats = self.disk.0.len();
+            if let Some((a, n)) = &self.disk_asked {
+                if *n == formats && a.holds() {
+                    return;
+                }
+            }
             // (signatures taken before anything below lists or walks)
+            let recording = crate::fswatch::record();
             let now = self.disk_dirs_now();
+            let asked = recording.finish().filter(|a| !a.racy);
             let old = std::mem::take(&mut self.disk.1);
             // A racy signature (taken within its directory's time-stamp
             // tick) equals nothing, so a racy directory is listed instead:
@@ -2096,9 +2110,11 @@ mod kpse {
                 eprintln!("[memo] directories {} -> {}", old.len(), now.len());
             }
             let mut next = Vec::with_capacity(now.len());
+            let mut as_kept = true;
             if !changed {
                 for (i, (dir, sig)) in now.iter().cloned().enumerate() {
                     let Some(o) = old.get(i) else {
+                        as_kept = false;
                         // The first check: kpathsea walked these before
                         // their signatures were taken, so no listing is
                         // trusted for them (one taken now could already
@@ -2118,6 +2134,7 @@ mod kpse {
                         // was listed after; or still not there)
                         Some(o.subdirs.clone())
                     } else if sig.is_some() && o.subdirs.is_some() {
+                        as_kept = false;
                         let l = subdirs(&dir);
                         (l.is_some() && l == o.subdirs).then_some(l)
                     } else {
@@ -2174,6 +2191,7 @@ mod kpse {
                     .collect();
             }
             self.disk.1 = next;
+            self.disk_asked = asked.filter(|_| as_kept && !changed).map(|a| (a, formats));
         }
         fn memo_off(&mut self) {
             self.memo = Memo {

@@ -325,6 +325,10 @@ pub struct Options {
     /// keeps (`Obs::take_held_segment`; FLASHTEX_SEGMENT_HOLD=0 takes them
     /// all).
     pub segment_hold: bool,
+    /// A key typed at a place being prepared waits for that always, or never
+    /// (FLASHTEX_ATTEND_WAITS=1 or 0, for tests), not where it gains by it
+    /// (`Session::attend_for`).
+    pub attend_waits: Option<bool>,
     /// Test convergence after each page of an incremental run.
     pub converge: bool,
     /// Print what differs at each convergence test to stderr.
@@ -367,6 +371,7 @@ impl Default for Options {
                 Err(_) => Some(DEFAULT_PREAMBLE_LINE_S),
             },
             segment_hold: std::env::var("FLASHTEX_SEGMENT_HOLD").map_or(true, |v| v != "0"),
+            attend_waits: (std::env::var("FLASHTEX_ATTEND_WAITS").ok()).map(|v| v != "0"),
             converge: true,
             debug: std::env::var_os("FLASHTEX_INCR_DEBUG").is_some(),
             relabel: std::env::var_os("FLASHTEX_NO_RELABEL").is_none(),
@@ -1057,7 +1062,7 @@ pub type KeptPages = Box<dyn FnMut(usize, [u64; 2], &mut Globals) -> bool>;
 /// A heartbeat: (pass, pages the run shipped, the engine's state to read
 /// the file it is in from), at every page and segment checkpoint (the
 /// host's `progress-v1`, spec §6.8). It never stops a run and only reads.
-pub type Progress = std::rc::Rc<dyn Fn(usize, usize, &Globals)>;
+pub type Progress = std::rc::Rc<dyn Fn(usize, usize, &mut Globals)>;
 
 /// A convergence test stopped by newer work (`Obs::test`).
 const PREEMPTED: &str = "preempted during the test";
@@ -1104,30 +1109,7 @@ impl Obs {
     /// keystroke, MEM-FOOTPRINT). A level reading an edited file at or
     /// before the edit's first byte says so.
     fn before_the_edit(&self, g: &mut Globals) -> bool {
-        let mut before = false;
-        for j in 1..=g.in_open.max(0) {
-            let Some(path) = crate::lineshift::level_file(g, j).map(str::to_string) else {
-                continue;
-            };
-            let Some(at) = self
-                .edits
-                .iter()
-                .filter(|e| e.path == path)
-                .map(|e| e.prefix)
-                .min()
-            else {
-                continue;
-            };
-            match g
-                .input_file
-                .get_mut(j as usize - 1)
-                .and_then(|f| f.read_offset())
-            {
-                Some(off) if off <= at => before = true,
-                _ => return false,
-            }
-        }
-        before
+        reads_before(g, &self.edits)
     }
 
     /// Retention in the middle of a run (a long run would otherwise hold
@@ -4148,15 +4130,35 @@ fn is_scratch(j: &ReadLog, path: &str) -> bool {
             .any(|p| undotted(p) == name && j.scratch(p))
 }
 
+/// The last bytes of a few paths, to pass over most of a book's thousands of
+/// reads (fonts, chapters) without hashing them: `undotted` and
+/// `system::out_key` change only what is before a path's last byte.
+struct LastBytes([bool; 256]);
+
+impl LastBytes {
+    fn of<'a>(paths: impl Iterator<Item = &'a String>) -> LastBytes {
+        let mut t = [false; 256];
+        for b in paths.filter_map(|p| p.as_bytes().last()) {
+            t[*b as usize] = true;
+        }
+        LastBytes(t)
+    }
+
+    fn may_have(&self, path: &str) -> bool {
+        path.as_bytes().last().is_none_or(|b| self.0[*b as usize])
+    }
+}
+
 /// The files a run read and has opened for output since (the `.aux` it
 /// reads at `\begin{document}` and rewrites): an unfinished run's version
 /// of them is its own partial output.
 fn own_outputs(j: &ReadLog) -> Vec<String> {
     let outs: std::collections::HashSet<&str> = j.outputs.iter().map(|p| undotted(p)).collect();
+    let ends = LastBytes::of(j.outputs.iter());
     let mut v: Vec<String> = j
         .files
         .iter()
-        .filter(|f| !f.written_before && outs.contains(undotted(&f.path)))
+        .filter(|f| !f.written_before && ends.may_have(&f.path) && outs.contains(undotted(&f.path)))
         .map(|f| f.path.clone())
         .collect();
     v.sort();
@@ -4452,16 +4454,11 @@ fn put_back<'a>(bs: impl Iterator<Item = &'a Baseline>) -> Result<(), String> {
         }
         let Some(bytes) = &b.bytes else {
             system::file_trace(|| format!("put back {}: removed", b.path));
-            match std::fs::remove_file(&b.path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(format!("{}: {e}", b.path));
-                }
-                _ => continue,
-            }
+            system::remove_whole(&b.path)?;
+            continue;
         };
         system::file_trace(|| format!("put back {} ({} bytes)", b.path, bytes.len()));
-        std::fs::write(&b.path, bytes.as_slice()).map_err(|e| format!("{}: {e}", b.path))?;
-        system::stamp_output(&b.path);
+        system::write_whole(&b.path, bytes)?;
     }
     Ok(())
 }
@@ -5367,6 +5364,30 @@ fn position_only(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
     }
 }
 
+/// The run reads a file of `edits`, and at or before the first byte of each
+/// in the files it reads ([`Obs::before_the_edit`]).
+fn reads_before(g: &mut Globals, edits: &[Edit]) -> bool {
+    let mut before = false;
+    for j in 1..=g.in_open.max(0) {
+        let Some(path) = crate::lineshift::level_file(g, j).map(str::to_string) else {
+            continue;
+        };
+        let its = edits.iter().filter(|e| e.path == path);
+        let Some(at) = its.map(|e| e.prefix).min() else {
+            continue;
+        };
+        match g
+            .input_file
+            .get_mut(j as usize - 1)
+            .and_then(|f| f.read_offset())
+        {
+            Some(off) if off <= at => before = true,
+            _ => return false,
+        }
+    }
+    before
+}
+
 impl Observer for Obs {
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
         self
@@ -5981,13 +6002,31 @@ fn truncate_journal(
     out.dirs = j
         .dirs
         .iter()
-        .map(|(d, _)| {
-            let s = checked.iter().find(|(x, _)| x == d).map(|(_, s)| *s);
-            (d.clone(), s.unwrap_or_default())
+        .enumerate()
+        .map(|(i, (d, _))| {
+            // (the check went through the same list: mostly the same place)
+            let at = checked.get(i).filter(|(x, _)| x == d);
+            let s = at.or_else(|| checked.iter().find(|(x, _)| x == d));
+            (d.clone(), s.map(|(_, s)| *s).unwrap_or_default())
         })
         .collect();
     out
 }
+
+/// The last look at every file the journal lists (`Session::changes`), for
+/// the next one to ask only about what changed since (`fswatch::Asked`).
+struct FilesAsked {
+    asked: crate::fswatch::Asked,
+    /// The files it was about, less those S₀'s key covered (`key_cover`).
+    files: std::sync::Arc<Vec<std::sync::Arc<system::FileRead>>>,
+    cover: (usize, Vec<String>),
+    /// Those not as the journal had them, by index: asked about every time.
+    stale: Vec<usize>,
+}
+
+/// So many files newer than the last look at them all (`FilesAsked`) ask
+/// for another.
+const FILES_ASKED_NEW: usize = 512;
 
 /// One document's resident engine with L2-L4.
 pub struct Session {
@@ -6165,6 +6204,12 @@ pub struct Session {
     /// restart point it need not prepare again.
     attend_to: Option<usize>,
     attended: Option<CheckpointId>,
+    /// Whether newer work waits, while one of its runs goes on.
+    attend_newer: Option<std::rc::Rc<dyn Fn() -> bool>>,
+    /// One of its runs went past the pages it was for (`Session::attend_for`).
+    attend_ran_on: bool,
+    /// Its last run read the caret's line on the last page it was for.
+    attend_read_last: bool,
     /// The pages before the first one an abandoned run shipped, while
     /// `reemit_pages` is set: a READ-REVALIDATE jump to there or earlier
     /// ships them all again, one past it would leave some.
@@ -6211,6 +6256,9 @@ pub struct Session {
     /// the check that started the current pass (`dirs_checked`, which
     /// `truncate_journal` gives the run's journal).
     dirs_seen: Vec<(String, StatSig)>,
+    /// What taking `dirs_seen` asked, where `lookup_dirs` were as recorded.
+    dirs_asked: Option<crate::fswatch::Asked>,
+    files_asked: Option<FilesAsked>,
     dirs_checked: Vec<(String, StatSig)>,
     /// What S₀'s key covers of the journal: the files read before S₀,
     /// less the input files open there.
@@ -6428,6 +6476,9 @@ impl Session {
             reemit_pages: 0,
             attend_to: None,
             attended: None,
+            attend_newer: None,
+            attend_ran_on: false,
+            attend_read_last: false,
             reemit_after: 0,
             reemit_waits: (0, 0),
             anchor_saved: None,
@@ -6439,6 +6490,8 @@ impl Session {
             changed_lookup_last: None,
             line_shifts: vec![],
             dirs_seen: vec![],
+            dirs_asked: None,
+            files_asked: None,
             dirs_checked: vec![],
             key_cover: (0, vec![]),
             baseline: vec![],
@@ -8364,6 +8417,28 @@ impl Session {
                 created_carry,
             );
         }
+    }
+
+    /// The host ends with a run stopped: the output files it had begun to
+    /// rewrite hold again what the complete run before it left. That run
+    /// comes back (`abandon_paused`), or, where it is not in memory (a pass
+    /// from S₀), what those files held was kept for a settle
+    /// (`system::guard_every_output`). `false`: neither.
+    pub fn give_back(&mut self) -> Result<bool, String> {
+        if self.paused.is_none() {
+            return Ok(false);
+        }
+        if self.can_abandon() {
+            return self.abandon_paused(false).map(|_| true);
+        }
+        let Some(before) = system::guard_every_output(false) else {
+            return Ok(false);
+        };
+        let files: Vec<Baseline> = before
+            .into_iter()
+            .map(|(path, bytes)| Baseline { path, at: 0, bytes })
+            .collect();
+        put_back(files.iter()).map(|()| true)
     }
 
     /// Whether `abandon_paused` can bring the complete run back (else it
@@ -10543,14 +10618,32 @@ impl Session {
         // (A file the run writes and reads back over and over is looked at
         // once: within the racy window each look is a `stat`.)
         let mut written: HashMap<&str, Option<StatSig>> = HashMap::new();
+        let cover = (key_files, key_open);
+        let held = self
+            .files_asked
+            .take()
+            .filter(|h| h.cover == cover && h.asked.holds());
+        let recording = held.is_none().then(crate::fswatch::record);
+        let (key_files, key_open) = &cover;
+        let mut asks = 0;
         let stale: Vec<usize> = j
             .files
             .iter()
             .enumerate()
             // S₀'s key checked the files read before it, except those still
             // open there (only their prefix is keyed).
-            .filter(|(i, f)| *i >= key_files || key_open.contains(&f.path))
-            .filter(|(_, f)| {
+            .filter(|(i, f)| i >= key_files || key_open.contains(&f.path))
+            .filter(|(i, f)| {
+                let as_it_was = held.as_ref().is_some_and(|h| {
+                    h.files
+                        .get(*i)
+                        .is_some_and(|g| std::sync::Arc::ptr_eq(g, f))
+                        && h.stale.binary_search(i).is_err()
+                });
+                if as_it_was {
+                    return false;
+                }
+                asks += 1;
                 let sig = || crate::fswatch::sig(&f.path);
                 let now = match f.written_before {
                     true => *written.entry(f.path.as_str()).or_insert_with(sig),
@@ -10560,6 +10653,15 @@ impl Session {
             })
             .map(|(i, _)| i)
             .collect();
+        self.files_asked = match recording {
+            Some(r) => r.finish().map(|asked| FilesAsked {
+                asked,
+                files: j.files.clone(),
+                cover,
+                stale: stale.clone(),
+            }),
+            None => held.filter(|_| asks < FILES_ASKED_NEW),
+        };
         let mut own: HashMap<String, bool> = HashMap::new();
         for &i in &stale {
             let p = &j.files[i].path;
@@ -10674,16 +10776,36 @@ impl Session {
         let mut bad = None;
         let mut bad_last = None;
         // (before the lookups below: an answer is never older than these)
-        let seen: Vec<(String, StatSig)> = j
-            .dirs
-            .iter()
-            .map(|(d, _)| (d.clone(), system::dep_sig(d).unwrap_or_default()))
-            .collect();
-        let dirs_same = !self.lookup_dirs.is_empty()
-            && self
-                .lookup_dirs
+        // (what `dirs_seen` holds, where nothing it was taken from changed
+        // since and it is still about these directories)
+        let same_dirs = |seen: &[(String, StatSig)]| {
+            seen.len() == j.dirs.len()
+                && seen.iter().zip(&j.dirs).all(|(s, d)| s.0 == d.0)
+                && self.lookup_dirs.len() <= seen.len()
+                && self.lookup_dirs.iter().zip(seen).all(|(l, s)| l == s)
+        };
+        let dirs_held = self
+            .dirs_asked
+            .take()
+            .filter(|a| same_dirs(&self.dirs_seen) && a.holds());
+        let (seen, dirs_same) = if dirs_held.is_some() {
+            self.dirs_asked = dirs_held;
+            (std::mem::take(&mut self.dirs_seen), true)
+        } else {
+            let recording = crate::fswatch::record();
+            let seen: Vec<(String, StatSig)> = j
+                .dirs
                 .iter()
-                .all(|(d, s)| system::dep_sig(d).as_ref() == Some(s));
+                .map(|(d, _)| (d.clone(), system::dep_sig(d).unwrap_or_default()))
+                .collect();
+            let same = !self.lookup_dirs.is_empty()
+                && self
+                    .lookup_dirs
+                    .iter()
+                    .all(|(d, s)| system::dep_sig(d).as_ref() == Some(s));
+            self.dirs_asked = recording.finish().filter(|a| same && !a.racy);
+            (seen, same)
+        };
         if !dirs_same && std::env::var_os("FLASHTEX_FSWATCH_DEBUG").is_some() {
             for (d, s) in &self.lookup_dirs {
                 let n = system::dep_sig(d);
@@ -10808,7 +10930,8 @@ impl Session {
             .iter()
             .map(|o| (system::out_key(o), false))
             .collect();
-        for f in j.files.iter() {
+        let ends = LastBytes::of(j.outputs[..n].iter());
+        for f in j.files.iter().filter(|f| ends.may_have(&f.path)) {
             if let Some(r) = read.get_mut(&*system::out_key_of(&f.path)) {
                 *r = true;
             }
@@ -11689,8 +11812,7 @@ impl Session {
                     .find(|f| f.path == *p)
                     .and_then(|f| f.content.clone())
                 {
-                    std::fs::write(p, c.as_slice()).map_err(|e| format!("{p}: {e}"))?;
-                    system::stamp_output(p);
+                    system::write_whole(p, &c)?;
                 }
             }
         }
@@ -11702,15 +11824,9 @@ impl Session {
             }
             match c {
                 Some(c) => {
-                    std::fs::write(&p, c.as_slice()).map_err(|e| format!("{p}: {e}"))?;
-                    system::stamp_output(&p);
+                    system::write_whole(&p, &c)?;
                 }
-                None => match std::fs::remove_file(&p) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(format!("{p}: {e}"));
-                    }
-                    _ => {}
-                },
+                None => system::remove_whole(&p)?,
             }
         }
         self.s0 = None;
@@ -12033,16 +12149,10 @@ impl Session {
                 // (a file the run it stands for found missing, `base_force`,
                 // `created_before`)
                 system::file_trace(|| format!("fixed {p}: removed"));
-                match std::fs::remove_file(p) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(format!("{p}: {e}"));
-                    }
-                    _ => continue,
-                }
+                system::remove_whole(p)?;
+                continue;
             };
-            std::fs::write(p, c.as_slice()).map_err(|e| format!("{p}: {e}"))?;
-            // (the run's own output again, not another program's)
-            system::stamp_output(p);
+            system::write_whole(p, c)?;
         }
         if let Some(rs) = self.reloc.get(&r) {
             rs.apply(g);
@@ -13704,7 +13814,7 @@ impl Session {
         let budget = self.opts.budget.saturating_sub(crate::fmtimage::bytes());
         let (dense, far) = (self.opts.dense, self.opts.far);
         // (`attend`: newer work comes first; the compile it is does this)
-        let newer = self.attend_to.and(self.preempt.clone());
+        let newer = self.attend_newer.clone();
         let Some(g) = self.g.as_mut() else { return };
         // (`crate::midline`: the checkpoints a refill left holding the old line)
         let stale = std::mem::take(&mut self.stale_midline);
@@ -13734,7 +13844,7 @@ impl Session {
             &keep,
             &pages,
             &self.ck_pages,
-            &mut || newer.as_ref().is_some_and(|p| p(1, 0)),
+            &mut || newer.as_ref().is_some_and(|p| p()),
         );
         let ids: std::collections::HashSet<CheckpointId> = g.checkpoints().into_iter().collect();
         self.ck_pages.retain(|k, _| ids.contains(k));

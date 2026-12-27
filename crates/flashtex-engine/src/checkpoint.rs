@@ -449,6 +449,9 @@ enum TailBytes {
     Absent,
 }
 
+/// A file up to so long is read whole for its tail, a longer one cloned.
+const TAIL_READ: u64 = 256 << 10;
+
 impl TailBytes {
     fn take(path: &str, from: u64) -> Result<TailBytes, String> {
         system::file_trace(|| format!("tail {path} from {from} disk {:?}", system::disk_len(path)));
@@ -467,7 +470,10 @@ impl TailBytes {
             b.truncate(len.saturating_sub(from) as usize);
             return Ok(TailBytes::Read(b, path.to_string()));
         }
-        if system::clone_file(path, &dst) {
+        // (a small file is read: a clone is made and removed in the time of
+        // several such reads)
+        let small = system::disk_len(path).is_some_and(|n| n <= TAIL_READ);
+        if !small && system::clone_file(path, &dst) {
             return Ok(TailBytes::Clone(dst));
         }
         Ok(TailBytes::Read(
@@ -1124,7 +1130,8 @@ impl Globals {
     }
 
     /// Read the scalar globals back from the scalar region.
-    pub fn fill_scalars(&mut self) {
+    /// `now` says which state it is.
+    pub fn fill_scalars(&mut self, now: crate::boxmemo::Now) {
         // (the state's: under a lazy reattach, the old run's, `arena::Lazy`)
         let img = self.arena.read_state(0, SCALAR_BYTES);
         let mut f = Fill { src: &img, pos: 0 };
@@ -1134,7 +1141,7 @@ impl Globals {
         // as the restored state's `\batchmode` (or other mode) left it.
         crate::system::set_mktex_discard(self.kpse_make_tex_discard_errors);
         // A BOX-MEMO recording cannot span a restore (BOX-MEMO.md §6).
-        crate::boxmemo::after_restore(self);
+        crate::boxmemo::after_restore(self, now);
     }
 
     /// The whole engine state as bytes (scalars spilled first): what "bit
@@ -1495,7 +1502,7 @@ impl Globals {
         }
         self.drop_pending();
         self.arena.restore_discard(id)?;
-        self.fill_scalars();
+        self.fill_scalars(crate::boxmemo::Now::At(id));
         let keep: std::collections::HashSet<CheckpointId> =
             self.arena.checkpoint_ids().iter().copied().collect();
         self.layer().records.retain(|(i, _)| keep.contains(i));
@@ -1648,7 +1655,7 @@ impl Globals {
         self.spill_scalars();
         let t_pre = t0.elapsed();
         let branch = self.arena.restore_branch(id)?;
-        self.fill_scalars();
+        self.fill_scalars(crate::boxmemo::Now::At(id));
         let t_branch = t0.elapsed();
         let detached_ids: std::collections::HashSet<CheckpointId> =
             branch.ids()[1..].iter().copied().collect();
@@ -1827,7 +1834,7 @@ impl Globals {
             self.arena.reattach(branch)?;
         }
         let t_branch = t0.elapsed();
-        self.fill_scalars();
+        self.fill_scalars(crate::boxmemo::Now::OldRun);
         let keep: std::collections::HashSet<CheckpointId> =
             self.arena.checkpoint_ids().iter().copied().collect();
         {
@@ -2272,7 +2279,7 @@ impl Globals {
         }
         self.arena.checkpoint();
         self.arena.converge(branch, id)?;
-        self.fill_scalars();
+        self.fill_scalars(crate::boxmemo::Now::OldRun);
         // Host records: the new run's up to `id` (whose record now is the
         // live one at the convergence point), then the old run's from `id`
         // on, shifted.
@@ -3536,7 +3543,7 @@ mod tests {
             g.spill_scalars();
             g.kpse_make_tex_discard_errors = !batch;
             crate::system::set_mktex_discard(!batch);
-            g.fill_scalars();
+            g.fill_scalars(crate::boxmemo::Now::Other);
             assert_eq!(g.kpse_make_tex_discard_errors, batch);
             #[cfg(feature = "kpathsea")]
             assert_eq!(crate::resolver::kpathsea_make_tex_discard_errors(), batch);

@@ -78,7 +78,7 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -149,6 +149,11 @@ pub(crate) struct Conn {
     pub queued: AtomicU64,
     /// `ATTEND`s read: a newer one stops what the one before prepares.
     pub attends: AtomicU64,
+    /// A `--once` host's connection has closed: every compile is cancelled.
+    pub gone: AtomicBool,
+    /// Where the last COMPILE read edits, for the preparation it may wait
+    /// for (`Session::attend_for`): none if it edits more than one place.
+    pub typed: Mutex<Option<crate::incr::Place>>,
     /// Compile ids the client cancelled.
     pub cancelled: Mutex<HashSet<i64>>,
     /// The client's protocol minor version (from its HELLO).
@@ -217,10 +222,12 @@ impl Conn {
     }
 
     pub fn is_cancelled(&self, id: i64) -> bool {
-        self.cancelled
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .contains(&id)
+        self.gone.load(Ordering::SeqCst)
+            || self
+                .cancelled
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains(&id)
     }
 }
 
@@ -232,6 +239,9 @@ pub(crate) enum Req {
         t0: Instant,
     },
     Closed(u64),
+    /// The connection of a `--once` host has closed (`super::leave`): `leave::
+    /// SAVING` when a save begins, and what was done.
+    Leave(mpsc::Sender<&'static str>),
     Warm(mpsc::Sender<Result<f64, String>>),
     /// A client chose a performance mode (`HELLO.profile` or `PROFILE`,
     /// capability `profile-v1`): applied between compiles; `reply`: send
@@ -554,28 +564,31 @@ pub fn main(args: Vec<String>) -> i32 {
             drop(guard);
         });
     }
+    let mut left = "";
     for conn in listener.incoming() {
         let Ok(conn) = conn else { continue };
         if let Ok(mut c) = connected.lock() {
             *c = true;
         }
         let cfg = cfg.clone();
-        let tx = tx.clone();
+        let tx2 = tx.clone();
         let h = std::thread::spawn(move || {
             crate::sched::set(crate::sched::Work::Key);
-            connection(conn, &cfg, tx)
+            connection(conn, &cfg, tx2, once)
         });
         if once {
             let _ = h.join();
+            let _ = std::fs::remove_file(&socket);
+            left = super::leave::finish(&tx);
             break;
         }
     }
     let _ = std::fs::remove_file(&socket);
-    super::crash::exit(if once {
-        "the connection (--once) closed"
+    if once {
+        super::crash::exit(&format!("the connection (--once) closed; {left}"));
     } else {
-        "the listener stopped"
-    });
+        super::crash::exit("the listener stopped");
+    }
     0
 }
 
@@ -860,7 +873,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     flashtex_display_list::accept::SHADING_PATTERN,
 ];
 
-fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
+fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>, once: bool) {
     let id = CONNECTIONS.fetch_add(1, Ordering::Relaxed);
     flashtex_display_list::widen_socket_buffers(&stream);
     let Ok(wstream) = stream.try_clone() else {
@@ -988,6 +1001,8 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
         out: out.clone(),
         queued: AtomicU64::new(0),
         attends: AtomicU64::new(0),
+        gone: AtomicBool::new(false),
+        typed: Mutex::new(None),
         cancelled: Mutex::new(HashSet::new()),
         minor,
         diag,
@@ -1047,6 +1062,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
                     // A compile already queued or running for this
                     // connection is superseded: `queued` tells it so.
                     crate::sched::key_waits();
+                    *conn.typed.lock().unwrap_or_else(|p| p.into_inner()) = edited_place(&req);
                     conn.queued.fetch_add(1, Ordering::SeqCst);
                     // (a running compile looks at once: `checkpoint::PREEMPT_HINT`)
                     crate::checkpoint::hint_preempt();
@@ -1099,6 +1115,8 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
                 // (a malformed one asks for nothing: it has no reply)
                 if let Some(place) = j.as_ref().and_then(attended_place) {
                     let n = conn.attends.fetch_add(1, Ordering::SeqCst) + 1;
+                    // (it stops the preparation for the place before it)
+                    crate::checkpoint::hint_preempt();
                     let _ = tx.send(Req::Attend {
                         conn: conn.clone(),
                         place,
@@ -1113,6 +1131,10 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
     if let Some(run) = export.take() {
         run.cancel();
     }
+    if once {
+        conn.gone.store(true, Ordering::SeqCst);
+        crate::checkpoint::hint_preempt();
+    }
     let _ = tx.send(Req::Closed(id));
 }
 
@@ -1126,6 +1148,19 @@ fn attended_place(j: &Json) -> Option<crate::incr::Place> {
             offset: u64::try_from(offset).ok()?,
         }),
         None => Some(Place::Page(usize::try_from(j.int_field("viewport")?).ok()?)),
+    }
+}
+
+/// Where a `COMPILE` with one edit changes the text.
+fn edited_place(req: &Json) -> Option<crate::incr::Place> {
+    let some = |k| {
+        req.get(k)
+            .and_then(Json::as_array)
+            .filter(|a| !a.is_empty())
+    };
+    match (some("buffers"), some("edits")) {
+        (None, Some([e])) => attended_place(e),
+        _ => None,
     }
 }
 

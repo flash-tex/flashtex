@@ -1,0 +1,9 @@
+% u22-later-form: a shaded ball in a background put in at shipout: drawn before the specials that define its form (they come at the start of page 2), after a thick line
+\documentclass{article}
+\usepackage{tikz}
+\AddToHook{shipout/background}{\put(72,-200){\begin{tikzpicture}\draw[line width=3pt] (0,0)--(2,0) [shading=ball,ball color=red] circle (.5);\shade[ball color=blue] (4,0) circle (1);\end{tikzpicture}}}
+\begin{document}
+Text
+\newpage
+More
+\end{document}

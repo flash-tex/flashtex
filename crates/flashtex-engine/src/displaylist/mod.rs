@@ -246,6 +246,18 @@ impl KeyFile {
     }
 }
 
+/// `State::fonts_asked`: the files and directories (`fswatch::Asked`), and
+/// what else the answers rest on.
+#[derive(PartialEq)]
+struct FontsFor {
+    /// `State::fonts_made`.
+    made: u64,
+    /// The resolver's (`lookupproof::generation`).
+    resolver: u64,
+    output_directory: Option<String>,
+}
+type FontsAsked = (crate::fswatch::Asked, FontsFor);
+
 /// An encoding's glyph names, by code.
 type GlyphNames = Arc<Vec<Vec<u8>>>;
 
@@ -297,6 +309,11 @@ struct State {
     type3_files: HashMap<(Vec<u8>, u32), KeyFile>,
     /// The encoding files Type 3 fonts' keys were made from, by name.
     type3_encs: HashMap<String, KeyFile>,
+    /// Counts the new entries made in the three maps above.
+    fonts_made: u64,
+    /// What the last `vouch_for_fonts` that found every one of them as it
+    /// was had asked.
+    fonts_asked: Option<FontsAsked>,
     /// The compile now (`compile_scope`): every compile, its end, and every
     /// new job counts one.
     compile: u64,
@@ -407,6 +424,8 @@ impl State {
             encodings: HashMap::new(),
             type3_files: HashMap::new(),
             type3_encs: HashMap::new(),
+            fonts_made: 0,
+            fonts_asked: None,
             builtin_encodings: HashMap::new(),
             font_keys: HashMap::new(),
             image_keys: HashMap::new(),
@@ -1972,6 +1991,23 @@ pub fn compile_scope() -> CompileScope {
 /// it, and why the pages shipped before hold a stale one. (No guard is made
 /// here: dropping one ends the compile it vouched for.)
 fn vouch_for_fonts() -> Option<String> {
+    let now = FontsFor {
+        made: with(|st| st.fonts_made)?,
+        resolver: crate::lookupproof::generation(),
+        output_directory: crate::system::output_directory(),
+    };
+    let asked = with(|st| st.fonts_asked.take()).flatten();
+    if let Some((a, _)) = asked.filter(|(a, f)| *f == now && a.holds()) {
+        with(|st| {
+            st.compile += 1;
+            for m in st.font_memo.values_mut() {
+                m.compile = st.compile;
+            }
+            st.fonts_asked = Some((a, now));
+        });
+        return None;
+    }
+    let recording = crate::fswatch::record();
     let Some((mut memo, mut type3, mut type3_encs)) = with(|st| {
         st.compile += 1;
         (
@@ -1995,6 +2031,8 @@ fn vouch_for_fonts() -> Option<String> {
     let mut changed = None;
     // (an encoding or a PK file found anew, or holding other bytes)
     type3.retain(|(name, dpi), k| {
+        // (`find_type3` looks on the disk itself)
+        crate::fswatch::spoil();
         let same = KeyFile::of(find_type3(name, *dpi)) == *k;
         if !same {
             changed.get_or_insert_with(|| {
@@ -2060,6 +2098,7 @@ fn vouch_for_fonts() -> Option<String> {
             }
         }
     });
+    let asked = recording.finish().filter(|a| !a.racy && changed.is_none());
     with(|st| {
         for m in memo.values_mut() {
             m.compile = st.compile;
@@ -2067,6 +2106,7 @@ fn vouch_for_fonts() -> Option<String> {
         st.font_memo = memo;
         st.type3_files = type3;
         st.type3_encs = type3_encs;
+        st.fonts_asked = asked.map(|a| (a, now));
     });
     changed
 }
@@ -4258,7 +4298,12 @@ impl Globals {
                 names = n;
                 // (Type 3 fonts' keys are made again after every restore:
                 // the pages before the compile's restart hold the old one)
-                with(|st| st.type3_encs.insert(name, k));
+                with(|st| {
+                    if st.type3_encs.get(&name) != Some(&k) {
+                        st.fonts_made += 1;
+                    }
+                    st.type3_encs.insert(name, k)
+                });
             }
             if kind == FontKind::Pgc {
                 problem = Some("Type 3 font from a .pgc file".to_string());
@@ -4389,17 +4434,22 @@ impl Globals {
         with(|st| {
             st.font_keys.insert(f, key);
             if let Some(id) = ident {
-                let compile = st.compile;
-                st.font_memo.insert(
-                    id,
-                    FontMemo {
-                        key,
-                        file: file_dep,
-                        sha: program_sha,
-                        enc: enc_dep,
-                        compile,
-                    },
-                );
+                let made = FontMemo {
+                    key,
+                    file: file_dep,
+                    sha: program_sha,
+                    enc: enc_dep,
+                    compile: st.compile,
+                };
+                // (`fonts_asked` holds for one made again the same)
+                let same = |m: &FontMemo| {
+                    (&m.key, &m.file, &m.sha, &m.enc)
+                        == (&made.key, &made.file, &made.sha, &made.enc)
+                };
+                if !st.font_memo.get(&id).is_some_and(same) {
+                    st.fonts_made += 1;
+                }
+                st.font_memo.insert(id, made);
             }
         });
         key
@@ -4445,7 +4495,10 @@ impl Globals {
         let found = find_type3(&name, dpi);
         // (the PK file, looked up again by every compile: `compile_scope`)
         let k = KeyFile::of(found.clone());
-        with(|st| st.type3_files.insert((name.clone(), dpi), k));
+        with(|st| {
+            st.fonts_made += 1;
+            st.type3_files.insert((name.clone(), dpi), k)
+        });
         let program = found.and_then(|path| {
             let (data, _, _) = read_program(&path)?;
             crate::pdftex::writet3::type3_bitmap_program(data.as_ref().clone()).map(|p| (path, p))
@@ -4794,7 +4847,7 @@ fn lookup_of(name: &str, format: Format) -> crate::system::Lookup {
 /// was read: read once per change of the file (a racy signature equals
 /// nothing: the file is read again).
 fn read_program(path: &str) -> Option<(Arc<Vec<u8>>, [u8; 32], StatSig)> {
-    let sig = StatSig::of(path)?;
+    let sig = crate::fswatch::sig(path)?;
     if let Some(hit) = with(|st| {
         st.programs
             .get(path)

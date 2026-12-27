@@ -521,7 +521,13 @@ benchmarks, an adversarial review and preview-renderer measurements, all dated
   typesets those pages first, with nothing changed: an ordinary incremental run from the restart
   point a key there would take, which converges at the next page checkpoint after the caret. The
   retention cursor moves there with it, so the budget holds as after an edit there. Nothing is
-  sent to the client; newer work stops the run and the complete run comes back as it was. It is
+  sent to the client; newer work stops the run and the complete run comes back as it was, except
+  that a key typed at the place itself waits for the run's end where the run has less left to do
+  than the key would repeat (`Preparing::worth`). A caret whose line was read on the last page of
+  the run may be typeset on the next one: a second run does the pages up to the next checkpoint,
+  for the calls it records, and any newer work stops that. Both run at the keystroke's priority
+  (`sched::Work::Key`): on a Mac kept busy the background class left them unfinished 0.7 s
+  after the click. It is
   refused where the run would repeat a shell command, or a file has changed. It joins the old
   run only for its whole future: with a barrier (§5.3) later in the document it is dropped, for
   no compile stands behind it to finish the document, and a run that has joined goes to the end.

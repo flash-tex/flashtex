@@ -4383,7 +4383,13 @@ final class CompletingTextView: NSTextView {
         return super.performKeyEquivalent(with: event)
     }
 
+    /// AppKit hides the pointer after the key's edit is in the text and on
+    /// its way to the engine, not before it (PointerHiding.swift).
     override func keyDown(with event: NSEvent) {
+        PointerHiding.afterKey { handleKeyDown(event) }
+    }
+
+    private func handleKeyDown(_ event: NSEvent) {
         keyBeingTyped = event.charactersIgnoringModifiers
         defer { keyBeingTyped = nil }
         _ = texpand // TeXpand watches edits from the first keystroke (off: it only checks the switch)

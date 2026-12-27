@@ -134,6 +134,7 @@ mod tests {
             arm: vec![],
             config: vec![],
             config_files: vec![],
+            asked: Default::default(),
         }
     }
 

@@ -491,6 +491,9 @@ fn connection(host: &Arc<Host>, conn: UnixStream, n: u64) {
         diag: accepted
             .iter()
             .any(|a| a == flashtex_display_list::diag::CAPABILITY),
+        image_state: accepted
+            .iter()
+            .any(|a| a == flashtex_display_list::accept::IMAGE_STATE),
         form_state: accepted
             .iter()
             .any(|a| a == flashtex_display_list::accept::FORM_STATE),
@@ -750,6 +753,10 @@ fn run_job(
         let o = compile::Outcome::none("failed");
         done(out, job, &o, t0, None, held.keeps(job), shown);
         return;
+    }
+    // (the document's first compile on this connection)
+    if !shown.contains_key(&(job.root.clone(), job.output_dir.join(&job.jobname))) {
+        flashtex_engine::host::damaged::remove_damaged(&job.root, &job.output_dir, &job.jobname);
     }
     // An export runs in `<out>.export`, a copy of the output directory, as
     // the Classic host's (#2700, `flashtex_engine::host::export_stage`): in

@@ -1063,7 +1063,7 @@ struct Entry {
     /// K3: the meanings looked at, by location.
     k3: Vec<(i32, Meaning)>,
     /// Names looked up (`\ifcsname`) and not found.
-    absent: Vec<Vec<i32>>,
+    absent: Vec<Absent>,
     /// KR: the registers read, by value, first read first.
     kr: Vec<(RegId, Vec<i32>)>,
     /// Box registers read before written, void when read (LaTeX's
@@ -1319,9 +1319,7 @@ impl SpanEnd {
 /// A span begun in vertical mode inside a box (§19.3): it started a
 /// paragraph (`new_graf`), which is still open at its end. The nodes it
 /// appended to the box's list before (the paragraph skip), the paragraph's
-/// level (`mode_line`, `prev_graf`, `aux`) and its list. (On the main
-/// vertical list, `outer_h`: the skips' natural widths, each at least 0,
-/// for [`Globals::bm_page_quiet`].)
+/// level (`mode_line`, `prev_graf`, `aux`) and its list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Graf {
     outer: crate::boxfrag::Frag,
@@ -1329,7 +1327,6 @@ struct Graf {
     ml: i32,
     pg: i32,
     aux: u64,
-    outer_h: i64,
 }
 
 /// The source positions of a span's output nodes (§19.4), in the order
@@ -1466,7 +1463,7 @@ struct Rec {
     /// The sources of the copies of macros from before the call that a
     /// `\let` of it made ([`copy_key`]).
     copies_of: HashMap<u64, Vec<i32>, IntHash>,
-    absent: Vec<Vec<i32>>,
+    absent: Vec<Absent>,
     voids: Vec<i32>,
     kr: Vec<(RegId, Vec<i32>)>,
     /// The registers `kr` holds ([`RegId::key`]), without a search.
@@ -2941,9 +2938,21 @@ pub fn opened(g: &mut Globals) {
     g.bm_hyph_version = fresh_version();
 }
 
-pub fn after_restore(g: &mut Globals) {
-    // (the word space is another state: §12.4's entries say nothing of it)
-    seen_clear();
+/// What the word space holds after its scalars were read back.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Now {
+    /// This checkpoint's state.
+    At(crate::arena::CheckpointId),
+    /// The old run's later state, reached by a jump.
+    OldRun,
+    /// Any other state (an image read in).
+    Other,
+}
+
+pub fn after_restore(g: &mut Globals, now: Now) {
+    // (the word space is another state: §12.4's entries say nothing of it
+    // but what a checkpoint restored again keeps)
+    seen_restored(g, now);
     if g.bm_rec_on {
         g.bm_rec_on = false;
     }
@@ -2982,6 +2991,34 @@ struct Slot {
     body: Option<std::rc::Rc<[i32]>>,
     /// (in `Seen::used`)
     listed: bool,
+    /// The list was not freed between the restore to `Seen::base` and this
+    /// entry.
+    since: bool,
+}
+
+/// A name a call looked up and did not find.
+#[derive(Clone, Debug)]
+struct Absent {
+    name: Vec<i32>,
+    /// The `Seen::epoch` in which it was found absent (0: none).
+    known: std::cell::Cell<u64>,
+}
+
+impl Absent {
+    fn new(name: Vec<i32>) -> Self {
+        Absent {
+            name,
+            known: std::cell::Cell::new(0),
+        }
+    }
+
+    /// The bit that stands for a name in `Seen::made`.
+    fn bit(name: &[i32]) -> (usize, u64) {
+        let h = name.iter().fold(0u32, |h, &c| {
+            (h ^ c as u32).wrapping_mul(0x9e37_79b1).rotate_left(5)
+        });
+        (h as usize >> 6 & 15, 1 << (h & 63))
+    }
 }
 
 #[derive(Default)]
@@ -2997,6 +3034,21 @@ struct Seen {
     /// The lists some entry names, a bit each by `mem` index: the free
     /// hook's test.
     bits: Vec<u64>,
+    /// The checkpoint restored last, if the entries are of the run from it.
+    base: Option<crate::arena::CheckpointId>,
+    /// The word space is another state: the entries wait for the next
+    /// restore to `base`, and the comparisons made meanwhile (their number)
+    /// neither use nor make any.
+    waiting: Option<u32>,
+    /// `Arena::macros_rewritten` when `base` was restored last.
+    rewritten: u64,
+    /// A number for `base`'s runs together (`Absent::known`).
+    epoch: u64,
+    /// The names entered since the restore, a bit each (`Absent::bit`).
+    made: [u64; 16],
+    /// The lists freed since the restore, a bit each, and their numbers.
+    freed: Vec<u64>,
+    freed_lists: Vec<i32>,
     hits: u64,
     walks: u64,
     clears: u64,
@@ -3015,6 +3067,73 @@ impl Seen {
         }
         self.used.clear();
         self.by_list.clear();
+        self.base = None;
+        self.waiting = None;
+        self.epoch = 0;
+        self.fresh_run();
+    }
+
+    /// Nothing is freed or entered yet.
+    fn fresh_run(&mut self) {
+        self.made = [0; 16];
+        for e in self.freed_lists.drain(..) {
+            self.freed[e as usize / 64] = 0;
+        }
+    }
+
+    fn note_freed(&mut self, e: i32) {
+        let w = e as usize / 64;
+        if self.freed.len() <= w {
+            self.freed.resize(w + 1, 0);
+        }
+        self.freed[w] |= 1u64 << (e as usize % 64);
+        self.freed_lists.push(e);
+    }
+
+    fn was_freed(&self, e: i32) -> bool {
+        self.freed
+            .get(e as usize / 64)
+            .is_some_and(|w| w & (1u64 << (e as usize % 64)) != 0)
+    }
+
+    /// The word space is `base` again (BOX-MEMO.md §12.4): of the entries
+    /// made in the runs from it, those stay whose location holds that list
+    /// in `base` too, if the list was not freed before the entry was made.
+    /// The list was then alive at `base` and until the entry, so its tokens
+    /// are the same.
+    fn keep_for_base(&mut self, g: &Globals) {
+        let mut used = std::mem::take(&mut self.used);
+        used.retain(|&p| {
+            let s = &self.at[p as usize];
+            let (e, some) = (s.e, s.body.is_some());
+            let w = g.bm_eq(p).hh();
+            if some && s.since && (w.b0(), w.rh()) == (s.t, e) {
+                return true;
+            }
+            if some {
+                self.forget_at(p, e);
+            }
+            self.at[p as usize].listed = false;
+            false
+        });
+        self.used = used;
+        self.waiting = None;
+        self.fresh_run();
+    }
+
+    /// Whether no name `n` leads anywhere, as found before in a run from
+    /// `base` (names are only entered, so it is absent at `base` too, and
+    /// here if none like it was entered since).
+    fn is_absent(&self, n: &Absent) -> bool {
+        self.epoch != 0
+            && self.waiting.is_none()
+            && n.known.get() == self.epoch
+            && !self.was_made(&n.name)
+    }
+
+    fn was_made(&self, name: &[i32]) -> bool {
+        let (w, b) = Absent::bit(name);
+        self.made[w] & b != 0
     }
 
     fn has_bit(&self, e: i32) -> bool {
@@ -3042,6 +3161,9 @@ impl Seen {
     /// Whether `p` holding `t` and `e` was found equal to `toks` since.
     #[inline]
     fn is(&mut self, p: i32, t: i32, e: i32, toks: &std::rc::Rc<[i32]>) -> bool {
+        if self.waiting.is_some() {
+            return false;
+        }
         let ok = self.at.get(p as usize).is_some_and(|s| {
             s.e == e
                 && s.t == t
@@ -3057,6 +3179,9 @@ impl Seen {
 
     /// What `p` holding `t` and `e` was found equal to since.
     fn body(&self, p: i32, t: i32, e: i32) -> Option<std::rc::Rc<[i32]>> {
+        if self.waiting.is_some() {
+            return None;
+        }
         let s = self.at.get(p as usize)?;
         if s.e == e && s.t == t {
             s.body.clone()
@@ -3068,6 +3193,9 @@ impl Seen {
     /// `p` holding `t` and `e` was just found equal to `toks` (`mem_len`:
     /// the size of `mem`, for the bits).
     fn note(&mut self, p: i32, t: i32, e: i32, toks: &std::rc::Rc<[i32]>, mem_len: usize) {
+        if self.waiting.is_some() {
+            return;
+        }
         let i = p as usize;
         if self.at.len() <= i {
             self.at.resize(i + 1, Slot::default());
@@ -3091,14 +3219,18 @@ impl Seen {
             e,
             body: Some(toks.clone()),
             listed: true,
+            since: self.base.is_some() && !self.was_freed(e),
         };
     }
 }
 
 thread_local! {
     static SEEN: RefCell<Seen> = RefCell::new(Seen::default());
-    /// Some entry is kept (the free hook's first test).
+    /// Some entry is kept, or the lists freed are noted (the free hook's
+    /// first test).
     static SEEN_ANY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The last `Seen::epoch` given.
+    static EPOCHS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn owner_of(g: &Globals) -> usize {
@@ -3113,15 +3245,49 @@ fn with_seen<R>(g: &Globals, f: impl FnOnce(&mut Seen) -> R) -> R {
             s.clear();
             s.owner = owner_of(g);
         }
+        // (a long run from elsewhere makes its own entries)
+        if s.waiting.is_some_and(|n| n > WAIT_MAX) {
+            s.clear();
+        }
         f(&mut s)
     })
 }
 
-/// Every entry goes (a restore, a format load).
+/// The comparisons made elsewhere before the entries kept for a checkpoint
+/// give way (typing goes on at another place).
+const WAIT_MAX: u32 = 4096;
+
+/// Every entry goes (a format load).
 fn seen_clear() {
-    if SEEN_ANY.with(|a| a.replace(false)) {
-        SEEN.with(|s| s.borrow_mut().clear());
-    }
+    SEEN_ANY.with(|a| a.set(false));
+    SEEN.with(|s| s.borrow_mut().clear());
+}
+
+/// The word space changed to another state.
+fn seen_restored(g: &Globals, now: Now) {
+    SEEN.with(|s| {
+        let mut s = s.borrow_mut();
+        let gen = g.arena.macros_rewritten;
+        let mine = s.owner == owner_of(g) && s.base.is_some() && s.rewritten == gen;
+        match now {
+            Now::At(id) if mine && s.base == Some(id) => s.keep_for_base(g),
+            // (the settled key's other stops: the passes over the pages a
+            // moved label is on, and the last page's)
+            Now::At(_) | Now::OldRun if mine && !s.used.is_empty() => {
+                s.waiting.get_or_insert(0);
+            }
+            Now::At(id) => {
+                s.clear();
+                s.owner = owner_of(g);
+                s.base = Some(id);
+                s.rewritten = gen;
+                EPOCHS.with(|e| e.set(e.get() + 1));
+                s.epoch = EPOCHS.with(|e| e.get());
+            }
+            Now::OldRun | Now::Other => s.clear(),
+        }
+        SEEN_ANY.with(|a| a.set(s.base.is_some() && s.waiting.is_none()));
+    });
 }
 
 /// K3's walks, the comparisons the entries answered, and the times they
@@ -3898,6 +4064,9 @@ impl Globals {
                 return true;
             }
             seen.walks += 1;
+            if let Some(n) = &mut seen.waiting {
+                *n += 1;
+            }
             let mut q = self.bm_link(e);
             for &x in toks.iter() {
                 if q == 0 || self.bm_info(q) != x {
@@ -3912,6 +4081,30 @@ impl Globals {
             return q == 0;
         }
         self.bm_meaning(p).as_ref() == Some(m)
+    }
+
+    /// Every name a call did not find is no control sequence now, or an
+    /// undefined one.
+    fn bm_absent_hold(&self, names: &[Absent]) -> bool {
+        if names.is_empty() {
+            return true;
+        }
+        with_seen(self, |s| {
+            names.iter().all(|n| {
+                if s.is_absent(n) {
+                    return true;
+                }
+                match self.bm_find_cs(&n.name) {
+                    None => {
+                        if s.waiting.is_none() {
+                            n.known.set(s.epoch);
+                        }
+                        true
+                    }
+                    Some(p) => self.bm_eq(p).hh().b0() == k::undefined_cs,
+                }
+            })
+        })
     }
 
     /// The control sequence named `name` (internal codes, two or more), as
@@ -4175,6 +4368,9 @@ impl Globals {
         }
         SEEN.with(|s| {
             let mut s = s.borrow_mut();
+            if s.base.is_some() {
+                s.note_freed(p);
+            }
             if !s.has_bit(p) {
                 return;
             }
@@ -4197,6 +4393,12 @@ impl Globals {
         {
             self.bm_cand[p as usize] = true;
             self.bm_span_cs = p;
+        }
+        if SEEN_ANY.with(|a| a.get()) {
+            let t = self.hash[(p - k::hash_base) as usize].rh() as usize;
+            let (a, b) = (self.str_start[t] as usize, self.str_start[t + 1] as usize);
+            let (w, bit) = Absent::bit(&self.str_pool[a..b]);
+            SEEN.with(|s| s.borrow_mut().made[w] |= bit);
         }
         if self.bm_rec_on {
             self.bm_note_new_cs(p);
@@ -4878,10 +5080,8 @@ impl Globals {
                     continue;
                 }
                 let mut by = vec![];
-                let rest_ok = e.absent.iter().all(|n| match self.bm_find_cs(n) {
-                    None => true,
-                    Some(p) => self.bm_eq(p).hh().b0() == k::undefined_cs,
-                }) && e.voids.iter().all(|&n| self.bm_box_value(n) == 0)
+                let rest_ok = self.bm_absent_hold(&e.absent)
+                    && e.voids.iter().all(|&n| self.bm_box_value(n) == 0)
                     && e.kr.iter().all(|(r, v)| {
                         let ok = self.bm_reg_is(*r, v);
                         debug_assert_eq!(ok, self.bm_reg_value(*r) == *v);
@@ -5971,8 +6171,8 @@ impl Globals {
         }
         let name: Vec<i32> = (j..j + l).map(|i| self.buffer[i as usize]).collect();
         self.bm_with_rec(|r| {
-            if !r.absent.contains(&name) {
-                r.absent.push(name);
+            if !r.absent.iter().any(|n| n.name == name) {
+                r.absent.push(Absent::new(name));
             }
         });
     }
@@ -7488,14 +7688,6 @@ impl Globals {
             let holes: Vec<i32> = rec.holes.iter().map(|h| h.1).collect();
             let skip: Vec<i32> = holes.iter().chain(&copied).copied().collect();
             let note = rec.span.as_mut().and_then(|s| s.graf.take());
-            let outer_h: i64 = note.as_ref().map_or(0, |n| {
-                n.glues
-                    .iter()
-                    .map(|g| {
-                        (crate::generated::types::memory_word(g.spec_words[1]).int() as i64).max(0)
-                    })
-                    .sum()
-            });
             // the paragraph skips: on the outer list still (a box's), or
             // as the main vertical list's noted them
             let outer = if start.nest_ptr > 0 {
@@ -7551,7 +7743,6 @@ impl Globals {
                 ml: self.cur_list.ml_field,
                 pg: self.cur_list.pg_field,
                 aux: self.cur_list.aux_field.0,
-                outer_h,
             });
         }
         // a draw call's output, with its holes
@@ -8523,7 +8714,7 @@ impl Globals {
                         && sp
                             .graf
                             .as_ref()
-                            .is_none_or(|g| self.nest_ptr != 0 || self.bm_page_quiet(g.outer_h)))
+                            .is_none_or(|_| self.nest_ptr != 0 || self.bm_page_quiet()))
                     .then_some(i)
                 })
             });
@@ -8560,7 +8751,7 @@ impl Globals {
                     && sp
                         .graf
                         .as_ref()
-                        .is_none_or(|g| self.nest_ptr != 0 || self.bm_page_quiet(g.outer_h)))
+                        .is_none_or(|_| self.nest_ptr != 0 || self.bm_page_quiet()))
                 .then_some(*i)
             })
         });
@@ -8796,17 +8987,19 @@ impl Globals {
     }
 
     /// Will the page builder, run on the main vertical list's
-    /// contributions and then skips of natural width `extra` (each at
-    /// least 0), fire nothing and take no insertion (§19.3)? A span begun
+    /// contributions and then a paragraph's skips, fire nothing and take
+    /// no insertion (§19.3)? A span begun
     /// there replays its run only then: its recording's paragraph was
     /// typeset with no output routine between. Sufficient, not necessary:
     /// no penalty that forces a break, no insertion, no glue of infinite
-    /// shrink (an error, [`Globals::bm_infinite_shrink`]), and the page's total
-    /// with every contribution's height, depth and natural width added
-    /// (each at least 0; shrink only takes away) at most the page's goal,
-    /// so no breakpoint is past the goal (pdftex.web's `build_page`, `c =
-    /// awful_bad` only then).
-    fn bm_page_quiet(&self, extra: i64) -> bool {
+    /// shrink (an error, [`Globals::bm_infinite_shrink`]), no snap node
+    /// (its glue is made from the page), and at every legal breakpoint
+    /// (tex.web §1000: a glue after a box or the like, a kern, a penalty
+    /// below 10000) the page's total, with every height, depth and natural
+    /// width before it (each at least 0), past the goal by at most the
+    /// shrink before it. Only beyond that is `b = awful_bad` (§1007), and
+    /// with it `c`.
+    fn bm_page_quiet(&self) -> bool {
         if self.output_active
             || self.bm_link(k::page_ins_head) != k::page_ins_head
             || self.insert_penalties >= k::inf_penalty
@@ -8815,16 +9008,24 @@ impl Globals {
             return false;
         }
         let sc = |p: i32| (self.mem[p as usize].int() as i64).max(0);
-        let (goal, mut h) = if self.page_contents == k::empty {
+        // (`precedes_break`)
+        let breaks_after = |t: i32| t < k::math_node;
+        let empty = self.page_contents == k::empty;
+        let (goal, mut h, mut shrink) = if empty {
             let t = self.bm_eq(GLUE_BASE + k::top_skip_code).hh().rh();
             (
                 self.bm_eq(k::dimen_base + k::vsize_code).int() as i64,
                 sc(t + 1),
+                0,
             )
         } else {
-            (self.page_so_far[0] as i64, 0)
+            (self.page_so_far[0] as i64, 0, self.page_so_far[6] as i64)
         };
-        h += self.page_so_far[1] as i64 + (self.page_so_far[7] as i64).max(0) + extra;
+        h += self.page_so_far[1] as i64 + (self.page_so_far[7] as i64).max(0);
+        // (before the page's first box nothing is a breakpoint, and glues,
+        // kerns and penalties are dropped)
+        let mut boxed = self.page_contents == k::box_there;
+        let mut after_box = boxed && breaks_after(self.mem[self.page_tail as usize].hh().b0());
         let mut p = self.bm_link(CONTRIB_HEAD);
         let mut n = 0;
         while p != 0 {
@@ -8832,30 +9033,47 @@ impl Globals {
             if p >= self.hi_mem_min || n > 10_000 {
                 return false;
             }
+            let fits = h - shrink <= goal;
             let t = self.mem[p as usize].hh().b0();
             if t == k::hlist_node || t == k::vlist_node || t == k::rule_node {
                 h += sc(p + 3) + sc(p + 2);
+                boxed = true;
+            } else if t == k::ins_node || (t == k::whatsit_node && self.bm_snaps(p)) {
+                return false;
+            } else if !boxed {
+                // (dropped)
             } else if t == k::glue_node {
                 let q = self.mem[(p + 1) as usize].hh().lh();
-                if self.bm_infinite_shrink(q) {
+                if self.bm_infinite_shrink(q) || (after_box && !fits) {
                     return false;
                 }
                 h += sc(q + 1);
+                shrink += self.mem[(q + 3) as usize].int() as i64;
             } else if t == k::kern_node {
-                h += sc(p + 1);
-            } else if t == k::penalty_node {
-                if self.mem[(p + 1) as usize].int() <= -k::inf_penalty {
+                if !fits {
                     return false;
                 }
-            } else if t == k::ins_node {
-                return false;
+                h += sc(p + 1);
+            } else if t == k::penalty_node {
+                let pi = self.mem[(p + 1) as usize].int();
+                if pi <= -k::inf_penalty || (pi < k::inf_penalty && !fits) {
+                    return false;
+                }
             }
+            after_box = boxed && breaks_after(t);
             if p == self.cur_list.tail_field {
                 break;
             }
             p = self.bm_link(p);
         }
-        h <= goal
+        // (of the paragraph's skips only the first can follow a box)
+        !after_box || h - shrink <= goal
+    }
+
+    /// Whatsit `p` is a snap node (pdfTeX's `\\pdfsnapy`, `\\pdfsnapycomp`).
+    fn bm_snaps(&self, p: i32) -> bool {
+        let s = self.mem[p as usize].hh().b1();
+        s == k::pdf_snapy_node || s == k::pdf_snapy_comp_node
     }
 
     /// A token list's F (§19.10): the tokens the span read from it, from
@@ -10602,5 +10820,84 @@ mod tests {
                 assert_eq!(&l[..], &v[..], "{n}");
             }
         }
+    }
+
+    #[test]
+    fn what_a_checkpoint_restored_again_keeps_is_true_there() {
+        // (§12.4) three macros and two names, over runs from checkpoint 7
+        const HELD: i32 = 600; // the checkpoint's own
+        const LATE: i32 = 601; // defined in the run, in a cell then free
+        const REUSED: i32 = 602; // freed in the run, its cell used again
+        fn define(g: &mut Globals, p: i32, e: i32, toks: &[i32]) {
+            for (i, &t) in toks.iter().enumerate() {
+                let q = e as usize + 1 + i;
+                g.mem[q].set_hh_lh(t);
+                g.mem[q].set_hh_rh(if i + 1 < toks.len() { q as i32 + 1 } else { 0 });
+            }
+            g.mem[e as usize].set_hh_rh(e + 1);
+            g.eqtb[p as usize - 1].set_hh_b0(CALL);
+            g.eqtb[p as usize - 1].set_hh_rh(e);
+        }
+        fn is(g: &Globals, p: i32, toks: &[i32]) -> bool {
+            g.bm_meaning_is(p, &Meaning::Macro(CALL, intern_tokens(toks.to_vec())))
+        }
+        let walks = || seen_counts()[0];
+        let mut g = Globals::new();
+        let at_7 = |g: &mut Globals| {
+            define(g, HELD, 1000, &[1, 2, 3]);
+            define(g, REUSED, 3000, &[4, 5]);
+            g.eqtb[LATE as usize - 1].set_hh_b0(k::undefined_cs);
+            g.eqtb[LATE as usize - 1].set_hh_rh(0);
+            after_restore(g, Now::At(7));
+        };
+        at_7(&mut g);
+        assert!(is(&g, HELD, &[1, 2, 3]));
+        define(&mut g, LATE, 2000, &[6]);
+        assert!(is(&g, LATE, &[6]));
+        g.flashtex_bm_freed(3000);
+        define(&mut g, REUSED, 3000, &[7]);
+        assert!(is(&g, REUSED, &[7]));
+        let names = [Absent::new(vec![97, 98]), Absent::new(vec![98, 99])];
+        assert!(g.bm_absent_hold(&names));
+
+        // the old run's state, where an entry says nothing
+        after_restore(&mut g, Now::OldRun);
+        define(&mut g, HELD, 1000, &[8]);
+        assert!(!is(&g, HELD, &[1, 2, 3]));
+
+        at_7(&mut g);
+        let n = walks();
+        assert!(is(&g, HELD, &[1, 2, 3]));
+        assert_eq!(walks(), n, "the checkpoint's own macro is not read again");
+        assert!(is(&g, REUSED, &[4, 5]) && !is(&g, REUSED, &[7]));
+        define(&mut g, LATE, 2000, &[9]);
+        assert!(!is(&g, LATE, &[6]) && is(&g, LATE, &[9]));
+        assert!(names.iter().all(|n| with_seen(&g, |s| s.is_absent(n))));
+        // the first name is entered, as a macro
+        let p = k::hash_base + 2 * 97 + 98;
+        g.str_ptr = 2;
+        g.str_start[1] = 0;
+        g.str_start[2] = 2;
+        g.str_pool[0] = 97;
+        g.str_pool[1] = 98;
+        g.hash[(p - k::hash_base) as usize].set_rh(1);
+        define(&mut g, p, 4000, &[1]);
+        g.flashtex_bm_new_cs(p);
+        assert!(!g.bm_absent_hold(&names[..1]) && g.bm_absent_hold(&names[1..]));
+
+        // another checkpoint uses nothing of it, and leaves it
+        at_7(&mut g);
+        after_restore(&mut g, Now::At(8));
+        let n = walks();
+        assert!(is(&g, HELD, &[1, 2, 3]));
+        assert_eq!(walks(), n + 1);
+        at_7(&mut g);
+        assert!(is(&g, HELD, &[1, 2, 3]));
+        assert_eq!(walks(), n + 1);
+        // a kept state's macros were rewritten in place
+        g.arena.macros_rewritten += 1;
+        at_7(&mut g);
+        assert!(is(&g, HELD, &[1, 2, 3]));
+        assert_eq!(walks(), n + 2);
     }
 }

@@ -572,6 +572,8 @@ pub fn pdf_page(path: &str, page_num: i32, pdf_box: i32) -> Option<PdfPage> {
 /// `pdf_ximage_scale_image` fits (`I->attr.bbox`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DpxPage {
+    /// The page has a `/Group`, which the form gets.
+    pub group: bool,
     pub page: i32,
     /// `set_bounding_box`: the box as the file writes it (not normalised),
     /// cut to the `MediaBox` element by element.
@@ -720,6 +722,7 @@ pub fn dvipdfmx_page(path: &str, page_num: i32, pdf_box: i32) -> Option<DpxPage>
         }
     }
     Some(DpxPage {
+        group: !page.dict_lookup(b"Group").is_null(),
         page: n,
         bbox: b,
         matrix: m,

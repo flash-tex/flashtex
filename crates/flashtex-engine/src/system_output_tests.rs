@@ -571,6 +571,42 @@ fn a_new_engine_cuts_the_files_to_their_logical_ends_first() {
     assert_eq!(read(&q), "%PDF exported");
 }
 
+/// A file put back whole (`write_whole`: what an earlier run read) after a
+/// stopped run left a logical end for it is read as it was written: the
+/// read cut it to that end, which filled a shorter file up with NULs and
+/// took the last lines of a longer one.
+#[test]
+fn a_file_put_back_whole_is_read_whole() {
+    let d = dir("whole");
+    let p = d.join("doc.out").to_string_lossy().into_owned();
+    for back in ["one\n", "one\ntwo\nthree\nfour\nfive\nsix\nseven\n"] {
+        let mut g = Globals::new();
+        openout(&mut g, 0, &p);
+        write(&mut g, 0, "one\ntwo\n");
+        let k = g.checkpoint().unwrap();
+        write(&mut g, 0, "three\nfour\n");
+        g.checkpoint().unwrap();
+        g.restore(k).unwrap();
+        g.abandon_pending();
+        assert!(logical_len(&p).is_some());
+        write_whole(&p, back.as_bytes()).unwrap();
+        record_file("INPUT", &p);
+        assert_eq!(read(&p), back);
+        // removed instead, then written by a tool
+        openout(&mut g, 0, &p);
+        write(&mut g, 0, "one\ntwo\n");
+        let k = g.checkpoint().unwrap();
+        write(&mut g, 0, "three\nfour\n");
+        g.checkpoint().unwrap();
+        g.restore(k).unwrap();
+        g.abandon_pending();
+        remove_whole(&p).unwrap();
+        std::fs::write(&p, back).unwrap();
+        record_file("INPUT", &p);
+        assert_eq!(read(&p), back);
+    }
+}
+
 /// An outside write to a tail the restore keeps in the file (an export in
 /// the same directory) between the restore and the jump: the jump refuses
 /// it (#1313's rule; the session then runs from scratch) rather than take

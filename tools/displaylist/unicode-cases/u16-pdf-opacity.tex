@@ -1,5 +1,4 @@
-% u16-pdf-opacity: an included PDF page under an opacity: PDF paints each of its objects with it (xdvipdfmx gives the page no group)
-% preview: pdf-fallback (the display list draws an included page whole)
+% u16-pdf-opacity: an included PDF page under an opacity: PDF paints each of its objects with it (xdvipdfmx gives the form a group only where the file's page has one)
 \documentclass{article}
 \usepackage{tikz}
 \begin{document}
@@ -9,4 +8,9 @@
 \end{tikzpicture}
 
 Text after the picture, at full opacity.
+
+{\color{blue}The page in blue, half opaque:
+\begin{tikzpicture}[opacity=0.5]
+\node {\includegraphics[width=4cm]{example-image-b.pdf}};
+\end{tikzpicture}}
 \end{document}
