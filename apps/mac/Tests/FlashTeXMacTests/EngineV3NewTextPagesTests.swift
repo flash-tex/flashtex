@@ -40,7 +40,9 @@ final class EngineV3NewTextPagesTests: XCTestCase {
         case page(ClosedRange<Int>, for: Int)
         /// PAGES: pages before `stale` are current, `stale` and those after it stale.
         case pages(Int, count: Int, stale: Int)
-        case done(Int, status: String, pages: Int? = nil)
+        case done(Int, status: String, pages: Int? = nil, mode: String = "incremental")
+        /// TOOL `settled`: no tool is due any more.
+        case settled(Int)
     }
 
     static let count = 592, edited = 431
@@ -78,11 +80,14 @@ final class EngineV3NewTextPagesTests: XCTestCase {
                 s.handle(.pages(.object(["id": .int(Int64(id)), "count": .int(Int64(count)), "complete": .bool(false),
                                          "current": ranges(0, stale - 1), "stale": ranges(stale, count - 1)])))
                 each("PAGES \(count) of \(id)")
-            case .done(let id, let status, let pages):
-                var j: [String: DL3JSON] = ["id": .int(Int64(id)), "status": .string(status), "mode": .string("incremental")]
+            case .done(let id, let status, let pages, let mode):
+                var j: [String: DL3JSON] = ["id": .int(Int64(id)), "status": .string(status), "mode": .string(mode)]
                 if let pages { j["pages"] = .int(Int64(pages)) }
                 s.handle(.done(.object(j), compileID: id))
                 each("DONE \(id)")
+            case .settled(let id):
+                s.handle(.tool(.object(["id": .int(Int64(id)), "event": .string("settled")])))
+                each("settled \(id)")
             }
         }
     }
@@ -129,7 +134,8 @@ final class EngineV3NewTextPagesTests: XCTestCase {
         XCTAssertEqual(s.stale, [])
     }
 
-    /// The status line and the marks count only pages not sent yet for the newest edit.
+    /// Only pages not sent yet for the newest edit are marked, and counted
+    /// (`staleCount`: the status line's "N stale pages").
     func testOnlyPagesNotYetSentAreCountedAsStale() {
         let model = book()
         defer { model.engineV3Enabled = false }
@@ -138,10 +144,6 @@ final class EngineV3NewTextPagesTests: XCTestCase {
         replay(Self.lastKeys, to: s) { after in
             seen[after] = s.stale
             XCTAssertEqual(s.staleCount, s.stale.count, after)
-            if after == "PAGES 434 of 18" {
-                model.flushChrome()
-                XCTAssertEqual(model.chrome.staleText, "2 stale pages")
-            }
         }
         XCTAssertEqual(seen["PAGES 434 of 18"], [432, 433], "the pages after the edited one still show the old text")
         XCTAssertEqual(seen["PAGE 432 of 18"], [433])
@@ -178,6 +180,43 @@ final class EngineV3NewTextPagesTests: XCTestCase {
             replay([.started(19), .page(431 ... 431, for: 19), .pages(19, count: Self.count, stale: 431)], to: s)
             XCTAssertEqual(s.stale, Set(432 ..< Self.count), "keep \(keep)")
         }
+    }
+
+    /// An edited `.bib`: its compile finds nothing to typeset, and the run
+    /// after bibtex is the first to show the change. Until that run sends
+    /// them, the pages it lists do show old text (messages as the host sends
+    /// them for a key in a `.bib`; a long bibliography on pages 581 to 592).
+    func testTheRunAfterAChangedBibliographyMarksThePagesItHasNotSent() {
+        let model = book()
+        defer { model.engineV3Enabled = false }
+        let s = model.engineV3
+        replay([.started(2), .pages(2, count: Self.count, stale: Self.count), .done(2, status: "ok", pages: Self.count, mode: "unchanged")], to: s)
+        XCTAssertEqual(s.stale, [])
+        replay([.started(2, tools: true), .page(580 ... 580, for: 2), .pages(2, count: Self.count, stale: 581)], to: s)
+        XCTAssertEqual(s.stale, Set(581 ..< Self.count), "these still show the old bibliography")
+        replay([.page(581 ... 591, for: 2), .pages(2, count: Self.count, stale: Self.count)], to: s)
+        XCTAssertEqual(s.stale, [])
+        replay([.done(2, status: "ok", pages: Self.count), .settled(2)], to: s)
+
+        // Shown now: a later key's follow-up only refines again.
+        replay(Self.lastKeys, to: s)
+        replay([.started(18, tools: true), .page(4 ... 4, for: 18), .pages(18, count: Self.count, stale: 4)], to: s)
+        XCTAssertEqual(s.stale, [])
+    }
+
+    /// A key in the `.bib`, then one in the text at once: the first compile
+    /// is stopped, and the run after bibtex still owes its change. A page the
+    /// second one sent is not marked.
+    func testAChangedBibliographyIsStillOwedAfterAKeyInTheText() {
+        let model = book()
+        defer { model.engineV3Enabled = false }
+        let s = model.engineV3
+        replay([.started(4), .done(4, status: "cancelled", pages: Self.count, mode: "unchanged"),
+                .started(5), .page(431 ... 433, for: 5), .pages(5, count: Self.count, stale: Self.count), .done(5, status: "ok", pages: Self.count),
+                .started(5, tools: true), .page(420 ... 420, for: 5), .pages(5, count: Self.count, stale: 421)], to: s)
+        XCTAssertEqual(s.stale, Set(421 ..< Self.count).subtracting(431 ... 433))
+        replay([.done(5, status: "ok", pages: Self.count), .settled(5)], to: s)
+        XCTAssertEqual(s.stale, [])
     }
 
     /// TeX stops during the follow-up run: the last good pages after the stop

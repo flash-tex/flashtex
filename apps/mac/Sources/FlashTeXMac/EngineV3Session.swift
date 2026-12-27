@@ -242,6 +242,12 @@ final class EngineV3Session {
     /// current in its `PAGES` or `DONE`. Its later passes and its tools'
     /// follow-up may list them as stale, to refine them.
     @ObservationIgnored private var newText = IndexSet()
+    /// The pages among them that were sent, not only listed as current.
+    @ObservationIgnored private var sentPages = IndexSet()
+    /// A compile ended without sending a page: what changed is not TeX's to
+    /// show yet (an edited `.bib`: the compile is `unchanged`). The run after
+    /// bibtex is the first to show it, so that its stale list counts.
+    @ObservationIgnored private var toolsShowChange = false
     @ObservationIgnored private(set) var forms: [UInt32: DL3PreparedPage] = [:]
     /// The forms of a page kept from before a `STARTED` with `keep: false`
     /// (another job, a restarted host): form ids restart with the resource
@@ -950,7 +956,7 @@ final class EngineV3Session {
         }
         log("restarting the host: \(why)")
         sentTexts = [:]; hostBytes = [:]; fastPending = []; fastAnchors = [:]; fastCheck = [:]; compiledTexts = [:]; fastSentID = [:]; caretWindows = [:]; caretWindow = nil
-        newText = IndexSet()
+        newText = IndexSet(); sentPages = IndexSet(); toolsShowChange = false
         markStale(Set(pages.keys))
         phase = .idle
         launchHost()
@@ -2308,6 +2314,7 @@ final class EngineV3Session {
         case "settled":
             if let cycle = toolsCycleID, id >= cycle { toolsCycleID = nil }
             lastSettledID = max(lastSettledID, id)
+            if id >= newestClientStartedID { toolsShowChange = false }
             if toolNote?.hasPrefix("Running ") == true { toolNote = nil }
             if j["limit"]?.bool == true { toolNote = "Bibliography and index: stopped after \(j["rounds"]?.int ?? 5) rounds." }
             problemsOwed = true // published once per drain (`flushEvents`)
@@ -2392,8 +2399,10 @@ final class EngineV3Session {
                 newestClientStartedID = max(newestClientStartedID, id)
                 // (nothing is marked here: a page of the last edit is old
                 // again only where this compile's `PAGES` says so)
-                newText = IndexSet()
+                newText = IndexSet(); sentPages = IndexSet()
                 if let cycle = toolsCycleID, id > cycle { toolsCycleID = nil }
+            } else if toolsShowChange {
+                newText = sentPages
             }
             countsGeneration &+= 1; pendingWarnings = 0 // (a DONE's recount still on its way is the last run's)
             if errorCount != 0 { errorCount = 0 }
@@ -2430,7 +2439,7 @@ final class EngineV3Session {
             // from the last `markStale` -- "1151 stale pages" through a whole
             // cold run while the pages on screen were current.
             if stale.remove(index) != nil, staleCount != stale.count { staleCount = stale.count }
-            newText.insert(index)
+            newText.insert(index); sentPages.insert(index)
             pdfFallback[index] = nil
             if index >= pageCount {
                 let before = pageCount
@@ -2513,6 +2522,9 @@ final class EngineV3Session {
             doneCount &+= 1
             if let after = afterNextDone { afterNextDone = nil; DispatchQueue.main.async(execute: after) }
             lastDone = j
+            // (a compile stopped for the next key has shown nothing either, but
+            // that key's compile will: only one that found nothing to typeset)
+            if sentPages.isEmpty, status != "cancelled" || j["mode"]?.string == "unchanged" { toolsShowChange = true }
             if let model, imagesRead != model.project.graphicsWatchedSet { model.project.watchGraphics(imagesRead) }
             if status == "failed", let project, !project.exists, let model {
                 compile(model: model, reason: "recover") // the copy vanished under the host
@@ -2534,7 +2546,7 @@ final class EngineV3Session {
                     // before the stop are current, the last good ones after
                     // them stay on screen, stale, until a compile sends them.
                     let kept = pageCount - n
-                    newText.remove(integersIn: n ..< pageCount)
+                    newText.remove(integersIn: n ..< pageCount); sentPages.remove(integersIn: n ..< pageCount)
                     markStale(Set(n ..< pageCount))
                     statusNote = "stopped: \(engineName) gives up here · \(n) new page\(n == 1 ? "" : "s"), \(kept) kept from the last compile · \(String(format: "%.0f", j["elapsed_ms"]?.double ?? 0)) ms"
                 } else {
@@ -3219,7 +3231,7 @@ final class EngineV3Session {
     /// No pages (a stop, another project): none of them, nor their glyph
     /// indexes, may answer a lookup.
     private func dropPages() {
-        pages = [:]; pageSizes = [:]; stale = []; newText = IndexSet(); forms = [:]; heldForms = [:]; pdfFallback = [:]; pageCount = 0; fallbackCandidates = []
+        pages = [:]; pageSizes = [:]; stale = []; newText = IndexSet(); sentPages = IndexSet(); toolsShowChange = false; forms = [:]; heldForms = [:]; pdfFallback = [:]; pageCount = 0; fallbackCandidates = []
         fallbackLoad &+= 1 // a PDF still being read is not this document's
         glyphIndexes.removeAll()
     }
@@ -3264,7 +3276,7 @@ final class EngineV3Session {
         guard n != pageCount || complete else { return }
         guard complete || n > pageCount else { return }
         if complete, n < pageCount {
-            for i in n ..< pageCount { pages[i] = nil; pageSizes[i] = nil; heldForms[i] = nil; stale.remove(i); newText.remove(i); pdfFallback[i] = nil; fallbackCandidates.remove(i) }
+            for i in n ..< pageCount { pages[i] = nil; pageSizes[i] = nil; heldForms[i] = nil; stale.remove(i); newText.remove(i); sentPages.remove(i); pdfFallback[i] = nil; fallbackCandidates.remove(i) }
             glyphIndexes.removePages(from: n)
         }
         if n != pageCount { pageCount = n; layoutRevision &+= 1 }
