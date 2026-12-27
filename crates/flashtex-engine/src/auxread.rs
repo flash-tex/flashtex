@@ -54,6 +54,9 @@ pub struct Host {
     /// any name is flagged
     on: bool,
     bits: Vec<u64>,
+    /// the set `bits` holds (0: not known): a book's has thousands of names,
+    /// and a keystroke restores several checkpoints of one set
+    set: u64,
     /// the expanding definitions being scanned: whether each read a flagged
     /// name
     defs: Vec<bool>,
@@ -124,10 +127,16 @@ impl Host {
         }
         self.bits[p >> 6] |= 1 << (p & 63);
         self.on = true;
+        self.set = 0;
     }
     fn clear(&mut self) {
         self.bits.clear();
         self.on = false;
+        self.set = 0;
+        self.begin();
+    }
+    /// An interval begins at a restored checkpoint.
+    fn begin(&mut self) {
         self.armed.set(false);
         self.defs.clear();
         self.forget();
@@ -354,11 +363,16 @@ pub fn put_back(mut notes: Vec<u64>, outs: Vec<u64>, start_gen: u64) {
 /// state before the space. The restored `rs_seen` was kept under these
 /// flags, or `readset::rebuild_seen` makes it again after a jump.)
 pub fn restore(g: &mut Globals, gen: u64) {
-    g.host.ax.clear();
     let known = gen != 0 && SETS.with(|s| s.borrow().contains_key(&gen));
     let gen = if known { gen } else { 0 };
-    for (_, _, p) in members(gen) {
-        g.host.ax.set(p);
+    if gen != 0 && g.host.ax.set == gen {
+        g.host.ax.begin();
+    } else {
+        g.host.ax.clear();
+        for (_, _, p) in members(gen) {
+            g.host.ax.set(p);
+        }
+        g.host.ax.set = gen;
     }
     ST.with(|s| {
         let s = &mut *s.borrow_mut();
@@ -460,6 +474,7 @@ pub fn flag_patched(g: &mut Globals, patch: &crate::readset::Patch) {
         s.gen = gen;
         // (the restore began an interval, which has read nothing yet)
         s.start_gen = gen;
+        g.host.ax.set = gen;
     });
 }
 
@@ -951,6 +966,7 @@ impl Globals {
             eprintln!("[aux-shift] derived {p} (set {gen:x})");
         }
         self.host.ax.set(p);
+        self.host.ax.set = gen;
         if self.rs_seen[p as usize] {
             self.rs_seen[p as usize] = false;
         }
