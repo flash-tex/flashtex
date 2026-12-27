@@ -1997,6 +1997,7 @@ final class EngineV3Session {
         if reason == "edit", req.edits.isEmpty, req.buffers.isEmpty { return }
         if editsWaiting { editsWaiting = false }
         send(req, keystrokeNs: keystrokeNs, editNs: editNs, path: model.activePath, explicit: reason == "explicit")
+        if keystrokeNs != nil { attend.typed(.init(path: model.activePath, utf16: model.caretUTF16)) }
     }
 
     // MARK: export (Export PDF…, Print…)

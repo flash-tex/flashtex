@@ -51,16 +51,40 @@ final class EngineV3AttendTests: XCTestCase {
         XCTAssertEqual(opened.last, "2 ch.tex 4")
     }
 
-    /// A click or a jump is told on the next run-loop turn; an arrow key and a drag wait for the caret to
-    /// stay, as a typed letter would (it moves the caret before its text is seen), and so does a second
-    /// move close to the first.
+    /// A click or a jump is told on the next run-loop turn; but not a second move close to the first.
+    /// An arrow key and a drag wait for the caret to stay, longer than a held key takes to repeat.
     func testAClickIsToldAtOnceAndAKeyWaits() {
         for event in [NSEvent.EventType.leftMouseDown, .leftMouseUp, .systemDefined, nil] {
-            XCTAssertEqual(EngineV3Attend.delay(by: event, still: 1), 0)
-            XCTAssertEqual(EngineV3Attend.delay(by: event, still: 0.01), EngineV3Attend.settle)
+            XCTAssertEqual(EngineV3Attend.delay(by: event, still: 1, keyRepeat: 0.09), 0)
+            XCTAssertEqual(EngineV3Attend.delay(by: event, still: 0.01, keyRepeat: 0.09), EngineV3Attend.settle)
         }
         for event in [NSEvent.EventType.keyDown, .leftMouseDragged] {
-            XCTAssertEqual(EngineV3Attend.delay(by: event, still: 1), EngineV3Attend.settle)
+            // The Mac's fastest key repeat, its default and a slow one (seconds).
+            for every in [0.03, 0.09, 0.18] {
+                XCTAssertGreaterThan(EngineV3Attend.delay(by: event, still: every, keyRepeat: every), every * 1.4)
+            }
+            XCTAssertEqual(EngineV3Attend.delay(by: event, still: 1, keyRepeat: 4500), 0.5) // key repeat off
+        }
+    }
+
+    /// An arrow key held down, and a drag, a step every 100 ms (macOS's default is 90): nothing on the way, one notice where it stopped.
+    func testAHeldArrowKeyAndADragAreToldWhereTheyStop() async throws {
+        let model = ShellModel()
+        let s = model.engineV3, path = model.activePath
+        let host = try ready(model, [DL3.attendCapability], text: String(repeating: "a", count: 9000))
+        defer { s.stop() }
+        s.attend.keyRepeat = 0.3 // (more than the steps' 0.1: a loaded Mac takes longer over them)
+        for (n, event) in [NSEvent.EventType.keyDown, .leftMouseDragged].enumerated() {
+            for i in 1 ... 12 {
+                let at = n * 4000 + i * 200 // further than `near` each time
+                s.attend.moved(s, by: event) // (the model's own call has no event in a test: it comes second, and waits)
+                model.caretUTF16 = at
+                XCTAssertEqual(s.attend.sentCount, n, "step \(i)")
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            let told = try await places(host, n + 1)
+            XCTAssertEqual(told.last, "0 \(path) \(n * 4000 + 2400)")
+            XCTAssertEqual(told.count, n + 1)
         }
     }
 
@@ -110,6 +134,42 @@ final class EngineV3AttendTests: XCTestCase {
         model.caretUTF16 = 1500
         let click = try await places(host, 1)
         XCTAssertEqual(click, ["0 \(path) 1500"])
+    }
+
+    /// A COMPILE that is not a key but carries a text makes the host forget the place: told again. A key
+    /// the fast path did not send (its COMPILE says the place all the same): nothing.
+    func testACompileWithAnotherFilesTextTellsThePlaceAgainAndASlowKeyDoesNot() async throws {
+        let model = ShellModel()
+        let s = model.engineV3, path = model.activePath
+        let host = try ready(model, [DL3.attendCapability], text: model.activeText)
+        defer { s.stop() }
+        model.documents.append(.init(path: "ch.tex", text: "one"))
+        func kinds(_ n: Int) async -> [UInt8] { await Task.detached { host.wait(for: n) }.value.map(\.kind) }
+        s.compileNow(model: model) // (this project's first: it drops the pages, so there is no place yet)
+        let first = await kinds(1)
+        XCTAssertEqual(first, [DL3.Kind.compile])
+        for i in 0 ..< 3 { s.handle(.page(EngineV3GlyphIndexTests.page(i, spanBase: UInt32(i + 1) * 10_000), compileID: 1, timing: .init(), image: nil)) }
+        s.attend.moved(s, by: nil)
+        let place = await kinds(2)
+        XCTAssertEqual(place.last, DL3.Kind.attend)
+        s.compileNow(model: model) // no text: the host keeps the place
+        let bare = await kinds(3)
+        XCTAssertEqual(bare.dropFirst(2), [DL3.Kind.compile])
+        model.documents[1].text = "two"
+        s.compileNow(model: model)
+        let again = await kinds(5)
+        XCTAssertEqual(again.dropFirst(3), [DL3.Kind.compile, DL3.Kind.attend])
+        for i in 1 ... 4 { // further than `near` from the place told last
+            let text = model.activeText + String(repeating: "b", count: 100)
+            model.caretUTF16 = (text as NSString).length
+            model.updateActiveText(text)
+            XCTAssertEqual(s.attend.known, .init(path: path, utf16: model.caretUTF16))
+            let keys = await kinds(5 + i)
+            XCTAssertEqual(keys.count, 5 + i)
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let all = await kinds(9)
+        XCTAssertEqual(all.dropFirst(5), [DL3.Kind.compile, DL3.Kind.compile, DL3.Kind.compile, DL3.Kind.compile])
     }
 
     func testAHostWithoutTheCapabilityGetsNone() async throws {
