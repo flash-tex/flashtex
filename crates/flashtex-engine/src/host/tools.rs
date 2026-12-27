@@ -508,9 +508,9 @@ fn iserve_on_this_thread(o: crate::system::RunOptions, ho: &HostOpts) -> i32 {
         // as its idle trim does: the old run's cached chunks go
         if line.starts_with("compile") && profile.trim_after_ms.is_some_and(|t| t <= 500) {
             if profile.lean {
-                s.trim_caches_deep();
+                s.trim_caches_deep(&|| false);
             } else {
-                s.trim_caches();
+                s.trim_caches(&|| false);
             }
         }
     }

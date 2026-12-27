@@ -6,7 +6,7 @@ import Foundation
 /// "Accessibility help" list; the test target checks it against the README.
 public enum AccessibilityCommand: String, CaseIterable, Equatable {
     case editorPreferences, checkForUpdates
-    case openLaTeXFile, newProject, newWindow, newFile, moveFile, projectFonts, save, saveAs, close, showInFinder
+    case openLaTeXFile, newProject, newWindow, newFile, renameFile, moveFile, projectFonts, save, saveAs, close, showInFinder
     case compile, stopCompile
     case exportPDF, exportAccessiblePDF, exportWebPage, printDocument, printSource, compareWith, versionHistory, checkBeforeSubmitting, packageForSubmission
     case pinInsertionPoint, openCaptureProposal, submitSampleCapture, convertCapture, nearbyCompanion
@@ -71,6 +71,11 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Opens the New File sheet (also the sidebar's + button and the project row's context menu): a rooted .tex name, subfolders allowed, never above the project root; “Insert \\input at the caret” (on by default while the entry document is active) posts one undoable edit, then the new file opens in a tab.",
                          requires: "a saved entry document (a project root)",
                          menuItem: "New File…")
+        case .renameFile:
+            return Entry(command: self, title: "Rename file", shortcuts: ["File > Rename…"], menu: "File",
+                         description: "Opens the Rename sheet for the active document (also “Rename…” in a project row's context menu): a rooted name, subfolders allowed, never above the project root; the file keeps its extension unless another is typed. References are rewritten as by Move To…: one undoable edit per open document, closed documents of the include tree on disk. Refused for the entry document, with unsaved edits, or onto an existing file.",
+                         requires: "a saved entry document (a project root) and an active document that is not the entry",
+                         menuItem: "Rename…")
         case .moveFile:
             return Entry(command: self, title: "Move file", shortcuts: ["File > Move To…"], menu: "File",
                          description: "Opens the Move to… sheet for the active document (also “Move to…” in a project row's context menu; dragging a row onto another row moves it into that row's folder, onto the tree's empty space to the project root): a rooted folder, never above the project root; every \\input, \\include, \\includegraphics, \\bibliography, \\addbibresource and \\lstinputlisting that resolved to the file is rewritten — one undoable edit per open document, closed documents of the include tree on disk. Refused for the entry document, with unsaved edits, or onto an existing file.",
@@ -574,29 +579,38 @@ public enum PanelFocusOrder {
     }
 
     public static let panels: [Panel] = [
-        Panel(name: "Settings", windowTitle: "Editor Preferences", command: .editorPreferences,
-              initialFocus: "the font family pop-up",
+        Panel(name: "Settings", windowTitle: "Settings", command: .editorPreferences,
+              initialFocus: "the search field; the list of panes follows, then the selected pane",
               closing: "⌘W closes the window; the editor text view is first responder again.",
               controls: [
-                Control(name: "Editor font family", sourceMarker: "Picker(\"Family\""),
-                Control(name: "Editor font size (slider)", sourceMarker: "Slider(value: $prefs.fontSize"),
-                Control(name: "Editor font size stepper", sourceMarker: "Stepper(value: $prefs.fontSize"),
-                Control(name: "Wrap long lines", sourceMarker: "Toggle(\"Wrap long lines\""),
-                Control(name: "Tab width", sourceMarker: "Stepper(value: $prefs.tabWidth"),
-                Control(name: "Indent style (radio group)", sourceMarker: "Picker(\"Indent with\""),
-                Control(name: "Editor appearance (segments)", sourceMarker: "Picker(\"Editor appearance\""),
-                Control(name: "Auto-close brackets & math", sourceMarker: "Toggle(\"Auto-close brackets & math\""),
-                Control(name: "Show completion list", sourceMarker: "Toggle(\"Show completion list\""),
-                Control(name: "Check spelling", sourceMarker: "Toggle(\"Check spelling\""),
-                Control(name: "Relative line numbers", sourceMarker: "Toggle(\"Relative line numbers\""),
-                Control(name: "Vim keybindings", sourceMarker: "Toggle(\"Vim keybindings\""),
-                Control(name: "Preview follows the caret", sourceMarker: "Toggle(\"Preview follows the caret\""),
-                Control(name: "Highlight the caret's line in the preview", sourceMarker: "Toggle(\"Highlight the caret's line in the preview\""),
-                Control(name: "Autosave", sourceMarker: "Toggle(\"Autosave\""),
-                Control(name: "Check for updates automatically", sourceMarker: "Toggle(\"Check for updates automatically\""),
-                Control(name: "Restore Defaults", sourceMarker: "Button(\"Restore Defaults\""),
+                Control(name: "Panes", sourceMarker: "List(selection: $selection)"),
+                Control(name: "Appearance (segments)", sourceMarker: "Picker(\"Appearance\"", when: "in General"),
+                Control(name: "Autosave", sourceMarker: "Toggle(\"Autosave\"", when: "in General"),
+                Control(name: "Check for updates automatically", sourceMarker: "Toggle(\"Check for updates automatically\"", when: "in General"),
+                Control(name: "Restore Default Settings", sourceMarker: "Button(\"Restore Default Settings…\"", when: "in General"),
+                Control(name: "Restore Defaults", sourceMarker: "Button(\"Restore Defaults\"", when: "in General, to confirm"),
+                Control(name: "Font family", sourceMarker: "Picker(\"Family\"", when: "in Editor"),
+                Control(name: "Font size (slider)", sourceMarker: "Slider(value: $prefs.fontSize", when: "in Editor"),
+                Control(name: "Font size (stepper)", sourceMarker: "Stepper(value: $prefs.fontSize", when: "in Editor"),
+                Control(name: "Line height (slider)", sourceMarker: "Slider(value: $prefs.lineHeight", when: "in Editor"),
+                Control(name: "Font ligatures", sourceMarker: "Toggle(\"Font ligatures\"", when: "in Editor"),
+                Control(name: "Wrap long lines", sourceMarker: "Toggle(\"Wrap long lines\"", when: "in Editor"),
+                Control(name: "Line numbers", sourceMarker: "Toggle(\"Line numbers\"", when: "in Editor"),
+                Control(name: "Relative line numbers", sourceMarker: "Toggle(\"Relative line numbers\"", when: "in Editor"),
+                Control(name: "Highlight current line", sourceMarker: "Toggle(\"Highlight current line\"", when: "in Editor"),
+                Control(name: "Show invisible characters", sourceMarker: "Toggle(\"Show invisible characters\"", when: "in Editor"),
+                Control(name: "Tab width", sourceMarker: "Stepper(value: $prefs.tabWidth", when: "in Editor"),
+                Control(name: "Indent with (segments)", sourceMarker: "Picker(\"Indent with\"", when: "in Editor"),
+                Control(name: "Auto-close brackets & math", sourceMarker: "Toggle(\"Auto-close brackets & math\"", when: "in Typing"),
+                Control(name: "Show completion list", sourceMarker: "Toggle(\"Show completion list\"", when: "in Typing"),
+                Control(name: "Check spelling", sourceMarker: "Toggle(\"Check spelling\"", when: "in Typing"),
+                Control(name: "Vim keybindings", sourceMarker: "Toggle(\"Vim keybindings\"", when: "in Typing"),
+                Control(name: "Preview follows the caret", sourceMarker: "Toggle(\"Preview follows the caret\"", when: "in Preview"),
+                Control(name: "Highlight the caret's line in the preview", sourceMarker: "Toggle(\"Highlight the caret's line in the preview\"", when: "in Preview"),
+                Control(name: "Auto-compile after edits", sourceMarker: "Toggle(\"Auto-compile after edits\"", when: "in Compile"),
+                Control(name: "Stop at the first error", sourceMarker: "Toggle(\"Stop at the first error\"", when: "in Compile"),
               ],
-              sourceFile: "EditorPreferences.swift"),
+              sourceFile: "SettingsView.swift"),
         Panel(name: "Nearby Companion", windowTitle: "Nearby Companion", command: .nearbyCompanion,
               initialFocus: "Show Pairing Code (Return); focus follows the pairing state: the code while it is shown or verified, Resume when interrupted, Dismiss on paired/error, Cancel while receiving",
               closing: "Esc cancels the current pairing step (or dismisses a banner); ⌘W closes the window; the editor text view is first responder again. The whole pairing is keyboard-only: Return shows or resumes a code, Esc cancels it.",
