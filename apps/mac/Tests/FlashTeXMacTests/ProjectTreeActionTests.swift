@@ -244,14 +244,49 @@ final class ProjectTreeActionTests: XCTestCase {
         XCTAssertEqual(NewFilePath.resolve("../refs", renaming: "refs.bib"), .failure(.invalid("path escapes the project root via '..'")))
     }
 
-    func testTheSheetDoesNotClaimNothingLoadsAPackageOrClass() async throws {
+    /// A package loaded by the main file (open) and by another package (closed):
+    /// the sheet names both, and only their lines change. The drag asks first.
+    func testRenamingAndDraggingAPackageUpdatesTheLinesThatLoadIt() async throws {
+        let main = text("main.tex") ?? ""
         try write("house.sty", "\\ProvidesPackage{house}\n")
+        try write("extra.sty", "\\RequirePackage{amsmath,house}\n\\input{house}\n")
+        model.project.switchDocument(to: "main.tex")
+        model.updateActiveText("\\usepackage{amsmath, house}\n" + main)
+        XCTAssertTrue(model.saveTex(), model.captureNote ?? "")
         await open("house.sty")
-        let house = model.project.references(to: "house.sty")
-        let notUpdated = ". Lines that load it, such as \\usepackage or \\documentclass, are not updated: change the name there yourself."
-        XCTAssertEqual(house.sentence(for: "house.sty"), notUpdated)
-        XCTAssertEqual(house.sentence(for: "thesis.cls"), notUpdated)
-        XCTAssertEqual(model.project.references(to: "readme.txt").sentence(for: "readme.txt"), "; no other file refers to it.")
+        XCTAssertEqual(model.project.references(to: "house.sty"), .init(open: ["main.tex"], closed: ["extra.sty"]))
+        await model.scaffold.dropMove("house.sty", intoFolder: "appendix")
+        XCTAssertEqual(model.scaffold.sheet, .move(path: "house.sty"), "asked before anything moves")
+        model.scaffold.sheet = nil
+
+        let wrong = await model.project.renameDocument("house.sty", to: "house.tex")
+        XCTAssertEqual(wrong, .refused("cannot rename house.sty: it is loaded as a package or class by main.tex, extra.sty, which needs the .sty extension"))
+        let outcome = await model.project.renameDocument("house.sty", to: "home")
+        XCTAssertEqual(outcome, .renamed(from: "house.sty", to: "home.sty", references: 2))
+        XCTAssertEqual(text("main.tex"), "\\usepackage{amsmath, home}\n" + main)
+        XCTAssertEqual(try disk()["extra.sty"], "\\RequirePackage{amsmath,home}\n\\input{house}\n")
+    }
+
+    /// A closed chapter in Latin-1 kept the old name and nothing said so. It is
+    /// named before anything moves, never rewritten, and a drag asks first.
+    func testAChapterThatIsNotUTF8IsNamedAndNeverRewritten() async throws {
+        let latin = Data("Caf".utf8) + [0xE9] + Data("\n\\input{chapters/two}\n".utf8)
+        try latin.write(to: root.appendingPathComponent("notes.tex"))
+        try (Data("Na".utf8) + [0xEF]).write(to: root.appendingPathComponent("appendix/z.tex")) // names nothing
+        await open(two)
+        let named = ProjectDocuments.MoveReferences(open: ["main.tex"], skipped: ["notes.tex (not saved as UTF-8)"])
+        XCTAssertEqual(model.project.references(to: two), named)
+        XCTAssertTrue(named.sentence.hasSuffix(" Not updated: notes.tex (not saved as UTF-8). Change the name there yourself."), named.sentence)
+        XCTAssertEqual(ProjectDocuments.MoveReferences(skipped: ["a.tex (x)"]).sentence, ". Not updated: a.tex (x). Change the name there yourself.")
+        await model.scaffold.dropMove(two, intoFolder: "appendix")
+        XCTAssertEqual(model.scaffold.sheet, .move(path: two))
+        XCTAssertNotNil(try disk()[two], "asked before anything moves")
+
+        await model.scaffold.move(two)
+        XCTAssertNil(model.scaffold.sheet, model.scaffold.note ?? "")
+        XCTAssertNotNil(try disk()["appendix/two.tex"])
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("notes.tex")), latin)
+        XCTAssertTrue(model.navigationNote?.contains("NOT updated, still the old name: notes.tex (not saved as UTF-8)") == true, model.navigationNote ?? "")
     }
 
     // MARK: dragging into a folder
