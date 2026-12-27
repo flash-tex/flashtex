@@ -3313,6 +3313,35 @@ fn a_span_that_ends_the_paragraph_it_began_never_replays() {
 }
 
 #[test]
+fn spans_on_a_page_that_shrinks_to_fit_are_replayed() {
+    // the page's natural height is past \vsize from its third picture on,
+    // but its glue shrinks more than that: the page builder ends the page
+    // only where the shrink is used up (tex.web §1007), and the pictures
+    // before that are replayed
+    let s = check_files(
+        "span-tight-page",
+        &[
+            ("p.tex", SPAN_PIC),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\vsize=30pt \\parskip=2pt \\baselineskip=12pt \\output={\\shipout\\box255}\n\
+                     \\def\\pic{\\indent\\setbox0\\hbox\\bgroup}\n\
+                     \\def\\two{\\n=0 \\vskip0pt minus 9pt \\input p z\\par\\message{[\\the\\n|\\the\\pagetotal]}}\n\
+                     \\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\n\
+                     \\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    // (one hit fewer if a break is allowed for after the skip as well)
+    assert!(stat(&s, "hits") >= 6, "{s}");
+}
+
+#[test]
 fn spans_where_the_page_breaks() {
     // pictures that begin paragraphs on the main vertical list, pages of
     // five lines: where the page builder's run at a paragraph's start
