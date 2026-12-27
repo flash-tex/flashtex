@@ -8551,15 +8551,31 @@ fn an_edit_after_a_reopen_from_an_s1_ladder_converges_at_the_next_rung() {
 
 /// The next line a host says with `what` in it.
 fn said(notes: &std::sync::mpsc::Receiver<String>, what: &str) -> String {
+    said_all(notes, &[what]).remove(0)
+}
+
+/// The next line with each of `what`, in whichever order they come: the
+/// host says some from the engine's thread and some from the writer's.
+fn said_all(notes: &std::sync::mpsc::Receiver<String>, what: &[&str]) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(900);
+    let mut lines: Vec<Option<String>> = vec![None; what.len()];
     while Instant::now() < deadline {
         match notes.recv_timeout(Duration::from_millis(200)) {
-            Ok(l) if l.contains(what) => return l,
-            Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(e) => panic!("the host ended before it said {what}: {e}"),
+            Ok(l) => {
+                for (w, line) in what.iter().zip(&mut lines) {
+                    if line.is_none() && l.contains(w) {
+                        *line = Some(l.clone());
+                    }
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(e) => panic!("the host ended before it said {what:?}, only {lines:?}: {e}"),
+        }
+        if lines.iter().all(Option::is_some) {
+            return lines.into_iter().flatten().collect();
         }
     }
-    panic!("the host never said {what}");
+    panic!("the host never said {what:?}, only {lines:?}");
 }
 
 /// A letter typed in `text`'s third part, at the S₁ tests' viewport.
@@ -8698,9 +8714,8 @@ fn an_idle_save_cut_off_anywhere_leaves_a_sound_reopen() {
                 return looks;
             }
             if finish {
-                l = said(&notes, "\"idle_save\"");
+                l = said_all(&notes, &["\"idle_save\"", "\"saved_s1\""]).remove(0);
                 assert!(l.contains("done"), "{what}: {l}");
-                said(&notes, "\"saved_s1\"");
             }
             // (the host is killed, not told to end)
             drop(host);
@@ -11960,5 +11975,190 @@ fn a_cold_pass_notes_only_its_own_missing_fonts() {
     passes += o.done.int_field("passes").unwrap();
     assert_eq!(notes(), passes, "after the preamble edit: {}", o.done);
     let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// `ATTEND` over the socket: the first key at a place the client named
+/// restarts on its own page, also when a compile without edits came right
+/// after it (it moves nobody; the place was dropped with it) and when the
+/// client named another place just before (the newer one stops it). Every
+/// page the client holds equals a scratch compile's.
+#[test]
+fn the_first_key_at_an_attended_place_restarts_on_its_page() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-attend");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    std::fs::write(proj.join(main), article(60)).unwrap();
+    let far = [
+        ("FLASHTEX_DENSE", "1"),
+        ("FLASHTEX_FAR", "2"),
+        ("FLASHTEX_SEGMENT_S", "0"),
+    ];
+    let host = start_host_env("a", &far);
+    let scratch = start_host("b");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..5 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, main));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let text = std::fs::read_to_string(proj.join(main)).unwrap();
+    // a word of a prose line about `at` of the way down
+    let place = |at: f64| -> u64 {
+        let from = (text.len() as f64 * at) as usize;
+        let mut offset = 0;
+        for l in text.split_inclusive('\n') {
+            let prose = l.split(' ').count() > 6 && !l.starts_with('%') && !l.starts_with('\\');
+            if offset >= from && prose {
+                return (offset + 3) as u64;
+            }
+            offset += l.len();
+        }
+        panic!("no prose line after {at}");
+    };
+    let key = |c: &mut Client, view: &mut View, id: i64, offset: u64, insert: &str| {
+        let mut r = req(id, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: main.into(),
+            offset,
+            delete: u64::from(insert.is_empty()),
+            insert: insert.into(),
+        }];
+        compile(c, view, &r).done
+    };
+    for (round, at) in [0.35, 0.55, 0.75].into_iter().enumerate() {
+        // away from it, and the text as it was again
+        for insert in ["q", ""] {
+            id += 1;
+            key(&mut c, &mut view, id, place(0.02), insert);
+        }
+        if round == 2 {
+            c.attend(0, Some((main, place(0.9)))).unwrap();
+        }
+        c.attend(0, Some((main, place(at)))).unwrap();
+        if round == 1 {
+            id += 1;
+            compile(&mut c, &mut view, &req(id, &proj, &out, main));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        id += 1;
+        let done = key(&mut c, &mut view, id, place(at), "q");
+        assert_eq!(
+            done.get("restart_mid_page").and_then(Json::as_bool),
+            Some(true),
+            "round {round}: {done}"
+        );
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("a{round}"));
+        let what = format!("attended round {round}");
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+        id += 1;
+        key(&mut c, &mut view, id, place(at), "");
+    }
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// `ATTEND` during the idle save: the save gives way, the place is prepared,
+/// and the save is finished at the next idle moment. The first key at the
+/// place then starts on its page, and a reopen from the files, stored around
+/// a preparation that took new checkpoints early or late in the document,
+/// equals a scratch compile.
+#[test]
+fn an_attend_during_the_idle_save_is_prepared_and_the_save_goes_on() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1attend");
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    let scratch = start_host("s1atts");
+    for (part, key) in [(3, false), (9, false), (3, true), (9, true)] {
+        let what = format!("part {part}, key {key}");
+        for d in ["proj", "out", "s0"] {
+            let _ = std::fs::remove_dir_all(base.join(d));
+        }
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let (main, side) = s1_doc();
+        std::fs::write(proj.join("main.tex"), &main).unwrap();
+        std::fs::write(proj.join("side.tex"), &side).unwrap();
+        let place = {
+            let h = format!("\\section{{Part {part}}}\n\n");
+            (main.find(&h).unwrap() + h.len()) as u64
+        };
+        let slow = [
+            ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+            ("FLASHTEX_S1_LADDER", "3"),
+            ("FLASHTEX_SAVE_SLOW", "100"),
+            ("FLASHTEX_DENSE", "1"),
+            ("FLASHTEX_FAR", "2"),
+            ("FLASHTEX_SEGMENT_S", "0"),
+        ];
+        let (tx, notes) = std::sync::mpsc::channel();
+        let host = start_host_lines("s1atta", &slow, Some(tx));
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut id = 0;
+        s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while !std::fs::read_dir(&cache).is_ok_and(|d| {
+            d.flatten()
+                .any(|e| e.file_name().to_string_lossy().contains(".s1r"))
+        }) {
+            assert!(Instant::now() < deadline, "{what}: no rung was stored");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        c.attend(0, Some(("main.tex", place))).unwrap();
+        let l = said(&notes, "\"idle_save\"");
+        assert!(
+            l.contains("gave way"),
+            "{what}: the save was over first: {l}"
+        );
+        let l = said_all(&notes, &["\"idle_save\"", "\"saved_s1\""]).remove(0);
+        assert!(l.contains("done"), "{what}: {l}");
+        if key {
+            let mut r = req(id + 1, &proj, &out, "main.tex");
+            r.edits = vec![Edit {
+                path: "main.tex".into(),
+                offset: place + 3,
+                delete: 0,
+                insert: "q".into(),
+            }];
+            let done = compile(&mut c, &mut view, &r).done;
+            assert_eq!(
+                done.get("restart_mid_page").and_then(Json::as_bool),
+                Some(true),
+                "{what}: the place was not prepared: {done}"
+            );
+        }
+        drop(host); // (killed, not told to end)
+        let host = start_host_env("s1attb", &slow[..2]);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        let o = compile(&mut c, &mut view, &r);
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{what}: {}", o.done);
+        if !key {
+            assert!(o.done.int_field("s1_pages").is_some(), "{what}: {}", o.done);
+        }
+        // (a folder of its own for each case: a running host does not find
+        // the files of a folder removed and made again)
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("r{part}{key}"));
+        let w = format!("{what}, reopened");
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", &w);
+        let _ = c.bye();
+    }
     let _ = std::fs::remove_dir_all(&base);
 }

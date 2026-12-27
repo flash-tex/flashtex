@@ -43,6 +43,9 @@ use crate::system::{self, FileRead, ReadLog, RunOptions, StatSig, Stream};
 use std::collections::HashMap;
 use std::time::Instant;
 
+mod attend;
+pub use attend::{Attended, Place};
+
 /// One shipped page.
 #[derive(Clone, Debug)]
 pub struct Page {
@@ -860,6 +863,9 @@ struct Obs {
     /// here on held segment checkpoints are taken near the cursor only
     /// (`take_held_segment`).
     edit_out: bool,
+    /// `Session::attend`'s run: it may give the old run up only for its
+    /// whole future, never up to a barrier (`test`).
+    keep_old: bool,
     /// `take_held_segment` took a held segment checkpoint because newer
     /// work stops the run there (`preempt_now`, which consumes the news):
     /// `on_checkpoint` stops at it.
@@ -1905,6 +1911,14 @@ impl Obs {
                 }
             }
             r => r,
+        };
+        // (going on live from the barrier, this run could be stopped with the
+        // old one gone: `attend` has no compile behind it to complete it)
+        let r = match rerun_from {
+            Some(m) if self.keep_old && r.is_ok() => {
+                Err(format!("a barrier after {m}: the old run is kept"))
+            }
+            _ => r,
         };
         // (the old run's pages from here to its end are kept, and its
         // states are this run's: lane REVIEW)
@@ -5498,6 +5512,10 @@ pub struct Session {
     /// takes as current where it last sent the abandoned run's: an undo
     /// during a long run left that run's text in the preview.
     reemit_pages: usize,
+    /// `attend` runs, up to this many pages (`incr/attend.rs`), and the
+    /// restart point it need not prepare again.
+    attend_to: Option<usize>,
+    attended: Option<CheckpointId>,
     /// The pages before the first one an abandoned run shipped, while
     /// `reemit_pages` is set: a READ-REVALIDATE jump to there or earlier
     /// ships them all again, one past it would leave some.
@@ -5744,6 +5762,8 @@ impl Session {
             before_pass: None,
             reemit_from: None,
             reemit_pages: 0,
+            attend_to: None,
+            attended: None,
             reemit_after: 0,
             anchor_saved: None,
             midline_refill: None,
@@ -8452,9 +8472,9 @@ impl Session {
         r
     }
 
-    fn compile_pass_once(&mut self, t0: Instant, stop_at: Option<usize>) -> Result<Report, String> {
-        system::file_trace(|| format!("pass {}", self.pass));
-        self.take_up_outside_writes();
+    /// What `abandon_paused` puts back should newer work stop the pass
+    /// about to run.
+    fn note_before_pass(&mut self) {
         self.before_pass = self
             .g
             .as_mut()
@@ -8477,6 +8497,14 @@ impl Session {
                 s1_open: self.s1_open,
                 owed: self.owed.clone(),
             });
+    }
+
+    fn compile_pass_once(&mut self, t0: Instant, stop_at: Option<usize>) -> Result<Report, String> {
+        system::file_trace(|| format!("pass {}", self.pass));
+        self.take_up_outside_writes();
+        self.note_before_pass();
+        // (retention follows this pass's cursor)
+        self.attended = None;
         // No run is paused here: `compile` continues, settles or abandons a
         // paused run before its first pass (each clears `paused`, or
         // returns), and `more_passes` runs a pass only after one that did
@@ -10510,6 +10538,7 @@ impl Session {
             shown: None,
             first_incremental: false,
             edit_out: false,
+            keep_old: false,
             held_stop: false,
             ticks: 0,
             thin_at: 31,
@@ -11119,6 +11148,15 @@ impl Session {
         }
         obs.first_incremental = first_pass;
         obs.protect_edit = first_pass && self.protect_edit;
+        // (`Session::attend`: nothing is edited, so the checkpoints between
+        // pages are all taken, and the comparison waits for its last page)
+        if let Some(to) = self.attend_to {
+            obs.protect_edit = false;
+            obs.edit_out = true;
+            obs.skipped_unchanged = true;
+            obs.next_test = to;
+            obs.keep_old = true;
+        }
         self.awaiting.set(obs.protect_edit);
         obs.focus_from = rec.reads.0;
         if first_pass {
@@ -12564,6 +12602,8 @@ impl Session {
         // (the loaded format's image is held within the same budget)
         let budget = self.opts.budget.saturating_sub(crate::fmtimage::bytes());
         let (dense, far) = (self.opts.dense, self.opts.far);
+        // (`attend`: newer work comes first; the compile it is does this)
+        let newer = self.attend_to.and(self.preempt.clone());
         let Some(g) = self.g.as_mut() else { return };
         // (`crate::midline`: the checkpoints a refill left holding the old line)
         let stale = std::mem::take(&mut self.stale_midline);
@@ -12593,7 +12633,7 @@ impl Session {
             &keep,
             &pages,
             &self.ck_pages,
-            &mut || false,
+            &mut || newer.as_ref().is_some_and(|p| p(1, 0)),
         );
         let ids: std::collections::HashSet<CheckpointId> = g.checkpoints().into_iter().collect();
         self.ck_pages.retain(|k, _| ids.contains(k));

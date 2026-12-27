@@ -228,6 +228,29 @@ fn iserve(o: crate::system::RunOptions, ho: &HostOpts) -> i32 {
     }
 }
 
+/// `iserve`'s `attend` commands: `at` is `FILE OFFSET` or a page; stopped
+/// at the `stop`th question.
+fn attend(s: &mut crate::incr::Session, at: &str, stop: Option<usize>) -> Result<String, String> {
+    use crate::incr::Place;
+    let place = match at.rsplit_once(' ') {
+        Some((path, o)) => Place::Caret {
+            path: path.to_string(),
+            offset: o.parse().map_err(|_| format!("bad offset {o}"))?,
+        },
+        None => Place::Page(at.trim().parse().map_err(|_| format!("bad page {at}"))?),
+    };
+    let asked = std::cell::Cell::new(0usize);
+    let a = s.attend(
+        &place,
+        std::rc::Rc::new(move || {
+            asked.set(asked.get() + 1);
+            stop.is_some_and(|k| asked.get() >= k)
+        }),
+    )?;
+    s.prepare_next(&mut || false);
+    Ok(format!("{{\"attended\":{:?}}}", format!("{a:?}")))
+}
+
 fn iserve_on_this_thread(o: crate::system::RunOptions, ho: &HostOpts) -> i32 {
     use crate::incr::{Options, Session};
     use crate::profile::{Mode, Pinned, Profile};
@@ -357,6 +380,20 @@ fn iserve_on_this_thread(o: crate::system::RunOptions, ho: &HostOpts) -> i32 {
                 None => Err(format!(
                     "profile low-memory|balanced|high-performance, not {m}"
                 )),
+            }
+        } else if let Some(a) = line.strip_prefix("attend ") {
+            // The caret at byte OFFSET of FILE, or page N on screen, as the
+            // socket's ATTEND says (`attend FILE OFFSET`, `attend N`).
+            attend(&mut s, a, None)
+        } else if let Some(a) = line.strip_prefix("attend-stop ") {
+            // ... and newer work comes the Kth time it asks
+            // (`attend-stop FILE OFFSET K`).
+            match a
+                .rsplit_once(' ')
+                .and_then(|(p, k)| Some((p, k.parse().ok()?)))
+            {
+                Some((p, k)) => attend(&mut s, p, Some(k)),
+                None => Err(format!("attend-stop FILE OFFSET K, not {a}")),
             }
         } else if let Some(p) = line.strip_prefix("save ") {
             let t = std::time::Instant::now();
