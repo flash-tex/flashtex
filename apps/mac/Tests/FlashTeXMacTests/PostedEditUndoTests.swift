@@ -54,11 +54,16 @@ final class PostedEditUndoTests: XCTestCase {
     }
 
     /// A letter typed now is only added, at the caret; it is undone again.
+    /// In the name of a `\begin` it is added to the `\end` too (linked rename).
     private func typeALetter(_ what: String) async throws {
         let before = tv.string, at = tv.selectedRange()
         XCTAssertEqual(at.length, 0, "\(what): nothing is selected")
         tv.insertText("Z", replacementRange: NSRange(location: NSNotFound, length: 0))
-        XCTAssertEqual(tv.string, (before as NSString).replacingCharacters(in: NSRange(location: at.location, length: 0), with: "Z"), what)
+        var expected = (before as NSString).replacingCharacters(in: NSRange(location: at.location, length: 0), with: "Z")
+        for name in ["itemize", "enumerate"] where expected.contains("\\begin{Z\(name)}") {
+            expected = expected.replacingOccurrences(of: "\\end{\(name)}", with: "\\end{Z\(name)}")
+        }
+        XCTAssertEqual(tv.string, expected, what)
         try await pause()
         XCTAssertEqual(model.activeText, tv.string, what)
         tv.undoManager?.undo()
