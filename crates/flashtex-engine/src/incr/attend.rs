@@ -166,6 +166,7 @@ impl Session {
             || self.reemit_from.is_some()
             || self.reemit_pages > 0
             || self.reemit_later.is_some()
+            || self.held_back
             || self.owed.is_some()
             || !self.base_redo.is_empty()
         {
