@@ -46,10 +46,16 @@ final class LiveShareController {
     /// Tests: the setting, without any defaults domain.
     static var enabledOverride: Bool?
 
+    /// One variable, nil when empty. Read at every key typed (`sessionDirectory`);
+    /// `ProcessInfo.environment` copies all of them first.
+    private static func environment(_ name: String) -> String? {
+        getenv(name).flatMap { $0.pointee == 0 ? nil : String(cString: $0) }
+    }
+
     /// `FLASHTEX_INSTANCE`: a second app instance on this Mac keeps its
     /// session copies apart (and says who it is).
     static var instance: String? {
-        guard let i = ProcessInfo.processInfo.environment["FLASHTEX_INSTANCE"], !i.isEmpty else { return nil }
+        guard let i = environment("FLASHTEX_INSTANCE") else { return nil }
         return String(i.prefix(32))
     }
 
@@ -1195,7 +1201,7 @@ final class LiveShareController {
     /// Application Support/FlashTeX/Collab/<instance>/<session>
     /// (`FLASHTEX_COLLAB_DIR` replaces Application Support/FlashTeX/Collab).
     static func sessionDirectory(_ sessionID: String) -> URL {
-        let env = ProcessInfo.processInfo.environment["FLASHTEX_COLLAB_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+        let env = environment("FLASHTEX_COLLAB_DIR").map { URL(fileURLWithPath: $0, isDirectory: true) }
         let base = sessionBaseOverride ?? env ?? (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support"))
             .appendingPathComponent("FlashTeX/Collab", isDirectory: true)
