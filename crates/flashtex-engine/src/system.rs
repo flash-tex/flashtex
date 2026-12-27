@@ -29,7 +29,7 @@ use std::sync::Mutex;
 
 enum TextIn {
     Stdin,
-    File(BufReader<File>),
+    File(BufReader<SourceFile>),
     /// `\input|command` (texmfmp.c's `open_in_or_pipe`).
     Pipe(BufReader<std::process::ChildStdout>),
     /// Lines handed to the engine before stdin is consulted, i.e. the command
@@ -4004,7 +4004,7 @@ impl Globals {
                 if self.arena.extra.is_some() && name.ends_with(".aux") {
                     self.note_aux_open(&name);
                 }
-                f.input = Some(TextIn::File(BufReader::new(h)));
+                f.input = Some(TextIn::File(BufReader::new(SourceFile::whole(h))));
                 f.path = Some(name);
                 f.have_line = f.next_line();
                 f.refresh();
@@ -8018,14 +8018,17 @@ fn reopen_out(path: &str, len: u64, at: u64) -> Result<Tracked, String> {
     if logical.is_none() && disk > len {
         blank(path, disk.saturating_sub(BLANK_END).max(len), disk)
             .map_err(|e| format!("{path}: {e}"))?;
+        // (a tail a pending restore keeps stays: closed since, the file was
+        // cut, `cut_to_logical`, and its old bytes are all in memory;
+        // `Globals::go_back`)
         LOGICAL.with(|m| {
-            m.borrow_mut().insert(
-                out_key(path),
-                Logical {
-                    len: Some(len),
+            m.borrow_mut()
+                .entry(out_key(path))
+                .or_insert(Logical {
+                    len: None,
                     keep: None,
-                },
-            )
+                })
+                .len = Some(len);
         });
         logical = Some(());
     }
@@ -8037,12 +8040,78 @@ fn reopen_out(path: &str, len: u64, at: u64) -> Result<Tracked, String> {
     Ok(t)
 }
 
-fn reopen_in(path: &str, offset: u64) -> Result<BufReader<File>, String> {
+fn reopen_in(path: &str, offset: u64) -> Result<BufReader<SourceFile>, String> {
     use std::io::Seek;
-    let mut f = File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let f = File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut f = SourceFile::whole(f);
+    if let Some((from, shift)) = read_as_of(path) {
+        (f.from, f.shift) = (from, shift);
+    }
     f.seek(std::io::SeekFrom::Start(offset))
         .map_err(|e| format!("{path}: {e}"))?;
     Ok(BufReader::new(f))
+}
+
+/// An input file, its offsets those of the text the run reads it as
+/// ([`read_as`]).
+struct SourceFile {
+    f: File,
+    from: u64,
+    shift: i64,
+}
+
+impl SourceFile {
+    fn whole(f: File) -> SourceFile {
+        SourceFile {
+            f,
+            from: 0,
+            shift: 0,
+        }
+    }
+}
+
+impl Read for SourceFile {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        self.f.read(b)
+    }
+}
+
+impl std::io::Seek for SourceFile {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        use std::io::SeekFrom;
+        let to = match to {
+            SeekFrom::Start(n) => SeekFrom::Start(n.saturating_add_signed(self.shift)),
+            other => other,
+        };
+        let at = self.f.seek(to)?.checked_add_signed(-self.shift);
+        at.filter(|&n| n >= self.from).ok_or_else(|| {
+            std::io::Error::other("the text here is not the one the run reads the file as")
+        })
+    }
+}
+
+thread_local! {
+    /// [`read_as`]: the file (`out_key`), from which offset on, and how far
+    /// on the disk's text is.
+    static READ_AS: std::cell::RefCell<Option<(String, u64, i64)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Until told otherwise, a restored state reads `path` as a text of which
+/// the file holds everything from `from` on, `shift` bytes further along: an
+/// edit before `from` is left to a later pass (`Session::hold_back`). A
+/// restore before `from` fails.
+pub fn read_as(to: Option<(&str, u64, i64)>) {
+    READ_AS.with(|r| *r.borrow_mut() = to.map(|(p, from, shift)| (out_key(p), from, shift)));
+}
+
+/// [`read_as`]'s `from` and `shift` for `path`.
+pub fn read_as_of(path: &str) -> Option<(u64, i64)> {
+    READ_AS.with(|r| {
+        let r = r.borrow();
+        let (_, from, shift) = r.as_ref().filter(|(p, ..)| *p == out_key(path))?;
+        Some((*from, *shift))
+    })
 }
 
 impl AlphaFile {
@@ -8213,7 +8282,7 @@ impl ByteFile {
             Stream::None => {}
             Stream::In { path, offset } => {
                 f.input = Some(BufReader::new(InFile::Disk(
-                    reopen_in(path, *offset)?.into_inner(),
+                    reopen_in(path, *offset)?.into_inner().f,
                 )));
                 f.path = Some(path.clone());
             }
@@ -8652,6 +8721,32 @@ mod reopen_tests {
         assert!(put_back_kept(&p, 4).unwrap());
         assert_eq!(std::fs::read(&p).unwrap(), b"0X23456789");
         assert!(reopen_out(&p, 11, 11).is_err(), "a file is never extended");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A run that goes back to a checkpoint of its own reopens a file it has
+    /// closed since (`Globals::go_back`): an abandon still has the old bytes.
+    #[test]
+    fn a_file_closed_and_reopened_keeps_the_old_tail() {
+        let d = std::env::temp_dir().join(format!("flashtex-reopen-2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("a.aux").to_string_lossy().into_owned();
+        std::fs::write(&p, b"0123456789").unwrap();
+        stamp_output(&p);
+        keep_tail(&p, 4).unwrap();
+        let mut a = reopen_out(&p, 4, 4).unwrap();
+        a.write_all(b"abcd").unwrap();
+        drop(a);
+        cut_to_logical(&p);
+        assert_eq!(std::fs::read(&p).unwrap(), b"0123abcd");
+        let mut a = reopen_out(&p, 6, 6).unwrap();
+        a.write_all(b"Z").unwrap();
+        drop(a);
+        assert_eq!(&read_logical(&p).unwrap(), b"0123abZ");
+        assert_eq!(kept_tail(&p, 4, 0).unwrap(), b"456789");
+        assert!(put_back_kept(&p, 4).unwrap());
+        assert_eq!(std::fs::read(&p).unwrap(), b"0123456789");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

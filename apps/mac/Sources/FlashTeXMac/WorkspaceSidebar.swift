@@ -217,6 +217,10 @@ struct ProjectSection: View {
                         onMove: { path, folder in
                             Task { await model.scaffold.dropMove(path, intoFolder: folder) } // ProjectMove.swift
                         },
+                        dropFilesFolder: { id in dropFilesFolder(rowID: id) },
+                        onDropFiles: { files, folder in
+                            Task { await model.scaffold.dropFiles(files, intoFolder: folder) } // ProjectDrop.swift
+                        },
                         expansionScope: scope,
                         expandedIDs: { ProjectTreeExpansion.load(scope: $0) },
                         keepsExpansion: { ProjectTreeExpansion.folderExists(id: $0, root: model.project.projectRoot) },
@@ -244,6 +248,13 @@ struct ProjectSection: View {
         guard let folder = ProjectTreeMove.dropFolder(rowID: rowID),
               case .success = MoveTarget.resolve(path: path, intoFolder: folder) else { return nil }
         return folder
+    }
+
+    /// Finder's files may land on any file of the folder, not only on the documents.
+    private func dropFilesFolder(rowID: String?) -> String? {
+        guard model.project.projectRoot != nil else { return nil }
+        if let rowID, rowID.hasPrefix(ProjectFolderFiles.idPrefix) { return MoveTarget.folder(of: String(rowID.dropFirst(ProjectFolderFiles.idPrefix.count))) }
+        return ProjectTreeMove.dropFolder(rowID: rowID)
     }
 
     /// Row ids: open documents use their path; discovered/missing includes

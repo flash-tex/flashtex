@@ -100,6 +100,40 @@ final class CloseTabTests: XCTestCase {
         return m
     }
 
+    /// The tab beside the closed one shows, not the main file; ⌘W again before
+    /// that closes nothing more.
+    func testClosingATabShowsItsNeighbour() async throws {
+        let prefs = EditorPreferences.shared, autosave = prefs.autosave
+        defer { prefs.autosave = autosave }
+        prefs.autosave = true
+        let m = try await editedTabs()
+        let root = try XCTUnwrap(m.project.projectRoot)
+        m.project.switchDocument(to: "two.tex")
+        XCTAssertTrue(m.closeActiveTab())
+        let closing = try XCTUnwrap(m.closingTabs["two.tex"])
+        XCTAssertTrue(m.closeActiveTab(), "taken: two.tex is still being saved")
+        let outcome = await closing.value
+        XCTAssertEqual(outcome, .closed)
+        XCTAssertEqual(m.documents.map(\.path), ["main.tex", "one.tex", "three.tex"])
+        XCTAssertEqual(m.activePath, "three.tex", "the tab after it")
+        XCTAssertEqual(m.activeText, "Edited.\n")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("two.tex"), encoding: .utf8), "Edited.\n")
+
+        _ = await m.closeTab("three.tex").value
+        XCTAssertEqual(m.activePath, "one.tex", "it was the last one: the tab before it")
+        XCTAssertTrue(m.closingTabs.isEmpty)
+    }
+
+    func testCloseOthersShowsTheTabThatStays() async throws {
+        let prefs = EditorPreferences.shared, autosave = prefs.autosave
+        defer { prefs.autosave = autosave }
+        prefs.autosave = true
+        let m = try await editedTabs()
+        await m.closeOtherTabs(than: "one.tex").value
+        XCTAssertEqual(m.documents.map(\.path), ["main.tex", "one.tex"])
+        XCTAssertEqual(m.activePath, "one.tex")
+    }
+
     func testCancelStopsCloseOthers() async throws {
         let prefs = EditorPreferences.shared, autosave = prefs.autosave
         defer { prefs.autosave = autosave }

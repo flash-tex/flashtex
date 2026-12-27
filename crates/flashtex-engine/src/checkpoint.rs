@@ -1530,6 +1530,79 @@ impl Globals {
         system::put_back_instances(&put)
     }
 
+    /// Why the run since the last `restore` cannot go back to its own
+    /// checkpoint `id` with the old run still detached (`go_back`; `None`:
+    /// it can). After `id` it may have opened no file for output and run no
+    /// command: then no file it truncated has to be put back as it was at
+    /// `id`, and the old run's tails and guards are what they were there.
+    pub fn go_back_blocked(&mut self, id: CheckpointId) -> Option<String> {
+        let rec = match self.record_of(id) {
+            Ok(rec) => rec,
+            Err(e) => return Some(e),
+        };
+        let ids = self.arena.checkpoint_ids().to_vec();
+        let pos = |id: CheckpointId| ids.iter().position(|&i| i == id);
+        let Some(l) = self.layer_ref() else {
+            return Some("no checkpoint layer".into());
+        };
+        let target = l.pending.as_ref().and_then(|p| p.branch.ids().first());
+        let (Some(from), Some(to)) = (target.and_then(|&t| pos(t)), pos(id)) else {
+            return Some("no run to go back in".into());
+        };
+        if to <= from {
+            return Some(format!("{id} is not the run's own"));
+        }
+        // (what names a place the run came by after `id`)
+        let named = [l.s0, l.aux_point, l.aux_done, l.arm_point];
+        let after = |i: CheckpointId| pos(i) > Some(to);
+        if l.aux_armed
+            || named.into_iter().flatten().any(after)
+            || l.pre_qs.iter().any(|q| after(q.0))
+        {
+            return Some("the document's start comes after it".into());
+        }
+        if system::opens_since(rec.opens).iter().any(|k| !k.is_empty())
+            || !system::outputs_since(rec.reads.2).is_empty()
+        {
+            return Some("the run opened a file for output after it".into());
+        }
+        if system::external_effects_len() != rec.effects_len {
+            return Some("the run had an external effect after it".into());
+        }
+        if let Err(why) = unrestorable(&rec) {
+            return Some(why);
+        }
+        changed_outside(&rec, &[], &mut vec![])
+    }
+
+    /// The run since the last `restore` goes back to its own checkpoint
+    /// `id`: `restore_discard` within that run. The old run stays detached
+    /// (`Pending`): the run is where it was at `id`, as one just come there,
+    /// and can still converge with the old run or be abandoned for it.
+    /// `go_back_blocked` said that it can.
+    ///
+    /// The detached branch hangs from the restore target, which is before
+    /// `id`: only logs after `id` are rewound and freed, so the branch's
+    /// ids, logs and redo, and the live logs from the target to `id`, are as
+    /// they were (`Arena::reattach`, `converge` and `diff_branch` read
+    /// nothing else). An output file's old bytes that the run has written
+    /// over since the target are in memory (`system::Keep::saved`, a prefix
+    /// of the tail that only grows), those after them still on disk: cutting
+    /// the file's logical end back changes neither.
+    pub fn go_back(&mut self, id: CheckpointId) -> Result<(), String> {
+        system::file_trace(|| format!("go_back {id}"));
+        let rec = self.record_of(id)?;
+        let put = unrestorable(&rec).map_err(|why| format!("checkpoint {id}: {why}"))?;
+        self.arena.restore_discard(id)?;
+        self.fill_scalars(crate::boxmemo::Now::At(id));
+        let keep: std::collections::HashSet<CheckpointId> =
+            self.arena.checkpoint_ids().iter().copied().collect();
+        self.layer().records.retain(|(i, _)| keep.contains(i));
+        self.restore_ext(&rec)?;
+        self.restore_mem_debt(id);
+        system::put_back_instances(&put)
+    }
+
     /// Restore checkpoint `id`, keeping the run it leaves (its later
     /// checkpoints, the word space's redo log, its output files' tails) so
     /// that `redo_to` can jump back to it.

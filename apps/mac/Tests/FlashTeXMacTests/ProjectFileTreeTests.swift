@@ -592,6 +592,9 @@ final class ProjectFileTreeTests: XCTestCase {
             return id == "folder:book/chapters" ? nil : ProjectTreeMove.dropFolder(rowID: id) // refuse one, as a no-op move would be
         }
         tree.onMove = { path, folder in moved.append("\(path) -> \(folder)") }
+        var dropped: [String] = []
+        tree.dropFilesFolder = { ProjectTreeMove.dropFolder(rowID: $0) }
+        tree.onDropFiles = { files, folder in dropped += files.map { "\($0.path) -> \(folder)" } }
         let (window, outline, coordinator) = try await hostTree(tree)
         defer { window.orderOut(nil) }
         outline.expandItem(nil, expandChildren: true)
@@ -624,6 +627,14 @@ final class ProjectFileTreeTests: XCTestCase {
                                                proposedItem: node("folder:book"), proposedChildIndex: onItem), [])
         XCTAssertEqual(asked.count, count, "a foreign drag never reaches dropFolder")
         XCTAssertEqual(moved, ["main.tex -> book"])
+        // Finder's files are copied, into the same folders.
+        let files = FakeDrag(source: NSObject(), path: "")
+        files.pasteboard.clearContents()
+        files.pasteboard.writeObjects([URL(fileURLWithPath: "/tmp/a.png") as NSURL, URL(fileURLWithPath: "/tmp/b.png") as NSURL])
+        XCTAssertEqual(coordinator.outlineView(outline, validateDrop: files, proposedItem: node("book/intro.tex"), proposedChildIndex: onItem), .copy)
+        XCTAssertTrue(coordinator.outlineView(outline, acceptDrop: files, item: node("book/intro.tex"), childIndex: onItem))
+        XCTAssertEqual(dropped, ["/tmp/a.png -> book", "/tmp/b.png -> book"])
+        XCTAssertEqual(moved.count, 1)
     }
 
     // MARK: hosted: hover

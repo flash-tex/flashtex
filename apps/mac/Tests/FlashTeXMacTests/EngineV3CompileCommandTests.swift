@@ -43,7 +43,7 @@ final class EngineV3CompileCommandTests: XCTestCase {
         XCTAssertTrue(model.canCompile)
         model.compileCommand()
         guard case .failed(let why) = model.engineV3.phase else { return XCTFail("no host: \(model.engineV3.phase)") }
-        XCTAssertTrue(why.hasPrefix("FlashTeX can't find its typesetting engine."), why)
+        XCTAssertTrue(why.hasPrefix("FlashTeX can\u{2019}t find its typesetting engine."), why)
     }
 
     /// Without the engine's program the preview offers the download, in plain

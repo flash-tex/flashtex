@@ -71,8 +71,21 @@ enum EngineV3DiagPresent {
             s = s.replacingOccurrences(of: #"\s*on input line \d+"#, with: "", options: .regularExpression)
         }
         if Self.mayCollapseSpace(s) { s = s.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression) }
-        while let last = s.last, last == "." || last == " ", !s.hasSuffix("..."), !s.hasSuffix("\\right.") { s.removeLast() }
+        s = trimmedEnd(s)
         return s.isEmpty ? message : s
+    }
+
+    /// `s` without the full stop or colon it ends in: a row is a title, and
+    /// LaTeX puts a colon before a second line the row does not show ("The
+    /// font size command \normalsize is not defined:"). One that belongs to a
+    /// command stays (`\right.`, expl3's `\group_begin:`).
+    static func trimmedEnd(_ s: String) -> String {
+        var s = s
+        while let last = s.last, last == "." || last == ":" || last == " ", !s.hasSuffix("..."), !s.hasSuffix("\\right.") {
+            if last == ":", s[(s.lastIndex(of: " ") ?? s.startIndex)...].contains("\\") { break }
+            s.removeLast()
+        }
+        return s
     }
 
     /// The headline of TeX's "Undefined control sequence": the command, so

@@ -112,8 +112,7 @@ final class PackageState {
         panel.nameFieldStringValue = SubmissionPack.fileName(main: EngineV3Session.mainFile(model: model), format: format)
         panel.message = "Save the paper's source for submission"
         if let dir = model.exportDirectory { panel.directoryURL = dir }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        start(to: url)
+        Task { if let url = await panel.choose(for: model) { start(to: url) } }
     }
 
     /// Runs `flashtex pack`; the archive goes to `destination` if it succeeds.
