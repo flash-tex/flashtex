@@ -223,7 +223,11 @@ pub(super) fn load(path: &Path, dirs: &[PathBuf]) -> Option<FontCatalog> {
                 ));
             }
             ["end"] => {
-                return (roots == dirs).then(|| FontCatalog { faces, stamps });
+                return (roots == dirs).then(|| FontCatalog {
+                    faces,
+                    stamps,
+                    hash: Default::default(),
+                });
             }
             _ => return None,
         }
