@@ -3288,9 +3288,8 @@ fn note_inputs(at: usize, cmd: &[u8]) {
         return;
     }
     let opens = opens_len();
-    let key = crate::shellmemo::inputs_key(cmd, &|p| {
-        file_opened_before(&p.to_string_lossy(), opens)
-    });
+    let key =
+        crate::shellmemo::inputs_key(cmd, &|p| file_opened_before(&p.to_string_lossy(), opens));
     if let Some(e) = EXTERNAL_EFFECTS.lock().unwrap().get_mut(at) {
         e.inputs = key;
     }
@@ -5142,7 +5141,7 @@ thread_local! {
     /// BEAMER: beamer's `.vrb`, one instance per fragile frame). A
     /// checkpoint between two instances is restorable with it put back
     /// (`rewritten_unkept`, `instances_at`); `None`: not kept.
-    static INSTANCES: std::cell::RefCell<Vec<Option<std::sync::Arc<Vec<u8>>>>> =
+    static INSTANCES: std::cell::RefCell<Vec<Option<Instance>>> =
         const { std::cell::RefCell::new(Vec::new()) };
     /// `rewritten_at`'s index of `OPENS` at generation `.0`: the open
     /// positions where some file has an output open before and after,
@@ -5160,7 +5159,24 @@ thread_local! {
 }
 
 /// What one instance of a rewritten output file held (`INSTANCES`).
-pub type Instance = std::sync::Arc<Vec<u8>>;
+#[derive(Clone, Debug)]
+pub enum Instance {
+    Bytes(std::sync::Arc<Vec<u8>>),
+    /// No file: one of the run's own commands had removed it
+    /// ([`removed_by_command`]; minted's `.data.minted`, one instance for
+    /// each listing highlighted).
+    Gone,
+}
+
+impl Instance {
+    fn len(&self) -> usize {
+        match self {
+            Instance::Bytes(d) => d.len(),
+            Instance::Gone => 0,
+        }
+    }
+}
+
 /// The instances a restore puts back, by file (`instances_at`).
 pub type PutBack = Vec<(String, Instance)>;
 /// `instances_at`'s index: each file opened more than once, with its open
@@ -5307,7 +5323,7 @@ pub fn append_opens(v: &[String]) {
 
 /// [`append_opens`] with the instances kept beside them
 /// ([`instances_since`]; a shorter list: the rest are not kept).
-pub fn append_opens_kept(v: &[String], kept: &[Option<std::sync::Arc<Vec<u8>>>]) {
+pub fn append_opens_kept(v: &[String], kept: &[Option<Instance>]) {
     OPENS.with(|o| o.borrow_mut().extend_from_slice(v));
     INSTANCES.with(|i| {
         let mut i = i.borrow_mut();
@@ -5325,7 +5341,7 @@ pub fn append_opens_kept(v: &[String], kept: &[Option<std::sync::Arc<Vec<u8>>>])
 
 /// The instances kept beside the output opens after the first `n`
 /// ([`INSTANCES`]).
-pub fn instances_since(n: usize) -> Vec<Option<std::sync::Arc<Vec<u8>>>> {
+pub fn instances_since(n: usize) -> Vec<Option<Instance>> {
     INSTANCES.with(|i| i.borrow().get(n..).unwrap_or(&[]).to_vec())
 }
 
@@ -5353,19 +5369,24 @@ fn keep_instance_at(i: usize, path: &str, k: &str) {
     if INSTANCES.with(|v| v.borrow().get(i).is_none_or(|x| x.is_some())) {
         return;
     }
-    if why_changed(path, true).is_some() {
-        return;
-    }
-    let Ok(data) = read_logical(path) else {
-        return;
+    let held = if removed_by_command(path) {
+        Instance::Gone
+    } else {
+        if why_changed(path, true).is_some() {
+            return;
+        }
+        let Ok(data) = read_logical(path) else {
+            return;
+        };
+        Instance::Bytes(std::sync::Arc::new(data))
     };
-    let total: usize = INSTANCES.with(|v| v.borrow().iter().flatten().map(|d| d.len()).sum());
-    if data.len() > INSTANCE_MAX || total + data.len() > INSTANCES_MAX {
+    let total: usize = INSTANCES.with(|v| v.borrow().iter().flatten().map(Instance::len).sum());
+    if held.len() > INSTANCE_MAX || total + held.len() > INSTANCES_MAX {
         return;
     }
     INSTANCES.with(|v| {
         if let Some(slot) = v.borrow_mut().get_mut(i) {
-            *slot = Some(std::sync::Arc::new(data));
+            *slot = Some(held);
         }
     });
 }
@@ -5481,9 +5502,14 @@ fn reopened_files() -> Vec<(String, Vec<usize>)> {
 }
 
 /// Put back the instances `instances_at` gave (a restore): each file then
-/// holds what it held at the restore target, the engine's own bytes.
+/// holds what it held at the restore target, the engine's own bytes, or is
+/// gone as it was there.
 pub fn put_back_instances(v: &[(String, Instance)]) -> Result<(), String> {
-    for (path, data) in v {
+    for (path, held) in v {
+        let Instance::Bytes(data) = held else {
+            put_back_absent(path)?;
+            continue;
+        };
         file_trace(|| format!("put back instance {path} ({} bytes)", data.len()));
         std::fs::write(path, data.as_slice()).map_err(|e| format!("{path}: {e}"))?;
         logical_settled(path);
@@ -5803,11 +5829,18 @@ pub fn removed_by_command(path: &str) -> bool {
     REMOVED_BY_COMMAND.with(|g| g.borrow().contains(&k)) && std::fs::symlink_metadata(&k).is_err()
 }
 
-/// A restore put back the old run's state of output file `path`: gone, as
-/// one of its commands left it (`checkpoint`'s absent tails).
-pub fn mark_removed_by_command(path: &str) {
-    let k = out_key(path);
-    REMOVED_BY_COMMAND.with(|g| g.borrow_mut().insert(k));
+/// A restore puts back the old run's state of output file `path`: gone, as
+/// one of its commands left it (`checkpoint`'s absent tails,
+/// [`Instance::Gone`]).
+pub fn put_back_absent(path: &str) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{path}: {e}")),
+    }
+    file_trace(|| format!("absent {path}"));
+    REMOVED_BY_COMMAND.with(|g| g.borrow_mut().insert(out_key(path)));
+    Ok(())
 }
 
 /// The host's copy of a file it wrote in this compile (the editor's text:

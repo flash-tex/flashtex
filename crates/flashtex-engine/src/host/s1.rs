@@ -872,7 +872,10 @@ pub fn prepare_with_head(
     let put_back = system::instances_at(rec.opens, &open_out).map_err(|k| {
         format!("{k} was opened for output again after it, its instance there not kept")
     })?;
-    for (k, d) in put_back {
+    for (k, held) in put_back {
+        let system::Instance::Bytes(d) = held else {
+            return Err(format!("{k} was removed before it by a shell command"));
+        };
         match key
             .written
             .iter_mut()
