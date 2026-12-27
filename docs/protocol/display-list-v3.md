@@ -709,9 +709,12 @@ before the box clip, and the FORM inside it from alphas 1.
 
 An IMAGE that is an included PDF page is a form XObject too: with a group
 (§5.2's `group`) it is painted as a GROUP form is; without one, PDF paints
-each of its objects with `ca` or `CA`, which a client drawing the page
-whole cannot do, so such an image under an alpha other than 1 is
-UNSUPPORTED, and so is a FORM that draws one with an alpha it inherits.
+each of its objects with `ca` or `CA`. The Unicode engine's PDFs have such
+pages (xdvipdfmx gives the form a group only where the file's page has
+one): it flags a stream that draws one under
+an alpha other than 1, or a FORM that draws one with an alpha it inherits,
+IMAGE_STATE, and a client with `image-state` starts the page from the
+alphas too (2026-12-27). From the LaTeX host such an image is UNSUPPORTED.
 
 Of an ExtGState entry, v3 carries `ca` and `CA`, a luminosity `SMask`
 (§4.10), and the defaults of `Type`, `BM` (`/Normal`, `/Compatible`) and
@@ -1017,7 +1020,8 @@ that draws a page reading a colour or the mode the form inherits, where
 it is drawn in another than a new page's (the IMAGE in the FORM is drawn
 from the FORM's state, which the form's stream cannot flag). The Mac
 client draws the page from a one-page copy whose content sets the state
-first.
+first. The Unicode engine does not read the file: it flags every stream
+that draws a page in a state other than a new page's.
 
 **IMAGE_LINE_STATE** (`0x17`, LINE_STATE's operands, adopted 2026-12-22)
 is the PDF's line state as `w`, `J`, `j`, `M` and `d` set it: the content

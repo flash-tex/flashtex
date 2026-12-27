@@ -55,7 +55,6 @@ pub trait Metrics {
 /// An included PDF page is a form without a group (xdvipdfmx gives it
 /// none): PDF paints each of its objects with the alpha in effect, which a
 /// reader that draws the page whole cannot do (spec §4.9).
-pub const PDF_PAGE_ALPHA: &str = "an included PDF page under an alpha";
 
 /// The parts of the line state PDF operators set.
 pub mod line {
@@ -131,6 +130,9 @@ pub struct GState {
     pub told_tr: u8,
     /// The line state stroked glyphs use (spec §11.4), once told.
     pub told_line: Option<Stroke>,
+    /// The line state told for included PDF pages (IMAGE_LINE_STATE) is not
+    /// a new page's.
+    pub told_image_line: bool,
     /// A soft mask (an ExtGState's `/SMask`) is in effect.
     pub soft_mask: bool,
 }
@@ -164,6 +166,7 @@ impl GState {
             told_stroke_alpha: 1.0,
             told_tr: 0,
             told_line: None,
+            told_image_line: false,
             soft_mask: false,
         }
     }
@@ -397,6 +400,25 @@ impl Stream {
         if stroke && self.gs.stroke_alpha != self.gs.told_stroke_alpha {
             self.push(Item::StrokeAlpha(self.gs.stroke_alpha));
             self.gs.told_stroke_alpha = self.gs.stroke_alpha;
+        }
+    }
+
+    /// Before an included PDF page: it is a form, which starts from the
+    /// state it is drawn in (IMAGE_STATE, spec §5.2). The colours and the
+    /// text render mode are what the items told (the PDF is written from
+    /// them); the line state is told here.
+    pub fn sync_image_state(&mut self) {
+        let pen = self.gs.stroke_params();
+        let line = line::changed(&pen) != 0;
+        if line || self.gs.told_image_line {
+            self.push(Item::ImageLineState(Box::new(pen)));
+            self.gs.told_image_line = line;
+        }
+        let g = &self.gs;
+        let black = Col::black();
+        let colors = g.told_fill != black || g.told_stroke != black;
+        if line || colors || g.told_tr != 0 || g.has_alpha() {
+            self.dl.flags |= flags::IMAGE_STATE;
         }
     }
 
@@ -2245,26 +2267,29 @@ impl<'a, M: Metrics> Builder<'a, M> {
                     .any(|&g| self.form_inherits(g, depth + 1, hit)))
     }
 
-    /// Why the reader cannot draw form `id` here as the PDF does, if it
-    /// cannot: an included PDF page under an alpha ([`PDF_PAGE_ALPHA`]), a
-    /// soft mask in place of the one in effect (the reader's is a clip), or
-    /// strokes in a line state it has from here (the reader's paths have a
-    /// new page's where the form sets none).
-    fn form_problem(&self, id: u32) -> Option<&'static str> {
-        let gs = &self.cur_ref().gs;
+    /// Whether form `id` draws an included PDF page under the alphas in
+    /// effect here: the reader needs `image-state` for it (spec §5.2).
+    fn form_page_alpha(&self, id: u32) -> bool {
         let pdf_page = |f: &Built| {
             f.images.iter().any(|&i| {
                 let img = self.doc.images.get(i);
                 img.is_some_and(|i| i.kind == super::images::Kind::Pdf)
             })
         };
+        self.cur_ref().gs.has_alpha() && self.form_inherits(id, 0, &pdf_page)
+    }
+
+    /// Why the reader cannot draw form `id` here as the PDF does, if it
+    /// cannot: a soft mask in place of the one in effect (the reader's is a
+    /// clip), or strokes in a line state it has from here (the reader's
+    /// paths have a new page's where the form sets none).
+    fn form_problem(&self, id: u32) -> Option<&'static str> {
+        let gs = &self.cur_ref().gs;
         let mask = |f: &Built| {
             let items = &mut f.dl.items.iter();
             items.any(|i| matches!(i, Item::SoftMask { .. }))
         };
-        if gs.has_alpha() && self.form_inherits(id, 0, &pdf_page) {
-            Some(PDF_PAGE_ALPHA)
-        } else if gs.soft_mask && self.form_inherits(id, 0, &mask) {
+        if gs.soft_mask && self.form_inherits(id, 0, &mask) {
             Some("a soft mask under another")
         } else if self.form_line_reads(id) & self.cur_ref().line_changed() != 0 {
             Some("a form stroked in the line state it is drawn in")
@@ -2292,7 +2317,11 @@ impl<'a, M: Metrics> Builder<'a, M> {
             .then(&self.cur_ref().gs.ctm);
         let problem = self.form_problem(id);
         let reads = self.form_line_reads(id);
+        let page_alpha = self.form_page_alpha(id);
         let s = self.cur();
+        if page_alpha {
+            s.dl.flags |= flags::IMAGE_STATE;
+        }
         s.sup.line_reads |= reads & !s.gs.line_set;
         // What the PDF has in effect here is what the items told (the PDF is
         // written from them). A FORM inherits the alphas (spec §4.9), and
