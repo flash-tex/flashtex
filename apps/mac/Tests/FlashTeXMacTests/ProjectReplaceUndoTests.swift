@@ -772,6 +772,94 @@ final class ProjectReplaceUndoTests: XCTestCase {
         XCTAssertEqual(model.caretUTF16, tv.selectedRange().location)
     }
 
+    // MARK: where the view is after an undo
+
+    private func scrollY(_ tv: NSTextView) -> CGFloat { tv.enclosingScrollView?.contentView.bounds.origin.y ?? -1 }
+
+    private func isOnScreen(_ words: String, _ tv: NSTextView) throws -> Bool {
+        let lm = try XCTUnwrap(tv.layoutManager), container = try XCTUnwrap(tv.textContainer)
+        let glyphs = lm.glyphRange(forCharacterRange: (tv.string as NSString).range(of: words), actualCharacterRange: nil)
+        return tv.visibleRect.intersects(lm.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: tv.textContainerOrigin.x, dy: tv.textContainerOrigin.y))
+    }
+
+    /// Undo of a change made while the chapter was hidden put the whole text
+    /// back, and the view went to its end: far away when a paragraph is one
+    /// line of thousands of characters.
+    func testUndoOfAChangeMadeWhileHiddenKeepsTheView() async throws {
+        let long = "\\chapter{One}\nA filler line.\n" + String(repeating: "Many words in one paragraph. ", count: 400) + "\nThe end.\n"
+        try write(one, long)
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        try await show(seven, model, tv)
+        try await replaceAll("filler", with: "longer padding", model)
+        try await show(one, model, tv)
+        XCTAssertEqual(scrollY(tv), 0, accuracy: 1)
+        for (step, wanted) in [("undo", long), ("redo", long.replacingOccurrences(of: "filler", with: "longer padding"))] {
+            if step == "undo" { tv.undoManager?.undo() } else { tv.undoManager?.redo() }
+            try await turn()
+            XCTAssertEqual(tv.string, wanted, step)
+            XCTAssertEqual(text(one, model), wanted, step)
+            XCTAssertEqual(tv.selectedRange(), NSRange(location: 0, length: 0), step)
+            XCTAssertEqual(scrollY(tv), 0, accuracy: 1, "\(step): the change is on screen, the view stays")
+        }
+    }
+
+    /// The change is off screen: undo and redo show it, and the caret stays
+    /// at its place in the text.
+    func testUndoShowsAChangeThatIsOffScreen() async throws { try await assertUndoShowsTheChange(hidden: false) }
+    func testUndoShowsAnOffScreenChangeMadeWhileHidden() async throws { try await assertUndoShowsTheChange(hidden: true) }
+
+    private func assertUndoShowsTheChange(hidden: Bool) async throws {
+        let lines = (0 ..< 400).map { $0 == 150 ? "Line 150 filler." : "Line \($0)." }.joined(separator: "\n") + "\n"
+        try write(one, lines)
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        if hidden { try await show(seven, model, tv) }
+        try await replaceAll("filler", with: "padding", model)
+        if hidden { try await show(one, model, tv) }
+        let caret = (tv.string as NSString).range(of: "Line 390").location
+        tv.setSelectedRange(NSRange(location: caret, length: 0))
+        tv.scroll(.zero)
+        try await turn()
+        XCTAssertFalse(try isOnScreen("Line 150 ", tv))
+        tv.undoManager?.undo()
+        try await turn()
+        XCTAssertEqual(text(one, model), lines)
+        XCTAssertTrue(try isOnScreen("Line 150 filler", tv))
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: caret - 1, length: 0))
+        tv.scroll(.zero)
+        tv.undoManager?.redo()
+        try await turn()
+        XCTAssertTrue(try isOnScreen("Line 150 padding", tv))
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: caret, length: 0))
+    }
+
+    /// Undo of a replace in the chapter on screen selected everything from
+    /// the first match to the last, and the next key would have replaced it.
+    func testUndoOfAReplaceOnScreenLeavesACaretAndTheView() async throws {
+        let lines = (0 ..< 400).map { "Line \($0) filler." }.joined(separator: "\n") + "\n"
+        try write(one, lines)
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        try await replaceAll("filler", with: "longer padding", model)
+        let caret = (tv.string as NSString).range(of: "Line 200")
+        tv.setSelectedRange(NSRange(location: caret.location, length: 0))
+        tv.scrollRangeToVisible(caret)
+        try await turn()
+        let y = scrollY(tv)
+        XCTAssertGreaterThan(y, 100)
+        tv.undoManager?.undo()
+        try await turn()
+        XCTAssertEqual(text(one, model), lines)
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: (lines as NSString).range(of: "Line 200").location, length: 0))
+        XCTAssertEqual(scrollY(tv), y, accuracy: 1)
+        tv.undoManager?.redo()
+        try await turn()
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: caret.location, length: 0))
+        XCTAssertEqual(scrollY(tv), y, accuracy: 1)
+        XCTAssertEqual(text(one, model), tv.string)
+    }
+
     /// An accent or a Japanese word is half typed in a chapter that has to
     /// change: nothing is renamed, on disk either, and the message says why.
     func testARenameDuringACompositionChangesNothing() async throws {
