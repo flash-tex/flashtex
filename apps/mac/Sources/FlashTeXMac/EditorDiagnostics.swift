@@ -957,10 +957,8 @@ extension EditorDiagnostics {
             /// Yields the grouped replacement for the editor (one undoable edit).
             var apply: () -> Grouped
 
-            var summary: String {
-                let n = replacements.count
-                return "\(suggestionText) (\(confidence) confidence, \(n) edit\(n == 1 ? "" : "s"))"
-            }
+            /// What the fix does, as a sentence starts ("Add \usepackage{amsmath}").
+            var summary: String { suggestionText.prefix(1).uppercased() + suggestionText.dropFirst() }
         }
 
         enum Refusal: Error, Equatable {

@@ -316,7 +316,7 @@ extension EngineV3PageView: PreviewPageAXTarget, NSAccessibilityElementLoading {
         let w = page?.widthPt ?? 0
         let s = w > 0 ? bounds.width / CGFloat(w) : 1
         let r = page?.shownRect(line.rect) ?? line.rect // through its `/Rotate`, as its image is drawn
-        return CGRect(x: r.minX * s, y: line.rect.minY * s, width: max(1, line.rect.width * s), height: max(1, line.rect.height * s))
+        return CGRect(x: r.minX * s, y: r.minY * s, width: max(1, r.width * s), height: max(1, r.height * s))
     }
 
     private func configure(_ ax: PreviewAXElement, line: PreviewPageText.Line) {

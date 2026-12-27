@@ -227,7 +227,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Actual Size")
         case .fitWidth:
             return Entry(command: self, title: "Fit width preview", shortcuts: ["⌘9"], menu: "View",
-                         description: "Resets the preview zoom to 1x so the widest page fits the pane width (the default); double-clicking the header percentage does the same.",
+                         description: "Resets the preview zoom to 1x so the widest page fits the pane width (the default); a double-click beside the text on a page does the same.",
                          menuItem: "Fit Width")
         case .fitPage:
             return Entry(command: self, title: "Fit page preview", shortcuts: ["⌘⇧9"], menu: "View",

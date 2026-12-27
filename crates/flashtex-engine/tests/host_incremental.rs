@@ -10985,6 +10985,69 @@ fn the_edited_page_comes_before_earlier_pages_the_client_lacks() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Typing in the paragraph that starts a page, with the page above it at the
+/// top of the window: TeX breaks the page once it has read that paragraph, so
+/// the page above is shipped again, unchanged, and then the page typed on.
+/// The run used to stop at the first (the page asked for), and `finish`
+/// compared every file again before the second.
+#[test]
+fn the_edited_page_follows_the_unchanged_page_asked_for_without_a_stop() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-page-above");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    // Ten paragraphs of one line a page: line 51 starts page index 5.
+    let mut text = String::from(
+        "\\documentclass{article}\n\\textheight=120pt \\topskip=10pt \\parskip=0pt\n\\begin{document}\n",
+    );
+    for i in 1..=120 {
+        text += &format!("Line {i} of the document.\n\n");
+    }
+    text += "\\end{document}\n";
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let host = start_host("page-above");
+    let scratch = start_host("page-aboves");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut r = req(1, &proj, &out, "main.tex");
+    r.viewport = Some(4);
+    compile(&mut c, &mut view, &r);
+    assert_eq!(view.count, 12);
+    for id in 2..5 {
+        let at = text.find("Line 51").unwrap() + "Line 51".len();
+        text.insert(at, 'q');
+        r.id = id;
+        r.edits = vec![Edit {
+            path: "main.tex".into(),
+            offset: at as u64,
+            delete: 0,
+            insert: "q".into(),
+        }];
+        let o = compile(&mut c, &mut view, &r);
+        assert_eq!(o.done.str_field("mode"), Some("incremental"), "{}", o.done);
+        assert_eq!(o.order[..2], [4, 5], "{}", o.done);
+        assert_eq!(
+            o.done.get("viewport_ms"),
+            Some(&Json::Null),
+            "stopped at the unchanged page: {}",
+            o.done
+        );
+    }
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let (p2, o2) = snapshot(&base, &proj, &out, "typed");
+    compare_with_scratch(
+        &scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", "typed",
+    );
+    let _ = c.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A `COMPILE` the host may refuse: the ERROR it sent, or the DONE of the
 /// compile it ran (its pages not kept).
 fn compile_or_error(c: &mut Client, r: &CompileRequest) -> Result<Json, Json> {

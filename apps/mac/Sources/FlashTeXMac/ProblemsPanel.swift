@@ -63,17 +63,11 @@ struct ProblemsPanel: View {
             .background(DS.Colors.surfacePrimary)
             if diags.isEmpty {
                 nothingListed(summary)
-                    .frame(maxWidth: .infinity, minHeight: DS.Layout.diagnosticsListMinHeight, maxHeight: .infinity)
             } else if let hidden = problems.emptyFilterText(model.problemsSeverityFilter) {
-                ContentUnavailableView {
-                    Text(hidden.title)
-                } description: {
-                    Text(hidden.detail)
-                } actions: {
+                quietLine("\(hidden.title). \(hidden.detail)") {
                     InlineActionButton(title: "Show All") { model.problemsSeverityFilter = nil }
                         .accessibilityIdentifier("problems.show-all")
                 }
-                .frame(maxWidth: .infinity, minHeight: DS.Layout.diagnosticsListMinHeight, maxHeight: .infinity)
             } else {
                 problemsList(problems)
             }
@@ -89,24 +83,27 @@ struct ProblemsPanel: View {
     private func nothingListed(_ summary: CompileSummary) -> some View {
         switch summary.state {
         case .notCompiled:
-            ContentUnavailableView("Not compiled yet", systemImage: "play", description: Text("Press ⌘B to compile \(summary.mainFile)."))
+            quietLine("Not compiled yet. Press ⌘B to compile \(summary.mainFile).")
         case .compiling:
-            ContentUnavailableView {
-                ProgressView().controlSize(.small)
-            } description: {
-                Text("Compiling \(summary.mainFile)…")
-            }
+            quietLine("Compiling \(summary.mainFile)…")
         case .succeeded:
-            ContentUnavailableView("No problems", systemImage: "checkmark.circle")
+            quietLine("No problems")
         case .failed:
-            ContentUnavailableView {
-                Label("Couldn’t typeset \(summary.mainFile)", systemImage: "xmark.octagon")
-            } description: {
-                Text("TeX stopped without naming a problem. Its log may say why.")
-            } actions: {
+            quietLine("TeX stopped without naming a problem. Its log may say why.") {
                 InlineActionButton(title: "Open TeX Log") { model.engineV3.showTeXLog() }
             }
         }
+    }
+
+    /// What the panel says in place of rows: one line where the first row would be.
+    private func quietLine(_ text: String, @ViewBuilder action: () -> some View = { EmptyView() }) -> some View {
+        HStack(spacing: DS.Space.m) {
+            Text(text).font(DS.Fonts.base).foregroundStyle(DS.Colors.textSecondary)
+            action()
+        }
+        .frame(minHeight: DS.Row.problem)
+        .padding(.horizontal, DS.Space.l)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func problemsList(_ problems: ProblemsModel) -> some View {
