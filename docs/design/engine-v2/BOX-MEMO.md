@@ -3238,4 +3238,5 @@ log with `\immediate\write-1`. All four were refused, so a plot of a `.csv` was 
 - A note of such a print may name a macro the span's own lines define.
 
 Tests: `a_picture_that_reads_a_data_file_is_keyed_by_what_it_holds` (tests/boxmemo.rs),
-`a_picture_that_reads_data_is_put_back_while_the_data_stays` (tests/host_incremental.rs).
+`a_picture_that_reads_data_is_put_back_while_the_data_stays` and
+`a_figure_whose_picture_prints_is_drawn_again_once_the_stream_is_a_file` (tests/host_incremental.rs).

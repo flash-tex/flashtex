@@ -14319,6 +14319,77 @@ fn a_picture_that_reads_data_is_put_back_while_the_data_stays() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A figure around a picture that prints to a stream with no file open is
+/// not put back once a file is open there, also where the picture was put
+/// back while the figure was recorded (BOX-MEMO.md §34).
+#[test]
+fn a_figure_whose_picture_prints_is_drawn_again_once_the_stream_is_a_file() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-picprints");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let refused = "\\immediate\\openout5=y.dat \\immediate\\closeout5 ";
+    let mut text = format!(
+        "\\documentclass{{article}}\n\
+         \\newenvironment{{pic}}{{\\setbox0\\hbox\\bgroup}}{{\\egroup\\leavevmode\\box0 }}\n\
+         \\newenvironment{{fig}}{{\\setbox2\\hbox\\bgroup}}{{\\egroup\\leavevmode\\box2 }}\n\
+         \\begin{{document}}\nTyped here.\n\n\\begin{{fig}}\n{refused}x\n\
+         \\begin{{pic}}\n\\immediate\\write3{{Printed.}}\n\\vrule width 9pt\n\\end{{pic}}\n\
+         \\end{{fig}}\n\n\\immediate\\closeout3 \\InputIfFileExists{{x.dat}}{{}}{{}}\n\
+         \\end{{document}}\n"
+    );
+    std::fs::write(proj.join(main), &text).unwrap();
+    let env = [
+        ("FLASHTEX_BOXMEMO_NAMES", "none"),
+        ("FLASHTEX_BOXMEMO_SPANS", "pic,fig"),
+    ];
+    let host = start_host_env("picprints", &env);
+    let scratch = start_host("picprintss");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    let mut hits = 0;
+    for key in 0..12 {
+        let (at, delete, insert) = match key {
+            5 => (text.find(refused).unwrap(), refused.len(), ""),
+            11 => (
+                text.find("here.").unwrap(),
+                0,
+                "\\immediate\\openout3=x.dat ",
+            ),
+            _ => (text.find("yped").unwrap(), 0, "q"),
+        };
+        text.replace_range(at..at + delete, insert);
+        let mut r = req(key + 2, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: main.into(),
+            offset: at as u64,
+            delete: delete as u64,
+            insert: insert.into(),
+        }];
+        hits = boxmemo_hits(&compile(&mut c, &mut view, &r).done).max(hits);
+    }
+    let (p2, o2) = snapshot(&base, &proj, &out, "the file open");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        main,
+        "the file open",
+    );
+    assert!(hits > 0, "nothing was put back");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A picture a macro draws has the place of the call: the file, where two
 /// files draw the same one at the same line, and the column, where text is
 /// typed before the call (BOX-MEMO.md §33).

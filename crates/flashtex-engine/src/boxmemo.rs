@@ -10718,9 +10718,12 @@ impl Globals {
     /// Entry `i` of `cs` is replayed: print what it printed.
     fn bm_say(&mut self, cs: i32, i: usize) {
         let said = ST.with(|s| {
-            let s = s.borrow();
-            let e = s.store.get(&cs)?.get(i)?;
-            e.span.as_ref()?.said.clone()
+            let s = &mut *s.borrow_mut();
+            let span = s.store.get(&cs)?.get(i)?.span.as_ref()?;
+            if let Some(r) = &mut s.rec {
+                r.unopened |= span.unopened;
+            }
+            span.said.clone()
         });
         let Some(t) = said else { return };
         let from = crate::system::terminal_len();
