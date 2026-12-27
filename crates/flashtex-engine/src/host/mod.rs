@@ -651,7 +651,7 @@ impl Key {
     pub fn rewrite_outputs(&self) -> Result<(), String> {
         for (p, d) in &self.written {
             if std::fs::read(p).ok().as_deref() != Some(&d[..]) {
-                std::fs::write(p, d).map_err(|e| format!("{p}: {e}"))?;
+                crate::system::write_whole(p, d)?;
             }
             // what S₀'s streams recorded: the engine's again
             crate::system::stamp_output(p);
@@ -1835,7 +1835,7 @@ pub fn read_s0_keeping(
         let t3 = Instant::now();
         for (p, d) in &outputs {
             if !(keep_pdf && p.ends_with(".pdf") && starts_with(p, d)) {
-                std::fs::write(p, d).map_err(|e| format!("{p}: {e}"))?;
+                system::write_whole(p, d)?;
             }
             system::stamp_output(p);
         }
