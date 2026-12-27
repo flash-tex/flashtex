@@ -2482,22 +2482,27 @@ fn an_export_and_a_reopen_have_an_edit_that_still_waits() {
         view
     };
     let mut view = settle(&mut c, &mut id);
+    // (as the Mac app exports: a compile without an edit, and at its DONE one
+    // run on a copy of the output directory)
     let export = |c: &mut Client, id: &mut i64| {
-        *id += 1;
-        let mut r = CompileRequest::new(*id, proj.to_str().unwrap(), "main.tex");
-        r.output_dir = Some(out.to_str().unwrap().into());
-        (r.export, r.settle) = (true, true);
-        c.compile(&r).unwrap();
-        loop {
-            match c.next_event().unwrap().expect("host closed the connection") {
-                Event::Done(d) if d.int_field("id") == Some(*id) => {
-                    assert_eq!(d.str_field("status"), Some("ok"), "{d}");
-                    return std::fs::read(d.str_field("pdf").unwrap()).unwrap();
+        let mut pdf = None;
+        for export in [false, true] {
+            *id += 1;
+            let mut r = req(*id, &proj, &out, "main.tex");
+            r.export = export;
+            c.compile(&r).unwrap();
+            pdf = loop {
+                match c.next_event().unwrap().expect("host closed the connection") {
+                    Event::Done(d) if d.int_field("id") == Some(*id) => {
+                        assert_eq!(d.str_field("status"), Some("ok"), "{d}");
+                        break d.str_field("pdf").map(PathBuf::from);
+                    }
+                    Event::Error(e) => panic!("host error: {e}"),
+                    _ => {}
                 }
-                Event::Error(e) => panic!("host error: {e}"),
-                _ => {}
-            }
+            };
         }
+        std::fs::read(pdf.expect("the export's PDF")).unwrap()
     };
     for round in 0..7 {
         // The paragraph, and once its page shows a letter far on.
