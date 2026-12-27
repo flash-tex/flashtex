@@ -226,6 +226,7 @@ struct EditorPane: View {
                     case .file(let path, _): Task { await model.openAndSwitch(path, role: .opened) { model.navigationNote = $0 } }
                     }
                 },
+                showInPreview: model.engineV3Enabled ? { model.revealCaretInPreview() } : nil,
                 userDefinition: { model.definitionSummary(forCommand: $0) }, // hover peek of \newcommand bodies (EditorNavigation.swift)
                 hoverContext: { model.editorHoverContext() }, // what \ref/\cite/\includegraphics resolve to (EditorHoverResolution.swift)
                 bibliographySources: { model.bibliographySources() }, // `\cite{` keys straight from the project's .bib files (BibScanner.swift)
@@ -391,10 +392,12 @@ struct PreviewPane: View {
                 VStack(alignment: .leading, spacing: DS.Space.m) {
                     Text("Suggested fix").font(.headline)
                     Text(p.summary).font(.caption).foregroundStyle(DS.Colors.textSecondary)
-                    Text("Before").font(.caption.bold())
-                    Text(p.before).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                    Text("After").font(.caption.bold())
-                    Text(p.after).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    // A long fix scrolls: the buttons stay on screen.
+                    ViewThatFits(in: .vertical) {
+                        beforeAndAfter(p)
+                        ScrollView { beforeAndAfter(p) }
+                    }
+                    .frame(maxHeight: 2 * DS.Layout.sheetListMaxHeight)
                     HStack {
                         Spacer()
                         Button("Cancel") { model.quickFix = nil }.keyboardShortcut(.cancelAction).ideSecondary()
@@ -406,6 +409,16 @@ struct PreviewPane: View {
             }
         }
         .onHover { hovering = $0 }
+    }
+
+    private func beforeAndAfter(_ p: EditorDiagnostics.QuickFix.Preview) -> some View {
+        VStack(alignment: .leading, spacing: DS.Space.m) {
+            Text("Before").font(.caption.bold())
+            Text(p.before).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+            Text("After").font(.caption.bold())
+            Text(p.after).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -586,8 +599,7 @@ struct StatusBar: View {
                 ProgressView().controlSize(.small)
                 Text("Exporting PDF…")
                     .foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
-                Button("Cancel") { model.cancelExactExport() }
-                    .ideSecondary()
+                InlineActionButton(title: "Cancel") { model.cancelExactExport() } // (a full button is taller than the bar)
                     .help("Cancel the export; nothing is written to the destination")
                     .accessibilityIdentifier("export.cancel")
             } else {

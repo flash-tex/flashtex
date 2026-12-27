@@ -36,6 +36,8 @@ enum DocumentStatistics {
         var level: Int
         var title: String
         var counts: Counts
+        /// Where the heading's command starts in its document, in UTF-8.
+        var offset = 0
     }
 
     /// Result of scanning one document.
@@ -550,6 +552,7 @@ enum DocumentStatistics {
         // MARK: commands
 
         private func command() {
+            let start = idx
             idx += 1
             let name = readName()
             if name.isEmpty { symbol(); return }
@@ -573,7 +576,7 @@ enum DocumentStatistics {
                 skipOptions()
                 guard next(is: 0x7B) else { idx = at; return }
                 finishTitle(level: level)
-                sections.append(SectionBreakdown(documentPath: inside.last, level: level, title: "", counts: Counts()))
+                sections.append(SectionBreakdown(documentPath: inside.last, level: level, title: "", counts: Counts(), offset: start))
                 title = ""
                 open(.heading, level: level)
                 idx += 1
