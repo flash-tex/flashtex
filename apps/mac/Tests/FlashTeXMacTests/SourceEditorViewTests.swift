@@ -214,7 +214,7 @@ final class SourceEditorViewTests: XCTestCase {
         try await waitUntil("room for four digits") { clip.contentInsets.left > narrow }
         try await check("the numbers grew")
         clip.scroll(to: NSPoint(x: 200, y: 0))
-        model.replaceProject(entryText: long + "other\n")
+        model.replaceProject(entryText: long + "other\n", named: "other.tex")
         try await waitUntil("the other document") { tv.string.hasSuffix("other\n") }
         try await check("another document opens at column 1")
     }
