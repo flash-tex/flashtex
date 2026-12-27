@@ -4512,7 +4512,9 @@ impl Globals {
                                 {
                                     save_scanner_status = self.scanner_status;
                                     self.scanner_status = normal;
+                                    self.bm_weak = true;
                                     self.get_token();
+                                    self.bm_weak = false;
                                     self.scanner_status = save_scanner_status;
                                     t = self.cur_tok;
                                     self.back_input();

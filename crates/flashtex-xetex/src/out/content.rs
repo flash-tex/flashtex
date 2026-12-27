@@ -434,18 +434,32 @@ impl<M: Metrics> Builder<'_, M> {
     }
 
     /// The dictionary and cell of pattern `/name` of the stream's resources
-    /// (pgf's `pdf:stream @pgfpatternobject...`), when the display list
-    /// carries it. A pattern's `/Matrix` maps it to the space the stream's
+    /// (pgf's `pdf:stream @pgfpatternobject...`, or a pattern of a mesh
+    /// shading: pgfplots' `shader=interp`), when the display list carries it. A pattern's `/Matrix` maps it to the space the stream's
     /// content is written in; a form's is about dvipdfmx's reference point,
     /// where the display list's is about the form's origin.
     fn carried_pattern(&mut self, name: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-        let Obj::Named(n) = self.resource(b"Pattern", name)? else {
-            return None;
+        let found = self.resource(b"Pattern", name)?;
+        let doc = &*self.doc;
+        let stream = |o: &Obj| match o {
+            Obj::Named(n) => match doc.named.get(n.as_slice()) {
+                Some(Named::Stream(d, data)) => Some((d.clone(), data)),
+                _ => None,
+            },
+            _ => None,
         };
-        let Named::Stream(d, data) = self.doc.named.get(n.as_slice())? else {
-            return None;
+        let (d, cell, mesh) = match found {
+            Obj::Dict(mut d) => {
+                let (mut s, data) = stream(&d.remove(b"Shading")?)?;
+                s.remove(b"Length");
+                (d, data, Some(self.direct(&Obj::Dict(s), 0)?))
+            }
+            o => {
+                let (d, data) = stream(&o)?;
+                (d, data, None)
+            }
         };
-        let Obj::Dict(mut d) = self.direct(&Obj::Dict(d.clone()), 0)? else {
+        let Obj::Dict(mut d) = self.direct(&Obj::Dict(d), 0)? else {
             return None;
         };
         if self.cur_ref().dl.kind == StreamKind::Form && self.mag == 1000 {
@@ -465,10 +479,20 @@ impl<M: Metrics> Builder<'_, M> {
             let nums = text.split(|&c| c == b' ').map(|t| Obj::Num(t.to_vec()));
             d.set(b"Matrix", Obj::Array(nums.collect()));
         }
+        fn inside(dict: &[u8]) -> Option<&[u8]> {
+            dict.strip_prefix(b"<<")?.strip_suffix(b">>")
+        }
+        if let Some(mesh) = mesh {
+            d.set(b"Shading", Obj::Ref(1, 0)); // (which one: `mesh`)
+            return flashtex_engine::displaylist::carried_shading_pattern(
+                &written(&Obj::Dict(d)),
+                inside(&written(&mesh))?,
+                cell,
+            );
+        }
         let dict = written(&Obj::Dict(d));
-        let inside = dict.strip_prefix(b"<<")?.strip_suffix(b">>")?;
-        flashtex_engine::displaylist::carried_tiling_pattern(inside)
-            .then(|| (dict.clone(), data.clone()))
+        flashtex_engine::displaylist::carried_tiling_pattern(inside(&dict)?)
+            .then(|| (dict.clone(), cell.clone()))
     }
 
     /// A pattern space's `cs` no item has yet, written as it is before
@@ -1219,6 +1243,50 @@ mod tests {
             assert_eq!(b.sup.item_ops[&at].ops, ops);
         }
         assert!(form.sup.dpx_form.is_some());
+    }
+
+    /// pgfplots' `shader=interp`: `pdf:obj` of a dictionary and a stream,
+    /// and a pattern of that mesh shading.
+    #[test]
+    fn a_mesh_shading_object_is_a_stream_and_its_pattern_an_item() {
+        let mesh = |data: &str, len: usize| {
+            format!(
+                "pdf: object @sh << /ShadingType 5 /BitsPerCoordinate 8 /BitsPerComponent 8 \
+                 /VerticesPerRow 2 /ColorSpace /DeviceRGB /Decode [0 9 0 9 0 1 0 1 0 1] \
+                 /Filter /ASCIIHexDecode /Length {len} >> stream\n{data}endstream"
+            )
+        };
+        for (len, whole) in [(4, true), (3, false)] {
+            let mut doc = Doc::new();
+            let built = page_of(
+                &mut doc,
+                1000,
+                &[
+                    &mesh("00ff", len),
+                    "pdf: object @pat << /Type /Pattern /PatternType 2 \
+                     /Matrix [1 0 0 1 0 5] /Shading @sh >>",
+                    "pdf:put @resources << /Pattern << /P1 @pat >> >>",
+                    "pdf:code q /Pattern cs /P1 scn 0 0 9 9 re f Q",
+                ],
+            );
+            if !whole {
+                assert!(!doc.named.contains_key(&b"sh"[..]));
+                assert!(!built.dl.unsupported.is_empty());
+                continue;
+            }
+            assert!(matches!(&doc.named[&b"sh"[..]], super::Named::Stream(_, d) if d == b"00ff"));
+            assert_eq!(built.dl.unsupported, Vec::<String>::new());
+            let p = built.dl.items.iter().find_map(|i| match i {
+                Item::FillPattern(p) => Some(p),
+                _ => None,
+            });
+            let p = p.expect("a FILL_PATTERN");
+            let dict = b"<< /PatternType 2 /Matrix [1 0 0 1 0 5] /Shading 6 0 R >>";
+            assert_eq!(p.dict, dict);
+            assert!(p
+                .content
+                .ends_with(b"/Length 4 >>\nstream\n00ff\nendstream"));
+        }
     }
 
     /// The display list draws a shading and sets a soft mask under the CTM

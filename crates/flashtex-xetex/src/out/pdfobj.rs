@@ -261,6 +261,35 @@ impl<'a> Parser<'a> {
         Some(v * k)
     }
 
+    /// pdfparse.c's `parse_pdf_stream`: whether `stream` follows the
+    /// dictionary `dict` just read (`parse_pdf_object` asks only where 15
+    /// bytes are left), and its data: `/Length` bytes, then `endstream`.
+    /// `Some(None)` for one that does not read, which loses the object.
+    pub fn stream_of(&mut self, dict: &Dict) -> Option<Option<Vec<u8>>> {
+        self.skip_white();
+        let r = self.rest();
+        if r.len() < 15 {
+            return None;
+        }
+        let r = r.strip_prefix(b"stream")?;
+        let r = r
+            .strip_prefix(b"\n")
+            .or_else(|| r.strip_prefix(b"\r\n"))
+            .unwrap_or(r);
+        let data = match dict.get(b"Length") {
+            Some(Obj::Num(n)) => std::str::from_utf8(n).ok().and_then(|n| n.parse().ok()),
+            _ => None,
+        }
+        .filter(|n: &f64| *n >= 0.0)
+        .and_then(|n| r.split_at_checked(n as usize))
+        .filter(|(_, end)| {
+            let end = end.strip_prefix(b"\r").unwrap_or(end);
+            let end = end.strip_prefix(b"\n").unwrap_or(end);
+            end.starts_with(b"endstream")
+        });
+        Some(data.map(|(d, _)| d.to_vec()))
+    }
+
     /// One object, or `None` (with the position unchanged) if the next
     /// token does not begin one.
     pub fn object(&mut self) -> Option<Obj> {
