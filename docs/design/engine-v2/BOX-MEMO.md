@@ -3111,3 +3111,32 @@ entries a run without it keeps. `MAX_SPAN_BYTES` still limits an entry by its si
 
 Tests: `equal_pieces_are_held_and_counted_once` (src/boxpool.rs), `the_stores_lists_are_held_once`
 (src/boxmemo.rs).
+
+## 29. Stretched fonts are not part of a key (2026-12-27)
+
+With font expansion (microtype), pdfTeX makes a copy of a font the first time a line needs it stretched or
+shrunk by some ratio. Each such copy changed the fonts' version (K5) and `font_ptr`, which every key held.
+So a letter typed in one paragraph, whose lines now stretch otherwise, changed the key of every picture
+after it: in the plots paper 2406.11852v2 four settled keys of six put back none of some 180 pictures.
+
+A picture that breaks no line does not see those copies. So the version has two forms:
+
+- the **whole version** (`bm_font_version`), as before;
+- its **main version** (`main_version`): the same without the changes that make a stretched font
+  (`flashtex_bm_font_stretched`) or link it to its font (`flashtex_bm_font_set` with -4).
+
+Every key holds the main version. An entry holds the whole version and `font_ptr` too
+(`Entry::stretched`) when its recording
+
+- took a stretched font for a line, made then or found (`expand_font`'s hook, `flashtex_bm_stretch`);
+- copied a box with a character in one, or has one in its output (`Frag::has_font`). A box is keyed by
+  its contents, which name a font by its number, and only the whole version says which stretched font
+  has that number;
+- replayed an entry that holds them.
+
+Two states with one main version agree on whether a number is a stretched font's: a font made at a number
+whose first font was of the other sort changes the main version too. A font's limits, step and `autoexpand`
+decide how a paragraph breaks even where no line stretches, so `\pdffontexpand` names them in the main
+version (`flashtex_bm_font_limits`).
+
+Test: `a_font_stretched_elsewhere_does_not_miss` (tests/boxmemo.rs).

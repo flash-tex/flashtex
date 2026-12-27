@@ -915,17 +915,10 @@ struct Context {
     align_state: i32,
     scanner_status: i32,
     par_token: i32,
+    /// The fonts' version, but for the stretched ones ([`main_version`],
+    /// [`Entry::stretched`]).
     font_version: i32,
     hyph_version: i32,
-    /// `font_ptr` at the call (lane AUDIT-VF). The font versions name the
-    /// changes made to fonts, not how many there are: pdfTeX makes an
-    /// expanded font when a line first needs its ratio (`auto_expand_font`,
-    /// from `hpack`, pdftex.web §705), with no control sequence that K3
-    /// could see. A call recorded after another paragraph made the fonts
-    /// it needs makes none; after a restore that took them away, the normal
-    /// path makes them inside the call, and a replay would not, so every
-    /// later font would take another number.
-    font_ptr: i32,
     /// The current list's `aux` (`\spacefactor` and `clang`, or
     /// `\prevdepth`) at the call: a draw call's first spaces and lines
     /// depend on it.
@@ -1050,7 +1043,6 @@ fn key_hash(k1: &[i32], ctx: &Context, k2: &[i32], k4: &[i32]) -> u64 {
         ctx.par_token,
         ctx.font_version,
         ctx.hyph_version,
-        ctx.font_ptr,
         ctx.aux as i32,
         (ctx.aux >> 32) as i32,
         ctx.save_tail_null as i32,
@@ -1119,17 +1111,20 @@ struct Entry {
     /// (lane AUDIT-MATH: a replay over waiting ones left them off the page,
     /// and `\pagetotal` after it was the normal path's of before them).
     contrib: Option<bool>,
-    /// `font_ptr` at the recording: an offer needs at least as many fonts.
-    /// The first font made at a number leaves the fonts' version alone
-    /// (`flashtex_bm_font_new`), so a state before it and one after it
-    /// share a version, and a call can find a font without reading `eqtb`:
-    /// pdfTeX's expansion finds `cmr10+10` through its parent's
-    /// `pdf_font_elink` (`get_expand_font`). After an edit's restore took
-    /// that font away, the normal path makes it again and the replay did
-    /// not, so the next font made took its number (x-review on #2272). With
-    /// as many fonts or more, every font up to this number is the one the
-    /// recording saw: another font made at one of them is a version change.
-    font_ptr: i32,
+    /// The fonts' whole version and `font_ptr` at the call, when what the
+    /// recording did depends on the stretched fonts there were
+    /// ([`Globals::bm_stretched_at`]). pdfTeX makes one when a line first
+    /// needs its ratio (`expand_font`, from `hpack`), with no control
+    /// sequence that K3 could see: a call recorded after another paragraph
+    /// made those it needs makes none; after a restore that took them away,
+    /// the normal path makes them inside the call, and a replay would not,
+    /// so every later font would take another number (lane AUDIT-VF,
+    /// x-review on #2272).
+    ///
+    /// Any other recording holds whatever stretched fonts there are: a
+    /// letter typed in one paragraph makes or drops some, and the pictures
+    /// after it do not look at them (§29).
+    stretched: Option<(i32, i32)>,
     /// Foreign box registers read for their dimensions or kind, and those
     /// moved into the output (the holes, in order): by `box_key`.
     kb: Vec<(i32, Vec<i32>)>,
@@ -1602,6 +1597,10 @@ struct Rec {
     /// that value again (`bm_note_reg`, BOX-MEMO.md §17).
     reg_pre: HashMap<u64, Vec<i32>, IntHash>,
     line_read: bool,
+    /// The call broke lines with a stretched font
+    /// (`flashtex_bm_stretch`), and the fonts' version at the call.
+    stretch: bool,
+    fonts0: i32,
     /// The call ran the page builder (`flashtex_bm_build_page`), and
     /// whether contributions waited at the call (`Entry::contrib`).
     built_page: bool,
@@ -2112,15 +2111,44 @@ fn format_version(path: Option<&str>) -> i32 {
 /// version, and equal versions name equal font arrays. (A fresh number at
 /// every change, as revision 1 had it, kept every call after a font load
 /// in the window from ever hitting.)
-fn next_version(parent: i32, change: [i32; 4]) -> i32 {
+fn next_version(parent: i32, change: [i32; 4], stretched: bool) -> i32 {
     use std::collections::HashMap;
     use std::sync::Mutex;
     type Versions = HashMap<(i32, [i32; 4]), i32>;
     static TABLE: Mutex<Option<Versions>> = Mutex::new(None);
-    let mut t = TABLE.lock().unwrap_or_else(|e| e.into_inner());
-    *t.get_or_insert_with(HashMap::new)
-        .entry((parent, change))
-        .or_insert_with(fresh_version)
+    let named = |parent| {
+        let mut t = TABLE.lock().unwrap_or_else(|e| e.into_inner());
+        *t.get_or_insert_with(HashMap::new)
+            .entry((parent, change))
+            .or_insert_with(fresh_version)
+    };
+    let (v, main) = (named(parent), main_version(parent));
+    let main = if stretched { main } else { named(main) };
+    if main != v {
+        MAIN_VERSION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(v, main);
+    }
+    v
+}
+
+/// The main version of each version that is not its own
+/// ([`main_version`]).
+static MAIN_VERSION: std::sync::LazyLock<std::sync::Mutex<HashMap<i32, i32>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// What version `v` of the fonts says without the stretched fonts line
+/// breaking made: two states with the same one have the same other fonts,
+/// with the same parameters, codes, names and limits, at the same numbers
+/// (a number that is a stretched font's in one is no other font's in the
+/// other), and may differ in which stretched fonts there are.
+fn main_version(v: i32) -> i32 {
+    *MAIN_VERSION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&v)
+        .unwrap_or(&v)
 }
 
 /// The number that names font key `key` (`Globals::bm_font_key`): the same
@@ -2142,7 +2170,7 @@ thread_local! {
     /// number (`font_key_number`; `Globals::flashtex_bm_font_new`). An entry
     /// is never replaced: a version that no font made at `f` has changed
     /// then says that `f`, if it is there, is this font.
-    static FONT_FIRST: RefCell<HashMap<i32, i32>> = RefCell::new(HashMap::new());
+    static FONT_FIRST: RefCell<HashMap<i32, (i32, bool)>> = RefCell::new(HashMap::new());
 }
 
 /// The number that names a font identifier's name `name`: the same number
@@ -4333,9 +4361,8 @@ impl Globals {
             align_state: self.align_state,
             scanner_status: scanner,
             par_token: self.par_token,
-            font_version: self.bm_font_version,
+            font_version: main_version(self.bm_font_version),
             hyph_version: self.bm_hyph_version,
-            font_ptr: self.font_ptr,
             aux: self.cur_list.aux_field.0,
             save_tail_null: self.save_tail == 0,
             color_stacks: crate::pdftex::utils::color_stacks_used(),
@@ -4882,7 +4909,50 @@ impl Globals {
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_font_set(&mut self, n: i32, a: i32, b: i32, v: i32) {
-        self.bm_font_version = next_version(self.bm_font_version, [n, a, b, v]);
+        self.bm_font_version = next_version(self.bm_font_version, [n, a, b, v], n == -4);
+    }
+
+    /// Line breaking takes a font stretched or shrunk, or makes it: the
+    /// recording holds only with the stretched fonts there are now.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_stretch(&mut self) {
+        self.bm_with_rec(|r| r.stretch = true);
+    }
+
+    /// `\pdffontexpand` gave font `f` its limits, step and way of
+    /// stretching: what a paragraph set in it reads of them, with or
+    /// without a line that stretches.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_font_limits(&mut self, f: i32) {
+        let fu = f as usize;
+        let ratio = |k: i32| self.pdf_font_expand_ratio[k as usize];
+        let (most, least) = (
+            ratio(self.pdf_font_stretch[fu]),
+            ratio(self.pdf_font_shrink[fu]),
+        );
+        let (step, own) = (self.pdf_font_step[fu], ratio(f));
+        let auto = self.pdf_font_auto_expand[fu] as i32;
+        for change in [[-6, f, most, least], [-7, f, 2 * step + auto, own]] {
+            self.bm_font_version = next_version(self.bm_font_version, change, false);
+        }
+    }
+
+    /// The fonts' whole version and count at the call `rec` recorded, if
+    /// what it did, or a box it copied, or its output (`frag`), has to do
+    /// with a stretched font. (A box in a register names its fonts by
+    /// number, and only the whole version says which font a stretched
+    /// one's number is.)
+    fn bm_stretched_at(
+        &self,
+        rec: &Rec,
+        frag: Option<&crate::boxfrag::Frag>,
+    ) -> Option<(i32, i32)> {
+        let is = |f: i32| self.pdf_font_blink[f as usize] != k::null_font;
+        let copied = || rec.kc.iter().map(|(_, c)| &c.0);
+        (rec.stretch || copied().chain(frag).any(|f| f.has_font(&is)))
+            .then_some((rec.fonts0, rec.start.fonts.0))
     }
 
     /// Font `f` was made (`read_font_info`, pdfTeX's `auto_expand_font`,
@@ -4912,10 +4982,28 @@ impl Globals {
             self.bm_font_version = fresh_version();
             return;
         }
-        let id = font_key_number(self.bm_font_key(f, w));
-        let other = FONT_FIRST.with(|t| *t.borrow_mut().entry(f).or_insert(id) != id);
-        if other {
-            self.bm_font_version = next_version(self.bm_font_version, [-3, f, id, 0]);
+        self.bm_font_made(f, w, false);
+    }
+
+    /// Line breaking or a font's limits made font `f`, stretched
+    /// (`auto_expand_font`): [`Globals::flashtex_bm_font_new`], but it
+    /// changes only the whole version where the first font at this number
+    /// was a stretched one too ([`main_version`]).
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_font_stretched(&mut self, f: i32, w: i32) {
+        self.bm_font_made(f, w, true);
+    }
+
+    fn bm_font_made(&mut self, f: i32, w: i32, stretched: bool) {
+        let made = (font_key_number(self.bm_font_key(f, w)), stretched);
+        let first = FONT_FIRST.with(|t| *t.borrow_mut().entry(f).or_insert(made));
+        if first != made {
+            self.bm_font_version = next_version(
+                self.bm_font_version,
+                [-3, f, made.0, 0],
+                stretched && first.1,
+            );
         }
     }
 
@@ -5048,7 +5136,7 @@ impl Globals {
         }
         // (-5: -4 is `flashtex_bm_font_set`'s expanded-font link, #2500,
         // -3 a font made at another font's number, -1 `\\fontdimen`)
-        self.bm_font_version = next_version(self.bm_font_version, [-5, f, id, 0]);
+        self.bm_font_version = next_version(self.bm_font_version, [-5, f, id, 0], false);
         // A replay redoes a call's `eqtb` defines but not `font_id_text(f)`
         // nor this move of the version (REVIEW-4 of #2518): a call that
         // renames a font is not recorded, nor is an intrinsic hook's run.
@@ -5243,7 +5331,9 @@ impl Globals {
                         .group
                         .is_none_or(|g| g == (self.cur_level, self.cur_group))
                     || !e.contrib.is_none_or(|w| w == contrib_waits)
-                    || self.font_ptr < e.font_ptr
+                    || !e
+                        .stretched
+                        .is_none_or(|x| x == (self.bm_font_version, self.font_ptr))
                 {
                     continue;
                 }
@@ -5681,6 +5771,8 @@ impl Globals {
             gwritten: HashSet::default(),
             reg_pre: HashMap::default(),
             line_read: false,
+            stretch: false,
+            fonts0: self.bm_font_version,
             job_read: false,
             names: vec![],
             names_seen: HashSet::new(),
@@ -5824,6 +5916,7 @@ impl Globals {
                 let now = s.clock;
                 let k2hash = k2_hash_of(&rec.k2);
                 let bytes = 4 * (rec.k1.len() + rec.k2.len()) + 64;
+                let stretched = self.bm_stretched_at(&rec, None);
                 let entry = Entry {
                     peaks: crate::stackpeak::NO_PEAKS,
                     doomed: true,
@@ -5860,7 +5953,7 @@ impl Globals {
                     names: rec.names,
                     group: rec.group_read.then_some(rec.group0),
                     contrib: rec.built_page.then_some(rec.contrib_waits),
-                    font_ptr: rec.start.fonts.0,
+                    stretched,
                     fast: Pieces::default(),
                     new_cs: vec![],
                     last_link: None,
@@ -8370,6 +8463,7 @@ impl Globals {
         let line = self.line;
         let room = self.bm_room_of(&rec);
         let line_read = rec.line_read && span.is_none();
+        let stretched = self.bm_stretched_at(&rec, frag.as_ref());
         // An entry keeps its whole log only to be verified (§19.5, §26): a
         // pgfplots axis makes some 10^5 to 10^6 operations.
         let keep_ops = mode() == Mode::Verify;
@@ -8598,7 +8692,7 @@ impl Globals {
                 names: rec.names,
                 group: rec.group_read.then_some(rec.group0),
                 contrib: rec.built_page.then_some(rec.contrib_waits),
-                font_ptr: rec.start.fonts.0,
+                stretched,
                 fast,
                 new_cs: rec
                     .ops
@@ -10426,6 +10520,7 @@ impl Globals {
             r.nested = true;
             r.commanded |= e.commanded;
             r.line_read |= e.line.is_some();
+            r.stretch |= e.stretched.is_some();
             r.job_read |= e.job.is_some();
             r.group_read |= e.group.is_some();
             r.packed |= e.last_badness.is_some();
