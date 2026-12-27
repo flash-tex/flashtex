@@ -87,25 +87,18 @@ struct SaveFailureBanner: View {
         let failed = model.unsavedAfterFailure
         if let first = failed.first {
             let headline = Self.headline(failed.map(\.path)), detail = Self.detail(first.why, several: failed.count > 1)
-            HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
-                Image(systemName: "xmark.octagon.fill")
-                    .foregroundStyle(DS.Colors.severityError)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: DS.Space.xs) {
-                    Text(headline).font(DS.Fonts.secondary.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
+            EditorNotice(icon: "xmark.octagon.fill", iconColor: DS.Colors.severityError) {
+                Text(headline).font(DS.Fonts.secondary.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } actions: {
                 Button("Try Again") { for f in failed { model.retrySave(f.path) } }
                     .ideDefault()
                 Button("Save As…") { model.saveAsAfterFailure(first.path) }
                     .ideSecondary()
                     .help("Save \(first.path) under another name or in another folder")
             }
-            .padding(DS.Space.m)
-            .background(DS.Colors.surfaceSecondary)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(headline + " " + detail)
             .accessibilityIdentifier("editor.save-failed")
