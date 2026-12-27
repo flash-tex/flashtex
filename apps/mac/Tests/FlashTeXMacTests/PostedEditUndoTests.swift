@@ -91,6 +91,8 @@ final class PostedEditUndoTests: XCTestCase {
         XCTAssertEqual(tv.string, Self.text, "\(what): undone again")
         try await pause()
         XCTAssertEqual(model.activeText, Self.text, what)
+        // (a letter was typed and undone in between)
+        if let afterUndo { XCTAssertEqual(tv.selectedRange(), afterUndo, "\(what): undone again") } else { XCTAssertEqual(tv.selectedRange().length, 0, "\(what): undone again") }
         if tv.selectedRange().length == 0 { try await typeALetter("\(what), undone") }
     }
 
