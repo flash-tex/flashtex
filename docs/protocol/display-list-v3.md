@@ -1828,7 +1828,8 @@ Only to a host that lists `"attend-v1"` in `HELLO.capabilities`.
 It is **a hint**: it never changes what a compile produces and it starts no
 compile. An idle host may use it to make the restart that a key at the
 caret (first) or on the visible page needs, once per `ATTEND`; it leaves
-that work at once for a `COMPILE` and is idle again when it is done. A
+that work at once for a `COMPILE`, unless the `COMPILE` is that key and
+finishing the work first is quicker, and is idle again when it is done. A
 client that never sends one loses only that head start. A place the host
 cannot use (an unknown file, an offset or a page out of range) is ignored.
 

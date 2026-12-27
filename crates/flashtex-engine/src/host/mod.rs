@@ -123,6 +123,28 @@ pub struct Key {
     /// (`kpseinputs::inputs`): a process that opens S₀ reads them anew, and
     /// a lookup the key's directories vouch for is not made again.
     pub config_files: Vec<(String, StatSig)>,
+    /// What the last check that found every file and directory as recorded
+    /// had asked.
+    pub asked: AskedAll,
+}
+
+/// `Key::check_files`' last whole answer (`fswatch::Asked`), with how many
+/// files and directories it was about. It is this process's: not stored, and
+/// no part of what a key is.
+#[derive(Clone, Debug, Default)]
+pub struct AskedAll(Option<(crate::fswatch::Asked, [usize; 2])>);
+
+impl PartialEq for AskedAll {
+    fn eq(&self, _: &AskedAll) -> bool {
+        true
+    }
+}
+
+impl crate::persist::Codec for AskedAll {
+    fn enc(&self, _: &mut Vec<u8>) {}
+    fn dec(_: &mut crate::persist::Reader) -> Result<Self, String> {
+        Ok(AskedAll::default())
+    }
 }
 
 /// One entry of [`Key::config`]: what (`run`, `resolver`, or `$NAME` for an
@@ -199,7 +221,8 @@ crate::codec_struct!(Key {
     dirs,
     arm,
     config,
-    config_files
+    config_files,
+    asked
 });
 
 fn format_index(f: Format) -> u8 {
@@ -369,6 +392,9 @@ impl Key {
         first_line: &[u8],
     ) -> Result<(), String> {
         let fresh = self.check_fresh(session_clock, first_line)?;
+        if let Some(a) = fresh.asked {
+            self.asked = a;
+        }
         for (i, s) in fresh.files {
             self.files[i].2 = s;
         }
@@ -493,6 +519,33 @@ impl Key {
         let mut fresh = Fresh::default();
         // (TeX Live's files as the watches vouch for them: `fswatch`)
         let _check = crate::fswatch::check();
+        // (the document's own files are open at S₀: their prefixes are looked
+        // at every time)
+        for (i, (path, len, hash, stat)) in self.prefixes.iter().enumerate() {
+            let sig = crate::fswatch::sig(path);
+            if sig.as_ref() == Some(stat) {
+                continue;
+            }
+            if hash_prefix(path, *len).ok() != Some(*hash) {
+                return Err(format!("{path} changed in the {len} bytes read before S0"));
+            }
+            if let Some(s) = sig {
+                fresh.prefixes.push((i, s));
+            }
+        }
+        // The files and directories below, asked of the watches only where
+        // something changed since they were all as recorded
+        // (`fswatch::Asked`).
+        let counts = [self.files.len(), self.dirs.len()];
+        if self
+            .asked
+            .0
+            .as_ref()
+            .is_some_and(|(a, n)| *n == counts && a.holds())
+        {
+            return Ok(fresh);
+        }
+        let recording = crate::fswatch::record();
         // One signature and one content hash per path: a preamble opens
         // many files more than once (beamer's: 432 reads of 189 files), and
         // the key lists every read. Each read is still compared with what
@@ -521,18 +574,6 @@ impl Key {
                 fresh.files.push((i, s));
             }
         }
-        for (i, (path, len, hash, stat)) in self.prefixes.iter().enumerate() {
-            let sig = sig_of(path);
-            if sig.as_ref() == Some(stat) {
-                continue;
-            }
-            if hash_prefix(path, *len).ok() != Some(*hash) {
-                return Err(format!("{path} changed in the {len} bytes read before S0"));
-            }
-            if let Some(s) = sig {
-                fresh.prefixes.push((i, s));
-            }
-        }
         // (taken before the lookups: a directory changed while they run
         // shows as changed next time)
         let now: Vec<Option<StatSig>> = self.dirs.iter().map(|(d, _)| system::dep_sig(d)).collect();
@@ -542,6 +583,12 @@ impl Key {
                 .iter()
                 .zip(&now)
                 .all(|((_, s), n)| n.as_ref() == Some(s));
+        let asked = recording.finish();
+        fresh.asked = Some(AskedAll(
+            asked
+                .filter(|a| dirs_same && !a.racy && fresh.files.is_empty())
+                .map(|a| (a, counts)),
+        ));
         if !dirs_same && std::env::var_os("FLASHTEX_FSWATCH_DEBUG").is_some() {
             for ((d, s), n) in self.dirs.iter().zip(&now) {
                 if n.as_ref() != Some(s) {
@@ -594,6 +641,8 @@ struct Fresh {
     files: Vec<(usize, StatSig)>,
     prefixes: Vec<(usize, StatSig)>,
     dirs: Option<Vec<StatSig>>,
+    /// The key's next `asked` (`None`: the one it has holds).
+    asked: Option<AskedAll>,
 }
 
 impl Key {
@@ -1157,6 +1206,7 @@ pub fn make_key_from(
             arm,
             config,
             config_files,
+            asked: AskedAll::default(),
             build: engine_build(),
             clock,
             day: crate::pdftex::utils::calendar_day(clock.0),
@@ -1777,7 +1827,7 @@ pub fn read_s0_keeping(
                     .load_chunk(c as usize, &bytes[off..off + CHUNK_BYTES]);
             }
         }
-        g.fill_scalars();
+        g.fill_scalars(crate::boxmemo::Now::Other);
         // (its version words are its writer's: `boxmemo::opened`)
         crate::boxmemo::opened(&mut g);
         let load_s = t2.elapsed().as_secs_f64();
@@ -1957,6 +2007,7 @@ mod key_tests {
             arm: vec![],
             config: vec![],
             config_files: vec![],
+            asked: AskedAll::default(),
         };
         // the tick passes (the files' times put back a minute)
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
@@ -2056,6 +2107,7 @@ mod key_tests {
                 (format!("${var}"), value.map(str::to_string)),
             ],
             config_files: vec![(fp.clone(), StatSig::of(&fp).unwrap())],
+            asked: AskedAll::default(),
         };
         let run = system::configuration();
         key(None, run.clone()).check_config().unwrap();

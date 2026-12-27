@@ -54,6 +54,13 @@
 //!   (taken under the watches already made while they all hold: the file
 //!   the user types in is racy at every keystroke).
 //!
+//! **Asking once** ([`record`], [`Asked`]). A check asks thousands of these
+//! questions at every keystroke, nearly all with the answers of the last
+//! one. A stretch of a check that is recorded gives an [`Asked`]: the
+//! watches its answers rest on, and the answers no watch vouches for. While
+//! [`Asked::holds`], asking all of it again would give the same answers, so
+//! the caller keeps what it concluded from them.
+//!
 //! Outside a check [`sig`] is `StatSig::of`: the run's own recording (a
 //! lookup's directories as it makes them) is never served from here, so a
 //! file the run itself makes meanwhile is seen as it is.
@@ -119,6 +126,202 @@ fn debug() -> bool {
     *D.get_or_init(|| std::env::var_os("FLASHTEX_FSWATCH_DEBUG").is_some())
 }
 
+thread_local! {
+    /// What is being recorded on this thread ([`record`]).
+    static RECORD: std::cell::RefCell<Option<Record>> = const { std::cell::RefCell::new(None) };
+}
+
+#[derive(Default)]
+struct Record {
+    /// The watches the answers rest on, two bits each: 2i for its own
+    /// events, 2i + 1 for every event (`Dep::whole`).
+    deps: Vec<u64>,
+    /// The answers the watches vouch for.
+    served: u64,
+    /// The files found readable, with their own watches.
+    objects: HashMap<String, u32>,
+    /// The answers no watch vouches for.
+    loose: HashMap<String, Loose>,
+    relative: bool,
+    racy: bool,
+    spoiled: bool,
+    /// `Watch::serial` when it began.
+    serial: u64,
+}
+
+/// An answer that was a `stat` (or an `open`), made again by
+/// [`Asked::holds`].
+#[derive(Clone, Copy, Debug, Default)]
+struct Loose {
+    sig: Option<Option<StatSig>>,
+    readable: Option<bool>,
+}
+
+/// Everything a recorded stretch of a check asked ([`record`]).
+#[derive(Clone, Debug)]
+pub struct Asked {
+    deps: Vec<Dep>,
+    /// The files found readable, each with its own watch: that does not rest
+    /// on what they hold, so after an event on one it alone is asked again
+    /// (a file typed in is a lookup's answer at every keystroke).
+    objects: Vec<(String, Dep)>,
+    loose: Vec<(String, Loose)>,
+    /// The answers the watches vouch for, served again while it holds
+    /// ([`counts`]).
+    served: u64,
+    /// The working directory its relative paths were taken in.
+    cwd: Option<String>,
+    /// One of the answers was a racy signature, which equals nothing: what
+    /// was concluded from it does not carry over, and `holds` does not ask
+    /// it again.
+    pub racy: bool,
+}
+
+impl Asked {
+    /// Inside a [`check`]: asking the same again gives the same answers.
+    pub fn holds(&self) -> bool {
+        if !IN_CHECK.with(|c| c.get()) || self.cwd.is_some() && self.cwd != check_cwd() {
+            return false;
+        }
+        let mut again = vec![];
+        let kept = W.lock().unwrap().as_ref().is_some_and(|w| {
+            again.extend(self.objects.iter().filter(|(_, d)| !w.current(&[*d])));
+            w.current(&self.deps)
+        });
+        let holds = kept
+            && again.iter().all(|(p, _)| readable(p))
+            && self.loose.iter().all(|(p, l)| {
+                l.sig.is_none_or(|s| sig(p) == s) && l.readable.is_none_or(|r| readable(p) == r)
+            });
+        if holds {
+            COUNTS[0].fetch_add(self.served, Ordering::Relaxed);
+        }
+        holds
+    }
+}
+
+/// Records what this thread asks until [`Recording::finish`]. A recording
+/// inside another is an error of the caller's: neither gives anything.
+pub struct Recording(());
+
+pub fn record() -> Recording {
+    let serial = W.lock().unwrap().as_ref().map_or(0, |w| w.serial);
+    RECORD.with(|r| {
+        let outer = r.borrow_mut().take().is_some();
+        *r.borrow_mut() = Some(Record {
+            spoiled: outer || !IN_CHECK.with(|c| c.get()),
+            serial,
+            ..Record::default()
+        });
+    });
+    Recording(())
+}
+
+impl Recording {
+    /// `None`: an answer came from elsewhere than this module ([`spoil`]),
+    /// or nothing is watched.
+    pub fn finish(self) -> Option<Asked> {
+        let r = RECORD.with(|r| r.borrow_mut().take())?;
+        let cwd = if r.relative { Some(check_cwd()?) } else { None };
+        let g = W.lock().unwrap();
+        // (an event drained meanwhile, by a check inside this one: which of
+        // the answers came before it is not known)
+        let w = g.as_ref().filter(|w| !r.spoiled && w.serial == r.serial)?;
+        let dep = |i: usize, whole: bool| {
+            let t = w.targets.get(i)?;
+            Some(Dep {
+                target: i as u32,
+                whole,
+                gen: if whole { t.gen } else { t.own },
+            })
+        };
+        let mut deps = vec![];
+        for (k, &word) in r.deps.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let b = k * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                deps.push(dep(b / 2, b % 2 == 1)?);
+            }
+        }
+        let objects = r.objects.into_iter();
+        Some(Asked {
+            deps,
+            objects: objects
+                .map(|(p, i)| Some((p, dep(i as usize, true)?)))
+                .collect::<Option<_>>()?,
+            loose: r.loose.into_iter().collect(),
+            served: r.served,
+            cwd,
+            racy: r.racy,
+        })
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        RECORD.with(|r| r.borrow_mut().take());
+    }
+}
+
+/// What is being recorded rests on something asked of the disk directly (a
+/// lookup made again, a file read): it cannot be kept.
+pub fn spoil() {
+    recording(|r| r.spoiled = true);
+}
+
+fn recording(f: impl FnOnce(&mut Record)) {
+    RECORD.with(|r| {
+        if let Some(r) = r.borrow_mut().as_mut() {
+            f(r);
+        }
+    });
+}
+
+/// Notes in the recording an answer about `path` that rests on `deps`;
+/// `object`: the watch of the file itself, where the answer is that it is
+/// readable (`Asked::objects`).
+fn note_deps(path: &str, deps: &[Dep], object: Option<u32>) {
+    recording(|r| {
+        r.relative |= !path.starts_with('/');
+        r.served += 1;
+        if let Some(i) = object {
+            r.objects.insert(path.to_string(), i);
+        }
+        for d in deps.iter().filter(|d| object != Some(d.target)) {
+            let b = d.target as usize * 2 + d.whole as usize;
+            if b / 64 >= r.deps.len() {
+                r.deps.resize(b / 64 + 1, 0);
+            }
+            r.deps[b / 64] |= 1 << (b % 64);
+        }
+    });
+}
+
+/// Notes in the recording a signature no watch vouches for.
+fn note_loose_sig(path: &str, s: Option<StatSig>) {
+    recording(|r| {
+        r.relative |= !path.starts_with('/');
+        if s.is_some_and(|s| s.racy) {
+            r.racy = true;
+        } else {
+            r.loose.entry(path.to_string()).or_default().sig = Some(s);
+        }
+    });
+}
+
+/// Notes in the recording a readable test no watch vouches for.
+fn note_loose_readable(path: &str, kind: Readable, ok: bool) {
+    recording(|r| match kind {
+        Readable::Open => {
+            r.relative |= !path.starts_with('/');
+            r.loose.entry(path.to_string()).or_default().readable = Some(ok);
+        }
+        // (its test is the resolver's: not one `holds` can make)
+        Readable::Kpathsea => r.spoiled = true,
+    });
+}
+
 fn count(i: usize) {
     COUNTS[i].fetch_add(1, Ordering::Relaxed);
 }
@@ -151,6 +354,8 @@ pub fn exclude(prefix: &str) {
         if !p.is_empty() && !w.excluded.contains(&p) {
             w.entries.retain(|k, _| !under(k, &p));
             w.excluded.push(p);
+            // (what was recorded may rest on watches under it)
+            w.bump_all();
         }
     }
 }
@@ -160,8 +365,41 @@ pub fn sync() {
     crate::os::io_time(crate::os::io::DRAIN, || {
         if let Some(w) = W.lock().unwrap().as_mut() {
             w.drain();
+            // (a volume may have been changed by another machine meanwhile)
+            let asleep = asleep_s();
+            if asleep > w.asleep {
+                w.asleep = asleep;
+                w.bump_all();
+            }
         }
     })
+}
+
+/// How long this machine has slept since it started, in whole seconds
+/// rounded so that the two clocks' reading apart does not show.
+fn asleep_s() -> i64 {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        // (the clock that runs on in sleep, and the one that stops)
+        #[cfg(target_os = "macos")]
+        const CLOCKS: (libc::clockid_t, libc::clockid_t) =
+            (libc::CLOCK_MONOTONIC_RAW, libc::CLOCK_UPTIME_RAW);
+        #[cfg(target_os = "linux")]
+        const CLOCKS: (libc::clockid_t, libc::clockid_t) =
+            (libc::CLOCK_BOOTTIME, libc::CLOCK_MONOTONIC);
+        let ns = |c| {
+            let mut t = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: a local struct.
+            unsafe { libc::clock_gettime(c, &mut t) };
+            t.tv_sec as i64 * 1_000_000_000 + t.tv_nsec as i64
+        };
+        (ns(CLOCKS.0) - ns(CLOCKS.1) + 500_000_000) / 1_000_000_000
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    0
 }
 
 /// A check: [`sync`] first, then [`sig`] and [`readable`] serve vouched
@@ -203,15 +441,8 @@ fn watched_as(path: &str) -> Option<std::borrow::Cow<'_, str>> {
             rest = r.trim_start_matches('/');
         }
         let rest = rest.trim_end_matches('/');
-        let p = CWD.with(|c| {
-            let mut c = c.borrow_mut();
-            let cwd = c.get_or_insert_with(|| {
-                crate::os::cwd()
-                    .ok()
-                    .and_then(|c| c.to_str().map(str::to_string))
-                    .filter(|c| names_here(c))
-            });
-            let cwd = cwd.as_deref()?.trim_end_matches('/');
+        let p = with_check_cwd(|cwd| {
+            let cwd = cwd?.trim_end_matches('/');
             Some(match rest {
                 "" | "." if cwd.is_empty() => "/".to_string(),
                 "" | "." => cwd.to_string(),
@@ -224,6 +455,24 @@ fn watched_as(path: &str) -> Option<std::borrow::Cow<'_, str>> {
         return None;
     }
     Some(p)
+}
+
+/// The check's working directory ([`CWD`]).
+fn with_check_cwd<R>(f: impl FnOnce(Option<&str>) -> R) -> R {
+    CWD.with(|c| {
+        let mut c = c.borrow_mut();
+        let cwd = c.get_or_insert_with(|| {
+            crate::os::cwd()
+                .ok()
+                .and_then(|c| c.to_str().map(str::to_string))
+                .filter(|c| names_here(c))
+        });
+        f(cwd.as_deref())
+    })
+}
+
+fn check_cwd() -> Option<String> {
+    with_check_cwd(|c| c.map(str::to_string))
 }
 
 /// Whether `dir` (absolute) names the process's working directory now, in
@@ -253,11 +502,13 @@ pub fn sig(path: &str) -> Option<StatSig> {
     };
     let key = watched_as(path);
     let kept = key.as_deref().and_then(|k| w.kept(k));
-    if let Some(s) = kept.and_then(|e| e.sig) {
+    if let Some((e, s)) = kept.and_then(|e| Some((e, e.sig?))) {
         count(0);
+        note_deps(path, &e.deps, None);
         return s;
     }
     if let Some(s) = MEMO.with(|m| m.borrow().get(path).and_then(|e| e.0)) {
+        note_loose_sig(path, s);
         return s;
     }
     count(1);
@@ -279,6 +530,10 @@ pub fn sig(path: &str) -> Option<StatSig> {
                 "kept"
             }
         );
+    }
+    match &deps {
+        Some(d) if !s.is_some_and(|s| s.racy) => note_deps(path, d, None),
+        _ => note_loose_sig(path, s),
     }
     w.record(path, key.as_deref(), deps, s);
     s
@@ -316,12 +571,20 @@ pub fn readable_as(path: &str, kind: Readable, test: impl FnOnce(&str) -> bool) 
         return test(path);
     };
     let key = watched_as(path);
+    let object = |w: &Watch, readable: bool| {
+        // (`Asked::holds` can ask only this kind again)
+        let open = matches!(kind, Readable::Open);
+        let kk = key.as_deref().filter(|_| readable && open)?;
+        w.by_path.get(kk).copied()
+    };
     let kept = key.as_deref().and_then(|kk| w.kept(kk));
-    if let Some(r) = kept.and_then(|e| e.readable[k]) {
+    if let Some((e, r)) = kept.and_then(|e| Some((e, e.readable[k]?))) {
         count(0);
+        note_deps(path, &e.deps, object(w, r));
         return r;
     }
     if let Some(r) = MEMO.with(|m| m.borrow().get(path).and_then(|e| e.1[k])) {
+        note_loose_readable(path, kind, r);
         return r;
     }
     count(1);
@@ -339,6 +602,10 @@ pub fn readable_as(path: &str, kind: Readable, test: impl FnOnce(&str) -> bool) 
                 "kept"
             }
         );
+    }
+    match &deps {
+        Some(d) => note_deps(path, d, object(w, r)),
+        None => note_loose_readable(path, kind, r),
     }
     match (deps, &key) {
         (Some(deps), Some(kk)) => w.entry(kk, deps).readable[k] = Some(r),
@@ -395,6 +662,10 @@ struct Watch {
     /// Device -> whether it is a local volume.
     local: HashMap<u64, bool>,
     excluded: Vec<String>,
+    /// [`asleep_s`] at the last drain.
+    asleep: i64,
+    /// Counts every event taken in.
+    serial: u64,
 }
 
 impl Watch {
@@ -409,20 +680,24 @@ impl Watch {
             entries: HashMap::new(),
             local: HashMap::new(),
             excluded: vec![],
+            asleep: asleep_s(),
+            serial: 0,
         }
     }
 
     /// The entry for `path` while every watch it depends on is unchanged.
     fn kept(&self, path: &str) -> Option<&Entry> {
         let e = self.entries.get(path)?;
-        e.deps
-            .iter()
-            .all(|d| {
-                self.targets
-                    .get(d.target as usize)
-                    .is_some_and(|t| !t.dead && (if d.whole { t.gen } else { t.own }) == d.gen)
-            })
-            .then_some(e)
+        self.current(&e.deps).then_some(e)
+    }
+
+    /// Every watch of `deps` is as it was.
+    fn current(&self, deps: &[Dep]) -> bool {
+        deps.iter().all(|d| {
+            self.targets
+                .get(d.target as usize)
+                .is_some_and(|t| !t.dead && (if d.whole { t.gen } else { t.own }) == d.gen)
+        })
     }
 
     /// `path`'s entry under `deps`: the one kept if it was taken under the
@@ -600,6 +875,7 @@ impl Watch {
         let Some(t) = self.targets.get_mut(i) else {
             return;
         };
+        self.serial += 1;
         t.gen += 1;
         if own || gone {
             t.own += 1;
@@ -616,6 +892,7 @@ impl Watch {
     }
 
     fn bump_all(&mut self) {
+        self.serial += 1;
         for t in &mut self.targets {
             t.gen += 1;
             t.own += 1;
@@ -948,6 +1225,10 @@ impl Watch {
 mod tests {
     use super::*;
 
+    /// The watches are the process's: one test at a time (an excluded
+    /// directory or a sleep has every answer asked again).
+    static ALONE: Mutex<()> = Mutex::new(());
+
     #[test]
     fn ancestors_of_a_path() {
         assert_eq!(ancestors("/a/b/c"), ["/", "/a", "/a/b", "/a/b/c"]);
@@ -961,6 +1242,7 @@ mod tests {
     /// check every call is a `stat`.
     #[test]
     fn changes_are_seen_at_the_next_check() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join(format!("fswatch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("sub")).unwrap();
@@ -1052,6 +1334,7 @@ mod tests {
     /// pointed elsewhere, a missing file made.
     #[test]
     fn the_documents_own_files_are_watched_and_their_changes_seen() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join(format!("fswatch-doc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("doc/a/b")).unwrap();
@@ -1153,10 +1436,83 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// What a recorded check asked holds while nothing it asked about
+    /// changed, whatever else did; every kind of change to a file it asked
+    /// about ends it at the next check: written in place, replaced by a
+    /// rename as editors save, made where there was none, or, for a file no
+    /// watch vouches for, a `stat` that differs. So do a sleep and an answer
+    /// that did not come from here.
+    #[test]
+    fn what_a_check_asked_holds_until_one_of_the_files_changes() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("fswatch-asked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("doc")).unwrap();
+        std::fs::create_dir_all(d.join("out")).unwrap();
+        std::fs::create_dir_all(d.join("other")).unwrap();
+        let d = std::fs::canonicalize(&d).unwrap();
+        let at = |p: &str| d.join(p).to_str().unwrap().to_string();
+        let (f, gone, aux) = (at("doc/f.tex"), at("doc/g.tex"), at("out/f.aux"));
+        std::fs::write(&f, b"one").unwrap();
+        std::fs::write(&aux, b"aux").unwrap();
+        std::env::set_var("FLASHTEX_RACY_MS", "0");
+        enable();
+        exclude(&at("out"));
+        let ask = || {
+            let r = record();
+            let _ = (sig(&f), sig(&gone), sig(&aux), readable(&f));
+            r.finish().expect("recorded")
+        };
+        let holds = |a: &Asked| {
+            let _c = check();
+            a.holds()
+        };
+        // (other tests' files come and go beside `d`: only the changes made
+        // here are looked for, each against a fresh record)
+        let fresh = || loop {
+            let _c = check();
+            let a = ask();
+            if !a.racy {
+                assert_eq!(a.loose.len(), 1, "the output file alone is asked again");
+                return a;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let changes: [(&str, &dyn Fn()); 5] = [
+            ("written in place", &|| std::fs::write(&f, b"two").unwrap()),
+            ("replaced by a rename", &|| {
+                std::fs::write(at("doc/tmp"), b"two").unwrap();
+                std::fs::rename(at("doc/tmp"), &f).unwrap();
+            }),
+            ("made", &|| std::fs::write(&gone, b"g").unwrap()),
+            ("the output file", &|| {
+                std::fs::write(&aux, b"longer").unwrap()
+            }),
+            ("a sleep", &|| {
+                W.lock().unwrap().as_mut().unwrap().asleep -= 1;
+            }),
+        ];
+        for (what, change) in changes {
+            let a = fresh();
+            std::fs::write(at("other/x"), what).unwrap();
+            assert!(holds(&a), "before: {what}");
+            change();
+            assert!(!holds(&a), "{what}");
+        }
+        assert!(!fresh().holds(), "outside a check nothing is vouched for");
+        let _c = check();
+        let r = record();
+        sig(&f);
+        spoil();
+        assert!(r.finish().is_none(), "an answer from elsewhere");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// A relative path is watched as the working directory's entry, while
     /// the check's name for the directory is the process's (`names_here`).
     #[test]
     fn relative_paths_are_watched_in_the_working_directory() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         let here = std::env::current_dir().unwrap();
         let here = here.to_str().unwrap().to_string();
         assert!(names_here(&here));
@@ -1207,6 +1563,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_racy_signatures_watches_are_kept() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join(format!("fswatch-racy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();

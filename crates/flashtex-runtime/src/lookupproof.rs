@@ -128,6 +128,11 @@ pub fn resolver_changed() {
     PROCESS_RESOLVER.store(0, Ordering::Relaxed);
 }
 
+/// Counts the resolver's changes ([`resolver_changed`]).
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Relaxed)
+}
+
 fn off() -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *OFF.get_or_init(|| std::env::var("FLASHTEX_LOOKUP_PROOF").is_ok_and(|v| v == "off"))
@@ -285,6 +290,7 @@ impl Verifier {
             return Some(r);
         }
         self.made += 1;
+        crate::fswatch::spoil();
         None
     }
 
@@ -309,6 +315,7 @@ impl Verifier {
             }
         }
         self.made += 1;
+        crate::fswatch::spoil();
         let (found, made) = if must_exist {
             r.find_ex(name, format, true)
         } else {
