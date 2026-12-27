@@ -304,19 +304,20 @@ struct ProjectSection: View {
                 id: "package:\(p.path)", icon: style.systemImage, iconColor: style.nsColor, title: p.path, dimmed: true,
                 tooltip: p.tooltip, accessibilityLabel: p.spoken))
         }
+        // One row per missing file, however many places load it.
         var missing: [ProjectFileTree.Item] = []
-        for n in closure.nodes {
-            guard case .unresolvable(let why) = n.state, why.hasPrefix("no such file") else { continue }
-            guard listed.insert("missing:\(n.reference.argument):\(n.from)").inserted else { continue } // the same line twice
-            let name = MissingIncludeFix.path(for: n.reference.argument) ?? n.reference.argument
+        let absent = closure.missing
+        for n in absent where listed.insert("missing:" + n.missingPath).inserted {
+            let name = n.missingPath, more = absent.filter { $0.missingPath == name }.count - 1
+            let from = n.from + (more == 0 ? "" : " and \(more) more place\(more == 1 ? "" : "s")")
             missing.append(.init(path: name, row: SidebarTree.Row(
                 id: "missing:\(n.reference.argument):\(n.from)",
                 icon: "doc.badge.plus",
                 iconColor: DS.Palette.severityWarning,
                 title: "\(name) — missing, create",
                 dimmed: true,
-                tooltip: "\\\(n.reference.kind.rawValue){\(n.reference.argument)} from \(n.from) has no file — click, or select it and press Return, to create \(name)",
-                accessibilityLabel: "\(name), missing, included from \(n.from); activate to create it",
+                tooltip: "\\\(n.reference.kind.rawValue){\(n.reference.argument)} from \(from) has no file — click, or select it and press Return, to create \(name)",
+                accessibilityLabel: "\(name), missing, included from \(from); activate to create it",
                 selectionActivates: false)))
         }
         return (files, group, packageItems, missing)

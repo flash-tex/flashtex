@@ -204,6 +204,25 @@ pub(crate) fn note_replay() {
     REPLAYS.with(|r| r.set(r.get() + 1));
 }
 
+impl crate::generated::Globals {
+    /// Whether `\setbox n=\copy n` may keep its list (changes/boxself.ch):
+    /// where BOX-MEMO may replay, in the pages an edit's run typesets again.
+    /// Like a replay, it takes less memory than pdfTeX's copy
+    /// ([`note_replay`]) and leaves other words where the copy or the old
+    /// list was, which a destination's unset words can show
+    /// (`pdftex::garbage`): so not at all once a run here has read any, nor
+    /// in a compile from the format, which would be made twice to find that
+    /// out.
+    pub fn flashtex_box_self(&mut self) -> bool {
+        if replays_off() || !crate::boxmemo::may_replay() || crate::pdftex::unset_ever() {
+            return false;
+        }
+        crate::pdftex::set_garbage(true);
+        note_replay();
+        true
+    }
+}
+
 /// A run from the format begins: no state it leaves has a replay behind it
 /// yet.
 pub fn new_run() {

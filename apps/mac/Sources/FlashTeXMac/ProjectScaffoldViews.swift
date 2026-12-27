@@ -16,7 +16,7 @@ final class ProjectScaffoldState {
         case rename(path: String)
         case move(path: String)
         case delete(path: String)
-        case missingFile(MissingIncludeFix.QuickFix, places: [String])
+        case missingFile(MissingIncludeFix.QuickFix, places: [String], from: [String])
         var id: String {
             switch self {
             case .newProject: "new-project"
@@ -24,7 +24,7 @@ final class ProjectScaffoldState {
             case .rename(let p): "rename:" + p
             case .move(let p): "move:" + p
             case .delete(let p): "delete:" + p
-            case .missingFile(let fix, _): "missing:" + fix.path
+            case .missingFile(let fix, _, _): "missing:" + fix.path
             }
         }
     }
@@ -160,15 +160,22 @@ final class ProjectScaffoldState {
     func openMissingFile(_ argument: String, from: String) async {
         if let root = model.project.projectRoot, let fix = MissingIncludeFix.quickFix(for: argument, from: from, projectRoot: root) {
             let places = await Task.detached { MissingIncludeFix.places(for: fix, under: root) }.value
-            if !places.isEmpty { note = nil; sheet = .missingFile(fix, places: places); return }
+            if !places.isEmpty {
+                // Every file that loads it, once each.
+                var files = [from]
+                for n in model.project.discoverClosure().missing where n.missingPath == fix.path && !files.contains(n.from) { files.append(n.from) }
+                note = nil
+                sheet = .missingFile(fix, places: places, from: files)
+                return
+            }
         }
         _ = await model.project.createMissingInclude(argument, from: from) // or says why it can't
         model.navigationNote = model.project.status
     }
 
-    func resolveMissingFile(_ fix: MissingIncludeFix.QuickFix, _ choice: MissingIncludeFix.Choice) async {
+    func resolveMissingFile(_ fix: MissingIncludeFix.QuickFix, _ choice: MissingIncludeFix.Choice, in files: [String]) async {
         sheet = nil
-        await model.project.resolveMissingInclude(fix, choice)
+        await model.project.resolveMissingInclude(fix, choice, in: files)
         model.navigationNote = model.project.status
     }
 
@@ -317,7 +324,7 @@ struct ProjectScaffoldSheets: ViewModifier {
             case .rename(let path): RenameSheet(path: path)
             case .move(let path): MoveSheet(path: path)
             case .delete(let path): DeleteSheet(path: path)
-            case .missingFile(let fix, let places): MissingFileSheet(fix: fix, places: places)
+            case .missingFile(let fix, let places, let files): MissingFileSheet(fix: fix, places: places, files: files)
             }
         }
     }
@@ -540,24 +547,26 @@ struct MissingFileSheet: View {
     @Environment(ShellModel.self) var model
     let fix: MissingIncludeFix.QuickFix
     let places: [String]
+    /// The files whose references "Use" changes.
+    let files: [String]
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.l) {
             Text("\(fix.path) is missing").font(.title2.bold())
-            Text("Use changes the reference in \(fix.from) and leaves the file where it is.")
+            Text("Use changes the reference in \(files.joined(separator: ", ")) and leaves the file where it is.")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Space.m) {
                     ForEach(places, id: \.self) { place in
                         let choice = MissingIncludeFix.Choice.use(place)
-                        InlineActionButton(title: choice.title) { Task { await model.scaffold.resolveMissingFile(fix, choice) } }
+                        InlineActionButton(title: choice.title) { Task { await model.scaffold.resolveMissingFile(fix, choice, in: files) } }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button(MissingIncludeFix.Choice.create(fix.path).title) { Task { await model.scaffold.resolveMissingFile(fix, .create(fix.path)) } }
+                Button(MissingIncludeFix.Choice.create(fix.path).title) { Task { await model.scaffold.resolveMissingFile(fix, .create(fix.path), in: files) } }
                     .accessibilityIdentifier("project.missing.create")
                 Spacer()
                 Button("Cancel") { model.scaffold.sheet = nil }.keyboardShortcut(.cancelAction)

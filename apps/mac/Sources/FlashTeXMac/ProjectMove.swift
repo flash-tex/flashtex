@@ -353,17 +353,20 @@ extension ProjectDocuments {
 
         /// `sentence` for the file at `path`. The lines that load a package
         /// or class are not looked for, so it can't say there are none.
-        func sentence(for path: String) -> String {
+        @MainActor func sentence(for path: String) -> String {
             guard PackageTemplate.kind(of: path) != nil else { return sentence }
             return (isEmpty ? "." : sentence) + " Lines that load it, such as \\usepackage or \\documentclass, are not updated: change the name there yourself."
         }
 
         /// The end of the sheets' "Moves the file to …".
-        var sentence: String {
+        @MainActor var sentence: String {
             guard !isEmpty else { return "; no other file refers to it." }
             var parts: [String] = []
             if !open.isEmpty { parts.append("\(open.joined(separator: ", ")) (open; ⌘Z undoes the edit there)") }
-            if !closed.isEmpty { parts.append("\(closed.joined(separator: ", ")) (not open; changed on disk, with the earlier text kept in Version History)") }
+            if !closed.isEmpty {
+                let earlier = VersionHistoryRecorder.shared.enabled ? "with the earlier text kept in Version History" : "which ⌘Z does not undo"
+                parts.append("\(closed.joined(separator: ", ")) (not open; changed on disk, \(earlier))")
+            }
             return " and updates the references to it in " + parts.joined(separator: " and ") + "."
         }
     }

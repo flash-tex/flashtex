@@ -38,7 +38,7 @@ final class MissingFileChoicesTests: XCTestCase {
 
     private func fix(from: String = "main.tex") throws -> MissingIncludeFix.QuickFix {
         let d = RuntimeV1.Diagnostic(severity: .error, message: "LaTeX Error: File `chapters/one.tex' not found.",
-                                     source: .init(path: from, startByte: 0, endByte: 20))
+                                     source: .init(path: from, startByte: 0, endByte: 20), recovery: nil)
         return try XCTUnwrap(MissingIncludeFix.quickFix(for: d, projectRoot: model.project.projectRoot))
     }
 
@@ -109,10 +109,10 @@ final class MissingFileChoicesTests: XCTestCase {
         try write("old/one.tex", "One.\n")
         let fix = try fix()
         await model.scaffold.openMissingFile("chapters/one", from: "main.tex")
-        XCTAssertEqual(model.scaffold.sheet, .missingFile(fix, places: ["old/one.tex"]))
+        XCTAssertEqual(model.scaffold.sheet, .missingFile(fix, places: ["old/one.tex"], from: ["main.tex"]))
         XCTAssertNil(read("chapters/one.tex"), "asked, not created")
         XCTAssertEqual(text("main.tex"), main)
-        await model.scaffold.resolveMissingFile(fix, .use("old/one.tex"))
+        await model.scaffold.resolveMissingFile(fix, .use("old/one.tex"), in: ["main.tex"])
         XCTAssertNil(model.scaffold.sheet)
         XCTAssertEqual(text("main.tex"), "\\input{old/one}\n\\input{notes}\n")
         XCTAssertNil(read("chapters/one.tex"))
@@ -122,6 +122,32 @@ final class MissingFileChoicesTests: XCTestCase {
         XCTAssertNil(model.scaffold.sheet)
         XCTAssertEqual(read("brand/new.tex"), "")
         XCTAssertEqual(model.activePath, "brand/new.tex")
+    }
+
+    /// Two chapters load a file that was moved, and the change was undone in both: one row, one answer.
+    func testAFileMissingInTwoChaptersIsOneRow() async throws {
+        try write("main.tex", "\\input{notes}\n\\input{more}\n")
+        try write("notes.tex", "\\input{chapters/one}\n")
+        try write("more.tex", "\\input{chapters/one.tex}\n")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("old"), withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: root.appendingPathComponent("chapters/one.tex"), to: root.appendingPathComponent("old/one.tex"))
+        model.files.detachHelper()
+        model = ShellModel()
+        XCTAssertEqual(model.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        let rows = WorkspaceSidebar.rows(listing: [], kinds: DocumentKinds(), closure: model.project.discoverClosure(), activePath: "main.tex")
+            .filter { $0.id.hasPrefix("missing:") }
+        XCTAssertEqual(rows.map(\.title), ["chapters/one.tex — missing, create"])
+        XCTAssertEqual(rows.first?.accessibilityLabel, "chapters/one.tex, missing, included from notes.tex and 1 more place; activate to create it")
+
+        await model.scaffold.openMissingFile("chapters/one", from: "notes.tex")
+        guard case .missingFile(let fix, let places, let files) = model.scaffold.sheet else { return XCTFail("not asked") }
+        XCTAssertEqual(places, ["old/one.tex"])
+        XCTAssertEqual(files, ["notes.tex", "more.tex"])
+        await model.scaffold.resolveMissingFile(fix, .use("old/one.tex"), in: files)
+        XCTAssertEqual(text("notes.tex"), "\\input{old/one}\n")
+        XCTAssertEqual(text("more.tex"), "\\input{old/one.tex}\n")
+        XCTAssertNil(read("chapters/one.tex"))
+        XCTAssertEqual(model.project.discoverClosure().missing, [])
     }
 
     func testTheBestEffortNoteDoesNotHideTheMissingFile() {
