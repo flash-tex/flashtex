@@ -412,9 +412,9 @@ struct PreviewPane: View {
 /// pill sat on top of the document — the zoom percentage readout and the
 /// warning icons were removed from here entirely, and the zoom commands
 /// (⌘9/⌘0/pinch, plus double-click on the page) are unaffected). What is
-/// left: the always-quiet state — a mini spinner while compiling, the
-/// engine's highlighted state line (a failure, an error) and load errors —
-/// pins the chip visible; the page readout shows transiently on
+/// left: a mini spinner while compiling and load errors pin the chip
+/// visible (a stopped engine is the pane's notice, an error the Problems
+/// panel's); the page readout shows transiently on
 /// pointer-over and for a beat after scroll or page changes, then fades.
 /// Fading never reflows anything (§14); a healthy live preview at rest
 /// shows no chrome at all over the pages (§8, Canvas treatment).
@@ -430,15 +430,14 @@ struct PreviewHUD: View {
         // engine session: the old header re-evaluated on every keystroke
         // and reply (FT-071 main-thread sample).
         let chrome = model.chrome
-        let pinned = chrome.compiling || chrome.staleHighlighted || chrome.loadError != nil
+        let pinned = chrome.compiling || chrome.loadError != nil
         let visible = hovering || pinned || activityVisible
         HStack(spacing: DS.Space.m) {
             // Fixed-size slot: the compile indicator never reflows the chip.
             Color.clear.frame(width: DS.Size.inlineStatusSlot, height: DS.Size.inlineStatusSlot)
                 .overlay { if chrome.compiling { ProgressView().controlSize(.mini).accessibilityLabel("Compiling") } }
-            if let stale = chrome.staleText { // the engine's state line: "preparing the format…", "2 stale pages", a failure (ShellChrome)
-                Text(stale)
-                    .font(DS.Fonts.secondary).foregroundStyle(chrome.staleHighlighted ? DS.Colors.severityWarning : DS.Colors.textSecondary).lineLimit(1) // routine states are quiet; only failures and errors are highlighted
+            if let stale = chrome.staleText, !chrome.staleHighlighted { // the engine's state line: "2 stale pages" (ShellChrome)
+                Text(stale).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
             }
             if let err = chrome.loadError {
                 Text(err).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityError).lineLimit(1).help(err)

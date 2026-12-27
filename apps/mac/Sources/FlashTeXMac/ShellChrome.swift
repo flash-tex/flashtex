@@ -97,12 +97,12 @@ final class ShellChrome {
         var highlighted = false
         switch s.phase {
         case .idle: text = s.bundleConsentShown ? "waiting: download the TeX files?" : "preview engine idle"
-        case .starting: text = s.bundleProgressNote ?? "preparing the \(s.engineName) format…" // a bundle download first (no TeX Live)
+        case .starting: text = nil // the pane's notice says it (PreviewV3Notice)
         case .failed(let why): text = why; highlighted = true
         case .ready:
             if s.editsWaiting { text = "edited — ⌘B to compile" }
             else if s.staleCount > 0 { text = "\(s.staleCount) stale page\(s.staleCount == 1 ? "" : "s")" }
-            else if s.errorCount > 0 { text = s.firstError ?? "\(s.errorCount) error\(s.errorCount == 1 ? "" : "s") in the last compile"; highlighted = true }
+            // Errors are the Problems panel's and the text's marks, not the page's.
             else if let t = s.toolNote { text = t } // bibtex, biber, makeindex
             else if let t = s.bundleProgressNote { text = t } // a file the bundle fetches on demand
             else { text = nil }
