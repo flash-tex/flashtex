@@ -1312,6 +1312,130 @@ fn s0_is_not_taken_where_document_is_patched() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Keys typed after a heading was changed, while the pass that takes up the
+/// new `.aux` typesets everything again: each stops it and goes on from
+/// beside itself, not from the format, and once they stop the new `.aux` is
+/// taken up all the same, also where they left the text as it was.
+#[test]
+fn a_key_does_not_wait_for_the_pass_that_reads_a_new_aux() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("aux-waits");
+    let para = "Words and more words that fill the page, again and again. ".repeat(60);
+    let doc = |heading: &str, key: &str| {
+        let body: String = (1..=120)
+            .map(|i| {
+                let (h, k) = match i {
+                    60 => (heading, ""),
+                    90 => ("Same", key),
+                    _ => ("Same", ""),
+                };
+                format!("\\section{{{h}}}\\label{{s{i}}}\nPart{k} {i}. {para}\n\n")
+            })
+            .collect();
+        format!(
+            "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\usepackage{{nameref}}\n\
+             \\begin{{document}}\nSee \\nameref{{s60}}.\n\\tableofcontents\n{body}\\end{{document}}\n"
+        )
+    };
+    let (proj, out) = project(&dir, &doc("Same", ""));
+    let files = || ["pdf", "aux", "toc"].map(|e| std::fs::read(format!("{out}/main.{e}")).ok());
+    let env = |inproc: &'static str| {
+        [
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_INPROCESS", inproc),
+            ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+        ]
+    };
+    let log = dir.join("host.err");
+    let starts = || -> Vec<String> {
+        let notes = std::fs::read_to_string(&log).unwrap_or_default();
+        let starts = notes
+            .lines()
+            .filter_map(|l| l.strip_prefix("[conv] start "));
+        (starts.filter_map(|l| l.split(',').next()))
+            .map(str::to_string)
+            .collect()
+    };
+    let h = start_with(&dir, &env("1"), &log);
+    let mut c = Client::connect(&h.sock).unwrap();
+    let send = |c: &mut Client, id: i64, text: &str| {
+        let mut r = request(id, &proj, &out);
+        r.incremental = true;
+        r.buffers = vec![("main.tex".into(), text.to_string())];
+        c.compile(&r).unwrap();
+    };
+    send(&mut c, 1, &doc("Same", ""));
+    assert_eq!(events(&mut c, 1).1.str_field("status"), Some("ok"));
+    // (the client's pages; page 1 names the heading)
+    let mut held = HeldPages { pages: vec![] };
+    let mut firsts = vec![];
+    let mut next = |c: &mut Client| {
+        let e = c.next_event().unwrap().expect("the host closed");
+        if held.one(&e) == Some(0) {
+            firsts.push(held.pages[0]);
+        }
+        e
+    };
+    let mut from = starts().len();
+    send(&mut c, 2, &doc("Other", ""));
+    for (id, key) in [(3, "x"), (4, "xy"), (5, "")] {
+        // the pass from the format that reads the heading's new `.aux`
+        while !starts()[from..].iter().any(|s| s == "format: page 0") {
+            let e = next(&mut c);
+            assert!(!matches!(e, Event::Done(_)), "{e:?}");
+        }
+        from = starts().len();
+        send(&mut c, id, &doc("Other", key));
+        let status = loop {
+            if let Event::Done(j) = next(&mut c) {
+                break j.str_field("status").map(str::to_string);
+            }
+        };
+        assert_eq!(status.as_deref(), Some("cancelled"));
+    }
+    let done = loop {
+        if let Event::Done(j) = next(&mut c) {
+            break j;
+        }
+    };
+    assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+    // (a key does not send page 1 again as it was)
+    firsts.dedup();
+    assert_eq!(firsts.len(), 1, "{firsts:?}");
+    let got = files();
+    c.bye().unwrap();
+    drop(h);
+    // (after each pass from the format but the first compile's: a key)
+    let starts = starts();
+    let after = starts.iter().skip(2).skip_while(|s| *s != "format: page 0");
+    let keys: Vec<&String> = after.filter(|s| *s != "format: page 0").collect();
+    assert!(keys.len() >= 3, "{starts:?}");
+    let pages = |s: &str| s.strip_prefix("page: page ")?.parse::<usize>().ok();
+    assert!(
+        keys.iter().all(|s| pages(s).is_some_and(|p| p > 30)),
+        "{starts:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&out);
+    let h = start_with(&dir, &env("0"), &dir.join("fresh.err"));
+    let mut c = Client::connect(&h.sock).unwrap();
+    send(&mut c, 1, &doc("Other", ""));
+    assert_eq!(events(&mut c, 1).1.str_field("status"), Some("ok"));
+    let want = files();
+    c.bye().unwrap();
+    drop(h);
+    for (n, (g, w)) in ["PDF", ".aux", ".toc"].iter().zip(got.iter().zip(&want)) {
+        assert!(
+            g.is_some() && g == w,
+            "the {n} differs from a fresh compile's"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A persisted S₀ (`--s0-cache`, `crate::s0file`): a host saves the
 /// document's S₀ after its compile; a new host whose document was edited
 /// in its body while closed goes on from it (no format, no preamble), and

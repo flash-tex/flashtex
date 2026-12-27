@@ -421,6 +421,9 @@ pub struct RunResult {
     /// The engine thread died (`inproc::FATAL_EXIT`): the host exits after
     /// the compile's `DONE`.
     pub fatal: bool,
+    /// An in-process run: another pass is due
+    /// (`resident::Report::older_inputs`).
+    pub older_inputs: bool,
     /// An in-process run: where it started.
     pub start: Option<crate::resident::Start>,
     /// An in-process run: the diagnostics side channel's notes, the
@@ -933,6 +936,7 @@ fn run_in_process(
     res.stderr = rep.reports.join("\n");
     res.failure = rep.failure;
     res.fatal = rep.fatal;
+    res.older_inputs = rep.older_inputs;
     if res.fatal {
         // (not a cancel: the run is lost, whatever stopped it)
         res.cancelled = false;
@@ -1478,7 +1482,7 @@ pub fn compile(
         let after = pass_state(&job.output_dir);
         // a run that stopped at an error (halt-on-error) is not repeated
         let halted = last.exit_code != Some(0) && job.halt_on_error;
-        unsettled = after != state && !halted;
+        unsettled = (after != state || last.older_inputs) && !halted;
         // (a settled export's tools run between its passes: one here)
         if !unsettled || passes >= MAX_PASSES || job.settle {
             break;
