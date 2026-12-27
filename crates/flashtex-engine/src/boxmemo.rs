@@ -109,6 +109,7 @@ fn op_heap_bytes(o: &Op) -> usize {
             _ => 0,
         },
         Op::NewCs { name, .. } => 16 + 4 * name.capacity(),
+        Op::OpenIn { name } => 16 + 4 * name.capacity(),
         _ => 0,
     }
 }
@@ -399,6 +400,13 @@ enum Op {
         p: i32,
         name: Vec<i32>,
     },
+    /// `\openin` of the file `name` (its characters, the quotes left out),
+    /// closed again before the span ends (§34): a replay looks the file up
+    /// and opens it as the normal path did, for the strings its name makes
+    /// and the run's record of the files it read.
+    OpenIn {
+        name: Vec<i32>,
+    },
     /// `save_for_after(t)` at the call's own level (`\\aftergroup`, §18.3).
     AfterGroup(i32),
     /// A span's `\ht`/`\wd`/`\dp` assignment to box register `n`, which it
@@ -625,7 +633,7 @@ fn ops_bytes(ops: &[Op], lists: bool) -> usize {
                 ..
             } => 32 + 4 * l.len(),
             // (and once more in `Entry::new_cs`)
-            Op::NewCs { name, .. } => 2 * (32 + 4 * name.len()),
+            Op::NewCs { name, .. } | Op::OpenIn { name } => 2 * (32 + 4 * name.len()),
             Op::Def { v: Val::Box(b), .. } => 32 + b.bytes(),
             _ => std::mem::size_of::<Op>(),
         })
@@ -1299,6 +1307,13 @@ struct SpanFile {
     lines: Vec<(Vec<u8>, u64)>,
 }
 
+/// A file a span opened with `\openin` (§34): its name as TeX looked it up,
+/// and what it held, `None` for a file not found. Part of the key: a file
+/// the run wrote before the call counts by what it holds there.
+type DataFile = (Vec<u8>, Option<std::rc::Rc<[u8]>>);
+/// The most a span's files may hold together to be kept in its key.
+const MAX_DATA_BYTES: usize = 1 << 20;
+
 /// Where a span left its file level (§19), counted from its `start`: when
 /// the span read a line, the line in the buffer (`buffer[start..=limit]`;
 /// else empty: the buffer is as it was); `loc`, `limit`, the state; `first`
@@ -1479,6 +1494,8 @@ struct SpanEntry {
     ended: bool,
     /// What it printed.
     said: Option<Box<Said>>,
+    /// [`Rec::files`].
+    files: Option<Vec<DataFile>>,
 }
 
 /// What a span printed on the terminal and in the log (§32): the reports of
@@ -1718,6 +1735,11 @@ struct Rec {
     cut: Cut,
     /// The control sequences the call entered (`Op::NewCs`), in order.
     created: Vec<i32>,
+    /// The strings those and the names of the files it opened made, in order.
+    strs: Vec<i32>,
+    /// The files it opened with `\openin` (§34); `Some` once it used an
+    /// input stream, all 16 of which were closed at the call.
+    files: Option<Vec<DataFile>>,
     /// The call packed a box (`hpack`, `vpackage`), so it set `last_badness`.
     packed: bool,
     /// A call was replayed inside the recording ([`Entry::nested`]); the
@@ -2690,17 +2712,15 @@ fn by_value(v: &Val) -> bool {
 /// enters a few dozen names in the outermost group and makes some 10^5
 /// assignments to a few hundred locations.
 fn new_cs_first(ops: &[Op]) -> Vec<Op> {
-    let mut v: Vec<Op> = ops
-        .iter()
-        .filter(|o| matches!(o, Op::NewCs { .. }))
-        .cloned()
-        .collect();
-    v.extend(
-        ops.iter()
-            .filter(|o| !matches!(o, Op::NewCs { .. }))
-            .cloned(),
-    );
+    let mut v: Vec<Op> = ops.iter().filter(|o| enters_string(o)).cloned().collect();
+    v.extend(ops.iter().filter(|o| !enters_string(o)).cloned());
     v
+}
+
+/// `o` may put a string into the pool: a new name, or a file's (whose
+/// `\openin` changes nothing else a later assignment or group reads).
+fn enters_string(o: &Op) -> bool {
+    matches!(o, Op::NewCs { .. } | Op::OpenIn { .. })
 }
 
 /// [`new_cs_first`] in the log's own buffer, for a log that is not kept
@@ -2708,15 +2728,11 @@ fn new_cs_first(ops: &[Op]) -> Vec<Op> {
 /// buffer larger than the log's. The names are few; the rest move down in
 /// their order.
 fn new_cs_first_in_place(ops: &mut Vec<Op>) {
-    let names: Vec<Op> = ops
-        .iter()
-        .filter(|o| matches!(o, Op::NewCs { .. }))
-        .cloned()
-        .collect();
+    let names: Vec<Op> = ops.iter().filter(|o| enters_string(o)).cloned().collect();
     if names.is_empty() {
         return;
     }
-    ops.retain(|o| !matches!(o, Op::NewCs { .. }));
+    ops.retain(|o| !enters_string(o));
     // (in the room the names left)
     ops.splice(0..0, names);
 }
@@ -3063,7 +3079,9 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                     }
                     last.push(Some(log.ops[i].clone()));
                 }
-                Op::NewCs { .. } | Op::End | Op::AfterGroup(_) => return None,
+                Op::NewCs { .. } | Op::OpenIn { .. } | Op::End | Op::AfterGroup(_) => {
+                    return None;
+                }
             }
             i += 1;
         }
@@ -3273,7 +3291,7 @@ fn compress_call_level(ops: Vec<Op>) -> Vec<Op> {
             }
             // (a span's: no `eqtb` location; `compress_call_level` runs on
             // macro calls only)
-            Op::AfterGroup(_) | Op::BoxDim { .. } => {}
+            Op::AfterGroup(_) | Op::BoxDim { .. } | Op::OpenIn { .. } => {}
         }
         out.push(Some(o));
     }
@@ -4827,6 +4845,7 @@ impl Globals {
         let name: Vec<i32> = self.str_pool[a..b].to_vec();
         let logged = self.bm_with_rec(|r| {
             r.created.push(p);
+            r.strs.push(t);
             r.log(Op::NewCs { p, name })
         });
         if logged == Some(false) {
@@ -4842,20 +4861,9 @@ impl Globals {
     fn bm_strings_are_new_names(&self, start: &Frame, end: &Frame) -> bool {
         let (s0, p0, _) = start.strings;
         let (s1, p1, _) = end.strings;
-        let Some(created) = self.bm_with_rec(|r| r.created.clone()) else {
-            return false;
-        };
-        if created.is_empty()
-            || s1 - s0 != created.len() as i32
-            || self.str_start[s0 as usize] != p0
-            || self.str_start[s1 as usize] != p1
-        {
-            return false;
-        }
-        created
-            .iter()
-            .enumerate()
-            .all(|(i, &p)| self.hash[(p - k::hash_base) as usize].rh() == s0 + i as i32)
+        self.str_start[s0 as usize] == p0
+            && self.str_start[s1 as usize] == p1
+            && self.bm_with_rec(|r| r.strs.iter().copied().eq(s0..s1)) == Some(true)
     }
 
     /// Whether the control sequences an entry enters (`Op::NewCs`, in order)
@@ -5527,6 +5535,11 @@ impl Globals {
         if spanning {
             ST.with(|s| s.borrow_mut().span_lines = None);
         }
+        let files_now = if spanning {
+            self.bm_files_now(cs, hash)
+        } else {
+            None
+        };
         let (found, partial, fits, no_room, mut moves) = ST.with(|s| {
             let s = s.borrow();
             let (Some(v), Some(ix)) = (
@@ -5613,6 +5626,10 @@ impl Globals {
                     && e.font_glues.iter().all(|(f, w)| {
                         let q = self.font_glue[*f as usize];
                         q > LO_MEM_STAT_MAX && self.bm_glue_fields(q) == *w
+                    })
+                    && (e.span.as_ref().and_then(|s| s.files.as_ref())).is_none_or(|fs| {
+                        let now = files_now.as_deref();
+                        now.is_some_and(|now| fs.iter().all(|f| now.contains(f)))
                     })
                     && self.cap_room_ok(&e.cap)
                     && self.sys_obj_ptr + e.new_objs as i32 <= k::sup_obj_tab_size
@@ -6029,6 +6046,8 @@ impl Globals {
             whole: WholeLog::default(),
             cut: Cut::default(),
             created: vec![],
+            strs: vec![],
+            files: None,
             packed: false,
             nested: false,
             nest_room: Room::default(),
@@ -6224,6 +6243,7 @@ impl Globals {
                             lines: vec![],
                             copies: vec![],
                             toks: None,
+                            files: None,
                             params: vec![],
                             ended: false,
                             said: None,
@@ -6716,7 +6736,11 @@ impl Globals {
             {
                 return self.bm_abort("Level");
             }
-        } else if self.cur_input.state_field != TOKEN_LIST {
+        } else if self.cur_input.state_field != TOKEN_LIST
+            // (a line `\\read` takes from the call's own file,
+            // `flashtex_bm_read_ln`)
+            && !(1..=16).contains(&self.cur_input.name_field)
+        {
             return self.bm_abort("File");
         }
         if p != 0 {
@@ -7601,7 +7625,8 @@ impl Globals {
             c if c == k::end_template => true,
             c if c == k::expand_after || c == k::no_expand || c == k::cs_name => true,
             c if c == k::fi_or_else || c == k::the => true,
-            c if c == k::if_test => chr % k::unless_code != k::if_eof_code,
+            // (`\\ifeof`: `flashtex_bm_eof`)
+            c if c == k::if_test => true,
             c if c == k::convert => [
                 k::number_code,
                 k::roman_numeral_code,
@@ -7821,6 +7846,9 @@ impl Globals {
         if outer != i32::MAX && self.nest_ptr < outer {
             return self.bm_abort("OuterList");
         }
+        if (c == k::in_stream || c == k::read_to_cs) && !self.bm_streams() {
+            return self.bm_abort("Stream");
+        }
         let ok = if c == k::extension {
             [
                 k::open_node,
@@ -7845,8 +7873,6 @@ impl Globals {
                 || (block && chr == k::pdf_dest_node)
         } else if [
             k::stop,
-            k::in_stream,
-            k::read_to_cs,
             k::set_interaction,
             k::hyph_data,
             k::assign_font_dimen,
@@ -8210,6 +8236,9 @@ impl Globals {
             Some("NewCs")
         } else if end.errors != start.errors {
             Some("Error")
+        } else if !self.bm_streams_closed() && self.bm_with_rec(|r| r.files.is_some()) == Some(true)
+        {
+            Some("Stream")
         } else if self.after_token != 0 || self.scanner_status != scanner {
             Some("State")
         } else if (end.nest_ptr != start.nest_ptr
@@ -8526,7 +8555,7 @@ impl Globals {
             Box::new(SpanEntry {
                 block: block_out,
                 file: s.file.clone(),
-                end: self.bm_span_end(s),
+                end: self.bm_span_end(s, rec.files.is_some()),
                 graf: span_graf,
                 pos,
                 lines,
@@ -8535,6 +8564,7 @@ impl Globals {
                 params: span_params,
                 ended: s.ended.is_some(),
                 said: said.clone(),
+                files: rec.files.clone(),
             })
         });
         if let Some(i) = rec.verify {
@@ -8809,6 +8839,9 @@ impl Globals {
             s.file.lines.iter().map(|l| 40 + l.0.len()).sum::<usize>()
                 + 4 * s.end.buf.len()
                 + 16 * s.pos.len()
+                + (s.files.iter().flatten())
+                    .map(|f| 64 + f.0.len() + f.1.as_ref().map_or(0, |b| b.len()))
+                    .sum::<usize>()
                 + 8 * s.lines.len()
                 + s.said.as_ref().map_or(0, |t| t.bytes())
                 + s.block
@@ -8859,6 +8892,7 @@ impl Globals {
                     Op::Sa { t, n, kind, .. } => format!("sa{kind} {t}/{n}"),
                     Op::NewCs { name, .. } => format!("newcs {}", name.len()),
                     Op::AfterGroup(t) => format!("aftergroup {t}"),
+                    Op::OpenIn { name } => format!("openin {}", name.len()),
                     Op::BoxDim { n, c, v } => format!("boxdim {n} {c} {v}"),
                 };
                 d.push_str("  ");
@@ -9211,6 +9245,9 @@ impl Globals {
                             }
                         }
                         _ => diffs.push("the span's paragraph: one path began one".to_string()),
+                    }
+                    if a.files != b.files {
+                        diffs.push("the files the span opened differ".to_string());
                     }
                     if a.said != b.said {
                         diffs.push("what the span printed differs".to_string());
@@ -10345,7 +10382,7 @@ impl Globals {
     }
 
     /// Where a span's recording leaves its file level (§19).
-    fn bm_span_end(&self, s: &SpanRec) -> SpanEnd {
+    fn bm_span_end(&self, s: &SpanRec, files: bool) -> SpanEnd {
         let l = if self.input_ptr == s.f {
             self.cur_input
         } else {
@@ -10361,7 +10398,8 @@ impl Globals {
                 limit: 0,
                 state: TOKEN_LIST,
                 first: 0,
-                last: None,
+                // (`\\read`'s line, the buffer's at `first`)
+                last: files.then_some(self.last - self.first),
                 max_buf: (self.max_buf_stack > s.max_buf).then_some(self.max_buf_stack),
                 max_buf0: s.max_buf,
                 line: self.line,
@@ -10389,7 +10427,7 @@ impl Globals {
             limit: l.limit_field - st,
             state: l.state_field,
             first: self.first - st,
-            last: read.then_some(self.last - st),
+            last: (read || files).then_some(self.last - st),
             max_buf: (self.max_buf_stack > s.max_buf).then_some(self.max_buf_stack - st),
             max_buf0: s.max_buf - st,
             line: self.line,
@@ -10467,6 +10505,174 @@ impl Globals {
         (self.selector, self.history) == (t.selector, t.history)
             && at(t.at.0, self.file_offset)
             && at(t.at.1, self.term_offset)
+    }
+
+    /// The recording comes to use an input stream (`\openin`, `\closein`,
+    /// `\read`, `\ifeof`): whether it may, as a span's that found all of
+    /// them closed (§34).
+    fn bm_streams(&mut self) -> bool {
+        let closed = self.bm_streams_closed();
+        self.bm_with_rec(|r| {
+            if r.span.is_some() && (closed || r.files.is_some()) {
+                r.files.get_or_insert_default();
+            }
+            r.files.is_some()
+        }) == Some(true)
+    }
+
+    /// Every input stream `\read` can take a line from is closed.
+    fn bm_streams_closed(&self) -> bool {
+        (0..16).all(|n| self.read_open[n] == k::closed)
+    }
+
+    /// `\ifeof n`, during a recording. (18 is `\write18`'s switch.)
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_eof(&mut self, n: i32) {
+        if n > 15 || !self.bm_streams() {
+            self.bm_abort("Stream");
+        }
+    }
+
+    /// `\read` is about to take a line of stream `m`, during a recording:
+    /// only from a file, which the call opened then (`bm_streams`).
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_read_ln(&mut self, m: i32) {
+        if m > 15 || self.read_open[m as usize] == k::closed {
+            self.bm_abort("Stream");
+        }
+    }
+
+    /// `\openin n` looked `name_of_file` up during a recording, and opened
+    /// it if it is there (§34).
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_open_in(&mut self, n: i32) {
+        let found = self.read_open[n as usize] != k::closed;
+        let path = self.read_file[n as usize].opened_path().map(str::to_string);
+        // (a pipe has no path; the string being built is `bm_note_new_cs`'s)
+        if found != path.is_some() || self.pool_ptr != self.str_start[self.str_ptr as usize] {
+            return self.bm_abort("Stream");
+        }
+        let held = match path.map(std::fs::read) {
+            Some(Ok(v)) => Some(v.into()),
+            Some(Err(_)) => return self.bm_abort("Stream"),
+            None => None,
+        };
+        let (mut name, mut strs) = (vec![], vec![]);
+        for s in [self.cur_area, self.cur_name, self.cur_ext] {
+            let at = |i: i32| self.str_start[i as usize] as usize;
+            if s >= 256 {
+                strs.push(s);
+                name.extend_from_slice(&self.str_pool[at(s)..at(s + 1)]);
+            }
+        }
+        name.retain(|&c| c != i32::from(b'"'));
+        let file: DataFile = (self.bm_file_name(), held);
+        let logged = self.bm_with_rec(|r| {
+            let s0 = r.start.strings.0;
+            for s in strs {
+                if s >= s0 && !r.strs.contains(&s) {
+                    r.strs.push(s);
+                }
+            }
+            let files = r.files.get_or_insert_default();
+            files.push(file);
+            files
+                .iter()
+                .filter_map(|f| f.1.as_ref())
+                .map(|b| b.len())
+                .sum::<usize>()
+                <= MAX_DATA_BYTES
+                && r.log(Op::OpenIn { name })
+        });
+        if logged == Some(false) {
+            self.bm_abort("Log");
+        }
+    }
+
+    /// `name_of_file`, without the spaces after it.
+    fn bm_file_name(&self) -> Vec<u8> {
+        self.name_of_file[..self.name_length as usize].to_vec()
+    }
+
+    /// A replay's `\openin` of `name` ([`Op::OpenIn`]): `scan_file_name`'s
+    /// strings from the characters it was given, and the file looked up,
+    /// opened and closed.
+    fn bm_open_in(&mut self, name: &[i32]) {
+        let save = self.stop_at_space;
+        self.stop_at_space = false;
+        self.begin_name();
+        for &c in name {
+            self.more_name(c);
+        }
+        self.stop_at_space = save;
+        self.end_name();
+        self.pack_file_name(self.cur_name, self.cur_area, self.cur_ext);
+        self.set_tex_input_type(false);
+        let mut f = std::mem::take(&mut self.read_file[0]);
+        if self.kpse_in_name_ok() && self.a_open_in(&mut f) {
+            self.read_open[0] = k::just_open;
+        }
+        self.read_file[0] = f;
+        if self.bm_rec_on {
+            // (every stream is closed: `bm_files_hold`, or this recording's
+            // own replays inside it)
+            if self.bm_streams() {
+                self.flashtex_bm_open_in(0);
+            } else {
+                self.bm_abort("Stream");
+            }
+        }
+        if self.read_open[0] != k::closed {
+            let mut f = std::mem::take(&mut self.read_file[0]);
+            self.a_close(&mut f);
+            self.read_file[0] = f;
+            self.read_open[0] = k::closed;
+        }
+    }
+
+    /// What the files the spans of `cs` with key hash `hash` opened hold
+    /// now, each looked up as `\openin` would here; `None` where an input
+    /// stream is open.
+    fn bm_files_now(&mut self, cs: i32, hash: u64) -> Option<Vec<DataFile>> {
+        let mut names: Vec<Vec<u8>> = ST.with(|s| {
+            let s = s.borrow();
+            let at = s.index.get(&cs).and_then(|ix| ix.get(&hash));
+            at.into_iter()
+                .flatten()
+                .filter_map(|&i| s.store.get(&cs)?[i].span.as_ref()?.files.as_ref())
+                .flatten()
+                .map(|f| f.0.clone())
+                .collect()
+        });
+        if !self.bm_streams_closed() {
+            return None;
+        }
+        names.sort_unstable();
+        names.dedup();
+        if names.is_empty() {
+            return Some(vec![]);
+        }
+        let (save, len) = (self.name_of_file.to_vec(), self.name_length);
+        let mut now = vec![];
+        for name in names {
+            self.name_of_file.fill(b' ');
+            self.name_of_file[..name.len()].copy_from_slice(&name);
+            self.name_length = name.len() as i32;
+            self.set_tex_input_type(false);
+            let mut f = Default::default();
+            let mut held = None;
+            if self.kpse_in_name_ok() && self.a_open_in(&mut f) {
+                held = f.opened_path().and_then(|p| std::fs::read(p).ok());
+                self.a_close(&mut f);
+            }
+            now.push((name, held.map(Into::into)));
+        }
+        self.name_of_file.copy_from_slice(&save);
+        self.name_length = len;
+        Some(now)
     }
 
     /// Entry `i` of `cs` is replayed: print what it printed.
@@ -10617,6 +10823,9 @@ impl Globals {
                 "boxmemo: a span's token list ended before its tokens"
             );
             self.cur_input.loc_field = self.bm_link(q);
+        }
+        if let Some(l) = end.last {
+            self.last = self.first + l;
         }
         if let Some(m) = end.max_buf {
             self.max_buf_stack = self.max_buf_stack.max(m);
@@ -11138,6 +11347,7 @@ impl Globals {
                     }
                 }
                 Op::NewCs { p, name } => self.bm_make_cs(*p, name),
+                Op::OpenIn { name } => self.bm_open_in(name),
                 Op::AfterGroup(t) => self.save_for_after(*t),
                 Op::BoxDim { n, c, v } => {
                     let b = self.bm_box_value(*n);
@@ -11430,7 +11640,7 @@ mod tests {
                 Op::Def { p, v, kind, .. } => (*p, v, *kind),
                 Op::Sa { t, n, v, kind } if *t == BOX_VAL => (BOX_BASE + n, v, *kind),
                 Op::Sa { t, n, v, kind } => (sa_loc(*t, *n), v, *kind),
-                Op::NewCs { .. } | Op::AfterGroup(_) => continue,
+                Op::NewCs { .. } | Op::OpenIn { .. } | Op::AfterGroup(_) => continue,
             };
             let v = match v {
                 Val::LetCs(q) => at(&s, *q).0,
@@ -11671,7 +11881,7 @@ mod tests {
         for seed in 0..5_000 {
             let mut ops = random_log(seed);
             let want = new_cs_first(&ops);
-            with_names += usize::from(want.first().is_some_and(|o| matches!(o, Op::NewCs { .. })));
+            with_names += usize::from(want.first().is_some_and(|o| enters_string(o)));
             let (at, cap) = (ops.as_ptr(), ops.capacity());
             new_cs_first_in_place(&mut ops);
             assert_eq!(ops, want, "seed {seed}");

@@ -4088,6 +4088,9 @@ impl Globals {
                 if (self.kpse_in_name_ok() && { let mut __f0 = ::core::mem::take(&mut self.read_file[crate::ix::U((n) as usize)]); let __r = self.a_open_in(&mut __f0); self.read_file[crate::ix::U((n) as usize)] = __f0; __r }) {
                     self.read_open[crate::ix::U((n) as usize)] = just_open;
                 }
+                if self.bm_rec_on {
+                    self.flashtex_bm_open_in(n);
+                }
             }
         }
     }

@@ -405,6 +405,13 @@ else  begin scan_register_num; cur_val_level:=m-mem_bot;
       loop@+  begin if state<>token_list then goto done3;
 @z
 
+@x pdftex.web l.11609 - a recording's \.{\read} takes a line of a file it opened
+begin_file_reading; name:=m+1;
+@y
+if bm_rec_on then flashtex_bm_read_ln(m);
+begin_file_reading; name:=m+1;
+@z
+
 @x changes/throughput.ch [4] - ... and the skipped text of a conditional
   if state=token_list then if loc<>null then if not intr_rec_on then
     if not wn then
@@ -420,6 +427,13 @@ begin if intr_rec_on then flashtex_intr_pop_cond;
 @y
 begin if intr_rec_on then flashtex_intr_pop_cond;
 if bm_rec_on then flashtex_bm_pop_cond;
+@z
+
+@x changes/web2c-run.ch - \.{\ifeof} in a recording asks only about streams
+if_eof_code: begin scan_four_bit_int_or_18;
+@y
+if_eof_code: begin scan_four_bit_int_or_18;
+  if bm_rec_on then flashtex_bm_eof(cur_val);
 @z
 
 @x pdftex.web l.11983 - a box register's kind tested by a recording
@@ -758,6 +772,13 @@ common_ending: define(u,set_font,f); if bm_on then flashtex_bm_font_named(f,t);
 eqtb[font_id_base+f]:=eqtb[u]; font_id_text(f):=t;
 @z
 
+@x changes/web2c-run.ch - a file a recording opens is part of its key
+  if kpse_in_name_ok and a_open_in(read_file[n]) then read_open[n]:=just_open;
+@y
+  if kpse_in_name_ok and a_open_in(read_file[n]) then read_open[n]:=just_open;
+  if bm_rec_on then flashtex_bm_open_in(n);
+@z
+
 @x pdftex.web l.33519 (after changes/intrinsics.ch) - registered names are found once the format is loaded
   if intr_on then flashtex_intr_loaded;
 @y
@@ -986,6 +1007,9 @@ procedure flashtex_bm_internal; external;
 procedure flashtex_bm_pop_cond; external;
 procedure flashtex_bm_switch; external;
 procedure flashtex_bm_command; external;
+procedure flashtex_bm_open_in(@!n:integer); external;
+procedure flashtex_bm_read_ln(@!m:integer); external;
+procedure flashtex_bm_eof(@!n:integer); external;
 procedure flashtex_bm_begin_box; external;
 procedure flashtex_bm_box(@!n:integer); external;
 procedure flashtex_bm_box_use(@!n:integer;@!k:integer); external;
