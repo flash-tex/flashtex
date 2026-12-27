@@ -3016,6 +3016,9 @@ impl Globals {
                             self.get_r_token();
                             p = self.cur_cs;
                             self.dg_def_begin();
+                            if e {
+                                self.ax_def_begin();
+                            }
                             q = self.scan_toks(true, e);
                             if (j != 0i32) {
                                 {
@@ -3031,6 +3034,9 @@ impl Globals {
                                 self.eq_define(p, (call).wrapping_add((a % 4i32)), self.def_ref);
                             }
                             self.dg_def(self.def_ref);
+                            if e {
+                                self.ax_def_end(p);
+                            }
                         }
                     }
                     let_ => {

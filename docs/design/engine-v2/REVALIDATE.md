@@ -57,9 +57,10 @@ comparison has two parts.
      eqtb, so every control sequence l3 defines as it goes (`\__file_seen_...`, `\l__file_*`) is
      compared, along with every macro, register, box and token list.
 
-   One difference from convergence: where `same_words` accepts the new run's extra shipped
-   characters (`char_or`, which a jump ORs into the old states), the comparison fails instead. The
-   old states after P1 are kept as they are.
+   One difference from convergence: where `same_words` finds characters only one of the two runs
+   has shipped (`marks::Changed`, which a jump carries into the old states), the comparison fails
+   instead. The old states after P1 are kept as they are, with their journal of used characters, so
+   the two runs must also have used the same characters between P0 and P1.
 
 If both parts are equal, the run is abandoned (`Globals::reattach_pending`, the pending branch
 back in place) and the compile restarts at **P2**, exactly as an ordinary restart there would

@@ -722,6 +722,11 @@ struct Obs {
     /// REG-SHIFT (`crate::regshift`): the shifted registers the jump puts
     /// in.
     reg_jump: Option<Vec<crate::regshift::Shift>>,
+    /// AUX-SHIFT (docs/design/engine-v2/AUX-SHIFT.md): the new meanings
+    /// of the flagged names (`crate::auxread`) that differed at the
+    /// convergence point, which the jump puts into the kept states up to
+    /// the barrier.
+    aux_jump: Option<crate::readset::Patch>,
     /// The converging test compared string pools that differ (#2851's
     /// strings rule): the jump marks the boundary (`objrows::POOL_BREAK`).
     pool_break: bool,
@@ -783,8 +788,8 @@ struct Obs {
     /// there to the edited page (`Report::typeset_instr`).
     instr_go: Option<(u64, u64)>,
     typeset_instr: Option<(u64, u64)>,
-    /// Checkpoints with L5 patches (`Session::defpatch`).
-    patched: std::collections::HashSet<CheckpointId>,
+    /// Checkpoints with patches of meanings (`Session::defpatch`).
+    patched: HashMap<CheckpointId, Vec<std::sync::Arc<crate::readset::Patch>>>,
     /// Preemption (`Session::set_preempt`): asked at each page and segment
     /// checkpoint of a run that may stop there, with the pass and the
     /// pages this run shipped; whether it stopped the run.
@@ -802,9 +807,9 @@ struct Obs {
     preempted: bool,
     /// The convergence test in progress may stop for newer work.
     interruptible: bool,
-    /// At the convergence point: the characters the new run had shipped
-    /// that the old run had not (`same_words`).
-    char_or: Vec<(usize, u64)>,
+    /// At the convergence point: the characters only one of the two runs had
+    /// shipped (`same_words`).
+    chars: crate::marks::Changed,
     /// At the convergence point: `history` differed, neither run's past
     /// `error_message_issued` (`same_words`): the word's offset and the new
     /// run's word, which the jump puts into the old run's states.
@@ -1197,15 +1202,28 @@ impl Obs {
         }
     }
 
+    /// The meanings a restore of old checkpoint `id` puts in, as one patch.
+    fn patched_at(&self, id: CheckpointId) -> Option<std::sync::Arc<crate::readset::Patch>> {
+        let v = self.patched.get(&id)?;
+        match v.as_slice() {
+            [] => None,
+            [p] => Some(p.clone()),
+            v => Some(std::sync::Arc::new(compose(v))),
+        }
+    }
+
     fn test(&mut self, g: &mut Globals, new: &ExtRecord, old: CheckpointId) -> Result<(), String> {
         let _m = crate::memstat::scope(crate::memstat::tag::TEST);
         if self.dead_verify.is_some() {
             return Err("dead-cell verify: the run goes on live to its end".into());
         }
-        // L5: a checkpoint that holds the meanings an earlier `.aux` gave
-        // (its later restores patch them) is not the old run's state as the
-        // old run's later pages saw it
-        if self.patched.contains(&old) {
+        // L5, AUX-SHIFT: a checkpoint that holds the meanings an earlier
+        // `.aux` gave (its restores patch them) is not the old run's state as
+        // the old run's later pages saw it: `aux_exempt` compares the patched
+        // meanings instead
+        let held = self.patched_at(old);
+        let holds = held.is_some();
+        if holds && !(aux_shift_enabled() && g.host.ax.has_any()) {
             return Err("the old checkpoint holds meanings a later .aux changed".into());
         }
         let o = g
@@ -1580,7 +1598,7 @@ impl Obs {
             _ => Box::new(|| false),
         };
         let t = Instant::now();
-        let mut char_or = vec![];
+        let mut chars = crate::marks::Changed::default();
         let mut hist = None;
         // (compared as the restore would correct it, then shifted by the
         // edit)
@@ -1598,6 +1616,29 @@ impl Obs {
         let mut objs: Option<crate::objrows::Aside> = None;
         POOLS_DIFFER.with(|c| c.set(false));
         self.reg_jump = None;
+        self.aux_jump = None;
+        if aux_shift_enabled() && g.host.ax.has_any() {
+            let lines = [&o.lines, &new.lines];
+            let mut marked: Vec<i32> = lines
+                .iter()
+                .flat_map(|l| l.taints.iter().map(|t| t.head))
+                .chain(
+                    lines
+                        .iter()
+                        .flat_map(|l| l.regs.taints.iter().map(|t| t.head)),
+                )
+                .collect();
+            marked.sort_unstable();
+            AUX_REQ.with(|c| {
+                *c.borrow_mut() = Some(AuxReq {
+                    old: Some(old),
+                    held,
+                    marked: marked.into(),
+                    patch: Default::default(),
+                    compared: false,
+                })
+            });
+        }
         let words = || {
             crate::lineshift::with_active(active, || {
                 crate::iso::toks_scope(|| {
@@ -1609,7 +1650,7 @@ impl Obs {
                         self.relabel,
                         self.debug,
                         stop,
-                        &mut char_or,
+                        &mut chars,
                         aside.as_mut(),
                         Some(&mut objs),
                         Some(&mut hist),
@@ -1624,6 +1665,29 @@ impl Obs {
         } else {
             (words(), Default::default())
         };
+        // AUX-SHIFT: the entries the comparison left out, with the new
+        // meanings (checked below, once the other rules have had their say)
+        let aux = AUX_REQ.with(|c| c.borrow_mut().take());
+        let r = match r {
+            // (every way to `Ok` compares the held meanings first)
+            Ok(_) if holds && !aux.as_ref().is_some_and(|a| a.compared) => {
+                Err("the old checkpoint holds meanings a later .aux changed".into())
+            }
+            r => r,
+        };
+        let aux = aux.map(|a| a.patch).filter(|p| !p.is_empty());
+        // (characters only one run has used: the old run's journal must tell
+        // what to do with them)
+        let r = r.and_then(|n| {
+            if !chars.is_empty() {
+                let later = g.pending_marks(o.marks).ok_or("no used characters")?;
+                chars.check(g, later)?;
+                if self.debug {
+                    eprintln!("[incr] used characters, by word: {chars:x?}");
+                }
+            }
+            Ok(n)
+        });
         // READ-TRACK: equal but for a dormant line: the old run's pages are
         // the new run's up to its last page checkpoint before it reads the
         // line, prints a line or opens a level (`dormant::jump_point`),
@@ -1912,6 +1976,68 @@ impl Obs {
             }
             r => r,
         };
+        // AUX-SHIFT (docs/design/engine-v2/AUX-SHIFT.md): equal but for the
+        // meanings of names the restart point patched (`.aux` entries whose
+        // new meanings L5 put in), which the old run's states hold as its
+        // own `.aux` gave them. The old run's pages are the new run's up to
+        // its last page checkpoint before it next reads one of them; the
+        // jump puts the new meanings into the kept states up to there.
+        let r = match (r, aux) {
+            (Ok(n), Some(patch)) => {
+                if self.dormant.is_some() || self.obj_jump.is_some() || self.reg_jump.is_some() {
+                    Err("changed .aux entries with another rule's difference".to_string())
+                } else {
+                    match self.aux_barrier(g, old, &patch) {
+                        Err(e) => Err(e),
+                        Ok(touch) => {
+                            let ok = match touch {
+                                None => Ok(()),
+                                Some(k) => {
+                                    let lines =
+                                        Some(line_barrier.as_ref().map_or(k, |b| b.0.min(k)));
+                                    match self.rerun_point(
+                                        g,
+                                        old,
+                                        o.effects_len,
+                                        written_idx,
+                                        lines,
+                                    ) {
+                                        Some(m) => {
+                                            let ids = g.pending_ids();
+                                            let pos =
+                                                |c: CheckpointId| ids.iter().position(|&i| i == c);
+                                            rerun_from = match rerun_from {
+                                                Some(r0) if pos(r0) <= pos(m) => Some(r0),
+                                                _ => Some(m),
+                                            };
+                                            Ok(())
+                                        }
+                                        None => Err(format!(
+                                            "changed .aux entries ({}): the old run reads one \
+                                             before its next page",
+                                            patch.defs.len()
+                                        )),
+                                    }
+                                }
+                            };
+                            ok.map(|()| {
+                                if self.debug {
+                                    eprintln!(
+                                        "[incr] page {}: changed .aux entries {}, next read in the \
+                                         old run at {touch:?}",
+                                        self.pages_so_far(),
+                                        patch.defs.len()
+                                    );
+                                }
+                                self.aux_jump = Some(patch);
+                                n
+                            })
+                        }
+                    }
+                }
+            }
+            (r, _) => r,
+        };
         // (going on live from the barrier, this run could be stopped with the
         // old one gone: `attend` has no compile behind it to complete it)
         let r = match rerun_from {
@@ -1927,6 +2053,7 @@ impl Obs {
         if r.is_err() {
             self.obj_jump = None;
             self.reg_jump = None;
+            self.aux_jump = None;
         }
         if r.is_ok() {
             let n = crate::iso::last_dead_cells();
@@ -1940,7 +2067,7 @@ impl Obs {
                 ));
             }
             self.dead_cells = n;
-            self.char_or = char_or;
+            self.chars = chars;
             self.hist = hist;
             self.rerun_from = rerun_from;
         }
@@ -2132,7 +2259,7 @@ impl Obs {
     ) -> Result<(), String> {
         crate::os::phase_mark('q');
         let old = pr.p1;
-        if self.patched.contains(&old) {
+        if self.patched_at(old).is_some() {
             return Err("the old checkpoint holds meanings a later .aux changed".into());
         }
         let o = g
@@ -2168,7 +2295,7 @@ impl Obs {
         let dest_dims_dead = g
             .pending_record(pr.p2)
             .is_some_and(|r| r.matrix_uses == o.matrix_uses);
-        let mut char_or = vec![];
+        let mut chars = crate::marks::Changed::default();
         let mut stages = self
             .old_lines
             .get(&old)
@@ -2187,7 +2314,7 @@ impl Obs {
                 self.relabel,
                 self.debug,
                 Box::new(|| false),
-                &mut char_or,
+                &mut chars,
                 None,
                 None,
                 None,
@@ -2195,8 +2322,8 @@ impl Obs {
         });
         self.test_s += t.elapsed().as_secs_f64();
         r?;
-        if !char_or.is_empty() {
-            return Err("the new run shipped characters the old one had not".into());
+        if !chars.is_empty() {
+            return Err("one run shipped characters the other had not".into());
         }
         // #1896: from `P1` on the old run is this one's up to `P2` in the
         // new numbering, which its checkpoints there get (`held_shifts`).
@@ -2468,6 +2595,36 @@ impl Obs {
         m
     }
 
+    /// AUX-SHIFT: the place in the old run's checkpoint order of the first
+    /// record after checkpoint `old` whose interval reads one of `patch`'s
+    /// names, or that cannot say (`None`: no later read).
+    fn aux_barrier(
+        &self,
+        g: &Globals,
+        old: CheckpointId,
+        patch: &crate::readset::Patch,
+    ) -> Result<Option<usize>, String> {
+        let recs = g.pending_lines();
+        let at = recs
+            .iter()
+            .position(|(i, _)| *i == old)
+            .ok_or("changed .aux entries: no record of the old checkpoint")?;
+        let new: HashMap<u64, Option<i64>> = patch
+            .defs
+            .iter()
+            .map(|(n, m)| {
+                let v = match m {
+                    crate::readset::Meaning::Macro { toks, .. } => {
+                        crate::auxread::digits_value(toks)
+                    }
+                    _ => None,
+                };
+                (n.key(), v)
+            })
+            .collect();
+        Ok(crate::auxread::first_read(&recs, at, &new))
+    }
+
     /// DESIGN.md §5.3 rule (c): the old run's first read or print of a line
     /// number after checkpoint `old` that an edit may have moved
     /// (`crate::lineshift`), and the place in the old run's checkpoint order
@@ -2571,6 +2728,240 @@ thread_local! {
     /// One-word memory (`hi_mem_min` on) is left out: a one-word node is
     /// written whole when it is made.
     static LO_DIFFERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// AUX-SHIFT (`Obs::aux_names`): the names a convergence test may find
+    /// holding other meanings, and what `same_words` found.
+    static AUX_REQ: std::cell::RefCell<Option<AuxReq>> = const { std::cell::RefCell::new(None) };
+}
+
+/// AUX-SHIFT: a convergence test's request (`Obs::aux_names`) and its
+/// outcome: the entries `same_words` left out of the structural comparison
+/// (`iso::with_exempt`), with the new state's meanings.
+#[derive(Default)]
+struct AuxReq {
+    /// The old checkpoint tested.
+    old: Option<CheckpointId>,
+    /// The meanings a restore of `old` puts in (`Session::defpatch`).
+    held: Option<std::sync::Arc<crate::readset::Patch>>,
+    /// The heads of the lists either state marks (line-number taints,
+    /// REG-SHIFT's): never left out.
+    marked: std::rc::Rc<[i32]>,
+    patch: crate::readset::Patch,
+    /// `aux_exempt` ran (and `patch` is its answer).
+    compared: bool,
+}
+
+fn aux_shift_enabled() -> bool {
+    crate::auxread::enabled()
+}
+
+/// Put `p` into the checkpoints `ids`, over the patches they hold: one patch
+/// each, shared by the checkpoints that held the same ones (a book's labels
+/// are thousands of meanings, and its kept checkpoints hundreds).
+fn patch_kept(
+    defpatch: &mut HashMap<CheckpointId, Vec<std::sync::Arc<crate::readset::Patch>>>,
+    ids: &[CheckpointId],
+    p: &std::sync::Arc<crate::readset::Patch>,
+) {
+    use crate::readset::Patch;
+    use std::sync::Arc;
+    // (keyed by the patches' addresses; `held` keeps them alive meanwhile)
+    let mut made: HashMap<Vec<*const Patch>, (Vec<Arc<Patch>>, Arc<Patch>)> = HashMap::new();
+    for &id in ids {
+        let held = defpatch.entry(id).or_default();
+        if held.is_empty() {
+            held.push(p.clone());
+            continue;
+        }
+        let key: Vec<*const Patch> = held.iter().map(Arc::as_ptr).collect();
+        let (_, all) = made
+            .entry(key)
+            .or_insert_with(|| (held.clone(), Arc::new(compose(held).then(p))));
+        *held = vec![all.clone()];
+    }
+}
+
+/// The patches `v`, in order, as one.
+fn compose(v: &[std::sync::Arc<crate::readset::Patch>]) -> crate::readset::Patch {
+    v.iter()
+        .fold(crate::readset::Patch::default(), |a, p| a.then(p))
+}
+
+const CALL_TY: i32 = crate::generated::consts::call;
+const LONG_OUTER_CALL_TY: i32 = crate::generated::consts::long_outer_call;
+
+/// AUX-SHIFT: the flagged names (`crate::auxread`, the live state's) whose
+/// meaning in the old state (`d`) is not the live one: the slots to leave
+/// out of the structural walk, and the live meanings the jump puts in. Each
+/// is a macro of the same type in both states, at the same slot.
+///
+/// `held`: the meanings a restore of the old checkpoint puts in, which its
+/// state as stored lacks. The old run's later pages saw those, so they are
+/// what the live meanings are compared with: a name whose stored body
+/// differs and whose held one does not needs no patch, and one whose stored
+/// body is the live one (an edit undone) needs one if the held one differs.
+/// `Err`: a held meaning this cannot compare.
+fn aux_exempt(
+    g: &Globals,
+    d: &crate::arena::ChunkDiff,
+    words: &[crate::statediff::WordDiff],
+    marked: &[i32],
+    old_id: Option<CheckpointId>,
+    held: Option<&crate::readset::Patch>,
+) -> Result<(Vec<i32>, crate::readset::Patch), String> {
+    use crate::readset::Meaning;
+    let mut differ: Vec<i32> = words
+        .iter()
+        .filter(|w| w.region == "eqtb" && w.scalar.is_none())
+        .map(|w| w.index as i32 + 1)
+        .collect();
+    differ.sort_unstable();
+    let mut slots = vec![];
+    let mut patch = crate::readset::Patch::default();
+    // (no entry differs, but a body may where it sits: the new pass read the
+    // `.aux` into the nodes the old one did)
+    let bodies = words
+        .iter()
+        .any(|w| w.region == "mem" && w.scalar.is_none());
+    if differ.is_empty() && !bodies && held.is_none() {
+        return Ok((slots, patch));
+    }
+    let old = crate::readset::View::old(g, d)?;
+    let new = crate::readset::View::live(g)?;
+    let mut held_at: HashMap<i32, &Meaning> = HashMap::new();
+    if let Some(h) = held {
+        let cannot = |n: &crate::readset::Name| {
+            format!("the old checkpoint holds a meaning a later .aux changed ({n})")
+        };
+        if let Some((n, _)) = h.defs.iter().find(|(n, _)| h.share.contains_key(&n.key())) {
+            return Err(cannot(n));
+        }
+        for (n, m) in &h.defs {
+            match new.lookup(n) {
+                Some(p) if g.host.ax.has(p) && old.name(p).as_ref() == Some(n) => {
+                    held_at.insert(p, m);
+                }
+                _ => return Err(cannot(n)),
+            }
+        }
+    }
+    // (what the old run's later pages saw)
+    let was = |p: i32| -> Result<Meaning, String> {
+        match held_at.get(&p) {
+            Some(m) => Ok((*m).clone()),
+            None => old.meaning(p),
+        }
+    };
+    // (a meaning a group still open saved: its end restores it, which no
+    // patch of the old run's states can follow; `readset::apply` refuses)
+    let saved: std::collections::HashSet<i32> = (0..g.save_ptr.max(0) as usize)
+        .map(|k| g.save_stack[k].hh())
+        .filter(|e| e.b0() == 0 || e.b0() == 1)
+        .map(|e| e.rh())
+        .collect();
+    // (and the flagged macros whose body sits where it did, with other
+    // tokens: a node of it among the differing words of `mem`)
+    // (a bit a word: thousands differ on every page, and a hashed set of
+    // them cost an ordinary key 20 million instructions a test)
+    let mut mem_differ: Vec<u64> = vec![];
+    for w in words {
+        if w.region == "mem" && w.scalar.is_none() {
+            let i = w.index / 64;
+            if mem_differ.len() <= i {
+                mem_differ.resize(i + 1, 0);
+            }
+            mem_differ[i] |= 1 << (w.index % 64);
+        }
+    }
+    let differs = |q: i32| {
+        mem_differ
+            .get(q as usize / 64)
+            .is_some_and(|w| w >> (q % 64) & 1 != 0)
+    };
+    if !mem_differ.is_empty() {
+        let entries = differ.len();
+        for p in g.host.ax.slots() {
+            if differ[..entries].binary_search(&p).is_ok() {
+                continue;
+            }
+            let w = new.eqtb(p);
+            if !(CALL_TY..=LONG_OUTER_CALL_TY).contains(&((w >> 48) as i32 & 0xFFFF)) {
+                continue;
+            }
+            let mut q = w as u32 as i32;
+            let mut n = 0;
+            while q > 0 && (q as usize) < g.mem.len() && n < 100_000 {
+                if differs(q) {
+                    differ.push(p);
+                    break;
+                }
+                q = g.mem[q as usize].hh_rh();
+                n += 1;
+            }
+        }
+    }
+    differ.extend(held_at.keys());
+    differ.sort_unstable();
+    differ.dedup();
+    differ.retain(|&p| g.host.ax.has(p));
+    // (the old run's very next interval reads one whose meaning differs: no
+    // page can be kept, and the other meanings are not worth building; a
+    // book's labels, whose `\ref`s are on nearly every page)
+    if let Some(id) = old_id.filter(|_| !differ.is_empty()) {
+        if let Some(next) = g.pending_lines_after(id) {
+            let mut new_vals: HashMap<u64, Option<i64>> = HashMap::new();
+            for &p in &differ {
+                let k = crate::readset::name_key_of(g, p);
+                let read = next.names.binary_search(&k).is_ok()
+                    || next.outs.as_chunks::<2>().0.iter().any(|w| w[0] == k);
+                if read && was(p)? != new.meaning(p)? {
+                    new_vals.insert(k, g.ax_live_digits(p));
+                }
+            }
+            if !new_vals.is_empty() && crate::auxread::reads(&next, &new_vals) {
+                return Err(format!(
+                    "changed .aux entries ({}): the old run reads one in its next interval",
+                    differ.len()
+                ));
+            }
+        }
+    }
+    for p in differ {
+        let (stored, seen, live) = (old.meaning(p)?, was(p)?, new.meaning(p)?);
+        if stored == live && seen == live {
+            continue;
+        }
+        // a macro of one type (a token-only read sees it, `auxread`), global
+        // (all a patch can put in), and neither saved nor marked
+        let ty = |m: &Meaning| match m {
+            Meaning::Macro { ty, level, .. } if *level == crate::readset::LEVEL_ONE => Some(*ty),
+            _ => None,
+        };
+        let heads = (old.eqtb(p) as u32 as i32, new.eqtb(p) as u32 as i32);
+        let name = new.name(p).filter(|n| old.name(p).as_ref() == Some(n));
+        let can = !saved.contains(&p)
+            && marked.binary_search(&heads.0).is_err()
+            && marked.binary_search(&heads.1).is_err()
+            && ty(&live).is_some()
+            && ty(&stored) == ty(&live)
+            && ty(&seen) == ty(&live);
+        let Some(n) = name.filter(|_| can) else {
+            // (without a held meaning the walk pairs the entry as it is and
+            // finds the difference; it knows nothing of a held one)
+            if held_at.contains_key(&p) {
+                return Err(format!(
+                    "the old checkpoint holds a meaning a later .aux changed (entry {p})"
+                ));
+            }
+            continue;
+        };
+        if stored != live {
+            slots.push(p);
+        }
+        if seen != live {
+            patch.defs.push((n, live));
+        }
+    }
+    Ok((slots, patch))
 }
 
 /// See `LO_DIFFERED`.
@@ -2613,7 +3004,7 @@ fn same_words(
     relabel: bool,
     debug: bool,
     stop: Box<dyn FnMut() -> bool + '_>,
-    char_or: &mut Vec<(usize, u64)>,
+    chars: &mut crate::marks::Changed,
     dorm: Option<&mut crate::dormant::Aside>,
     objs: Option<&mut Option<crate::objrows::Aside>>,
     hist: Option<&mut Option<(usize, u64)>>,
@@ -2628,7 +3019,7 @@ fn same_words(
         relabel,
         debug,
         stop,
-        char_or,
+        chars,
         dorm,
         objs,
         hist,
@@ -2648,7 +3039,7 @@ fn same_words_inner(
     relabel: bool,
     debug: bool,
     mut stop: Box<dyn FnMut() -> bool + '_>,
-    char_or: &mut Vec<(usize, u64)>,
+    chars: &mut crate::marks::Changed,
     mut dorm: Option<&mut crate::dormant::Aside>,
     objs: Option<&mut Option<crate::objrows::Aside>>,
     mut hist: Option<&mut Option<(usize, u64)>>,
@@ -2679,6 +3070,62 @@ fn same_words_inner(
         return Err(PREEMPTED.into());
     }
     let words = crate::statediff::words(g, &d);
+    // AUX-SHIFT (`Obs::aux_names`): the entries left out of the walk
+    let exempt: Vec<i32> = match AUX_REQ.with(|c| {
+        c.borrow()
+            .as_ref()
+            .map(|r| (r.old, r.held.clone(), r.marked.clone()))
+    }) {
+        Some((old_id, held, marked)) => {
+            let (slots, patch) = aux_exempt(g, &d, &words, &marked, old_id, held.as_deref())?;
+            if std::env::var_os("FLASHTEX_AUX_SHIFT_DEBUG").is_some() && !patch.defs.is_empty() {
+                let recs = g.pending_lines();
+                let v: Vec<String> = patch
+                    .defs
+                    .iter()
+                    .take(8)
+                    .map(|(n, _)| {
+                        let k = n.key();
+                        let seen = recs.iter().filter(|(_, r)| r.names.binary_search(&k).is_ok()).count();
+                        let outs = recs
+                            .iter()
+                            .filter(|(_, r)| r.outs.as_chunks::<2>().0.iter().any(|w| w[0] == k))
+                            .count();
+                        let untracked = recs
+                            .iter()
+                            .filter(|(_, r)| !crate::auxread::tracks(&r.gens, &[k]))
+                            .count();
+                        format!(
+                            "{n}: seen in {seen}, compared in {outs} of {} intervals, untracked {untracked}",
+                            recs.len()
+                        )
+                    })
+                    .collect();
+                eprintln!("[incr] aux-shift journal: {}", v.join("; "));
+            }
+            if debug && !slots.is_empty() {
+                eprintln!(
+                    "[incr] aux-shift: {} entries differ ({})",
+                    slots.len(),
+                    patch
+                        .defs
+                        .iter()
+                        .take(4)
+                        .map(|(n, _)| n.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+            }
+            AUX_REQ.with(|c| {
+                if let Some(r) = c.borrow_mut().as_mut() {
+                    r.patch = patch;
+                    r.compared = true;
+                }
+            });
+            slots
+        }
+        None => vec![],
+    };
     // OBJ-RENUMBER (`crate::objrows::check`): the old values of every
     // differing `obj_tab` word
     let obj_old: HashMap<usize, u64> = match objs {
@@ -2699,16 +3146,18 @@ fn same_words_inner(
     let layout = crate::statediff::scalar_layout(g);
     let g: &Globals = g;
     // `pdf_char_used` (the characters each font has shipped, a set that
-    // only grows) is read only at the end of the run, to subset the fonts
-    // (pdftex.web's "Output fonts definition", the font writers). When the
-    // new run's set holds the old run's, the right sets after the
-    // convergence jump are the old run's plus the new run's extra
-    // characters: `char_or` collects them (word, bits), and the jump adds
-    // them to the old run's checkpoints from the convergence point on and
-    // to the live state (`Arena::or_from`), so that every later restore
-    // and test sees the sets as they are for the document now. A set that
-    // lost a character (the only use of a glyph deleted) does not converge.
-    char_or.clear();
+    // only grows) is read at the end of the run, to subset the fonts
+    // (pdftex.web's "Output fonts definition", the font writers), and by
+    // the display list (`marks`). The right sets after the convergence jump
+    // are the old run's plus the characters only the new run has used so
+    // far, less those only the old run had used, up to their next use:
+    // `chars` collects both, and the jump puts them into the old run's
+    // checkpoints from the convergence point on and into the live state
+    // (`Globals::carry_used_chars`), so that every later restore and test
+    // sees the sets as they are for the document now. Whether the old run's
+    // journal of used characters can tell is the caller's to check
+    // (`marks::Changed::check`).
+    chars.clear();
     // `history` (tex.web §76) only ever rises: `error` raises it to
     // `error_message_issued`, `begin_diagnostic` and the warnings (pdfTeX's,
     // e-TeX's) from `spotless` to `warning_issued`, and nothing else reads
@@ -2736,8 +3185,14 @@ fn same_words_inner(
     let words: Vec<_> = words
         .into_iter()
         .filter(|w| {
-            if w.region == "pdf_char_used" && w.new & w.old == w.old {
-                char_or.push((w.off, w.new & !w.old));
+            if w.region == "pdf_char_used" {
+                let (more, fewer) = (w.new & !w.old, w.old & !w.new);
+                if more != 0 {
+                    chars.more.push((w.off, more));
+                }
+                if fewer != 0 {
+                    chars.fewer.push((w.off, fewer));
+                }
                 false
             } else if w.scalar == Some("history")
                 && history_of(w.new) <= HISTORY_ERROR
@@ -2951,7 +3406,7 @@ fn same_words_inner(
         };
         // (a convergence test's: without the unchanged macro bodies first,
         // `iso::toks_first`)
-        let mut check = || crate::iso::toks_first(&mut walk);
+        let mut check = || crate::iso::with_exempt(&exempt, || crate::iso::toks_first(&mut walk));
         let check = || {
             if dormant >= 0 {
                 crate::iso::with_dormant(dormant, check)
@@ -2983,6 +3438,18 @@ fn same_words_inner(
             );
         }
         if debug {
+            if let Err(e) = &r {
+                // (the control sequences holding a token list that differs)
+                if let Some(b) = e
+                    .split("(Tok, ")
+                    .nth(1)
+                    .and_then(|s| s.split(',').next())
+                    .and_then(|s| s.trim().parse::<i32>().ok())
+                {
+                    let refs = crate::iso::who_points(g, &layout, &[b], 8);
+                    eprintln!("[incr]   live refs to token list {b}: {}", refs.join(" "));
+                }
+            }
             if let Err(e) = &r {
                 if let Some(p) = e
                     .strip_prefix("mem[")
@@ -3033,8 +3500,8 @@ fn same_words_inner(
 /// cells aside, nodes allocated elsewhere compared structurally.
 pub(crate) fn same_state(g: &mut Globals, n: CheckpointId) -> Result<usize, String> {
     let debug = std::env::var_os("FLASHTEX_BOXMEMO_DEBUG").is_some();
-    let mut char_or = vec![];
-    let words = |g: &mut Globals, char_or: &mut Vec<(usize, u64)>| {
+    let mut chars = crate::marks::Changed::default();
+    let words = |g: &mut Globals, chars: &mut crate::marks::Changed| {
         crate::iso::align_by_words(|| {
             same_words(
                 g,
@@ -3044,7 +3511,7 @@ pub(crate) fn same_state(g: &mut Globals, n: CheckpointId) -> Result<usize, Stri
                 true,
                 debug,
                 Box::new(|| false),
-                char_or,
+                chars,
                 None,
                 None,
                 None,
@@ -3064,12 +3531,12 @@ pub(crate) fn same_state(g: &mut Globals, n: CheckpointId) -> Result<usize, Stri
     });
     let restricted = every != 1 && !k.is_multiple_of(every);
     let mut r = if restricted {
-        crate::iso::restricted(|| words(g, &mut char_or))
+        crate::iso::restricted(|| words(g, &mut chars))
     } else {
         Err(String::new())
     };
     if r.is_ok() && check {
-        let mut c2 = vec![];
+        let mut c2 = crate::marks::Changed::default();
         if let Err(e) = words(g, &mut c2) {
             eprintln!("FLASHTEX_BOXMEMO_WALK_CHECK: the restricted walk held, the full one: {e}");
             std::process::abort();
@@ -3080,10 +3547,10 @@ pub(crate) fn same_state(g: &mut Globals, n: CheckpointId) -> Result<usize, Stri
         if restricted && (debug || check) {
             eprintln!("boxmemo verify: the restricted walk did not hold ({e}): the full walk");
         }
-        r = words(g, &mut char_or);
+        r = words(g, &mut chars);
     }
-    if r.is_ok() && !char_or.is_empty() {
-        return Err(format!("pdf_char_used differs in {} words", char_or.len()));
+    if r.is_ok() && !chars.is_empty() {
+        return Err("pdf_char_used differs".into());
     }
     r
 }
@@ -7151,13 +7618,14 @@ impl Session {
         let g = self.g.as_mut().unwrap();
         let ids: std::collections::HashSet<CheckpointId> = g.checkpoints().into_iter().collect();
         self.ck_pages.retain(|k, _| ids.contains(k));
-        self.defpatch.retain(|k, _| ids.contains(k));
-        // and their position corrections (those of the pending branch's
-        // checkpoints too: they are reattached at a convergence). Without
+        // and their corrections of meanings and positions (the pending
+        // branch's too: they are reattached at a convergence). Without
         // this every checkpoint ever corrected kept its entry (lane
         // MEMORY-SAFETY, docs/evidence/mem-soak-2026-10-04/).
         let pending = g.pending_ids();
         self.reloc
+            .retain(|k, _| ids.contains(k) || pending.contains(k));
+        self.defpatch
             .retain(|k, _| ids.contains(k) || pending.contains(k));
         for p in self.pages.iter_mut() {
             if p.ckpt.is_some_and(|c| !ids.contains(&c)) {
@@ -7435,13 +7903,14 @@ impl Session {
         };
         let ids: std::collections::HashSet<CheckpointId> = g.checkpoints().into_iter().collect();
         self.ck_pages.retain(|k, _| ids.contains(k));
-        self.defpatch.retain(|k, _| ids.contains(k));
-        // and their position corrections (those of the pending branch's
-        // checkpoints too: they are reattached at a convergence). Without
+        // and their corrections of meanings and positions (the pending
+        // branch's too: they are reattached at a convergence). Without
         // this every checkpoint ever corrected kept its entry (lane
         // MEMORY-SAFETY, docs/evidence/mem-soak-2026-10-04/).
         let pending = g.pending_ids();
         self.reloc
+            .retain(|k, _| ids.contains(k) || pending.contains(k));
+        self.defpatch
             .retain(|k, _| ids.contains(k) || pending.contains(k));
         for p in self.pages.iter_mut() {
             if p.ckpt.is_some_and(|c| !ids.contains(&c)) {
@@ -8127,6 +8596,8 @@ impl Session {
                 rep.paused = true;
                 rep.preempted = p.preempted;
                 rep.pages = p.pages;
+                // (the barriers it met: `finish` adds those after the stop)
+                rep.reconverged.extend(p.reconverged.iter().copied());
                 rep.total_s = t0.elapsed().as_secs_f64();
                 if let Some(pp) = self.paused.as_mut() {
                     pp.report = rep.clone();
@@ -9390,7 +9861,7 @@ impl Session {
             // where things were allocated.
             crate::readset::apply_patch(g, &back)?;
             crate::readset::permute_strings(g, rec_p_str, &olds, counts)?;
-            let mut char_or = vec![];
+            let mut chars = crate::marks::Changed::default();
             same_words(
                 g,
                 q,
@@ -9399,7 +9870,7 @@ impl Session {
                 true,
                 false,
                 Box::new(|| false),
-                &mut char_or,
+                &mut chars,
                 None,
                 None,
                 None,
@@ -9407,7 +9878,7 @@ impl Session {
             .and_then(|n| {
                 // (no jump here to carry extra characters into the old
                 // run's later states: the sets must be equal)
-                if char_or.is_empty() {
+                if chars.is_empty() {
                     Ok(n)
                 } else {
                     Err("pdf_char_used differs".to_string())
@@ -10480,6 +10951,7 @@ impl Session {
             dormant_off: false,
             obj_jump: None,
             reg_jump: None,
+            aux_jump: None,
             pool_break: false,
             probe: None,
             probe_result: None,
@@ -10514,7 +10986,7 @@ impl Session {
                 .defpatch
                 .iter()
                 .filter(|(_, v)| v.iter().any(|p| !p.is_empty()))
-                .map(|(&k, _)| k)
+                .map(|(&k, v)| (k, v.clone()))
                 .collect(),
             preempt: None,
             cancel: None,
@@ -10523,7 +10995,7 @@ impl Session {
             pass: self.pass,
             preempted: false,
             interruptible: false,
-            char_or: vec![],
+            chars: Default::default(),
             hist: None,
             preempt_after_s0: false,
             protect_edit: false,
@@ -11044,6 +11516,7 @@ impl Session {
                     Some(format!("cannot patch the .aux entries: {e}")),
                 );
             }
+            crate::auxread::flag_patched(g, p);
         }
         if let Some(p) = patch.as_ref().filter(|p| !p.is_empty()) {
             // the checkpoints from the `.aux` read's end to here hold the
@@ -11055,9 +11528,7 @@ impl Session {
                     ids.iter().position(|&i| i == q),
                     ids.iter().position(|&i| i == r),
                 ) {
-                    for &id in &ids[a..=b] {
-                        self.defpatch.entry(id).or_default().push(p.clone());
-                    }
+                    patch_kept(&mut self.defpatch, &ids[a..=b], p);
                 }
             }
         }
@@ -11540,14 +12011,7 @@ impl Session {
         // The new meanings, for the old checkpoints from `Q` to the restart
         // point (a restore puts them in, after those they hold: composed
         // into one, as a keystroke after another patches them again).
-        for &id in &chain[a..=b] {
-            let held = self.defpatch.entry(id).or_default();
-            let all = held
-                .iter()
-                .fold(crate::readset::Patch::default(), |x, p| x.then(p))
-                .then(&jump.patch);
-            *held = vec![std::sync::Arc::new(all)];
-        }
+        patch_kept(&mut self.defpatch, &chain[a..=b], &jump.patch);
         // The anchor is the old run's again (its key is taken again after
         // the run: `self.s0` is `None` since the preamble restart).
         g.set_anchor_state(anchor);
@@ -12159,6 +12623,28 @@ impl Session {
                 g.patch_records_upto(old, recon, &mut |r| r.cstate.avl.put(&avl));
                 crate::pdftex::with_state(|s| s.avl.put(&avl));
             }
+            // AUX-SHIFT: the new meanings of the `.aux` entries that differed,
+            // in every kept state from the convergence point on, up to the
+            // barrier's checkpoint (`rerun_from`) or the run's end; a restore
+            // of one puts them in (`defpatch`)
+            if let Some(p) = &obs.aux_jump {
+                let chain = g.checkpoints();
+                if let Some(a) = chain.iter().position(|&i| i == old) {
+                    let b = obs
+                        .rerun_from
+                        .and_then(|m| chain.iter().position(|&i| i == m))
+                        .unwrap_or(chain.len().saturating_sub(1));
+                    let p = std::sync::Arc::new(p.clone());
+                    patch_kept(&mut self.defpatch, &chain[a..=b.max(a)], &p);
+                    if obs.debug {
+                        eprintln!(
+                            "[incr] aux-shift: {} meanings into {} kept checkpoints",
+                            p.defs.len(),
+                            b.max(a) + 1 - a
+                        );
+                    }
+                }
+            }
             // (the new run's checkpoint at the convergence point is that
             // point too: its counts are the old run's there, so that a later
             // test against it reads the old run's later records)
@@ -12176,11 +12662,9 @@ impl Session {
             if !obs.recon_inner {
                 crate::diag::move_def_lines(&obs.shifts);
             }
-            // the new run's extra characters, into the old run's states
+            // the characters only one run had used, into the old run's states
             // from the convergence point on (see `same_words`)
-            for &(off, bits) in &obs.char_or {
-                g.arena.or_from(old, off, bits)?;
-            }
+            g.carry_used_chars(old, &obs.chars)?;
             // `history`, where it differed (see `same_words`): the new run's
             // value from the convergence point on, `warning_issued` (if the
             // new run's is `spotless`) from the first old state after the old
@@ -12396,6 +12880,7 @@ impl Session {
             }
             for p in self.defpatch.get(&last).cloned().unwrap_or_default() {
                 crate::readset::apply_patch(g, &p)?;
+                crate::auxread::flag_patched(g, &p);
             }
             system::record_reads_into(Some(truncate_journal(
                 &jn,
@@ -12508,13 +12993,14 @@ impl Session {
         // Forget page counts of checkpoints no longer retained.
         let ids: std::collections::HashSet<CheckpointId> = g.checkpoints().into_iter().collect();
         self.ck_pages.retain(|k, _| ids.contains(k));
-        self.defpatch.retain(|k, _| ids.contains(k));
-        // and their position corrections (those of the pending branch's
-        // checkpoints too: they are reattached at a convergence). Without
+        // and their corrections of meanings and positions (the pending
+        // branch's too: they are reattached at a convergence). Without
         // this every checkpoint ever corrected kept its entry (lane
         // MEMORY-SAFETY, docs/evidence/mem-soak-2026-10-04/).
         let pending = g.pending_ids();
         self.reloc
+            .retain(|k, _| ids.contains(k) || pending.contains(k));
+        self.defpatch
             .retain(|k, _| ids.contains(k) || pending.contains(k));
         for p in self.pages.iter_mut() {
             if p.ckpt.is_some_and(|c| !ids.contains(&c)) {
@@ -12637,13 +13123,14 @@ impl Session {
         );
         let ids: std::collections::HashSet<CheckpointId> = g.checkpoints().into_iter().collect();
         self.ck_pages.retain(|k, _| ids.contains(k));
-        self.defpatch.retain(|k, _| ids.contains(k));
-        // and their position corrections (those of the pending branch's
-        // checkpoints too: they are reattached at a convergence). Without
+        // and their corrections of meanings and positions (the pending
+        // branch's too: they are reattached at a convergence). Without
         // this every checkpoint ever corrected kept its entry (lane
         // MEMORY-SAFETY, docs/evidence/mem-soak-2026-10-04/).
         let pending = g.pending_ids();
         self.reloc
+            .retain(|k, _| ids.contains(k) || pending.contains(k));
+        self.defpatch
             .retain(|k, _| ids.contains(k) || pending.contains(k));
         for p in self.pages.iter_mut() {
             if p.ckpt.is_some_and(|c| !ids.contains(&c)) {
