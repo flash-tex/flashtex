@@ -43,6 +43,8 @@ pub mod boxfrag;
 #[cfg(not(feature = "tex82"))]
 pub mod boxmemo;
 #[cfg(not(feature = "tex82"))]
+mod boxpool;
+#[cfg(not(feature = "tex82"))]
 pub mod capacity;
 #[cfg(all(feature = "distribution", not(feature = "tex82")))]
 pub use flashtex_runtime::bundle;
