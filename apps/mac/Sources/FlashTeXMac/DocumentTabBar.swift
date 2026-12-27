@@ -299,32 +299,39 @@ extension ShellModel {
     /// disk. Edits not saved yet are saved first, as autosave would have in
     /// a moment; with autosave off `ask` decides.
     @discardableResult
-    func closeTab(_ path: String, ask: @escaping @MainActor (ShellModel, String) async -> CloseTabAnswer = ShellModel.askBeforeClosingTab) -> Task<Void, Never> {
+    func closeTab(_ path: String, ask: @escaping @MainActor (ShellModel, String) async -> CloseTabAnswer = ShellModel.askBeforeClosingTab) -> Task<CloseTabOutcome, Never> {
         Task {
             var discarding = false
             if project.isDirty(path) {
                 switch EditorPreferences.shared.autosave ? .save : await ask(self, path) {
                 case .save:
                     await saveDocumentInteractive(path)
-                    guard !project.isDirty(path) else { return } // not saved: its note and banner say why
+                    guard !project.isDirty(path) else { return .kept } // not saved: its note and banner say why
                 case .dontSave: discarding = true
-                case .cancel: return
+                case .cancel: return .cancelled
                 }
             }
             switch await project.detachDocument(path, discardingEdits: discarding) {
-            case .refused(let why): captureNote = why
+            case .refused(let why):
+                captureNote = why
+                return .kept
             case .detached(let path):
                 captureNote = "Closed \(path). It is still in the project." + (discarding ? " Its unsaved edits are in File > Restore Unsaved Snapshot…" : "")
+                return .closed
             }
         }
     }
 
-    /// Closes every tab but `path`'s and the main file's.
-    func closeOtherTabs(than path: String) {
+    /// Closes every tab but `path`'s and the main file's. Cancel, when one
+    /// asks, leaves the rest open too.
+    @discardableResult
+    func closeOtherTabs(than path: String, ask: @escaping @MainActor (ShellModel, String) async -> CloseTabAnswer = ShellModel.askBeforeClosingTab) -> Task<Void, Never> {
         let others = documents.map(\.path).filter { $0 != path && $0 != project.entryPath }
-        Task { for other in others { await closeTab(other).value } }
+        return Task { for other in others where await closeTab(other, ask: ask).value == .cancelled { return } }
     }
 
+    /// `kept`: its edits could not be saved.
+    enum CloseTabOutcome: Equatable { case closed, kept, cancelled }
     enum CloseTabAnswer { case save, dontSave, cancel }
 
     private static func askBeforeClosingTab(_ model: ShellModel, _ path: String) async -> CloseTabAnswer {
