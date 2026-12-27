@@ -331,6 +331,8 @@ impl Globals {
         self.halting_on_error_p = false;
         // §1735
         self.synctex_reset();
+        // §1752
+        self.ls_cond_depth = 0i32;
         // §8
         if self.initex_tables() {
             {
@@ -1503,6 +1505,7 @@ impl Globals {
                 self.print_nl(65626i32);
                 self.print((*self.full_source_filename_stack.at::<16>(crate::ix::U((level) as usize))));
                 self.print(58i32);
+                self.ls_print_level(level);
                 if (level == self.in_open) {
                     self.print_int(self.line);
                 } else {
@@ -1642,6 +1645,7 @@ impl Globals {
                                                 self.edit_name_start = (*self.str_start.at::<565537>(crate::ix::U((((*self.input_stack.at::<10001>(crate::ix::U((self.base_ptr) as usize))).name_field).wrapping_sub(65536i32)) as usize)));
                                                 self.edit_name_length = self.length((*self.input_stack.at::<10001>(crate::ix::U((self.base_ptr) as usize))).name_field);
                                                 self.edit_line = self.line;
+                                                self.ls_print_level(self.in_open);
                                                 self.jump_out();
                                             }
                                         }
@@ -3145,6 +3149,7 @@ impl Globals {
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
+            self.ls_show(p);
             match_chr = 35i32;
             n = 48i32;
             self.tally = 0i32;

@@ -421,6 +421,9 @@ pub struct RunResult {
     /// The engine thread died (`inproc::FATAL_EXIT`): the host exits after
     /// the compile's `DONE`.
     pub fatal: bool,
+    /// An in-process run: another pass is due
+    /// (`resident::Report::older_inputs`).
+    pub older_inputs: bool,
     /// An in-process run: where it started.
     pub start: Option<crate::resident::Start>,
     /// An in-process run: the diagnostics side channel's notes, the
@@ -933,6 +936,7 @@ fn run_in_process(
     res.stderr = rep.reports.join("\n");
     res.failure = rep.failure;
     res.fatal = rep.fatal;
+    res.older_inputs = rep.older_inputs;
     if res.fatal {
         // (not a cancel: the run is lost, whatever stopped it)
         res.cancelled = false;
@@ -1267,6 +1271,8 @@ pub struct Outcome {
     /// It wrote an auxiliary file it had read with other content: a settled
     /// export's next run reads it.
     pub unsettled: bool,
+    /// Its next pass waits for a tool that is due ([`compile`]).
+    pub deferred: bool,
 }
 
 impl Outcome {
@@ -1283,6 +1289,7 @@ impl Outcome {
             fatal: false,
             last: None,
             unsettled: false,
+            deferred: false,
         }
     }
 }
@@ -1388,10 +1395,13 @@ pub fn compile(
     held: &mut Held,
     // the passes made before these (a settled export's)
     before: usize,
+    // whether an external tool would run now
+    tools_due: &dyn Fn() -> bool,
 ) -> Outcome {
     let mut passes = 0;
     let mut last;
     let mut unsettled = false;
+    let mut deferred = false;
     let mut first_page_ms = None;
     let mut starts = vec![];
     loop {
@@ -1478,9 +1488,16 @@ pub fn compile(
         let after = pass_state(&job.output_dir);
         // a run that stopped at an error (halt-on-error) is not repeated
         let halted = last.exit_code != Some(0) && job.halt_on_error;
-        unsettled = after != state && !halted;
+        unsettled = (after != state || last.older_inputs) && !halted;
         // (a settled export's tools run between its passes: one here)
         if !unsettled || passes >= MAX_PASSES || job.settle {
+            break;
+        }
+        // A tool that is due runs before the next pass, as latexmk's do:
+        // that pass then reads the tool's output with the new `.aux`, not
+        // in passes of its own after the `.aux` has settled.
+        deferred = tools_due();
+        if deferred {
             break;
         }
     }
@@ -1515,6 +1532,7 @@ pub fn compile(
         fatal: false,
         last: job.settle.then_some(last),
         unsettled,
+        deferred,
     }
 }
 

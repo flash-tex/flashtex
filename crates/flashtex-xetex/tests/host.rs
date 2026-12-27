@@ -1122,6 +1122,14 @@ fn bibtex_and_makeindex_are_built_in() {
     assert_eq!(started, done);
     assert_eq!(started[0], None);
     assert!(started[1..].iter().all(|c| c.as_deref() == Some("tools")));
+    // the tools run after the first pass, not after the `.aux` has settled
+    let passes: Vec<Option<i64>> = (ev.iter())
+        .filter_map(|e| match e {
+            Event::Done(j) => Some(j.int_field("passes")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(passes, [Some(1), Some(2)]);
     let ran: Vec<(String, String)> = ev
         .iter()
         .filter_map(|e| match e {
@@ -1309,6 +1317,130 @@ fn s0_is_not_taken_where_document_is_patched() {
     }
     let starts: Vec<&str> = got.iter().map(|o| o.2.as_str()).collect();
     assert_eq!(starts, ["fresh", "s0", "format"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Keys typed after a heading was changed, while the pass that takes up the
+/// new `.aux` typesets everything again: each stops it and goes on from
+/// beside itself, not from the format, and once they stop the new `.aux` is
+/// taken up all the same, also where they left the text as it was.
+#[test]
+fn a_key_does_not_wait_for_the_pass_that_reads_a_new_aux() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("aux-waits");
+    let para = "Words and more words that fill the page, again and again. ".repeat(60);
+    let doc = |heading: &str, key: &str| {
+        let body: String = (1..=120)
+            .map(|i| {
+                let (h, k) = match i {
+                    60 => (heading, ""),
+                    90 => ("Same", key),
+                    _ => ("Same", ""),
+                };
+                format!("\\section{{{h}}}\\label{{s{i}}}\nPart{k} {i}. {para}\n\n")
+            })
+            .collect();
+        format!(
+            "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\usepackage{{nameref}}\n\
+             \\begin{{document}}\nSee \\nameref{{s60}}.\n\\tableofcontents\n{body}\\end{{document}}\n"
+        )
+    };
+    let (proj, out) = project(&dir, &doc("Same", ""));
+    let files = || ["pdf", "aux", "toc"].map(|e| std::fs::read(format!("{out}/main.{e}")).ok());
+    let env = |inproc: &'static str| {
+        [
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_INPROCESS", inproc),
+            ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+        ]
+    };
+    let log = dir.join("host.err");
+    let starts = || -> Vec<String> {
+        let notes = std::fs::read_to_string(&log).unwrap_or_default();
+        let starts = notes
+            .lines()
+            .filter_map(|l| l.strip_prefix("[conv] start "));
+        (starts.filter_map(|l| l.split(',').next()))
+            .map(str::to_string)
+            .collect()
+    };
+    let h = start_with(&dir, &env("1"), &log);
+    let mut c = Client::connect(&h.sock).unwrap();
+    let send = |c: &mut Client, id: i64, text: &str| {
+        let mut r = request(id, &proj, &out);
+        r.incremental = true;
+        r.buffers = vec![("main.tex".into(), text.to_string())];
+        c.compile(&r).unwrap();
+    };
+    send(&mut c, 1, &doc("Same", ""));
+    assert_eq!(events(&mut c, 1).1.str_field("status"), Some("ok"));
+    // (the client's pages; page 1 names the heading)
+    let mut held = HeldPages { pages: vec![] };
+    let mut firsts = vec![];
+    let mut next = |c: &mut Client| {
+        let e = c.next_event().unwrap().expect("the host closed");
+        if held.one(&e) == Some(0) {
+            firsts.push(held.pages[0]);
+        }
+        e
+    };
+    let mut from = starts().len();
+    send(&mut c, 2, &doc("Other", ""));
+    for (id, key) in [(3, "x"), (4, "xy"), (5, "")] {
+        // the pass from the format that reads the heading's new `.aux`
+        while !starts()[from..].iter().any(|s| s == "format: page 0") {
+            let e = next(&mut c);
+            assert!(!matches!(e, Event::Done(_)), "{e:?}");
+        }
+        from = starts().len();
+        send(&mut c, id, &doc("Other", key));
+        let status = loop {
+            if let Event::Done(j) = next(&mut c) {
+                break j.str_field("status").map(str::to_string);
+            }
+        };
+        assert_eq!(status.as_deref(), Some("cancelled"));
+    }
+    let done = loop {
+        if let Event::Done(j) = next(&mut c) {
+            break j;
+        }
+    };
+    assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+    // (a key does not send page 1 again as it was)
+    firsts.dedup();
+    assert_eq!(firsts.len(), 1, "{firsts:?}");
+    let got = files();
+    c.bye().unwrap();
+    drop(h);
+    // (after each pass from the format but the first compile's: a key)
+    let starts = starts();
+    let after = starts.iter().skip(2).skip_while(|s| *s != "format: page 0");
+    let keys: Vec<&String> = after.filter(|s| *s != "format: page 0").collect();
+    assert!(keys.len() >= 3, "{starts:?}");
+    let pages = |s: &str| s.strip_prefix("page: page ")?.parse::<usize>().ok();
+    assert!(
+        keys.iter().all(|s| pages(s).is_some_and(|p| p > 30)),
+        "{starts:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&out);
+    let h = start_with(&dir, &env("0"), &dir.join("fresh.err"));
+    let mut c = Client::connect(&h.sock).unwrap();
+    send(&mut c, 1, &doc("Other", ""));
+    assert_eq!(events(&mut c, 1).1.str_field("status"), Some("ok"));
+    let want = files();
+    c.bye().unwrap();
+    drop(h);
+    for (n, (g, w)) in ["PDF", ".aux", ".toc"].iter().zip(got.iter().zip(&want)) {
+        assert!(
+            g.is_some() && g == w,
+            "the {n} differs from a fresh compile's"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3313,6 +3445,55 @@ struct Typed {
     files: Vec<Option<Vec<u8>>>,
     from: Option<usize>,
     joined: Option<usize>,
+    /// The source lines each page's spans name, for the client.
+    lines: Vec<Vec<(String, u32)>>,
+}
+
+/// The spans of an incremental client's pages, and the lines it was told.
+#[derive(Default)]
+struct HeldLines {
+    spans: std::collections::HashMap<u32, (u32, u32)>,
+    files: std::collections::HashMap<u32, String>,
+    pages: Vec<Vec<u32>>,
+}
+
+impl HeldLines {
+    fn one(&mut self, e: &Event) {
+        match e {
+            Event::Sources(s) => {
+                for (id, path) in &s.files {
+                    let name = Path::new(path).file_name().unwrap();
+                    (self.files).insert(*id, name.to_string_lossy().into_owned());
+                }
+                (self.spans).extend(s.spans.iter().map(|&(id, f, line)| (id, (f, line))));
+            }
+            Event::Page(p) => {
+                let i = p.index as usize;
+                if self.pages.len() <= i {
+                    self.pages.resize(i + 1, vec![]);
+                }
+                let spans = p.items.iter().filter_map(|x| match x {
+                    flashtex_display_list::page::Item::Span(s) if *s != 0 => Some(*s),
+                    _ => None,
+                });
+                self.pages[i] = spans.collect();
+            }
+            _ => {}
+        }
+    }
+
+    fn lines(&self, pages: usize) -> Vec<Vec<(String, u32)>> {
+        let place = |s: &u32| {
+            let (f, line) = self.spans[s];
+            (self.files[&f].clone(), line)
+        };
+        let page = |p: &Vec<u32>| {
+            let mut v: Vec<_> = p.iter().map(place).collect();
+            v.dedup();
+            v
+        };
+        self.pages.iter().take(pages).map(page).collect()
+    }
 }
 
 /// `steps` compiled in turn by one host for an incremental client.
@@ -3328,6 +3509,7 @@ fn typed(dir: &Path, inproc: &str, files: &[&str], steps: &[Step]) -> Vec<Typed>
     let h = start_with(dir, &env, &log);
     let mut c = Client::connect(&h.sock).unwrap();
     let mut held = HeldPages { pages: vec![] };
+    let mut lines = HeldLines::default();
     let mut got = vec![];
     for (k, (texts, stop)) in steps.iter().enumerate() {
         for (name, text) in texts {
@@ -3339,13 +3521,21 @@ fn typed(dir: &Path, inproc: &str, files: &[&str], steps: &[Step]) -> Vec<Typed>
         r.incremental = true;
         c.compile(&r).unwrap();
         if *stop {
-            while held.one(&c.next_event().unwrap().unwrap()).is_none() {}
+            loop {
+                let e = c.next_event().unwrap().unwrap();
+                lines.one(&e);
+                if held.one(&e).is_some() {
+                    break;
+                }
+            }
             c.cancel(id).unwrap();
             for e in events(&mut c, id).0 {
+                lines.one(&e);
                 held.one(&e);
             }
         } else {
             let (ev, done) = events(&mut c, id);
+            ev.iter().for_each(|e| lines.one(e));
             assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
             held.apply(&ev, &done);
         }
@@ -3354,10 +3544,20 @@ fn typed(dir: &Path, inproc: &str, files: &[&str], steps: &[Step]) -> Vec<Typed>
             let (_, l) = l.strip_prefix("[conv] start ")?.split_once("page ")?;
             l.split(',').next()?.parse::<usize>().ok()
         });
-        let read = |f: &&str| std::fs::read(Path::new(&out).join(f)).ok();
+        let read = |f: &&str| {
+            let bytes = std::fs::read(Path::new(&out).join(f)).ok()?;
+            if !f.ends_with(".log") {
+                return Some(bytes);
+            }
+            // (the box reports: the rest says how much memory was used)
+            let text = String::from_utf8_lossy(&bytes);
+            let boxes = text.lines().filter(|l| l.contains(" at lines "));
+            Some(boxes.collect::<Vec<_>>().join("\n").into_bytes())
+        };
         got.push(Typed {
             pages: held.pages.clone(),
             files: files.iter().map(read).collect(),
+            lines: lines.lines(held.pages.len()),
             from,
             joined: notes[before..].lines().rev().find_map(|l| {
                 let l = l.strip_prefix("[conv] jumped at page ")?;
@@ -3376,6 +3576,9 @@ fn as_from_scratch(dir: &Path, files: &[&str], steps: &[Step], got: &[Typed], k:
     let want = typed(&dir.join(format!("fresh{k}")), "0", files, &all);
     let (g, w) = (&got[k], want.last().unwrap());
     assert!(g.pages == w.pages, "compile {}: the pages differ", k + 1);
+    for (n, (a, b)) in g.lines.iter().zip(&w.lines).enumerate() {
+        assert_eq!(a, b, "compile {}: page {}'s source lines", k + 1, n + 1);
+    }
     for (n, f) in files.iter().enumerate() {
         assert!(w.files[n].is_some(), "no {f}");
         assert!(g.files[n] == w.files[n], "compile {}: {f} differs", k + 1);
@@ -3532,6 +3735,92 @@ fn a_run_joins_the_last_one_past_the_next_chapters() {
             "compile {} joined to {to:?} of {last}",
             k + 1
         );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A new line moves every later line of its file: the run goes on with the
+/// last one's pages all the same, up to the first that prints a line's
+/// number or a box report, and what those say, the pages' source lines and
+/// every file are those of a compile from scratch. In an environment that
+/// goes on over the edit and in one that begins after it, in a file read by
+/// the main one, with lines taken away, two edits apart, and stopped.
+#[test]
+fn a_run_joins_the_last_one_after_a_new_line() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let list = |from: i32, to: i32| -> String {
+        let items = (from..=to).map(|i| format!("\\item I{i} starts. {}\n", para.repeat(5)));
+        format!(
+            "\\begin{{itemize}}\n{}\\end{{itemize}}\\newpage\n",
+            items.collect::<String>()
+        )
+    };
+    let paras = |from: i32, to: i32| -> String {
+        (from..=to)
+            .map(|i| format!("P{i} starts. {}\n\n", para.repeat(5)))
+            .collect()
+    };
+    let head = "\\documentclass{article}\n\\usepackage{fontspec}\n\\newwrite\\lin\n\
+                \\begin{document}\n\\immediate\\openout\\lin=\\jobname.lin\n";
+    let main = format!(
+        "{head}{}{}\\newpage\n\\input{{ch}}\n{}{}\\section{{End}}\\label{{end}}\n\
+         \\immediate\\write\\lin{{Line \\the\\inputlineno}}Line \\the\\inputlineno.\n\n\
+         \\noindent\\rule{{500pt}}{{1pt}}\n\n{}\\end{{document}}\n",
+        paras(1, 16),
+        list(1, 30),
+        list(31, 60),
+        paras(17, 40),
+        paras(41, 60),
+    );
+    let ch = format!("{}\\newpage\n{}\\newpage\n", paras(61, 80), list(61, 70));
+    let edit = |t: &str, from: &str, to: &str| t.replacen(from, to, 1);
+    let one = edit(&main, "P9 starts", "P9\nstarts");
+    let split = edit(&one, "I12 starts.", "I12 starts.\n\n");
+    let gone = edit(&split, "P20 starts.", "P20").replacen("\n\nP9\n", " P9 ", 1);
+    // (each: the texts, stopped or not, and the page it joins the last run
+    // up to at least)
+    let steps = [
+        (&main, ch.clone(), false, 0),
+        (&main, ch.clone(), false, 0),
+        (&one, ch.clone(), false, 25),
+        (&split, ch.clone(), false, 25),
+        (
+            &split,
+            edit(&ch, "P63 starts.", "P63\n\nstarts."),
+            false,
+            25,
+        ),
+        (&split, edit(&ch, "I62 starts.", "I62\nstarts.\n"), true, 0),
+        (
+            &split,
+            edit(&ch, "I62 starts.", "I62 starts.\n\n"),
+            false,
+            25,
+        ),
+        (&gone, edit(&ch, "I62 starts.", "I62 starts.\n\n"), false, 0),
+        (&gone, ch.clone(), false, 25),
+        (&main, ch.clone(), false, 0),
+        (&one, ch, true, 0),
+        (&one, edit(&paras(61, 80), "P70", "P70\n"), false, 0),
+    ];
+    let texts: Vec<Step> = (steps.iter())
+        .map(|(m, c, stop, _)| {
+            let files = vec![("main.tex", m.to_string()), ("ch.tex", c.clone())];
+            (files, *stop)
+        })
+        .collect();
+    let dir = scratch("new-line");
+    let files = ["main.pdf", "main.aux", "main.lin", "main.log"];
+    let got = typed(&dir, "1", &files, &texts);
+    for (k, step) in steps.iter().enumerate().skip(1).filter(|(_, s)| !s.2) {
+        as_from_scratch(&dir, &files, &texts, &got, k);
+        let (to, last) = (got[k].joined.unwrap_or(0), got[k].pages.len());
+        assert!(to >= step.3, "compile {} joined to {to} of {last}", k + 1);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -6104,10 +6393,8 @@ fn a_read_after_a_group_that_gives_the_new_run_s_value_back_stops_convergence() 
 /// saves it in the new run, whose save node is made on the group's line: the
 /// display list names that line's span there, and the spans after it are
 /// numbered one higher than in the old run. Nothing reads the register
-/// again, so the value comes back at each group's end, but the old run's
-/// later pages are not the new run's: their source map numbers the spans
-/// as the old run did. Every compile's PDF, log and source map (the
-/// `SOURCES` and `PAGE` messages) must be a run of its own's.
+/// again, so the value comes back at each group's end. Every compile's PDF,
+/// log, pages and their source lines must be a run of its own's.
 #[test]
 fn a_sparse_register_saved_in_the_new_run_only_stops_convergence() {
     if !texlive() {
@@ -6146,8 +6433,9 @@ fn a_sparse_register_saved_in_the_new_run_only_stops_convergence() {
             std::fs::read_to_string(o.join("main.log")).unwrap(),
         )
     };
-    // (the source map and the pages, in the order the host sent them)
-    let compile = |c: &mut Client, id: i64, text: &str| {
+    // (the pages, in the order the host sent them, each span as the file and
+    // line it names: two sessions may number them otherwise)
+    let compile = |c: &mut Client, lines: &mut HeldLines, id: i64, text: &str| {
         let mut r = request(id, &proj, &out);
         r.buffers = vec![("main.tex".into(), text.to_string())];
         c.compile(&r).unwrap();
@@ -6155,9 +6443,25 @@ fn a_sparse_register_saved_in_the_new_run_only_stops_convergence() {
             .0
             .into_iter()
             .filter_map(|e| match e {
-                Event::Sources(s) => Some(format!("{s:?}").into_bytes()),
-                Event::Page(p) => Some(p.encode()),
-                _ => None,
+                Event::Page(mut p) => {
+                    let place = |s: &mut u32| {
+                        if *s != 0 {
+                            let (file, line) = lines.spans[s];
+                            *s = file << 24 | line;
+                        }
+                    };
+                    for x in &mut p.items {
+                        if let flashtex_display_list::page::Item::Span(s) = x {
+                            place(s);
+                        }
+                    }
+                    p.links.iter_mut().for_each(|l| place(&mut l.span));
+                    Some(p.encode())
+                }
+                e => {
+                    lines.one(&e);
+                    None
+                }
             })
             .collect::<Vec<_>>()
     };
@@ -6170,9 +6474,10 @@ fn a_sparse_register_saved_in_the_new_run_only_stops_convergence() {
         &err,
     );
     let mut c = Client::connect(&h.sock).unwrap();
-    compile(&mut c, 1, &doc);
-    compile(&mut c, 2, &doc);
-    let got_dl = compile(&mut c, 3, &edited);
+    let mut lines = HeldLines::default();
+    compile(&mut c, &mut lines, 1, &doc);
+    compile(&mut c, &mut lines, 2, &doc);
+    let got_dl = compile(&mut c, &mut lines, 3, &edited);
     let got = outputs();
     c.bye().unwrap();
     drop(h);
@@ -6187,8 +6492,9 @@ fn a_sparse_register_saved_in_the_new_run_only_stops_convergence() {
         &dir.join("ref.err"),
     );
     let mut c = Client::connect(&h.sock).unwrap();
-    compile(&mut c, 1, &edited);
-    let want_dl = compile(&mut c, 2, &edited);
+    let mut lines = HeldLines::default();
+    compile(&mut c, &mut lines, 1, &edited);
+    let want_dl = compile(&mut c, &mut lines, 2, &edited);
     let want = outputs();
     c.bye().unwrap();
     drop(h);
@@ -6202,7 +6508,7 @@ fn a_sparse_register_saved_in_the_new_run_only_stops_convergence() {
     assert_eq!(got_dl.len(), want_dl.len());
     if let Some(k) = (0..got_dl.len()).find(|&k| got_dl[k] != want_dl[k]) {
         panic!(
-            "message {k} of the source map and pages differs:\n  got  {}\n  want {}\nthe conv log:\n{}",
+            "page message {k} differs:\n  got  {}\n  want {}\nthe conv log:\n{}",
             String::from_utf8_lossy(&got_dl[k][..got_dl[k].len().min(300)]),
             String::from_utf8_lossy(&want_dl[k][..want_dl[k].len().min(300)]),
             conv.join("\n")

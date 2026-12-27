@@ -4,7 +4,7 @@
 //! Live, a display, or an engine.
 
 use flashtex_xetex::conv::Edit;
-use flashtex_xetex::dlsource::{loc_col, loc_span, DlSource, Tables, NO_COLUMN};
+use flashtex_xetex::dlsource::{loc_col, loc_span, DlSource, NO_COLUMN};
 use flashtex_xetex::dormant::grow;
 use flashtex_xetex::s0file::base_of;
 use flashtex_xetex::statediff::WordDiff;
@@ -100,14 +100,6 @@ fn empty_source_map() {
     assert_eq!(dl.span(1), None);
     assert_eq!(dl.file(0), None);
     assert_eq!(dl.file(1), None);
-    assert_eq!(Tables::default().place(0), None);
-    assert_eq!(Tables::default().place(u64::MAX), None);
-    // Numbering checks against empty tables.
-    assert!(dl.numbered_like(&Tables::default(), (0, 0)));
-    assert!(!dl.numbered_like(&Tables::default(), (1, 0)));
-    assert!(!dl.numbered_like(&Tables::default(), (0, 1)));
-    dl.set_tables(Tables::default());
-    assert!(dl.numbered_like(&Tables::default(), (0, 0)));
     dl.page_done();
     assert!(!dl.on());
 }

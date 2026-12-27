@@ -136,6 +136,36 @@
 % the loop goes on after get_token (found1). Every other token and the end
 % of a list go to get_token, as before.
 %
+% [10] end_token_list: a macro's argument goes free without a walk.
+%
+% flush_list walks a list to its last cell, counting, then puts it in front
+% of avail. macro_call knows an argument's last cell and its number of cells
+% (`cells') when it has made it: flashtex_param_note keeps them,
+% flashtex_param_push puts them beside param_stack, and
+% flashtex_param_flush(k) does with them what flush_list(param_stack[k])
+% does: link(last):=avail; avail:=first; dyn_used:=dyn_used-cells. Nothing
+% changes an argument's cells while it is on param_stack. The numbers are
+% outside the word space and are forgotten at every restore; an argument
+% without them (or while intr_churn is true) goes to flush_list.
+% (src/param_tails.rs, which checks them against the walk in a debug build.)
+%
+% [11] macro_call: runs of an argument's tokens, copied to the free cells in
+% order.
+%
+% fast_store_new_token takes the first cell a of avail and leaves
+% avail=link(a), link(p)=a. So a run of k stored tokens takes the first k
+% cells of avail, and the links between them, which macro_call would set,
+% are there already: a run needs only each cell's info, then link(p) of the
+% cell before the run, link(last):=null, avail, loc, and k added to m,
+% cells and dyn_used. The tokens taken are those [5] (a delimited
+% parameter) and [6] (a group) read in place and store, but for the ones
+% that end the run: [5]'s d, par_token and braces, [6]'s par_token and the
+% brace that closes the group. These, the end of the list and the end of
+% avail are left for [5] and [6] as they were. state, the commands and
+% par_token do not change within a run. Only while scanner_status=matching
+% (then the display list's hook of get_avail does nothing) and intr_churn
+% is false (its hook does nothing).
+%
 % [9] id_lookup: a direct-mapped index in front of the chain walk (the
 % pdfTeX engine's [9]; src/csindex.rs).
 %
@@ -205,6 +235,10 @@ loop@+begin if text(p)>0 then if length(text(p))=ll then
 @y
 @p function flashtex_csx_find(@!j,@!l:integer):pointer; external;
 procedure flashtex_csx_note(@!j,@!l:integer;@!p:pointer); external;
+procedure flashtex_param_note(@!n:integer;@!e:pointer;@!len:integer);
+  external;
+procedure flashtex_param_push(@!k,@!n:integer); external;
+procedure flashtex_param_flush(@!k:integer); external;
 function id_lookup(@!j,@!l:integer):pointer; {search the hash table}
 label done, {go here when the walk has found or entered the name}
   found; {go here if you found it}
@@ -231,6 +265,12 @@ loop@+begin if text(p)>0 then if length(text(p))=ll then
   p:=next(p);
   end;
 done: flashtex_csx_note(j,l,p);
+@z
+
+@x xetex.web - end_token_list: an argument goes free at once [10]
+        flush_list(param_stack[param_ptr]);
+@y
+        flashtex_param_flush(param_ptr);
 @z
 
 @x xetex.web - get_next: the external-file part out of line [1]
@@ -332,7 +372,7 @@ procedure macro_call; {invokes a user-defined control sequence}
 label exit, continue, done, done1, found;
 @y
 procedure macro_call; {invokes a user-defined control sequence}
-label exit, continue, done, done1, found, found1;
+label exit, continue, done, done1, done2, done3, found, found1;
 @z
 
 @x xetex.web - macro_call: tokens read in place [5] [6]
@@ -346,6 +386,26 @@ label exit, continue, done, done1, found, found1;
 @!fq:pointer; {the control sequence of |ft|}
 @!fc:integer; {its command code}
 @!in_place:boolean; {the last token was read in place}
+@!cells:integer; {the cells stored for the current parameter [10]}
+@!a:pointer; {the next free cell [11]}
+@!l:pointer; {the next token's cell [11]}
+@!k:integer; {tokens copied [11]}
+@!al:integer; {|align_state| [11]}
+@z
+
+@x xetex.web - macro_call: the arguments' last cells go with them [10]
+  for m:=0 to n-1 do param_stack[param_ptr+m]:=pstack[m];
+@y
+  for m:=0 to n-1 do param_stack[param_ptr+m]:=pstack[m];
+  flashtex_param_push(param_ptr,n);
+@z
+
+@x xetex.web - macro_call: count an argument's cells [10]
+  p:=temp_head; m:=0;
+  end;
+@y
+  p:=temp_head; m:=0; cells:=0;
+  end;
 @z
 
 @x xetex.web - macro_call: a delimited argument's tokens, read in place [5]
@@ -391,11 +451,50 @@ if (info(r)>end_match_token)or(info(r)<match_token) then
           end;
         loc:=link(loc);
         end;
-      fast_store_new_token(tt); incr(m);
+      fast_store_new_token(tt); incr(cells); incr(m);
+      if avail<>null then if scanner_status=matching then if not intr_churn then
+        begin a:=avail; l:=loc; k:=0; al:=align_state; link(p):=a;
+        while (l<>null)and(a<>null) do
+          begin tt:=info(l);
+          if tt>=cs_token_flag then
+            begin c:=eq_type(tt-cs_token_flag);
+            if c>=outer_call then goto done2;
+            if (c<=car_ret)and(c>=tab_mark)and(al=0) then goto done2;
+            if (tt=d)or(tt=par_token) then goto done2;
+            end
+          else  begin if tt<right_brace_limit then goto done2;
+            if tt=d then goto done2;
+            c:=tt div max_char_val;
+            if c=out_param then goto done2;
+            if (c=tab_mark)and(al=0) then goto done2;
+            end;
+          info(a):=tt; p:=a; a:=link(a); l:=link(l); incr(k);
+          end;
+        done2: link(p):=null; avail:=a; loc:=l;
+        m:=m+k; cells:=cells+k; dyn_used:=dyn_used+k;
+        end;
       end;
     end;
   goto continue;
   end;
+@z
+
+@x xetex.web - macro_call: count an argument's cells [10]
+store_new_token(cur_tok);
+end
+
+@ A slightly subtle point arises here: When the parameter delimiter ends
+@y
+store_new_token(cur_tok); incr(cells);
+end
+
+@ A slightly subtle point arises here: When the parameter delimiter ends
+@z
+
+@x xetex.web - macro_call: count an argument's cells [10]
+    repeat store_new_token(info(t)); incr(m); u:=link(t); v:=s;
+@y
+    repeat store_new_token(info(t)); incr(cells); incr(m); u:=link(t); v:=s;
 @z
 
 @x xetex.web - macro_call: a group's tokens read in place [6]
@@ -415,7 +514,36 @@ end
 @y
 begin unbalance:=1;
 @^inner loop@>
-loop@+  begin fast_store_new_token(cur_tok);
+loop@+  begin fast_store_new_token(cur_tok); incr(cells);
+  if state=token_list then if not intr_rec_on then if avail<>null then
+    if scanner_status=matching then if not intr_churn then
+      begin a:=avail; l:=loc; k:=0; al:=align_state; link(p):=a;
+      while (l<>null)and(a<>null) do
+        begin tt:=info(l);
+        if tt>=cs_token_flag then
+          begin if tt=par_token then goto done3;
+          c:=eq_type(tt-cs_token_flag);
+          if c>=outer_call then goto done3;
+          if (c<=car_ret)and(c>=tab_mark)and(al=0) then goto done3;
+          end
+        else if tt<right_brace_limit then
+          begin if tt<left_brace_limit then
+            begin incr(unbalance); incr(al);
+            end
+          else  begin if unbalance=1 then goto done3;
+            decr(unbalance); decr(al);
+            end;
+          end
+        else  begin c:=tt div max_char_val;
+          if c=out_param then goto done3;
+          if (c=tab_mark)and(al=0) then goto done3;
+          end;
+        info(a):=tt; p:=a; a:=link(a); l:=link(l); incr(k);
+        end;
+      done3: link(p):=null; avail:=a; loc:=l; align_state:=al;
+      cells:=cells+k; dyn_used:=dyn_used+k;
+      if k>0 then no_new_control_sequence:=true;
+      end;
   in_place:=false;
   if state=token_list then if loc<>null then if not intr_rec_on then
     begin ft:=info(loc);
@@ -452,8 +580,22 @@ done1: if in_place then
   begin cur_cs:=0; cur_cmd:=cur_tok div max_char_val;
   cur_chr:=cur_tok mod max_char_val;
   end;
-rbrace_ptr:=p; store_new_token(cur_tok);
+rbrace_ptr:=p; store_new_token(cur_tok); incr(cells);
 end
+@z
+
+@x xetex.web - macro_call: an argument's last cell and length [10]
+  p:=link(temp_head); pstack[n]:=link(p); free_avail(p);
+  end
+else pstack[n]:=link(temp_head);
+incr(n);
+@y
+  p:=link(temp_head); pstack[n]:=link(p); free_avail(p);
+  flashtex_param_note(n,rbrace_ptr,cells-2);
+  end
+else  begin pstack[n]:=link(temp_head); flashtex_param_note(n,p,cells);
+  end;
+incr(n);
 @z
 
 @x xetex.web - scan_toks: a body's tokens, read in place [7]

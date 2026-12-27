@@ -485,7 +485,7 @@ pub fn restore(g: &mut Globals, r: &Rec) {
 
 /// The bit of [`Globals::ls_taint_bits`] for token-list location `p`.
 #[inline(always)]
-fn taint_bit(p: i32) -> i32 {
+pub fn taint_bit(p: i32) -> i32 {
     1 << ((p as u32).wrapping_mul(0x9e37_79b1) >> 27)
 }
 
@@ -497,7 +497,7 @@ fn taint_bit(p: i32) -> i32 {
 /// every list freed). The bits are derived from the taints, which the host
 /// record holds, so the convergence test does not compare them
 /// (`iso::scalar_covered`).
-fn taint_state(taints: &[Taint]) -> (i32, i32) {
+pub fn taint_state(taints: &[Taint]) -> (i32, i32) {
     let bits = taints
         .iter()
         .fold(0, |b, t| b | taint_bit(t.head) | taint_bit(t.first));
@@ -781,8 +781,13 @@ impl Shift {
     /// file that this shift may have moved, or a marked list that may: then
     /// restoring it cannot give the new numbering.
     pub fn dirty(&self, r: &Rec) -> bool {
-        r.marks as i64 >= self.first as i64
-            || r.taints
+        self.dirty_in(r.marks, &r.taints)
+    }
+
+    /// [`dirty`](Self::dirty) of a checkpoint with these marks and taints.
+    pub fn dirty_in(&self, marks: i32, taints: &[Taint]) -> bool {
+        marks as i64 >= self.first as i64
+            || taints
                 .iter()
                 .any(|t| t.reads.iter().any(|x| self.moves(x)))
     }
@@ -881,7 +886,7 @@ impl Shift {
 
 /// A line `v` moved by `d` (a negative line is an alignment's: its
 /// absolute value moves).
-fn shifted(v: i32, d: i32) -> i32 {
+pub fn shifted(v: i32, d: i32) -> i32 {
     if v < 0 {
         v - d
     } else {
@@ -1018,7 +1023,7 @@ impl Active {
     /// The new numbering of a line `o` of the file whose opening had
     /// SyncTeX tag `tag`: each shift of that file moves it from its `after`
     /// on.
-    fn held(&self, tag: i32, o: i32) -> i32 {
+    pub fn held(&self, tag: i32, o: i32) -> i32 {
         let mut v = o;
         for s in &self.stages {
             if s.tags.contains(&tag) && v.unsigned_abs() as i64 >= s.after as i64 {
@@ -1034,14 +1039,21 @@ impl Active {
         if level_file(g, j).is_none() {
             return 0;
         }
-        let Some(t) = level_tag(g, j) else {
-            return 0;
-        };
+        level_tag(g, j).map_or(0, |t| self.level_of(t))
+    }
+
+    /// The shift of the line of an input level with SyncTeX tag `t`.
+    pub fn level_of(&self, t: i32) -> i64 {
         self.stages
             .iter()
             .filter(|s| !s.held_only && s.tags.contains(&t))
             .map(|s| s.delta as i64)
             .sum()
+    }
+
+    /// Whether no line moves.
+    pub fn is_empty(&self) -> bool {
+        self.stages.is_empty()
     }
 }
 

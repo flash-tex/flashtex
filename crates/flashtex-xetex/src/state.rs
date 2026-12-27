@@ -286,6 +286,12 @@ pub struct Host {
     pub dorm: flashtex_engine::dormant::Counts,
     /// The register log (`crate::regtrack`), never restored.
     pub regs: crate::regtrack::Log,
+    /// Where the run read or printed a line number (`crate::lineshift`),
+    /// never restored.
+    pub lines: crate::lineshift::Lines,
+    /// The user's files whose lines the source map's spans and the
+    /// definition sites name (`Globals::follow_lines`).
+    pub numbered: crate::lineshift::Texts,
     /// How many times the run raised `history` to `warning_issued` and to
     /// `error_message_issued` (`changes/history.ch`, `crate::conv::Raise`),
     /// counted from the run's start or the checkpoint it went on from.
@@ -363,6 +369,8 @@ pub struct Host {
     /// Every answer is checked against the current state, so a checkpoint
     /// does not save it.
     pub csx: crate::csindex::CsIndex,
+    /// The macro arguments' last cells (`changes/throughput.ch` [10]).
+    pub param_tails: crate::param_tails::ParamTails,
 }
 
 /// `-no-pdf`, true unless set otherwise.
@@ -647,6 +655,7 @@ impl Globals {
             .to_vec();
         let mut f = flashtex_engine::arena::Fill { src: &img, pos: 0 };
         self.visit_scalars(&mut f);
+        self.host.param_tails.forget();
     }
 }
 

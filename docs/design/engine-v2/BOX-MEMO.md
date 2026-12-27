@@ -3150,3 +3150,55 @@ the first. The page looked right. An operation of a span now keeps the box with 
 and SyncTeX fields (`KeptBox`), as the span's output has since §19.4.
 
 Test: `a_box_a_picture_leaves_in_a_register_keeps_its_lines` (tests/host_incremental.rs).
+
+## 31. Tables of pictures (2026-12-27)
+
+The plots paper 2406.11852v2 has tables whose cells are pgfplots pictures, some 60 in one. Every picture
+was put back by itself, about 1 ms each, twice (tabularx sets its table twice). `tabularx` is now a span, so
+the whole table is put back at once: 0.9 to 3 ms. Four things stood in the way.
+
+**The log's limit.** A replayed picture inside a recording logs its operations again, so a table's log
+passed `MAX_LOG_BYTES`. A log that reaches the limit is now shortened on the spot (`Rec::shorten`): each
+group that ended is put as its effect (§11.2, §19.5), and the recording goes on. What the end of a
+recording reads of the whole log is kept before (`Cut`): the locations assigned, the fonts whose glue is
+shared, the most save-stack words. A log still over half the limit after that is given up (`Log`).
+
+**Groups kept whole.** `compress_groups_with` left a group as recorded when a `\let` in it read a location
+that the group had assigned and whose value it did not follow. Now a value from the state means what the
+state gave at the group's start:
+
+- a location assigned only in inner groups that ended, and locally, holds that again;
+- `\global\let\x\y` where `\y` was let to `\x` before puts `\x` back to its first meaning, which is
+  `\x := \x`. pgf's scopes do this with `\pgf@strokecolor@global`, some 15,000 times in a table;
+- one that reads the first meaning of a location the group has since assigned for good still keeps the
+  group whole: the order of the assignments would matter.
+
+One table went from 296,248 operations (26 MB) to 937 (3.5 MB).
+
+Two faults of the old rule came out with the new test, which runs a random log and its short form on a
+state by tex.web's rules (`a_shortened_log_does_what_the_whole_one_does`): inside a group kept whole, a
+local `\setbox` was left out though a `\wd` in an inner group then changed that box, and so was a local skip
+that a sparse register took its glue from.
+
+**Protrusion's kerns.** A paragraph in a cell has microtype's `margin_kern_node`s at the ends of its lines.
+`boxfrag` holds them now, each with its character.
+
+**Names looked up.** A key names the control sequences its call looked for and did not find. Whether one
+was entered since the last restore is asked of a filter, 1,024 bits, which a page of plots fills; every name
+was then looked up in the hash. It has 65,536 bits now.
+
+## 32. What a span prints (2026-12-27)
+
+A table's `Underfull \hbox` reports went to the terminal and the log, and a recording that printed
+anything was refused (`Output`). A span of a file now keeps the bytes it printed (`Said`) and prints them
+again. They hold line numbers, but so does the key: a span is put back only at the line it was recorded at.
+
+A replay needs the same `selector` and `history`, and the same place in the output's line (`file_offset`,
+`term_offset`), or, where the text begins with a new line, any place but the first. The notes for the host
+(`crate::diag`) are given again too, with their places in the terminal's text moved and the source positions
+of a box's first and last characters by file and line (§19.4). Refused as before: an error, a command run,
+a span in a token list, a report on the span's first line (the key holds that line only from the span on),
+and one whose trace names a macro defined in the project (its place may move).
+
+Tests: `a_table_whose_cells_assign_a_million_times_is_replayed` (tests/boxmemo.rs),
+`a_table_put_back_prints_its_box_reports_again` (tests/host_incremental.rs).

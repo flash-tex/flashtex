@@ -1390,6 +1390,23 @@ pub fn span_for(name: &[u8], line: u32) -> Option<u32> {
     .filter(|&s| s != 0)
 }
 
+/// What the source position (span `s`, column `c`) names, which outlives the
+/// span's number ([`SidePos`]).
+pub(crate) fn span_place(s: u32, c: u16) -> SidePos {
+    match span_location(s) {
+        Some((f, l)) => SidePos::At(f, l, c),
+        None => SidePos::Raw(0),
+    }
+}
+
+/// The position [`span_place`] named, by the span there now.
+pub(crate) fn place_span(p: SidePos) -> (u32, u16) {
+    match p {
+        SidePos::At(f, l, c) => (with(|st| st.span_id(f, l)).unwrap_or(0), c),
+        SidePos::Raw(_) => (0, 0),
+    }
+}
+
 /// Where span `s` is now: (file id, line).
 pub fn span_location(s: u32) -> Option<(u32, u32)> {
     with(|st| st.spans.get((s as usize).checked_sub(1)?).copied()).flatten()
