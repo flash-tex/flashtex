@@ -59,8 +59,10 @@ struct DocumentTabBar: View {
                 ProjectMenu()
             }
             DocumentKindIndicator() // DocumentKinds.swift: helper-reported bibliography kind, read-only
-            if model.documentURL == nil {
-                // No file identity yet: the one state the modified dot cannot carry.
+            if model.documentURL == nil, !model.narrowLayout {
+                // No file identity yet: the one state the modified dot cannot
+                // carry. A narrow window has no room for it beside the tabs,
+                // and its title says "Untitled".
                 Text("Not saved yet").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textTertiary)
                     .padding(.trailing, DS.Space.m)
             } else {
