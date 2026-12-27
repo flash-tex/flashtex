@@ -1030,7 +1030,7 @@ final class CompletionTests: XCTestCase {
         XCTAssertEqual(labels(s2), ["local", "lamport94", "knuth84", "mystery", "aaa-missing"])
         guard s2.count == 5 else { return XCTFail("expected five suggestions, got \(s2.count)") }
         XCTAssertEqual(s2[2].detail, "\\bibitem in refs.bib · 2 uses · revision 9", "refs.bib is a LaTeX source until it is declared")
-        XCTAssertEqual(s2[4].detail, "cited but not defined in a declared bibliography source (none declared: Project > Document Kinds) · 2 uses · revision 9")
+        XCTAssertEqual(s2[4].detail, "cited but not defined in a declared bibliography source (none declared) · 2 uses · revision 9")
 
         // No kinds bound at all (older helper without document_kinds, or none requested).
         XCTAssertNil(try snapshot(nil).documentKinds)

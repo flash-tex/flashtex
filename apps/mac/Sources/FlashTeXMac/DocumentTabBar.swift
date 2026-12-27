@@ -320,7 +320,7 @@ extension ShellModel {
                 captureNote = why
                 return .kept
             case .detached(let path):
-                captureNote = "Closed \(path). It is still in the project." + (discarding ? " Its unsaved edits are in File > Restore Unsaved Snapshot…" : "")
+                captureNote = "Closed \(path). It is still in the project." + (discarding ? " Its unsaved edits are in File › Restore Unsaved Snapshot…" : "")
                 return .closed
             }
         }

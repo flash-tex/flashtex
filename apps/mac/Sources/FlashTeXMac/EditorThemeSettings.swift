@@ -53,7 +53,7 @@ struct EditorThemeSettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .accessibilityLabel("Preview and edit the light or dark colours")
-                .help("Every theme has light and dark colours; General > Appearance decides which one the editor shows.")
+                .help("Every theme has light and dark colours; General › Appearance decides which one the editor shows.")
                 ThemePreview(theme: effectiveTheme, variant: variant, font: prefs.font, lineHeight: prefs.lineHeight,
                              lineNumbers: prefs.showLineNumbers, currentLine: prefs.highlightCurrentLine,
                              invisibles: prefs.showInvisibles)

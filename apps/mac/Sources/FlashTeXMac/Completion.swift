@@ -1316,7 +1316,7 @@ enum Completion {
             rank = 3
             s = "cited but not defined in a declared bibliography source"
             if let declared = metadata.declaredBibliographies, declared.isEmpty {
-                s += " (none declared: Project > Document Kinds)"
+                s += " (none declared)"
             }
         } else {
             let path = item.definedIn ?? "project"

@@ -157,7 +157,7 @@ final class MissingFileChoicesTests: XCTestCase {
     }
 
     func testRenameFileIsAFileMenuCommandForTheActiveDocument() async throws {
-        XCTAssertEqual(AccessibilityCommand.renameFile.entry.shortcuts, ["File > Rename…"])
+        XCTAssertEqual(AccessibilityCommand.renameFile.entry.shortcuts, ["File › Rename…"])
         XCTAssertEqual(AccessibilityCommand.renameFile.entry.menuItem, "Rename…")
         XCTAssertTrue(CommandPaletteModel.isRunnable(.renameFile))
         XCTAssertTrue(CommandPaletteModel.rows(matching: "rename file").map(\.id).contains(.renameFile))
