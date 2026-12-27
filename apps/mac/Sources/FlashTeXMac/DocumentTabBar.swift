@@ -109,7 +109,7 @@ struct DocumentTab: View {
                     // Colour-coded file identity, same vocabulary as the tree (§6).
                     Image(systemName: style.systemImage)
                         .font(DS.Fonts.secondary).foregroundStyle(style.color)
-                    Text(title).font(DS.Fonts.base).lineLimit(1)
+                    Text(Self.shortened(title)).font(DS.Fonts.base).lineLimit(1)
                         .foregroundStyle(active ? DS.Colors.textPrimary : DS.Colors.textSecondary)
                     if locked != nil {
                         Image(systemName: "lock.fill").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
@@ -188,7 +188,7 @@ struct DocumentTab: View {
             } else if model.focusChapter(for: doc.path) != nil {
                 Button("Focus Preview on This Chapter") { model.focusPreview(on: doc.path) }
             }
-            Button("Reveal in Finder") {
+            Button("Show in Finder") {
                 if !RevealInFinder.reveal(path: doc.path, root: model.project.projectRoot) { model.captureNote = "\(doc.path) is not on disk." }
             }
             .disabled(model.project.projectRoot == nil)
@@ -220,6 +220,12 @@ struct DocumentTab: View {
             out[path] = parts.suffix(shown).joined(separator: "/")
         }
         return out
+    }
+
+    /// A long name cut in the middle: one tab took the whole bar, and its
+    /// end and its close button were out of sight. The tooltip has it all.
+    static func shortened(_ title: String) -> String {
+        title.count <= 32 ? title : title.prefix(16) + "\u{2026}" + title.suffix(15)
     }
 
     static func tooltip(_ doc: ProjectDocument) -> String {
