@@ -449,6 +449,9 @@ enum TailBytes {
     Absent,
 }
 
+/// A file up to so long is read whole for its tail, a longer one cloned.
+const TAIL_READ: u64 = 256 << 10;
+
 impl TailBytes {
     fn take(path: &str, from: u64) -> Result<TailBytes, String> {
         system::file_trace(|| format!("tail {path} from {from} disk {:?}", system::disk_len(path)));
@@ -467,7 +470,10 @@ impl TailBytes {
             b.truncate(len.saturating_sub(from) as usize);
             return Ok(TailBytes::Read(b, path.to_string()));
         }
-        if system::clone_file(path, &dst) {
+        // (a small file is read: a clone is made and removed in the time of
+        // several such reads)
+        let small = system::disk_len(path).is_some_and(|n| n <= TAIL_READ);
+        if !small && system::clone_file(path, &dst) {
             return Ok(TailBytes::Clone(dst));
         }
         Ok(TailBytes::Read(

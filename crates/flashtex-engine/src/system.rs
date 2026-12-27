@@ -227,6 +227,10 @@ struct Keep {
     /// the file again every time (open, seek, read, close; lane
     /// T7-HEADROOM).
     file: Option<File>,
+    /// The same descriptor again, for the stream the restore reopens on the
+    /// file (`reopen_out`, which takes it: one stream's position is not
+    /// another's; `file` is read at given offsets only).
+    writer: Option<File>,
 }
 
 impl Keep {
@@ -347,6 +351,7 @@ pub fn keep_tail(path: &str, base: u64) -> Result<(), String> {
                     old_len,
                     saved: Vec::new(),
                     end,
+                    writer: if cfg!(unix) { f.try_clone().ok() } else { None },
                     file: Some(f),
                 }),
             },
@@ -5583,6 +5588,12 @@ pub fn set_keep_removed(on: bool) {
 /// and inode, the stamp `outside_change` compares.
 pub fn remove_output(path: &str) {
     let k = out_key(path);
+    // (a stream reopened on it opens what has its name then)
+    LOGICAL.with(|m| {
+        if let Some(l) = m.borrow_mut().get_mut(&k).and_then(|l| l.keep.as_mut()) {
+            l.writer = None;
+        }
+    });
     let ours = KEEP_REMOVED.with(|k| k.get())
         && STAMPS.with(|m| m.borrow().contains_key(&k))
         && !FOREIGN.with(|f| f.borrow().contains(&k));
@@ -7894,6 +7905,24 @@ fn reopen_out(path: &str, len: u64, at: u64) -> Result<Tracked, String> {
             disk_len(path)
         )
     });
+    // (the restore has just checked the file and kept its tail from `len`
+    // on, `keep_tail`: its descriptor, with nothing asked or opened again)
+    let kept = LOGICAL.with(|m| {
+        let mut m = m.borrow_mut();
+        let l = m.get_mut(&out_key(path))?;
+        let k = l
+            .keep
+            .as_mut()
+            .filter(|k| l.len == Some(len) && k.base == len)?;
+        k.writer.take()
+    });
+    if let Some(mut f) = kept.filter(|_| at <= len) {
+        f.seek(std::io::SeekFrom::Start(at))
+            .map_err(|e| format!("{path}: {e}"))?;
+        let mut t = Tracked::new(f, path);
+        t.logical = true;
+        return Ok(t);
+    }
     // Never extend: the first `len` bytes must still be what the run
     // wrote (a file cut shorter since -- a failed run removes its PDF --
     // would come back zero-filled, issue #1294).
@@ -8525,6 +8554,39 @@ mod output_subdir_tests {
         ] {
             assert_eq!(output_subdir("/o", name), None, "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod reopen_tests {
+    use super::*;
+    use std::io::Seek;
+
+    /// Two streams a restore reopens on one file whose tail it kept: each
+    /// writes from its own place (only one takes `keep_tail`'s descriptor),
+    /// and an abandon has the old bytes back.
+    #[test]
+    fn streams_reopened_on_a_kept_file_keep_their_own_places() {
+        let d = std::env::temp_dir().join(format!("flashtex-reopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("a.aux").to_string_lossy().into_owned();
+        std::fs::write(&p, b"0123456789").unwrap();
+        stamp_output(&p);
+        keep_tail(&p, 4).unwrap();
+        let mut a = reopen_out(&p, 4, 4).unwrap();
+        let mut b = reopen_out(&p, 4, 1).unwrap();
+        a.write_all(b"ab").unwrap();
+        b.write_all(b"X").unwrap();
+        a.write_all(b"c").unwrap();
+        assert_eq!(a.stream_position().unwrap(), 7);
+        assert_eq!(b.stream_position().unwrap(), 2);
+        assert_eq!(&read_logical(&p).unwrap(), b"0X23abc");
+        assert_eq!(kept_tail(&p, 4, 0).unwrap(), b"456789");
+        assert!(put_back_kept(&p, 4).unwrap());
+        assert_eq!(std::fs::read(&p).unwrap(), b"0X23456789");
+        assert!(reopen_out(&p, 11, 11).is_err(), "a file is never extended");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
 
