@@ -2125,6 +2125,86 @@ fn type_paragraphs(revalidate: &str, ahead: i32) {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A page of a second or more follows the one typed on (a thesis with
+/// `mhchem` formulas): a run that came a long way goes on after its page only
+/// as long as that way took, and the next key stops it inside the slow page.
+#[test]
+fn a_slow_page_after_the_one_typed_on_holds_no_key() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-slow-after");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    write_book(&proj, 3);
+    // (each run restarts at the chapter's start, as above)
+    let host = start_host_env("sa", &[("FLASHTEX_REVALIDATE", "off")]);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
+    let start = pages_of(&view, "ch2.tex")[0].0 as u32;
+    let page = start + 4;
+    let mut text = std::fs::read_to_string(proj.join("ch2.tex")).unwrap();
+    let on = |p: u32| {
+        (0..60)
+            .find_map(|n| {
+                let at = text.find(&format!("end of paragraph {n}."))?;
+                let line = text[..at].matches('\n').count() as u32 + 1;
+                (page_of_line(&view, line, "ch2.tex")? == p).then_some(at)
+            })
+            .expect("a paragraph on the page")
+    };
+    let (at, after) = (on(page), on(page + 1));
+    let slow = after + text[after..].find("\n\n").unwrap() + 2;
+    text.insert_str(
+        slow,
+        "\\count255=0 \\loop\\setbox0\\hbox{x}\\advance\\count255 by 1 \\ifnum\\count255<2000000 \\repeat\n",
+    );
+    std::fs::write(proj.join("ch2.tex"), &text).unwrap();
+    for id in 2..=3 {
+        compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+    }
+    let key = |id: i64| {
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.viewport = Some(page);
+        r.edits = vec![Edit {
+            path: "ch2.tex".into(),
+            offset: at as u64,
+            delete: 0,
+            insert: "more words and glue here. ".repeat(6),
+        }];
+        r
+    };
+    // (the second key: once the first one's page is out)
+    c.compile(&key(10)).unwrap();
+    let (mut next, mut typeset) = (true, None);
+    loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Page(p) if p.index == page && std::mem::take(&mut next) => {
+                c.compile(&key(11)).unwrap()
+            }
+            Event::Done(d) if d.int_field("id") == Some(10) => typeset = d.int_field("rerun_pages"),
+            Event::Done(d) if d.int_field("id") == Some(11) => {
+                assert_eq!(d.str_field("status"), Some("ok"), "{d}");
+                break;
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    }
+    // (the way, its page, and what comes before the slow page's end)
+    let typeset = typeset.expect("the first key's pages");
+    assert!(
+        (5..=7).contains(&typeset),
+        "the first key's run went on for {typeset} pages from page {start}"
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A key at the end of the document, typed while a later pass sends the
 /// pages before it (a label shown in every page's head changed), is typeset
 /// at its page: that pass is given up, not gone on with to the edit.
