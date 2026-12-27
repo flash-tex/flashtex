@@ -40,6 +40,8 @@ struct SidebarTree: NSViewRepresentable {
         /// VoiceOver, code) only selects it. A click, Return or an
         /// accessibility press activates it.
         var selectionActivates = true
+        /// Opens in another app: one click only selects it.
+        var needsDoubleClick = false
     }
 
     var rows: [Row]
@@ -116,6 +118,7 @@ struct SidebarTree: NSViewRepresentable {
         outline.dataSource = context.coordinator
         outline.target = context.coordinator
         outline.action = #selector(Coordinator.rowClicked(_:))
+        outline.doubleAction = #selector(Coordinator.rowDoubleClicked(_:))
         // Row moves are local drags only (never a file promise to Finder).
         outline.registerForDraggedTypes([Coordinator.rowPasteboardType])
         outline.setDraggingSourceOperationMask(.move, forLocal: true)
@@ -138,6 +141,7 @@ struct SidebarTree: NSViewRepresentable {
         let scopeChanged = co.expansionScope != expansionScope
         if scopeChanged {
             co.expansionScope = expansionScope
+            co.revealSelectionAgain() // another project's folders, folded as they were left there
             co.expanded = expandedIDs(expansionScope)
         }
         if scopeChanged { co.reload(rows) }
@@ -188,6 +192,8 @@ struct SidebarTree: NSViewRepresentable {
         private var lastRevealedID: String??
 
         init(_ parent: SidebarTree) { self.parent = parent }
+
+        func revealSelectionAgain() { lastRevealedID = nil }
 
         /// Rows that differ only in what a row shows (a label, the modified
         /// dot, the active file's spoken label), not in which rows there are:
@@ -277,7 +283,7 @@ struct SidebarTree: NSViewRepresentable {
 
         /// The id a file's row has once the file is open.
         static func openedID(_ id: String) -> String {
-            for prefix in ["closed:", "bib:", "package:"] where id.hasPrefix(prefix) { return String(id.dropFirst(prefix.count)) }
+            for prefix in ["closed:", "bib:", "package:", ProjectFolderFiles.idPrefix] where id.hasPrefix(prefix) { return String(id.dropFirst(prefix.count)) }
             return id
         }
 
@@ -317,7 +323,8 @@ struct SidebarTree: NSViewRepresentable {
             guard let row = row(for: item) else { return nil }
             let cell = (outlineView.makeView(withIdentifier: TreeCellView.reuseID, owner: nil) as? TreeCellView) ?? TreeCellView()
             cell.configure(with: row, hierarchical: hierarchical)
-            cell.onPress = row.selectionActivates ? nil : { [weak self] in self?.parent.onSelect(row.id) }
+            cell.onPress = row.selectable && row.children == nil ? { [weak self] in self?.parent.onSelect(row.id) } : nil
+            cell.actions = { [weak self] in self?.parent.menuItems(row.id) ?? [] }
             return cell
         }
 
@@ -406,6 +413,14 @@ struct SidebarTree: NSViewRepresentable {
                 if outline.isItemExpanded(node) { outline.collapseItem(node) } else { outline.expandItem(node) }
                 return
             }
+            if !node.row.needsDoubleClick { parent.onSelect(node.row.id) }
+        }
+
+        /// A double-click opens a row that one click only selects (the first
+        /// click already opened the others).
+        @objc func rowDoubleClicked(_ sender: Any?) {
+            guard let outline, outline.clickedRow >= 0, let node = outline.item(atRow: outline.clickedRow) as? Node,
+                  node.row.needsDoubleClick else { return }
             parent.onSelect(node.row.id)
         }
 
@@ -716,8 +731,9 @@ final class TreeOutlineView: NSOutlineView {
     }
 }
 
-/// Full-width selection band and hover wash in the Islands vocabulary; an
-/// unfocused window's selection reads visibly weaker (§14). The hover is set
+/// Full-width selection band and hover wash in the Islands vocabulary; the
+/// selection is strong only while the arrows go to the tree
+/// (`isEmphasized`, which AppKit keeps), weaker otherwise (§14). The hover is set
 /// by `TreeOutlineView`, never tracked per row.
 final class TreeRowView: NSTableRowView {
     static let reuseID = NSUserInterfaceItemIdentifier("TreeRowView")
@@ -729,8 +745,7 @@ final class TreeRowView: NSTableRowView {
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
-        let focused = window?.isKeyWindow ?? false
-        (focused ? DS.NSColors.selectionFocused : DS.NSColors.selectionUnfocused).setFill()
+        (isEmphasized ? DS.NSColors.selectionFocused : DS.NSColors.selectionUnfocused).setFill()
         bounds.fill()
     }
 
@@ -752,8 +767,17 @@ final class TreeCellView: NSTableCellView {
     private let trailingField = NSTextField(labelWithString: "")
     private let dot = NSView()
     private var leadingConstraint: NSLayoutConstraint!
-    /// The accessibility press, for a row that selecting does not activate.
+    /// Opens the row: VoiceOver's press. Nil for folders (the outline row
+    /// opens and closes those) and captions.
     var onPress: (() -> Void)? { didSet { setAccessibilityRole(onPress == nil ? .staticText : .button) } }
+    /// The row's context menu, offered as VoiceOver actions.
+    var actions: (() -> [SidebarTree.MenuItem])?
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        actions?().compactMap { item in
+            item.action.map { run in NSAccessibilityCustomAction(name: item.title) { run(); return true } }
+        }
+    }
 
     override func accessibilityPerformPress() -> Bool {
         guard let onPress else { return false }

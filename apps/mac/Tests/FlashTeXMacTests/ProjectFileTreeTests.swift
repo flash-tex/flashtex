@@ -254,7 +254,7 @@ final class ProjectFileTreeTests: XCTestCase {
             XCTAssertEqual(t.accessibilityLabel, f.accessibilityLabel, f.id)
         }
         XCTAssertEqual(find("main.tex", in: tree)?.icon, "doc.text.fill", "the root document keeps its badge")
-        XCTAssertEqual(find("closed:book/chapters/ch2.tex", in: tree)?.dimmed, true, "a closed include stays dimmed")
+        XCTAssertEqual(find("closed:book/chapters/ch2.tex", in: tree)?.dimmed, false, "the document uses it, open or not")
         XCTAssertEqual(find("folder:book/chapters", in: tree)?.dimmed, false, "a folder of closed includes reads like every folder")
         XCTAssertEqual(find("folder:book/front-matter", in: tree)?.dimmed, false)
         m.files.detachHelper()
@@ -447,8 +447,9 @@ final class ProjectFileTreeTests: XCTestCase {
         XCTAssertTrue(coordinator.activateSelection(), "Return opens an ordinary file too: arrowing onto it only showed it")
         XCTAssertEqual(activated, ["missing", "missing", "main.tex", "main.tex"])
         let plain = try XCTUnwrap(outline.view(atColumn: 0, row: main, makeIfNecessary: true) as? TreeCellView)
-        XCTAssertFalse(plain.accessibilityPerformPress())
-        XCTAssertEqual(plain.accessibilityRole(), .staticText)
+        XCTAssertEqual(plain.accessibilityRole(), .button, "VoiceOver says it can be opened")
+        XCTAssertTrue(plain.accessibilityPerformPress())
+        XCTAssertEqual(activated, ["missing", "missing", "main.tex", "main.tex", "main.tex"])
     }
 
     /// The row the arrows are on is gone after its file moved: the active
