@@ -1640,6 +1640,12 @@ pub fn mode() -> Mode {
     with_config(|c| c.mode)
 }
 
+/// BOX-MEMO is on on this thread, and an edit's window is open (or the run
+/// has no windows: the command line).
+pub(crate) fn may_replay() -> bool {
+    mode() != Mode::Off && WINDOW.with(|w| w.get()) != Some(false)
+}
+
 /// BOX-MEMO off on this thread from now on, whatever the environment says
 /// (`crate::incr`: a compile that read a destination's unset words after a
 /// replay is redone from scratch without it, and the session keeps it off,

@@ -4090,3 +4090,26 @@ fn a_span_in_a_longer_buffer_raises_its_high_mark() {
     );
     assert!(stat(&s, "hits") >= 2, "{s}");
 }
+
+#[test]
+fn a_box_copied_to_itself_is_what_its_copy_is() {
+    let s = check(
+        "self-copy",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0\n\
+         \\def\\measure{\\begingroup\\setbox2\\hbox{\\vrule width 1pt}\\dimen0=\\wd2 \\endgroup}\n\
+         \\def\\show#1{\\showbox#1 \\message{[\\the\\wd#1,\\the\\ht#1,\\the\\dp#1]}}\n\
+         \\def\\fill#1{\\setbox#1\\vbox{\\hbox{\\vrule width 2pt height 3pt\\hskip 1pt plus 1fil\\special{a}\\mark{m}}\n\
+           \\penalty3\\hrule\\insert7{\\hbox{}}\\kern2pt\\write3{\\a b}}}\n\
+         \\def\\try#1{\\fill#1 \\setbox#1=\\copy#1 \\ht#1=9pt \\show#1\n\
+           {\\setbox#1=\\copy#1 \\ht#1=8pt \\show#1 \\setbox#1=\\copy#1 \\wd#1=7pt \\show#1 }\\show#1\n\
+           {\\global\\setbox#1=\\copy#1 \\dp#1=1pt }\\show#1\n\
+           {\\setbox#1=\\copy#1 \\global\\setbox#1=\\copy#1 \\wd#1=2pt }\\show#1\n\
+           {\\fill#1 \\setbox#1=\\copy#1 \\setbox0=\\box#1 \\show#1 }\\show#1\n\
+           {\\globaldefs=1 \\setbox#1=\\copy#1 }{\\globaldefs=-1 \\global\\setbox#1=\\copy#1 \\wd#1=1pt }\\show#1\n\
+           \\setbox1=\\copy#1 \\setbox#1=\\copy1 \\setbox#1=\\copy#1 \\wd1=0pt \\show#1\n\
+           {\\tracingassigns=1 \\setbox#1=\\copy#1 }\\setbox#1=\\box9 \\setbox#1=\\copy#1 \\show#1 }\n\
+         \\measure\\measure\\try{5}\\try{255}\\try{300}\\try{30000}\\measure\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 1, "{s}");
+}

@@ -280,6 +280,11 @@ final class VersionHistoryState {
               let plan = ProjectSearch.FileEdits.make(path: path, text: current,
                                                       edits: [.init(location: e.range.location, length: e.range.length, text: e.text)])
         else { return }
+        if document == nil, !VersionHistoryRecorder.shared.enabled {
+            // Nothing would keep the text it replaces: the file opens, so ⌘Z does.
+            _ = await model.project.openDocument(path)
+            guard model.openDocumentID(path) != nil else { note = "Not restored: \(path) could not be opened."; return }
+        }
         if let url = url(path) { VersionHistoryRecorder.shared.note(url, current, replacing: true) }
         let outcome = await model.applyProjectEdits([plan], actionName: "Restore Version")
         if let why = outcome.skipped.first {
