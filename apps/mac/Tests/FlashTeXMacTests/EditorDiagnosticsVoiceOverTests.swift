@@ -57,10 +57,10 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
         XCTAssertEqual(EditorCaretDiagnostics.announcementSuffix([error, gap]),
                        "; Error: Undefined control sequence \\foo; Not implemented: \\mathbb is not supported in math mode")
         let content = EditorCaretDiagnostics.customContent([error, gap])
-        XCTAssertEqual(content.map(\.label), ["Error", "Recovery", "Not implemented", "Recovery"])
+        XCTAssertEqual(content.map(\.label), ["Error", "Recovery", "Not implemented"])
         XCTAssertEqual(content.map(\.value), ["Undefined control sequence \\foo", "recovery: ignored",
                                               "\\mathbb is not supported in math mode"])
-        XCTAssertEqual(content.map(\.importance), [.high, .default, .high, .default],
+        XCTAssertEqual(content.map(\.importance), [.high, .default, .high],
                        "the message is spoken with the element; the recovery line is there on request")
         var explained = error
         explained.explanation = "TeX does not know \\foo; define it or fix the spelling."
@@ -175,7 +175,7 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
         tv.setSelectedRange(NSRange(location: 33, length: 0))
         try await turn()
         XCTAssertEqual(spoken.last, "Line 4, column 4; Not implemented: \\mathbb is not supported in math mode")
-        XCTAssertEqual(tv.accessibilityCustomContent.map(\.label), ["Not implemented", "Recovery"])
+        XCTAssertEqual(tv.accessibilityCustomContent.map(\.label), ["Not implemented"], "it came with no recovery note")
 
         // A user selection announces its extent as before (the marks are in the rotor and the content).
         tv.setSelectedRange(NSRange(location: 9, length: 4))

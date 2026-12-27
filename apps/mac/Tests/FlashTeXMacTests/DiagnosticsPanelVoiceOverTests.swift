@@ -62,7 +62,7 @@ final class DiagnosticsPanelVoiceOverTests: XCTestCase {
                                                         explanation: "FlashTeX does not typeset \\mathbb yet.", texts: texts)
         XCTAssertEqual(gapRow.label, "Diagnostic 2 of 4: Not implemented: \\mathbb is not supported in math mode, main.tex line 4",
                        "the puzzle glyph is spoken as words, and the line is in the label, not only in the dimmed trailing text")
-        XCTAssertEqual(gapRow.value, "FlashTeX does not typeset \\mathbb yet.; main.tex bytes 30 to 37")
+        XCTAssertEqual(gapRow.value, "no provisional rendering; FlashTeX does not typeset \\mathbb yet.; main.tex bytes 30 to 37")
 
         let unsourcedRow = EditorDiagnostics.rowAccessibility(unsourced, occurrence: 0, in: diags, status: .recovered, texts: texts)
         XCTAssertEqual(unsourcedRow.label, "Diagnostic 3 of 4: Warning: Overfull line")
