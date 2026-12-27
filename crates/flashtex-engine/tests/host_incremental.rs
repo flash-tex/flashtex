@@ -9699,16 +9699,8 @@ fn a_reopen_sends_the_kept_pages_and_runs_no_fills() {
         &scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", "the edit",
     );
     // the save after the edit: the pages that changed and the manifest
-    let deadline = Instant::now() + Duration::from_secs(600);
-    let mut saved = None;
-    while saved.is_none() && Instant::now() < deadline {
-        if let Ok(l) = notes.recv_timeout(Duration::from_millis(200)) {
-            if l.contains("\"saved_pages\"") {
-                saved = Some(l);
-            }
-        }
-    }
-    let saved = saved.expect("no pages kept after the edit");
+    let saved = said_all(&notes, &["\"saved_pages\"", "_s1\":"]).remove(0);
+    std::thread::sleep(Duration::from_secs(2));
     eprintln!("kept after the edit: {saved}");
     let _ = c.bye();
     drop(host);
@@ -9733,14 +9725,8 @@ fn a_reopen_sends_the_kept_pages_and_runs_no_fills() {
         "the edit after the second reopen",
     );
     // (and the save after it, for the third)
-    let deadline = Instant::now() + Duration::from_secs(600);
-    let mut saved = false;
-    while !saved && Instant::now() < deadline {
-        if let Ok(l) = notes.recv_timeout(Duration::from_millis(200)) {
-            saved = l.contains("\"saved_pages\"");
-        }
-    }
-    assert!(saved, "no pages kept after the second edit");
+    said_all(&notes, &["\"saved_pages\"", "_s1\":"]);
+    std::thread::sleep(Duration::from_secs(2));
     let _ = c.bye();
     drop(host);
     // a third reopen, the short document's fills on: the kept pages are
