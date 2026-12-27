@@ -677,7 +677,7 @@ final class EngineV3Session {
 
     /// What the preview says when the engine's program, which comes inside
     /// the app, is missing; `PreviewBlankState` gives it a download button.
-    static let missingHostMessage = "FlashTeX can't find its typesetting engine. Reinstalling FlashTeX brings it back."
+    static let missingHostMessage = "FlashTeX can\u{2019}t find its typesetting engine. Reinstalling FlashTeX brings it back."
 
     /// How to build that program: for the log, since only a developer's own
     /// build lacks it for want of being built.

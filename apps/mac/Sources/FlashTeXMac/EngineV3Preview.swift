@@ -1433,7 +1433,7 @@ final class EngineV3PagesView: NSView {
         addSubview(v)
         // After it has its superview: the label's place depends on it
         // (EngineV3PageView.layerShownFlipped).
-        v.setLabel(number: i + 1, dark: pageAppearance == .dark, contentsScale: backingScale)
+        v.setLabel(number: i + 1, dark: darkGround, contentsScale: backingScale)
         pageViews[i] = v
         return v
     }
@@ -1461,10 +1461,19 @@ final class EngineV3PagesView: NSView {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         for (i, v) in pageViews {
             v.layer?.backgroundColor = a.background
-            v.setLabel(number: i + 1, dark: a == .dark, contentsScale: backingScale)
+            v.setLabel(number: i + 1, dark: darkGround, contentsScale: backingScale)
         }
         CATransaction.commit()
         updateVisible()
+    }
+
+    /// What the page captions stand on (`PreviewV3Pane.ground`): dark in the
+    /// dark appearance as well, where the pages may be white.
+    private var darkGround: Bool { pageAppearance == .dark || effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        for (i, v) in pageViews { v.setLabel(number: i + 1, dark: darkGround, contentsScale: backingScale) }
     }
 
     /// Rasterises page `i` off-main and installs it; `compileID` marks a
