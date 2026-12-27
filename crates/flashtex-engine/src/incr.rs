@@ -711,9 +711,10 @@ struct Obs {
     /// before its pass is gone, `Session::reconverge_from`) nor converge
     /// before a file typed in meanwhile: it typeset every page up to there.
     sees_out: bool,
-    /// AUX-SHIFT: no test before this page: the pass has more than
-    /// `JOIN_LEFT` pages of work left there (`Obs::work_after`).
-    join_page: usize,
+    /// AUX-SHIFT: at its first chance to jump over changed `.aux` entries the
+    /// pass had too much left (`Obs::much_left`): it goes on live, and a new
+    /// key can give it up to its end.
+    stays_live: bool,
     /// The convergence keeps the old run's pages only up to this checkpoint
     /// of the old run, and the run goes on live from it (`after_run`): the
     /// last page checkpoint before the old run's first later barrier or
@@ -920,7 +921,7 @@ const SETTLE_PAGES: usize = 4;
 const FAR_PAGES: usize = 8;
 
 /// AUX-SHIFT: a pass jumps over changed `.aux` entries only with at most
-/// this many pages of work left (about 0.3 s, `Obs::work_after`), a jump
+/// this many pages of work left (`Obs::much_left`), a jump
 /// counted as `JOIN_COST` pages.
 const JOIN_LEFT: usize = 40;
 const JOIN_COST: usize = 5;
@@ -2030,19 +2031,15 @@ impl Obs {
                     match self.aux_barrier(g, old, &patch) {
                         Err(e) => Err(e),
                         Ok(touch) => {
-                            let long = match touch {
-                                Some(_) if !self.sees_out => self.work_after(g, old, &patch),
-                                _ => None,
-                            };
+                            if touch.is_some() && !self.sees_out && !self.stays_live {
+                                self.stays_live = self.much_left(g, old, &patch);
+                            }
                             let ok = match touch {
                                 None => Ok(()),
-                                Some(_) if long.is_some() => {
-                                    self.join_page = long.unwrap_or(0);
-                                    Err(format!(
-                                        "changed .aux entries: too much is left to typeset after \
-                                         this page, no test before page {}",
-                                        self.join_page
-                                    ))
+                                Some(_) if self.stays_live => {
+                                    Err("changed .aux entries: much is left to typeset, the pass \
+                                     stays live"
+                                        .to_string())
                                 }
                                 Some(k) => {
                                     let lines =
@@ -2647,39 +2644,27 @@ impl Obs {
         m
     }
 
-    /// AUX-SHIFT: whether a pass that jumps at checkpoint `old` still has more
-    /// than `JOIN_LEFT` pages to typeset (the stretches of the old run that
-    /// read one of `patch`'s names, `JOIN_COST` for each); the page from
-    /// which it has not. Until it jumps, a pass is given up for a key typed
-    /// further on, and nothing is lost; from then on the key waits.
-    fn work_after(
-        &self,
-        g: &Globals,
-        old: CheckpointId,
-        patch: &crate::readset::Patch,
-    ) -> Option<usize> {
+    /// AUX-SHIFT: whether a pass that jumps at checkpoint `old` would still have
+    /// more than `JOIN_LEFT` pages to typeset: the stretches of the old run
+    /// that read one of `patch`'s names, `JOIN_COST` for each. Until it jumps,
+    /// a pass is given up for a new key; from then on the key waits.
+    fn much_left(&self, g: &Globals, old: CheckpointId, patch: &crate::readset::Patch) -> bool {
         let new = aux_values(patch);
-        let page_of: HashMap<CheckpointId, usize> = self
-            .old_pages
-            .iter()
-            .enumerate()
-            .filter_map(|(k, p)| Some((p.ckpt?, self.base + k + 1)))
-            .collect();
+        let pages: std::collections::HashSet<CheckpointId> =
+            self.old_pages.iter().filter_map(|p| p.ckpt).collect();
         let recs = g.pending_lines();
-        let (mut left, mut within, mut page) = (0, false, usize::MAX);
+        let (mut left, mut within) = (0, false);
         for (id, r) in recs.iter().rev().take_while(|(id, _)| *id != old) {
             let reads = crate::auxread::reads(r, &new);
-            let shipped = page_of.get(id).copied();
             if reads {
-                left += usize::from(shipped.is_some()) + if within { 0 } else { JOIN_COST };
+                left += usize::from(pages.contains(id)) + if within { 0 } else { JOIN_COST };
             }
             within = reads;
             if left > join_left() {
-                return Some(page);
+                return true;
             }
-            page = shipped.unwrap_or(page);
         }
-        None
+        false
     }
 
     /// AUX-SHIFT: the place in the old run's checkpoint order of the first
@@ -5585,7 +5570,7 @@ impl Observer for Obs {
         // (an object stream's difference stays until the stream is written)
         let due = match self.os_wait {
             Some(c) => g.pdf_os_cntr != c || os_stream_done(g),
-            None => j >= self.next_test.max(self.join_page),
+            None => j >= self.next_test,
         };
         // (before the edit every test fails, the old run having the edited
         // text still to read; counted as misses, those of a long way to it
@@ -5655,10 +5640,7 @@ impl Observer for Obs {
                 }
                 // Back off after three misses (an edit that reflows the
                 // rest never converges): test at 1, 2, 4, ... pages on.
-                // (put off to `join_page`: they count from there)
-                if j < self.join_page {
-                    self.fails = 0;
-                } else if self.os_wait.is_none() {
+                if self.os_wait.is_none() {
                     self.fails += 1;
                     self.next_test = j + if self.fails < 3 {
                         1
@@ -11303,7 +11285,7 @@ impl Session {
             recon_dirty: vec![],
             recon_inner: false,
             sees_out: false,
-            join_page: 0,
+            stays_live: false,
             rerun_from: None,
             dormant: None,
             dormant_off: false,

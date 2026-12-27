@@ -114,10 +114,10 @@ checkpoint and shares it between the checkpoints that held the same ones.
 **When.** From the first jump on, the document before the pass is gone, and the pass cannot be given
 up any more. Stopped by a key typed further on, it could not converge before the file typed in
 either, and typeset every page up to there first (*Infinite Descent*, 170 pages further on: 1.6 to
-2 s). So a pass jumps only when little is left: the stretches of the old run that read a changed
-name have at most 40 pages together, each stretch counted as 5 more (`Obs::work_after`). From then
-on newer work waits for its end, about 0.3 s (`Obs::sees_out`). Until then it typesets live, and a
-key gives it up as it does a pass without this rule. `FLASHTEX_AUX_JOIN_LEFT` sets another limit.
+2 s). So a pass decides at its first chance to jump. If the stretches of the old run that read a
+changed name have at most 40 pages together, each stretch counted as 5 more (`Obs::much_left`), it
+jumps, and newer work waits for its end (`Obs::sees_out`). If not, it stays live to its end, and a
+new key gives it up at any point, as without this rule. `FLASHTEX_AUX_JOIN_LEFT` sets another limit.
 
 ## 6. Native writers
 
@@ -149,8 +149,7 @@ The plain edits in between are one pass of fewer than 12 pages.
   the page that was added, after the catch-up and after the undo's: fewer than 10 pages each.
 - `a_key_during_the_catch_up_equals_scratch_runs`: the second pass stopped at every point
   before its first jump, then a key or the undo; not stopped after it.
-- `a_second_pass_with_much_left_does_not_jump_yet`: 11 stretches that read a label that moves; the
-  first jump comes after page 30.
+- `a_second_pass_with_much_left_stays_live`: 11 stretches that read a label that moves; no jump.
 - `every_read_of_a_changed_aux_entry_is_seen`: 27 ways to read an entry whose value goes from 99
   to 100, each a barrier.
 - `packages_that_read_the_aux_equal_scratch_runs`: `\include`, lastpage, varioref, hyperref,

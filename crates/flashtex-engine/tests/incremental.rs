@@ -13647,12 +13647,12 @@ fn the_first_key_after_a_catch_up_typesets_a_few_pages() {
     }
 }
 
-/// AUX-SHIFT: a second pass with much left to typeset does not jump yet: it
-/// could no longer be given up for a key typed further on, which waited for
-/// every page up to there (`Obs::work_after`). Every sixth page from 10 to 70
-/// refers to a label that moves; the pass may jump for the last few.
+/// AUX-SHIFT: a second pass with much left to typeset stays live to its end:
+/// once it jumped, it could no longer be given up for a new key, which waited
+/// for every page up to its own (`Obs::much_left`). Every sixth page from 10
+/// to 70 refers to a label that moves.
 #[test]
-fn a_second_pass_with_much_left_does_not_jump_yet() {
+fn a_second_pass_with_much_left_stays_live() {
     let Some(e) = env() else {
         common::no_texlive();
         return;
@@ -13681,11 +13681,7 @@ fn a_second_pass_with_much_left_does_not_jump_yet() {
     }
     for (edit, what) in [(true, "a page added"), (false, "taken out")] {
         let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(edit))], what);
-        let from = reconverged(&r).first().map(|&(from, _)| from);
-        assert!(
-            from.is_some_and(|n| n > 30),
-            "{what}: went on live from {from:?} first: {r}"
-        );
+        assert!(reconverged(&r).is_empty(), "{what}: it jumped: {r}");
     }
 }
 
