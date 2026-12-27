@@ -12,7 +12,7 @@
    "source": {"book": "infdesc-x2"},
    "pages": 1152,
    "sites": {
-    "typed-variables": {"edit": "book/probability-theory/discrete-random-variables.tex", "line": 537, "page": 449, "kinds": ["stop"], "known_strays": 1},
+    "typed-variables": {"edit": "book/probability-theory/discrete-random-variables.tex", "line": 537, "page": 449, "kinds": ["stop"]},
     "typed-functions": {"edit": "book/functions/functions.tex", "line": 317, "page": 135, "kinds": ["words"]},
     "x1-early": {"edit": "book/logical-structure/propositional-logic.tex", "page": 60},
     "x1-middle": {"edit": "book/number-theory/modular-arithmetic.tex", "page": 275},
