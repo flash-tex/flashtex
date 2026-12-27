@@ -1273,7 +1273,7 @@ mod tests {
                 assert!(!built.dl.unsupported.is_empty());
                 continue;
             }
-            assert!(matches!(&doc.named[&b"sh"[..]], Named::Stream(_, d) if d == b"00ff"));
+            assert!(matches!(&doc.named[&b"sh"[..]], super::Named::Stream(_, d) if d == b"00ff"));
             assert_eq!(built.dl.unsupported, Vec::<String>::new());
             let p = built.dl.items.iter().find_map(|i| match i {
                 Item::FillPattern(p) => Some(p),
