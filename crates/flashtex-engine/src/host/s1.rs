@@ -1712,6 +1712,30 @@ impl File {
         for &(c, d) in chunks {
             g.arena.write_through(c as usize * CHUNK_BYTES, d);
         }
+        // (an entry that is blank here: no chunk holds it, and the space has
+        // the one S₀, or the rung loaded before, has there. Left, a run from
+        // S₀ never compared the same with this rung: a node the preamble
+        // made, its location used again since)
+        let side = region(g, "dl_side");
+        let mut stale: Vec<usize> = vec![];
+        let mut at = self.side.iter().map(|&(off, _)| off as usize).peekable();
+        for c in side.start / CHUNK_BYTES..side.end.div_ceil(CHUNK_BYTES) {
+            if !g.arena.touched(c) {
+                continue;
+            }
+            for (k, &w) in g.arena.chunk(c).iter().enumerate() {
+                let off = c * CHUNK_BYTES + k * 8;
+                if w != 0 && side.contains(&off) {
+                    while at.next_if(|&o| o < off).is_some() {}
+                    if at.peek() != Some(&off) {
+                        stale.push(off);
+                    }
+                }
+            }
+        }
+        for off in stale {
+            g.arena.write_through(off, &[0; 8]);
+        }
         for &(off, p) in &self.side {
             let (name, line, col) = self
                 .places

@@ -3202,3 +3202,19 @@ and one whose trace names a macro defined in the project (its place may move).
 
 Tests: `a_table_whose_cells_assign_a_million_times_is_replayed` (tests/boxmemo.rs),
 `a_table_put_back_prints_its_box_reports_again` (tests/host_incremental.rs).
+
+## 33. A macro's picture has the place of its call (2026-12-27)
+
+A span whose F is a token list (§19.10: a macro's body, as `\end{exercise}`'s) reads no file, so on the
+normal path every node it makes has one place: where the file was read up to at the call. Its key held
+the line but not the file or the column, and its entry kept the places of the recording. On Infinite
+Descent two exercises that end on line 477 of two chapters shared an entry, and a click in the second
+went to the first; and text typed before a macro's picture on its line left the picture's column behind.
+The pages looked right.
+
+An entry of such a span now keeps `SidePos::Here` for a node at the call's place (`SpanRec::here`), and
+its replay gives the node the place of the call going on. The contents of a foreign box it copies are
+keyed the same way: a box made at the place of the call then must be made there now. A span that reads
+its file has the file and the column in its key, and keeps its places as they are.
+
+Test: `a_macros_picture_put_back_has_the_place_of_its_call` (tests/host_incremental.rs).

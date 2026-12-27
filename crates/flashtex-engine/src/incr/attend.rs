@@ -126,8 +126,17 @@ impl Session {
             }
             Err(why) => return Ok(Attended::No(why)),
         };
-        let done = self.attend_run(place, r, to, t0, &stop, its_key)?;
-        let Attended::Prepared { from, .. } = done else {
+        let mut done = self.attend_run(place, r, to, t0, &stop, its_key.clone())?;
+        // After a reopen, from S₀ up to the first stored rung: a key can now
+        // start nearer, from a checkpoint this run took.
+        if self.before_rungs(r) && matches!(done, Attended::Prepared { .. }) {
+            if let Ok(Some((r, to))) = self.attend_span(place) {
+                if !stop() && !self.before_rungs(r) {
+                    done = self.attend_run(place, r, to, t0, &stop, its_key)?;
+                }
+            }
+        }
+        let Attended::Prepared { from, to } = done else {
             return Ok(done);
         };
         // The caret's line was read on the last page: its paragraph may be on
@@ -146,6 +155,12 @@ impl Session {
             }
         }
         Ok(done)
+    }
+
+    /// Whether `r` is S₀ after a reopen, where a key's own run keeps nothing
+    /// of the stored one (`compile_pass_once`) and typesets every page.
+    fn before_rungs(&self, r: CheckpointId) -> bool {
+        self.s1_open.is_some() && self.s0.as_ref().is_some_and(|s| s.id == r)
     }
 
     /// `attend_for`'s run from the checkpoint `r` up to page `to`.
@@ -206,6 +221,8 @@ impl Session {
                 o.saved.set(done());
             }
         };
+        // (a key would run these pages itself, and all the others)
+        let first = self.before_rungs(r);
         let ran_on = std::rc::Rc::new(std::cell::Cell::new(false));
         let (s1, over) = (stop.clone(), ran_on.clone());
         let stops = move |pages: usize| {
@@ -213,7 +230,7 @@ impl Session {
                 over.set(true);
                 return true;
             }
-            let worth = || waits.unwrap_or_else(|| on.worth(done(), pages, to - from));
+            let worth = || first || waits.unwrap_or_else(|| on.worth(done(), pages, to - from));
             s1() && !(its_key() && pages <= to - from && worth())
         };
         self.attend_read_last = false;
@@ -353,11 +370,6 @@ impl Session {
         };
         if self.attended == Some(r) {
             return Ok(None);
-        }
-        // (before the first stored rung, where a key runs from S₀ too and
-        // keeps nothing of the old run: `compile_pass_once`)
-        if self.s1_open.is_some() && self.s0.as_ref().is_some_and(|s| s.id == r) {
-            return Err("nothing is stored before the page".into());
         }
         let counts: HashMap<CheckpointId, usize> = self
             .pages
