@@ -590,7 +590,8 @@ token list`, `assign_int` & co. naming a register, and `do_register_command`.
 
 A register the call first **assigned globally** is not an input when it is read later.
 - A *local* assignment is undone when its group ends, so a later read sees the old value. That old
-  value is keyed when the assignment is made.
+  value was keyed when the assignment was made; since 2026-12-26 it is kept aside, and keyed only
+  by such a read (§17).
 - Control sequences follow the same rule. The old meaning that a global assignment overwrites is
   not an input, because the replay's own `geq_define` handles whatever is there, as the normal path
   did.
@@ -1233,8 +1234,17 @@ access.
    macro whose token list landed at a freed address is one way, and an assignment of the same
    word is another. That keys more than it must, which costs a hit and never makes one wrong.
 
-Registers keep §10.1's rule. They are never read as tokens, and the debug run found no register
-in the misses.
+**Registers** (lane INF-PAGE, 2026-12-26). They kept §10.1's rule at first, since the debug run found
+no register in the misses. *Infinite Descent* has one: framed.sty puts the space left on the page in
+`\dimen@` and then measures the frame, whose colours use `\dimen@` as scratch space in a group
+(color's `\c@lor@arg`). Its old value was keyed there, so when the edited paragraph got a line more,
+every frame below it on the page missed. Now a local assignment to a register that nothing read yet
+keeps the old value aside (`Rec::reg_pre`), and a later read keys it only if it finds that value
+again. The argument is the one above for assignments and for reads after them. The comparison is of
+the value (a number, a glue specification's fields, a list's tokens), not of an address, so it too
+can only key more than it must. After a global assignment, or one at the call's own level, reads
+find the call's own value, as before. Tests: `a_register_a_group_assigns_first_is_not_keyed`,
+`a_register_value_an_endgroup_brings_back_is_keyed`.
 
 **Tokens read in place.** changes/throughput.ch's token loops read without `get_next`:
 - [4] `pass_text`;
