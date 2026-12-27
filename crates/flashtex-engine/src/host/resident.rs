@@ -1435,6 +1435,7 @@ impl Engine {
         // directory, which the run writes at every compile, is stat'ed at
         // every check, unless it is the document's directory: `fswatch`)
         let out = job.root.join(&job.out_dir);
+        super::damaged::remove_damaged(&job.root, &job.out_dir, &job.jobname);
         let out_c = std::fs::canonicalize(&out).ok();
         if out_c.is_none() || out_c != std::fs::canonicalize(&job.root).ok() {
             crate::fswatch::exclude(&out.to_string_lossy());
