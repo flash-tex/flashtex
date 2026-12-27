@@ -92,7 +92,8 @@ pub struct Key {
     pub prefixes: Vec<(String, u64, [u64; 2], StatSig)>,
     /// Every lookup: name, format, `find_ex`'s flag, what it found.
     pub lookups: Vec<(String, u8, Option<bool>, Option<String>)>,
-    /// External effects before S₀ (none, or S₀ is not used).
+    /// External effects before S₀ (none, or S₀ is not used), but for those
+    /// `system::barriers_before` leaves out.
     pub barriers: Vec<String>,
     /// Files the run wrote and closed before S₀, with their contents then:
     /// a restore writes them again (a later part of the old run may have
@@ -1227,12 +1228,7 @@ pub fn make_key_from(
             // executed when it took S₀), not by the journal, which notes a
             // barrier only while a read log is active; named from the
             // effects list where it still holds them.
-            barriers: {
-                let fx = system::external_effects();
-                (0..rec.effects_len)
-                    .map(|i| fx.get(i).map_or("external", |e| e.kind).to_string())
-                    .collect()
-            },
+            barriers: system::barriers_before(rec.effects_len),
             written,
             dirs,
         })
@@ -1764,6 +1760,10 @@ pub fn read_s0_keeping(
             return Err("S0 was saved by another engine build".into());
         }
         let rec = ExtRecord::dec(&mut r)?;
+        if rec.effects_len > 0 {
+            // (what they were is this process's to know, not the file's)
+            return Err("S0 was saved after an external command".into());
+        }
         let outputs = Vec::<(String, Vec<u8>)>::dec(&mut r)?;
         let terminal = Vec::<u8>::dec(&mut r)?;
         let notes = Vec::<crate::diag::Note>::dec(&mut r)?;

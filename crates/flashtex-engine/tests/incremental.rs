@@ -892,6 +892,55 @@ fn a_recoverable_error_mid_document_converges() {
     step(&mut h, &[], "the later one taken out", "0");
 }
 
+/// A long proof made in one box, as a shaded one is: `build_page` does not
+/// run in it, so the segment checkpoints it takes lie before the box. The
+/// first key late in it leaves a checkpoint before the edited line
+/// (`Layer::before_edited`), where the next one restarts; both compiles
+/// equal scratch runs.
+#[test]
+fn a_key_late_in_a_box_restarts_before_its_line() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("late-in-box");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str| -> String {
+        let text = |r: std::ops::Range<usize>, late: usize, word: &str| -> String {
+            r.map(|i| para(i, if i == late { word } else { "alpha" }))
+                .collect()
+        };
+        // (split over the pages after it, as `framed` does)
+        format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\n{}\\setbox0=\\vbox{{\n{}}}\n\
+             \\unvbox0\n{}\\end{{document}}\n",
+            text(0..20, 999, ""),
+            text(20..320, 310, word),
+            text(320..340, 999, ""),
+        )
+    };
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("alpha"))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    let first = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("alphab"))], "a key");
+    let next = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("alphabe"))],
+        "the next",
+    );
+    let gap = |r: &str| field(r, "restart_gap").parse::<usize>().unwrap();
+    let line = para(310, "alpha").len();
+    assert!(gap(&first) > 20 * line, "{first}");
+    assert!(gap(&next) <= 3 * line, "{next}");
+}
+
 /// The help lines an error leaves behind (tex.web §79: `help_line[k]` is
 /// read only for `k < help_ptr`, and `error` counts `help_ptr` down to 0)
 /// are no state once the error is over. The string pools differ after the
