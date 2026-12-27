@@ -45,7 +45,7 @@ enum PrintController {
 
     /// Tooltip for File > Print…; names why the item is disabled.
     static func documentHelp(_ model: ShellModel) -> String {
-        model.engineV3.exportRefusal().map { "Nothing to print: " + $0 } ?? "Print the PDF pdflatex would write (⌘P); same bytes as Export PDF…"
+        model.engineV3.exportRefusal().map { "Nothing to print: " + $0 } ?? "Print the PDF that Export PDF… writes (⌘P)"
     }
 
     /// Menu enablement for File > Print Source… (the function the File menu calls).

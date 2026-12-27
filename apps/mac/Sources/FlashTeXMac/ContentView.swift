@@ -441,19 +441,25 @@ struct PreviewHUD: View {
         // engine session: the old header re-evaluated on every keystroke
         // and reply (FT-071 main-thread sample).
         let chrome = model.chrome
+        let pageCount = model.previewPageCount
         let pinned = chrome.compiling || chrome.loadError != nil
-        let visible = hovering || pinned || activityVisible
+        // Nothing to say (no pages yet, the engine stopped): no empty box.
+        let hasContent = pinned || pageCount > 0 || (chrome.staleText != nil && !chrome.staleHighlighted)
+        let visible = hasContent && (hovering || pinned || activityVisible)
         HStack(spacing: DS.Space.m) {
-            // Fixed-size slot: the compile indicator never reflows the chip.
-            Color.clear.frame(width: DS.Size.inlineStatusSlot, height: DS.Size.inlineStatusSlot)
-                .overlay { if chrome.compiling { ProgressView().controlSize(.mini).accessibilityLabel("Compiling") } }
-            if let stale = chrome.staleText, !chrome.staleHighlighted { // the engine's state line: "2 stale pages" (ShellChrome)
+            // First in a box held by its right edge: the page number beside
+            // it stays where it is when the spinner comes and goes.
+            if chrome.compiling {
+                ProgressView().controlSize(.mini)
+                    .frame(width: DS.Size.inlineStatusSlot, height: DS.Size.inlineStatusSlot)
+                    .accessibilityLabel("Compiling")
+            }
+            if let stale = chrome.staleText, !chrome.staleHighlighted { // the engine's state line: "2 pages out of date" (ShellChrome)
                 Text(stale).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
             }
             if let err = chrome.loadError {
                 Text(err).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityError).lineLimit(1).help(err)
             }
-            let pageCount = model.previewPageCount
             if let readout = Self.pageReadout(page: model.previewVisiblePage, of: pageCount) {
                 Text(readout)
                     .font(DS.Fonts.monoSecondary).foregroundStyle(DS.Colors.textSecondary)
@@ -471,7 +477,6 @@ struct PreviewHUD: View {
         .allowsHitTesting(visible)
         .animation(DS.Motion.quick, value: visible)
         .accessibilityHidden(!visible)
-        .help(Self.help(chrome: chrome))
         // The linger timer is a real pending Task for as long as it runs;
         // under XCTest that outlives the surface being captured and makes
         // both this shot and the next one depend on when it fires, so
@@ -491,12 +496,6 @@ struct PreviewHUD: View {
     static let lingerSuppressed = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         || ProcessInfo.processInfo.environment["XCTestSessionIdentifier"] != nil
 
-    /// The HUD's tooltip: the engine's route help (`ShellChrome.routeHelp`,
-    /// gap C21), or that the engine session is off.
-    static func help(chrome: ShellChrome) -> String {
-        chrome.route == .engineV3 ? "Engine v3 preview — " + chrome.routeHelp : "Preview — the engine is not running"
-    }
-
     /// The "N / M" page readout (page clamped to the count), nil with no pages.
     static func pageReadout(page: Int, of total: Int) -> String? {
         total > 0 ? "\(min(page, total)) / \(total)" : nil
@@ -515,9 +514,9 @@ private struct NarrowBackButton: View {
                 .font(DS.Fonts.toolbarIcon)
                 .foregroundStyle(DS.Colors.textSecondary)
                 .frame(width: DS.Size.toolbarButton, height: DS.Size.toolbarButton)
+                .background(hovering ? DS.Colors.hover : .clear, in: RoundedRectangle(cornerRadius: DS.Radius.tab))
                 .background(DS.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: DS.Radius.tab))
                 .overlay(RoundedRectangle(cornerRadius: DS.Radius.tab).strokeBorder(DS.Colors.componentBorder, lineWidth: DS.Size.hairline))
-                .background(hovering ? DS.Colors.hover : .clear)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
