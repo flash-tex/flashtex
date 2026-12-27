@@ -1095,7 +1095,8 @@ public enum DL3Renderer {
     /// when this is a form it draws.
     static func drawStream(_ prepared: DL3PreparedPage, forms: [UInt32: DL3PreparedPage], in ctx: CGContext, depth: Int,
                            appearance: DL3Appearance = .light, tile: Tile? = nil, cull: [CGRect] = [], inherited: GState? = nil,
-                           pageSize: CGSize? = nil, alphas: (fill: CGFloat, stroke: CGFloat) = (1, 1), surfaces: DarkSurfaces? = nil) {
+                           pageSize: CGSize? = nil, alphas: (fill: CGFloat, stroke: CGFloat) = (1, 1), surfaces: DarkSurfaces? = nil,
+                           patternBase: CGAffineTransform? = nil) {
         let page = prepared.page
         let pageSize = pageSize ?? CGSize(width: page.box[2] - page.box[0], height: page.box[3] - page.box[1])
         let H = page.box[3]
@@ -1140,9 +1141,10 @@ public enum DL3Renderer {
         // (§11.4); a FORM starts from it too, whatever pen draws it (one
         // that inherits its mode is told its pen as a stroking one would).
         setPen(DL3Stroke(width: 1, cap: 0, join: 0, miter: 10, dash: [], phase: 0), in: ctx)
-        // The stream's default space (a page's, or a form's where it is
-        // drawn): a pattern's space (§4.11).
-        let base = ctx.ctm
+        // A pattern's space (§4.11): the stream's default space, a page's or
+        // a form's where it is drawn; for a transparency group, that of the
+        // stream that draws it, as Core Graphics has it.
+        let base = patternBase ?? ctx.ctm
         for item in page.items {
             switch item {
             case .glyph(let f, let code, let x, let y, _):
@@ -1396,7 +1398,8 @@ public enum DL3Renderer {
                 var formState = gs
                 formState.imagePen = nil
                 drawStream(form, forms: forms, in: ctx, depth: depth + 1, appearance: appearance,
-                           inherited: form.page.inherits ? formState : nil, pageSize: pageSize, alphas: alphas, surfaces: surfaces)
+                           inherited: form.page.inherits ? formState : nil, pageSize: pageSize, alphas: alphas, surfaces: surfaces,
+                           patternBase: group ? base : nil)
                 if group { ctx.endTransparencyLayer() }
                 ctx.restoreGState()
                 lastFont = nil
