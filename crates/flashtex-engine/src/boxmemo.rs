@@ -1498,6 +1498,8 @@ struct SpanEntry {
     files: Option<Vec<DataFile>>,
     /// [`Rec::unopened`].
     unopened: u16,
+    /// What it wrote to each output stream with a file open.
+    wrote: Vec<(usize, Vec<u8>)>,
 }
 
 /// What a span printed on the terminal and in the log (§32): the reports of
@@ -1747,6 +1749,9 @@ struct Rec {
     /// (stream 17, `\write-1`) the log alone, and is what the call printed
     /// (`Said`, §32).
     unopened: u16,
+    /// The streams it wrote to with `\immediate\write` whose files were
+    /// open, and how long each file was before.
+    wrote: Vec<(usize, u64)>,
     /// The call packed a box (`hpack`, `vpackage`), so it set `last_badness`.
     packed: bool,
     /// A call was replayed inside the recording ([`Entry::nested`]); the
@@ -5636,6 +5641,7 @@ impl Globals {
                     })
                     && (e.span.as_ref()).is_none_or(|s| {
                         (0..16).all(|j| s.unopened >> j & 1 == 0 || !self.write_open[j])
+                            && s.wrote.iter().all(|w| self.write_open[w.0])
                     })
                     && (e.span.as_ref().and_then(|s| s.files.as_ref())).is_none_or(|fs| {
                         let now = files_now.as_deref();
@@ -6059,6 +6065,7 @@ impl Globals {
             strs: vec![],
             files: None,
             unopened: 0,
+            wrote: vec![],
             packed: false,
             nested: false,
             nest_room: Room::default(),
@@ -6256,6 +6263,7 @@ impl Globals {
                             toks: None,
                             files: None,
                             unopened: 0,
+                            wrote: vec![],
                             params: vec![],
                             ended: false,
                             said: None,
@@ -8565,6 +8573,14 @@ impl Globals {
             },
             None => (None, vec![]),
         };
+        let mut wrote = vec![];
+        for &(j, from) in &rec.wrote {
+            let f = &mut self.write_file[j];
+            match f.output_len().and_then(|to| f.written(from, to)) {
+                Some(b) => wrote.push((j, b)),
+                None => return self.bm_abort_taken(rec, "Write"),
+            }
+        }
         let span = rec.span.as_ref().map(|s| {
             Box::new(SpanEntry {
                 block: block_out,
@@ -8580,6 +8596,7 @@ impl Globals {
                 said: said.clone(),
                 files: rec.files.clone(),
                 unopened: rec.unopened,
+                wrote: wrote.clone(),
             })
         });
         if let Some(i) = rec.verify {
@@ -8859,6 +8876,7 @@ impl Globals {
                     .sum::<usize>()
                 + 8 * s.lines.len()
                 + s.said.as_ref().map_or(0, |t| t.bytes())
+                + s.wrote.iter().map(|w| 32 + w.1.len()).sum::<usize>()
                 + s.block
                     .as_ref()
                     .map_or(0, |b| std::mem::size_of_val(&b.items[..]) + 256)
@@ -9263,6 +9281,9 @@ impl Globals {
                     }
                     if (&a.files, a.unopened) != (&b.files, b.unopened) {
                         diffs.push("the streams the span used differ".to_string());
+                    }
+                    if a.wrote != b.wrote {
+                        diffs.push("what the span wrote to files differs".to_string());
                     }
                     if a.said != b.said {
                         diffs.push("what the span printed differs".to_string());
@@ -10620,13 +10641,27 @@ impl Globals {
         }
     }
 
-    /// `write_out` writes to stream `j` during a recording: it may print,
-    /// not write to a file or run a command.
+    /// `write_out` writes to stream `j` during a recording, or a replay
+    /// inside one does. It runs no command (18).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_write(&mut self, j: i32) {
-        if j == 18 || self.write_open[j as usize] {
+        if j == 18 {
             self.bm_abort("Command");
+        } else if self.write_open[j as usize] {
+            // (a macro's own recording keeps no text)
+            let j = j as usize;
+            let known = self.bm_with_rec(|r| {
+                let known = r.wrote.iter().any(|w| w.0 == j);
+                r.span.is_some().then_some(known)
+            });
+            match (known.flatten(), self.write_file[j].output_len()) {
+                (Some(true), _) => {}
+                (Some(false), Some(n)) => {
+                    self.bm_with_rec(|r| r.wrote.push((j, n)));
+                }
+                _ => self.bm_abort("Write"),
+            }
         } else if j < 16 {
             self.bm_with_rec(|r| r.unopened |= 1 << j);
         }
@@ -10715,16 +10750,27 @@ impl Globals {
         Some(now)
     }
 
-    /// Entry `i` of `cs` is replayed: print what it printed.
+    /// Entry `i` of `cs` is replayed: write what it wrote to files, and
+    /// print what it printed.
     fn bm_say(&mut self, cs: i32, i: usize) {
-        let said = ST.with(|s| {
+        let (said, wrote) = ST.with(|s| {
             let s = &mut *s.borrow_mut();
-            let span = s.store.get(&cs)?.get(i)?.span.as_ref()?;
+            let Some(span) = s.store.get(&cs).and_then(|v| v.get(i)?.span.as_ref()) else {
+                return Default::default();
+            };
             if let Some(r) = &mut s.rec {
                 r.unopened |= span.unopened;
             }
-            span.said.clone()
+            (span.said.clone(), span.wrote.clone())
         });
+        for (j, text) in wrote {
+            if self.bm_rec_on {
+                self.flashtex_bm_write(j as i32);
+            }
+            for b in text {
+                crate::system::wr_char(&mut self.write_file[j], b);
+            }
+        }
         let Some(t) = said else { return };
         let from = crate::system::terminal_len();
         for &b in &t.log {

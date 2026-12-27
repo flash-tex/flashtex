@@ -1547,6 +1547,24 @@ fn a_picture_that_reads_a_data_file_is_keyed_by_what_it_holds() {
     assert_eq!(stat(&s, "hits"), 0, "{s}");
 }
 
+#[test]
+fn what_a_picture_writes_to_an_open_file_is_written_again() {
+    // (pgfplots' `legend to name` writes to the `.aux`)
+    let pic = "\\begin{pic}\\immediate\\write4{\\string\\kern\\the\\count9 pt\\X}\n\
+               \\vrule width3pt\n\\immediate\\write4{\\string\\kern4pt}\n\\end{pic}\n";
+    let text = [
+        SPAN_PRELUDE,
+        "\\def\\X{ }\\count9=2 \\immediate\\openout4=w.dat\n",
+        "\\one\\immediate\\write4{\\string\\kern1pt}\\one\\one\\count9=3 \\one\\one\n",
+        "\\immediate\\openout4=v.dat \\one\\immediate\\closeout4 \\one\n",
+        "\\input w.dat \\input v.dat \\par\\showlists\\stop\n",
+    ]
+    .concat();
+    let s = check_files("span-writes", &[("p.tex", pic), ("t.tex", &text)], "pic");
+    // drawn for each number, and where the stream has no file
+    assert_eq!(stat(&s, "hits"), 4, "{s}");
+}
+
 /// The calls below define `\reserved@a` before they read it, as LaTeX's
 /// `\@ifnextchar` and expl3's `\tl_set:Nn` do; between the calls the
 /// document gives it other meanings (BOX-MEMO.md §17).
