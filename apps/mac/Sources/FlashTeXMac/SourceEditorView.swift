@@ -381,6 +381,7 @@ struct SourceEditorView: NSViewRepresentable {
         }
         if let selection, selection.token != co.appliedToken {
             co.appliedToken = selection.token
+            editorLink?.appliedSelection = selection.token
             co.applySelection(selection, to: tv)
         }
     }
@@ -1062,8 +1063,9 @@ struct SourceEditorView: NSViewRepresentable {
             lastKnownText = parent.text
             // A recreated view must not replay the last navigation (that would
             // move the caret back to an old target); a pending edit is applied
-            // because the model is still waiting for `onEditApplied`.
-            appliedToken = parent.selection?.token ?? 0
+            // because the model is still waiting for `onEditApplied`, and so is
+            // a place asked for before any editor existed (`EditorLink`).
+            appliedToken = parent.editorLink?.appliedSelection ?? parent.selection?.token ?? 0
             super.init()
             announce = { [weak self] message in self?.post(message) }
         }
