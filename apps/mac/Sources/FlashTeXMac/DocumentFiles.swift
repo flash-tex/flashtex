@@ -1415,8 +1415,8 @@ extension ShellModel {
     /// With other project documents open it is refused when the destination is
     /// one of their files (the entry text would replace that member on disk) or
     /// lies in another directory (the project root, which the open members'
-    /// paths resolve against, would move out from under them). The entry keeps
-    /// its tab path, as for any Save As.
+    /// paths resolve against, would move out from under them). The entry's
+    /// tab takes the new file's name (`retargetEntry`).
     @discardableResult
     func saveTexAs(to url: URL) -> Bool {
         let members = documents.map(\.path).filter { $0 != project.entryPath }
@@ -1951,6 +1951,29 @@ extension ShellModel {
         }
     }
 
+    /// After Save As, `flashtex.toml` and the chapters' `% !TEX root` lines may
+    /// still name the old main file. It still exists, so they are left alone
+    /// and the save's note says so. The chapters are read off the main thread.
+    private func noteFilesNaming(_ old: URL, afterSavingAs url: URL) {
+        let inputs = project.closureInputs(), manifest = self.manifest.currentSnapshot
+        guard let root = inputs.root else { return }
+        let main = old.standardizedFileURL.path
+        let settings = manifest?.manifest.project.entry.map {
+            (manifest?.manifestDir.map { URL(fileURLWithPath: $0) } ?? root).appendingPathComponent($0).standardizedFileURL.path == main
+        } ?? false
+        Task { [weak self] in
+            let chapters = await Task.detached {
+                ProjectDocuments.closureTexts(inputs).filter {
+                    $0.path != inputs.entryPath && ExternalOpen.texRoot($0.text, of: root.appendingPathComponent($0.path))?.path == main
+                }.count
+            }.value
+            let who = [chapters > 0 ? "\(chapters) chapter\(chapters == 1 ? "" : "s")" : nil, settings ? "flashtex.toml" : nil].compactMap { $0 }
+            guard let self, !who.isEmpty, documentURL == url, let saved = lastSaveConfirmation, saved.url == url, captureNote == saved.note else { return }
+            let one = chapters + (settings ? 1 : 0) == 1
+            noteSaveConfirmation("\(saved.note). \(who.joined(separator: " and ")) still use\(one ? "s" : "") \(old.lastPathComponent) as \(one ? "its" : "their") main file.", for: url)
+        }
+    }
+
     /// What a save of the entry's `text` to `url` did (`write`, the background autosave).
     private func applyEntrySave(_ result: DocumentFilesState.SaveResult, url: URL, text: String, recreated: Bool) -> Bool {
         switch result {
@@ -1958,11 +1981,18 @@ extension ShellModel {
             let before = documentURL
             // Save As / a first save: no engine open of the new path before
             // its manifest is read (cleared by engineDocumentSaved).
-            if before?.standardizedFileURL != url.standardizedFileURL { engineChoicePending = true }
+            if before?.standardizedFileURL != url.standardizedFileURL {
+                engineChoicePending = true
+                // The entry is named by its file, as when it is opened. Left at
+                // the old name, that name's own file (and its unsaved snapshot)
+                // passed for this document.
+                project.retargetEntry(to: url.lastPathComponent)
+            }
             documentURL = url
             engineDocumentSaved(from: before) // EngineChoice.swift: Save As / first save reads the new project's manifest, records the file
             savedText = text
             noteSaveConfirmation("Saved \(url.lastPathComponent)" + (recreated ? " (recreated; it had been deleted on disk)" : ""), for: url)
+            if let before, before.standardizedFileURL != url.standardizedFileURL { noteFilesNaming(before, afterSavingAs: url) }
             bridgeSourceSaved(url: url, text: text)
             snapshotSaved(url: url, text: text)
             watchOpenDocument() // Save As moves the watch; a replaced inode is re-opened

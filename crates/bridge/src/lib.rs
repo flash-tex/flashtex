@@ -496,6 +496,14 @@ pub struct CaptureRecord {
     pub rejected: bool,
     #[serde(default)]
     pub destination_binding: Option<AnchorBinding>,
+    /// True once the capture was converted or prepared at a caret anchor,
+    /// which may be in another file by then than when it was received:
+    /// `destination_binding` says where the caret was, not where the edit
+    /// goes. False for an explicit pin, which can never change its file.
+    /// `None`: saved before this was recorded, when a caret anchor could
+    /// change the file as well but nothing said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows_caret: Option<bool>,
     /// Evidence for the call that produced `proposal` (absent for fakes and
     /// journals written before provider evidence existed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -732,6 +740,7 @@ impl Bridge {
             applied: None,
             rejected: false,
             destination_binding,
+            follows_caret: Some(false),
             provider_evidence: None,
         };
         self.store.save(&record)?;
@@ -813,6 +822,9 @@ impl Bridge {
             }
         }
         proposal.validate()?;
+        if self.capture_anchor(&record.capture)?.mode == AnchorMode::Caret {
+            record.follows_caret = Some(true);
+        }
         record.context = Some(context);
         record.proposal = Some(proposal);
         record.provider_evidence = evidence;
@@ -978,6 +990,9 @@ impl Bridge {
             document_before_sha256: digest(doc.text.as_bytes()),
             wrap,
         };
+        if a.mode == AnchorMode::Caret {
+            record.follows_caret = Some(true);
+        }
         record.prepared = Some(edit.clone());
         self.store.save(&record)?;
         Ok(edit)

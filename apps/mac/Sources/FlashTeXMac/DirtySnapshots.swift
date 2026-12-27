@@ -265,7 +265,8 @@ extension ShellModel {
             updateActiveText(snapshot.text)
         } else if let root = project.projectRoot, target.path.hasPrefix(root.standardizedFileURL.path + "/") {
             let path = String(target.path.dropFirst(root.standardizedFileURL.path.count + 1))
-            guard project.isOpen(path) else {
+            // The entry is matched by its file, above: its path is not proof.
+            guard project.isOpen(path), path != project.entryPath else {
                 captureNote = "Open \(path) in the project before restoring its unsaved snapshot."
                 return false
             }

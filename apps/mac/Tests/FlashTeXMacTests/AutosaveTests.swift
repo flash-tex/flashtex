@@ -361,7 +361,8 @@ final class AutosaveTests: XCTestCase {
         XCTAssertTrue(model.saveTexAs(to: copy), model.captureNote ?? "")
         XCTAssertEqual(try disk(copy), "\\input{chapter}\n% entry edit\n")
         XCTAssertEqual(model.documentURL, copy)
-        XCTAssertEqual(model.project.entryPath, "main.tex", "the entry keeps its tab path")
+        XCTAssertEqual(model.project.entryPath, "paper.tex", "the entry is named by its file")
+        XCTAssertEqual(model.activePath, "chapter.tex", "the tab on screen stays")
         XCTAssertFalse(model.project.isDirty(model.project.entryPath))
     }
 
@@ -436,6 +437,31 @@ final class AutosaveTests: XCTestCase {
     /// The Save As refusal compares file identity, not path spelling: a
     /// different-case name on a case-insensitive volume, or a hard link, is
     /// still the open member's file.
+    /// Files that name the old main file are not rewritten; the save says so.
+    func testSaveAsSaysWhichFilesStillUseTheOldMainFile() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("save-as-root-\(UUID().uuidString)").resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let files = ["main.tex": "\\input{a}\\input{b}\\input{c}\n", "a.tex": "% !TEX root = main.tex\nA\n", "b.tex": "% !TEX root = main\nB\n",
+                     "c.tex": "% !TEX root = other.tex\nC\n"]
+        for (name, text) in files { try text.write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        let model = ShellModel()
+        model.files.policy = .disabled(reason: "test: no helper binary")
+        let json = """
+        {"path":"\(dir.path)/flashtex.toml","exists":true,"manifest_dir":"\(dir.path)",
+         "manifest":{"project":{"entry":"main.tex","texinputs":[],"output":null},"fonts":{"text":null,"math":null,"mono":null,"sans":null},
+                     "packages":{"source":"ctan","fetch":"ask","pin":{},"path":{}},"library":null},
+         "warnings":[],"texinputs":[],"files":[],"diagnostics":[],"template":""}
+        """
+        let manifest = try JSONDecoder().decode(ProjectFilesV1.Manifest.self, from: Data(json.utf8))
+        model.manifest.reader = { _, _ in .success(manifest) }
+        XCTAssertEqual(model.openTex(at: dir.appendingPathComponent("main.tex")), .opened)
+        XCTAssertTrue(model.saveTexAs(to: dir.appendingPathComponent("paper.tex")), model.captureNote ?? "")
+        do { try await ShellModelBridgeTests.waitUntil { model.captureNote?.contains("still use") == true } } catch { return XCTFail(model.captureNote ?? "no note") }
+        XCTAssertEqual(model.captureNote, "Saved paper.tex. 2 chapters and flashtex.toml still use main.tex as their main file.")
+        for (name, text) in files { XCTAssertEqual(try disk(dir.appendingPathComponent(name)), text) }
+    }
+
     func testSaveAsRefusesAnOpenMemberReachedByCaseOrHardLink() async throws {
         let (model, main, chapter) = try await openProject("save-as-identity")
         let dir = main.deletingLastPathComponent()
