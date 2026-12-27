@@ -406,7 +406,13 @@ impl PasFile for AlphaFile {
     }
     fn close(&mut self) {
         self.flush();
-        self.output = None;
+        if self.output.take().is_some() {
+            // (what it holds is the run's: `system::output_opening` keeps
+            // no other program's bytes)
+            if let Some(p) = &self.path {
+                flashtex_engine::system::stamp_output(p);
+            }
+        }
         self.input = None;
         self.path = None;
         self.at_eof = true;
@@ -1342,6 +1348,7 @@ impl Globals {
         // it back, `crate::resident`)
         if let Some(r) = self.host.resident.as_mut() {
             r.guard_out(&fname);
+            flashtex_engine::system::output_opening(&fname);
         }
         let mut f = File::create(&fname).ok();
         if f.is_none() && !absolute {
@@ -1358,6 +1365,7 @@ impl Globals {
                 fname = format!("{out}/{name}");
                 if let Some(r) = self.host.resident.as_mut() {
                     r.guard_out(&fname);
+                    flashtex_engine::system::output_opening(&fname);
                 }
                 f = File::create(&fname).ok();
             }
@@ -1372,6 +1380,7 @@ impl Globals {
             // file opened again after a checkpoint cannot be cut back to it)
             if let Some(r) = self.host.resident.as_mut() {
                 r.opens.push(fname.clone());
+                flashtex_engine::system::output_opened(&fname);
             }
         }
         if f.is_some() && fname != name {

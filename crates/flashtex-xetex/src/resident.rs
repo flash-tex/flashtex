@@ -58,7 +58,7 @@ use crate::generated::Globals;
 use crate::system::{self, AlphaFile, ByteFile, FileVisit, WordFile};
 use flashtex_engine::arena::CheckpointId;
 use flashtex_engine::resolver::Format;
-use flashtex_engine::system::{ReadLog, StatSig};
+use flashtex_engine::system::{Instance, ReadLog, StatSig};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -276,8 +276,9 @@ impl Resident {
     /// run reads).
     pub(crate) fn guard_out(&mut self, path: &str) {
         let p = Path::new(path);
+        let key = |p| flashtex_engine::system::out_key_of(p);
         if p.extension().is_some_and(|e| e == "pdf" || e == "log")
-            || self.guard.iter().any(|(q, _)| q == path)
+            || self.guard.iter().any(|(q, _)| key(q) == key(path))
         {
             return;
         }
@@ -634,6 +635,10 @@ pub struct Engine {
     regs: Arc<crate::regtrack::Log>,
     /// The output files the runs opened, in order (as `journal`).
     opens: Vec<String>,
+    /// Beside each: what that instance of the file held when the run opened
+    /// it again (the pdfTeX engine's `system::instances_at`, whose list of
+    /// opens is this one while a run goes on).
+    instances: Vec<Option<Instance>>,
     /// The user's input files as the last run read them.
     texts: HashMap<String, Arc<Vec<u8>>>,
     /// Those as the last compile was given them, cancelled or not (where
@@ -720,6 +725,15 @@ struct PendingSave {
 /// Resets every file of the engine: closed, as at the start of a run.
 struct CloseFiles;
 
+/// The files open for output at `rec`, by `out_key`.
+fn open_outputs(rec: &crate::ckpt::Record) -> Vec<String> {
+    let files = rec.files.iter().filter_map(|f| match &f.stream {
+        crate::system::Stream::Out { path, .. } => Some(path),
+        _ => None,
+    });
+    files.map(|p| flashtex_engine::system::out_key(p)).collect()
+}
+
 impl FileVisit for CloseFiles {
     fn alpha(&mut self, f: &mut AlphaFile) {
         *f = AlphaFile::default();
@@ -797,6 +811,7 @@ impl Engine {
             journal: None,
             regs: Arc::default(),
             opens: vec![],
+            instances: vec![],
             texts: HashMap::new(),
             asked: HashMap::new(),
             verified: None,
@@ -843,6 +858,7 @@ impl Engine {
         self.journal = None;
         self.regs = Arc::default();
         self.opens.clear();
+        self.instances.clear();
         // (a new engine's checkpoint ids start again: what was kept by
         // them is another engine's)
         self.eqtb_pointers.clear();
@@ -1377,6 +1393,11 @@ impl Engine {
             if !seen.insert(p) {
                 continue;
             }
+            // (a file the run had written before it first read it is its own)
+            let own = j.files.iter().find(|f| f.path == p);
+            if own.is_some_and(|f| f.written_before) {
+                continue;
+            }
             let old = self.texts.get(p).cloned().or_else(|| {
                 j.files
                     .iter()
@@ -1447,8 +1468,8 @@ impl Engine {
     /// The newest page checkpoint the edit leaves valid: everything the run
     /// had read by then is as it is now (a file still open there, read up
     /// to before its first changed byte), no lookup it made finds another
-    /// file, and its output files are as the runs left them and not opened
-    /// again later. With it, the page checkpoint to compare with on the way
+    /// file, and its output files are as the runs left them, or can be put
+    /// back as they were there. With it, the page checkpoint to compare with on the way
     /// ([`nearer`](Self::nearer)); not where this run comes of such a
     /// comparison (`verified`).
     fn restart_page(
@@ -1643,11 +1664,10 @@ impl Engine {
         {
             return false;
         }
-        // the output files: open there, as the runs left them; none
-        // opened before it opened again after it
-        let before = &self.opens[..ck.opens.min(self.opens.len())];
-        let after = &self.opens[ck.opens.min(self.opens.len())..];
-        if after.iter().any(|p| before.contains(p)) {
+        // the output files: open there, as the runs left them; one opened
+        // before it and again after it, closed there and what it held kept
+        let open = open_outputs(&ck.rec);
+        if flashtex_engine::system::instances_at(ck.opens, &open).is_err() {
             return false;
         }
         for f in &ck.rec.files {
@@ -1699,6 +1719,14 @@ impl Engine {
         let _cwd = flashtex_engine::os::cwd_scope();
         let c = crate::driver::command(&spec.argv);
         flashtex_engine::system::configure(c.options);
+        // the last run's output opens, as the restart point is looked for
+        flashtex_engine::system::truncate_opens(0);
+        let opens: Vec<String> = self
+            .opens
+            .iter()
+            .map(|p| flashtex_engine::system::out_key(p))
+            .collect();
+        flashtex_engine::system::append_opens_kept(&opens, &self.instances);
         // a directory made since the last run is searched (#1493; the
         // directories outside the document as the watches vouch for them,
         // as in the pdfTeX engine's compiles: `fswatch`)
@@ -1828,7 +1856,23 @@ impl Engine {
                 }
             }
         }
-        let before = (self.journal.clone(), self.opens.clone());
+        // What the files the run opened again after the restart point held
+        // there (put back when the old run's own are read, below)
+        let mut put_back = vec![];
+        if let Start::Page(i) = start {
+            let ck = &self.pages[i];
+            // (`stands` found it)
+            put_back = flashtex_engine::system::instances_at(ck.opens, &open_outputs(&ck.rec))
+                .unwrap_or_default();
+            for (p, _) in &put_back {
+                guard.guard_out(p);
+            }
+        }
+        let before = (
+            self.journal.clone(),
+            self.opens.clone(),
+            self.instances.clone(),
+        );
         let mut conv: Option<crate::conv::Old> = None;
         // the last complete run's page checkpoints after the restart point,
         // while its later state is kept as a branch (`conv`): a run
@@ -2060,6 +2104,25 @@ impl Engine {
                 }
             }
         }
+        let (n_opens, open) = match start {
+            Start::Page(i) => (self.pages[i].opens, open_outputs(&self.pages[i].rec)),
+            Start::S0 => {
+                let s0 = self.s0.as_ref().expect("checked");
+                (s0.opens, open_outputs(&s0.rec))
+            }
+            _ => (0, vec![]),
+        };
+        flashtex_engine::system::truncate_opens(n_opens);
+        flashtex_engine::system::forget_open_instances(&open);
+        if matches!(start, Start::Page(_)) {
+            for (p, held) in &put_back {
+                let _ = match held {
+                    Instance::Bytes(d) => std::fs::write(p, &**d),
+                    Instance::Gone => std::fs::remove_file(p),
+                };
+                flashtex_engine::system::stamp_output(p);
+            }
+        }
         // the user's files as this run reads them (where the next run's
         // edit is looked for)
         // (a cancelled run puts back the last complete run's: its page
@@ -2272,6 +2335,7 @@ impl Engine {
         let mut taken = None;
         let mut new_pages = vec![];
         let mut opens = vec![];
+        let mut instances = flashtex_engine::system::instances_since(0);
         let mut restored_files = vec![];
         let mut catalog_dirs = None;
         let mut miss_catalog = None;
@@ -2340,6 +2404,10 @@ impl Engine {
                 // written again yet of its output files is the old run's.
                 let others = r.guard.iter().filter_map(|(p, d)| Some((p, d.as_ref()?)));
                 let others = others.filter(|(p, _)| files.iter().all(|f| f.0 != **p));
+                // (nor of one the runs write again and again: it holds what
+                // this run wrote last)
+                let again = |p: &str| opens.iter().filter(|o| *o == p).nth(1).is_some();
+                let others = others.filter(|(p, _)| !again(p));
                 for (p, d) in files.iter().map(|(p, d)| (p, d)).chain(others) {
                     let Ok(now) = std::fs::read(p) else { continue };
                     if d.len() > now.len() && d.starts_with(&now) {
@@ -2380,7 +2448,7 @@ impl Engine {
             // the checkpoints of the last complete run stand (the files are
             // its own again); this run's and its journal do not
             new_pages.clear();
-            (self.journal, opens) = before;
+            (self.journal, opens, instances) = before;
             if let Some(t) = texts_before {
                 let texts = std::mem::replace(&mut self.texts, t);
                 self.verified = at.map(|at| Verified { at, texts });
@@ -2432,7 +2500,7 @@ impl Engine {
                 flashtex_engine::system::stamp_output(p);
             }
         }
-        self.opens = opens;
+        (self.opens, self.instances) = (opens, instances);
         // (the page checkpoints' records are cut from the last complete
         // run's terminal)
         if !undone {
