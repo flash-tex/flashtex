@@ -1713,6 +1713,17 @@ fn a_saved_macro_that_is_read_is_keyed() {
             "\\let\\kept\\last \\begingroup\\def\\kept{{9pt}}\\endgroup{}",
             width("\\kept")
         ),
+        // the source read, then assigned, before the copy is read
+        format!(
+            "\\let\\kept\\last {}\\def\\last{{9pt}}{}",
+            width("\\last"),
+            width("\\kept")
+        ),
+        // assigned another copy, then put back by an `\endgroup`
+        format!(
+            "\\let\\kept\\last \\begingroup\\let\\last\\two\\let\\again\\last\\endgroup{}",
+            width("\\kept")
+        ),
         // the name of the copy was read before
         format!("\\kept\\let\\kept\\last {}", width("\\kept")),
         // compared, not expanded

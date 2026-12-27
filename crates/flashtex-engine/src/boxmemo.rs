@@ -34,6 +34,7 @@
 use crate::generated::consts as k;
 use crate::generated::Globals;
 use std::cell::RefCell;
+use std::collections::hash_map::Entry as Slot;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const BOX_BASE: i32 = k::box_base;
@@ -741,15 +742,17 @@ enum Meaning {
 /// call (pgf's `\pgfinterruptpath` keeps `\pgfsyssoftpath@lastmoveto` so,
 /// and puts it back). Which macro that is becomes part of the key only when
 /// the copy is read ([`Globals::bm_note_copied`], BOX-MEMO.md §17).
-#[derive(Clone)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct MacroCopy {
     /// The copied command and list: what a control sequence holds while it
     /// holds this copy.
     word: (i32, i32),
     src: i32,
-    meaning: Meaning,
-    marked: Option<Vec<crate::regshift::Place>>,
 }
+
+/// What a [`MacroCopy`]'s source held at the call: its meaning, and the
+/// digits REG-SHIFT follows in it.
+type Held = (Meaning, Option<Vec<crate::regshift::Place>>);
 
 /// Whether `(t, e)` is a meaning that [`Meaning::AnyMacro`] stands for.
 fn any_macro(t: i32, e: i32) -> bool {
@@ -1350,11 +1353,12 @@ struct Rec {
     k3_names: IntSet,
     /// Those `k3` holds a [`Meaning::AnyMacro`] for.
     k3_any: IntSet,
-    /// The sources of [`Rec::copies_of`] whose meaning `k3` holds since a
-    /// copy was read.
+    /// Those of `sources` whose meaning at the call `k3` holds: they or a
+    /// copy of them were read.
     k3_copied: IntSet,
-    /// What the sources held at the call, each made once.
-    sources: HashMap<i32, MacroCopy, IntHash>,
+    /// The sources of [`Rec::copies_of`], with what each held at the call:
+    /// none while it holds it still (`bm_keep_source`).
+    sources: HashMap<i32, Option<Held>, IntHash>,
     /// By control sequence: the copies of macros from before the call that
     /// a `\let` of it put there.
     copies_of: HashMap<i32, Vec<MacroCopy>, IntHash>,
@@ -5425,6 +5429,10 @@ impl Globals {
                 self.bm_with_rec(|r| {
                     r.k3_marked.extend(marked.map(|m| (p, m)));
                     r.k3.push((p, m));
+                    // (a copy of it needs no more, whatever `p` holds then)
+                    if r.sources.contains_key(&p) {
+                        r.k3_copied.insert(p);
+                    }
                 });
             }
             None => self.bm_abort("SparseMeaning"),
@@ -5458,30 +5466,29 @@ impl Globals {
     /// assigned it: where that is a copy a `\let` made of a macro from
     /// before the call, that macro's meaning is an input now.
     fn bm_note_copied(&mut self, p: i32, word: (i32, i32)) {
-        self.bm_with_rec(|r| {
-            let Some(copies) = r.copies_of.get(&p) else {
-                return;
+        let copies: Vec<(i32, Option<Held>)> = self
+            .bm_with_rec(|r| {
+                let held = r.copies_of.get(&p).into_iter().flatten();
+                held.filter(|c| c.word == word && r.k3_copied.insert(c.src))
+                    .map(|c| (c.src, r.sources.get(&c.src).cloned().flatten()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (src, held) in copies {
+            // (not kept aside: `src` still holds it)
+            let Some((m, marked)) = held.or_else(|| self.bm_held(src)) else {
+                return self.bm_abort("SparseMeaning");
             };
-            for c in copies.iter().filter(|c| c.word == word) {
-                if !r.k3_copied.insert(c.src) {
-                    continue;
-                }
-                r.k3_marked.extend(c.marked.clone().map(|m| (c.src, m)));
-                r.k3.push((c.src, c.meaning.clone()));
-            }
-        });
+            self.bm_with_rec(|r| {
+                r.k3_marked.extend(marked.map(|m| (src, m)));
+                r.k3.push((src, m));
+            });
+        }
     }
 
-    /// What `src` held at the call, `word`: made and kept.
-    fn bm_source(&mut self, src: i32, word: (i32, i32)) -> Option<MacroCopy> {
-        let c = MacroCopy {
-            word,
-            src,
-            meaning: self.bm_meaning(src)?,
-            marked: self.rs_marks_of(src),
-        };
-        self.bm_with_rec(|r| r.sources.insert(src, c.clone()));
-        Some(c)
+    /// What control sequence `src` holds, by value.
+    fn bm_held(&self, src: i32) -> Option<Held> {
+        Some((self.bm_meaning(src)?, self.rs_marks_of(src)))
     }
 
     /// The macros from before the call that a `\let` giving `word` copies
@@ -5501,23 +5508,46 @@ impl Globals {
         if d == SEEN_READ {
             return vec![];
         }
-        let before = !written(d) || f.pre.get(&src) == Some(&word);
-        let (mut copies, known): (Vec<MacroCopy>, Option<MacroCopy>) = self
-            .bm_with_rec(|r| {
-                let held = (d == SEEN_COPY).then(|| r.copies_of.get(&src)).flatten();
-                let c = held.into_iter().flatten().filter(|c| c.word == word);
-                (c.cloned().collect(), r.sources.get(&src).cloned())
-            })
-            .unwrap_or_default();
+        let first = !written(d);
+        let before = first || f.pre.get(&src) == Some(&word);
+        let mut copies: Vec<MacroCopy> = vec![];
+        if d == SEEN_COPY {
+            copies = self
+                .bm_with_rec(|r| {
+                    let held = r.copies_of.get(&src).into_iter().flatten();
+                    held.filter(|c| c.word == word).copied().collect()
+                })
+                .unwrap_or_default();
+        }
         if before {
-            // (`known` is of this word: one from before the call)
-            let Some(c) = known.or_else(|| self.bm_source(src, word)) else {
-                self.bm_abort("SparseMeaning");
-                return vec![];
-            };
-            copies.push(c);
+            // Its meaning is kept when the call first assigns `src`
+            // (`bm_note_cs_write`). Assigned already, and back since (an
+            // `\endgroup`): now, before it is assigned again.
+            let known = self.bm_with_rec(|r| match r.sources.entry(src) {
+                Slot::Occupied(_) => true,
+                Slot::Vacant(v) => {
+                    v.insert(None);
+                    first
+                }
+            });
+            if known == Some(false) {
+                self.bm_keep_source(src);
+            }
+            copies.push(MacroCopy { word, src });
         }
         copies
+    }
+
+    /// Keep what `src`, of [`Rec::sources`], held at the call, and holds
+    /// still.
+    #[cold]
+    fn bm_keep_source(&mut self, src: i32) {
+        match self.bm_held(src) {
+            Some(h) => {
+                self.bm_with_rec(|r| r.sources.insert(src, Some(h)));
+            }
+            None => self.bm_abort("SparseMeaning"),
+        }
     }
 
     /// The recording assigns control sequence `p` (`flashtex_bm_def`, before
@@ -5544,7 +5574,12 @@ impl Globals {
         }
         if !written(d) {
             f.written_first += 1;
+            // (what a `\let` copied from it, if one did, before it goes)
+            if self.bm_with_rec(|r| matches!(r.sources.get(&p), Some(None))) == Some(true) {
+                self.bm_keep_source(p);
+            }
         }
+        let f = &mut self.host.bm;
         if fin {
             f.seen[p as usize] = st + SEEN_WRITTEN;
             f.pre.remove(&p);
@@ -6078,7 +6113,7 @@ impl Globals {
                     // the call is one meaning)
                     let held = r.copies_of.entry(p).or_default();
                     for c in copies {
-                        if !held.iter().any(|h| (h.word, h.src) == (c.word, c.src)) {
+                        if !held.contains(&c) {
                             held.push(c);
                         }
                     }
