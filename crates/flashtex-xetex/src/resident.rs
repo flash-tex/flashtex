@@ -62,7 +62,7 @@ use flashtex_engine::system::{ReadLog, StatSig};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
 /// The payload a resident engine's run unwinds with when the program ends:
@@ -129,10 +129,95 @@ impl Fonts for Unkept {
     }
 }
 
+/// [`Spec::cancel`]: newer work waits; the run stops once the page typed on
+/// is out ([`Typed`]).
+pub const SUPERSEDED: u8 = 1;
+/// [`Spec::cancel`]: the run stops at its next poll.
+pub const STOPPED: u8 = 2;
+
+/// The most pages a run ships past the text typed, none changed, before
+/// newer work may stop it (the pdfTeX engine's `incr::PROTECT_PAGES`).
+const PROTECT_PAGES: usize = 3;
+
+/// Where the text of a compile differs from the compile's before it: until
+/// a changed page is out from there, newer work does not stop the run (the
+/// pdfTeX engine's `Obs::protect_edit`). Stopped at every key, the runs of a
+/// page slower to typeset than the keys come showed nothing until a pause.
+pub(crate) struct Typed {
+    path: String,
+    /// The first byte that differs.
+    at: u64,
+    /// A page was sent that the client did not hold.
+    pub(crate) changed: bool,
+    /// Pages shipped since the run read the text there.
+    past: usize,
+}
+
+impl Typed {
+    fn between(
+        old: &HashMap<String, Arc<Vec<u8>>>,
+        new: &HashMap<String, Arc<Vec<u8>>>,
+    ) -> Option<Typed> {
+        new.iter().find_map(|(p, n)| {
+            let o = old.get(p).filter(|o| o != &n)?;
+            Some(Typed {
+                path: p.clone(),
+                at: common_prefix(o, n) as u64,
+                changed: false,
+                past: 0,
+            })
+        })
+    }
+}
+
+impl Globals {
+    /// Newer work may stop the run from here on.
+    pub(crate) fn typed_out(&mut self) {
+        if let Some(r) = self.host.resident.as_mut() {
+            r.typed = None;
+        }
+    }
+
+    /// A page was shipped, `rec` the state after it: the page typed on, or
+    /// far enough past it.
+    pub(crate) fn typed_page(&mut self, rec: &crate::ckpt::Record) {
+        let Some(t) = self.host.resident.as_mut().and_then(|r| r.typed.as_mut()) else {
+            return;
+        };
+        if t.past == 0 {
+            let open = rec.files.iter().find_map(|f| match &f.stream {
+                system::Stream::In { path, offset } if *path == t.path => Some(*offset),
+                _ => None,
+            });
+            let read = match open {
+                Some(o) => o > t.at,
+                // (closed since: `FileRead::closed_at`)
+                None => {
+                    let mut closed = false;
+                    flashtex_engine::system::with_reads(0, |f| {
+                        closed |= f.path == t.path && f.closed_at.is_some();
+                    });
+                    closed
+                }
+            };
+            if !read {
+                t.changed = false;
+                return;
+            }
+        }
+        t.past += 1;
+        if t.changed || t.past >= PROTECT_PAGES {
+            self.typed_out();
+        }
+    }
+}
+
 /// What a resident engine's run is (`Host::resident`).
 pub struct Resident {
-    /// Set by the host: the run stops at its next poll.
-    pub cancel: Arc<AtomicBool>,
+    /// Set by the host: [`SUPERSEDED`] or [`STOPPED`].
+    pub cancel: Arc<AtomicU8>,
+    /// Until the page typed on is out.
+    pub(crate) typed: Option<Typed>,
     /// The format directory, searched first (a child's `TEXFORMATS=DIR:`).
     format_dir: Option<PathBuf>,
     /// Keep the point where the format is loaded.
@@ -283,7 +368,8 @@ impl Globals {
     #[inline]
     pub fn resident_poll(&mut self) {
         if let Some(r) = self.host.resident.as_ref() {
-            if r.cancel.load(Ordering::Relaxed) {
+            let how = r.cancel.load(Ordering::Relaxed);
+            if how == STOPPED || how == SUPERSEDED && r.typed.is_none() {
                 std::panic::resume_unwind(Box::new(Cancelled));
             }
         }
@@ -430,8 +516,10 @@ pub struct Spec {
     /// The font formats whose programs travel in the display list (`None`:
     /// all).
     pub font_formats: Option<HashSet<String>>,
-    /// The host sets it to stop the run.
-    pub cancel: Arc<AtomicBool>,
+    /// The host sets it to stop the run ([`SUPERSEDED`], [`STOPPED`]).
+    pub cancel: Arc<AtomicU8>,
+    /// The compile's first pass: the one that shows what was typed.
+    pub first_pass: bool,
     /// How much of the checkpoints is kept (the connection's performance
     /// mode: Low Memory's budget is tight).
     pub retention: crate::ckpt::Retention,
@@ -508,6 +596,21 @@ pub struct Report {
     pub check_ms: f64,
     /// A run from a page checkpoint: the pages before it, not re-typeset.
     pub restart_page: Option<usize>,
+    /// The run only checked that a checkpoint nearer the edit stands
+    /// ([`Verified`]) and was undone: the next one, asked for as this one
+    /// was, starts there.
+    pub run_again: bool,
+}
+
+/// A run from before a changed file's first read came to a page checkpoint
+/// of the last complete run in that run's state, with the files as they are
+/// now ([`Engine::nearer`]): what was read of them by then makes no
+/// difference, and a checkpoint after it stands as one that had read none of
+/// it does.
+struct Verified {
+    at: CheckpointId,
+    /// The user's files that run was given.
+    texts: HashMap<String, Arc<Vec<u8>>>,
 }
 
 /// A resident engine: the engine kept between runs, the point where its
@@ -528,6 +631,11 @@ pub struct Engine {
     opens: Vec<String>,
     /// The user's input files as the last run read them.
     texts: HashMap<String, Arc<Vec<u8>>>,
+    /// Those as the last compile was given them, cancelled or not (where
+    /// the user types: [`Typed`]).
+    asked: HashMap<String, Arc<Vec<u8>>>,
+    /// For the next run alone.
+    verified: Option<Verified>,
     /// The last run's terminal: a page checkpoint keeps its length only.
     terminal: Vec<u8>,
     /// The last run's notes (`crate::diag`), as `terminal`.
@@ -685,6 +793,8 @@ impl Engine {
             regs: Arc::default(),
             opens: vec![],
             texts: HashMap::new(),
+            asked: HashMap::new(),
+            verified: None,
             terminal: vec![],
             notes: vec![],
             clock,
@@ -1105,14 +1215,15 @@ impl Engine {
         self.eqtb_pointers.retain(|k, _| ids.contains(k));
     }
 
-    /// Where this run can start, and why not from S₀ when one is kept.
+    /// Where this run can start, and why not from S₀ when one is kept; and
+    /// the page checkpoint to compare with first ([`Engine::nearer`]).
     fn start_for(
         &mut self,
         key: &PointKey,
         first_line: &[u8],
         dl_on: bool,
         now: Option<&HashMap<String, Arc<Vec<u8>>>>,
-    ) -> (Start, Option<String>) {
+    ) -> (Start, Option<String>, Option<usize>) {
         let point_ok = self.keep_point
             && self.g.is_some()
             && self
@@ -1130,7 +1241,7 @@ impl Engine {
         if !point_ok && !opened_ok {
             self.s0 = None;
             self.pages.clear();
-            return (Start::Fresh, None);
+            return (Start::Fresh, None, None);
         }
         let no_s0 = if point_ok {
             Start::Format
@@ -1139,7 +1250,7 @@ impl Engine {
         };
         let Some(s0) = self.s0.as_mut() else {
             self.pages.clear();
-            return (no_s0, None);
+            return (no_s0, None, None);
         };
         let why = match s0.key.check_refresh(self.clock, first_line) {
             Err(why) => Some(why),
@@ -1165,7 +1276,7 @@ impl Engine {
         if let Some(w) = why {
             self.s0 = None;
             self.pages.clear();
-            return (no_s0, Some(w));
+            return (no_s0, Some(w), None);
         }
         // the page checkpoints' lookups by name, made after S₀, were made
         // from the font directories as they were: changed, every page is
@@ -1182,8 +1293,10 @@ impl Engine {
                 self.named_catalog = None;
             }
         }
-        match now.and_then(|now| self.restart_page(now)) {
-            Some(i) => (Start::Page(i), None),
+        let verified = self.verified.take();
+        let (page, nearer) = now.map_or((None, None), |now| self.restart_page(now, verified));
+        match page {
+            Some(i) => (Start::Page(i), None, nearer),
             None => match self
                 .s0
                 .as_ref()
@@ -1193,9 +1306,9 @@ impl Engine {
                 Some(why) => {
                     self.s0 = None;
                     self.pages.clear();
-                    (no_s0, Some(format!("{why} since the run closed it")))
+                    (no_s0, Some(format!("{why} since the run closed it")), None)
                 }
-                None => (Start::S0, None),
+                None => (Start::S0, None, nearer),
             },
         }
     }
@@ -1330,88 +1443,159 @@ impl Engine {
     /// had read by then is as it is now (a file still open there, read up
     /// to before its first changed byte), no lookup it made finds another
     /// file, and its output files are as the runs left them and not opened
-    /// again later.
-    fn restart_page(&self, now: &HashMap<String, Arc<Vec<u8>>>) -> Option<usize> {
+    /// again later. With it, the page checkpoint to compare with on the way
+    /// ([`nearer`](Self::nearer)); not where this run comes of such a
+    /// comparison (`verified`).
+    fn restart_page(
+        &self,
+        now: &HashMap<String, Arc<Vec<u8>>>,
+        verified: Option<Verified>,
+    ) -> (Option<usize>, Option<usize>) {
         if self.pages.is_empty() {
+            return (None, None);
+        }
+        let (Some(ch), Some(j)) = (self.changes(now), self.journal.as_ref()) else {
+            return (None, None);
+        };
+        let newest = |from| {
+            (0..self.pages.len())
+                .rev()
+                .find(|&i| self.stands(i, &ch, j, from))
+        };
+        if let Some(v) = verified {
+            let at = self.pages.iter().position(|c| c.id == v.at);
+            let at = at.filter(|_| v.texts == *now);
+            return (
+                at.and_then(|at| newest(Some(at))).or_else(|| newest(None)),
+                None,
+            );
+        }
+        let page = newest(None);
+        (page, self.nearer(page, &ch, j))
+    }
+
+    /// Where a page checkpoint nearer the edit than `page` would do but for
+    /// what was read of the changed files before its stretch of text was
+    /// (LaTeX's `\\input` asks for a file's size first, to see whether it is
+    /// there): the first page checkpoint after those reads. A run from
+    /// `page` that comes to the old run's state there has shown that the
+    /// reads make no difference ([`Verified`]). Only where that saves two
+    /// pages or more.
+    fn nearer(&self, page: Option<usize>, ch: &Changes, j: &ReadLog) -> Option<usize> {
+        let first = page.map_or(0, |p| p + 1);
+        // (in the text typed in, before the edit)
+        let inside = |i: usize| {
+            self.pages[i].rec.files.iter().any(|f| match &f.stream {
+                crate::system::Stream::In { path, offset } => {
+                    let d = ch.files.get(path).copied().flatten();
+                    d.is_some_and(|d| *offset <= d)
+                }
+                _ => false,
+            })
+        };
+        let mut to = (first..self.pages.len()).rev();
+        let to = to.find(|&i| inside(i) && self.stands(i, ch, j, Some(i)))?;
+        let read = &j.files[..self.pages[to].reads.0.min(j.files.len())];
+        let last = read.iter().rposition(|f| ch.files.contains_key(&f.path))?;
+        let at = (first..=to).find(|&i| self.pages[i].reads.0 > last)?;
+        if !self.stands(to, ch, j, Some(at)) {
             return None;
         }
-        let ch = self.changes(now)?;
-        let j = self.journal.as_ref()?;
-        'pages: for (i, ck) in self.pages.iter().enumerate().rev() {
-            if ch.lookup.is_some_and(|l| l < ck.reads.1) {
+        (self.pages[to].pages >= self.pages[at].pages + 2).then_some(at)
+    }
+
+    /// Whether the edit leaves page checkpoint `i` valid
+    /// ([`restart_page`](Self::restart_page)); `from`: a run with the files
+    /// as they are now had the state of that page checkpoint, at or before
+    /// `i`.
+    fn stands(&self, i: usize, ch: &Changes, j: &ReadLog, from: Option<usize>) -> bool {
+        let ck = &self.pages[i];
+        let from = from.map(|f| &self.pages[f]);
+        if ch.lookup.is_some_and(|l| l < ck.reads.1) {
+            return false;
+        }
+        for (p, first) in &ch.files {
+            let reads: Vec<&flashtex_engine::system::FileRead> = j.files
+                [..ck.reads.0.min(j.files.len())]
+                .iter()
+                .map(|f| &**f)
+                .filter(|f| f.path == *p)
+                .collect();
+            // A file open at a persisted S₀ (the main file) was opened
+            // in the process that saved it: this journal, which starts
+            // at S₀ (`open_s0`: `reads` (0, 0, 0)), does not list that
+            // read. It is read all the same (#2705: taken as unread, an
+            // edit after the first paragraph left the last page valid,
+            // and the edit never reached the PDF).
+            let unlisted = self.s0.as_ref().is_some_and(|s0| {
+                s0.reads.0 == 0
+                    && s0.rec.files.iter().any(|f| {
+                        matches!(&f.stream, crate::system::Stream::In { path, .. } if path == p)
+                    })
+            });
+            if reads.is_empty() && !unlisted {
                 continue;
             }
-            for (p, first) in &ch.files {
-                let reads: Vec<&flashtex_engine::system::FileRead> = j.files
-                    [..ck.reads.0.min(j.files.len())]
-                    .iter()
-                    .map(|f| &**f)
-                    .filter(|f| f.path == *p)
-                    .collect();
-                // A file open at a persisted S₀ (the main file) was opened
-                // in the process that saved it: this journal, which starts
-                // at S₀ (`open_s0`: `reads` (0, 0, 0)), does not list that
-                // read. It is read all the same (#2705: taken as unread, an
-                // edit after the first paragraph left the last page valid,
-                // and the edit never reached the PDF).
-                let unlisted = self.s0.as_ref().is_some_and(|s0| {
-                    s0.reads.0 == 0
-                        && s0.rec.files.iter().any(|f| {
-                            matches!(&f.stream, crate::system::Stream::In { path, .. } if path == p)
-                        })
-                });
-                if reads.is_empty() && !unlisted {
-                    continue;
-                }
-                let open = ck.rec.files.iter().find_map(|f| match &f.stream {
+            // (how many readers it has here, and how far the furthest is)
+            let readers = |ck: &PageCk| -> Vec<u64> {
+                let files = ck.rec.files.iter();
+                let at = files.filter_map(|f| match &f.stream {
                     crate::system::Stream::In { path, offset } if path == p => Some(*offset),
                     _ => None,
                 });
-                // read once, by the reader open there (the unlisted one: no
-                // other read since S₀), and only up to before the change
-                let once = if unlisted {
-                    reads.is_empty()
-                } else {
-                    reads.len() == 1 && reads[0].closed_at.is_none()
-                };
-                let ok = match (open, first) {
-                    (Some(off), Some(d)) => off <= *d && once,
-                    _ => false,
-                };
-                if !ok {
-                    continue 'pages;
-                }
+                at.collect()
+            };
+            let open = readers(ck);
+            // Or: what was read of it by `from` is in the state compared,
+            // and it was not opened since, nor read to its end (a reader
+            // closed since would be missing here: a close may not be listed)
+            let compared = from.is_some_and(|f| {
+                let to = ck.reads.0.min(j.files.len());
+                let since = f.reads.0.min(to)..to;
+                j.files[since].iter().all(|f| f.path != *p) && readers(f).len() == open.len()
+            });
+            let open = open.into_iter().max();
+            // read once, by the reader open there (the unlisted one: no
+            // other read since S₀), and only up to before the change
+            let once = if unlisted {
+                reads.is_empty()
+            } else {
+                reads.len() == 1 && reads[0].closed_at.is_none()
+            };
+            let ok = match (open, first) {
+                (Some(off), Some(d)) => off <= *d && (once || compared),
+                (None, Some(_)) => compared,
+                _ => false,
+            };
+            if !ok {
+                return false;
             }
-            // no external command between S₀ and it (`\write18` in the body:
-            // a run from scratch runs it again, and what it does is no
-            // input the journal knows)
-            if self
-                .s0
-                .as_ref()
-                .is_some_and(|s0| ck.rec.effects > s0.rec.effects)
-            {
-                continue;
-            }
-            // the output files: open there, as the runs left them; none
-            // opened before it opened again after it
-            let before = &self.opens[..ck.opens.min(self.opens.len())];
-            let after = &self.opens[ck.opens.min(self.opens.len())..];
-            if after.iter().any(|p| before.contains(p)) {
-                continue;
-            }
-            for f in &ck.rec.files {
-                if let crate::system::Stream::Out { path, .. } = &f.stream {
-                    if flashtex_engine::system::outside_change(path).is_some() {
-                        continue 'pages;
-                    }
-                }
-            }
-            if self.closed_output_changed(ck.opens, &ck.rec).is_some() {
-                continue;
-            }
-            return Some(i);
         }
-        None
+        // no external command between S₀ and it (`\write18` in the body:
+        // a run from scratch runs it again, and what it does is no
+        // input the journal knows)
+        if self
+            .s0
+            .as_ref()
+            .is_some_and(|s0| ck.rec.effects > s0.rec.effects)
+        {
+            return false;
+        }
+        // the output files: open there, as the runs left them; none
+        // opened before it opened again after it
+        let before = &self.opens[..ck.opens.min(self.opens.len())];
+        let after = &self.opens[ck.opens.min(self.opens.len())..];
+        if after.iter().any(|p| before.contains(p)) {
+            return false;
+        }
+        for f in &ck.rec.files {
+            if let crate::system::Stream::Out { path, .. } = &f.stream {
+                if flashtex_engine::system::outside_change(path).is_some() {
+                    return false;
+                }
+            }
+        }
+        self.closed_output_changed(ck.opens, &ck.rec).is_none()
     }
 
     /// An output file the runs opened before the first `n` output opens,
@@ -1492,11 +1676,18 @@ impl Engine {
         // a run that goes on inside a file reads on in the text compared
         // here, not in what a save made of the file since (the next compile
         // finds that); the files the runs wrote are the disk's
-        flashtex_engine::system::serve_texts(self.served(texts_then.as_ref()));
-        let (mut start, mut s0_note) = self.start_for(&key, &line, dl_on, texts_then.as_ref());
+        let served = self.served(texts_then.as_ref());
+        // (from the last compile's text, a cancelled one's too)
+        let typed = Typed::between(&self.asked, &served).filter(|_| spec.first_pass);
+        let asked_before = std::mem::replace(&mut self.asked, served.clone());
+        flashtex_engine::system::serve_texts(served);
+        let (mut start, mut s0_note, nearer) =
+            self.start_for(&key, &line, dl_on, texts_then.as_ref());
         if s0_note.is_none() {
             s0_note = opened_note;
         }
+        // (a client that keeps no page would be sent the check's pages twice)
+        let nearer = nearer.filter(|_| spec.held.is_some());
         // (tests: a pause between where the edit was looked for and the
         // restore, for an edit saved in between)
         if let Some(ms) = std::env::var("FLASHTEX_UNICODE_TEST_START_PAUSE_MS")
@@ -1528,6 +1719,7 @@ impl Engine {
         // the last complete run, which a cancelled one leaves as it was.
         let mut guard = Resident {
             cancel: spec.cancel.clone(),
+            typed: None,
             format_dir: None,
             keep_point: false,
             point: None,
@@ -1561,6 +1753,10 @@ impl Engine {
         }
         let before = (self.journal.clone(), self.opens.clone());
         let mut conv: Option<crate::conv::Old> = None;
+        // the last complete run's page checkpoints after the restart point,
+        // while its later state is kept as a branch (`conv`): a run
+        // cancelled before it converges puts them back
+        let mut later_pages: Vec<PageCk> = vec![];
         // the convergence measurement: the edits and what changed
         // (no test where a jump could save fewer than two pages,
         // `conv::Globals::conv_test`: then nothing is kept for one)
@@ -1578,7 +1774,7 @@ impl Engine {
         let measure = crate::conv::enabled()
             && start.in_body()
             && !c.no_pdf
-            && newest.is_some_and(|n| n >= from + 3);
+            && (newest.is_some_and(|n| n >= from + 3) || nearer.is_some());
         let mut conv_changes = None;
         if measure {
             if let Some(now) = texts_then.as_ref() {
@@ -1653,6 +1849,7 @@ impl Engine {
                                     fix: c.fix.clone(),
                                 })
                                 .collect();
+                            let old_ids: Vec<CheckpointId> = later.iter().map(|c| c.id).collect();
                             let tables = g.host.dl.tables();
                             // the old run's files as it left them, before
                             // the restore cuts them back
@@ -1697,6 +1894,16 @@ impl Engine {
                                         old_terminal: Arc::new(self.terminal.clone()),
                                         old_notes: Arc::new(self.notes.clone()),
                                         jumped: None,
+                                        joined_files: vec![],
+                                        compare_at: nearer
+                                            .map(|i| self.pages[i].id)
+                                            .and_then(|id| old_ids.iter().position(|o| *o == id)),
+                                        verified: false,
+                                        old_opens: self.opens.clone(),
+                                        from_opens: match start {
+                                            Start::Page(i) => self.pages[i].opens,
+                                            _ => self.s0.as_ref().map_or(0, |s| s.opens),
+                                        },
                                         refused: None,
                                         from_reads,
                                         pages: old,
@@ -1748,10 +1955,14 @@ impl Engine {
                             }
                         }
                     }
-                    // the checkpoints after the one restored are gone
-                    match start {
-                        Start::Page(i) => self.pages.truncate(i + 1),
-                        _ => self.pages.clear(),
+                    // the checkpoints after the one restored are gone (or
+                    // with the old run's branch)
+                    let after = self.pages.split_off(match start {
+                        Start::Page(i) => i + 1,
+                        _ => 0,
+                    });
+                    if conv.is_some() {
+                        later_pages = after;
                     }
                     break;
                 }
@@ -1821,6 +2032,7 @@ impl Engine {
         let record = want_s0 || want_pages;
         let resident = Box::new(Resident {
             cancel: spec.cancel.clone(),
+            typed,
             format_dir: spec.format_dir.clone(),
             keep_point: self.keep_point && start == Start::Fresh,
             point: None,
@@ -1986,7 +2198,11 @@ impl Engine {
         let mut restored_files = vec![];
         let mut catalog_dirs = None;
         let mut miss_catalog = None;
-        if let Some(r) = g.host.resident.take() {
+        // (`conv::Old::verified`: the checkpoint)
+        let mut at = None;
+        // (`conv::Old::joined_files` of a run cancelled after its jump)
+        let mut joined = None;
+        if let Some(mut r) = g.host.resident.take() {
             self.fonts = Some(r.fonts);
             catalog_dirs = r.catalog_dirs;
             miss_catalog = r.miss_catalog;
@@ -2014,11 +2230,47 @@ impl Engine {
                         eprintln!("[conv] run: {}", c.summary());
                     }
                 }
-                if let Some(b) = c.branch {
-                    g.arena.drop_branch(b);
+                match c.branch {
+                    // cancelled before it converged: the last complete run
+                    // stands whole, so that the next edit's run can converge
+                    // with it (without it, no run would until one had typeset
+                    // the document to its end with no key pressed)
+                    Some(b) if rep.cancelled => match g.arena.reattach(b) {
+                        Ok(()) => {
+                            g.host.dl.set_tables(c.tables);
+                            self.pages.append(&mut later_pages);
+                            // (its log too, which `guard_out` leaves: a jump
+                            // to its pages goes on from it)
+                            for (p, d) in c.old_files {
+                                if r.guard.iter().all(|(q, _)| *q != p) {
+                                    r.guard.push((p, Some(d.to_vec())));
+                                }
+                            }
+                        }
+                        Err(e) => eprintln!("flashtex-host-unicode: the old run is lost: {e}"),
+                    },
+                    Some(b) => g.arena.drop_branch(b),
+                    None => {}
+                }
+                at = c.compare_at.filter(|_| c.verified).map(|i| c.pages[i].id);
+                if rep.cancelled && c.jumped.is_some() {
+                    joined = Some(c.joined_files);
                 }
             }
-            if rep.cancelled {
+            if let Some(files) = &joined {
+                // Cancelled after it converged: the old run's pages are this
+                // run's, and it is kept as a complete one is. What it had not
+                // written again yet of its output files is the old run's.
+                let others = r.guard.iter().filter_map(|(p, d)| Some((p, d.as_ref()?)));
+                let others = others.filter(|(p, _)| files.iter().all(|f| f.0 != **p));
+                for (p, d) in files.iter().map(|(p, d)| (p, d)).chain(others) {
+                    let Ok(now) = std::fs::read(p) else { continue };
+                    if d.len() > now.len() && d.starts_with(&now) {
+                        let _ = std::fs::write(p, d);
+                        restored_files.push(p.clone());
+                    }
+                }
+            } else if rep.cancelled {
                 // the output files as the last complete run left them
                 for (p, d) in r.guard {
                     let _ = match d {
@@ -2029,14 +2281,20 @@ impl Engine {
                 }
             }
         }
-        if rep.cancelled && start.in_body() {
-            // the checkpoints of the last complete run up to the restart
-            // point stand (the files are its own again); this run's later
-            // ones and its journal do not
+        // (a run that was cancelled and leaves the last complete one)
+        let undone = rep.cancelled && start.in_body() && joined.is_none();
+        if undone {
+            // the checkpoints of the last complete run stand (the files are
+            // its own again); this run's and its journal do not
             new_pages.clear();
             (self.journal, opens) = before;
             if let Some(t) = texts_before {
-                self.texts = t;
+                let texts = std::mem::replace(&mut self.texts, t);
+                self.verified = at.map(|at| Verified { at, texts });
+            }
+            if self.verified.is_some() {
+                (rep.run_again, rep.cancelled) = (true, false);
+                self.asked = asked_before;
             }
         } else {
             // the font directories the page checkpoints' lookups by name
@@ -2083,7 +2341,7 @@ impl Engine {
         self.opens = opens;
         // (the page checkpoints' records are cut from the last complete
         // run's terminal)
-        if !(rep.cancelled && start.in_body()) {
+        if !undone {
             self.terminal = rep.terminal.clone();
             self.notes = rep.notes.clone();
         }
@@ -2127,7 +2385,7 @@ impl Engine {
         }
         if self.s0.is_some() {
             self.pages.extend(new_pages);
-            if !(rep.cancelled && start.in_body()) {
+            if !undone {
                 self.journal = journal;
                 self.regs = Arc::new(std::mem::take(&mut g_regs));
             }
@@ -2146,7 +2404,10 @@ impl Engine {
             self.journal = None;
             self.regs = Arc::default();
         }
-        self.retain(retention);
+        // (not between a comparison and the run it is for)
+        if !rep.run_again {
+            self.retain(retention);
+        }
         if start == Start::Fresh {
             // the pages `initialize` cleared and the format left empty go
             // back when the engine is next idle, after the S₀ save that

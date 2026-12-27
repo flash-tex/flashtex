@@ -94,7 +94,7 @@ enum DesignFixtures {
 
     /// A believable TeX diagnostic mix: an undefined command with a fix, an
     /// undefined reference in two places, an overfull-box warning, and a
-    /// not-implemented gap.
+    /// package's own "unsupported".
     static var sampleDiagnostics: [RuntimeV1.Diagnostic] {
         [
             .init(severity: .error,
@@ -117,7 +117,7 @@ enum DesignFixtures {
                   source: .init(path: "main.tex", startByte: 480, endByte: 520),
                   recovery: nil),
             .init(severity: .warning,
-                  message: "not implemented: \\marginpar",
+                  message: "pgfplots: Sorry, sample dim=3 is unsupported (use either 1 or 2)",
                   source: .init(path: "main.tex", startByte: 560, endByte: 570),
                   recovery: nil),
         ]

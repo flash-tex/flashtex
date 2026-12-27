@@ -19,7 +19,7 @@ use crate::fontmgr::FontCatalog;
 use crate::resident::{Engine, Fonts, Report, Spec};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
@@ -489,9 +489,9 @@ fn test_panic(what: &str, count: &std::cell::Cell<u64>) {
     let _ = (what, count);
 }
 
-/// A new run's cancel flag.
-pub fn cancel_flag() -> Arc<AtomicBool> {
-    Arc::new(AtomicBool::new(false))
+/// A new run's cancel flag (`resident::SUPERSEDED`, `resident::STOPPED`).
+pub fn cancel_flag() -> Arc<AtomicU8> {
+    Arc::new(AtomicU8::new(0))
 }
 
 #[cfg(test)]

@@ -2494,6 +2494,57 @@ fn a_cancelled_compile_leaves_the_next_one_incremental() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Keys that come faster than their page is typeset: a newer compile does
+/// not stop the one before it until the page typed on is out (here a page
+/// that takes some 100 ms, and a key 30 ms after the last one).
+#[test]
+fn a_newer_key_does_not_stop_the_page_typed_on() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("typed-page");
+    let para = "Words and more words that fill the page, again and again. ".repeat(9);
+    let body: String = (1..=60).map(|i| format!("P{i} {para}\n\n")).collect();
+    let slow = "\\count255=0 \\loop\\ifnum\\count255<300000 \\advance\\count255 by 1 \\repeat ";
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\begin{{document}}\n{}\\end{{document}}\n",
+        body.replacen("P20 ", &format!("P20 {slow}"), 1)
+    );
+    let sub = dir.join("run");
+    let (proj, out) = project(&sub, &doc);
+    let h = start_with(&sub, &[], &sub.join("host.err"));
+    let mut c = Client::connect(&h.sock).unwrap();
+    let send = |c: &mut Client, id: i64, text: &str| {
+        let mut r = request(id, &proj, &out);
+        r.buffers = vec![("main.tex".into(), text.to_string())];
+        c.compile(&r).unwrap();
+    };
+    let pages = |ev: &[Event]| -> Vec<Vec<u8>> {
+        let page = |e: &Event| match e {
+            Event::Page(p) => Some(p.encode()),
+            _ => None,
+        };
+        ev.iter().filter_map(page).collect()
+    };
+    send(&mut c, 1, &doc);
+    let before = pages(&events(&mut c, 1).0);
+    send(&mut c, 2, &doc.replacen("P20 ", "P20 a", 1));
+    std::thread::sleep(Duration::from_millis(30));
+    send(&mut c, 3, &doc.replacen("P20 ", "P20 ab", 1));
+    let (shown, done) = events(&mut c, 2);
+    assert_eq!(done.str_field("status"), Some("cancelled"), "{done:?}");
+    assert!(
+        pages(&shown).iter().any(|p| !before.contains(p)),
+        "the page typed on did not come: {done:?}"
+    );
+    let (_, done) = events(&mut c, 3);
+    assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+    c.bye().unwrap();
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An edit saved while a compile runs, and that compile cancelled: the next
 /// compile sees the edit (`resident`'s `texts` are the files as they were
 /// before a run read them, and a cancelled run puts back the last complete
@@ -2931,6 +2982,100 @@ fn an_incremental_client_is_sent_only_the_pages_that_changed() {
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Keys typed far into a chapter, whose size LaTeX's `\include` reads before
+/// it reads the chapter: each run goes on from beside the letter typed, not
+/// from before the chapter, once it has seen that the size made no
+/// difference by the chapter's first page. Where it does make one (the
+/// chapter typesets its size on its first page, or keeps it for its last),
+/// the run goes on from the chapter's start. Every compile's pages and files
+/// are those of a compile from scratch.
+#[test]
+fn a_key_far_into_a_chapter_restarts_beside_it() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let main = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\n\
+                \\tableofcontents\nOne.\n\\include{ch}\nLast.\n\\end{document}\n";
+    for (name, head, tail, near) in [
+        ("plain", "", "", true),
+        ("printed", "Size \\filesize{ch.tex}.\n\n", "", false),
+        (
+            "kept",
+            "\\edef\\size{\\filesize{ch.tex}}\n",
+            "Size \\size.\n",
+            false,
+        ),
+    ] {
+        let mut body = format!("\\section{{A}}\n{head}");
+        for i in 1..=100 {
+            body.push_str(&format!("P{i} starts. {}\n\n", para.repeat(5)));
+        }
+        body.push_str(tail);
+        let key = |t: &str| body.replacen("P80 starts.", t, 1);
+        let texts = [
+            body.clone(),
+            body.clone(),
+            key("P80 starts x."),
+            key("P80 starts xy."),
+            key("P80 starts xy.\n\nNew."),
+            body.clone(),
+        ];
+        let dir = scratch(&format!("chapter-{name}"));
+        let (proj, out) = project(&dir, main);
+        let files = || ["pdf", "aux", "toc"].map(|e| std::fs::read(format!("{out}/main.{e}")).ok());
+        let run = |inproc: &str, texts: &[&String], log: &Path| {
+            let _ = std::fs::remove_dir_all(&out);
+            let env = [
+                ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+                ("FLASHTEX_UNICODE_INPROCESS", inproc),
+                ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+            ];
+            let h = start_with(&dir, &env, log);
+            let mut c = Client::connect(&h.sock).unwrap();
+            let mut held = HeldPages { pages: vec![] };
+            let mut got = vec![];
+            for (id, text) in texts.iter().enumerate() {
+                std::fs::write(proj.join("ch.tex"), text).unwrap();
+                let mut r = request(id as i64 + 1, &proj, &out);
+                r.incremental = true;
+                c.compile(&r).unwrap();
+                let (ev, done) = events(&mut c, id as i64 + 1);
+                assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+                held.apply(&ev, &done);
+                let notes = std::fs::read_to_string(log).unwrap_or_default();
+                // (the page its last run started from)
+                let from = notes.lines().filter_map(|l| {
+                    let (_, l) = l.strip_prefix("[conv] start ")?.split_once("page ")?;
+                    l.split(',').next()?.parse::<usize>().ok()
+                });
+                got.push((held.pages.clone(), files(), from.last()));
+            }
+            c.bye().unwrap();
+            drop(h);
+            got
+        };
+        let got = run(
+            "1",
+            &texts.iter().collect::<Vec<_>>(),
+            &dir.join("host.err"),
+        );
+        for (k, text) in texts.iter().enumerate().skip(1) {
+            let want = run("0", &[text, text, text], &dir.join("fresh.err"));
+            let (g, w) = (&got[k], want.last().unwrap());
+            assert!(g.0 == w.0, "{name}: compile {}: the pages differ", k + 1);
+            assert!(g.1 == w.1, "{name}: compile {}: the files differ", k + 1);
+            let from = g.2.unwrap();
+            if k > 1 && near {
+                assert!(from >= 15, "{name}: compile {} from page {from}", k + 1);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// The line-break iterator across a convergence restart from S0 (the run

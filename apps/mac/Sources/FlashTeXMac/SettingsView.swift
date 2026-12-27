@@ -396,7 +396,7 @@ struct EditorSettingsPane: View {
                             .labelsHidden()
                             .accessibilityLabel("Line height")
                             .accessibilityValue(String(format: "%.2f times the font size", prefs.lineHeight))
-                        Text(String(format: "%.2f×", prefs.lineHeight)).monospacedDigit()
+                        Text(String(format: "%.2f×", prefs.lineHeight)).monospacedDigit().foregroundStyle(.primary)
                             .frame(minWidth: DS.Size.zoomReadoutMinWidth, alignment: .trailing)
                             .accessibilityHidden(true)
                     }
@@ -421,11 +421,13 @@ struct EditorSettingsPane: View {
                     .help("Draws faint marks for spaces, tabs and line ends. The text itself doesn't change.")
             }
             Section("Indentation") {
-                Stepper(value: $prefs.tabWidth, in: EditorPreferences.tabWidthRange) {
-                    Text("Tab width: \(prefs.tabWidth) columns")
+                LabeledContent("Tab width") {
+                    Stepper(value: $prefs.tabWidth, in: EditorPreferences.tabWidthRange) {
+                        Text("\(prefs.tabWidth) columns").monospacedDigit()
+                    }
+                    .accessibilityLabel("Tab width")
+                    .accessibilityValue("\(prefs.tabWidth) columns")
                 }
-                .accessibilityLabel("Tab width")
-                .accessibilityValue("\(prefs.tabWidth) columns")
                 Picker("Indent with", selection: $prefs.indentStyle) {
                     ForEach(EditorPreferences.IndentStyle.allCases) { Text($0.label).tag($0) }
                 }

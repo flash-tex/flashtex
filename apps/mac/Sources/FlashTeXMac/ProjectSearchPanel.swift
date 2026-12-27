@@ -547,14 +547,16 @@ struct ProjectSearchSheet: View {
             List(selection: Binding(get: { state.selected }, set: { state.selected = $0 })) {
                 ForEach(results.files) { file in
                     Section {
-                        ForEach(file.hits) { hit in
+                        ForEach(Array(file.hits.enumerated()), id: \.element.id) { i, hit in
                             ProjectSearchRow(hit: hit,
+                                             showsLine: ProjectSearchRow.showsLine(i, of: file.hits),
                                              replacement: state.replaceShown && state.isChosen(hit)
                                                 ? hit.replacement(for: state.replacement, isRegex: results.query.isRegex) : nil,
                                              replaceShown: state.replaceShown,
                                              chosen: Binding(get: { state.isChosen(hit) }, set: { state.setChosen(hit, $0) }),
                                              open: { model.openSearchHit(hit) })
                                 .tag(hit.id)
+                                .listRowSeparator(.hidden)
                         }
                     } header: {
                         HStack(spacing: DS.Space.s) {
@@ -602,6 +604,8 @@ struct ProjectSearchSheet: View {
 /// replace mode a checkbox and what the match becomes ("main → central").
 struct ProjectSearchRow: View {
     let hit: ProjectSearch.Hit
+    /// Off for a further match in the line above's.
+    let showsLine: Bool
     let replacement: String?
     let replaceShown: Bool
     @Binding var chosen: Bool
@@ -617,6 +621,7 @@ struct ProjectSearchRow: View {
             HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
                 Text("\(hit.line)")
                     .font(DS.Fonts.monoSecondary).foregroundStyle(DS.Colors.textTertiary)
+                    .opacity(showsLine ? 1 : 0)
                     .frame(minWidth: DS.Space.xxxl, alignment: .trailing)
                     .accessibilityHidden(true)
                 Text(Self.preview(hit, replacement: replacement))
@@ -633,6 +638,10 @@ struct ProjectSearchRow: View {
         .accessibilityAddTraits(replaceShown ? [] : .isButton)
         .accessibilityAction(named: "Open") { open() }
     }
+
+    /// Whether row `i` of a file prints its line number: a wrapped paragraph
+    /// is one line, and its number stands at its first match.
+    static func showsLine(_ i: Int, of hits: [ProjectSearch.Hit]) -> Bool { i == 0 || hits[i - 1].line != hits[i].line }
 
     /// The line with the match on the selection tint; with a replacement,
     /// the match struck through, an arrow and the new text, so old and new

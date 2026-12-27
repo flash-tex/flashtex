@@ -1193,14 +1193,14 @@ extension ShellModel {
         var routes: [String] = []
         let entry = project.entryPath
         if dirty.contains(entry) {
-            routes.append("\(entry) via Edit > Restore Discarded Buffer (this session"
+            routes.append("\(entry) via Edit › Restore Discarded Buffer (this session"
                 + (documentURL == nil ? " only: it has no file, so no snapshot is kept)" : ")"))
         }
         let members = dirty.filter { $0 != entry }
         if !members.isEmpty {
             let names = members.joined(separator: ", ")
             if project.projectRoot != nil {
-                routes.append("\(names) via File > Restore Unsaved Snapshot… once \(entry) and \(names) are open again")
+                routes.append("\(names) via File › Restore Unsaved Snapshot… once \(entry) and \(names) are open again")
             } else {
                 routes.append("\(names) discarded without a snapshot (no project folder)")
             }
@@ -1311,12 +1311,12 @@ extension ShellModel {
             let routes = discarding == nil ? nil : discardRecoveryRoutes
             guard adoptOpenedText(text, url: url, discarding: discarding, manifest: ready?.manifest) else { return .saveFailed }
             captureNote = "Opened \(url.lastPathComponent)"
-                + (routes.map { "; discarded text kept: \($0)" } ?? (recoverableBuffer == nil ? "" : "; the previous unsaved text is kept (Edit > Restore Discarded Buffer)"))
+                + (routes.map { "; discarded text kept: \($0)" } ?? (recoverableBuffer == nil ? "" : "; the previous unsaved text is kept (Edit › Restore Discarded Buffer)"))
             // A snapshot kept by an earlier session (or an earlier discard) of
             // this file is offered, never applied: the disk text is what opened.
             files.offeredSnapshots = []
             if let offered = offerDirtySnapshot(for: url, currentText: text) {
-                captureNote! += "; unsaved text from before is available (\(offered.reason); File > Restore Unsaved Snapshot…)"
+                captureNote! += "; unsaved text from before is available (\(offered.reason); File › Restore Unsaved Snapshot…)"
             }
             return .opened
         case .missing:
@@ -1802,9 +1802,9 @@ extension ShellModel {
             let name = url.lastPathComponent
             if identical { return "\(name) on disk is identical to the buffer (\(bytesAfter) bytes); reloading changes nothing." }
             let change = ShellModel.lineChanges(from: currentText, to: diskText)
-            var edits = entryDirty ? "Your unsaved edits are replaced (recoverable this session via Edit > Restore Discarded Buffer). " : ""
+            var edits = entryDirty ? "Your unsaved edits are replaced (recoverable this session via Edit › Restore Discarded Buffer). " : ""
             if !discardedMembers.isEmpty {
-                edits += "Unsaved edits to \(discardedMembers.joined(separator: ", ")) are discarded too (recoverable via File > Restore Unsaved Snapshot… once they are open again). "
+                edits += "Unsaved edits to \(discardedMembers.joined(separator: ", ")) are discarded too (recoverable via File › Restore Unsaved Snapshot… once they are open again). "
             }
             return "Reload \(name) directly: \(bytesBefore) → \(bytesAfter) bytes, +\(change.added) / −\(change.removed) lines. \(edits)"
                 + "The reload is pinned to the reviewed snapshot (sha256 \(diskSha256.prefix(12))) and refused if the file changes again."
@@ -1891,15 +1891,19 @@ extension ShellModel {
         return ready
     }
 
-    /// Reloads the main file: `ask` shows what would change (nil: the banner's
-    /// Reload, which is the answer already) and the file is read once more
-    /// after it, as it may have changed again.
+    /// Reloads the main file, which closes every other tab. `ask` shows what
+    /// would change, those tabs' edits too, and the file is read once more
+    /// after it, as it may have changed again. Nil: the banner's Reload, which
+    /// is the answer for the main file only, so the others are saved first.
     func reloadInBackground(ask: ((ReloadReview) -> Bool)? = nil) async {
         guard !fileWork.isReloading else { return }
         fileWork.isReloading = true
         // An autosave due meanwhile would write over the version asked for.
         defer { fileWork.isReloading = false; autosaveWhatIsLeft() }
-        if ask == nil { cancelPendingAutosave() }
+        if ask == nil {
+            guard await saveOthersBeforeReload() else { return }
+            cancelPendingAutosave()
+        }
         guard var ready = await readForReload(), let review = prepareReload(of: ready.url, as: files.adopt(ready)) else { return }
         if let ask {
             guard ask(review) else { return }
@@ -1908,6 +1912,21 @@ extension ShellModel {
             ready = again
         }
         await confirmReload(review, dirty: hasUnsavedDocuments ? .discard : .none, ready: ready)
+    }
+
+    /// The other tabs' unsaved edits, before a reload closes them: saved or
+    /// asked about, as when a tab is closed. False: the reload is off.
+    private func saveOthersBeforeReload() async -> Bool {
+        let generation = projectGeneration, entry = project.entryPath
+        for path in documents.map(\.path) where path != entry && project.isDirty(path) {
+            let answer = await saveBeforeClosing(path, ask: Self.askBeforeClosingTab)
+            guard projectGeneration == generation else { return false }
+            if answer == nil || answer == .cancel {
+                captureNote = "\((entry as NSString).lastPathComponent) was not reloaded: \(path) has unsaved edits, and reloading closes it."
+                return false
+            }
+        }
+        return true
     }
 
     /// Reviewed reload without a modal: `prepareReload()` then `confirmReload`.
@@ -1953,7 +1972,7 @@ extension ShellModel {
             let routes = discarding == nil ? nil : discardRecoveryRoutes
             guard adoptOpenedText(text, url: url, discarding: discarding, manifest: ready?.manifest) else { return .saveFailed }
             captureNote = "Reloaded \(url.lastPathComponent) from disk"
-                + (routes.map { "; discarded text kept: \($0)." } ?? (recoverableBuffer == nil ? "." : "; previous buffer kept (Edit > Restore Discarded Buffer)."))
+                + (routes.map { "; discarded text kept: \($0)." } ?? (recoverableBuffer == nil ? "." : "; previous buffer kept (Edit › Restore Discarded Buffer)."))
             return .opened
         case .missing:
             captureNote = "\(url.lastPathComponent) disappeared after the reload was reviewed; nothing replaced."

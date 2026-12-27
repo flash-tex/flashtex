@@ -149,7 +149,58 @@ final class FileWorkTests: XCTestCase {
         XCTAssertTrue(windows.entries.last?.model.captureNote?.hasPrefix("Created ") == true)
     }
 
+    /// ⌘O on a chapter that is open already: the same.
+    func testOpeningAnOpenChapterDoesNotTakeYouAwayFromTyping() async throws {
+        let main = try write("main.tex", "Main.\n"), chapter = try write("one.tex", "Chapter one.\n")
+        let (windows, first) = makeWindows()
+        first.files.policy = helper()
+        XCTAssertEqual(windows.open(main, from: first).result, .openedHere)
+        _ = await first.project.openDocument("one.tex")
+        first.files.policy = slow
+        let opening = Task { await windows.openWhenRead(chapter, from: first) }
+        _ = try await shown(in: first)
+        first.updateActiveText("Main, typed.\n")
+        try Data().write(to: gate)
+        _ = await opening.value
+        XCTAssertEqual(first.activePath, "main.tex")
+        // Asked for again with nothing typed meanwhile: shown.
+        await windows.openWhenRead(chapter, from: first)
+        XCTAssertEqual(first.activePath, "one.tex")
+    }
+
     // MARK: Reload From Disk
+
+    /// The banner's Reload closes the other tabs: their edits are saved first,
+    /// or, with autosave off, asked about (a test's answer is Cancel).
+    func testReloadingTheMainFileSavesTheChaptersItCloses() async throws {
+        let prefs = EditorPreferences.shared, autosave = prefs.autosave
+        defer { prefs.autosave = autosave }
+        let main = try write("main.tex", "Main.\n"), chapter = try write("one.tex", "Chapter.\n")
+        let model = ShellModel(startup: .untitledDocument, launchHooks: false)
+        model.files.policy = .disabled(reason: "test: direct")
+        XCTAssertEqual(model.openTex(at: main), .opened)
+        func edit(_ text: String) async {
+            _ = await model.project.openDocument("one.tex")
+            model.project.switchDocument(to: "one.tex")
+            model.updateActiveText(text)
+            model.project.switchDocument(to: "main.tex")
+        }
+
+        prefs.autosave = true
+        await edit("Chapter, typed.\n")
+        try "Main, theirs.\n".write(to: main, atomically: true, encoding: .utf8)
+        await model.reloadInBackground()
+        XCTAssertEqual(try String(contentsOf: chapter, encoding: .utf8), "Chapter, typed.\n")
+        XCTAssertEqual(model.activeText, "Main, theirs.\n", model.captureNote ?? "")
+
+        prefs.autosave = false
+        await edit("Chapter, typed again.\n")
+        try "Main, theirs again.\n".write(to: main, atomically: true, encoding: .utf8)
+        await model.reloadInBackground()
+        XCTAssertEqual(model.documents.first { $0.path == "one.tex" }?.text, "Chapter, typed again.\n", "still open")
+        XCTAssertEqual(model.activeText, "Main, theirs.\n")
+        XCTAssertTrue(model.captureNote?.contains("one.tex has unsaved edits") == true, model.captureNote ?? "")
+    }
 
     func testAReloadNeverReplacesWhatWasTypedMeanwhile() async throws {
         let main = try write("main.tex", "One.\n"), chapter = try write("one.tex", "Chapter.\n")

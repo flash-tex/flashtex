@@ -35,10 +35,10 @@ final class DiagnosticsPanelVoiceOverTests: XCTestCase {
 
     func testSpokenSummaryLeavesOutEmptyBuckets() {
         XCTAssertEqual(EditorDiagnostics.spokenSummary((errors: 3, warnings: 1, gaps: 0)), "3 errors, 1 warning")
-        XCTAssertEqual(EditorDiagnostics.spokenSummary((errors: 1, warnings: 0, gaps: 2)), "1 error, 2 not implemented")
+        XCTAssertEqual(EditorDiagnostics.spokenSummary((errors: 1, warnings: 0, gaps: 2)), "1 error, 2 not supported")
         XCTAssertEqual(EditorDiagnostics.spokenSummary((errors: 0, warnings: 2, gaps: 0)), "2 warnings")
         XCTAssertEqual(EditorDiagnostics.spokenSummary((errors: 0, warnings: 0, gaps: 0)), "No problems")
-        XCTAssertEqual(EditorDiagnostics.spokenSummary(Self.diagnostics()), "2 errors, 1 warning, 1 not implemented")
+        XCTAssertEqual(EditorDiagnostics.spokenSummary(Self.diagnostics()), "2 errors, 1 warning, 1 not supported")
         XCTAssertEqual(DiagnosticsListView.listLabel, "Diagnostics")
     }
 
@@ -60,7 +60,7 @@ final class DiagnosticsPanelVoiceOverTests: XCTestCase {
 
         let gapRow = EditorDiagnostics.rowAccessibility(gap, occurrence: 0, in: diags, status: .recovered,
                                                         explanation: "FlashTeX does not typeset \\mathbb yet.", texts: texts)
-        XCTAssertEqual(gapRow.label, "Diagnostic 2 of 4: Not implemented: \\mathbb is not supported in math mode, main.tex line 4",
+        XCTAssertEqual(gapRow.label, "Diagnostic 2 of 4: Not supported: \\mathbb is not supported in math mode, main.tex line 4",
                        "the puzzle glyph is spoken as words, and the line is in the label, not only in the dimmed trailing text")
         XCTAssertEqual(gapRow.value, "no provisional rendering; FlashTeX does not typeset \\mathbb yet.; main.tex bytes 30 to 37")
 
@@ -71,7 +71,7 @@ final class DiagnosticsPanelVoiceOverTests: XCTestCase {
 
         // Without the compiled text the location falls back to bytes, still spoken.
         let bytes = EditorDiagnostics.rowAccessibility(gap, occurrence: 0, in: diags, status: .ok)
-        XCTAssertEqual(bytes.label, "Diagnostic 2 of 4: Not implemented: \\mathbb is not supported in math mode, main.tex bytes 30..<37")
+        XCTAssertEqual(bytes.label, "Diagnostic 2 of 4: Not supported: \\mathbb is not supported in math mode, main.tex bytes 30..<37")
     }
 
     // MARK: announcement throttle (pure)
@@ -163,28 +163,28 @@ final class DiagnosticsPanelVoiceOverTests: XCTestCase {
         XCTAssertEqual(m.diagnosticAnnouncements, [])
         // Problems appear: spoken.
         apply(Self.diagnostics(), to: m)
-        XCTAssertEqual(m.diagnosticAnnouncements, ["2 errors, 1 warning, 1 not implemented"])
+        XCTAssertEqual(m.diagnosticAnnouncements, ["2 errors, 1 warning, 1 not supported"])
         // The same counts again (another keystroke's compile): silent.
         apply(Self.diagnostics(), to: m)
-        XCTAssertEqual(m.diagnosticAnnouncements, ["2 errors, 1 warning, 1 not implemented"])
+        XCTAssertEqual(m.diagnosticAnnouncements, ["2 errors, 1 warning, 1 not supported"])
         // A change inside the interval waits for the throttle.
         apply(Array(Self.diagnostics().prefix(1)), to: m)
-        XCTAssertEqual(m.diagnosticAnnouncements, ["2 errors, 1 warning, 1 not implemented"])
+        XCTAssertEqual(m.diagnosticAnnouncements, ["2 errors, 1 warning, 1 not supported"])
         XCTAssertEqual(m.diagnosticsAnnouncer.pending, "1 error")
         XCTAssertNotNil(m.diagnosticsAnnouncementFlush, "a flush is scheduled for the end of the interval")
         // Driven early (the armed timer's deadline is still ahead): nothing is spoken, the timer stays.
         m.flushDiagnosticsAnnouncement(nowNs: MonotonicClock.nowNs())
-        XCTAssertEqual(m.diagnosticAnnouncements, ["2 errors, 1 warning, 1 not implemented"])
+        XCTAssertEqual(m.diagnosticAnnouncements, ["2 errors, 1 warning, 1 not supported"])
         XCTAssertEqual(m.diagnosticsAnnouncer.pending, "1 error")
         XCTAssertNotNil(m.diagnosticsAnnouncementFlush)
         m.flushDiagnosticsAnnouncement(nowNs: MonotonicClock.nowNs() + 10 * DiagnosticsAnnouncer.minimumIntervalNs)
-        XCTAssertEqual(m.diagnosticAnnouncements, ["2 errors, 1 warning, 1 not implemented", "1 error"])
+        XCTAssertEqual(m.diagnosticAnnouncements, ["2 errors, 1 warning, 1 not supported", "1 error"])
         XCTAssertNil(m.diagnosticsAnnouncer.pending)
         // Opening another project forgets the counts: its first clean compile is silent again.
         m.replaceProject(entryText: "plain\n")
         XCTAssertNil(m.diagnosticsAnnouncementFlush)
         apply([], to: m)
-        XCTAssertEqual(m.diagnosticAnnouncements, ["2 errors, 1 warning, 1 not implemented", "1 error"])
+        XCTAssertEqual(m.diagnosticAnnouncements, ["2 errors, 1 warning, 1 not supported", "1 error"])
         XCTAssertEqual(m.diagnosticsAnnouncer.lastSpoken, "No problems")
     }
 
@@ -208,15 +208,15 @@ final class DiagnosticsPanelVoiceOverTests: XCTestCase {
         Thread.sleep(forTimeInterval: Double(interval) / 1e9 + 0.05)
         let spokenAt = MonotonicClock.nowNs()
         apply(Self.diagnostics(), to: m)
-        XCTAssertEqual(m.diagnosticAnnouncements, ["1 error", "2 errors, 1 warning, 1 not implemented"], "due: spoken at once")
+        XCTAssertEqual(m.diagnosticAnnouncements, ["1 error", "2 errors, 1 warning, 1 not supported"], "due: spoken at once")
         apply(gapAndError, to: m)
-        XCTAssertEqual(m.diagnosticsAnnouncer.pending, "1 error, 1 not implemented")
+        XCTAssertEqual(m.diagnosticsAnnouncer.pending, "1 error, 1 not supported")
         XCTAssertNotNil(m.diagnosticsAnnouncementFlush, "T1 is still queued; no second timer")
         // Let T1 run: it is early for the newest announcement, so it re-arms rather than speaking.
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline, m.diagnosticAnnouncements.count < 3 { try await Task.sleep(nanoseconds: 5_000_000) }
         let heardAt = MonotonicClock.nowNs()
-        XCTAssertEqual(m.diagnosticAnnouncements, ["1 error", "2 errors, 1 warning, 1 not implemented", "1 error, 1 not implemented"],
+        XCTAssertEqual(m.diagnosticAnnouncements, ["1 error", "2 errors, 1 warning, 1 not supported", "1 error, 1 not supported"],
                        "newest wins: the superseded \"No problems\" is never spoken")
         XCTAssertGreaterThanOrEqual(heardAt &- spokenAt, interval, "the throttle held from the last announcement")
         XCTAssertNil(m.diagnosticsAnnouncer.pending)
@@ -255,7 +255,7 @@ final class DiagnosticsPanelVoiceOverTests: XCTestCase {
         apply(Array(Self.diagnostics().prefix(1)), to: m)
         apply(Self.diagnostics(), to: m)
         XCTAssertEqual(m.diagnosticAnnouncements, ["1 error"])
-        XCTAssertEqual(m.diagnosticsAnnouncer.pending, "2 errors, 1 warning, 1 not implemented")
+        XCTAssertEqual(m.diagnosticsAnnouncer.pending, "2 errors, 1 warning, 1 not supported")
         XCTAssertNotNil(m.diagnosticsAnnouncementFlush, "a timer is armed for the old project")
         let tokenBefore = m.diagnosticsFlushToken
 

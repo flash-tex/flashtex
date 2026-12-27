@@ -208,11 +208,7 @@ extension ProjectWindows {
         FlashTeXLog.write("open from outside: \(url.path)")
         if isEntryOpen(url) { return open(url, from: nil) }
         let asker = reusableWindow ?? frontmost ?? placeholder
-        let places = entries.map { (model: $0.model, token: $0.model.navigationToken, revision: $0.model.editorRevision) }
-        /// Typed there, or went to another tab, since it was asked for: its window comes forward as it is.
-        func staysPut(_ model: ShellModel) -> Bool {
-            places.contains { $0.model === model && ($0.token != model.navigationToken || $0.revision != model.editorRevision) }
-        }
+        let staysPut = movedOnSince()
         let found = await asker.fileWork.run("Opening \(url.lastPathComponent)…", helper: asker.files.helperCommand) { OutsideFile(url, $0) }
         guard let found else {
             asker.captureNote = "Stopped opening \(url.lastPathComponent)."
@@ -225,6 +221,16 @@ extension ProjectWindows {
             return bringForward(entry, path: path)
         }
         return place(found, for: url)
+    }
+
+    /// Whether the user typed in a window, or went to another tab there, since
+    /// this was called (a file was asked for): the window then stays as it is.
+    func movedOnSince() -> (ShellModel) -> Bool {
+        let places = entries.map { (model: $0.model, token: $0.model.navigationToken, revision: $0.model.editorRevision) }
+        return { model in
+            model.isComposing(model.activePath)
+                || places.contains { $0.model === model && ($0.token != model.navigationToken || $0.revision != model.editorRevision) }
+        }
     }
 
     /// Opens what was read for `url`, as `openExternal` says.

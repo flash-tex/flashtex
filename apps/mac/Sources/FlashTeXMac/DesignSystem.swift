@@ -503,6 +503,8 @@ enum DS {
         /// Title-bar buttons (TitleBar.swift): square hit target, sized to
         /// the 28pt band with a hairline of breathing room.
         static let toolbarButton: CGFloat = 24
+        /// The status bar's page field: four digits, or a Roman number.
+        static let pageField: CGFloat = 48
         /// Text buttons (IDEButtonStyle), measured off the OK / Cancel pair
         /// in `references/M1_intellij_settings.jpg`: a JetBrains button is
         /// taller, softer-cornered and much wider for the same label than
@@ -604,6 +606,9 @@ enum DS {
         /// Fits the longest pane name; the sidebar never gets narrower.
         static let settingsSidebarWidth: CGFloat = 220
         static let settingsSidebarMaxWidth: CGFloat = 280
+        /// A short text field of a settings row, and one for a single character.
+        static let settingsFieldWidth: CGFloat = 180
+        static let settingsCharacterFieldWidth: CGFloat = 44
         /// The release-notes scroller inside the Check for Updates alert (UpdateChecker.swift).
         static let updateNotesWidth: CGFloat = 440
         static let updateNotesHeight: CGFloat = 180

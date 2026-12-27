@@ -16,6 +16,9 @@ struct DocumentTabBar: View {
     @Environment(\.controlActiveState) private var activeState
 
     static let identifier = "document.tabs"
+    /// What all the tabs take side by side: the strip is no wider, so the
+    /// room left over is known, and "Not saved yet" shows only when it fits.
+    @State private var tabsWidth: CGFloat = .infinity
 
     var body: some View {
         HStack(spacing: 0) {
@@ -29,7 +32,9 @@ struct DocumentTabBar: View {
                         }
                     }
                     .padding(.horizontal, DS.Space.s)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tabsWidth = $0 }
                 }
+                .frame(maxWidth: tabsWidth)
                 // The active tab is always in view: switching from the
                 // palette, the sidebar or Go to Definition to a tab scrolled
                 // out of the bar left no tab highlighted (#2783).
@@ -47,6 +52,7 @@ struct DocumentTabBar: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Open documents")
             .accessibilityIdentifier(Self.identifier)
+            .layoutPriority(1)
             Spacer(minLength: DS.Space.m)
             if model.narrowLayout {
                 // The collapsed preview's way back (design-principles §4):
@@ -60,9 +66,14 @@ struct DocumentTabBar: View {
             }
             DocumentKindIndicator() // DocumentKinds.swift: helper-reported bibliography kind, read-only
             if model.documentURL == nil {
-                // No file identity yet: the one state the modified dot cannot carry.
-                Text("Not saved yet").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textTertiary)
-                    .padding(.trailing, DS.Space.m)
+                // No file identity yet: the one state the modified dot cannot
+                // carry. It gives way to the tabs: the title says "Untitled".
+                ViewThatFits(in: .horizontal) {
+                    Text("Not saved yet").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textTertiary)
+                        .padding(.trailing, DS.Space.m)
+                    Spacer().frame(width: DS.Space.m)
+                }
+                .layoutPriority(0.5)
             } else {
                 Spacer().frame(width: DS.Space.m)
             }
@@ -308,12 +319,11 @@ extension ShellModel {
             defer { closingTabs[path] = nil }
             var discarding = false
             if project.isDirty(path) {
-                switch EditorPreferences.shared.autosave ? .save : await ask(self, path) {
-                case .save:
-                    await saveDocumentInteractive(path)
-                    guard !project.isDirty(path) else { return .kept } // not saved: its note and banner say why
+                switch await saveBeforeClosing(path, ask: ask) {
+                case .save: break
                 case .dontSave: discarding = true
                 case .cancel: return .cancelled
+                case nil: return .kept
                 }
             }
             switch await project.detachDocument(path, discardingEdits: discarding) {
@@ -321,12 +331,22 @@ extension ShellModel {
                 captureNote = why
                 return .kept
             case .detached(let path):
-                captureNote = "Closed \(path). It is still in the project." + (discarding ? " Its unsaved edits are in File > Restore Unsaved Snapshot…" : "")
+                captureNote = "Closed \(path). It is still in the project." + (discarding ? " Its unsaved edits are in File › Restore Unsaved Snapshot…" : "")
                 return .closed
             }
         }
         closingTabs[path] = closing
         return closing
+    }
+
+    /// Saves the unsaved edits of a document about to close, as autosave would
+    /// have in a moment; with autosave off `ask` decides. Nil: they could not
+    /// be saved, and its note and banner say why.
+    func saveBeforeClosing(_ path: String, ask: @MainActor (ShellModel, String) async -> CloseTabAnswer) async -> CloseTabAnswer? {
+        let answer = EditorPreferences.shared.autosave ? .save : await ask(self, path)
+        guard answer == .save else { return answer }
+        await saveDocumentInteractive(path)
+        return project.isDirty(path) ? nil : .save
     }
 
     /// Closes every tab but `path`'s and the main file's. Cancel, when one
@@ -342,7 +362,7 @@ extension ShellModel {
     enum CloseTabOutcome: Equatable { case closed, kept, cancelled }
     enum CloseTabAnswer { case save, dontSave, cancel }
 
-    private static func askBeforeClosingTab(_ model: ShellModel, _ path: String) async -> CloseTabAnswer {
+    static func askBeforeClosingTab(_ model: ShellModel, _ path: String) async -> CloseTabAnswer {
         guard !runningUnderXCTest, let window = ProjectWindows.shared.entry(for: model)?.window ?? NSApp.keyWindow else { return .cancel }
         let alert = NSAlert()
         alert.messageText = "Save changes to \(path)?"

@@ -176,7 +176,6 @@ struct ModeStatusItem: View {
             .font(DS.Fonts.secondary)
             .controlSize(.small)
             .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
             .fixedSize()
             .help(Self.help(mode, suggestion: suggestion))
             .accessibilityLabel("Mode: \(mode.mode.title)")

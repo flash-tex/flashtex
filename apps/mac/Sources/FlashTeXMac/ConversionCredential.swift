@@ -222,6 +222,9 @@ enum ConversionCredential {
         /// A Keychain read failure (OSStatus text), when one occurred.
         var keychainProblem: String?
 
+        /// No key, and nothing to say about why: the empty key field says it.
+        var nothingSaved: Bool { provider.needsCredential && resolution == nil && keychainProblem == nil }
+
         var text: String {
             guard provider.needsCredential else { return "Captures are kept, not converted." }
             let label = "\(provider.displayName) API key"
