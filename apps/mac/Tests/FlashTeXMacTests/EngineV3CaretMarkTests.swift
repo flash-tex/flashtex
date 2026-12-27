@@ -351,7 +351,7 @@ final class EngineV3CaretMarkTests: XCTestCase {
         XCTAssertEqual(after.band, before.band)
     }
 
-    /// A pane beside an editor (`NSTextView`, TextKit 1, "LaTeX source") in
+    /// A pane beside an editor (`NSTextView`, TextKit 1, named as the app's) in
     /// one window, as in the app, showing `model`'s active text after its
     /// first compile. The editor is not bound to the model: a test gives the
     /// model the editor's text (`updateActiveText`) and the editor the
