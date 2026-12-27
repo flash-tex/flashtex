@@ -97,7 +97,12 @@ final class ShellModel {
     // Problems panel, its severity filter, and the command palette sheet.
     // The panel state is shared with the palette so Next/Previous
     // Occurrence work from there too (DiagnosticsPanel.swift).
-    var problemsVisible = true
+    /// Closed until asked for: the status bar's count opens it.
+    var problemsVisible = false
+    /// The sidebar gave its width to the preview in a narrow window
+    /// (WorkspaceSplit.swift); the rail's buttons bring it back (`sidebarForced`).
+    var sidebarYielded = false
+    var sidebarForced = false
     /// Below the width where editor and preview both fit, the preview
     /// collapses to a toggle instead of being crushed (design-principles §4).
     /// `narrowLayout` mirrors the split's available width; the toggle picks
@@ -218,8 +223,10 @@ final class ShellModel {
         /// (the Wrap commands act on a selection); else it leaves a caret.
         var undoRestoresSelection = false
         /// The Edit menu's undo title ("Undo Edit Table"); nil keeps the
-        /// default ("Change Environment" for grouped edits, else "Insert Capture").
+        /// default ("Change Environment" for grouped edits, else "Edit").
         var actionName: String? = nil
+        /// The name of a capture's insertion, which VoiceOver is told of too.
+        static let insertCapture = "Insert Capture"
     }
     struct CaptureRefund: Equatable { var proposal: RuntimeV1.CaptureProposal; var anchorBefore: InsertionAnchor }
     var caretUTF16: Int = 0 {
@@ -254,7 +261,8 @@ final class ShellModel {
     /// applied or refused edit) would never be applied.
     @ObservationIgnored private var editTokens = 0
     func nextEditToken() -> Int { editTokens += 1; return editTokens }
-    var captureNote: String?
+    var captureNote: String? { didSet { captureNoteSerial &+= 1 } }
+    @ObservationIgnored private(set) var captureNoteSerial = 0
     /// The save confirmation last shown in `captureNote` (file, exact text,
     /// when), so a disk-status probe that fails right after a save that landed
     /// does not replace it with "Could not check … on disk" (#831; set through
@@ -1409,7 +1417,8 @@ final class ShellModel {
         var reviewed = proposal
         reviewed.latex = latex
         pendingEdit = .init(path: anchor.path, nsRange: ns, text: insert, token: nextEditToken(),
-                            revision: editorRevision, captureRefund: .init(proposal: reviewed, anchorBefore: anchor))
+                            revision: editorRevision, captureRefund: .init(proposal: reviewed, anchorBefore: anchor),
+                            actionName: PendingEdit.insertCapture)
         appliedCaptureIDs.insert(proposal.captureId)
         proposals.removeAll { $0.captureId == proposal.captureId }
         reviewing = proposals.first

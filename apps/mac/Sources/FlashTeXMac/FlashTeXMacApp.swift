@@ -360,6 +360,8 @@ struct ProjectCommands: Commands {
                 .keyboardShortcut("9")
             Button("Fit Page") { model.previewFitPage() }
                 .keyboardShortcut("9", modifiers: [.command, .shift])
+            Toggle("Dark Preview", isOn: Binding(get: { model.darkPreview }, set: { model.darkPreview = $0 }))
+                .help("Draw the preview pages dark (page and text colors only)")
             Divider()
             // Editor text size: EditorPreferences.fontSize (8…36 pt).
             Button("Increase Editor Font Size") { model.increaseEditorFontSize() }

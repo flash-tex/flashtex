@@ -252,6 +252,24 @@ final class EditorFoldingTests: XCTestCase {
             XCTAssertEqual(gutter.labelsDrawn, shown.count, "\(what): one number per shown line", line: line)
         }
 
+        // The arrows have a column of their own, beside the text: the dot of a
+        // problem on a heading covered its arrow.
+        gutter.foldableLines = [0]
+        var toggled: [Int] = []
+        gutter.onToggleFold = { toggled.append($0) }
+        func click(x: CGFloat) throws {
+            let y = lm.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).midY + tv.textContainerInset.height
+            let at = NSPoint(x: gutter.convert(NSPoint(x: x, y: 0), to: nil).x, y: tv.convert(NSPoint(x: 0, y: y), to: nil).y)
+            gutter.mouseDown(with: try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: at, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+        }
+        lm.ensureLayout(for: tv.textContainer!)
+        scroll.layoutSubtreeIfNeeded()
+        try click(x: 9) // the dot
+        XCTAssertEqual(toggled, [])
+        try click(x: gutter.bounds.maxX - 7)
+        XCTAssertEqual(toggled, [0])
+
         tv.foldAll(nil)
         XCTAssertEqual(tv.folds.folds.map { ns.substring(with: $0.header) }, ["\\section*{Numbers}"],
                        "the section holds the rest: the only outermost region")

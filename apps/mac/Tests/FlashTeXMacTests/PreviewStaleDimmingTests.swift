@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import FlashTeXMac
 
-/// The stale marker (dimmed, orange border) appears only once a page has
+/// The stale marker (dimmed) appears only once a page has
 /// stayed stale past the delay, clears at once, and is off with the setting;
 /// `axStale` always reports the true state immediately.
 @MainActor
@@ -20,8 +20,7 @@ final class PreviewStaleDimmingTests: XCTestCase {
 
     private func assertLook(_ v: EngineV3PageView, dimmed: Bool, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertEqual(v.showsStaleLook, dimmed, file: file, line: line)
-        XCTAssertEqual(v.layer?.opacity, dimmed ? 0.45 : 1, file: file, line: line)
-        XCTAssertEqual(v.layer?.borderWidth, dimmed ? 2 : 0, file: file, line: line)
+        XCTAssertEqual(v.layer?.opacity, dimmed ? EngineV3PageView.staleOpacity : 1, file: file, line: line)
     }
 
     func testDefaultIsOnWithADelay() {

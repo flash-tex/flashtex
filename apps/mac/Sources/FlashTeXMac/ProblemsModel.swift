@@ -38,6 +38,9 @@ final class ProblemsModel: @unchecked Sendable {
     /// The error to name when one is named, an index into `diagnostics`:
     /// the first. Under best effort only what stopped the run is an error.
     let mainError: Int?
+    /// The first error TeX went on after: what a compile that failed names
+    /// when nothing in it is an error (its errors left no page).
+    let firstRecovered: Int?
     /// The packages and classes the rows say were not found (`ProjectPackagesState.unresolvedNames`).
     let unresolvedPackages: [String]
     /// The files the rows are in.
@@ -64,6 +67,7 @@ final class ProblemsModel: @unchecked Sendable {
         hasFixes = diagnostics.contains { $0.help?.replacement != nil || $0.suggestion != nil }
         mainError = diagnostics.firstIndex { $0.severity == .error }
         hasErrors = mainError != nil
+        firstRecovered = hasErrors ? nil : diagnostics.firstIndex { EngineV3ErrorPolicy.isRecovered(message: $0.message) }
         unresolvedPackages = ProjectPackagesState.unresolvedNames(in: diagnostics)
         positions = Dictionary(groups.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
     }
@@ -220,7 +224,7 @@ extension ShellModel {
         case .some: state = .succeeded
         case nil: state = chrome.compiling ? .compiling : .notCompiled
         }
-        let error = problems.mainError.map { problems.diagnostics[$0] }
+        let error = (problems.mainError ?? (state == .failed ? problems.firstRecovered : nil)).map { problems.diagnostics[$0] }
         return CompileSummary(state: state, errors: problems.counts.errors, warnings: problems.counts.warnings, gaps: problems.counts.gaps,
                               mainFile: (chrome.entryPath as NSString).lastPathComponent, hasPages: chrome.hasResult,
                               mainError: error.map { d in
