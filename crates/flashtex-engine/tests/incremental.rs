@@ -79,6 +79,14 @@ const ARGS: &[&str] = &["-fmt=pdflatex", "-interaction=nonstopmode", "doc.tex"];
 /// revalidation window of its own (merge-queue run 49146920931).
 const UNTIMED: &[(&str, &str)] = &[("FLASHTEX_SEGMENT_S", "off"), ("FLASHTEX_TIMED_S", "0")];
 
+/// `UNTIMED`, with AUX-SHIFT on (it is off by default,
+/// docs/design/engine-v2/AUX-SHIFT.md).
+const AUX_SHIFT: &[(&str, &str)] = &[
+    ("FLASHTEX_SEGMENT_S", "off"),
+    ("FLASHTEX_TIMED_S", "0"),
+    ("FLASHTEX_AUX_SHIFT", "1"),
+];
+
 fn engine_env(c: &mut Command, e: &Env) {
     c.env("FLASHTEX_POOL", &e.pool)
         .env("FLASHTEX_FORMATS", &e.fmt)
@@ -9962,7 +9970,11 @@ fn a_key_in_a_held_window_after_a_catch_up_compares_first() {
     let mut h = Host::start_env(
         &e,
         &dir,
-        &[("FLASHTEX_SEGMENT_S", "1000"), ("FLASHTEX_TIMED_S", "0")],
+        &[
+            ("FLASHTEX_SEGMENT_S", "1000"),
+            ("FLASHTEX_TIMED_S", "0"),
+            ("FLASHTEX_AUX_SHIFT", "1"),
+        ],
     );
     let mut step = |typed: usize, added: bool, what: &str| {
         for c in 1..=4 {
@@ -13921,7 +13933,7 @@ fn changed_aux_entries_converge() {
         let dir = e.dir.join(format!("auxshift-{later:?}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut h = Host::start_env(&e, &dir, UNTIMED);
+        let mut h = Host::start_env(&e, &dir, AUX_SHIFT);
         for _ in 0..3 {
             compile_and_check(
                 &e,
@@ -14000,7 +14012,7 @@ fn the_second_pass_converges_again_beside_the_project() {
     for d in [&dir, &root.join("out")] {
         std::fs::create_dir_all(d).unwrap();
     }
-    let mut h = Host::start_engine(&e, &dir, &[], &[&out_flag(&root)], UNTIMED, Stdio::null());
+    let mut h = Host::start_engine(&e, &dir, &[], &[&out_flag(&root)], AUX_SHIFT, Stdio::null());
     for (edit, key, what) in [
         (false, false, "settle"),
         (false, false, "settle again"),
@@ -14048,11 +14060,11 @@ fn a_name_the_first_aux_lacked_is_tracked() {
             compile_and_check(&e, h, &dir, &[("doc.tex", &doc(false))], "settle");
         }
     };
-    settle(&mut Host::start_env(&e, &dir, UNTIMED));
+    settle(&mut Host::start_env(&e, &dir, AUX_SHIFT));
     let aux = std::fs::read_to_string(dir.join("doc.aux")).unwrap();
     let cut = aux.find("\\gdef \\@abspage@last").unwrap();
     std::fs::write(dir.join("doc.aux"), &aux[..cut]).unwrap();
-    let mut h = Host::start_env(&e, &dir, UNTIMED);
+    let mut h = Host::start_env(&e, &dir, AUX_SHIFT);
     settle(&mut h);
     // (the pages the open's own passes kept were read before the name was
     // tracked: the first change may typeset them once more)
@@ -14100,7 +14112,7 @@ fn the_first_key_after_a_catch_up_typesets_a_few_pages() {
         let dir = e.dir.join(format!("first-key-{place}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut h = Host::start_env(&e, &dir, UNTIMED);
+        let mut h = Host::start_env(&e, &dir, AUX_SHIFT);
         for _ in 0..3 {
             compile_and_check(
                 &e,
@@ -14147,7 +14159,7 @@ fn a_key_during_the_catch_up_equals_scratch_runs() {
     ] {
         let dir = e.dir.join(format!("catch-up-{what}"));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut h = Host::start_env(&e, &dir, UNTIMED);
+        let mut h = Host::start_env(&e, &dir, AUX_SHIFT);
         for _ in 0..3 {
             compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], "settle");
         }
@@ -14275,7 +14287,7 @@ fn every_read_of_a_changed_aux_entry_is_seen() {
         let dir = e.dir.join(format!("auxreads-{part}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut h = Host::start_env(&e, &dir, UNTIMED);
+        let mut h = Host::start_env(&e, &dir, AUX_SHIFT);
         for _ in 0..3 {
             compile_and_check(
                 &e,
@@ -14371,7 +14383,7 @@ fn packages_that_read_the_aux_equal_scratch_runs() {
     let dir = e.dir.join("auxshift-packages");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let mut h = Host::start_env(&e, &dir, UNTIMED);
+    let mut h = Host::start_env(&e, &dir, AUX_SHIFT);
     for (edit, key, title, what) in [
         (false, false, "Late", "settle"),
         (false, false, "Late", "settle"),

@@ -8,6 +8,9 @@ Figures marked **measured** were taken on the Mac (release builds, `flashtex-hos
 outputs compared byte for byte with a cold compile of the same files). Figures marked **belief**
 are not measured.
 
+**Off by default since #3255**: set `FLASHTEX_AUX_SHIFT=1` to turn it on, as its tests do. A letter
+typed far away while the second pass is part way through can still take 2 to 3 s with it (#3234).
+
 ## 1. The problem
 
 An edit that adds or removes a page changes the page count the `.aux` stores
@@ -134,7 +137,7 @@ removed again, an edit on page 10 in between (a restore of a state the jump rewr
 compile equals scratch runs. Variants: nothing else reads the count (no barrier before the last
 pages); `\ifnum` with the same answer (none); with another answer, `\@abspage@last` typeset,
 `\PreviousTotalPages` typeset (a barrier at page 20); a label that moves and its `\pageref` on
-page 34 (a barrier there). With `FLASHTEX_AUX_SHIFT=0` no variant's second pass keeps pages.
+page 34 (a barrier there). Without `FLASHTEX_AUX_SHIFT=1` no variant's second pass keeps pages.
 The plain edits in between are one pass of fewer than 12 pages.
 
 - `the_first_key_after_a_catch_up_typesets_a_few_pages`: a key before, just after and far after
