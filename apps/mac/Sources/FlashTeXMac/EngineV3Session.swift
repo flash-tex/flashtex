@@ -1226,6 +1226,7 @@ final class EngineV3Session {
         guard let root = model.project.projectRoot else { return nil }
         // The walk's decision applies to the project it was made for.
         let decided: Bool? = !trustPending && project?.source == root ? projectTrusted : nil
+        if decided == true { return nil } // (at every key typed: before the main file is looked for)
         let main = root.appendingPathComponent(Self.mainFile(model: model))
         guard Self.wantsUntrustedConfinement(root: root, main: main, decided: decided) else { return nil }
         // A shared folder: the files the decision found the document reads,

@@ -133,7 +133,7 @@ enum DL3PageIsland {
 
         /// Nil when the page cannot be copied. Not while another thread draws
         /// `page`'s document.
-        init?(_ page: CGPDFPage, box: CGRect, matrix: CGAffineTransform) {
+        init?(_ page: CGPDFPage, box: CGRect, matrix: CGAffineTransform, group hasGroup: Bool) {
             guard let dict = page.dictionary, let content = DL3PageIsland.content(dict) else { return nil }
             var w = Writer()
             id = w.reserve()
@@ -141,10 +141,10 @@ enum DL3PageIsland {
             var head = "<< /Type /XObject /Subtype /Form /FormType 1 /BBox [\(nums([box.minX, box.minY, box.maxX, box.maxY]))]"
                 + " /Matrix [\(nums([matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty]))]"
             var group: CGPDFDictionaryRef?
-            if CGPDFDictionaryGetDictionary(dict, "Group", &group), let group {
+            if hasGroup, CGPDFDictionaryGetDictionary(dict, "Group", &group), let group {
                 guard let g = w.dictionary(group, depth: 0) else { return nil }
                 head += " /Group " + g
-            } else {
+            } else if hasGroup {
                 head += " /Group << /S /Transparency /K false /I false >>" // (pdftex.def's)
             }
             if let res = DL3PageIsland.inheritedResources(dict) {
@@ -157,17 +157,22 @@ enum DL3PageIsland {
             cache.countLimit = 16
         }
 
-        /// A page that draws the form through `m`, after `prefix`.
-        func placed(_ m: CGAffineTransform, prefix: String) -> DL3ShadingPage? {
+        /// A page that draws the form through `m`, after `prefix` and under
+        /// `alphas`. It has the size of the `page` it is drawn on: of a soft
+        /// mask in a form with a /Group, Core Graphics keeps no more than
+        /// the page's width and height.
+        func placed(_ m: CGAffineTransform, prefix: String, alphas: (fill: Double, stroke: Double)? = nil, page size: CGSize) -> DL3ShadingPage? {
+            let box = "[0 0 \(DL3Renderer.num(Double(size.width))) \(DL3Renderer.num(Double(size.height)))]"
             let cm = [m.a, m.b, m.c, m.d, m.tx, m.ty].map { DL3Renderer.num(Double($0)) }.joined(separator: " ")
-            let content = Data("\(prefix)\n\(cm) cm /P Do".utf8), k = "\(prefix)|\(cm)" as NSString
+            let state = alphas.map { "/ExtGState << /A << /ca \(DL3Renderer.num($0.fill)) /CA \(DL3Renderer.num($0.stroke)) >> >>" } ?? ""
+            let content = Data("\(state.isEmpty ? "" : "/A gs ")\(prefix)\n\(cm) cm /P Do".utf8), k = "\(box)|\(state)|\(prefix)|\(cm)" as NSString
             if let p = cache.object(forKey: k) { return p }
             var w = writer
             let catalog = w.reserve(), pages = w.reserve(), page = w.reserve(), contents = w.reserve()
             w.put(catalog, "<< /Type /Catalog /Pages \(pages) 0 R >>")
             w.put(pages, "<< /Type /Pages /Kids [\(page) 0 R] /Count 1 >>")
-            w.put(page, "<< /Type /Page /Parent \(pages) 0 R /MediaBox [-14400 -14400 14400 14400] /Contents \(contents) 0 R"
-                + " /Resources << /XObject << /P \(id) 0 R >> >> >>")
+            w.put(page, "<< /Type /Page /Parent \(pages) 0 R /MediaBox \(box) /Contents \(contents) 0 R"
+                + " /Resources << \(state) /XObject << /P \(id) 0 R >> >> >>")
             w.put(contents, "<< /Length \(content.count) >>\nstream\n", content, "\nendstream")
             guard let data = w.finish(root: catalog), let doc = DL3Renderer.openPDF(data: data),
                   let drawn = DL3Renderer.page(of: doc, at: 1) else { return nil }
