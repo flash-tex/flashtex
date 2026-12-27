@@ -189,7 +189,7 @@ struct ProjectSection: View {
                 }
                 .buttonStyle(PressableStyle(cornerRadius: DS.Radius.control))
                 .disabled(model.project.projectRoot == nil)
-                .help(model.project.projectRoot == nil ? "Save this document first (⌘S). A new file goes in its folder." : "New File… (⌘N)")
+                .help(model.project.projectRoot == nil ? "Save this document first (⌘S). A new file goes in its folder." : "New File… (⌃⌘N)")
                 .accessibilityLabel("New file")
                 .accessibilityIdentifier("project.newfile")
             }
