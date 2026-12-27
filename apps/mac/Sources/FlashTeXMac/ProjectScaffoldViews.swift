@@ -70,7 +70,9 @@ final class ProjectScaffoldState {
             ? "The folder already contains these template files. Replacing them overwrites their content; other files in the folder are left alone."
             : "\(open.joined(separator: ", ")) \(open.count == 1 ? "is" : "are") open in this window: replacing overwrites \(open.count == 1 ? "it" : "them") with the template. "
                 + "The current text is kept as a snapshot (File > Restore Unsaved Snapshot…). Other files in the folder are left alone."
-        alert.addButton(withTitle: "Replace")
+        let replace = alert.addButton(withTitle: "Replace")
+        replace.hasDestructiveAction = true
+        replace.keyEquivalent = "" // never the default: Return replaces nothing
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
     }
@@ -591,8 +593,7 @@ struct DeleteSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel") { state.sheet = nil }.keyboardShortcut(.cancelAction)
-                Button("Move to Trash") { Task { await state.delete(path) } }
-                    .keyboardShortcut(.defaultAction)
+                Button("Move to Trash", role: .destructive) { Task { await state.delete(path) } } // never the default: Return deletes nothing
                     .accessibilityIdentifier("project.delete.apply")
             }
         }

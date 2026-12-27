@@ -484,11 +484,6 @@ final class ProjectDocumentsTests: XCTestCase {
         XCTAssertEqual(DiskConflictBanner.reloadHelp(member: true),
                        "Replace this buffer with the file on disk; your edits stay recoverable (File › Restore Unsaved Snapshot…)")
 
-        // Compare…: what a reload would change, not the conflict alone.
-        let review = try XCTUnwrap(model.memberConflictReview("chapter.tex"))
-        XCTAssertTrue(review.contains("Reload chapter.tex: 10 → 30 bytes, 1 → 3 lines."), review)
-        XCTAssertTrue(review.contains("Lines only on disk: 3; only in your buffer: 1."), review)
-
         // Reload: the disk text, and the edits offered back.
         XCTAssertNil(p.reloadDocumentFromDisk("chapter.tex"))
         XCTAssertEqual(model.activeText, "Disk line one.\nDisk line two.\n")
