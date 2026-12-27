@@ -14199,7 +14199,7 @@ fn attending_before_a_barrier_changes_nothing() {
             }
             k += 1;
         }
-        assert_eq!(k > 60, late != "", "{kind}: {stops} stops");
+        assert_eq!(k > 60, !late.is_empty(), "{kind}: {stops} stops");
         assert!(stops > 5, "{kind}: {stops} stops");
         if kind == "time" {
             continue; // (another time in every run)
@@ -14232,7 +14232,7 @@ fn attending_before_a_barrier_changes_nothing() {
         }
         assert_eq!(
             past > 2,
-            late != "",
+            !late.is_empty(),
             "{kind}: {past} of {n} past the barrier"
         );
     }
