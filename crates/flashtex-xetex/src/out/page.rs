@@ -570,8 +570,8 @@ pub struct Builder<'a, M: Metrics> {
     pub mag: i32,
     /// The page's XDV commands, and where the one after the command being
     /// carried out starts ([`Builder::later_gstates`]).
-    bytes: &'a [u8],
-    next: usize,
+    pub(super) bytes: &'a [u8],
+    pub(super) next: usize,
     pub r: Regs,
     pub stack: Vec<Regs>,
     pub font: Option<FontRef>,
