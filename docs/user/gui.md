@@ -116,9 +116,9 @@ without leaving the app, or open an existing `.tex` file.
    to the file (with or without its extension, `./`-prefixed or not) is
    rewritten to the new path, and so is every `\usepackage`,
    `\RequirePackage`, `\documentclass` and `\LoadClass` that loads this
-   `.sty` or `.cls` (a TeX Live package of the same name is left alone): one undoable edit per open document (⌘Z
-   there; the file itself stays moved), and closed documents of the
-   include tree and closed packages are rewritten on disk — the footer note lists both. A drop
+   `.sty` or `.cls` (a TeX Live package of the same name is left alone): open documents get the edit, and closed documents of the
+   include tree and closed packages are rewritten on disk — the footer note lists both. ⌘Z in the moved
+   file, in a document that names it, or in the tree takes the whole move back. A drop
    onto the file's own folder, onto a folder under it, or over an existing
    name is refused; so is moving the entry document.
 

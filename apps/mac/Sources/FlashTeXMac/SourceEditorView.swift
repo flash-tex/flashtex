@@ -838,7 +838,11 @@ struct SourceEditorView: NSViewRepresentable {
             var at = before ?? edits.first?.before ?? text
             for edit in edits {
                 if !at.sameBytes(as: edit.before) { registerResetUndo(restoring: at, in: tv) }
-                registerResetUndo(restoring: edit.before, places: edit.places, name: edit.name, in: tv)
+                if let move = edit.move, edit.before.sameBytes(as: edit.after) {
+                    if !move.replayed, let undo = tv.undoManager { move.register(on: undo) }
+                } else {
+                    registerResetUndo(restoring: edit.before, places: edit.places, name: edit.name, move: edit.move, in: tv)
+                }
                 at = edit.after
             }
             if !at.sameBytes(as: text) { registerResetUndo(restoring: at, in: tv) }
@@ -857,9 +861,9 @@ struct SourceEditorView: NSViewRepresentable {
         /// scrolls to the end of what it inserts: the whole text put back so
         /// left the view at the end of the chapter. The caret stays in its
         /// place in the text, and the view where it was unless none of the
-        /// change is on screen.
+        /// change is on screen. `move`: the file move that goes with it.
         private func registerResetUndo(restoring other: String, places: CompletingTextView.MultiPlaceStep? = nil, undoes: Bool = true,
-                                       name: String = "Reload from Disk", in tv: NSTextView) {
+                                       name: String = "Reload from Disk", move: FileMove? = nil, in tv: NSTextView) {
             guard let undo = tv.undoManager else { return }
             // A group of its own: several steps registered in one event would
             // otherwise be one. (While undoing, the manager groups the redo.)
@@ -893,7 +897,8 @@ struct SourceEditorView: NSViewRepresentable {
                     tv.setSelectedRange(ProjectDocuments.clamp(NSRange(location: moved, length: 0), to: tv.string))
                     self.showNearest(of: undoes ? step.ranges : step.replacements, in: tv)
                 }
-                self.registerResetUndo(restoring: now, places: step, undoes: !undoes, name: name, in: tv) // the way back (redo while undoing)
+                self.registerResetUndo(restoring: now, places: step, undoes: !undoes, name: name, move: move, in: tv) // the way back (redo while undoing)
+                move?.replay(undone: undoes)
             }
             undo.setActionName(name)
         }
@@ -1558,7 +1563,7 @@ struct SourceEditorView: NSViewRepresentable {
         /// Applies `plan`, which was made on the text in the view, now, as one
         /// undo step. The view neither scrolls nor takes the keyboard. Nil when
         /// done, else why not (`ShellModel.editOpenDocument`).
-        func apply(_ plan: ProjectSearch.FileEdits, actionName: String) -> String? {
+        func apply(_ plan: ProjectSearch.FileEdits, actionName: String, move: FileMove? = nil) -> String? {
             guard let tv = textView, let change = plan.grouped() else { return "there is nothing to change" }
             let selection = tv.selectedRange()
             let start = plan.caretAfter(selection.location), end = max(start, plan.caretAfter(NSMaxRange(selection)))
@@ -1572,8 +1577,16 @@ struct SourceEditorView: NSViewRepresentable {
                            selection: NSRange(location: start, length: end - start))
             tv.undoManager?.enableUndoRegistration()
             guard lastKnownText.sameBytes(as: plan.applied()) else { return "the editor did not take the change" }
-            registerResetUndo(restoring: plan.text, places: .init(plan.edits), name: actionName, in: tv)
+            registerResetUndo(restoring: plan.text, places: .init(plan.edits), name: actionName, move: move, in: tv)
             return nil
+        }
+
+        /// A move of the shown file, as a step after what was typed so far.
+        func register(_ move: FileMove) {
+            guard let tv = textView, tv.allowsUndo, let undo = tv.undoManager else { return }
+            if let completing = tv as? CompletingTextView, completing.isVimActive { completing.vim.closeInsertUndoGroup() }
+            tv.breakUndoCoalescing()
+            move.register(on: undo)
         }
 
         private func deliver(_ edit: ShellModel.PendingEdit, over base: String) {
