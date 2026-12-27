@@ -1,14 +1,14 @@
 import AppKit
 import Foundation
 
-/// `File > Export PDF…` (⌘⇧E) — the app's only PDF export route, and the bytes
+/// `File > Export > Export PDF…` (⌘⇧E) — the app's only PDF export route, and the bytes
 /// `File > Print…` sends to the printer: the PDF pdflatex would write for the
 /// editor's text, from the engine host's one-shot `export: true` run
 /// (`EngineV3Session.export`), published through the export session (a
 /// sibling temp file, the overwrite-conflict check, an atomic rename;
 /// ExportSession.swift). The result is reported in `captureNote`.
 extension ShellModel {
-    /// Why `File > Export PDF…` would refuse right now, or nil if it would open
+    /// Why `File > Export > Export PDF…` would refuse right now, or nil if it would open
     /// the save panel. `File > Print…` shares this predicate
     /// (`PrintController.exportWouldProceed`) so the two commands cannot drift:
     /// they print and write the same bytes from the same run.
@@ -16,7 +16,7 @@ extension ShellModel {
         engineV3.exportRefusal()
     }
 
-    /// `File > Export PDF…`: the engine's PDF, to a file chosen in a save panel.
+    /// `File > Export > Export PDF…`: the engine's PDF, to a file chosen in a save panel.
     func exportPDF() {
         exportPDFEngineV3()
     }

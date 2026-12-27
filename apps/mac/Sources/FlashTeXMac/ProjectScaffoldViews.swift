@@ -165,7 +165,6 @@ final class ProjectScaffoldState {
     func dropMove(_ path: String, intoFolder folder: String) async {
         guard model.project.references(to: path, changing: .folder).isEmpty else { presentMove(path, intoFolder: folder); return }
         let outcome = await model.project.moveDocument(path, intoFolder: folder, reviewed: .init())
-        offerUndo(outcome)
         if case .refused(let why) = outcome, model.project.unreadableCaptures { // the sheet has Move Anyway
             presentMove(path, intoFolder: folder)
             refused(why)
@@ -174,22 +173,8 @@ final class ProjectScaffoldState {
         model.navigationNote = model.project.status
     }
 
-    /// The window's own Undo (⌘Z while the tree has the keyboard, as after a
-    /// drag; the editor has one of its own). Tests give one.
+    /// Tests give the window's own Undo (`ProjectDocuments.offerUndo`).
     @ObservationIgnored var undoManager: UndoManager?
-
-    /// Edit › Undo Move: the file goes back, and the references to it with it.
-    private func offerUndo(_ outcome: ProjectDocuments.MoveOutcome) {
-        guard case .moved(let from, let to, _, _, _) = outcome,
-              let undo = undoManager ?? model.windows?.entry(for: model)?.window?.undoManager else { return }
-        undo.registerUndo(withTarget: self) { state in
-            Task {
-                _ = await state.model.project.renameDocument(to, to: from)
-                state.model.navigationNote = state.model.project.status
-            }
-        }
-        undo.setActionName("Move of \((to as NSString).lastPathComponent)")
-    }
 
     /// The tree's "missing, create" row: makes the file at once when the
     /// project has no other of its name, else asks which one was meant.
@@ -314,7 +299,6 @@ final class ProjectScaffoldState {
 
     func move(_ path: String, leavingCaptures: Bool = false) async {
         let outcome = await model.project.moveDocument(path, intoFolder: moveTo, reviewed: references, leavingCaptures: leavingCaptures)
-        offerUndo(outcome)
         switch outcome {
         case .moved: sheet = nil; model.navigationNote = model.project.status
         case .refused(let why):
@@ -547,7 +531,7 @@ struct MoveSheet: View {
                 .onSubmit { if case .success = resolved { Task { await state.move(path) } } }
             switch resolved {
             case .success(let p):
-                Text("Moves the file to \(p)" + state.references.sentence)
+                Text("Moves the file to \(p)" + state.references.sentence(undoneTogether: true))
                     .font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
             case .failure(let f): Text(f.text).font(.caption).foregroundStyle(DS.Colors.severityWarning)
             }

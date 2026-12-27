@@ -332,7 +332,7 @@ final class PairingFlowController: ObservableObject {
 
 // MARK: - window
 
-/// `Edit > Nearby Companion…` (⌘⇧N): whether nearby devices may connect, the
+/// `File > Captures > Nearby Companion…` (⌘⇧N): whether nearby devices may connect, the
 /// pairing flow and the paired devices; how the connection is made (port,
 /// identity, log) is behind Details. Everything shown is the real listener state
 /// as seen through `PairingFlowController`; captures land in an in-memory
