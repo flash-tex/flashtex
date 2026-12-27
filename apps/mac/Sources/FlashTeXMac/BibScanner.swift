@@ -126,22 +126,23 @@ enum BibScanner {
         }
 
         init(record: Record, path: String) {
+            let fields = record.fields
             self.init(key: record.key, type: record.type, path: path,
-                      title: record.fields["title"].map(EditorIntelligence.plainText),
-                      author: record.fields["author"].map(EditorIntelligence.plainText).map(EditorIntelligence.shortenAuthors),
-                      year: record.fields["year"] ?? record.fields["date"].map { String($0.prefix(4)) })
+                      title: (fields["title"] ?? fields["booktitle"]).map(EditorIntelligence.plainText),
+                      author: (fields["author"] ?? fields["editor"]).map(EditorIntelligence.shortenAuthors)
+                          ?? (fields["organization"] ?? fields["institution"]).map(EditorIntelligence.plainText),
+                      year: fields["year"].map(EditorIntelligence.plainText) ?? fields["date"].map { String($0.prefix(4)) })
         }
 
         /// The row's origin column: `@article · refs.bib`.
         var detail: String { "@\(type) · \(path)" }
 
-        /// The documentation line: the title, else author and year, else nothing.
+        /// What tells this entry from the others: `Knuth 1984 · The TeXbook`,
+        /// without the parts the record lacks; nil when it has none of them.
         var documentation: String? {
-            if let title, !title.isEmpty { return title }
-            var parts: [String] = []
-            if let author, !author.isEmpty { parts.append(author) }
-            if let year, !year.isEmpty { parts.append(year) }
-            return parts.isEmpty ? nil : parts.joined(separator: " ")
+            let who = [author, year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+            let parts = [who, title ?? ""].filter { !$0.isEmpty }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
         }
     }
 
