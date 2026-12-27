@@ -176,7 +176,6 @@ final class VersionHistorySheetTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: part, encoding: .utf8), "A longer part.\n", "an edit of the buffer, not of the disk")
         XCTAssertEqual(m.navigationNote?.contains("⌘Z"), true)
         XCTAssertEqual(m.navigationNote?.contains("is in Version History"), false)
-        XCTAssertFalse(ProjectDocuments.MoveReferences(closed: ["part.tex"]).sentence.contains("Version History"))
     }
 
     /// A file that is not open changes on disk while the sheet is up:

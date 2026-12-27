@@ -102,8 +102,8 @@ without leaving the app, or open an existing `.tex` file.
    that keeps it can't be read, the file keeps its name and the sheet names
    the folder; *Rename Anyway* (*Move Anyway*) leaves the capture there.
    Rename moves the file and rewrites every `\input`/`\include` that
-   points at it in the open documents — one undoable edit per document
-   (⌘Z undoes it there). Delete moves the file to the Trash after detaching
+   points at it, and a package's own `\ProvidesPackage`. ⌘Z in the renamed
+   file, in a document that names it, or in the tree takes the whole rename back. Delete moves the file to the Trash after detaching
    it; references to it show as *missing — create* again. Both are refused
    while the file (or, for Rename, a document that references it) has
    unsaved edits, so nothing is rewritten under you.
