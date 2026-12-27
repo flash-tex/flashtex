@@ -739,19 +739,17 @@ enum Meaning {
     AnyMacro,
 }
 
-/// A `\let` of the call gave a control sequence the macro `src` held at the
-/// call (pgf's `\pgfinterruptpath` keeps `\pgfsyssoftpath@lastmoveto` so,
-/// and puts it back). Which macro that is becomes part of the key only when
-/// the copy is read ([`Globals::bm_note_copied`], BOX-MEMO.md §17).
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct MacroCopy {
-    /// The copied command and list: what a control sequence holds while it
-    /// holds this copy.
-    word: (i32, i32),
-    src: i32,
+/// A `\let` of the call gave a control sequence the macro another held at
+/// the call (pgf's `\pgfinterruptpath` keeps `\pgfsyssoftpath@lastmoveto`
+/// so, and puts it back). Which macro that is becomes part of the key only
+/// when the copy is read ([`Globals::bm_note_copied`], BOX-MEMO.md §17).
+/// [`Rec::copies_of`]'s key: control sequence `p` holding list `e`. (Not
+/// `p` alone: pgf copies hundreds of macros in turn to the same few names.)
+fn copy_key(p: i32, e: i32) -> u64 {
+    (p as u64) << 32 | e as u32 as u64
 }
 
-/// What a [`MacroCopy`]'s source held at the call: its meaning, and the
+/// What the source of such a copy held at the call: its meaning, and the
 /// digits REG-SHIFT follows in it.
 type Held = (Meaning, Option<Vec<crate::regshift::Place>>);
 
@@ -1459,9 +1457,9 @@ struct Rec {
     /// The sources of [`Rec::copies_of`], with what each held at the call:
     /// none while it holds it still (`bm_keep_source`).
     sources: HashMap<i32, Option<Held>, IntHash>,
-    /// By control sequence: the copies of macros from before the call that
-    /// a `\let` of it put there.
-    copies_of: HashMap<i32, Vec<MacroCopy>, IntHash>,
+    /// The sources of the copies of macros from before the call that a
+    /// `\let` of it made ([`copy_key`]).
+    copies_of: HashMap<u64, Vec<i32>, IntHash>,
     absent: Vec<Vec<i32>>,
     voids: Vec<i32>,
     kr: Vec<(RegId, Vec<i32>)>,
@@ -5615,20 +5613,14 @@ impl Globals {
     /// assigned it: where that is a copy a `\let` made of a macro from
     /// before the call, that macro's meaning is an input now.
     fn bm_note_copied(&mut self, p: i32, word: (i32, i32)) {
-        let (copies, all): (Vec<(i32, Option<Held>)>, bool) = self
+        let copies: Vec<(i32, Option<Held>)> = self
             .bm_with_rec(|r| {
-                let held = || r.copies_of.get(&p).into_iter().flatten();
-                let copies = (held().filter(|c| c.word == word))
-                    .filter(|c| r.k3_copied.insert(c.src))
-                    .map(|c| (c.src, r.sources.get(&c.src).cloned().flatten()))
-                    .collect();
-                (copies, held().all(|c| r.k3_copied.contains(&c.src)))
+                let held = r.copies_of.get(&copy_key(p, word.1)).into_iter().flatten();
+                held.filter(|c| r.k3_copied.insert(**c))
+                    .map(|c| (*c, r.sources.get(c).cloned().flatten()))
+                    .collect()
             })
             .unwrap_or_default();
-        if all {
-            // (nothing `p` was given waits to be read any more)
-            self.bm_set_seen(p, SEEN_WRITTEN);
-        }
         for (src, held) in copies {
             // (not kept aside: `src` still holds it)
             let Some((m, marked)) = held.or_else(|| self.bm_held(src)) else {
@@ -5649,7 +5641,7 @@ impl Globals {
     /// The macros from before the call that a `\let` giving `word` copies
     /// from the control sequence just read (`bm_val`'s source); none when
     /// the key holds its meaning already, or it is the call's own.
-    fn bm_let_copies(&mut self, word: (i32, i32)) -> Vec<MacroCopy> {
+    fn bm_let_copies(&mut self, word: (i32, i32)) -> Vec<i32> {
         let src = self.cur_cs;
         if src == 0 || !any_macro(word.0, word.1) || self.bm_info(word.1) == 0 {
             return vec![];
@@ -5665,13 +5657,11 @@ impl Globals {
         }
         let first = !written(d);
         let before = first || f.pre.get(&src) == Some(&word);
-        let mut copies: Vec<MacroCopy> = vec![];
+        let mut copies: Vec<i32> = vec![];
         if d == SEEN_COPY {
             copies = self
-                .bm_with_rec(|r| {
-                    let held = r.copies_of.get(&src).into_iter().flatten();
-                    held.filter(|c| c.word == word).copied().collect()
-                })
+                .bm_with_rec(|r| r.copies_of.get(&copy_key(src, word.1)).cloned())
+                .flatten()
                 .unwrap_or_default();
         }
         if before {
@@ -5688,7 +5678,7 @@ impl Globals {
             if known == Some(false) {
                 self.bm_keep_source(src);
             }
-            copies.push(MacroCopy { word, src });
+            copies.push(src);
         }
         copies
     }
@@ -6259,20 +6249,17 @@ impl Globals {
         // call's level, later reads find the call's own value.
         if Self::bm_is_cs(p) {
             let copies = self.bm_let_copies((t, e));
-            let f = &self.host.bm;
-            let held = f.seen[p as usize].wrapping_sub(f.stamp) == SEEN_COPY;
             self.bm_note_cs_write(p, global || outer);
-            if held && (global || outer) {
-                self.bm_with_rec(|r| r.copies_of.remove(&p));
-            }
             if !copies.is_empty() {
                 // (a later read of `p` must come to `bm_note_cs_seen`)
                 self.bm_set_seen(p, SEEN_COPY);
                 self.bm_with_rec(|r| {
                     // (each once: two names copied to each other in turn
-                    // would double the list each time; what `src` held at
-                    // the call is one meaning)
-                    let held = r.copies_of.entry(p).or_default();
+                    // would double the list each time; what a source held
+                    // at the call is one meaning. A copy that is gone stays
+                    // here: a list of the call's own made where that one
+                    // was freed only keys more than it must)
+                    let held = r.copies_of.entry(copy_key(p, e)).or_default();
                     for c in copies {
                         if !held.contains(&c) {
                             held.push(c);
