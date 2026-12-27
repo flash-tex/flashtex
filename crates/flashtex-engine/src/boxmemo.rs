@@ -194,10 +194,17 @@ pub const DEFAULT_NAMES: &[&str] = &[
     // at the call's level, §16)
     "f@nch@head",
     "f@nch@foot",
+    // geometry's `showcrop` and `showframe` marks and hyperref's page
+    // label, made again at every `\shipout`
+    "Gm@pageframes",
+    "HyPL@EveryPage",
     // cleveref's counter prefix, made again at every `\refstepcounter` and
     // `\label` (the reset lists walked by `\cref@isinresetlist`): only
     // assignments, 1-3 M instructions a call
     "cref@constructprefix",
+    // and its reference: the links and text of a `\cref`, about 2 M
+    // instructions, appended to a paragraph
+    "@cref",
     // (lane BEAMER-FRAME) xkeyval's `\setkeys` after its options are read:
     // `\beamercolorbox` calls it three times for its defaults and options,
     // which was 46 % of metropolis's Blocks frame (BOX-MEMO.md §18)
@@ -1031,6 +1038,10 @@ struct Entry {
     /// 0 (tex.web §1096) where a replay leaves it: replayed only while the
     /// count is 0 (BOX-MEMO.md §17, errors).
     ends_graf: bool,
+    /// A `true` dimension was read (`prepare_mag`, tex.web §288) with this
+    /// `mag_set`, equal to `\mag`: it did nothing, and does nothing again
+    /// while both are the same (`\mag` is in K2).
+    mag_set: Option<i32>,
     last_used: u64,
     hits: u64,
     bytes: usize,
@@ -1384,6 +1395,8 @@ struct Rec {
     param0: i32,
     /// The call ended a paragraph (`flashtex_bm_end_graf`).
     ends_graf: bool,
+    /// [`Entry::mag_set`].
+    mag_set: Option<i32>,
     /// Verifying the entry of this index (of `store[cs]`).
     verify: Option<usize>,
     /// The stack shadows it lowered at its start, and its levels then
@@ -4650,6 +4663,7 @@ impl Globals {
                 }
                 if e.hash != hash
                     || (errors && e.ends_graf)
+                    || e.mag_set.is_some_and(|m| m != self.mag_set)
                     || e.k1 != k1
                     || e.ctx != ctx
                     || e.k4 != k4_now
@@ -4934,6 +4948,12 @@ impl Globals {
     }
 
     fn bm_miss(&mut self, why: &str) {
+        if debug() && !matches!(why, "NotRecorded" | "Meanings" | "Room") {
+            eprintln!(
+                "boxmemo: \\{} not replayed or recorded: {why}",
+                self.cs_name_string(self.warning_index)
+            );
+        }
         ST.with(|s| {
             let mut s = s.borrow_mut();
             *s.stats.misses.entry(why.into()).or_default() += 1;
@@ -5055,6 +5075,7 @@ impl Globals {
             peak_level: -1,
             param0: self.param_ptr,
             ends_graf: false,
+            mag_set: None,
             verify,
         };
         // the macro's own meaning is part of K1; mark it seen
@@ -5229,6 +5250,7 @@ impl Globals {
                         ..Room::default()
                     },
                     ends_graf: rec.ends_graf,
+                    mag_set: rec.mag_set,
                     last_used: now,
                     hits: 0,
                     bytes,
@@ -5245,7 +5267,20 @@ impl Globals {
     #[inline(never)]
     pub fn flashtex_bm_abort(&mut self, r: i32) {
         match r {
-            1 => self.bm_abort("Mag"),
+            // `prepare_mag`: once `mag_set` is `\mag` it changes nothing
+            // and says nothing (`Entry::mag_set`); else it sets `mag_set`,
+            // which no operation logs, or reports an error
+            1 => {
+                let m = self.mag_set;
+                if m > 0 && m <= 32768 && self.bm_eq(INT_BASE + k::mag_code).int() == m {
+                    self.bm_with_rec(|r| r.mag_set = Some(m));
+                } else {
+                    // (the doomed entry holds only while `mag_set` is this:
+                    // the same call once it is `\mag` can be recorded)
+                    self.bm_with_rec(|r| r.mag_set = Some(m));
+                    self.bm_abort("Mag");
+                }
+            }
             // `get_expand_font` found no font of this ratio in the font's
             // list (lane F-FONTKEY): `load_expand_font` makes one, which the
             // end's frame refuses anyway (`Fonts`), or finds the one another
@@ -6891,13 +6926,14 @@ impl Globals {
         {
             Some("OuterList")
         } else if end.tail != start.tail
-            && start.mode != -k::hmode
-            && !(span_f.is_some()
-                && (start.mode.abs() == k::hmode || start.mode.abs() == k::mmode || graf))
+            && start.mode.abs() != k::hmode
+            && (start.mode != -k::vmode || span_f.is_some())
+            && !(span_f.is_some() && (start.mode.abs() == k::mmode || graf))
         {
-            // only in restricted horizontal mode may a call append: no
-            // paragraph, no page builder (a span also in a paragraph or in
-            // math, and one that begins a paragraph, §19.3)
+            // only in horizontal and internal vertical mode may a call
+            // append: no page builder (a paragraph the call ends pops its
+            // list, refused there; a span also in math, and one that begins
+            // a paragraph, but not in a `\vbox`, §19.3)
             Some("OuterList")
         } else if span_f.is_some()
             && start.mode.abs() == k::mmode
@@ -7619,6 +7655,7 @@ impl Globals {
                 span,
                 room,
                 ends_graf: rec.ends_graf,
+                mag_set: rec.mag_set,
                 last_used: now,
                 hits: 0,
                 bytes,
