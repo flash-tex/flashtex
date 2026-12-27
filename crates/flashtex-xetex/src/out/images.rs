@@ -170,7 +170,7 @@ impl Images {
             } else {
                 0
             };
-            let info = Json::Obj(vec![
+            let mut info = vec![
                 ("id".into(), Json::Int(id as i64)),
                 ("key".into(), Json::Str(hex(&key))),
                 ("type".into(), Json::Str("pdf".into())),
@@ -182,7 +182,11 @@ impl Images {
                 ("page_box".into(), Json::Str(pagebox_name(pagebox).into())),
                 ("orig_x".into(), Json::Num(lx)),
                 ("orig_y".into(), Json::Num(ly)),
-            ]);
+            ];
+            // (as the LaTeX engine: sent only then)
+            if p.group {
+                info.push(("group".into(), Json::Bool(true)));
+            }
             Image {
                 id,
                 key,
@@ -196,7 +200,7 @@ impl Images {
                 rotate,
                 matrix: p.matrix,
                 attr_bbox: p.attr_bbox,
-                info,
+                info: Json::Obj(info),
             }
         } else {
             let s = size.ok_or_else(|| format!("{path}: cannot read the image's size"))?;

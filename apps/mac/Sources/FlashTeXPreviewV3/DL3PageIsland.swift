@@ -81,27 +81,8 @@ enum DL3PageIsland {
         let catalog = w.reserve(), pages = w.reserve(), pageObj = w.reserve(), contents = w.reserve()
         var body = Data((alphas == nil ? prefix : "/\(alphaName) gs\n" + prefix).utf8)
         body.append(0x0A)
-        var contentsObj: CGPDFObjectRef?
-        guard CGPDFDictionaryGetObject(dict, "Contents", &contentsObj), let contentsObj else { return nil }
-        var parts: [CGPDFStreamRef] = []
-        var one: CGPDFStreamRef?, many: CGPDFArrayRef?
-        if CGPDFObjectGetValue(contentsObj, .stream, &one), let one {
-            parts = [one]
-        } else if CGPDFObjectGetValue(contentsObj, .array, &many), let many {
-            for i in 0 ..< CGPDFArrayGetCount(many) {
-                var st: CGPDFStreamRef?
-                guard CGPDFArrayGetStream(many, i, &st), let st else { return nil }
-                parts.append(st)
-            }
-        } else {
-            return nil
-        }
-        for st in parts {
-            var format = CGPDFDataFormat.raw
-            guard let d = CGPDFStreamCopyData(st, &format), format == .raw else { return nil }
-            body.append(d as Data)
-            body.append(0x0A)
-        }
+        guard let content = content(dict) else { return nil }
+        body.append(content)
         var head = "<< /Type /Page /Parent \(pages) 0 R /Contents \(contents) 0 R"
         for key in ["MediaBox", "CropBox"] {
             var a: CGPDFArrayRef?
@@ -140,6 +121,87 @@ enum DL3PageIsland {
         w.put(pageObj, head)
         w.put(contents, "<< /Length \(body.count) >>\nstream\n", body, "\nendstream")
         return w.finish(root: catalog)
+    }
+
+    /// An included page as the Form XObject the PDF has, in one-page PDFs
+    /// that place it: Core Graphics then draws it, its patterns included, as
+    /// it draws the PDF's.
+    final class Form: @unchecked Sendable {
+        private let writer: Writer, id: Int
+        /// By placement and state. A few: a page moves with every edit above it.
+        private let cache = NSCache<NSString, DL3ShadingPage>()
+
+        /// Nil when the page cannot be copied. Not while another thread draws
+        /// `page`'s document.
+        init?(_ page: CGPDFPage, box: CGRect, matrix: CGAffineTransform) {
+            guard let dict = page.dictionary, let content = DL3PageIsland.content(dict) else { return nil }
+            var w = Writer()
+            id = w.reserve()
+            func nums(_ v: [CGFloat]) -> String { v.map { DL3Renderer.num(Double($0)) }.joined(separator: " ") }
+            var head = "<< /Type /XObject /Subtype /Form /FormType 1 /BBox [\(nums([box.minX, box.minY, box.maxX, box.maxY]))]"
+                + " /Matrix [\(nums([matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty]))]"
+            var group: CGPDFDictionaryRef?
+            if CGPDFDictionaryGetDictionary(dict, "Group", &group), let group {
+                guard let g = w.dictionary(group, depth: 0) else { return nil }
+                head += " /Group " + g
+            } else {
+                head += " /Group << /S /Transparency /K false /I false >>" // (pdftex.def's)
+            }
+            if let res = DL3PageIsland.inheritedResources(dict) {
+                guard let r = w.dictionary(res, depth: 0) else { return nil }
+                head += " /Resources " + r
+            }
+            guard !w.failed else { return nil }
+            w.put(id, head + " /Length \(content.count) >>\nstream\n", content, "\nendstream")
+            writer = w
+            cache.countLimit = 16
+        }
+
+        /// A page that draws the form through `m`, after `prefix`.
+        func placed(_ m: CGAffineTransform, prefix: String) -> DL3ShadingPage? {
+            let cm = [m.a, m.b, m.c, m.d, m.tx, m.ty].map { DL3Renderer.num(Double($0)) }.joined(separator: " ")
+            let content = Data("\(prefix)\n\(cm) cm /P Do".utf8), k = "\(prefix)|\(cm)" as NSString
+            if let p = cache.object(forKey: k) { return p }
+            var w = writer
+            let catalog = w.reserve(), pages = w.reserve(), page = w.reserve(), contents = w.reserve()
+            w.put(catalog, "<< /Type /Catalog /Pages \(pages) 0 R >>")
+            w.put(pages, "<< /Type /Pages /Kids [\(page) 0 R] /Count 1 >>")
+            w.put(page, "<< /Type /Page /Parent \(pages) 0 R /MediaBox [-14400 -14400 14400 14400] /Contents \(contents) 0 R"
+                + " /Resources << /XObject << /P \(id) 0 R >> >> >>")
+            w.put(contents, "<< /Length \(content.count) >>\nstream\n", content, "\nendstream")
+            guard let data = w.finish(root: catalog), let doc = DL3Renderer.openPDF(data: data),
+                  let drawn = DL3Renderer.page(of: doc, at: 1) else { return nil }
+            let p = DL3ShadingPage(doc, drawn)
+            cache.setObject(p, forKey: k)
+            return p
+        }
+    }
+
+    /// The page's content streams, decoded and joined.
+    static func content(_ dict: CGPDFDictionaryRef) -> Data? {
+        var body = Data()
+        var contentsObj: CGPDFObjectRef?
+        guard CGPDFDictionaryGetObject(dict, "Contents", &contentsObj), let contentsObj else { return nil }
+        var parts: [CGPDFStreamRef] = []
+        var one: CGPDFStreamRef?, many: CGPDFArrayRef?
+        if CGPDFObjectGetValue(contentsObj, .stream, &one), let one {
+            parts = [one]
+        } else if CGPDFObjectGetValue(contentsObj, .array, &many), let many {
+            for i in 0 ..< CGPDFArrayGetCount(many) {
+                var st: CGPDFStreamRef?
+                guard CGPDFArrayGetStream(many, i, &st), let st else { return nil }
+                parts.append(st)
+            }
+        } else {
+            return nil
+        }
+        for st in parts {
+            var format = CGPDFDataFormat.raw
+            guard let d = CGPDFStreamCopyData(st, &format), format == .raw else { return nil }
+            body.append(d as Data)
+            body.append(0x0A)
+        }
+        return body
     }
 
     /// The ExtGState of `alphas` in the copy's resources.

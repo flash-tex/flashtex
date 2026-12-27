@@ -309,9 +309,13 @@ public final class DL3RenderImage: @unchecked Sendable {
     /// pv-images p5 and p16, runs 43750699156 and 43755355440: `.high` for
     /// every image put p11's 16-bit image 120 px apart).
     let interpolation: CGInterpolationQuality
+    /// `.pdf`: the page as a form, for one with a `/Group` that paints with
+    /// patterns.
+    let form: DL3PageIsland.Form?
     init(key: String, payload: Payload, document: CGPDFDocument? = nil, cost: Int = 0, group: Bool = false,
-         interpolation: CGInterpolationQuality = .default) {
+         interpolation: CGInterpolationQuality = .default, form: DL3PageIsland.Form? = nil) {
         self.key = key; self.payload = payload; self.document = document; self.cost = cost; self.group = group
+        self.form = form
         self.interpolation = interpolation
     }
 
@@ -373,23 +377,28 @@ public final class DL3RenderImage: @unchecked Sendable {
             guard let doc = DL3Renderer.openPDF(url), let page = DL3Renderer.page(of: doc, at: Int(info["page"]?.int ?? 1)) else {
                 return .failure(DL3Error("\(file): cannot open page \(info["page"]?.int ?? 1)"))
             }
-            // pdfTeX writes the page as a Form XObject with a /Group, and
-            // Core Graphics maps the patterns of such a form's resources from
-            // the page's default space, not the form's (one without a /Group,
-            // xdvipdfmx's, from its own): drawn with `drawPDFPage` under
+            // The PDF has the page as a Form XObject, and Core Graphics maps
+            // the patterns of the resources of one with a /Group from the
+            // page's default space, not the form's (of one without, from its
+            // own): drawn with `drawPDFPage` under
             // the IMAGE's matrix they land elsewhere (arXiv 2201.06128v1
             // p12: cairo's gradients on the A320 figure, 4,192 px at 1x;
             // with each /Matrix taken back through the placement, the same
-            // pixels). No drawing of the page here can do that, so the PDF.
+            // pixels). So such a page is drawn as a form, from a PDF that
+            // places it as this one does (`DL3PageIsland.Form`).
             let group = info["group"]?.bool ?? false
-            if group, paintsWithPatterns(page) {
-                return .failure(DL3Error("\(file): page \(info["page"]?.int ?? 1) paints with patterns, which Core Graphics places otherwise in a form"))
-            }
             let box = pdfBox(info, page: page)
             let rotate = Int(info["rotate"]?.int ?? Int64(page.rotationAngle))
+            var form: DL3PageIsland.Form?
+            if group, paintsWithPatterns(page) {
+                form = DL3PageIsland.Form(page, box: box, matrix: formMatrix(box: box, rotate: rotate))
+                guard form != nil else {
+                    return .failure(DL3Error("\(file): page \(info["page"]?.int ?? 1) paints with patterns and cannot be copied"))
+                }
+            }
             let size = (try? FileManager.default.attributesOfItem(atPath: file)[.size] as? Int) ?? 0
             return .success(DL3RenderImage(key: key, payload: .pdf(page, box: box, matrix: formMatrix(box: box, rotate: rotate)),
-                                           document: doc, cost: size, group: group))
+                                           document: doc, cost: size, group: group, form: form))
         default:
             return .failure(DL3Error("\(file): image type \(type) is not drawn"))
         }
@@ -1323,7 +1332,20 @@ public enum DL3Renderer {
                         : DL3PageIsland.prefix(fill: gs.fillComponents, stroke: gs.strokeComponents, textRender: gs.textRender, line: gs.imagePen)
                     let alphas = img.group || (gs.fillAlpha == 1 && gs.strokeAlpha == 1) ? nil
                         : (fill: Double(gs.fillAlpha), stroke: Double(gs.strokeAlpha))
-                    if !prefix.isEmpty || alphas != nil {
+                    if let form = img.form {
+                        // drawn from the space its patterns start in, which
+                        // the copy's content places it in
+                        let place: CGAffineTransform
+                        if patternBase == nil {
+                            place = affine(page.matrix(m))
+                            ctx.restoreGState()
+                            ctx.saveGState()
+                        } else {
+                            place = ctx.ctm.concatenating(base.inverted())
+                            ctx.concatenate(place.inverted())
+                        }
+                        island = form.placed(place, prefix: prefix)
+                    } else if !prefix.isEmpty || alphas != nil {
                         island = DL3PageIsland.page(pdfPage, key: img.key, prefix: prefix, alphas: alphas)
                     }
                 }
@@ -1350,6 +1372,8 @@ public enum DL3Renderer {
                     // A 1-bit image keeps them (measured; see `interpolation`).
                     if Self.axisAligned(ctx.ctm), img.interpolation != .high { ctx.setShouldAntialias(false) }
                     ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                case .pdf where img.form != nil:
+                    if let island { DL3Renderer.drawPDFPage(island.page, in: ctx) }
                 case .pdf(let original, let box, let matrix):
                     let pdfPage = island?.page ?? original
                     // pdfTeX includes a PDF page as a Form XObject: its space

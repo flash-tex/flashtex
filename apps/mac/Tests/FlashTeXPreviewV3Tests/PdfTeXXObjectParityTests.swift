@@ -207,8 +207,8 @@ final class PdfTeXXObjectParityTests: XCTestCase {
     /// page's default space, while `drawPDFPage` under the IMAGE's matrix
     /// maps them from the matrix's space: the same included page is drawn
     /// otherwise (arXiv 2201.06128v1 p12, cairo's gradients), so such a page
-    /// is not drawn from the display list (`paintsWithPatterns`).
-    func testAnIncludedPageThatPaintsWithAPatternFallsBackToThePDF() throws {
+    /// is drawn as a form placed as the PDF does (`DL3PageIsland.Form`).
+    func testAnIncludedPageThatPaintsWithAPatternIsDrawnAsAForm() throws {
         var included = "%PDF-1.4\n", offsets: [Int] = []
         let objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
                     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 80] /Contents 4 0 R /Resources \(Self.patternResources) >>",
@@ -222,14 +222,13 @@ final class PdfTeXXObjectParityTests: XCTestCase {
         let info: DL3JSON = .object(["id": .int(1), "key": .string(url.lastPathComponent), "type": .string("pdf"), "file": .string(url.path),
                                      "page": .int(1), "page_box": .string("crop"), "rotate": .int(0), "width": .double(80),
                                      "height": .double(80), "orig_x": .double(0), "orig_y": .double(0), "group": .bool(true)])
-        guard case .failure(let e) = DL3RenderImage.load(info) else {
-            return XCTFail("an included page with a pattern is drawn from the display list")
-        }
-        XCTAssertTrue(e.message.contains("patterns"), e.message)
-        // Why: drawn as `load` would have drawn it, it is not the PDF's.
         let form = "/Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 80 80] /Matrix [1 0 0 1 0 0] "
             + "/Group << /S /Transparency /K false /I false >> /Resources \(Self.patternResources)"
         let reference = Self.pdf(content: Self.ops(Self.pagePlacements), xobject: (form, Data(Self.patternContent.utf8)))
+        let placed = Self.diffs(Self.prepared(try DL3RenderImage.load(info).get(), Self.pagePlacements), reference)
+        XCTAssertEqual(placed.count, 3)
+        for d in placed { XCTAssertEqual(d.pixels, 0, "at \(d.scale)x: \(d.pixels) px differ (max Δ \(d.maxDelta))") }
+        // Why: drawn as another page is, it is not the PDF's.
         let doc = try XCTUnwrap(DL3Renderer.openPDF(url))
         let page = try XCTUnwrap(DL3Renderer.page(of: doc, at: 1))
         let drawn = DL3RenderImage(key: "p", payload: .pdf(page, box: CGRect(x: 0, y: 0, width: 80, height: 80), matrix: .identity),
@@ -239,7 +238,8 @@ final class PdfTeXXObjectParityTests: XCTestCase {
         XCTAssertTrue(apart.allSatisfy { $0.pixels > 0 }, "\(apart)")
     }
 
-    /// XeTeX's PDF writer (xdvipdfmx) gives an included page no /Group: PDF
+    /// XeTeX's PDF writer (xdvipdfmx) gives an included page a /Group only where the
+    /// file's page has one; without it, PDF
     /// paints each of its objects under the alpha it is drawn in, and Core
     /// Graphics maps its patterns from the form's own space.
     func testAnIncludedPageWithoutAGroupUnderAnAlphaAndWithAPattern() throws {

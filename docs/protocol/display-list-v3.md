@@ -710,7 +710,8 @@ before the box clip, and the FORM inside it from alphas 1.
 An IMAGE that is an included PDF page is a form XObject too: with a group
 (§5.2's `group`) it is painted as a GROUP form is; without one, PDF paints
 each of its objects with `ca` or `CA`. The Unicode engine's PDFs have such
-pages (xdvipdfmx writes no group): it flags a stream that draws one under
+pages (xdvipdfmx gives the form a group only where the file's page has
+one): it flags a stream that draws one under
 an alpha other than 1, or a FORM that draws one with an alpha it inherits,
 IMAGE_STATE, and a client with `image-state` starts the page from the
 alphas too (2026-12-27). From the LaTeX host such an image is UNSUPPORTED.
