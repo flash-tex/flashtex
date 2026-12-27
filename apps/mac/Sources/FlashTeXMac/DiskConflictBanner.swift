@@ -4,8 +4,9 @@ import SwiftUI
 /// unsaved edits (`ShellModel.activeDiskConflict`, #2597): autosave of it is
 /// paused until you choose, so this is a banner, not a footer note that the
 /// window's width could cut off. Keep Mine writes this buffer over the file;
-/// Reload takes the file (the edits stay recoverable); Compare… shows what
-/// a reload would change and offers both (the reviewed conflict panel).
+/// Reload takes the file (the edits stay recoverable); Compare… shows both
+/// side by side (`ConflictPanel`). A save that failed for another reason has
+/// its own banner in the same place (`SaveFailureBanner`).
 struct DiskConflictBanner: View {
     @Environment(ShellModel.self) var model
 
@@ -25,7 +26,8 @@ struct DiskConflictBanner: View {
     }
 
     var body: some View {
-        if let conflict = model.activeDiskConflict {
+        // (Asked only once some file has a conflict: `activeDiskConflict` reads the documents.)
+        if model.files.conflict != nil || !model.project.saveConflicts.isEmpty, let conflict = model.activeDiskConflict {
             HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(DS.Colors.severityWarning)
@@ -37,21 +39,23 @@ struct DiskConflictBanner: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
-                Button("Keep Mine") { model.keepMineOnDisk() }
+                Button("Compare…") { model.resolveConflictPanel() }
                     .ideDefault()
+                    .help("See both versions side by side, then choose")
+                Button("Keep Mine") { model.keepMineOnDisk() }
+                    .ideSecondary()
                     .help("Write this buffer over the file on disk")
                 Button("Reload") { model.reloadTheirsFromDisk() }
                     .ideSecondary()
                     .help(Self.reloadHelp(member: model.activePath != model.menuEntryPath))
-                Button("Compare…") { model.resolveConflictPanel() }
-                    .ideSecondary()
-                    .help("See what reloading would change, then choose")
             }
             .padding(DS.Space.m)
             .background(DS.Colors.surfaceSecondary)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(Self.headline(conflict) + " " + Self.detail)
             .accessibilityIdentifier("editor.disk-conflict")
+        } else {
+            SaveFailureBanner()
         }
     }
 }

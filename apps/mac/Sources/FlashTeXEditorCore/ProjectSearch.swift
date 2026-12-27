@@ -473,6 +473,24 @@ public enum ProjectSearch {
             return (NSRange(location: first.location, length: spanEnd - first.location), out)
         }
 
+        /// The edits that turn `applied()` back into `text`. Replacements
+        /// that touch are one edit in it (two deletions side by side would
+        /// be two insertions at one place).
+        public var inverse: FileEdits {
+            let ns = text as NSString
+            var out: [Edit] = [], shift = 0
+            for e in edits {
+                let old = ns.substring(with: e.range), at = e.location + shift, length = (e.text as NSString).length
+                if let last = out.last, last.location + last.length == at {
+                    out[out.count - 1] = Edit(location: last.location, length: last.length + length, text: last.text + old)
+                } else {
+                    out.append(Edit(location: at, length: length, text: old))
+                }
+                shift += length - e.length
+            }
+            return FileEdits(path: path, text: applied(), edits: out)
+        }
+
         /// `text` with every edit applied.
         public func applied() -> String {
             guard let g = grouped() else { return text }

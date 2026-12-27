@@ -443,6 +443,22 @@ final class ProjectDocuments {
         armMemberWatchers()
     }
 
+    /// Save As: the tab `path` goes on as `newPath`, just written with `text`
+    /// (`sha256`). `path` stays on disk and in the project, unopened.
+    func continueMember(_ path: String, as newPath: String, text: String, sha256: String) {
+        guard let i = model.documents.firstIndex(where: { $0.path == path }) else { return }
+        model.documents[i].path = newPath
+        if model.activePath == path { model.activePath = newPath }
+        retarget(path, to: newPath)
+        roles[newPath] = .opened // nothing includes it yet
+        baselines[newPath] = text
+        diskBaselines[newPath] = sha256
+        saveConflicts[newPath] = nil
+        armMemberWatchers()
+        armImplicitWatchers()
+        model.implicitFilesChanged() // the engine reads `path` from disk again
+    }
+
     // MARK: membership view
 
     /// The entry document: first in `ShellModel.documents` (the order this
