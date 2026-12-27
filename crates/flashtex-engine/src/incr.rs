@@ -171,16 +171,17 @@ pub fn diff_edit_at(path: &str, old: &[u8], new: &[u8], at: usize, del: usize, i
 /// Two edits of one file, far apart, taken one at a time (`hold_back`): a
 /// text with the later one only. The old text's bytes `same` (offsets in it)
 /// lie between them, `shift` bytes further along in the file as it is now.
-struct Later {
+/// (The XeTeX engine's too: `flashtex_xetex::resident`.)
+pub struct Later {
     old: std::sync::Arc<Vec<u8>>,
     /// The old text up to `same`, then the file's from there on.
-    text: std::sync::Arc<Vec<u8>>,
+    pub text: std::sync::Arc<Vec<u8>>,
     /// What makes `text` of the old text.
     edit: Edit,
     same: u64,
-    shift: i64,
+    pub shift: i64,
     /// `shift`, in lines.
-    lines: i64,
+    pub lines: i64,
 }
 
 impl Later {
@@ -188,7 +189,7 @@ impl Later {
     /// stretch of text that ends there. Looked for from the last whole line
     /// before `typed`: in `old` it lies as far from the end as in `new`, but
     /// for what was typed after it.
-    fn find(
+    pub fn find(
         path: &str,
         old: std::sync::Arc<Vec<u8>>,
         new: std::sync::Arc<Vec<u8>>,
@@ -266,6 +267,12 @@ impl Later {
         })
     }
 
+    /// The first line (from 1) that lies whole in the text between the
+    /// edits: from there on the file's lines are `lines` further along.
+    pub fn first_line(&self) -> u32 {
+        crate::lineshift::line_ends(&self.old, 0, self.same as usize) as u32 + 1
+    }
+
     fn line_shift(&self) -> Option<crate::lineshift::Pending> {
         let e = &self.edit;
         crate::lineshift::Shift::pending(
@@ -282,8 +289,7 @@ impl Later {
     fn read_as(&self) {
         let path = self.edit.path.as_str();
         system::read_as(Some((path, self.same, self.shift)));
-        let line = crate::lineshift::line_ends(&self.old, 0, self.same as usize) as u32 + 1;
-        crate::displaylist::read_as(Some((path, line, self.lines as i32)));
+        crate::displaylist::read_as(Some((path, self.first_line(), self.lines as i32)));
     }
 }
 
@@ -1053,7 +1059,7 @@ const SETTLE_LEAST: std::time::Duration = std::time::Duration::from_millis(30);
 /// one typed now (`Session::hold_back`): with more, the pages from the
 /// earlier edit on are left to a later pass; and a stopped run that has to go
 /// on to the edit is held for this many pages at a time.
-const FAR_PAGES: usize = 8;
+pub const FAR_PAGES: usize = 8;
 
 /// Whether newer work waits: (pass, pages the run shipped) -> stop now.
 pub type Preempt = std::rc::Rc<dyn Fn(usize, usize) -> bool>;
@@ -4470,9 +4476,17 @@ fn reread_same(
             _ => false,
         })
     };
-    if open(o) || open(new) {
-        return false;
-    }
+    !open(o) && !open(new) && reread_same_closed(before, f, now)
+}
+
+/// [`reread_same`], where the file is known to be open in neither run at
+/// the convergence point (the XeTeX engine's test too: `flashtex_xetex::conv`).
+pub fn reread_same_closed(
+    before: &[std::sync::Arc<system::FileRead>],
+    f: &system::FileRead,
+    now: &mut HashMap<String, Option<[u64; 2]>>,
+) -> bool {
+    let k = system::out_key(&f.path);
     if f.closed_at.is_some() {
         return before
             .iter()
@@ -8092,7 +8106,8 @@ impl Session {
         if far(self, near).is_none() {
             let fixed = self.fixed_inputs.clone();
             // (as the pass finds it, `compile_pass_once`)
-            let after_s0 = self.s1_open.is_none() && self.s0.as_ref().is_some_and(|s| s.id != near);
+            let after_s0 =
+                !self.s1_fills_pending() && self.s0.as_ref().is_some_and(|s| s.id != near);
             let alone = after_s0 && matches!(self.arm_window(edits, here, None), Ok(None));
             match self.revalidation(near, edits, here, None, &[]) {
                 Some(pr) if alone && self.trusts(&pr, &fixed) => near = pr.p2,
@@ -9985,6 +10000,9 @@ impl Session {
             && stale_command.is_none()
             && outputs_changed.is_none()
         {
+            // (no run takes the fixed inputs: what the last one wrote since it
+            // read them is a change for the passes after this, `dirty`)
+            self.fixed_inputs.clear();
             self.fixed_created.clear();
             self.stopped_base = false;
             // (the status the run kept ended with: an unchanged compile of
@@ -10181,9 +10199,14 @@ impl Session {
             }
         }
         // READ-REVALIDATE: a later restart point, if what holds this one
-        // back left nothing behind (`crate::revalidate`)
+        // back left nothing behind (`crate::revalidate`). Not while the pages
+        // before a stored S₁ are still to be filled; where the fills are
+        // skipped (a reopen that showed its kept pages) `s1_open` stays for
+        // the whole session, and every key restarted where its chapter's
+        // file is opened: page 261 for page 272 of Infinite Descent.
+        let s1_pending = self.s1_fills_pending();
         let probe =
-            if ordinary == Some(r) && patch.is_none() && !forced && !self.no_tests && !s1_open {
+            if ordinary == Some(r) && patch.is_none() && !forced && !self.no_tests && !s1_pending {
                 self.revalidation(r, &edits, &changed, bad_lookup, &[])
             } else {
                 None
@@ -12358,6 +12381,14 @@ impl Session {
                 .filter(|b| b.at >= rec.opens && !system::opened_before(rec.opens, &b.path)),
         )?;
         for (p, c) in &fixed_writes {
+            // (opened for output before `r`, like the files above: `r` may be
+            // later than the restart the list was made for (`revalidation`),
+            // past an `\include`'s `\openout`, and the read's bytes would go
+            // over those its stream wrote)
+            if system::opened_before(rec.opens, &system::out_key(p)) {
+                system::file_trace(|| format!("fixed {p}: opened for output before {r}"));
+                continue;
+            }
             // (not over another program's file, nor removing it:
             // `take_up_outside_writes`)
             if let Some(why) = system::written_by_other(p) {
@@ -14396,7 +14427,12 @@ fn consumed_nothing_changed(
         // change, was consumed, unless what was read of it is the same.
         let upto = r.reads.0.min(j.files.len());
         if !open_before {
-            let len = now.map(|v| v.len() as u64);
+            // (text for as much other text. An edit of nothing stands for a
+            // key to come (`Session::attend`), as the last key does for the
+            // next (`prepare_next`): that one changes the length.)
+            let len = now
+                .filter(|_| e.is_some_and(|e| e.old_mid == e.new_mid && e.new_mid > 0))
+                .map(|v| v.len() as u64);
             if e.is_some_and(|e| closed_before(&j.files[..upto], p, e.prefix, len)) {
                 continue;
             }

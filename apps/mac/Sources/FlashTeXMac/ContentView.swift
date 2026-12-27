@@ -322,7 +322,7 @@ private struct BridgeBar: View {
             }
             if model.latestConvertibleCapture?.state == .received {
                 Button("Convert") { model.convertLatestCapture() }.ideSecondary()
-                    .help("Turn the latest capture into LaTeX (File > Captures > Convert Capture)")
+                    .help("Turn the latest capture into LaTeX (File › Captures › Convert Capture)")
             }
         }
         .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.xxs)
@@ -591,7 +591,8 @@ struct StatusBar: View {
             // The Vim mode indicator is NOT here: it is `VimStatusLine`, at the
             // bottom of the editor pane where vim puts a window's status line.
             CaretPlaceStatusItem()
-            PreviewPlaceStatusItem()
+            PreviewPageStatusItem() // PreviewGoToPage.swift
+            PreviewZoomStatusItem()
             let problems = ShellChrome.ProblemCounts(errors: summary.errors, warnings: summary.warnings, gaps: summary.gaps)
             if !problems.isEmpty {
                 Button {
@@ -604,7 +605,7 @@ struct StatusBar: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .help("Errors, warnings and commands FlashTeX does not support yet. Click to show or hide the Problems panel (⌘⇧M)")
+                .help("Errors, warnings, and what the document uses that is not supported. Click to show or hide the Problems panel (⌘⇧M)")
                 .accessibilityHint("Shows or hides the Problems panel")
             }
         }
@@ -655,13 +656,13 @@ private struct CaretPlaceStatusItem: View {
     }
 }
 
-/// The preview's page and zoom, and the menu that changes the zoom. Its own
-/// view: a scroll or a zoom redraws only this.
-private struct PreviewPlaceStatusItem: View {
+/// The preview's zoom, and the menu that changes it. Its own view: a zoom
+/// redraws only this.
+private struct PreviewZoomStatusItem: View {
     @Environment(ShellModel.self) var model
 
     var body: some View {
-        if let page = PreviewPane.accessibilityValue(page: model.previewVisiblePage, of: model.previewPageCount) {
+        if model.previewPageCount > 0 {
             let percent = PreviewZoom.percent(fit: model.previewFitScale, zoom: model.previewZoom)
             Menu {
                 Button("Zoom In") { model.previewZoomIn() }
@@ -671,16 +672,15 @@ private struct PreviewPlaceStatusItem: View {
                 Button("Fit Width") { model.previewFitWidth() }
                 Button("Fit Page") { model.previewFitPage() }
             } label: {
-                Text("\(page), \(percent)%").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                Text("\(percent)%").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
             }
             .font(DS.Fonts.secondary)
             .controlSize(.small)
             .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
             .fixedSize()
-            .help("The page at the top of the preview, and its zoom. Click to change the zoom")
-            .accessibilityLabel("Preview: \(page), zoom \(percent) percent")
-            .accessibilityIdentifier("status.preview")
+            .help("The preview's zoom. Click to change it")
+            .accessibilityLabel("Preview zoom: \(percent) percent")
+            .accessibilityIdentifier("status.zoom")
         }
     }
 }
@@ -881,7 +881,7 @@ struct VimStatusLine: View {
             HStack(spacing: DS.Space.m) {
                 Text(indicator)
                     .fontWeight(.semibold)
-                    .help("Vim keybindings are on (Settings, or View > Toggle Vim Keybindings ⌃⌘V)")
+                    .help("Vim keybindings are on (Settings, or View › Toggle Vim Keybindings ⌃⌘V)")
                     .accessibilityIdentifier("status.vimMode")
                 if let line = status.commandLine, !line.isEmpty {
                     Text(line).lineLimit(1).accessibilityIdentifier("status.vimCommandLine")

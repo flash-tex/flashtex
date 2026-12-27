@@ -200,10 +200,13 @@ impl Output {
     /// (`crate::ckpt::PageCk`): the document as it was there, its PDF file
     /// open again if it was, and its pages and forms sent again to the
     /// display list, in order (each compile's pages are the client's anew).
+    /// `keep`: but for the pages an incremental client has, which may be
+    /// newer than these (`resident::Engine::hold_back`).
     pub fn resume(
         &mut self,
         snap: &crate::ckpt::OutSnap,
         g: &crate::generated::Globals,
+        keep: bool,
     ) -> Result<(), String> {
         let cache = self.doc.fonts.cache.take();
         self.doc = snap.doc.clone();
@@ -215,7 +218,15 @@ impl Output {
             self.pdf = Some(f);
         }
         let pages = self.doc.pages.clone();
+        let held = self.dl.as_ref().and_then(|d| d.held.clone());
         for b in &pages {
+            if let Some(h) = held.as_ref().filter(|_| keep) {
+                let mut h = h.lock().unwrap();
+                if matches!(h.pages.get(b.dl.index as usize), Some(Some(_))) {
+                    h.seen += 1;
+                    continue;
+                }
+            }
             // with the source map's files and spans (the engine's map is
             // the checkpoint's, which holds all those of these pages)
             send_page(self, b, |spans, sent, files| {
@@ -366,9 +377,13 @@ pub fn page_done(g: &mut Globals, f: &mut ByteFile) {
         Ok(mut b) => {
             b.forms_at = out.doc.forms.len();
             b.replay = replay.map(std::sync::Arc::new);
-            send_page(&mut out, &b, |spans, sent, files| {
+            let sent = send_page(&mut out, &b, |spans, sent, files| {
                 g.dl_sources(spans, sent, files)
             });
+            let typed = g.host.resident.as_mut().and_then(|r| r.typed.as_mut());
+            if let Some(t) = typed.filter(|_| sent) {
+                t.changed = true;
+            }
             out.doc.pages.push(std::sync::Arc::new(b));
         }
         Err(e) => out.doc.errors.push(format!("page {page_no}: {e}")),
@@ -648,15 +663,17 @@ fn source_date_epoch(s: &[u8]) -> Option<i64> {
 /// display-list sink: the forms made since the last page, which were
 /// `b.forms_at` when it shipped (a page sent again by `Output::resume`
 /// comes after the forms it came after), and before them the source map's
-/// files and spans they use (`sources`: `Globals::dl_sources`).
+/// files and spans they use (`sources`: `Globals::dl_sources`). Whether the
+/// page went out: the client may hold it already.
 fn send_page(
     out: &mut Output,
     b: &Built,
     sources: impl FnOnce(&[u32], &mut HashSet<u32>, &mut HashSet<u32>) -> Option<Vec<u8>>,
-) {
+) -> bool {
     let Some(dl) = out.dl.as_mut() else {
-        return;
+        return false;
     };
+    let mut sent = false;
     let doc = &out.doc;
     // The source map's spans of the page and of the forms sent with it,
     // declared before them (spec §5.3).
@@ -729,11 +746,13 @@ fn send_page(
         .is_some_and(|h| h.lock().unwrap().holds_page(b, body))
     {
         send(kind::PAGE, body, &mut dl.w);
+        sent = true;
     }
     if !ok || dl.w.flush().is_err() {
         out.dl = None;
     }
     flashtex_page_sent();
+    sent
 }
 
 /// A page's frame has been written to the display-list sink. It does

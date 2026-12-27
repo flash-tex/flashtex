@@ -303,6 +303,14 @@ final class FindInProjectTests: XCTestCase {
         XCTAssertEqual(String(ProjectSearchRow.preview(hit, replacement: "").characters), "eq:main}")
     }
 
+    /// A wrapped paragraph is one line: its number stands once, at its first match.
+    func testALinesNumberStandsAtItsFirstMatch() {
+        let hits = [4, 4, 4, 7, 9, 9].enumerated().map { i, line in
+            ProjectSearch.Hit(path: "main.tex", location: i * 10, length: 3, line: line, column: 1, preview: "the", previewMatchLocation: 0, previewMatchLength: 3, groups: ["the"])
+        }
+        XCTAssertEqual(hits.indices.filter { ProjectSearchRow.showsLine($0, of: hits) }, [0, 3, 4])
+    }
+
     func testReplaceSkipsFilesThatChangedSinceTheSearch() async throws {
         let main = "\\documentclass{article}\n\\begin{document}\nx one\n\\end{document}\n"
         let (m, root) = try project(["main.tex": main, "other.tex": "x two\n"])

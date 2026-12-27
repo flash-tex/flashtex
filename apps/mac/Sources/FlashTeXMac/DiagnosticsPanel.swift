@@ -178,14 +178,14 @@ extension EditorDiagnostics {
     // MARK: VoiceOver (ux-diagnostics-panel-voiceover)
 
     /// The count summary VoiceOver reads for the list and announces after a
-    /// compile: "3 errors, 1 warning, 2 not implemented"; zero buckets are
+    /// compile: "3 errors, 1 warning, 2 not supported"; zero buckets are
     /// left out (unlike the header's `summary`, which keeps them), and an
     /// empty list is "No problems", the words the empty panel shows.
     static func spokenSummary(_ c: (errors: Int, warnings: Int, gaps: Int)) -> String {
         var parts: [String] = []
         if c.errors > 0 { parts.append("\(c.errors) error\(c.errors == 1 ? "" : "s")") }
         if c.warnings > 0 { parts.append("\(c.warnings) warning\(c.warnings == 1 ? "" : "s")") }
-        if c.gaps > 0 { parts.append("\(c.gaps) not implemented") }
+        if c.gaps > 0 { parts.append("\(c.gaps) not supported") }
         return parts.isEmpty ? "No problems" : parts.joined(separator: ", ")
     }
 

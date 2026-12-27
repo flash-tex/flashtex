@@ -571,6 +571,12 @@ final class LineNumberGutter: NSRulerView {
     var foldableLines: Set<Int> = [] { didSet { if foldableLines != oldValue { setNeedsRedraw() } } }
     /// Line indices that are currently folded.
     var foldedLines: Set<Int> = [] { didSet { if foldedLines != oldValue { setNeedsRedraw() } } }
+    /// The pointer is over the gutter: the open folds' arrows are drawn then
+    /// only (a folded line keeps its own always). Folding needs no pointer:
+    /// Editor > Fold and Unfold (⌘⌥← and ⌘⌥→) act on the caret's region.
+    private(set) var pointerInside = false {
+        didSet { if pointerInside != oldValue, !foldableLines.isEmpty { setNeedsRedraw() } }
+    }
     /// Toggle the fold whose header is this 0-based line.
     var onToggleFold: ((Int) -> Void)?
     /// Test seam, like `CaretFollow.enabledOverride`: a hosted editor reads the
@@ -598,6 +604,8 @@ final class LineNumberGutter: NSRulerView {
     private(set) var labelsSkippedAsFolded = 0
     /// Labels drawn by the last `drawHashMarksAndLabels` (tests).
     private(set) var labelsDrawn = 0
+    /// Fold arrows drawn by the last `drawHashMarksAndLabels` (tests).
+    private(set) var foldMarksDrawn = 0
     func redrawAfterEdit() {
         editRedraws += 1
         needsDisplay = true
@@ -645,9 +653,13 @@ final class LineNumberGutter: NSRulerView {
         // view during layout passes — observed as the gutter separator
         // bleeding up through the document tab strip (owner report).
         clipsToBounds = true
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
 
     @available(*, unavailable) required init(coder: NSCoder) { fatalError() }
+
+    override func mouseEntered(with event: NSEvent) { pointerInside = true }
+    override func mouseExited(with event: NSEvent) { pointerInside = false }
 
     var textView: NSTextView? { clientView as? NSTextView }
 
@@ -727,6 +739,7 @@ final class LineNumberGutter: NSRulerView {
         let currentAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: SyntaxTheme.gutterCurrentText]
         var line = table.line(at: chars.location)
         labelsDrawn = 0
+        foldMarksDrawn = 0
         let numberRight = bounds.maxX - Self.foldColumn
         let inset = tv.textContainerInset
         let folds = (tv as? CompletingTextView)?.folds
@@ -766,8 +779,9 @@ final class LineNumberGutter: NSRulerView {
             let baselineAdjust = (fragment.height - size.height) / 2
             label.draw(at: NSPoint(x: numberRight - size.width, y: inRuler.minY + baselineAdjust), withAttributes: attrs)
             labelsDrawn += 1
-            if foldableLines.contains(line) {
+            if foldableLines.contains(line), pointerInside || foldedLines.contains(line) {
                 drawFoldMark(folded: foldedLines.contains(line), midY: inRuler.midY)
+                foldMarksDrawn += 1
             }
             if let severity = severities[line] {
                 let d = Self.dotFrame.size

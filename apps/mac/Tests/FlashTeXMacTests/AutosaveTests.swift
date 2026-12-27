@@ -559,23 +559,23 @@ final class AutosaveTests: XCTestCase {
         XCTAssertNotNil(model.files.conflict)
         let review = try XCTUnwrap(model.prepareReload())
         XCTAssertTrue(review.bufferDirty)
-        XCTAssertTrue(review.summary.contains("Unsaved edits to chapter.tex are discarded too (recoverable via File > Restore Unsaved Snapshot… once they are open again)"), review.summary)
-        XCTAssertTrue(review.summary.contains("Edit > Restore Discarded Buffer"), review.summary)
+        XCTAssertTrue(review.summary.contains("Unsaved edits to chapter.tex are discarded too (recoverable via File › Restore Unsaved Snapshot… once they are open again)"), review.summary)
+        XCTAssertTrue(review.summary.contains("Edit › Restore Discarded Buffer"), review.summary)
         let outcome = await model.confirmReload(review, dirty: .discard)
         XCTAssertEqual(outcome, .opened)
         XCTAssertEqual(try disk(main), "\\input{chapter}\n% external\n")
         XCTAssertEqual(model.recoverableBuffer?.text, "\\input{chapter}\n% entry edit\n")
         XCTAssertEqual(model.dirtySnapshots.read(for: chapter)?.text, "Chapter, edited.\n")
         let note = model.captureNote ?? ""
-        XCTAssertTrue(note.contains("main.tex via Edit > Restore Discarded Buffer"), note)
-        XCTAssertTrue(note.contains("chapter.tex via File > Restore Unsaved Snapshot…"), note)
+        XCTAssertTrue(note.contains("main.tex via Edit › Restore Discarded Buffer"), note)
+        XCTAssertTrue(note.contains("chapter.tex via File › Restore Unsaved Snapshot…"), note)
     }
 
     func testOpenDiscardNamesTheMembersSnapshotCommand() async throws {
         let (model, _, _, next) = try await projectWithInactiveDirtyMember("806-open-hint")
         XCTAssertEqual(model.openTex(at: next, dirty: .discard), .opened)
         let note = model.captureNote ?? ""
-        XCTAssertTrue(note.contains("chapter.tex via File > Restore Unsaved Snapshot…"), note)
+        XCTAssertTrue(note.contains("chapter.tex via File › Restore Unsaved Snapshot…"), note)
         XCTAssertFalse(note.contains("Restore Discarded Buffer"), "the entry was clean: nothing went to the recoverable slot; \(note)")
     }
 
@@ -627,7 +627,7 @@ final class AutosaveTests: XCTestCase {
     /// item.
     func testDiscardHintSaysTheMemberMustBeOpenAgainFirst() async throws {
         let (model, _, _, next) = try await projectWithInactiveDirtyMember("811-hint")
-        XCTAssertEqual(model.discardRecoveryRoutes, "chapter.tex via File > Restore Unsaved Snapshot… once main.tex and chapter.tex are open again")
+        XCTAssertEqual(model.discardRecoveryRoutes, "chapter.tex via File › Restore Unsaved Snapshot… once main.tex and chapter.tex are open again")
         XCTAssertEqual(model.openTex(at: next, dirty: .discard), .opened)
         XCTAssertTrue(model.captureNote?.contains("once main.tex and chapter.tex are open again") == true, model.captureNote ?? "")
         XCTAssertTrue(model.files.offeredSnapshots.isEmpty, "the new project offers nothing; the item is disabled until the old member is reopened")

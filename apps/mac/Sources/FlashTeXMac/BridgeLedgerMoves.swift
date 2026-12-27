@@ -24,7 +24,7 @@ extension ShellModel {
         await bridgeLedgerMoves?.value
         guard documentURL != nil else { return ([], []) }
         if let bridge, bridge.ledgerPath == path, bridge.insertionInProgress {
-            throw ProjectDocuments.Refusal(why: "a capture is still being inserted in it; try again in a moment (or choose File > Captures > Retry Capture Delivery)")
+            throw ProjectDocuments.Refusal(why: "a capture is still being inserted in it; try again in a moment (or choose File › Captures › Retry Capture Delivery)")
         }
         let moves = memberCandidates(path, to: newPath)
         let waiting = try await waitingMoves(moves, leavingUnreadable: leavingUnreadable)

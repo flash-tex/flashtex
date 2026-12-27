@@ -124,7 +124,7 @@ final class ProjectFontsState {
     private(set) var applies = 0
 
     /// The sample every row sets in its family.
-    static let sampleText = "The quick brown fox — ∫ x² dx"
+    static let sampleText = "Quick brown fox ∫ x² dx"
 
     /// Test hooks: the family listing (off-main, once per session) and the
     /// helper's rewrite. Nil: `InstalledFonts` and `DocumentFilesState.setFonts`.

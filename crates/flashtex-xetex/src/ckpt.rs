@@ -471,8 +471,10 @@ impl Globals {
             })
         });
         let Ok(rec) = self.capture_record(false) else {
+            self.typed_out();
             return;
         };
+        self.typed_page(&rec);
         let reads = flashtex_engine::system::reads_len();
         let pages = self.total_pages.max(0) as usize;
         // (READ-TRACK: the watch, armed in the state taken)

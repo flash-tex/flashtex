@@ -31,11 +31,13 @@ struct ConversionPreferencesSection: View {
             }
             .accessibilityLabel("Capture conversion provider")
             .help("The service that turns a drawing or photo into LaTeX. With None, captures are still received and kept.")
-            SettingsNote(status.text)
-                .accessibilityLabel("Conversion API key status")
+            if !status.nothingSaved {
+                SettingsNote(status.text)
+                    .accessibilityLabel("Conversion API key status")
+            }
             if provider.needsCredential {
                 HStack {
-                    SecureField("\(provider.displayName) API key", text: $draftKey, prompt: Text("API key"))
+                    SecureField("\(provider.displayName) API key", text: $draftKey, prompt: Text(status.nothingSaved ? "None saved yet" : "API key"))
                         .textFieldStyle(.roundedBorder)
                         .accessibilityLabel("\(provider.displayName) API key")
                         .help("Saved in your Keychain.")
@@ -74,7 +76,7 @@ struct ConversionPreferencesSection: View {
                 SettingsNote(note).textSelection(.enabled)
                     .accessibilityLabel("Conversion status note")
             }
-            SettingsNote("Converting sends the picture, and the text around the place it goes, to the service you choose. You review the LaTeX before it is inserted. After changing the service, model or key, choose File > Captures > Turn On Conversion again.")
+            SettingsNote("Converting sends the picture, and the text around the place it goes, to the service you choose. You review the LaTeX before it is inserted. After changing the service, model or key, choose File › Captures › Turn On Conversion again.")
         }
         .onAppear { refresh() }
     }

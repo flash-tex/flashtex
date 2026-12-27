@@ -5391,6 +5391,18 @@ fn keep_instance_at(i: usize, path: &str, k: &str) {
     });
 }
 
+/// The XeTeX engine is about to open `path` for output, truncating it
+/// (`flashtex_xetex::system`, whose streams are its own): what the run's
+/// instance of it holds is kept, as this engine keeps it.
+pub fn output_opening(path: &str) {
+    keep_instance(path, &out_key(path));
+}
+
+/// It did ([`output_opening`]).
+pub fn output_opened(path: &str) {
+    append_opens(&[out_key(path)]);
+}
+
 /// A convergence jump is about to append `later`, the old run's output
 /// opens after the convergence point, to the new run's first `n` (lane
 /// BEAMER, #2006). A file the new run opened last before `n` and the old run

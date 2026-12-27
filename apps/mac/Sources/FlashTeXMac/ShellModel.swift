@@ -336,6 +336,8 @@ final class ShellModel {
     /// Page under the top of the preview viewport, reported by the pane
     /// (`PreviewAnchorKeeper`). The page readout in the preview HUD reads this.
     var previewVisiblePage = 1
+    /// The status bar's page count as a field to go to a page (PreviewGoToPage.swift).
+    let pageField = PreviewPageField()
     /// Pages the preview shows (`EngineV3Session.pageCount`). The HUD's
     /// "N / M" readout and the pane's accessibility value both count these.
     var previewPageCount: Int { engineV3.pageCount }
@@ -846,7 +848,7 @@ final class ShellModel {
             loadFixtures(request: fixtures.appendingPathComponent("compile-request.json"),
                          result: fixtures.appendingPathComponent("compile-result.json"))
         } else {
-            loadError = "The sample document is missing. Choose File > Open to open one of yours."
+            loadError = "The sample document is missing. Choose File › Open to open one of yours."
             documents = [.init(path: "main.tex", text: "")]
         }
     }
@@ -1407,7 +1409,7 @@ final class ShellModel {
             return .refused("bridge capture")
         }
         guard var anchor else {
-            captureNote = "Pin an insertion point first (File > Captures > Pin Insertion Point)."; return .noAnchor
+            captureNote = "Pin an insertion point first (File › Captures › Pin Insertion Point)."; return .noAnchor
         }
         if let document = anchor.document {
             guard let path = editorDocumentIDs.path(of: document) else {

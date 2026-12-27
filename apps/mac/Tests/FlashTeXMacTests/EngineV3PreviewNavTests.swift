@@ -116,6 +116,47 @@ final class EngineV3PreviewNavTests: XCTestCase {
         XCTAssertNil(pages.pageStep(.up))
     }
 
+    func testAPageIsFoundByItsNumber() {
+        // A title page, front matter i to xii, then 1 to 30.
+        let printed = [1] + Array(1 ... 12) + Array(1 ... 30)
+        func index(_ typed: String, _ printed: [Int?]) -> Int? { PreviewPageNumber.index(of: typed, count: printed.count) { printed[$0] } }
+        XCTAssertEqual(index(" 14 ", printed), 13, "a number counts from the first page")
+        XCTAssertEqual(index("43", printed), 42)
+        for none in ["", "0", "-3", "44", "4x", "four", "xiii", "iix"] { XCTAssertNil(index(none, printed), none) }
+        XCTAssertEqual(index("xii", printed), 12)
+        XCTAssertEqual(index("IV", printed), 4)
+        XCTAssertNil(index("xii", Array(1 ... 30)), "no front matter")
+        XCTAssertNil(index("xii", printed.map { _ in nil }), "not known yet")
+        XCTAssertEqual(index("212", Array(210 ... 220)), 2, "a chapter alone: the number on the page")
+        for (s, n) in [("i", 1), ("ix", 9), ("xl", 40), ("mcmxcix", 1999)] { XCTAssertEqual(PreviewPageNumber.roman(s), n) }
+    }
+
+    /// Go to Page… moves the preview, not the caret, and the preview stays.
+    func testGoingToAPage() async throws {
+        let text = Self.document(height: 600).replacingOccurrences(of: "First", with: "\\pagenumbering{roman}First")
+            .replacingOccurrences(of: "Third", with: "\\pagenumbering{arabic}Third")
+        let (model, pages, clip, window) = try await pane(text)
+        defer { model.engineV3.stop(); window.contentView = nil }
+        let caret = model.caretUTF16
+        func top(_ page: Int) throws -> CGFloat { try XCTUnwrap(pages.viewPoint(page: page, .zero)).y - 16 }
+        model.presentGoToPage()
+        XCTAssertTrue(model.pageField.shown)
+        model.submitGoToPage("9")
+        XCTAssertTrue(model.pageField.shown, "no such page: still asking")
+        XCTAssertEqual(model.pageField.refused, "9")
+        model.submitGoToPage("3")
+        XCTAssertFalse(model.pageField.shown)
+        XCTAssertEqual(clip.bounds.minY, try top(2), accuracy: 0.5)
+        XCTAssertTrue(model.goToPage("ii"))
+        XCTAssertEqual(clip.bounds.minY, try top(1), accuracy: 0.5)
+        try await Task.sleep(for: .milliseconds(600)) // longer than following the caret waits
+        XCTAssertEqual(clip.bounds.minY, try top(1), accuracy: 0.5)
+        XCTAssertFalse(model.caretFollow.isArmed)
+        XCTAssertEqual(model.caretUTF16, caret)
+        model.stepPreviewPage(.down)
+        XCTAssertEqual(clip.bounds.minY, try top(2), accuracy: 0.5)
+    }
+
     /// ⌘⇧9: the tallest page fills the pane's height (v1's Fit Page rule).
     func testFitPageFitsTheTallestPageToThePane() async throws { try await fitPage(.overlay) }
     /// With legacy scrollers the zoom that fits the page's height is above

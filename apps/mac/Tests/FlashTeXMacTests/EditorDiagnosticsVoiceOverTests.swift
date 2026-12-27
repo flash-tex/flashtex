@@ -51,13 +51,13 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
         XCTAssertEqual(EditorCaretDiagnostics.marks(at: 13, in: marks), [error], "a caret just after the underline counts")
         XCTAssertEqual(EditorCaretDiagnostics.marks(at: 14, in: marks), [])
         XCTAssertEqual(EditorCaretDiagnostics.spokenSeverity(error), "Error")
-        XCTAssertEqual(EditorCaretDiagnostics.spokenSeverity(gap), "Not implemented")
+        XCTAssertEqual(EditorCaretDiagnostics.spokenSeverity(gap), "Not supported")
         XCTAssertEqual(EditorCaretDiagnostics.announcementSuffix([]), "")
         XCTAssertEqual(EditorCaretDiagnostics.announcementSuffix([error]), "; Error: Undefined control sequence \\foo")
         XCTAssertEqual(EditorCaretDiagnostics.announcementSuffix([error, gap]),
-                       "; Error: Undefined control sequence \\foo; Not implemented: \\mathbb is not supported in math mode")
+                       "; Error: Undefined control sequence \\foo; Not supported: \\mathbb is not supported in math mode")
         let content = EditorCaretDiagnostics.customContent([error, gap])
-        XCTAssertEqual(content.map(\.label), ["Error", "Recovery", "Not implemented"])
+        XCTAssertEqual(content.map(\.label), ["Error", "Recovery", "Not supported"])
         XCTAssertEqual(content.map(\.value), ["Undefined control sequence \\foo", "recovery: ignored",
                                               "\\mathbb is not supported in math mode"])
         XCTAssertEqual(content.map(\.importance), [.high, .default, .high],
@@ -68,7 +68,7 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
     }
 
     /// The mark carries the diagnostic's `code`, and the editor classifies a
-    /// gap by the panel's rule: `unsupported_feature` is "Not implemented"
+    /// gap by the panel's rule: `unsupported_feature` is "Not supported"
     /// whatever the wording, `unknown_command` is an error even when the
     /// message mentions "not implemented", and no code falls back to the phrases.
     func testGapClassificationFollowsTheCodeLikeThePanel() throws {
@@ -89,17 +89,17 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
         XCTAssertEqual(marks.map(\.code), ["unsupported_feature", "unknown_command", nil])
         XCTAssertEqual(marks.map(\.isGap), [true, false, true])
         XCTAssertEqual(marks.map { EditorDiagnostics.isGap(diags[$0.diagnosticIndex]) }, marks.map(\.isGap), "the panel's verdicts, exactly")
-        XCTAssertEqual(marks.map(EditorCaretDiagnostics.spokenSeverity), ["Not implemented", "Error", "Not implemented"])
-        XCTAssertEqual(EditorCaretDiagnostics.announcementSuffix([marks[0]]), "; Not implemented: custom wording with no gap phrase")
+        XCTAssertEqual(marks.map(EditorCaretDiagnostics.spokenSeverity), ["Not supported", "Error", "Not supported"])
+        XCTAssertEqual(EditorCaretDiagnostics.announcementSuffix([marks[0]]), "; Not supported: custom wording with no gap phrase")
         XCTAssertEqual(EditorCaretDiagnostics.announcementSuffix([marks[1]]), "; Error: \\bar is not implemented")
         // The rotor label uses the same word.
         var model = AccessibleEditorModel(text: text)
         model.marks = marks.map { .init(nsRange: $0.nsRange, severity: $0.severity, message: $0.message, recovery: $0.recovery,
                                         spokenSeverity: EditorCaretDiagnostics.spokenSeverity($0)) }
         XCTAssertEqual(model.rotorItems(.diagnostics).map(\.label),
-                       ["Not implemented at line 1: custom wording with no gap phrase",
+                       ["Not supported at line 1: custom wording with no gap phrase",
                         "Error at line 1: \\bar is not implemented",
-                        "Not implemented at line 1: \\baz is not implemented"])
+                        "Not supported at line 1: \\baz is not implemented"])
     }
 
     // MARK: hosted editor
@@ -171,11 +171,11 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
         XCTAssertEqual(tv.accessibilityCustomContent.map(\.label), ["Error", "Recovery"])
         XCTAssertEqual(tv.accessibilityCustomContent.map(\.value), ["Undefined control sequence \\foo", "recovery: ignored"])
 
-        // Onto the gap: spoken as "Not implemented", never as a bare warning.
+        // Onto the gap: spoken as "Not supported", never as a bare warning.
         tv.setSelectedRange(NSRange(location: 33, length: 0))
         try await turn()
-        XCTAssertEqual(spoken.last, "Line 4, column 4; Not implemented: \\mathbb is not supported in math mode")
-        XCTAssertEqual(tv.accessibilityCustomContent.map(\.label), ["Not implemented"], "it came with no recovery note")
+        XCTAssertEqual(spoken.last, "Line 4, column 4; Not supported: \\mathbb is not supported in math mode")
+        XCTAssertEqual(tv.accessibilityCustomContent.map(\.label), ["Not supported"], "it came with no recovery note")
 
         // A user selection announces its extent as before (the marks are in the rotor and the content).
         tv.setSelectedRange(NSRange(location: 9, length: 4))
@@ -192,7 +192,7 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
         let navigated = Date().addingTimeInterval(10)
         while Date() < navigated, tv.selectedRange() != NSRange(location: 30, length: 0) { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(tv.selectedRange(), NSRange(location: 30, length: 0))
-        XCTAssertEqual(spoken, ["Line 4, column 1; Not implemented: \\mathbb is not supported in math mode"])
+        XCTAssertEqual(spoken, ["Line 4, column 1; Not supported: \\mathbb is not supported in math mode"])
         // Navigating somewhere without a mark stays the plain place.
         model.navigate(to: .init(path: "main.tex", startByte: 0, endByte: 4))
         while Date() < navigated, tv.selectedRange() != NSRange(location: 0, length: 0) { try await Task.sleep(nanoseconds: 10_000_000) }
@@ -210,7 +210,7 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
         params.currentItem = first
         let second = try XCTUnwrap(tv.rotorSearch.rotor(rotor, resultFor: params))
         XCTAssertEqual(second.targetRange, NSRange(location: 30, length: 7))
-        XCTAssertEqual(second.customLabel, "Not implemented at line 4: \\mathbb is not supported in math mode")
+        XCTAssertEqual(second.customLabel, "Not supported at line 4: \\mathbb is not supported in math mode")
         params.currentItem = second
         XCTAssertNil(tv.rotorSearch.rotor(rotor, resultFor: params))
     }

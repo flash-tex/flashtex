@@ -583,7 +583,8 @@ fn connection(host: &Arc<Host>, conn: UnixStream, n: u64) {
                         let mut r = running.lock().unwrap();
                         r.newest = seq;
                         r.queued.insert(job.id);
-                        cancel_locked(&mut r);
+                        // (it may go on to the page typed on)
+                        cancel_locked(&mut r, crate::resident::SUPERSEDED);
                     }
                     let _ = tx.send(Msg::Compile(Box::new(job), Instant::now(), seq));
                 }
@@ -603,7 +604,7 @@ fn connection(host: &Arc<Host>, conn: UnixStream, n: u64) {
                 let mut r = running.lock().unwrap();
                 if let Some(id) = j.int_field("id") {
                     if Some(id) == r.job {
-                        cancel_locked(&mut r);
+                        cancel_locked(&mut r, crate::resident::STOPPED);
                     } else if r.queued.contains(&id) {
                         // not started yet: cancelled when its turn comes
                         r.cancelled_early.insert(id);
@@ -632,7 +633,7 @@ fn connection(host: &Arc<Host>, conn: UnixStream, n: u64) {
             _ => {}
         }
     }
-    cancel_locked(&mut running.lock().unwrap());
+    cancel_locked(&mut running.lock().unwrap(), crate::resident::STOPPED);
     drop(tx);
     let _ = worker.join();
     let _ = std::fs::remove_dir_all(&scratch);
@@ -644,13 +645,14 @@ fn connection(host: &Arc<Host>, conn: UnixStream, n: u64) {
 
 /// Stop the running compile, if any: its engine or tool, with everything
 /// it started (its compile's `DONE` says `cancelled`).
-fn cancel_locked(r: &mut Running) {
+/// `how`: what the resident engine's run is told.
+fn cancel_locked(r: &mut Running, how: u8) {
     r.cancelled = true;
     if let Some(g) = r.group {
         proc::kill_group(g);
     }
     if let Some(s) = r.stop.as_ref() {
-        s.store(true, std::sync::atomic::Ordering::Relaxed);
+        s.fetch_max(how, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -888,6 +890,12 @@ fn run_job(
             host.engine.as_ref(),
             held,
             passes,
+            // (an export runs no tools)
+            &|| {
+                !job.export
+                    && rounds < compile::MAX_ROUNDS
+                    && tools::due(job, auto, &host.programs, memory)
+            },
         );
         if job.settle {
             passes += o.passes;
@@ -950,7 +958,8 @@ fn run_job(
             running,
         );
         ran_any |= ran;
-        if !changed || rounds >= compile::MAX_ROUNDS || running.lock().unwrap().cancelled {
+        let again = changed || o.deferred;
+        if !again || rounds >= compile::MAX_ROUNDS || running.lock().unwrap().cancelled {
             if job.external_tools.is_some() {
                 let mut f = vec![
                     ("id".to_string(), Json::Int(job.id)),
@@ -958,7 +967,7 @@ fn run_job(
                     ("ran".to_string(), Json::Bool(ran_any)),
                     ("rounds".to_string(), Json::Int(rounds as i64)),
                 ];
-                if changed && rounds >= compile::MAX_ROUNDS {
+                if again && rounds >= compile::MAX_ROUNDS {
                     f.push(("limit".into(), Json::Bool(true)));
                 }
                 send_json(out, kind::TOOL, &Json::Obj(f));

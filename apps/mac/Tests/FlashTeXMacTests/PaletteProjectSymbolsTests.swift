@@ -29,9 +29,15 @@ final class PaletteProjectSymbolsTests: XCTestCase {
         let labels = CommandPalette.outlineEntries(outlines, activePath: m.activePath, scope: .labels)
         XCTAssertEqual(Set(labels.map(\.title)), ["ch:2", "sec:2-1", "ch:4", "sec:4-2"], "ch4.tex is not open: its labels are listed too")
         let far = try XCTUnwrap(labels.first { $0.title == "sec:4-2" })
-        XCTAssertEqual(far.context, "\\label · ch4.tex:3", "a row of another file names it")
+        XCTAssertEqual(far.context, "\\label · ch4.tex line 3", "a row of another file names it")
         XCTAssertEqual(labels.first { $0.title == "sec:2-1" }?.context, "\\label · line 2")
         XCTAssertEqual(Set(labels.map(\.id)).count, labels.count, "ids stay unique across files")
+
+        // Go to Symbol says it in the same words.
+        guard case .outline(let there, let itsPath) = far.payload else { return XCTFail("payload") }
+        let entry = SymbolPickerEntry(path: itsPath, item: there, score: 0)
+        XCTAssertTrue(entry.resultRow(inFront: "ch2.tex").context.hasSuffix(" · ch4.tex line 3"), entry.resultRow(inFront: "ch2.tex").context)
+        XCTAssertTrue(entry.resultRow(inFront: "ch4.tex").context.hasSuffix(" · line 3"), "the file in front needs no name")
 
         // The root file active: its own outline is empty, the scopes are not.
         let fromRoot = CommandPalette.outlineEntries(outlines, activePath: "main.tex", scope: .sections)

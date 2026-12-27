@@ -15856,6 +15856,91 @@ fn a_far_revalidation_starts_at_the_page_before_the_read() {
     }
 }
 
+/// A label typed, the pass that takes up its `.aux` stopped before it ships a
+/// page, and then a compile that finds nothing changed (a key typed and taken
+/// back): that compile runs the pass. It took the `.aux` as the last run had
+/// read it, was told that nothing changed, and left `??` where the reference
+/// belongs until the next edit (lane WRONG-PAGES).
+#[test]
+fn an_unchanged_compile_runs_the_pass_a_stopped_one_owes() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let env = [("FLASHTEX_PROVISIONAL", "1")];
+    // (stopped after pages too, the third chapter's `.aux` half written at
+    // the last: those pages are owed, and the compile is not "unchanged")
+    for (at, mode) in [
+        ("2 0", "\"unchanged\""),
+        ("2 3", "\"incremental\""),
+        ("2 18", "\"incremental\""),
+    ] {
+        let name = format!("owed-pass-{}", at.replace(' ', "-"));
+        let (mut h, dir, ch3) = attend_host(&e, &name, 0, &env);
+        let reference = dir.with_extension("ref");
+        copy_dir(&dir, &reference);
+        let p = "Chapter 3 paragraph 9 with";
+        let text = ch3.replacen(p, &format!("\\label{{p9}}Page \\pageref{{p9}}. {p}"), 1);
+        for d in [&dir, &reference] {
+            std::fs::write(d.join("ch3.tex"), &text).unwrap();
+        }
+        let r = h.cmd(&format!("compile-interrupt {at}"));
+        assert!(r.contains("\"preempted\":true"), "not interrupted: {r}");
+        let r = h.cmd("compile");
+        assert_eq!(field(&r, "mode"), mode, "{at}: {r}");
+        check_against(&e, &dir, &reference, &r, at);
+        let aux = |d: &Path| std::fs::read_to_string(d.join("ch3.aux")).unwrap();
+        assert_eq!(aux(&dir), aux(&reference), "{at}: ch3.aux");
+    }
+}
+
+/// A key in a chapter while the pass that takes up its changed `.aux` runs:
+/// the compile puts back the `.aux` files as the last complete run read them,
+/// for a restart before `\include`, and then the comparison holds and it
+/// starts at the key instead, the chapter's `.aux` open for output. The old
+/// `.aux` went over what that stream had written, and a chapter's `.aux`
+/// ended as the two spliced (lane WRONG-PAGES).
+#[test]
+fn a_restart_moved_into_a_chapter_keeps_what_its_aux_holds() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    // (stopped before the pass ships a page: a restart never moves past one)
+    let env = [("FLASHTEX_PROVISIONAL", "1")];
+    let (mut h, dir, ch3) = attend_host(&e, "reval-aux", 0, &env);
+    let label = |t: &str, i: usize| {
+        let p = format!("Chapter 3 paragraph {i} with");
+        t.replacen(&p, &format!("\\label{{p{i}}}{p}"), 1)
+    };
+    let settled = (3..90).step_by(4).fold(ch3, |t, i| label(&t, i));
+    attend_edit(&e, &mut h, &dir, &settled, "the labels");
+    let reference = dir.with_extension("ref");
+    let aux = |d: &Path| std::fs::read_to_string(d.join("ch3.aux")).unwrap();
+    let mut text = label(&settled, 9);
+    std::fs::write(dir.join("ch3.tex"), &text).unwrap();
+    let r = h.cmd("compile-interrupt 2 0");
+    assert!(r.contains("\"preempted\":true"), "not interrupted: {r}");
+    let mut left = vec![aux(&dir)];
+    for key in 0..2 {
+        text = text.replacen("paragraph 75 with", "paragraph 75 withx", 1);
+        std::fs::write(dir.join("ch3.tex"), &text).unwrap();
+        let r = h.cmd("compile-interrupt 2 0");
+        assert_eq!(field(&r, "provisional"), "true", "key {key}: {r}");
+        assert_eq!(field(&r, "revalidated"), "true", "key {key}: {r}");
+        left.push(aux(&dir));
+    }
+    std::fs::write(reference.join("ch3.tex"), &text).unwrap();
+    let r = h.cmd("compile");
+    check_against(&e, &dir, &reference, &r, "the last key");
+    left.push(aux(&dir));
+    // (the label and the keys move no other label: every compile's first
+    // pass writes the settled `.aux`)
+    for (k, a) in left.iter().enumerate() {
+        assert_eq!(*a, aux(&reference), "ch3.aux after compile {k}");
+    }
+}
+
 /// `Session::attend`: the place is typeset again with nothing changed, its
 /// output stays, and the first key there restarts on its own page, not up to
 /// two before. Newer work may stop it anywhere, or come after it.

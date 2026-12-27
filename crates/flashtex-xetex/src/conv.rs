@@ -32,7 +32,7 @@ use crate::iso::{EqtbScan, HostSide, Iso};
 use crate::statediff::{ScalarSlot, WordDiff};
 use crate::system::Stream;
 use flashtex_engine::arena::{Branch, CheckpointId, ChunkDiff, CHUNK_BYTES};
-use flashtex_engine::system::ReadLog;
+use flashtex_engine::system::{out_key_of, Instance, ReadLog};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
@@ -111,6 +111,20 @@ pub struct Old {
     /// The output files as the jump wrote them: this run's bytes up to the
     /// convergence point, then the old run's to its end.
     pub joined_files: Vec<(String, Vec<u8>)>,
+    /// The page checkpoint (an index into `pages`) this run is only to
+    /// come to in the old run's state (`resident::Engine::nearer`).
+    pub compare_at: Option<usize>,
+    /// It did.
+    pub verified: bool,
+    /// The output files the old run opened, in order, and how many of them
+    /// before the restart point.
+    pub old_opens: Vec<String>,
+    pub from_opens: usize,
+    /// What each held when the old run opened the file again
+    /// (`flashtex_engine::system::instances_since`).
+    pub old_instances: Vec<Option<Instance>>,
+    /// Those another program changed since (by `out_key`).
+    pub foreign: HashSet<String>,
     /// Why the claim's jump was not made, if it was not.
     pub refused: Option<String>,
     /// The read journal's lengths at the restore target (files, lookups,
@@ -203,17 +217,57 @@ impl Globals {
 
 impl Old {
     /// Where a jump from the old page checkpoint `i` goes on from: the
-    /// newest old page checkpoint with its output opens and external
-    /// effects (both only grow). The old run's later reads, lookups and
-    /// opens run live again, so the test reads only up to there.
+    /// newest old page checkpoint with its external effects (which only
+    /// grow), where what each file held that the old run opened for output
+    /// in between is known. The old run's later reads, lookups and opens run
+    /// live again, so the test reads only up to there.
     pub fn target(&self, i: usize) -> usize {
         let op = &self.pages[i];
         (i..self.pages.len())
             .rev()
             .find(|&j| {
-                self.pages[j].opens == op.opens && self.pages[j].rec.effects == op.rec.effects
+                self.pages[j].rec.effects == op.rec.effects && self.opened_between(i, j).is_some()
             })
             .unwrap_or(i)
+    }
+
+    /// The files the old run opened for output between its page checkpoints
+    /// `i` and `j`, with what each held at `j` (its stream's length cuts one
+    /// open there): `None`, what it left at its end. Nothing where that is
+    /// not known for one of them.
+    fn opened_between(&self, i: usize, j: usize) -> Option<Vec<(&str, Option<&Instance>)>> {
+        let (from, to) = (self.pages[i].opens, self.pages[j].opens);
+        let open_at_i = |p: &str| {
+            self.pages[i]
+                .rec
+                .files
+                .iter()
+                .any(|f| matches!(&f.stream, Stream::Out { path, .. } if out_key_of(path) == out_key_of(p)))
+        };
+        let mut out: Vec<(&str, Option<&Instance>)> = vec![];
+        for n in (from..to).rev() {
+            let p = self.old_opens.get(n)?.as_str();
+            if out.iter().any(|(q, _)| out_key_of(q) == out_key_of(p)) {
+                continue;
+            }
+            // (the PDF and the log are not kept, `Resident::guard_out`)
+            let ext = std::path::Path::new(p).extension();
+            if ext.is_some_and(|e| e == "pdf" || e == "log")
+                || open_at_i(p)
+                || self.foreign.contains(&*out_key_of(p))
+            {
+                return None;
+            }
+            let again = self.old_opens[to..]
+                .iter()
+                .any(|q| out_key_of(q) == out_key_of(p));
+            let held = match again {
+                true => Some(self.old_instances.get(n)?.as_ref()?),
+                false => None,
+            };
+            out.push((p, held));
+        }
+        Some(out)
     }
 
     /// Where the jump from old page checkpoint `i` goes on from: [`target`](Self::target),
@@ -231,6 +285,18 @@ impl Old {
             Some(g) => t.min(g.to),
             None => t,
         }
+    }
+
+    /// Whether the old page checkpoint `i` comes before an edit in a file it
+    /// reads: no test can pass there.
+    fn before_edit(&self, i: usize) -> bool {
+        let files = self.pages[i].rec.files.iter();
+        files
+            .filter_map(|f| match &f.stream {
+                Stream::In { path, offset } => Some((path, *offset)),
+                _ => None,
+            })
+            .any(|(p, at)| self.edits.iter().any(|e| e.path == *p && at < e.old_end))
     }
 
     pub fn summary(&self) -> String {
@@ -293,11 +359,34 @@ impl Globals {
             return;
         };
         let mut c = c;
+        if let Some(i) = c.compare_at.filter(|&i| c.pages[i].pages <= pages) {
+            let r = match c.pages[i].pages == pages {
+                true => self.same_so_far(&c, i),
+                false => Err("no page checkpoint there".into()),
+            };
+            if on() {
+                eprintln!("[conv] page {pages}, before the edit: {r:?}");
+            }
+            c.verified = r.is_ok();
+            if r.is_err() {
+                c.compare_at = None;
+            } else if let Some(r) = self.host.resident.as_mut() {
+                r.conv = Some(c);
+                std::panic::resume_unwind(Box::new(crate::resident::Cancelled));
+            }
+        }
         // (a test costs a few milliseconds: none where a jump could save
-        // less than two pages, and none after eight have failed)
-        let worth = c.pages.last().is_some_and(|l| l.pages >= pages + 2) && c.tests.len() < 8;
+        // less than two pages, and none after eight have failed; nor before
+        // the edit, which a run that restarted far before it reached with
+        // its eight used up; nor before the page typed on is out, which would
+        // wait for a test that fails)
+        let typed_out = (self.host.resident.as_ref()).is_none_or(|r| r.typed.is_none());
+        let worth =
+            c.pages.last().is_some_and(|l| l.pages >= pages + 2) && c.tests.len() < 8 && typed_out;
         if c.claim.is_none() && worth {
-            if let Some(i) = c.pages.iter().position(|p| p.pages == pages) {
+            let old = c.pages.iter().position(|p| p.pages == pages);
+            // (not where a jump goes no further: `Old::target`)
+            if let Some(i) = old.filter(|&i| !c.before_edit(i) && c.target(i) > i) {
                 let t = Instant::now();
                 let mut dormant = None;
                 let mut reg_jump = None;
@@ -352,6 +441,7 @@ impl Globals {
                         match self.conv_jump(&mut c, i) {
                             Ok(to) => {
                                 c.jumped = Some((pages, to));
+                                self.typed_out();
                                 if on() {
                                     eprintln!(
                                         "[conv] jumped at page {pages} to page {to} ({:.2} ms)",
@@ -422,8 +512,8 @@ impl Globals {
     /// The convergence jump (DESIGN.md §5.3): the live state is the old
     /// run's at its page checkpoint `c.pages[i]` (the test passed). Take the
     /// old run's state over and go on from its newest page checkpoint `L`
-    /// with the same output files open and no external effect since (its
-    /// later pages, and `\end{document}`, run live again):
+    /// with no external effect since (its later pages, and
+    /// `\end{document}`, run live again):
     ///
     /// * the word space: the old run's state at `c.pages[i]` adopted whole
     ///   (the test allowed dead words, free cells and node addresses to
@@ -431,7 +521,8 @@ impl Globals {
     ///   (`Arena::converge`), and `L` restored;
     /// * each output file open there: the new run's bytes so far, then the
     ///   old run's from its length at the convergence point; the terminal
-    ///   likewise; the read journal likewise;
+    ///   likewise; the read journal likewise; a file the old run opened in
+    ///   between (an `\include`'s `.aux`), what it held at `L`;
     /// * the source map: the old run's span and file numbering (the test
     ///   required this run's to be the same so far);
     /// * the document: the old run's pages after the convergence point
@@ -448,7 +539,7 @@ impl Globals {
     fn conv_jump(&mut self, c: &mut Old, i: usize) -> Result<usize, String> {
         let op = &c.pages[i];
         // `L`: the newest old page checkpoint with the convergence point's
-        // output opens and external effects (and, past a dormant line, before
+        // external effects (`Old::target`; and, past a dormant line, before
         // the old run reads it: `crate::dormant`)
         let j = c.jump_target(i);
         if j == i {
@@ -554,6 +645,25 @@ impl Globals {
             v.extend_from_slice(&old[*ol as usize..]);
             contents.push((p.clone(), v));
         }
+        // the files the old run opened in between, as it had them at `L`;
+        // and whole, one it did not open again
+        let mut held: Vec<(String, Option<Vec<u8>>)> = vec![];
+        let between = (c.opened_between(i, j)).ok_or("an output file is not kept")?;
+        for (p, at_l) in between {
+            match at_l {
+                Some(Instance::Bytes(d)) => held.push((p.to_string(), Some(d.to_vec()))),
+                Some(Instance::Gone) => held.push((p.to_string(), None)),
+                None => contents.push((p.to_string(), r.left(p)?)),
+            }
+        }
+        let new_opens_now = r.opens.len();
+        if new_opens_now != new_opens {
+            return Err("the output opens are not as the records say".into());
+        }
+        let old_opens = c.old_opens[op.opens..l.opens].to_vec();
+        let old_instances = (op.opens..l.opens)
+            .map(|n| c.old_instances.get(n).cloned().flatten())
+            .collect::<Vec<_>>();
         let term_delta = new_rec.terminal_len as i64 - op.rec.terminal_len as i64;
         let notes_delta = new_rec.notes_len as i64 - op.rec.notes_len as i64;
         let reads_delta = (
@@ -574,7 +684,11 @@ impl Globals {
                 match &mut f.stream {
                     Stream::Out { path, len, prefix } => {
                         let Some(s) = splice.iter().find(|s| s.0 == *path) else {
-                            return Err(format!("{path} was opened after the convergence point"));
+                            // (opened in between: the old run's bytes)
+                            if prefix.is_none() && old_opens.contains(path) {
+                                continue;
+                            }
+                            return Err(format!("{path} is no output file of the old run"));
                         };
                         if prefix.is_some() || *len < s.2 {
                             return Err(format!("{path}: not a page checkpoint's stream"));
@@ -702,6 +816,12 @@ impl Globals {
             c.pages[i + 1..=j].iter().map(|p| (p.id, p.warns)).collect();
         let branch = c.branch.take().expect("checked");
         c.joined_files = contents.clone();
+        let open_then: Vec<String> = (new_rec.files.iter())
+            .filter_map(|f| match &f.stream {
+                Stream::Out { path, .. } => Some(out_key_of(path).into_owned()),
+                _ => None,
+            })
+            .collect();
 
         // ---- from here on the state changes: a failure ends the run ----
         let t_jump = Instant::now();
@@ -741,10 +861,28 @@ impl Globals {
                 put(op_id, &|h| h.max(r.level));
             }
         }
-        for (p, v) in contents {
-            if let Err(e) = std::fs::write(&p, v) {
+        // the output opens: this run's, then the old run's up to `L`
+        let keys: Vec<String> = (old_opens.iter())
+            .map(|p| out_key_of(p).into_owned())
+            .collect();
+        flashtex_engine::system::keep_instances_before_jump(new_opens, &keys, &open_then);
+        flashtex_engine::system::append_opens_kept(&keys, &old_instances);
+        if let Some(r) = self.host.resident.as_mut() {
+            for p in &old_opens {
+                r.guard_out(p);
+            }
+            r.opens.extend(old_opens);
+        }
+        let contents = contents.into_iter().map(|(p, v)| (p, Some(v)));
+        for (p, v) in contents.chain(held) {
+            let done = match v {
+                Some(v) => std::fs::write(&p, v),
+                None => std::fs::remove_file(&p),
+            };
+            if let Err(e) = done {
                 fail(&p, e.to_string());
             }
+            flashtex_engine::system::stamp_output(&p);
         }
         self.host.dl.set_tables(c.tables.clone());
         if let Err(e) = self.restore(l_id) {
@@ -758,7 +896,14 @@ impl Globals {
             fail("restore the files", e);
         }
         let mut jn = flashtex_engine::system::record_reads_into(None).unwrap_or_default();
+        let own = jn.files.len();
         jn.extend_from(jo, op_reads, l_reads);
+        if opens_delta != 0 {
+            for f in jn.files_mut().iter_mut().skip(own) {
+                let f = Arc::make_mut(f);
+                f.opens = shift(f.opens, opens_delta);
+            }
+        }
         flashtex_engine::system::record_reads_into(Some(jn));
         // the register log likewise (`crate::regtrack`; where either log
         // stopped, this run's stops here)
@@ -849,6 +994,63 @@ impl Globals {
         Ok(lp)
     }
 
+    /// Whether this run, from before a changed file was first read, is at
+    /// the old page checkpoint `i`, before the edit, what the old run was
+    /// there: its state, its pages, its terminal and every output file it
+    /// wrote. Then this run's work so far is the old run's, which is kept in
+    /// its place. (Values the old run does not read later are no excuse here.)
+    fn same_so_far(&mut self, c: &Old, i: usize) -> Result<(), String> {
+        let op = &c.pages[i];
+        let (mut dormant, mut regs, mut raise, mut glue) = (None, None, None, None);
+        self.conv_check(c, i, &mut dormant, &mut regs, &mut raise, &mut glue)?;
+        if dormant.is_some() || regs.is_some() || raise.is_some() || glue.is_some() {
+            return Err("values the old run does not read differ".into());
+        }
+        let r = self.host.resident.as_ref().ok_or("not resident")?;
+        let new = &r.pages.last().ok_or("no page checkpoint")?.rec;
+        let out = self.host.out.as_ref().ok_or("no output")?;
+        let old = op.out.as_ref().ok_or("no document kept")?;
+        if !crate::out::same_doc(&out.doc, &old.doc)
+            || out.pdf_name != old.pdf_name
+            || out.pdf.is_some() != old.pdf_open
+        {
+            return Err("the pages differ".into());
+        }
+        let term = self.term_out.captured_bytes();
+        if term.len() != op.rec.terminal_len
+            || !c.old_terminal.starts_with(term)
+            || new.notes_len != op.rec.notes_len
+            || new.missfont != op.rec.missfont
+        {
+            return Err("the terminal differs".into());
+        }
+        if r.opens.len() != op.opens || !c.old_opens.starts_with(&r.opens) {
+            return Err("other output files".into());
+        }
+        let mut open = HashSet::new();
+        for (a, b) in op.rec.files.iter().zip(&new.files) {
+            let (Stream::Out { path, len, .. }, Stream::Out { len: n, .. }) =
+                (&a.stream, &b.stream)
+            else {
+                continue;
+            };
+            let now = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+            let old = c.old_files.get(path).ok_or("its bytes are not kept")?;
+            let len_of = |v: &[u8]| v.get(..*len as usize).map(<[u8]>::to_vec);
+            if len != n || len_of(&now).is_none() || len_of(&now) != len_of(old) {
+                return Err(format!("{path} differs"));
+            }
+            open.insert(path.as_str());
+        }
+        let opened = &c.old_opens[c.from_opens.min(op.opens)..op.opens];
+        // (the PDF is made from the pages, at the run's end)
+        open.insert(old.pdf_name.as_str());
+        if let Some(p) = opened.iter().find(|p| !open.contains(p.as_str())) {
+            return Err(format!("{p} was written and closed on the way"));
+        }
+        Ok(())
+    }
+
     fn conv_check(
         &mut self,
         c: &Old,
@@ -890,6 +1092,11 @@ impl Globals {
                         return Err(format!("reading {p}, the old run {path}"));
                     }
                     match c.edits.iter().find(|e| e.path == *path) {
+                        Some(e) if c.compare_at == Some(i) => {
+                            if x != y || *x > e.prefix {
+                                return Err(format!("{p}: at {y}, the old run at {x}"));
+                            }
+                        }
                         Some(e) => {
                             if *x < e.old_end || *x as i64 + e.delta != *y as i64 {
                                 return Err(format!(
@@ -944,7 +1151,13 @@ impl Globals {
         }
         // 2. the reads
         // (up to the jump's target, `Old::target`)
-        let last = c.pages[c.target(i)].reads;
+        // (before the edit, `same_so_far`: only to there)
+        let to = if c.compare_at == Some(i) {
+            i
+        } else {
+            c.target(i)
+        };
+        let last = c.pages[to].reads;
         if c.lookup.is_some_and(|l| l >= op.reads.1 && l < last.1) {
             return Err("the old run makes a lookup later whose answer changed".into());
         }
@@ -963,7 +1176,15 @@ impl Globals {
             // reads it as the old run did (the pdfTeX engine's #1729 bound,
             // with its `written_same`).
             let mut opened: Option<HashSet<String>> = None;
-            for f in later {
+            let mut now = HashMap::new();
+            for (n, f) in later.iter().enumerate() {
+                // (what the old run wrote after the point tested, this run
+                // would write too: the two go on alike from there)
+                let since = op.opens..f.opens.clamp(op.opens, c.old_opens.len());
+                let key = out_key_of(&f.path);
+                if c.old_opens[since].iter().any(|p| out_key_of(p) == key) {
+                    continue;
+                }
                 if c.changed.contains(&f.path) {
                     return Err(format!("the old run reads the changed {} later", f.path));
                 }
@@ -990,8 +1211,20 @@ impl Globals {
                         }
                         o
                     });
+                    // (one written since and closed again, beamer's `.vrb`:
+                    // it holds what the old run found there)
+                    let open = [&op.rec, new].iter().any(|r| {
+                        r.files.iter().any(|s| match &s.stream {
+                            Stream::Out { path, .. } | Stream::In { path, .. } => {
+                                out_key_of(path) == key
+                            }
+                            _ => false,
+                        })
+                    });
                     let same = !opened.contains(&p)
-                        && flashtex_engine::hashcache::hash_file(&f.path).ok() == Some(f.hash);
+                        && flashtex_engine::hashcache::hash_file(&f.path).ok() == Some(f.hash)
+                        || !open
+                            && flashtex_engine::incr::reread_same_closed(&later[..n], f, &mut now);
                     if !same {
                         return Err(format!(
                             "the old run reads {} later, which the runs write",
@@ -1157,7 +1390,10 @@ impl Globals {
             dormant: level.map_or(-1, |l| l.j),
             overlay: (!overlay.words.is_empty()).then_some(&overlay),
         };
-        let mut never = || false;
+        // (newer work does not wait for the walk: the run stops at its next
+        // poll)
+        let r = self.host.resident.as_deref();
+        let mut stopping = || r.is_some_and(|r| r.stopping());
         let t1 = Instant::now();
         // An equal state needs no walk (READ-TRACK-2). With no word left,
         // every word the walk reads is the same in both states, so it pairs
@@ -1188,7 +1424,7 @@ impl Globals {
                 None,
                 g.hyph_list.len(),
                 host,
-                &mut never,
+                &mut stopping,
             )
             .map_err(|e| format!("structures differ: {e}"))
         };

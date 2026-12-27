@@ -1048,6 +1048,23 @@ fn a_cancelled_compile_keeps_the_old_pages() {
     check_noting("cancel-old-pages", &steps, &["[conv] jumped at page"]);
 }
 
+/// An edit more than eight pages into a chapter, whose run restarts before
+/// the chapter (LaTeX's `\\input` reads the file's size first): the pages
+/// typeset on the way to the edit use up no convergence test.
+#[test]
+fn an_edit_far_into_an_input_file_converges() {
+    let mut body = String::new();
+    for i in 1..=60 {
+        body.push_str(&filler(&format!("S{i}"), 4));
+    }
+    let doc = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\nOne.\n\\input{ch}\n\\end{document}\n";
+    let steps = vec![
+        step(vec![w("main.tex", doc), w("ch.tex", &body)]),
+        step(vec![w("ch.tex", body.replacen("S40 1.", "S40 2.", 1))]),
+    ];
+    check_noting("input-far", &steps, &["[conv] jumped at page"]);
+}
+
 /// Compiles cancelled mid-run, at several points, with the next edits
 /// early and late, and an undo at the end.
 #[test]

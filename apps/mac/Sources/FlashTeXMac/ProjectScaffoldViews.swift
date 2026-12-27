@@ -84,7 +84,7 @@ final class ProjectScaffoldState {
         alert.informativeText = open.isEmpty
             ? "The folder already contains these template files. Replacing them overwrites their content; other files in the folder are left alone."
             : "\(open.joined(separator: ", ")) \(open.count == 1 ? "is" : "are") open in this window: replacing overwrites \(open.count == 1 ? "it" : "them") with the template. "
-                + "The current text is kept as a snapshot (File > Restore Unsaved Snapshot…). Other files in the folder are left alone."
+                + "The current text is kept as a snapshot (File › Restore Unsaved Snapshot…). Other files in the folder are left alone."
         let replace = alert.addButton(withTitle: "Replace")
         replace.hasDestructiveAction = true
         replace.keyEquivalent = "" // never the default: Return replaces nothing
@@ -254,7 +254,7 @@ final class ProjectScaffoldState {
     /// already, by discovery) so every member compiles and gets a tab.
     private func showCreated(_ created: ProjectScaffold.Created, keptOpen: [String], in opened: ShellModel) {
         opened.captureNote = "Created \(created.written.count) file\(created.written.count == 1 ? "" : "s") in \(created.root.lastPathComponent): " + created.written.joined(separator: ", ")
-            + (keptOpen.isEmpty ? "" : "; the previous text of \(keptOpen.joined(separator: ", ")) is kept (File > Restore Unsaved Snapshot…)")
+            + (keptOpen.isEmpty ? "" : "; the previous text of \(keptOpen.joined(separator: ", ")) is kept (File › Restore Unsaved Snapshot…)")
         // (Weak: a window closed before the task runs must not be kept or trap.)
         Task { [weak opened] in await opened?.project.openDiscoveredIncludes() }
     }
