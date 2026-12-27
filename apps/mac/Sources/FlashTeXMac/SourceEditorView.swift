@@ -1300,8 +1300,10 @@ struct SourceEditorView: NSViewRepresentable {
             }
         }
 
-        /// Above this many UTF-16 units the fold rescan runs off the main thread.
-        static let foldScanOffMainUTF16 = 100_000
+        /// Above this many UTF-16 units the fold rescan runs off the main
+        /// thread: a scan of a 57 KB chapter held it 5 to 10 ms, a quarter
+        /// second after a key, in the way of the next one.
+        static let foldScanOffMainUTF16 = 10_000
 
         /// A long document's whole-buffer region scan (every environment pair
         /// and the outline) runs off the main thread: it ran here when typing
