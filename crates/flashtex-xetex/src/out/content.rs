@@ -9,7 +9,7 @@
 //! item whose operators the PDF writer copies ([`super::doc::Raw`]).
 
 use super::doc::{Col, Named, Raw};
-use super::page::{Builder, Metrics};
+use super::page::{line, Builder, Metrics};
 use super::pdfobj::{is_delim, is_white, Dict, Obj, Parser, Writer};
 use super::special::scan_specials;
 use flashtex_display_list::page::{paint, FillPattern, Item, Path, Seg, StreamKind};
@@ -159,21 +159,25 @@ impl<M: Metrics> Builder<'_, M> {
             b"w" => {
                 if let Some(v) = n(0) {
                     self.cur().gs.line_width = v;
+                    self.cur().gs.line_set |= line::WIDTH;
                 }
             }
             b"J" => {
                 if let Some(v) = n(0) {
                     self.cur().gs.cap = v as u8;
+                    self.cur().gs.line_set |= line::CAP;
                 }
             }
             b"j" => {
                 if let Some(v) = n(0) {
                     self.cur().gs.join = v as u8;
+                    self.cur().gs.line_set |= line::JOIN;
                 }
             }
             b"M" => {
                 if let Some(v) = n(0) {
                     self.cur().gs.miter = v;
+                    self.cur().gs.line_set |= line::MITER;
                 }
             }
             b"d" => {
@@ -182,6 +186,7 @@ impl<M: Metrics> Builder<'_, M> {
                     let s = self.cur();
                     s.gs.dash = d;
                     s.gs.phase = ph;
+                    s.gs.line_set |= line::DASH;
                 }
             }
             b"m" => {
@@ -500,6 +505,7 @@ impl<M: Metrics> Builder<'_, M> {
                 s.sync_fill(None, None);
             }
             if bits & paint::STROKE != 0 {
+                s.sup.line_reads |= line::ALL & !s.gs.line_set;
                 s.sync_stroke();
             }
             if odd {
@@ -719,6 +725,7 @@ impl<M: Metrics> Builder<'_, M> {
                 b"LW" => {
                     if let Some(w) = v.as_num() {
                         self.cur().gs.line_width = w;
+                        self.cur().gs.line_set |= line::WIDTH;
                     }
                 }
                 b"Type" => {}
@@ -1082,6 +1089,37 @@ mod tests {
     fn page_of(doc: &mut Doc, mag: i32, list: &[&str]) -> super::super::doc::Built {
         let body: Vec<u8> = list.iter().flat_map(|s| special(s)).collect();
         Builder::page(doc, &NoTfm, mag, 1, &page_bytes(&body)).unwrap()
+    }
+
+    /// A form drawn in a changed line state is what the display list draws
+    /// unless it, or a form it draws, strokes in a part of it before
+    /// setting that part.
+    #[test]
+    fn a_form_needs_the_line_state_it_strokes_in() {
+        for (form, inherits) in [
+            ("pdf:code 0 0 5 5 re f", false),
+            ("pdf:code 1 w 0 0 m 5 5 l S", false),
+            ("pdf:code q 1 w Q 0 0 m 5 5 l S", true),
+            ("pdf:code 1 J 0 0 m 5 5 l S", true),
+        ] {
+            let mut doc = Doc::new();
+            let built = page_of(
+                &mut doc,
+                1000,
+                &[
+                    "pdf:bxobj @f width 10pt height 10pt",
+                    form,
+                    "pdf:exobj",
+                    "pdf:bxobj @g width 10pt height 10pt",
+                    "pdf:uxobj @f",
+                    "pdf:exobj",
+                    "pdf:uxobj @g",
+                    "pdf:code 3 w",
+                    "pdf:uxobj @g",
+                ],
+            );
+            assert_eq!(built.dl.unsupported.len(), inherits as usize, "{form}");
+        }
     }
 
     const PGF_SHADING: &str =

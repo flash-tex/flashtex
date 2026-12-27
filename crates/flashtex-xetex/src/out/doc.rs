@@ -123,6 +123,10 @@ pub struct Supplement {
     /// By the index of an item made of PDF operators the writer copies (a
     /// SHADING's `sh`, a SOFT_MASK's `gs`), as it copies an UNSUPPORTED entry's: those.
     pub item_ops: std::collections::BTreeMap<usize, Raw>,
+    /// The parts of the line state ([`super::page::line`]) that something
+    /// is stroked with before the stream sets them: a form has them from
+    /// where it is drawn.
+    pub line_reads: u8,
     /// `pdf:put @resources <<...>>`.
     pub resources: Dict,
     /// `pdf:put @thispage <<...>>` (pages only).
