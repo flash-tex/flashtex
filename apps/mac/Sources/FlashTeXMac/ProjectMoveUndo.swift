@@ -69,15 +69,14 @@ final class FileMove {
 
     /// A step of its own on `undo`.
     func register(on undo: UndoManager, undoes: Bool = true) {
-        let ownGroup = undo.groupingLevel == 0 && !undo.isUndoing && !undo.isRedoing, byEvent = undo.groupsByEvent
-        if ownGroup { undo.groupsByEvent = false; undo.beginUndoGrouping() }
-        defer { if ownGroup { undo.endUndoGrouping(); undo.groupsByEvent = byEvent } }
-        undo.registerUndo(withTarget: self) { [self, weak undo] _ in // (the manager does not keep its target)
-            guard let undo else { return }
-            register(on: undo, undoes: !undoes)
-            replay(undone: undoes, on: undo)
+        undo.inOwnGroup {
+            undo.registerUndo(withTarget: self) { [self, weak undo] _ in // (the manager does not keep its target)
+                guard let undo else { return }
+                register(on: undo, undoes: !undoes)
+                replay(undone: undoes, on: undo)
+            }
+            undo.setActionName(actionName)
         }
-        undo.setActionName(actionName)
         if !stacks.contains(where: { $0.undo === undo }) { stacks.append(.init(undo: undo)) }
     }
 
@@ -98,6 +97,16 @@ final class FileMove {
                 first.register(on: undo)
             }
         }
+    }
+}
+
+extension UndoManager {
+    /// Registers what `body` does as one step, whatever else the event does.
+    func inOwnGroup(_ body: () -> Void) {
+        let ownGroup = groupingLevel == 0 && !isUndoing && !isRedoing, byEvent = groupsByEvent
+        if ownGroup { groupsByEvent = false; beginUndoGrouping() }
+        defer { if ownGroup { endUndoGrouping(); groupsByEvent = byEvent } }
+        body()
     }
 }
 

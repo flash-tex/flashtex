@@ -127,6 +127,58 @@ final class ProjectFolderFilesTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("ch/one.tex").path))
     }
 
+    /// Finder's files are copied in; a name that is taken is asked about, and
+    /// ⌘Z takes the copy back and puts back what it replaced.
+    func testDroppedFilesAreCopiedInAndNothingIsReplacedUnasked() async throws {
+        try write(["main.tex": "\\begin{document}\\end{document}\n", "fig/plot.pdf": "old", "outside/plot.pdf": "new", "outside/more/b.txt": "b"])
+        let fm = FileManager.default, bin = root.appendingPathComponent("bin"), fig = root.appendingPathComponent("fig")
+        let plot = root.appendingPathComponent("outside/plot.pdf")
+        try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        let m = ShellModel()
+        m.files.policy = .disabled(reason: "test: direct")
+        XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        let undo = UndoManager(), scaffold = m.scaffold
+        scaffold.undoManager = undo
+        scaffold.trash = { url in
+            let to = bin.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.moveItem(at: url, to: to)
+            return to
+        }
+        func text(_ name: String) -> String? { try? String(contentsOf: fig.appendingPathComponent(name), encoding: .utf8) }
+        func names() throws -> [String] { try fm.contentsOfDirectory(atPath: fig.path).sorted() }
+
+        var asked: [[String]] = []
+        scaffold.confirmTaken = { names, _ in asked.append(names); return .cancel }
+        await scaffold.dropFiles([plot], intoFolder: "fig")
+        XCTAssertEqual(asked, [["plot.pdf"]])
+        XCTAssertEqual(try names(), ["plot.pdf"])
+        XCTAssertEqual(text("plot.pdf"), "old")
+
+        scaffold.confirmTaken = { _, _ in .keepBoth }
+        await scaffold.dropFiles([plot, root.appendingPathComponent("outside/more")], intoFolder: "fig")
+        XCTAssertEqual(try names(), ["more", "plot-2.pdf", "plot.pdf"], m.navigationNote ?? "")
+        XCTAssertEqual(text("plot.pdf"), "old")
+        XCTAssertEqual(text("more/b.txt"), "b")
+        undo.undo()
+        try await waitFor("the copies are taken back") { try! names() == ["plot.pdf"] }
+
+        scaffold.confirmTaken = { _, refusal in refusal == nil ? .replace : .cancel }
+        await scaffold.dropFiles([plot], intoFolder: "fig")
+        XCTAssertEqual(text("plot.pdf"), "new")
+        undo.undo()
+        try await waitFor("the old file is back") { text("plot.pdf") == "old" }
+        undo.redo()
+        try await waitFor("the new one again") { text("plot.pdf") == "new" }
+
+        // The main document can't be replaced, and one bad file copies nothing.
+        try write(["outside/main.tex": "other"])
+        await scaffold.dropFiles([root.appendingPathComponent("outside/main.tex")], intoFolder: "")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("main.tex"), encoding: .utf8), "\\begin{document}\\end{document}\n")
+        await scaffold.dropFiles([root.appendingPathComponent("outside/more"), root.appendingPathComponent("outside/gone.png")], intoFolder: "fig")
+        XCTAssertEqual(try names(), ["plot.pdf"])
+        XCTAssertTrue(m.navigationNote?.hasPrefix("Nothing was copied: ") == true, m.navigationNote ?? "")
+    }
+
     func testTabTitlesNameTheFolderOnlyWhereTwoMatch() {
         XCTAssertEqual(DocumentTab.titles(["main.tex", "chapters/intro.tex", "a/x/notes.tex", "b/x/notes.tex", "old/main.tex"]),
                        ["main.tex": "main.tex", "chapters/intro.tex": "intro.tex", "a/x/notes.tex": "a/x/notes.tex",

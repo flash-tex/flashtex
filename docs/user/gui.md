@@ -121,6 +121,11 @@ without leaving the app, or open an existing `.tex` file.
    file, in a document that names it, or in the tree takes the whole move back. A drop
    onto the file's own folder, onto a folder under it, or over an existing
    name is refused; so is moving the entry document.
+6. **Bring files in** by dragging them from Finder onto the tree: they are
+   copied into the folder you drop them on, or the project root on empty
+   space. If a name is taken you are asked first (*Keep Both* numbers the
+   copy; *Replace* moves the old file to the Trash). ⌘Z in the tree takes
+   the copy back.
 
 ### Opening and working in a project
 
