@@ -97,7 +97,13 @@
 //! near the limit is compiled once per edit, without replays.
 //! A compile that converges ends in the old run's allocator, so the check
 //! subtracts the debt its history carries ([`mem_debt`], BOX-MEMO.md §21):
-//! a converged pass is checked as one that ran to its end.
+//! a converged pass is checked as one that ran to its end. Such a pass is
+//! compiled again from the format when it comes within an eighth with a
+//! debt, replays or not (#2566): the old run's later pages, which it kept,
+//! ran with more room than the edited document leaves them, and pdfTeX may
+//! stop in them. That happens once per compile: a document whose passes
+//! never settle can converge with a debt in the second compile too, and
+//! its result is shipped.
 //!
 //! Not covered (the residual the ruling accepts, BOX-MEMO.md K8 and §21): a
 //! document pdfTeX stops on only because the normal path's drift took more
@@ -167,6 +173,13 @@ thread_local! {
     /// The last rerun [`take_rerun`] asked for was the third piece's
     /// ([`rerun_why`]).
     static RERUN_NEAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A run came within an eighth where its history had less room than its
+    /// allocator shows ([`mem_debt`] above 0: a converged compile), #2566.
+    /// Any pass of a compile sets it, not only the first that came near.
+    static MEM_OWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The last rerun [`take_rerun`] asked for was for [`MEM_OWED`] alone,
+    /// with no replay behind the run.
+    static RERUN_OWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Calls replayed (BOX-MEMO and D9, not their verify modes) by the
     /// engines of this thread since [`new_run`]. Never restored with a
     /// checkpoint: it counts the replays of abandoned runs too, and a state
@@ -230,6 +243,7 @@ pub fn new_run() {
     DEBT.with(|d| d.set(0));
     MEM_FULL.with(|f| f.set(false));
     MEM_NEAR.with(|f| f.set(false));
+    MEM_OWED.with(|f| f.set(false));
 }
 
 /// Why a run is made again without replays, in its message: the second
@@ -240,6 +254,10 @@ pub const RAN_OUT: &str = "main memory ran out after replayed calls";
 /// See [`RAN_OUT`].
 pub const NEARLY_RAN_OUT: &str =
     "main memory nearly ran out (less than an eighth left) after replayed calls";
+/// See [`RAN_OUT`]: a converged compile with no replay behind it came
+/// within an eighth, counting its history's debt (#2566).
+pub const NEARLY_RAN_OUT_CONVERGED: &str =
+    "main memory nearly ran out (less than an eighth left) in a converged compile";
 
 /// A host's report mode for the rerun: `cold-after-memory` (second
 /// piece) or `cold-after-memory-near` (third).
@@ -254,7 +272,9 @@ pub fn rerun_mode() -> &'static str {
 /// Which of [`RAN_OUT`] and [`NEARLY_RAN_OUT`] the last rerun
 /// [`take_rerun`] asked for was for.
 pub fn rerun_why() -> &'static str {
-    if RERUN_NEAR.with(|n| n.get()) {
+    if RERUN_OWED.with(|n| n.get()) {
+        NEARLY_RAN_OUT_CONVERGED
+    } else if RERUN_NEAR.with(|n| n.get()) {
         NEARLY_RAN_OUT
     } else {
         RAN_OUT
@@ -287,12 +307,15 @@ fn rerun_enabled() -> bool {
 
 /// What a host does after a run of its engine ended (not one it stopped):
 /// `true` when the run stopped with `main memory size`, or ended within an
-/// eighth of it, after replays, and replays are now off: the host runs the
-/// document again from the format. A run that ended below that switches
-/// replays back on.
-pub fn take_rerun() -> bool {
+/// eighth of it, after replays or in a converged compile with a debt
+/// (#2566), and replays are now off: the host runs the document again from
+/// the format. A run that ended below that switches replays back on.
+/// `is_rerun`: the run was itself made for this, so a debt does not ask for
+/// another one, which would end the same way.
+pub fn take_rerun(is_rerun: bool) -> bool {
     let full = MEM_FULL.with(|f| f.replace(false));
     let near = MEM_NEAR.with(|f| f.replace(false));
+    let owed = MEM_OWED.with(|f| f.replace(false)) && !is_rerun;
     if !rerun_enabled() {
         return false;
     }
@@ -300,12 +323,15 @@ pub fn take_rerun() -> bool {
         set_replays_off(false);
         return false;
     }
-    if replays_off() || REPLAYS.with(|r| r.get()) == 0 {
-        // (the normal path's own overflow: pdfTeX's)
+    let replayed = !replays_off() && REPLAYS.with(|r| r.get()) > 0;
+    if !replayed && !owed {
+        // (the normal path's own overflow, from the format or from a state
+        // whose history had the room it shows: pdfTeX's)
         return false;
     }
     set_replays_off(true);
     RERUN_NEAR.with(|n| n.set(near));
+    RERUN_OWED.with(|n| n.set(!replayed));
     true
 }
 
@@ -410,6 +436,9 @@ impl Globals {
         if crate::system::is_resident() {
             if !MEM_FULL.with(|f| f.replace(true)) {
                 MEM_NEAR.with(|f| f.set(near));
+            }
+            if mem_debt() > 0 {
+                MEM_OWED.with(|f| f.set(true));
             }
         } else if rerun_enabled() && !replays_off() && REPLAYS.with(|r| r.get()) > 0 {
             rerun_process(if near { NEARLY_RAN_OUT } else { RAN_OUT });

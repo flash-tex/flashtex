@@ -4606,11 +4606,99 @@ fn a_run_that_replayed_and_ends_near_main_memorys_end_is_compiled_again() {
 /// from the format without replays.
 #[test]
 fn a_converged_pass_that_replayed_and_ends_near_main_memorys_end_is_compiled_again() {
+    converged_pass_near_main_memorys_end(
+        "memory-near-converged",
+        &[("FLASHTEX_BOXMEMO_NAMES", "measure")],
+    );
+}
+
+/// (#2566) [`a_converged_pass_that_replayed_and_ends_near_main_memorys_end_is_compiled_again`]
+/// with BOX-MEMO and D9 off: no call is replayed, and the old run's later
+/// pages that the converged passes keep still ran with the room the
+/// previous document left them, more than the edited one leaves (pdfTeX,
+/// running the edited document, could stop in them). The compile is made
+/// again from the format all the same; before, only a run that replayed
+/// was.
+#[test]
+fn a_converged_pass_that_ends_near_main_memorys_end_is_compiled_again() {
+    converged_pass_near_main_memorys_end(
+        "memory-near-converged-no-replay",
+        &[("FLASHTEX_BOXMEMO", "off"), ("FLASHTEX_INTRINSICS", "off")],
+    );
+}
+
+/// (#2566) The first pass, from the format, ends within an eighth of main
+/// memory's end with no debt; the second reads the `.aux` line that puts a
+/// box of about 660,000 words on page 1 (as in the test above), converges,
+/// and keeps the seventh page, whose macros pdfTeX then has no room for: a
+/// scratch run stops there, as TeX Live's does. A debt any pass has asks
+/// for the compile from the format, not only the first pass that came near.
+#[test]
+fn a_later_pass_that_converges_past_main_memorys_end_is_compiled_again() {
     let Some(e) = env() else {
         common::no_texlive();
         return;
     };
-    let dir = e.dir.join("memory-near-converged");
+    let doc = |fill: usize| {
+        format!(
+            "\\documentclass{{article}}\n\\newcount\\kc \\newcount\\fc\n\
+             \\def\\kloop{{\\ifnum\\kc<150000\\relax \\advance\\kc 1 \\kern0.1pt \\expandafter\\kloop\\fi}}\n\
+             \\def\\T{{{}}}\n\\def\\lim{{{fill}}}\n\
+             \\def\\fill{{\\ifnum\\fc<\\lim\\relax \\advance\\fc 1 \\message{{\\the\\fc}}\
+             \\expandafter\\edef\\csname m\\the\\fc\\endcsname{{\\T}}\\expandafter\\fill\\fi}}\n\
+             \\gdef\\flag{{0}}\n\\begin{{document}}\nPage one.\\par\n\
+             \\immediate\\write\\csname @auxout\\endcsname{{\\gdef\\string\\flag{{1}}}}\n\
+             \\ifnum\\flag=1 \\begingroup\\kc=0 \\setbox9\\hbox{{\\kloop}}\\endgroup\\fi\n\
+             \\gdef\\flag{{0}}\\kc=0 \\newpage\n{}\\fill\nThe macros.\\newpage\nThe last page.\n\
+             \\end{{document}}\n",
+            "t".repeat(10_000),
+            "A page.\\newpage\n".repeat(5),
+        )
+    };
+    let full = "TeX capacity exceeded, sorry [main memory size=5000000]";
+    let dir = e.dir.join("memory-near-later-pass");
+    let start = |fill: usize| {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("doc.tex"), doc(fill)).unwrap();
+        // (an earlier run's, with the page count: else the second pass
+        // finds an `.aux` that was not there, and does not converge)
+        let aux = "\\relax \n\\gdef \\@abspage@last{8}\n";
+        std::fs::write(dir.join("doc.aux"), aux).unwrap();
+    };
+    // the step a scratch run without the box runs out at
+    start(10_000);
+    let mut c = Command::new(e.fmt.join("pdftex"));
+    c.args(ARGS).current_dir(&dir);
+    engine_env(&mut c, &e);
+    c.stdin(Stdio::null()).stdout(Stdio::null());
+    c.status().unwrap();
+    let log = std::fs::read_to_string(dir.join("doc.log")).unwrap();
+    let at = log.find(full).expect("the scratch run runs out");
+    let last: usize = log[..at]
+        .split_whitespace()
+        .rev()
+        .find_map(|w| w.parse().ok())
+        .expect("the last step's number");
+    // 50 macros fewer: about 500,000 words of room without the box
+    let fill = last - 50;
+    start(fill);
+    let no_replays = [("FLASHTEX_BOXMEMO", "off"), ("FLASHTEX_INTRINSICS", "off")];
+    let mut h = Host::start_env(&e, &dir, &no_replays);
+    let r = compile_and_check(&e, &mut h, &dir, &[], "the later pass");
+    assert!(r.contains("in a converged compile: again"), "{r}");
+    let log = std::fs::read_to_string(dir.join("doc.log")).unwrap();
+    assert!(log.contains(full), "{log}");
+}
+
+/// The tests of a converged pass near main memory's end, with the host's
+/// environment `host_env`.
+fn converged_pass_near_main_memorys_end(tag: &str, host_env: &[(&str, &str)]) {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join(tag);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let doc = |word: &str, extra: bool, fill: &str| -> String {
@@ -4637,8 +4725,7 @@ fn a_converged_pass_that_replayed_and_ends_near_main_memorys_end_is_compiled_aga
             },
         )
     };
-    let env = [("FLASHTEX_BOXMEMO_NAMES", "measure")];
-    let mut h = Host::start_env(&e, &dir, &env);
+    let mut h = Host::start_env(&e, &dir, host_env);
     let full = "TeX capacity exceeded, sorry [main memory size=5000000]";
     // from the format: the step a scratch run runs out at
     let r = compile_and_check(
