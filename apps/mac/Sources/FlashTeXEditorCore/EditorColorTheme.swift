@@ -19,7 +19,9 @@ import Foundation
 /// (Solarized, GitHub Primer, Atom One, Dracula/Alucard and Nord are all MIT
 /// licensed; colour values themselves are facts, not code). Where a family has
 /// no official variant for one appearance, the variant is derived from the
-/// same palette and says so in its comment.
+/// same palette and says so in its comment. The values below are the published
+/// ones; `readable()` then moves the few that are too faint to read (comments,
+/// line numbers, most of Solarized) just far enough to reach 4.5:1.
 public struct EditorColorTheme: Equatable, Sendable, Identifiable {
     /// Every colour a theme assigns. Raw values are the JSON keys.
     public enum Role: String, CaseIterable, Codable, Sendable {
@@ -146,6 +148,38 @@ public struct EditorColorTheme: Equatable, Sendable, Identifiable {
             return (max(a, b) + 0.05) / (min(a, b) + 0.05)
         }
 
+        /// `self` moved towards `other` by `t` (0…1), opaque.
+        public func mixed(with other: Color, by t: Double) -> Color {
+            func channel(_ a: UInt8, _ b: UInt8) -> UInt8 { UInt8((Double(a) + (Double(b) - Double(a)) * t).rounded()) }
+            return Color(red: channel(red, other.red), green: channel(green, other.green), blue: channel(blue, other.blue))
+        }
+        /// What a translucent `self` looks like painted on `ground`.
+        public func composited(over ground: Color) -> Color { ground.mixed(with: self, by: Double(alpha) / 255) }
+
+        /// `self` moved towards black or white, no further than it takes to reach
+        /// `minimum`:1 on every one of `grounds`. The hue stays.
+        public func readable(on grounds: [(color: Color, minimum: Double)]) -> Color {
+            guard !grounds.isEmpty else { return self }
+            let darkGrounds = grounds.reduce(0) { $0 + $1.color.luminance } / Double(grounds.count) < 0.18
+            let end = Color(darkGrounds ? 0xFFFFFF : 0x000000)
+            for step in 0...100 {
+                let candidate = mixed(with: end, by: Double(step) / 100)
+                if grounds.allSatisfy({ candidate.contrast(with: $0.color) >= $0.minimum }) { return candidate }
+            }
+            return end
+        }
+
+        /// The strongest tint of `self` over `ground` that stands out from it by
+        /// at most `ratio`:1, so text that reads on the ground still reads on the
+        /// tint, whatever the hue.
+        public func tint(over ground: Color, contrastAtMost ratio: Double) -> Color {
+            for step in stride(from: 500, through: 0, by: -1) {
+                let candidate = ground.mixed(with: self, by: Double(step) / 500)
+                if candidate.contrast(with: ground) <= ratio { return candidate }
+            }
+            return ground
+        }
+
         public init(from decoder: Decoder) throws {
             let s = try decoder.singleValueContainer().decode(String.self)
             guard let c = Color(hex: s) else {
@@ -214,6 +248,68 @@ public struct EditorColorTheme: Equatable, Sendable, Identifiable {
         for (role, color) in overrides.dark { t.dark[role] = color }
         return t
     }
+
+    /// How far text and bands stand out from the editor's ground.
+    public struct Legibility: Sendable {
+        /// Text on the ground, on the current line and in the gutter.
+        public var text: Double
+        /// Plain text on a selection, and brackets on their match.
+        public var textOnBands: Double
+        /// Syntax colours on a selection. Less than plain text needs (never
+        /// under 3:1): a selection is brief, and has to be easy to see. Asking
+        /// for 4.5:1 on a dark one would wash every syntax colour out.
+        public var syntaxOnSelection: [Variant: Double]
+        /// The most the selection band stands out from the ground.
+        public var selection: [Variant: Double]
+        public var bracketMatch: Double
+
+        /// WCAG AA for text, in every built-in theme.
+        public static let standard = Legibility(text: 4.5, textOnBands: 4.5, syntaxOnSelection: [.light: 4.5, .dark: 3.55],
+                                                selection: [.light: 1.35, .dark: 1.8], bracketMatch: 1.6)
+        /// With the system's Increase Contrast on.
+        public static let increased = Legibility(text: 7, textOnBands: 4.5, syntaxOnSelection: [.light: 4.5, .dark: 4],
+                                                 selection: [.light: 1.6, .dark: 2], bracketMatch: 1.8)
+    }
+
+    /// `self` with its text colours darkened (light) or lightened (dark) until
+    /// they read on every ground they are drawn on, and no further.
+    /// `accentSelection` names the appearances whose selection is drawn in the
+    /// system accent colour: any accent may come, so text there has to read on
+    /// the strongest band `l` allows, not on the theme's own one.
+    public func readable(_ l: Legibility = .standard, accentSelection: Set<Variant> = []) -> EditorColorTheme {
+        var t = self
+        for variant in Variant.allCases {
+            var p = t.palette(variant)
+            guard let ground = p[.background] else { continue }
+            let line = p[.currentLine]?.composited(over: ground) ?? ground
+            if let band = p[.selection] {
+                p[.selection] = band.composited(over: ground).tint(over: ground, contrastAtMost: l.selection[variant]!)
+            }
+            if let band = p[.bracketMatch] {
+                p[.bracketMatch] = band.composited(over: ground).tint(over: ground, contrastAtMost: l.bracketMatch)
+            }
+            let accented = accentSelection.contains(variant)
+            for role in Role.syntaxRoles + [.foreground, .conceal] {
+                let matched = Self.bracketRoles.contains(role) ? [(color: p[.bracketMatch] ?? ground, minimum: l.textOnBands)] : []
+                let onSelection = role == .foreground ? l.textOnBands : l.syntaxOnSelection[variant]!
+                let selected = accented ? (color: ground, minimum: onSelection * l.selection[variant]!) : (color: p[.selection] ?? ground, minimum: onSelection)
+                p[role] = p[role]?.readable(on: [(color: ground, minimum: l.text), (color: line, minimum: l.text), selected] + matched)
+            }
+            let gutter = p[.gutterBackground]?.composited(over: ground) ?? ground
+            p[.gutterText] = p[.gutterText]?.readable(on: [(color: gutter, minimum: l.text)])
+            // The caret's line has to stand out from the numbers around it.
+            let numbers = p[.gutterText].map { $0.contrast(with: gutter) } ?? l.text
+            p[.gutterActiveText] = p[.gutterActiveText]?.readable(on: [(color: gutter, minimum: numbers * Self.activeLineNumberLead)])
+            if variant == .light { t.light = p } else { t.dark = p }
+        }
+        return t
+    }
+
+    /// How much more contrast the current line's number has than the others.
+    public static let activeLineNumberLead = 1.75
+
+    /// The roles a bracket can be drawn in, so the ones that sit on `bracketMatch`.
+    public static let bracketRoles: Set<Role> = [.brace, .bracket, .math, .mathDelimiter]
 
     /// Per-appearance colour overrides a user sets in Settings on top of the
     /// selected theme ("tied to the code theme with overrides allowed").
@@ -355,7 +451,7 @@ public struct EditorColorTheme: Equatable, Sendable, Identifiable {
                  (.background, 0x191A1C), (.foreground, 0xBCBEC4), (.gutterBackground, 0x191A1C), (.gutterText, 0x4B5059),
                  (.gutterActiveText, 0x9DA0A8), (.currentLine, 0x1F2024), (.selection, 0x2A4371), (.caret, 0xBCBEC4),
                  (.bracketMatch, 0x3B514D), (.invisibles, 0x3E4148), (.conceal, 0xC77DBB)]),
-        isBuiltIn: true)
+        isBuiltIn: true).readable(accentSelection: [.light, .dark])
 
     /// Solarized (Ethan Schoonover, MIT): light on base3, dark on base03,
     /// the same eight accents in both.
@@ -375,7 +471,7 @@ public struct EditorColorTheme: Equatable, Sendable, Identifiable {
                  (.background, 0x002B36), (.foreground, 0x839496), (.gutterBackground, 0x073642), (.gutterText, 0x586E75),
                  (.gutterActiveText, 0x93A1A1), (.currentLine, 0x073642), (.selection, 0x274642), (.caret, 0x93A1A1),
                  (.bracketMatch, 0x2E4A50), (.invisibles, 0x284B54), (.conceal, 0x6C71C4)]),
-        isBuiltIn: true)
+        isBuiltIn: true).readable()
 
     /// GitHub Light / GitHub Dark (Primer "prettylights" syntax, MIT).
     public static let github = EditorColorTheme(
@@ -394,7 +490,7 @@ public struct EditorColorTheme: Equatable, Sendable, Identifiable {
                  (.background, 0x0D1117), (.foreground, 0xE6EDF3), (.gutterBackground, 0x0D1117), (.gutterText, 0x6E7681),
                  (.gutterActiveText, 0xE6EDF3), (.currentLine, 0x161B22), (.selection, 0x264F78), (.caret, 0x2F81F7),
                  (.bracketMatch, 0x1F4A2C), (.invisibles, 0x30363D), (.conceal, 0x79C0FF)]),
-        isBuiltIn: true)
+        isBuiltIn: true).readable()
 
     /// Atom One Light / One Dark (MIT).
     public static let one = EditorColorTheme(
@@ -413,7 +509,7 @@ public struct EditorColorTheme: Equatable, Sendable, Identifiable {
                  (.background, 0x282C34), (.foreground, 0xABB2BF), (.gutterBackground, 0x282C34), (.gutterText, 0x4B5263),
                  (.gutterActiveText, 0xABB2BF), (.currentLine, 0x2C313C), (.selection, 0x3E4451), (.caret, 0x528BFF),
                  (.bracketMatch, 0x515A6B), (.invisibles, 0x3B4048), (.conceal, 0x61AFEF)]),
-        isBuiltIn: true)
+        isBuiltIn: true).readable()
 
     /// Dracula (dark) and its official light counterpart Alucard (MIT).
     public static let dracula = EditorColorTheme(
@@ -433,7 +529,7 @@ public struct EditorColorTheme: Equatable, Sendable, Identifiable {
                  (.gutterActiveText, 0xF8F8F2), (.currentLine, 0x44475A), (.selection, 0x44475A), (.caret, 0xF8F8F2),
                  (.bracketMatch, 0x5A5E7A), (.invisibles, 0x424450), (.conceal, 0xBD93F9)],
                 alpha: [.currentLine: 0x80]),
-        isBuiltIn: true)
+        isBuiltIn: true).readable()
 
     /// Nord (Arctic Ice Studio, MIT) — dark on Polar Night. Nord ships no light
     /// editor theme; the light variant is derived on Snow Storm with the Frost
@@ -454,5 +550,5 @@ public struct EditorColorTheme: Equatable, Sendable, Identifiable {
                  (.background, 0x2E3440), (.foreground, 0xD8DEE9), (.gutterBackground, 0x2E3440), (.gutterText, 0x4C566A),
                  (.gutterActiveText, 0xD8DEE9), (.currentLine, 0x3B4252), (.selection, 0x434C5E), (.caret, 0xD8DEE9),
                  (.bracketMatch, 0x4C566A), (.invisibles, 0x434C5E), (.conceal, 0xB48EAD)]),
-        isBuiltIn: true)
+        isBuiltIn: true).readable()
 }

@@ -25,6 +25,16 @@ and the colour wells edit. Nord ships no light editor theme, so its light
 palette is derived from the same colours (darker Frost and Aurora hues on
 Snow Storm) and is marked as derived in the source.
 
+The built-in themes start from their published colours. Those too faint to read
+(comments, line numbers and much of Solarized) are darkened or lightened just
+enough to reach 4.5:1 on the background and the current line. On selected text,
+plain text keeps 4.5:1 and syntax colours at least 3:1, so that the selection
+itself can stay easy to see.
+The current line's number keeps at least 1.7 times the contrast of the others.
+With the system's Increase Contrast on, text in every theme, yours included,
+reaches 7:1. Otherwise your own themes and colour overrides are drawn as you
+set them. The FlashTeX theme's selection is a tint of the Mac's accent colour.
+
 The definitions live in `Sources/FlashTeXEditorCore/EditorColorTheme.swift`,
 which the iPad app shares: its editor draws the same token colours.
 
