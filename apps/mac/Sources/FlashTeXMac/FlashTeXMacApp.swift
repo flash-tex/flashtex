@@ -239,13 +239,13 @@ struct FlashTeXMacApp: App {
         .commands { ProjectCommands(windows: windows, openWindow: openWindow) }
         .commands { ProjectCommandsMore(windows: windows) }
         Window("Nearby Companion", id: "nearby") {
-            NearbyView().environmentObject(nearby).environment(windows.commandTarget(focused: nil))
+            NearbyView().environmentObject(nearby).environment(windows.commandTarget(focused: nil)).windowNotRestored()
         }
         .windowResizability(.contentSize)
         Window("Accessibility Help", id: AccessibilityHelpView.windowID) {
-            AccessibilityHelpView(captionColor: DS.Colors.textSecondary) // FlashTeXAccessibility: focus order, VoiceOver notes, command table
+            AccessibilityHelpView(captionColor: DS.Colors.textSecondary).windowNotRestored() // FlashTeXAccessibility: focus order, VoiceOver notes, command table
         }
-        Settings { SettingsRootView().environment(windows.commandTarget(focused: nil)) } // EditorPreferences.swift (⌘,): Editor, Compile and Conversion tabs, applying live
+        Settings { SettingsRootView().environment(windows.commandTarget(focused: nil)).windowNotRestored() } // EditorPreferences.swift (⌘,): Editor, Compile and Conversion tabs, applying live
     }
 
     /// Once per launch, with the first window's model: automation hooks,
