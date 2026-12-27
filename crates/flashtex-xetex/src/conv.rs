@@ -333,8 +333,11 @@ impl Globals {
         // (a test costs a few milliseconds: none where a jump could save
         // less than two pages, and none after eight have failed; nor before
         // the edit, which a run that restarted far before it reached with
-        // its eight used up)
-        let worth = c.pages.last().is_some_and(|l| l.pages >= pages + 2) && c.tests.len() < 8;
+        // its eight used up; nor before the page typed on is out, which would
+        // wait for a test that fails)
+        let typed_out = (self.host.resident.as_ref()).is_none_or(|r| r.typed.is_none());
+        let worth =
+            c.pages.last().is_some_and(|l| l.pages >= pages + 2) && c.tests.len() < 8 && typed_out;
         if c.claim.is_none() && worth {
             let old = c.pages.iter().position(|p| p.pages == pages);
             // (not where the old run opens a file for output before its next
@@ -1268,7 +1271,10 @@ impl Globals {
             dormant: level.map_or(-1, |l| l.j),
             overlay: (!overlay.words.is_empty()).then_some(&overlay),
         };
-        let mut never = || false;
+        // (newer work does not wait for the walk: the run stops at its next
+        // poll)
+        let r = self.host.resident.as_deref();
+        let mut stopping = || r.is_some_and(|r| r.stopping());
         let t1 = Instant::now();
         // An equal state needs no walk (READ-TRACK-2). With no word left,
         // every word the walk reads is the same in both states, so it pairs
@@ -1299,7 +1305,7 @@ impl Globals {
                 None,
                 g.hyph_list.len(),
                 host,
-                &mut never,
+                &mut stopping,
             )
             .map_err(|e| format!("structures differ: {e}"))
         };

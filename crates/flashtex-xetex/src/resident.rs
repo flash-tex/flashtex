@@ -264,6 +264,13 @@ pub struct Resident {
 }
 
 impl Resident {
+    /// Whether the run is to stop now.
+    #[inline]
+    pub(crate) fn stopping(&self) -> bool {
+        let how = self.cancel.load(Ordering::Relaxed);
+        how == STOPPED || how == SUPERSEDED && self.typed.is_none()
+    }
+
     /// Keep what output file `path` holds before this run first writes it
     /// (not the PDF, which a run writes at its end, nor the log, which no
     /// run reads).
@@ -367,11 +374,8 @@ impl Globals {
     /// its host asked it to.
     #[inline]
     pub fn resident_poll(&mut self) {
-        if let Some(r) = self.host.resident.as_ref() {
-            let how = r.cancel.load(Ordering::Relaxed);
-            if how == STOPPED || how == SUPERSEDED && r.typed.is_none() {
-                std::panic::resume_unwind(Box::new(Cancelled));
-            }
+        if self.host.resident.as_ref().is_some_and(|r| r.stopping()) {
+            std::panic::resume_unwind(Box::new(Cancelled));
         }
     }
 
