@@ -126,6 +126,77 @@ final class VersionHistorySheetTests: XCTestCase {
         XCTAssertEqual(versions, [main + "% unsaved\n", main])
     }
 
+    /// Another file of the project, not open: compared with the file, and
+    /// restored to it with the replaced text kept.
+    func testAnotherFileOfTheProject() async throws {
+        let m = try paper(["main.tex": main, "part.tex": "A part.\n", "gone.tex": "Gone.\n"])
+        let part = dir.appendingPathComponent("paper/part.tex")
+        VersionHistoryRecorder.shared.note(part, "A part.\n")
+        VersionHistoryRecorder.shared.note(dir.appendingPathComponent("paper/gone.tex"), "Gone.\n")
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("paper/gone.tex"))
+        try "A longer part.\n".write(to: part, atomically: true, encoding: .utf8)
+        VersionHistoryRecorder.shared.note(part, "A longer part.\n")
+        let state = m.versionHistory
+        m.showVersionHistory()
+        await state.loaded()
+        XCTAssertEqual(state.path, "main.tex")
+        XCTAssertEqual(state.files, ["main.tex", "part.tex"])
+        state.choose("part.tex")
+        await state.loaded()
+        XCTAssertEqual(state.path, "part.tex")
+        XCTAssertEqual(state.versions.count, 2)
+        XCTAssertEqual(state.changes, [state.versions[0].id: "+1 −1 lines"])
+        XCTAssertEqual(state.summary, "+1 −1 lines")
+        XCTAssertEqual(state.rows.map(\.changed), [[], [2 ..< 8]])
+        XCTAssertEqual(state.rows.map { String(VersionHistoryRow.marked($0, .red).characters) }, ["A part.", "A longer part."])
+        await state.restore()
+        XCTAssertEqual(try String(contentsOf: part, encoding: .utf8), "A part.\n")
+        XCTAssertNil(m.pendingEdit, "the open file was not touched")
+        let versions = await kept(m, "part.tex")
+        XCTAssertEqual(versions.first, "A part.\n")
+        XCTAssertTrue(versions.contains("A longer part.\n"))
+    }
+
+    /// A file that is not open changes on disk while the sheet is up:
+    /// nothing is restored over the new text.
+    func testAClosedFileChangedOnDiskIsNotRestoredOver() async throws {
+        let m = try paper(["main.tex": main, "part.tex": "A longer part.\n"])
+        let part = dir.appendingPathComponent("paper/part.tex")
+        VersionHistoryRecorder.shared.note(part, "A part.\n")
+        let state = m.versionHistory
+        m.showVersionHistory()
+        await state.loaded()
+        state.choose("part.tex")
+        await state.loaded()
+        XCTAssertTrue(state.canRestore)
+        try "Changed elsewhere.\n".write(to: part, atomically: true, encoding: .utf8)
+        await state.restore()
+        XCTAssertEqual(try String(contentsOf: part, encoding: .utf8), "Changed elsewhere.\n")
+        XCTAssertTrue(state.shown)
+        XCTAssertEqual(state.note?.hasPrefix("Not restored: part.tex"), true)
+    }
+
+    /// Another open file, chosen in the menu, then renamed: the version goes
+    /// into that document, and the one shown stays as it is.
+    func testAnotherOpenFileIsRestoredAfterARename() async throws {
+        let m = try paper(["main.tex": main, "a.tex": "A, now.\n"])
+        VersionHistoryRecorder.shared.note(dir.appendingPathComponent("paper/a.tex"), "A.\n")
+        _ = await m.project.openDocument("a.tex", role: .opened)
+        m.project.switchDocument(to: "main.tex")
+        let state = m.versionHistory
+        m.showVersionHistory()
+        await state.loaded()
+        state.choose("a.tex")
+        await state.loaded()
+        state.selected = state.versions.last?.id
+        await state.loaded()
+        m.project.followRename("a.tex", to: "old.tex")
+        await state.restore()
+        XCTAssertEqual(m.documents.first { $0.path == "old.tex" }?.text, "A.\n")
+        XCTAssertEqual(m.activeText, main)
+        XCTAssertEqual(m.captureNote?.hasSuffix("⌘Z in that file takes it back."), true)
+    }
+
     func testForgettingDeletesTheVersionsOnly() async throws {
         let m = try paper(["main.tex": main])
         let state = m.versionHistory
@@ -176,6 +247,22 @@ final class VersionHistorySheetTests: XCTestCase {
         XCTAssertFalse(args.contains("--git"))
         XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent("earlier-0"), encoding: .utf8), main)
         state.close()
+    }
+
+    /// Replace All in a file that is not open, saved moments before by
+    /// another program: there is no ⌘Z, so the text it replaced stays, also
+    /// after the next save.
+    func testReplaceAllKeepsAClosedFilesTextSavedMomentsBefore() async throws {
+        let m = try paper(["main.tex": main, "part.tex": "A part.\n"])
+        let part = dir.appendingPathComponent("paper/part.tex")
+        m.noteVersion(url: part, text: "A first part.\n")
+        m.noteVersion(url: part, text: "A part.\n")
+        let plan = try XCTUnwrap(ProjectSearch.FileEdits.make(path: "part.tex", text: "A part.\n", edits: [.init(location: 0, length: 1, text: "The")]))
+        let outcome = await m.applyProjectEdits([plan], actionName: "Replace All")
+        XCTAssertEqual(outcome.onDisk, ["part.tex"])
+        m.noteVersion(url: part, text: "The part, saved.\n")
+        let versions = await kept(m, "part.tex")
+        XCTAssertEqual(versions, ["The part, saved.\n", "A part.\n", "A first part.\n"])
     }
 
     /// A replace in a file that is not open cannot be undone: its text from
