@@ -16,6 +16,26 @@ final class ExportFolderTests: XCTestCase {
         return entry
     }
 
+    func testSaveAsKeepsTheExportFolderAndTakesTheNewName() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("export-folder-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = try project(root, "a"), b = try project(root, "b"), out = root.appendingPathComponent("a-out")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        defer { EngineV3.defaults.removeObject(forKey: ShellModel.exportFoldersKey) }
+        let m = ShellModel()
+        m.files.policy = .disabled(reason: "test: no helper binary")
+        XCTAssertEqual(m.openTex(at: a), .opened)
+        m.rememberExportDirectory(of: out.appendingPathComponent("main.pdf"))
+        XCTAssertTrue(m.saveTexAs(to: a.deletingLastPathComponent().appendingPathComponent("paper.tex")), m.captureNote ?? "")
+        XCTAssertEqual(m.exportJobName, "paper")
+        XCTAssertEqual(m.exportDirectory?.standardizedFileURL.path, out.standardizedFileURL.path)
+        XCTAssertTrue(m.windowTitle.hasPrefix("paper.tex"), m.windowTitle)
+        XCTAssertEqual(m.historyURL?.lastPathComponent, "paper.tex", "Version History is the new file's")
+        // Into another project's folder: that folder, not a-out.
+        XCTAssertTrue(m.saveTexAs(to: b.deletingLastPathComponent().appendingPathComponent("other.tex")), m.captureNote ?? "")
+        XCTAssertEqual(m.exportDirectory?.standardizedFileURL.path, b.deletingLastPathComponent().standardizedFileURL.path)
+    }
+
     func testTheExportPanelOpensInTheProjectsLastExportFolderElseItsOwn() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("export-folder-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

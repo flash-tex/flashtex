@@ -1,5 +1,6 @@
 import FlashTeXCollabCore
 import FlashTeXCollabSession
+import FlashTeXEditorCore
 import XCTest
 @testable import FlashTeXMac
 
@@ -117,6 +118,22 @@ final class LiveShareFilesTests: XCTestCase {
         XCTAssertTrue(guest.liveShare.note?.contains("the host deleted parts/first.tex") == true, guest.liveShare.note ?? "nothing")
         XCTAssertEqual(disk(copy, "main.tex"), Self.main)
         XCTAssertEqual(disk(project, "main.tex"), Self.main)
+    }
+
+    /// A replace in a tab the host is not looking at, and the guest typing in
+    /// that file at the same moment: both stay, for both people. The hidden
+    /// tab's change used to wait up to a second for a timer, and the guest's
+    /// key arriving first put the old text back over it.
+    func testAnEditOfAHiddenTabReachesTheGuestBeforeTheGuestsNextKey() async throws {
+        let (host, guest, copy) = try await hostAndGuest()
+        _ = await host.project.openDocument("two.tex", role: .opened)
+        XCTAssertEqual(host.activePath, "main.tex")
+        let plan = try XCTUnwrap(ProjectSearch.FileEdits.make(path: "two.tex", text: "two\n", edits: [.init(location: 0, length: 3, text: "TWO")]))
+        try type("Bob: ", guest, "two.tex")
+        let outcome = await host.applyProjectEdits([plan], actionName: "Replace All")
+        XCTAssertEqual(outcome.changed, ["two.tex"])
+        XCTAssertEqual(host.liveShare.link(for: "two.tex").flatMap { host.liveShare.session?.text(of: $0.file) }?.contains("TWO"), true, "shared at once")
+        try await waitUntil("both") { self.tab(host, "two.tex") == "Bob: TWO\n" && self.disk(copy, "two.tex") == "Bob: TWO\n" }
     }
 
     /// A rename in the app is told to the session at once: no watcher, and
