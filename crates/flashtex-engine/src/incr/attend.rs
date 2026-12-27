@@ -24,6 +24,33 @@ pub enum Place {
     Page(usize),
 }
 
+impl Place {
+    /// Whether a key at `typed` goes in where this place's preparation helps:
+    /// the caret moved by a few characters at most.
+    pub fn near(&self, typed: &Place) -> bool {
+        match (self, typed) {
+            (
+                Place::Caret { path, offset },
+                Place::Caret {
+                    path: p,
+                    offset: at,
+                },
+            ) => at.abs_diff(*offset) <= NEAR && crate::lineshift::same_path(path, p),
+            _ => false,
+        }
+    }
+}
+
+/// A key this many bytes from the prepared caret is typed there.
+const NEAR: u64 = 80;
+
+/// A preparation this far on (instructions) ends before a key typed at its
+/// place, rather than being dropped for the key's own run over the same
+/// pages. A first key costs 0.2 to 3 G instructions unprepared and about
+/// 0.1 to 0.2 G prepared (*Infinite Descent*): below this the key loses by
+/// waiting.
+pub(super) const WORTH_ENDING: u64 = 200_000_000;
+
 /// What [`Session::attend`] did.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Attended {
@@ -44,6 +71,17 @@ impl Session {
         &mut self,
         place: &Place,
         stop: std::rc::Rc<dyn Fn() -> bool>,
+    ) -> Result<Attended, String> {
+        self.attend_for(place, stop, std::rc::Rc::new(|| false))
+    }
+
+    /// `attend`, where the newer work `stop` sees may be a key at `place`
+    /// (`its_key`): it waits for a run that has done `Options::attend_worth`.
+    pub fn attend_for(
+        &mut self,
+        place: &Place,
+        stop: std::rc::Rc<dyn Fn() -> bool>,
+        its_key: std::rc::Rc<dyn Fn() -> bool>,
     ) -> Result<Attended, String> {
         let _m = crate::memstat::scope(crate::memstat::tag::ENGINE);
         let _cwd = crate::os::cwd_scope();
@@ -79,15 +117,32 @@ impl Session {
         self.pass_user = false;
         self.revalidated_to = None;
         self.attend_to = Some(to);
+        self.attend_newer = Some(stop.clone());
         // Newer work stops it while the complete run can come back, and so
         // does going past `to` without converging: a barrier later in the
         // document (a command, a clock read) keeps it from that
         // (`Obs::keep_old`).
         let most = to - from + 1;
-        let s2 = stop.clone();
+        let i0 = crate::os::thread_counts();
+        // (not in a document where such a run has gone past `to`: the key
+        // would wait for nothing)
+        let (ends, least) = (!self.attend_ran_on, self.opts.attend_worth);
+        let ran_on = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (s1, over) = (stop.clone(), ran_on.clone());
+        let stops = move |pages: usize| {
+            if pages > most {
+                over.set(true);
+                return true;
+            }
+            let worth = || {
+                let done = i0.zip(crate::os::thread_counts()).map(|(a, b)| b.0 - a.0);
+                done.is_some_and(|n| n >= least)
+            };
+            s1() && !(ends && its_key() && worth())
+        };
         let callbacks = (
             self.preempt
-                .replace(std::rc::Rc::new(move |_, pages| pages > most || s2())),
+                .replace(std::rc::Rc::new(move |_, pages| stops(pages))),
             self.cancel.take(),
             self.painted.take(),
             self.progress.take(),
@@ -113,6 +168,8 @@ impl Session {
             self.focus,
         ) = callbacks;
         self.attend_to = None;
+        self.attend_newer = None;
+        self.attend_ran_on |= ran_on.get();
         let rep = rep?;
         if rep.paused {
             self.abandon_paused(false)?;
@@ -140,7 +197,10 @@ impl Session {
         } else if let Some(again) = self.mem_rerun(&rep, None) {
             again?;
         }
-        self.aim(place);
+        // (a key that waits says its place itself)
+        if !stop() {
+            self.aim(place);
+        }
         if self.opts.debug {
             eprintln!(
                 "[incr] attended {place:?}: pages {from}..{to} from {r}, converged at {:?}, {:.1} ms",

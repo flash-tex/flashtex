@@ -13295,6 +13295,96 @@ fn the_first_key_at_an_attended_place_restarts_on_its_page() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A key typed while the host prepares its place, early, midway and late:
+/// it stops the preparation (too little was done) or waits for its end, and
+/// then starts on its page. Every page the client holds equals a scratch
+/// compile's, also when the key goes elsewhere.
+#[test]
+fn a_key_during_the_preparation_of_its_place() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-attendkey");
+    let main = "main.tex";
+    // (paragraphs that take a few milliseconds each)
+    let para = |i: usize| {
+        format!(
+            "\\slow Paragraph {i} of a text that goes on for a while, so that its pages take the \
+             engine long enough for a key to come before they are typeset again, {i} times.\n\n"
+        )
+    };
+    let text: String =
+        "\\documentclass{article}\n\\newcount\\n\n\\def\\slow{\\n=0 \\loop\\ifnum\\n<20000 \
+                        \\advance\\n by 1 \\repeat}\n\\begin{document}\n"
+            .chars()
+            .chain((0..400).map(para).collect::<String>().chars())
+            .chain("\\end{document}\n".chars())
+            .collect();
+    let at = |i: usize| (text.find(&format!("Paragraph {i} ")).unwrap() + 3) as u64;
+    let scratch = start_host("attk-s");
+    for (name, worth) in [("waits", "0"), ("stops", "1000000000000")] {
+        let (proj, out) = (base.join(name), base.join(format!("{name}-out")));
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(proj.join(main), &text).unwrap();
+        let far = [
+            ("FLASHTEX_DENSE", "1"),
+            ("FLASHTEX_FAR", "4"),
+            ("FLASHTEX_SEGMENT_S", "0"),
+            ("FLASHTEX_ATTEND_WORTH", worth),
+        ];
+        let host = start_host_env(&format!("attk-{name}"), &far);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut id = 0;
+        while id < 5 {
+            id += 1;
+            let o = compile(&mut c, &mut view, &req(id, &proj, &out, main));
+            if o.done.str_field("mode") == Some("unchanged") {
+                break;
+            }
+        }
+        let mut on_its_page = 0;
+        // (each later in the text than the last: the edits before it are
+        // the letters typed so far)
+        for (round, (told, typed, wait)) in [
+            (90, 90, 0),
+            (150, 150, 25),
+            (210, 210, 60),
+            (270, 270, 120),
+            (330, 20, 30),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            c.attend(0, Some((main, at(told) + round as u64))).unwrap();
+            std::thread::sleep(Duration::from_millis(wait));
+            id += 1;
+            let mut r = req(id, &proj, &out, main);
+            r.edits = vec![Edit {
+                path: main.into(),
+                offset: at(typed) + if typed == told { round as u64 } else { 0 },
+                delete: 0,
+                insert: "q".into(),
+            }];
+            let done = compile(&mut c, &mut view, &r).done;
+            let mid = done.get("restart_mid_page").and_then(Json::as_bool) == Some(true);
+            on_its_page += usize::from(mid && told == typed);
+            let (p2, o2) = snapshot(&base, &proj, &out, &format!("{name}{round}"));
+            let what = format!("{name}, round {round}");
+            compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+        }
+        if name == "waits" {
+            // (one of the four that are late enough begins a page: its
+            // checkpoint is the page's)
+            assert!(on_its_page >= 2, "keys that waited: {on_its_page}");
+        }
+        let _ = c.bye();
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// `ATTEND` during the idle save: the save gives way, the place is prepared,
 /// and the save is finished at the next idle moment. The first key at the
 /// place then starts on its page, and a reopen from the files, stored around

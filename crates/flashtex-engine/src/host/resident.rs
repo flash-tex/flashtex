@@ -1144,9 +1144,12 @@ impl Engine {
                 // S₀ a preamble restart took; a profile without the trim
                 // still saves that S₀ after the old 2 s idle wait)
                 _ if (trim_due || save_due || sigs_due) && idle_wait.is_some() => {
+                    // (woken at once on a busy Mac, for a click too)
+                    crate::sched::set(crate::sched::Work::Key);
                     match rx.recv_timeout(idle_wait.unwrap_or_default()) {
                         Ok(r) => r,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
+                            crate::sched::set(crate::sched::Work::Fill);
                             if trim_due {
                                 save_due = true;
                                 trim_due = trim_after.is_some() && !self.trim(&|| rx.waiting());
@@ -1163,10 +1166,13 @@ impl Engine {
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                 }
-                _ => match rx.recv() {
-                    Ok(r) => r,
-                    Err(_) => break,
-                },
+                _ => {
+                    crate::sched::set(crate::sched::Work::Key);
+                    match rx.recv() {
+                        Ok(r) => r,
+                        Err(_) => break,
+                    }
+                }
             };
             let compiled = matches!(req, Req::Compile { .. });
             match req {
@@ -1257,7 +1263,23 @@ impl Engine {
         let c = conn.clone();
         let newer =
             move || c.queued.load(Ordering::SeqCst) > 0 || c.attends.load(Ordering::SeqCst) != n;
-        let done = doc.session.attend(&place, Rc::new(newer.clone()));
+        // (a key typed there takes up what this finishes: it waits for the
+        // rest where that is quicker than its own run over the same pages)
+        let (c, at) = (conn.clone(), place.clone());
+        let its_key = move || {
+            c.attends.load(Ordering::SeqCst) == n
+                && (c.typed.lock().unwrap_or_else(|p| p.into_inner()).as_ref())
+                    .is_some_and(|typed| at.near(typed))
+        };
+        // The user is about to type there, and the first key waits for these
+        // pages if they are not done: not the background work of
+        // `sched::Work::Fill`, which a busy Mac leaves waiting (inf-speed's
+        // six places: not over 0.7 s after the click).
+        crate::sched::set(crate::sched::Work::Key);
+        let done = doc
+            .session
+            .attend_for(&place, Rc::new(newer.clone()), Rc::new(its_key));
+        crate::sched::set(crate::sched::Work::Fill);
         match done {
             Ok(a) => {
                 if self.cfg.opts.debug {

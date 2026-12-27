@@ -206,6 +206,9 @@ pub struct Options {
     /// keeps (`Obs::take_held_segment`; FLASHTEX_SEGMENT_HOLD=0 takes them
     /// all).
     pub segment_hold: bool,
+    /// Instructions after which a preparation ends before a key typed at its
+    /// place (`Session::attend_for`; FLASHTEX_ATTEND_WORTH, for tests).
+    pub attend_worth: u64,
     /// Test convergence after each page of an incremental run.
     pub converge: bool,
     /// Print what differs at each convergence test to stderr.
@@ -248,6 +251,9 @@ impl Default for Options {
                 Err(_) => Some(DEFAULT_PREAMBLE_LINE_S),
             },
             segment_hold: std::env::var("FLASHTEX_SEGMENT_HOLD").map_or(true, |v| v != "0"),
+            attend_worth: (std::env::var("FLASHTEX_ATTEND_WORTH").ok())
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(attend::WORTH_ENDING),
             converge: true,
             debug: std::env::var_os("FLASHTEX_INCR_DEBUG").is_some(),
             relabel: std::env::var_os("FLASHTEX_NO_RELABEL").is_none(),
@@ -6032,6 +6038,10 @@ pub struct Session {
     /// restart point it need not prepare again.
     attend_to: Option<usize>,
     attended: Option<CheckpointId>,
+    /// Whether newer work waits, while one of its runs goes on.
+    attend_newer: Option<std::rc::Rc<dyn Fn() -> bool>>,
+    /// One of its runs went past the pages it was for (`Session::attend_for`).
+    attend_ran_on: bool,
     /// The pages before the first one an abandoned run shipped, while
     /// `reemit_pages` is set: a READ-REVALIDATE jump to there or earlier
     /// ships them all again, one past it would leave some.
@@ -6293,6 +6303,8 @@ impl Session {
             reemit_pages: 0,
             attend_to: None,
             attended: None,
+            attend_newer: None,
+            attend_ran_on: false,
             reemit_after: 0,
             reemit_waits: (0, 0),
             anchor_saved: None,
@@ -13433,7 +13445,7 @@ impl Session {
         let budget = self.opts.budget.saturating_sub(crate::fmtimage::bytes());
         let (dense, far) = (self.opts.dense, self.opts.far);
         // (`attend`: newer work comes first; the compile it is does this)
-        let newer = self.attend_to.and(self.preempt.clone());
+        let newer = self.attend_newer.clone();
         let Some(g) = self.g.as_mut() else { return };
         // (`crate::midline`: the checkpoints a refill left holding the old line)
         let stale = std::mem::take(&mut self.stale_midline);
@@ -13463,7 +13475,7 @@ impl Session {
             &keep,
             &pages,
             &self.ck_pages,
-            &mut || newer.as_ref().is_some_and(|p| p(1, 0)),
+            &mut || newer.as_ref().is_some_and(|p| p()),
         );
         let ids: std::collections::HashSet<CheckpointId> = g.checkpoints().into_iter().collect();
         self.ck_pages.retain(|k, _| ids.contains(k));

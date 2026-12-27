@@ -149,6 +149,9 @@ pub(crate) struct Conn {
     pub queued: AtomicU64,
     /// `ATTEND`s read: a newer one stops what the one before prepares.
     pub attends: AtomicU64,
+    /// Where the last COMPILE read edits, for the preparation it may wait
+    /// for (`Session::attend_for`): none if it edits more than one place.
+    pub typed: Mutex<Option<crate::incr::Place>>,
     /// Compile ids the client cancelled.
     pub cancelled: Mutex<HashSet<i64>>,
     /// The client's protocol minor version (from its HELLO).
@@ -988,6 +991,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
         out: out.clone(),
         queued: AtomicU64::new(0),
         attends: AtomicU64::new(0),
+        typed: Mutex::new(None),
         cancelled: Mutex::new(HashSet::new()),
         minor,
         diag,
@@ -1047,6 +1051,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
                     // A compile already queued or running for this
                     // connection is superseded: `queued` tells it so.
                     crate::sched::key_waits();
+                    *conn.typed.lock().unwrap_or_else(|p| p.into_inner()) = edited_place(&req);
                     conn.queued.fetch_add(1, Ordering::SeqCst);
                     // (a running compile looks at once: `checkpoint::PREEMPT_HINT`)
                     crate::checkpoint::hint_preempt();
@@ -1099,6 +1104,8 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
                 // (a malformed one asks for nothing: it has no reply)
                 if let Some(place) = j.as_ref().and_then(attended_place) {
                     let n = conn.attends.fetch_add(1, Ordering::SeqCst) + 1;
+                    // (it stops the preparation for the place before it)
+                    crate::checkpoint::hint_preempt();
                     let _ = tx.send(Req::Attend {
                         conn: conn.clone(),
                         place,
@@ -1126,6 +1133,19 @@ fn attended_place(j: &Json) -> Option<crate::incr::Place> {
             offset: u64::try_from(offset).ok()?,
         }),
         None => Some(Place::Page(usize::try_from(j.int_field("viewport")?).ok()?)),
+    }
+}
+
+/// Where a `COMPILE` with one edit changes the text.
+fn edited_place(req: &Json) -> Option<crate::incr::Place> {
+    let some = |k| {
+        req.get(k)
+            .and_then(Json::as_array)
+            .filter(|a| !a.is_empty())
+    };
+    match (some("buffers"), some("edits")) {
+        (None, Some([e])) => attended_place(e),
+        _ => None,
     }
 }
 
