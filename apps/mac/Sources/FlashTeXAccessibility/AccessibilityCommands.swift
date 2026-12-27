@@ -345,14 +345,17 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
         case .goToPage:
             return Entry(command: self, title: "Go to page", shortcuts: ["⌘⌥L"], menu: "Navigate",
                          description: "Turns the page count in the status bar into a field: type a page number, or a front-matter number such as xii, and Return puts that page at the top of the preview; Esc closes it. The caret stays where it is.",
+                         requires: "a preview showing the document",
                          menuItem: "Go to Page…")
         case .nextPage:
             return Entry(command: self, title: "Next page", shortcuts: ["Navigate > Next Page"], menu: "Navigate",
                          description: "Puts the next page at the top of the preview, as Page Down does while the preview has the keyboard.",
+                         requires: "a preview showing the document",
                          menuItem: "Next Page")
         case .previousPage:
             return Entry(command: self, title: "Previous page", shortcuts: ["Navigate > Previous Page"], menu: "Navigate",
                          description: "Puts the top of this page, then the previous page, at the top of the preview, as Page Up does while the preview has the keyboard.",
+                         requires: "a preview showing the document",
                          menuItem: "Previous Page")
         case .selectEnvironment:
             return Entry(command: self, title: "Select environment", shortcuts: ["⌘⇧A"], menu: "Navigate",
