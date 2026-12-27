@@ -16,6 +16,7 @@ final class ProjectScaffoldState {
         case rename(path: String)
         case move(path: String)
         case delete(path: String)
+        case missingFile(MissingIncludeFix.QuickFix, places: [String], from: [String])
         var id: String {
             switch self {
             case .newProject: "new-project"
@@ -23,6 +24,7 @@ final class ProjectScaffoldState {
             case .rename(let p): "rename:" + p
             case .move(let p): "move:" + p
             case .delete(let p): "delete:" + p
+            case .missingFile(let fix, _, _): "missing:" + fix.path
             }
         }
     }
@@ -143,6 +145,30 @@ final class ProjectScaffoldState {
     func dropMove(_ path: String, intoFolder folder: String) async {
         guard model.project.references(to: path).isEmpty else { presentMove(path, intoFolder: folder); return }
         _ = await model.project.moveDocument(path, intoFolder: folder, reviewed: .init())
+        model.navigationNote = model.project.status
+    }
+
+    /// The tree's "missing, create" row: makes the file at once when the
+    /// project has no other of its name, else asks which one was meant.
+    func openMissingFile(_ argument: String, from: String) async {
+        if let root = model.project.projectRoot, let fix = MissingIncludeFix.quickFix(for: argument, from: from, projectRoot: root) {
+            let places = await Task.detached { MissingIncludeFix.places(for: fix, under: root) }.value
+            if !places.isEmpty {
+                // Every file that loads it, once each.
+                var files = [from]
+                for n in model.project.discoverClosure().missing where n.missingPath == fix.path && !files.contains(n.from) { files.append(n.from) }
+                note = nil
+                sheet = .missingFile(fix, places: places, from: files)
+                return
+            }
+        }
+        _ = await model.project.createMissingInclude(argument, from: from) // or says why it can't
+        model.navigationNote = model.project.status
+    }
+
+    func resolveMissingFile(_ fix: MissingIncludeFix.QuickFix, _ choice: MissingIncludeFix.Choice, in files: [String]) async {
+        sheet = nil
+        await model.project.resolveMissingInclude(fix, choice, in: files)
         model.navigationNote = model.project.status
     }
 
@@ -286,6 +312,7 @@ struct ProjectScaffoldSheets: ViewModifier {
             case .rename(let path): RenameSheet(path: path)
             case .move(let path): MoveSheet(path: path)
             case .delete(let path): DeleteSheet(path: path)
+            case .missingFile(let fix, let places, let files): MissingFileSheet(fix: fix, places: places, files: files)
             }
         }
     }
@@ -429,7 +456,7 @@ struct RenameSheet: View {
 
     var body: some View {
         @Bindable var state = model.scaffold
-        let resolved = NewFilePath.resolve(state.renameTo)
+        let resolved = NewFilePath.resolve(state.renameTo, renaming: path)
         VStack(alignment: .leading, spacing: DS.Space.l) {
             Text("Rename \(path)").font(.title2.bold())
             TextField("New name", text: $state.renameTo)
@@ -438,7 +465,7 @@ struct RenameSheet: View {
             switch resolved {
             case .success(let p) where p == path: Text("Same name.").font(.caption).foregroundStyle(DS.Colors.textSecondary)
             case .success(let p):
-                Text("Renames the file to \(p)" + state.references.sentence)
+                Text("Renames the file to \(p)" + state.references.sentence(for: path))
                     .font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
             case .failure(let f): Text(f.text).font(.caption).foregroundStyle(DS.Colors.severityWarning)
             }
@@ -474,7 +501,7 @@ struct MoveSheet: View {
                 .onSubmit { if case .success = resolved { Task { await state.move(path) } } }
             switch resolved {
             case .success(let p):
-                Text("Moves the file to \(p)" + state.references.sentence)
+                Text("Moves the file to \(p)" + state.references.sentence(for: path))
                     .font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
             case .failure(let f): Text(f.text).font(.caption).foregroundStyle(DS.Colors.severityWarning)
             }
@@ -486,6 +513,41 @@ struct MoveSheet: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled({ if case .success = resolved { false } else { true } }())
                     .accessibilityIdentifier("project.move.apply")
+            }
+        }
+        .padding(DS.Space.xl)
+        .frame(width: DS.Layout.settingsWidth)
+    }
+}
+
+/// Which file a missing `\input` meant: one of that name elsewhere, or a new one.
+struct MissingFileSheet: View {
+    @Environment(ShellModel.self) var model
+    let fix: MissingIncludeFix.QuickFix
+    let places: [String]
+    /// The files whose references "Use" changes.
+    let files: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DS.Space.l) {
+            Text("\(fix.path) is missing").font(.title2.bold())
+            Text("Use changes the reference in \(files.joined(separator: ", ")) and leaves the file where it is.")
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: DS.Space.m) {
+                    ForEach(places, id: \.self) { place in
+                        let choice = MissingIncludeFix.Choice.use(place)
+                        InlineActionButton(title: choice.title) { Task { await model.scaffold.resolveMissingFile(fix, choice, in: files) } }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button(MissingIncludeFix.Choice.create(fix.path).title) { Task { await model.scaffold.resolveMissingFile(fix, .create(fix.path), in: files) } }
+                    .accessibilityIdentifier("project.missing.create")
+                Spacer()
+                Button("Cancel") { model.scaffold.sheet = nil }.keyboardShortcut(.cancelAction)
             }
         }
         .padding(DS.Space.xl)
