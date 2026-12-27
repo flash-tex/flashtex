@@ -9574,6 +9574,178 @@ fn an_edit_after_a_fatal_compile_reads_the_toc_it_cut_short() {
     }
 }
 
+/// A provisional first pass that turns out to be the last one is marked so.
+/// A label set at the end of the document and shown in every page's head is
+/// changed; the first pass writes it to the `.aux`, and while the second one
+/// is still on page 0 the change is undone. The undo's pass reads the `.aux`
+/// as the last complete run did (it is provisional) and writes that one
+/// back: no pass is due after it, and its pages are current. They stayed
+/// stale, with `complete: false`, until the next compile. Undone once the
+/// second pass has sent pages with the other label, they may not be called
+/// complete while the client holds one of those.
+#[test]
+fn a_provisional_pass_with_none_due_after_it_ends_complete() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-prov-none-due");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let mut text = String::from(
+        "\\documentclass{article}\n\\pagestyle{myheadings}\n\\markright{\\ref{last}}\n\\begin{document}\n",
+    );
+    // (page 0 takes a second or two: the time for the undo)
+    for p in 0..40 {
+        text += &format!("\\count255=0 \\loop\\ifnum\\count255<200000 \\advance\\count255 1 \\repeat Line {p}.\n\n");
+    }
+    for p in 0..60 {
+        text += &format!("Paragraph {p}: {}\n\n", "some words of prose. ".repeat(45));
+    }
+    text +=
+        "\\makeatletter\\def\\@currentlabel{first}\\makeatother\\label{last}\n\\end{document}\n";
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let label = text.find("{first}").unwrap() as u64 + 1;
+    let (host, scratch) = (start_host("pn"), start_host("pns"));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let right: HashMap<u32, [u8; 32]> = view.pages.iter().map(|(i, p)| (*i, p.hash)).collect();
+    let end = right.len() as u32 - 1;
+    assert!(end > 10, "{end} pages");
+    let key = |id: i64, delete: u64, insert: &str| {
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.edits = vec![Edit {
+            path: "main.tex".into(),
+            offset: label,
+            delete,
+            insert: insert.into(),
+        }];
+        r
+    };
+    // The page of the second pass after which the undo comes (`None`: before
+    // any).
+    for after in [None, Some(5)] {
+        let mut came = false;
+        for _ in 0..8 {
+            let (change, undo) = (id + 1, id + 2);
+            id = undo;
+            c.compile(&key(change, 0, "x")).unwrap();
+            let mut sent = false;
+            // (the pages the stopped second pass sent)
+            let mut second = 0;
+            let mut again = false;
+            // (it was stopped in its second pass: the first wrote the `.aux`)
+            let mut in_second = false;
+            let mut cur = 0;
+            let mut status = Json::Null;
+            let done = loop {
+                match c.next_event().unwrap().expect("host closed the connection") {
+                    Event::Started(j) => cur = j.int_field("id").unwrap(),
+                    Event::Font(f) => {
+                        view.fonts.insert(f.id, f.key);
+                    }
+                    Event::Sources(s) => {
+                        view.files.extend(s.files);
+                        view.spans
+                            .extend(s.spans.into_iter().map(|(i, f, l)| (i, (f, l))));
+                    }
+                    Event::Page(p) => {
+                        let i = p.index;
+                        view.page_fonts.insert(i, view.fonts.clone());
+                        view.pages.insert(i, p);
+                        if cur == change {
+                            again |= i == 0;
+                            second += u32::from(again);
+                        }
+                        let now = match after {
+                            // the first pass's last page, and time for the second
+                            // to start
+                            None if cur == change && i == end && !again => {
+                                std::thread::sleep(std::time::Duration::from_millis(300));
+                                true
+                            }
+                            Some(n) => cur == change && again && i == n,
+                            None => false,
+                        };
+                        if now && !sent {
+                            sent = true;
+                            c.compile(&key(undo, 1, "")).unwrap();
+                        }
+                    }
+                    Event::Pages(j) => status = j,
+                    Event::Done(d) if d.int_field("id") == Some(undo) => break d,
+                    Event::Done(d) => {
+                        in_second = d.str_field("status") == Some("cancelled")
+                            && d.int_field("passes") == Some(2);
+                        // (the undo's moment did not come)
+                        if !sent {
+                            sent = true;
+                            c.compile(&key(undo, 1, "")).unwrap();
+                        }
+                    }
+                    Event::Error(e) => panic!("host error: {e}"),
+                    _ => {}
+                }
+            };
+            view.count = done.int_field("pages").unwrap_or(0) as usize;
+            let is = |j: &Json, k: &str| j.get(k).and_then(Json::as_bool) == Some(true);
+            let what = format!("undone after {second} pages of the second pass: {status}, {done}");
+            let wrong = right.iter().find(|(i, h)| view.pages[i].hash != **h);
+            assert!(
+                wrong.is_none() || !is(&status, "complete"),
+                "page {wrong:?} is a stopped run's: {what}"
+            );
+            // the case: the undo's pass was the only one
+            let only = done.int_field("passes") == Some(1);
+            if second == 0 && only {
+                assert!(
+                    is(&status, "complete") && wrong.is_none(),
+                    "stale with no pass due: {what}"
+                );
+                assert!(!is(&done, "provisional"), "{what}");
+            }
+            // (a save settles what was left)
+            for _ in 0..3 {
+                id += 1;
+                let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+                if o.done.str_field("mode") == Some("unchanged") {
+                    break;
+                }
+            }
+            if only && in_second && (second == 0) == after.is_none() {
+                came = true;
+                break;
+            }
+        }
+        assert!(came, "{after:?}: no undo came in time");
+        if after.is_none() {
+            let (p2, o2) = snapshot(&base, &proj, &out, "none-due");
+            compare_with_scratch(
+                &scratch.1,
+                &view,
+                &proj,
+                &out,
+                &p2,
+                &o2,
+                "main.tex",
+                "an undo, no pass due",
+            );
+        }
+    }
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A compile with nothing changed reports the status the kept run ended
 /// with: a document with an error is still in error, as a run from scratch
 /// says (`status`, `exit_code`). It said `ok` (edit fuzz, lane fuzz-3: the

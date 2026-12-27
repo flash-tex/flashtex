@@ -669,7 +669,10 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   are the later passes', so the final output equals a fresh compile's. The same holds for a
   stopped background pass the edit is ahead of: it is abandoned, as before, and the pages
   that pass had sent are re-sent by the passes after the provisional one, not by it (a
-  provisional pass with no edit to restart at re-sends them itself). Measured after the
+  provisional pass with no edit to restart at re-sends them itself). Where no pass is due
+  after it (it wrote back the `.aux` it read: a change undone after a stopped run had written
+  its own) and none of those pages is owed, it was the last pass: its pages are current and
+  `DONE` says `provisional: false`. Measured after the
   change on the same document: 8 keys 150 ms apart, page 887 in 37 ms to 624 ms (p50
   238 ms); the final PDF and `.aux`, `.toc`, `.idx`, `.ind` match those of main's
   engine on the same keys byte for byte (the PDF's `/ID`, which hashes the output path,

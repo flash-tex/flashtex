@@ -7665,6 +7665,13 @@ impl Session {
                 break;
             }
             let Some(lookup_or_key) = self.dirty() else {
+                // A provisional first pass wrote back what it read (a change
+                // undone after a stopped run had written its own `.aux`): it
+                // was the last pass, and its pages are the document's, unless
+                // a stopped run's are still to be sent again.
+                if rep.passes == 1 && (self.reemit_from.is_none() || self.reemit_pages == 0) {
+                    rep.provisional = false;
+                }
                 break;
             };
             if self

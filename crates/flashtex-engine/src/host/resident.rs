@@ -216,7 +216,7 @@ struct Target {
     /// The compile's first pass is provisional (`incr::Session::
     /// set_on_provisional`, DESIGN.md §5.4): the pages it re-typesets are
     /// sent stale, from its first one on, until a later pass sends them
-    /// again (and at the end, if no later pass ran).
+    /// again (and at the end, if one is due and did not run).
     provisional: bool,
 }
 
@@ -1769,9 +1769,10 @@ impl Engine {
                 live.pages.truncate(count);
                 live.catch_up(&mut t, count as u32);
                 // A provisional first pass's pages are replaced by the
-                // passes after it; with none (the tools are due first),
-                // they stay stale for the tools' follow-up compile.
-                if rep.passes > 1 {
+                // passes after it. With none after it they are current if
+                // none was due, and else stay stale (the tools are due
+                // first) for the tools' follow-up compile.
+                if rep.passes > 1 || !rep.provisional {
                     t.provisional = false;
                 }
                 let mut extra = vec![
