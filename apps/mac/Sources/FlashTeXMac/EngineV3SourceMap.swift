@@ -170,6 +170,8 @@ extension ShellModel {
         selection = .init(path: path, nsRange: place?.mark ?? ns, token: (selection?.token ?? 0) + 1, caret: place?.caret)
         caretUTF16 = place?.caret ?? ns.location
         caretLengthUTF16 = 0
-        navigationNote = "\(path):\(line)" + (col.map { ":\($0 + 1)" } ?? "")
+        // Where the caret is, as an author counts: not the byte the engine read last.
+        let at = col == nil ? nil : SourceEditorView.lineColumn(text: doc.text, utf16: caretUTF16)
+        navigationNote = at.map { "\(path):\($0.line):\($0.column)" } ?? "\(path):\(line)"
     }
 }

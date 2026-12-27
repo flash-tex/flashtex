@@ -255,6 +255,42 @@ final class BrowseKeyboardTests: XCTestCase {
 
     // MARK: a held Return
 
+    /// As the app gets a key: past `HeldKey`, then to the window. (NSApp gives
+    /// keys only to a key window, and no window is one in a test.)
+    private func app(_ e: NSEvent) { if HeldKey.passes(e) { window.sendEvent(e) } }
+
+    /// The repeats of the Return pressed in the tree are not typed. The next
+    /// Return and its repeats are.
+    func testAHeldReturnOnARowTypesNothing() async throws {
+        let outline = try await tree("Project tree", listing: 4)
+        try up()
+        try await settle()
+        XCTAssertTrue(window.firstResponder === outline)
+        app(try event(36, "\r"))
+        for _ in 0 ..< 3 { app(try event(36, "\r", repeated: true)) }
+        try await settle() // the keyboard is in the text now
+        assertKeyboard(in: tv, "Return")
+        for _ in 0 ..< 3 { app(try event(36, "\r", repeated: true)) }
+        try await settle()
+        try assertUnchanged("a held Return")
+
+        app(try event(36, "\r"))
+        app(try event(36, "\r", repeated: true))
+        app(try event(6, "z"))
+        try await settle()
+        try assertUnchanged(except: ["gamma.tex": "\n\nz" + files["gamma.tex"]!], "the next Return and its repeat")
+    }
+
+    /// `HeldKey` sees the keys the app gets: another key ends the watch.
+    func testHeldKeySeesTheAppsKeys() throws {
+        HostedWindowSupport.prepare()
+        HeldKey.ignoreRepeats(of: try event(36, "\r"))
+        NSApp.sendEvent(try event(36, "\r", repeated: true))
+        XCTAssertFalse(HeldKey.passes(try event(36, "\r", repeated: true)), "a repeat does not end it")
+        NSApp.sendEvent(try event(6, "z"))
+        XCTAssertTrue(HeldKey.passes(try event(36, "\r", repeated: true)), "another key does")
+    }
+
     func testARepeatOfTheReturnThatOpenedARowIsDropped() throws {
         HeldKey.ignoreRepeats(of: try event(36, "\r"))
         XCTAssertFalse(HeldKey.passes(try event(36, "\r", repeated: true)))
