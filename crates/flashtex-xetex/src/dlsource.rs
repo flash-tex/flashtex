@@ -249,6 +249,15 @@ impl DlSource {
         }
     }
 
+    /// The files and spans named so far are `to`'s (another engine's).
+    pub fn hand_names(&mut self, to: &mut DlSource) {
+        to.files = std::mem::take(&mut self.files);
+        to.file_ids = std::mem::take(&mut self.file_ids);
+        to.spans = std::mem::take(&mut self.spans);
+        to.span_ids = std::mem::take(&mut self.span_ids);
+        (self.last, to.last) = Default::default();
+    }
+
     /// The spans sent from here on name the file's lines ([`Self::moved`]).
     pub fn lines_moved(&mut self, by: Option<(&str, u32, i32)>) {
         self.moved = by.map(|(p, from, lines)| (absolute(p), from, lines));
