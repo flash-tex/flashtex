@@ -790,7 +790,7 @@ struct DiagnosticRow: View {
                 VStack(alignment: .leading, spacing: DS.Space.xxs) {
                     if let notes = d.notes {
                         ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
-                            Text(EngineV3DiagPresent.plainQuotes(note)).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                            Text(EngineV3DiagPresent.plainQuotes(EditorDiagnostics.sentence(note))).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                         }
                     }
                     if let help = d.help?.message, !help.isEmpty {
