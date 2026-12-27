@@ -9652,6 +9652,7 @@ impl Globals {
                     (!(sp.ended && (q != 0 || !ends))
                         && (sp.end.max_buf.is_some() || sp.end.max_buf0 <= high)
                         && self.bm_span_params_hold(&fl, &sp.params)
+                        && sp.said.as_ref().is_none_or(|t| self.bm_said_holds(t))
                         && sp
                             .graf
                             .as_ref()
