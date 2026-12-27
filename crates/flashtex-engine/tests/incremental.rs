@@ -12955,6 +12955,133 @@ fn shifted_counters_converge() {
     }
 }
 
+/// REG-SHIFT and BOX-MEMO: a call that is replayed runs none of the hooks
+/// that journal which counters a page reads, so its replay journals what
+/// the call did when it was recorded. `shifted_counters_converge`'s
+/// document, with a registered call `\memo` on page 20 that the old run
+/// replayed there (two edits on that page record it and replay it):
+///
+/// * `Other`: it draws with another sparse counter and leaves the pictures'
+///   alone: no barrier, the whole old run is kept. (Before, any such call
+///   was replayed as reading every counter: on *Infinite Descent* no run
+///   after an edit that adds a picture ended before the document did.)
+/// * `Reads`: it compares the pictures' counter: a barrier, page 20.
+/// * `Names`: it advances the counter and leaves a name made from it;
+///   `Copy`: it copies such a name. Page 22 typesets the name it left: the
+///   barrier is there, and the names kept until then have the new digits.
+/// * `Literal`: `Copy`, but the replayed call was recorded where the name
+///   was the same characters typed by hand, which no counter shifts: what
+///   its replay would journal is not known, so page 20 is a barrier.
+///
+/// Every compile equals scratch runs.
+#[test]
+fn a_replay_journals_the_counters_its_call_reads() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |case: &str, edit: bool, word: &str, literal: bool| -> String {
+        let memo = match case {
+            "Other" => {
+                "\\begingroup\\setbox0\\hbox{\\other=4 \\advance\\other by 1 \\the\\other}\
+                 \\global\\dimen1=\\wd0 \\global\\advance\\another by 1 \\endgroup"
+            }
+            "Reads" => {
+                "\\begingroup\\setbox0\\hbox{\\ifnum\\serial>51 wide\\else i\\fi}\
+                 \\global\\dimen1=\\wd0 \\endgroup"
+            }
+            "Names" => "\\global\\advance\\serial by 1 \\xdef\\held{pid\\the\\serial}",
+            _ => "\\xdef\\held{\\picid}",
+        };
+        let mut s = format!(
+            "\\documentclass{{article}}\n\\countdef\\serial=300 \\serial=10\n\
+             \\countdef\\other=301 \\countdef\\another=302 \\def\\held{{}}\n\
+             \\def\\pic{{\\global\\advance\\serial by 1 \\edef\\picid{{pid\\the\\serial}}%\n\
+             \\xdef\\lastpic{{\\picid}}\\ifx\\lastpic\\picid\\else\\errmessage{{bad}}\\fi}}\n\
+             \\def\\memo{{{memo}}}\n\\begin{{document}}\n"
+        );
+        for p in 1..=24 {
+            s.push_str(&para(p, if p == 20 { word } else { "lorem" }));
+            s.push_str("\\pic\\pic\n");
+            if p == 3 && edit {
+                s.push_str("\\pic\\pic\n");
+            }
+            if p == 20 {
+                if literal {
+                    s.push_str("\\def\\picid{pid50}\n");
+                }
+                s.push_str("A\\relax\\memo\\the\\dimen1.\n\n");
+            }
+            if p == 22 {
+                s.push_str("Held \\held.\n\n");
+            }
+            s.push_str("\\newpage\n");
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    for case in ["Other", "Reads", "Names", "Copy", "Literal"] {
+        let dir = e.dir.join(format!("regshift-replay-{case}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stats = dir.with_extension("bmstats");
+        let _ = std::fs::remove_file(&stats);
+        let stats_s = stats.to_string_lossy().into_owned();
+        let mut h = Host::start_env(
+            &e,
+            &dir,
+            &[
+                UNTIMED[0],
+                UNTIMED[1],
+                ("FLASHTEX_BOXMEMO", "on"),
+                ("FLASHTEX_BOXMEMO_NAMES", "memo"),
+                ("FLASHTEX_BOXMEMO_STATS", &stats_s),
+            ],
+        );
+        let first = case == "Literal";
+        for (word, literal) in [
+            ("lorem", first),
+            ("ipsum", first),
+            ("lorem", first),
+            ("ipsum", first),
+            ("lorem", false),
+        ] {
+            let d = doc(case, false, word, literal);
+            let what = format!("settle {word} ({case})");
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &d)], &what);
+        }
+        let s = std::fs::read_to_string(&stats).unwrap_or_default();
+        let hits = s.lines().find_map(|l| {
+            let (k, v) = l.trim().trim_end_matches(',').split_once(':')?;
+            (k.trim().trim_matches('"') == "hits").then(|| v.trim().parse::<u64>().ok())?
+        });
+        assert!(hits >= Some(1), "{case}: the call was not replayed:\n{s}");
+        for (edit, what) in [(true, "two more pictures"), (false, "back")] {
+            let what = format!("{what} ({case})");
+            let d = doc(case, edit, "lorem", false);
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &d)], &what);
+            let at: usize = field(&r, "converged_at")
+                .parse()
+                .unwrap_or_else(|_| panic!("{what}: no convergence: {r}"));
+            assert!(at <= 5, "{what}: converged late: {r}");
+            let kept = field(&r, "rerun_from");
+            if case == "Other" {
+                assert_eq!(kept, "null", "{what}: {r}");
+                continue;
+            }
+            let k: usize = kept
+                .parse()
+                .unwrap_or_else(|_| panic!("{what}: kept past what reads the counter: {r}"));
+            // (`Literal`, back: the run before made page 20's call itself)
+            match case {
+                "Reads" => assert!(k < 20, "{what}: page 20 was kept: {r}"),
+                "Literal" if edit => assert!(k < 20, "{what}: page 20 was kept: {r}"),
+                _ => assert!((20..22).contains(&k), "{what}: {r}"),
+            }
+        }
+    }
+}
+
 /// AUX-SHIFT (docs/design/engine-v2/AUX-SHIFT.md): 40 pages, and an edit
 /// on page 36 that adds a page (reverted later). The page count changes, so
 /// a second pass reads an `.aux` whose `\@abspage@last` (and
