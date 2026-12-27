@@ -3254,6 +3254,21 @@ fn place_key(p: &str) -> String {
     }
 }
 
+/// The command `cmd`, effect `at`, is about to run: note what it reads, if
+/// that is known (`ExternalEffect::inputs`).
+fn note_inputs(at: usize, cmd: &[u8]) {
+    if !crate::shellmemo::kept(cmd) {
+        return;
+    }
+    let opens = opens_len();
+    let key = crate::shellmemo::inputs_key(cmd, &|p| {
+        file_opened_before(&p.to_string_lossy(), opens)
+    });
+    if let Some(e) = EXTERNAL_EFFECTS.lock().unwrap().get_mut(at) {
+        e.inputs = key;
+    }
+}
+
 /// The first command among the first `effects` external effects that an
 /// earlier compile ran and that is not shown to give what it gave then
 /// (`None`: there is none). A command reads what no journal lists (bibtex
@@ -3263,7 +3278,7 @@ fn place_key(p: &str) -> String {
 /// L3 barrier; the preamble's make S₀ fail its key, `host::Key`). Shown to
 /// give the same: the in-process makeindex whose style lookups and reads of
 /// files the runs do not write are the same now (`ToolMemo`; the runs'
-/// own files are the restore's), and minted's `latexminted config`,
+/// own files are the restore's), a `kpsewhich -var-value=NAME`, and minted's `latexminted config`,
 /// `cleanconfig` and `cleantemp` (`shellmemo::kept`: what they read is
 /// the environment, and the scratch files they make and remove within the
 /// run, `ReadLog::scratch`). The clock reads and mktex's font files are
@@ -3507,15 +3522,7 @@ pub fn runsystem(cmd: &[u8]) -> i32 {
         let _ = std::io::stdout().flush();
         record_effect("write18", &safecmd);
         let at = external_effects_len() - 1;
-        if crate::shellmemo::kept(&safecmd) {
-            let opens = opens_len();
-            let key = crate::shellmemo::inputs_key(&safecmd, &|p| {
-                file_opened_before(&p.to_string_lossy(), opens)
-            });
-            if let Some(e) = EXTERNAL_EFFECTS.lock().unwrap().get_mut(at) {
-                e.inputs = key;
-            }
-        }
+        note_inputs(at, &safecmd);
         let before = recording_reads().then(|| command_scene(true));
         let status = match in_process_tool(&safecmd, allow == 2) {
             Some(status) => status,
@@ -3609,6 +3616,7 @@ fn run_popen(cmd: &str, read: bool) -> Option<std::process::Child> {
         1 | 2 => {
             record_effect(if read { "pipe-in" } else { "pipe-out" }, &safecmd);
             let at = external_effects_len() - 1;
+            note_inputs(at, &safecmd);
             let before = recording_reads().then(|| command_scene(true));
             let mut c = shell_command(&safecmd);
             if read {

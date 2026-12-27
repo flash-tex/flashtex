@@ -116,20 +116,47 @@ fn enabled() -> bool {
     *ON.get_or_init(|| std::env::var("FLASHTEX_SHELL_REPLAY").as_deref() != Ok("off"))
 }
 
-/// Whether `cmd` is a kept `latexminted` command line ([`KEPT`]).
+/// Whether what `cmd` reads is known ([`inputs_key`]): a kept `latexminted`
+/// command line ([`KEPT`]) or a question to kpsewhich ([`asked_variable`]).
 pub fn kept(cmd: &[u8]) -> bool {
-    parse(cmd).is_some()
+    parse(cmd).is_some() || asked_variable(cmd).is_some()
 }
 
-/// What a kept `latexminted` command line reads that the run does not write
-/// before it, as it is now (`None`: not a kept command, or some of it
-/// cannot be known): its state ([`State`]) without the `*.minted` files,
+/// The variable `kpsewhich -var-value=NAME` asks for (hardwrap.sty pipes
+/// `max_print_line` in, so every tufte-latex document does). It reads the
+/// environment and texmf.cnf, which the engine reads once per process, and
+/// writes nothing.
+fn asked_variable(cmd: &[u8]) -> Option<&str> {
+    let arg = cmd.strip_prefix(b"kpsewhich ")?;
+    let arg = match arg {
+        [b'\'', inner @ .., b'\''] => inner,
+        _ => arg,
+    };
+    let name = arg
+        .strip_prefix(b"--var-value=")
+        .or_else(|| arg.strip_prefix(b"-var-value="))?;
+    let plain = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_';
+    (!name.is_empty() && name.iter().all(plain))
+        .then(|| std::str::from_utf8(name).ok())
+        .flatten()
+}
+
+/// What a kept command line reads that the run does not write before it, as
+/// it is now (`None`: not a kept command, or some of it cannot be known).
+/// For kpsewhich's [`asked_variable`], the environment and the variable's
+/// value. For `latexminted`: its state ([`State`]) without the `*.minted` files,
 /// but for `config`'s data file where `own` (the run opened it for output
 /// before the command) does not take it. The others are not read: `config`
 /// removes them, and `cleanconfig` and `cleantemp` only remove. A restore
 /// past such a command keeps what it did while this is the same
 /// (`system::stale_command_before`).
 pub fn inputs_key(cmd: &[u8], own: &dyn Fn(&Path) -> bool) -> Option<[u64; 2]> {
+    if let Some(name) = asked_variable(cmd) {
+        let mut env: Vec<_> = std::env::vars_os().collect();
+        env.sort();
+        let all = format!("{env:?} {name} {:?}", crate::system::texmf_var(name));
+        return Some(crate::persist::hash128(all.as_bytes()));
+    }
     #[cfg(unix)]
     {
         let (sub, md5) = parse_sub(cmd)?;
@@ -689,7 +716,7 @@ fn record(cmd: &[u8], md5: &str, state: State) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{own_file, parse};
+    use super::{asked_variable, inputs_key, kept, own_file, parse};
 
     #[test]
     fn only_its_own_files_are_a_runs_doing() {
@@ -712,6 +739,31 @@ mod tests {
             "_abc_x.data.minted",
         ] {
             assert!(!own_file(n, "abc"), "{n}");
+        }
+    }
+
+    /// hardwrap.sty's question, as written and as the restricted shell
+    /// quotes it; no other kpsewhich line (a file lookup reads folders the
+    /// run may change).
+    #[test]
+    fn a_question_for_a_texmf_variable_is_known() {
+        for c in [
+            &b"kpsewhich -var-value=max_print_line"[..],
+            b"kpsewhich '-var-value=max_print_line'",
+            b"kpsewhich --var-value=max_print_line",
+        ] {
+            assert_eq!(asked_variable(c), Some("max_print_line"));
+            let key = inputs_key(c, &|_| false);
+            assert!(kept(c) && key.is_some() && key == inputs_key(c, &|_| false));
+        }
+        for c in [
+            &b"kpsewhich main.bib"[..],
+            b"kpsewhich -var-value=",
+            b"kpsewhich -var-value=A main.bib",
+            b"kpsewhich -var-value=A;ls",
+            b"kpsewhich -var-value=$(ls)",
+        ] {
+            assert!(!kept(c));
         }
     }
 
