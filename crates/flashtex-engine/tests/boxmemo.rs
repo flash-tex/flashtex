@@ -1608,6 +1608,35 @@ fn a_run_of_refused_pictures_turns_no_other_picture_off() {
     assert_eq!(stat(&s, "hits"), 2, "{s}");
 }
 
+#[test]
+fn a_picture_is_read_again_once_a_category_code_it_was_read_with_changed() {
+    // `?` as itself, then as a character to skip: in the picture's own line,
+    // and in the line it reads from a data file
+    for (tag, pic) in [
+        (
+            "cat-line",
+            "\\begin{pic}\\count1=4?\\vrule width3pt\n\\end{pic}\n",
+        ),
+        (
+            "cat-read",
+            "\\begin{pic}\\openin1=d.dat \\read1 to\\x\\closein1 \\x\\vrule width3pt\n\\end{pic}\n",
+        ),
+    ] {
+        let text = [
+            SPAN_PRELUDE,
+            "\\setbox1\\vbox{\\one\\one\\catcode`\\?=9 \\one\\one\\par}\\showbox1\\stop\n",
+        ]
+        .concat();
+        let files = [
+            ("d.dat", "\\count1=4?%\n"),
+            ("p.tex", pic),
+            ("t.tex", &text),
+        ];
+        let s = check_files(tag, &files, "pic");
+        assert_eq!(stat(&s, "hits"), 2, "{tag}: {s}");
+    }
+}
+
 /// The calls below define `\reserved@a` before they read it, as LaTeX's
 /// `\@ifnextchar` and expl3's `\tl_set:Nn` do; between the calls the
 /// document gives it other meanings (BOX-MEMO.md §17).
