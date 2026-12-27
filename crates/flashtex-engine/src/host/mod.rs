@@ -1828,8 +1828,9 @@ pub fn read_s0_keeping(
 // took, `Key::day`; v14: the records hold the warning count,
 // `ExtRecord::warnings`; v15: the kept forms hold what they read,
 // `KeptForm::reads`; v16: the side table by place,
-// `displaylist::SidePlaces`)
-const MAGIC: &[u8] = b"flashtex S0 v16";
+// `displaylist::SidePlaces`; v17: the records hold the length of the
+// used-character journal, `ExtRecord::marks`)
+const MAGIC: &[u8] = b"flashtex S0 v17";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).

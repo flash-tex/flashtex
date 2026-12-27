@@ -49,16 +49,17 @@ use std::collections::HashMap;
 /// in a file of its own named by its hash ([`map_path`]), which the magic
 /// is followed by; v7: the side table's entries the same as at S₀ by place
 /// too (S₀ v16 holds them, `displaylist::SidePlaces`); v8 (lane fuzz-4): the
-/// forms its writer had emitted (`Head::forms`).
-pub const MAGIC: &[u8] = b"flashtex S1 v8";
+/// forms its writer had emitted (`Head::forms`); v9: the records hold the
+/// length of the used-character journal (`ExtRecord::marks`).
+pub const MAGIC: &[u8] = b"flashtex S1 v9";
 
 /// Lane REOPEN: a ladder's rung stored over the rung before it: the chunks
 /// that differ from that rung's, and its header as a difference from that
 /// rung's header ([`delta`]). After the magic: the rung before's page count
 /// (`File::base`), the font map's hash (as [`MAGIC`]'s), the header's hash,
 /// the difference; then the chunk lists, as an S₁ file's (v2: dense; v3:
-/// the header as S₁ v8's).
-pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v3";
+/// the header as S₁ v8's; v4: as v9's).
+pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v4";
 
 /// One step of a header stored as a difference ([`delta`]): copy `len`
 /// bytes from `off` in the header before (`lit` empty), or put `lit`.
@@ -1603,6 +1604,7 @@ impl File {
         system::truncate_terminal(0);
         system::append_terminal(&h.terminal);
         crate::diag::truncate(0);
+        crate::marks::reset();
         let notes: Vec<std::sync::Arc<crate::diag::Note>> =
             h.notes.iter().cloned().map(std::sync::Arc::new).collect();
         crate::diag::append(&notes, 0);

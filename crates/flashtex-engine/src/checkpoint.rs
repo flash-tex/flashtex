@@ -73,6 +73,8 @@ pub struct ExtRecord {
     /// `warning_issued` (`crate::diag::warnings`): whether an old run would
     /// have raised a spotless `history` between two of its checkpoints.
     pub warnings: u64,
+    /// The length of the journal of used characters (`crate::marks`).
+    pub marks: usize,
 }
 
 crate::codec_struct!(ExtRecord {
@@ -93,7 +95,8 @@ crate::codec_struct!(ExtRecord {
     lines,
     dorm,
     errors,
-    warnings
+    warnings,
+    marks
 });
 
 /// Where an output position `x` of the old run goes when a convergence
@@ -533,6 +536,8 @@ pub struct Pending {
     /// The old run's diagnostics notes from the restore target on (their
     /// count there, the notes).
     notes_tail: (usize, Vec<std::sync::Arc<crate::diag::Note>>),
+    /// The old run's used characters (`crate::marks`) likewise.
+    marks_tail: (usize, Vec<u32>),
     /// Host records of the detached checkpoints.
     records: Vec<(CheckpointId, ExtRecord)>,
     /// The old run's output opens (`system::opens_since`) from the
@@ -1163,6 +1168,7 @@ impl Globals {
             dorm: self.dorm_record(),
             errors: crate::diag::errors(),
             warnings: crate::diag::warnings(),
+            marks: crate::marks::cut(),
         })
     }
 
@@ -1182,6 +1188,7 @@ impl Globals {
         crate::diag::truncate(rec.notes);
         crate::diag::set_errors(rec.errors);
         crate::diag::set_warnings(rec.warnings);
+        crate::marks::truncate(rec.marks);
         system::truncate_external_effects(rec.effects_len);
         system::set_missfont(&rec.missfont);
         system::set_tex_input_type_flag(rec.tex_input_type);
@@ -1599,6 +1606,7 @@ impl Globals {
             term.get(rec.terminal_len..).unwrap_or(&[]).to_vec(),
         );
         let notes_tail = (rec.notes, crate::diag::notes_from(rec.notes));
+        let marks_tail = (rec.marks, crate::marks::since(rec.marks));
         let effects_tail = (
             rec.effects_len,
             system::external_effects_since(rec.effects_len),
@@ -1622,6 +1630,7 @@ impl Globals {
             tails,
             terminal_tail,
             notes_tail,
+            marks_tail,
             records,
             rs_old,
             opens_tail,
@@ -1772,6 +1781,7 @@ impl Globals {
             tails,
             terminal_tail,
             notes_tail,
+            marks_tail,
             records,
             rs_old,
             opens_tail,
@@ -1873,6 +1883,8 @@ impl Globals {
         system::append_terminal(&terminal_tail.1);
         crate::diag::truncate(notes_tail.0);
         crate::diag::append(&notes_tail.1, 0);
+        crate::marks::truncate(marks_tail.0);
+        crate::marks::append(&marks_tail.1);
         system::truncate_opens(opens_tail.0);
         system::append_opens_kept(&opens_tail.1, &opens_tail.2);
         system::truncate_external_effects(effects_tail.0);
@@ -1964,6 +1976,14 @@ impl Globals {
             .map(|s| s.to_vec())
     }
 
+    /// The old run's used characters (`crate::marks`) from `from` on, a
+    /// length one of its records holds, from the branch the last `restore`
+    /// detached.
+    pub fn pending_marks(&self, from: usize) -> Option<&[u32]> {
+        let (base, m) = &self.layer_ref()?.pending.as_ref()?.marks_tail;
+        m.get(from.checked_sub(*base)?..)
+    }
+
     /// The convergence jump (DESIGN.md §5.3). After `restore(k)` and a
     /// re-run that reached a state equal to the old run's at checkpoint
     /// `id` (the caller has checked; with no re-run at all, `id` is `k`),
@@ -2036,6 +2056,7 @@ impl Globals {
             tails,
             terminal_tail,
             notes_tail,
+            marks_tail,
             records,
             rs_old,
             opens_tail,
@@ -2107,6 +2128,7 @@ impl Globals {
         let notes_delta = now.notes as i64 - at_id.notes as i64;
         let errors_delta = now.errors as i64 - at_id.errors as i64;
         let warnings_delta = now.warnings as i64 - at_id.warnings as i64;
+        let marks_delta = now.marks as i64 - at_id.marks as i64;
         // The old run's output opens after `id` (opens_tail starts at the
         // restore target's count, which `id`'s is not below).
         let old_opens_after = |upto: usize| -> &[String] {
@@ -2145,6 +2167,7 @@ impl Globals {
             r.notes = (r.notes as i64 + notes_delta) as usize;
             r.errors = (r.errors as i64 + errors_delta) as u64;
             r.warnings = (r.warnings as i64 + warnings_delta) as u64;
+            r.marks = (r.marks as i64 + marks_delta) as usize;
             // the missfont.log notes: the new run's up to here, then the
             // old run's after `id`
             let mut m = now.missfont.clone();
@@ -2363,6 +2386,10 @@ impl Globals {
         crate::diag::truncate(now.notes);
         let nskip = at_id.notes.saturating_sub(notes_tail.0);
         crate::diag::append(notes_tail.1.get(nskip..).unwrap_or(&[]), term_delta);
+        // The used characters likewise.
+        crate::marks::truncate(now.marks);
+        let mskip = at_id.marks.saturating_sub(marks_tail.0);
+        crate::marks::append(marks_tail.1.get(mskip..).unwrap_or(&[]));
         let mut live = remap(&live);
         live.terminal_len = system::terminal_len();
         let r = self.restore_ext(&live);
