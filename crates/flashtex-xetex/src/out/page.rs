@@ -90,6 +90,14 @@ pub struct GState {
     /// a separation) is in effect.
     pub odd_fill: bool,
     pub odd_stroke: bool,
+    /// `cs` named a pattern space the display list carries: its base's
+    /// components (0: coloured patterns), until a colour is set.
+    pub pattern_space: Option<u8>,
+    /// That `cs`'s operators, while no item has them yet.
+    pub pattern_cs: Vec<u8>,
+    /// The odd fill colour is a pattern the reader has been told
+    /// (FILL_PATTERN, spec §4.11), which paths alone are filled with.
+    pub pattern: bool,
     // What the display list's reader has been told; SAVE/RESTORE restore
     // these with the state (spec §4.3).
     pub told_fill: Col,
@@ -122,6 +130,9 @@ impl GState {
             tr: 0,
             odd_fill: false,
             odd_stroke: false,
+            pattern_space: None,
+            pattern_cs: Vec::new(),
+            pattern: false,
             told_fill: Col::black(),
             told_stroke: Col::black(),
             told_fill_alpha: 1.0,
@@ -197,9 +208,9 @@ pub struct Stream {
     pub form_ref: (f64, f64),
     /// A form's number in dvipdfmx's image cache.
     pub form_ximage: u32,
-    /// The `/ExtGState` resources given to the stream after the first
-    /// `gs` whose name it did not have yet ([`Builder::later_gstates`]).
-    pub later_gstates: Option<Vec<Obj>>,
+    /// The resources given to the stream after the first operator whose
+    /// name it did not have yet ([`Builder::later_resources`]).
+    pub later_resources: Option<Vec<Dict>>,
 }
 
 impl Stream {
@@ -227,7 +238,7 @@ impl Stream {
             form_colors: (Vec::new(), Vec::new()),
             form_ref: (0.0, 0.0),
             form_ximage: 0,
-            later_gstates: None,
+            later_resources: None,
         }
     }
 
@@ -325,6 +336,11 @@ impl Stream {
         // what the operators set is drawn with, as in dvipdfmx (which writes
         // a colour only at a colour special)
         let keep = fill.is_none() && self.gs.odd_fill;
+        if keep && self.gs.pattern {
+            // (said once: the page is drawn from the PDF from here on)
+            self.gs.pattern = false;
+            self.unsupported("a glyph or rule filled with a pattern".into(), None);
+        }
         let want = fill.cloned().unwrap_or_else(|| self.gs.fill.clone());
         if !keep && want != self.gs.told_fill {
             self.push(Item::FillColor(Color(want.0.clone())));
@@ -572,7 +588,7 @@ pub struct Builder<'a, M: Metrics> {
     /// an annotation's `width`/`height`/`depth` once more on top.
     pub mag: i32,
     /// The page's XDV commands, and where the one after the command being
-    /// carried out starts ([`Builder::later_gstates`]).
+    /// carried out starts ([`Builder::later_resources`]).
     pub(super) bytes: &'a [u8],
     pub(super) next: usize,
     /// What the rest of the page puts in dictionaries given by name
@@ -1982,6 +1998,8 @@ impl<'a, M: Metrics> Builder<'a, M> {
         if let Some(f) = fill {
             s.gs.fill = f;
             s.gs.odd_fill = false;
+            s.gs.pattern_space = None;
+            s.gs.pattern = false;
         }
         if let Some(c) = stroke {
             s.gs.stroke = c;
