@@ -34,6 +34,7 @@ pub mod crash;
 pub mod diag;
 pub mod export_stage;
 pub mod external;
+mod leave;
 pub mod macho;
 pub mod pages;
 mod passes;
