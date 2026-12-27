@@ -270,6 +270,23 @@ final class EditorFoldingTests: XCTestCase {
         try click(x: gutter.bounds.maxX - 7)
         XCTAssertEqual(toggled, [0])
 
+        // The open arrows are drawn while the pointer is over the gutter only.
+        func pointer(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                 context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+        }
+        gutter.foldedLines = []
+        try check("no pointer")
+        XCTAssertEqual(gutter.foldMarksDrawn, 0)
+        gutter.mouseEntered(with: try pointer(.mouseEntered))
+        try check("the pointer over the gutter")
+        XCTAssertEqual(gutter.foldMarksDrawn, 1)
+        gutter.mouseExited(with: try pointer(.mouseExited))
+        gutter.foldedLines = [0]
+        try check("a folded line keeps its arrow")
+        XCTAssertEqual(gutter.foldMarksDrawn, 1)
+        gutter.foldedLines = []
+
         tv.foldAll(nil)
         XCTAssertEqual(tv.folds.folds.map { ns.substring(with: $0.header) }, ["\\section*{Numbers}"],
                        "the section holds the rest: the only outermost region")

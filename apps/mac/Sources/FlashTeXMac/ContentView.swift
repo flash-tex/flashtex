@@ -677,7 +677,6 @@ private struct PreviewZoomStatusItem: View {
             .font(DS.Fonts.secondary)
             .controlSize(.small)
             .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
             .fixedSize()
             .help("The preview's zoom. Click to change it")
             .accessibilityLabel("Preview zoom: \(percent) percent")
