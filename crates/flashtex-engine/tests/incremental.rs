@@ -10887,6 +10887,115 @@ fn a_dormant_line_is_kept_until_it_is_read() {
     }
 }
 
+/// Pages 1 to 5, one with `word`; a command that peeks at the next line,
+/// `line`, typesets pages 6 to 19 and only then reads it; and pages 20 to 27.
+fn dormant_doc(word: &str, line: &str) -> String {
+    let pages = |n: std::ops::Range<usize>, word: &str| -> String {
+        n.map(|i| format!("{}\\newpage\n", para(i, word))).collect()
+    };
+    format!(
+        "\\documentclass{{article}}\n\\newcommand\\tail[1][]{{#1{}}}\n\\begin{{document}}\n\
+         {}{}{}\\tail\n{line}\n\n{}\\end{{document}}\n",
+        pages(10..24, "tail"),
+        pages(1..2, "body"),
+        pages(2..3, word),
+        pages(3..6, "body"),
+        pages(30..38, "more")
+    )
+}
+
+/// A run of `dormant_doc` in `dir`, with another `word` and other letters in
+/// `line` than the run before it, stopped after its comparison passed over
+/// the line not read yet and before the jump to the old run: the host, the
+/// run's report, `word` and `line`. The directory as it found it is beside
+/// `dir` (`.ref`); `log` is the host's stderr.
+fn stopped_past_a_dormant_line(
+    e: &Env,
+    dir: &Path,
+    log: &Path,
+    env: &[(&str, &str)],
+) -> (Host, String, String, String) {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    let err = std::fs::File::create(log).unwrap();
+    let mut all = vec![("FLASHTEX_INCR_DEBUG", "1")];
+    all.extend(UNTIMED.iter().chain(env));
+    let mut h = Host::start_full(e, dir, &[], &all, Stdio::from(err));
+    for _ in 0..3 {
+        let text = dormant_doc("body", "Zword");
+        let r = compile_and_check(e, &mut h, dir, &[("doc.tex", &text)], "settle");
+        if r.contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    // (stopped the NTH time the run asks: found between a stop before the
+    // comparison has passed and one that never comes, the jump done)
+    let (mut early, mut late, mut nth) = (0, None, 1);
+    for i in 0..40 {
+        // (the letter the command peeked at stays)
+        let c = (b'a' + i % 26) as char;
+        let (word, line) = (format!("bo{c}y"), format!("Z{c}word"));
+        std::fs::write(dir.join("doc.tex"), dormant_doc(&word, &line)).unwrap();
+        copy_dir(dir, &dir.with_extension("ref"));
+        let at = std::fs::metadata(log).unwrap().len() as usize;
+        let r = h.cmd(&format!("compile-interrupt 1 1 {nth}"));
+        let passed = said_since(log, at)
+            .lines()
+            .any(|l| l.contains("a dormant line (") && l.contains(", kept to checkpoint"));
+        if passed && r.contains("\"preempted\":true") {
+            return (h, r, word, line);
+        }
+        match passed {
+            true => late = Some(nth),
+            false => early = nth,
+        }
+        nth = late.map_or(2 * nth, |l| (early + l) / 2).max(1);
+        h.cmd("compile");
+    }
+    panic!("no stop after the comparison passed");
+}
+
+/// What a host said on its stderr, `log`, from byte `at` on.
+fn said_since(log: &Path, at: usize) -> String {
+    String::from_utf8_lossy(&std::fs::read(log).unwrap()[at..]).into_owned()
+}
+
+/// READ-TRACK: a run stopped between a comparison that passed over a line it
+/// has not read and the jump that was for goes on, one page at a time, until
+/// it has read the line. The comparison that then passes is another one: with
+/// the line as it was before the read, and its place in the file, still put
+/// into every later state, the end of the document read the file on from that
+/// line again. The files are a from-scratch run's.
+#[test]
+fn a_run_stopped_past_a_dormant_line_forgets_it_once_read() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("dormant-stopped");
+    let log = dir.with_extension("stderr");
+    let (mut h, r, ..) = stopped_past_a_dormant_line(&e, &dir, &log, &[]);
+    // (each stop adds the run's pages so far to the report's)
+    let number = |r: &str, name: &str| field(r, name).parse::<usize>().unwrap();
+    let (from, mut counted) = (number(&r, "restart_pages"), number(&r, "rerun_pages"));
+    let mut page = 0;
+    for _ in 0..60 {
+        if page >= 20 {
+            break;
+        }
+        let r = h.cmd("compile-interrupt 1 1");
+        assert!(r.contains("\"preempted\":true"), "not stopped: {r}");
+        let all = number(&r, "rerun_pages");
+        page = from + all - std::mem::replace(&mut counted, all);
+    }
+    assert!((20..26).contains(&page), "stopped after page {page}");
+    let r = h.cmd("compile");
+    let reference = dir.with_extension("ref");
+    check_against(&e, &dir, &reference, &r, "the line read, then gone on");
+    assert_eq!(field(&r, "dormant"), "false", "{r}");
+    assert_ne!(field(&r, "converged_at"), "null", "{r}");
+}
+
 /// INFDESC-883: pdfTeX leaks memory, and the convergence test must not
 /// fail on it. A link broken across lines leaves about 64 words of `mem`
 /// allocated that nothing points at again (pdflatex's `\tracingstats=2`:
