@@ -2019,22 +2019,32 @@ fn typing_on_to_the_next_page_keeps_the_near_restart() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// Typing that moves every later line of a chapter, each run restarted at
-/// the chapter's start: no run converges soon after the page typed on. One
-/// tries to; the runs after it stop at that page for the next key.
+/// Typing that moves every later line of a chapter: no run converges soon
+/// after the page typed on. Restarted at the chapter's start, one tries to;
+/// the runs after it, and those restarted beside the edit, stop at that page
+/// for the next key.
 #[test]
 fn a_run_that_cannot_converge_stops_at_the_page_typed_on() {
     if find_texlive_bin().is_none() {
         common::no_texlive();
         return;
     }
-    let base = common::fresh_dir("flashtex-host-vain");
+    // (off: every edit restarts where LaTeX took the chapter's length)
+    type_paragraphs("off");
+    type_paragraphs("on");
+}
+
+fn type_paragraphs(revalidate: &str) {
+    let base = common::fresh_dir(&format!("flashtex-host-vain-{revalidate}"));
     let _ = std::fs::remove_dir_all(&base);
     let (proj, out) = (base.join("proj"), base.join("out"));
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(&out).unwrap();
     write_book(&proj, 3);
-    let host = start_host_env("va", &[("FLASHTEX_REVALIDATE", "off")]);
+    let host = start_host_env(
+        &format!("va{revalidate}"),
+        &[("FLASHTEX_REVALIDATE", revalidate)],
+    );
     let mut c = Client::connect(&host.1).unwrap();
     let mut view = View::default();
     for id in 1..=3 {
@@ -2064,9 +2074,10 @@ fn a_run_that_cannot_converge_stops_at_the_page_typed_on() {
         r
     };
     const KEYS: i64 = 8;
-    // (each key goes out once the compile of the one before has started: the
-    // pages each sent, the one typed on and those after it)
-    let mut sent = vec![(0, 0); KEYS as usize];
+    // (each key goes out once the compile of the one before has started: how
+    // often each compile sent the page typed on, and how many pages after it
+    // it typeset)
+    let mut runs = vec![(0, 0); KEYS as usize];
     let (mut next, mut cur) = (1, 0);
     c.compile(&request(0)).unwrap();
     loop {
@@ -2078,17 +2089,21 @@ fn a_run_that_cannot_converge_stops_at_the_page_typed_on() {
                     next += 1;
                 }
             }
-            Event::Page(p) if p.index == page => sent[cur].0 += 1,
-            Event::Page(p) if p.index > page => sent[cur].1 += 1,
+            Event::Page(p) if p.index == page => runs[cur].0 += 1,
             Event::Done(d) if d.int_field("id") == Some(10 + KEYS - 1) => break,
+            Event::Done(d) => {
+                let field = |k| d.int_field(k).unwrap_or(0);
+                let last = field("restart_page") + field("typeset_pages");
+                runs[cur].1 = last - (page as i64 + 1);
+            }
             Event::Error(e) => panic!("host error: {e}"),
             _ => {}
         }
     }
-    let stopped = &sent[2..KEYS as usize - 1];
+    let stopped = &runs[2..KEYS as usize - 1];
     assert!(
         stopped.iter().all(|&(on, after)| on == 1 && after <= 1),
-        "each compile's pages, the one typed on and later ones: {sent:?}"
+        "revalidation {revalidate}: (times the page typed on was sent, pages typeset after it): {runs:?}"
     );
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
