@@ -56,7 +56,7 @@ struct ContentView: View {
         .inspector(isPresented: $model.captureInboxVisible) { // Captures (CaptureInbox.swift): View > Captures, ⌘⇧I
             CaptureInboxPanel(inbox: model.captureInbox).inspectorColumnWidth(min: DS.Layout.inspectorMinWidth, ideal: DS.Layout.inspectorIdealWidth, max: DS.Layout.inspectorMaxWidth)
         }
-        .sheet(isPresented: $model.commandPaletteShown) { CommandPalette().environment(model) }
+        .modifier(CommandPalettePresenter()) // PalettePanel.swift
         .alert("The mode was not changed", isPresented: Binding(get: { model.modeSwitchFailure != nil }, set: { if !$0 { model.modeSwitchFailure = nil } })) {
             Button("OK", role: .cancel) { model.modeSwitchFailure = nil }
         } message: { Text(model.modeSwitchFailure ?? "") } // ProjectMode.swift: a refused mode switch
@@ -237,6 +237,7 @@ struct EditorPane: View {
                 texpandProject: { model.texpandProject }, // TeXpand's root file, packages and texpand.toml (ShellModel+TeXpand.swift)
                 language: model.editorLanguage, // BibTeX colouring for a declared bibliography (SyntaxHighlighter.swift)
                 mathPreviewV3: { span in model.engineV3Enabled ? model.engineV3.mathPreviewImage(span: span) : nil }, // EngineV3MathHover.swift
+                file: model.activePath, // what VoiceOver calls the editor
                 onExCommand: { command in // Vim `:` commands (VimMode.swift) mapped to the shell's own actions
                     switch command {
                     case .write: model.saveTexInteractive(); return nil

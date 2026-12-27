@@ -3757,6 +3757,8 @@ final class CompletingTextView: NSTextView {
     lazy var scheduler = CompletionScheduler() // lazy: see `recentlyUsed`
     private(set) var session: CompletionSession?
     var isCompletionActive: Bool { session != nil }
+    /// Called when the list opens or closes, not while typing narrows it.
+    var completionActiveChanged: () -> Void = {}
 
     enum CloseReason: Equatable { case accepted, escape, caretMoved, textChanged, noCandidates, resignedFirstResponder }
     private(set) var lastCloseReason: CloseReason?
@@ -4046,8 +4048,10 @@ final class CompletingTextView: NSTextView {
         if let current = session?.selected, let i = outcome.items.firstIndex(where: { $0.label == current.label }) {
             selected = i // the same item stays chosen while typing narrows the list
         }
+        let opens = session == nil
         session = CompletionSession(items: outcome.items, range: outcome.range, selectedIndex: selected,
                                     generation: outcome.generation, metadataRevision: metadataRevision)
+        if opens { completionActiveChanged() }
         showPopup()
     }
 
@@ -4065,6 +4069,7 @@ final class CompletingTextView: NSTextView {
         if reason == .escape { suppressAutomaticCompletionForCurrentToken() } else { cancelAutomaticCompletion() }
         guard session != nil else { return }
         session = nil
+        completionActiveChanged()
         popup.hide()
         if isSignatureHelpVisible, signaturePanel.isBeyondList {
             // Back beside the line. Later, because this can run inside a text

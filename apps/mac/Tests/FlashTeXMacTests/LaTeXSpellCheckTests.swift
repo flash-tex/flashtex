@@ -54,6 +54,18 @@ final class LaTeXSpellCheckTests: XCTestCase {
         XCTAssertEqual(words(s), ["See", "and", "the", "site", "Title"])
     }
 
+    func testFontAndFileNamesAreSkipped() {
+        let s = #"""
+        \setmainfont{TeXGyreTermes}[Path=fonts/, Extension=.otf]
+        \setCJKmainfont[BoldFont=FandolSong-Bold]{FandolSong-Regular}
+        \newfontfamily\heading[Scale=0.9]{Lato-Boldd.ttf} \newfontface{\tinyy}{Garamondd}
+        \font\bigg=cmrr10 at the \fontspec{Baskervillee} start
+        \lstinputlisting[language=C]{srcc/mainn.c} \inputminted{pythonn}{plott.py} \subfile{chapterss/onee}
+        \heading Words
+        """#
+        XCTAssertEqual(words(s), ["at", "the", "start", "Words"])
+    }
+
     func testAccentedWordsAreSkippedWhole() {
         XCTAssertEqual(words(#"na\"ive caf\'e and Erd\H{o}s wrote"#), ["and", "wrote"])
     }

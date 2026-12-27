@@ -52,7 +52,7 @@ final class EngineV3CaretBench: XCTestCase {
         hosting.frame = NSRect(x: 300, y: 0, width: 700, height: 900)
         let tv = NSTextView(usingTextLayoutManager: false) // TextKit 1, as the editor
         tv.frame = NSRect(x: 0, y: 0, width: 300, height: 900)
-        tv.setAccessibilityLabel("LaTeX source")
+        tv.identifier = SourceEditorView.editorIdentifier
         tv.string = doc
         container.addSubview(tv)
         container.addSubview(hosting)
