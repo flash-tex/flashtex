@@ -13050,7 +13050,7 @@ fn the_second_pass_converges_again_beside_the_project() {
         auxshift_doc(edit, AuxLater::Label, key)
             .replace("\\begin{document}", "\\pdftrailerid{}\n\\begin{document}")
     };
-    let root = e.dir.join("again-beside");
+    let root = e.dir.join("aux-beside");
     let _ = std::fs::remove_dir_all(&root);
     let dir = root.join("src");
     for d in [&dir, &root.join("out")] {
