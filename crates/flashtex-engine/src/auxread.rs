@@ -102,9 +102,12 @@ impl Host {
     /// The flagged slots.
     pub fn slots(&self) -> impl Iterator<Item = i32> + '_ {
         self.bits.iter().enumerate().flat_map(|(i, &w)| {
-            (0..64)
-                .filter(move |b| w & (1u64 << b) != 0)
-                .map(move |b| (i * 64 + b) as i32)
+            // (nearly every word is 0: a comparison lists these each time)
+            std::iter::successors((w != 0).then_some(w), |w| {
+                let rest = w & (w - 1);
+                (rest != 0).then_some(rest)
+            })
+            .map(move |w| (i * 64) as i32 + w.trailing_zeros() as i32)
         })
     }
     /// Any name is flagged.
@@ -290,6 +293,20 @@ fn members(gen: u64) -> Vec<(Name, u64, i32)> {
     })
 }
 
+/// Call `f` with each slot of set `gen`.
+fn each_slot(gen: u64, mut f: impl FnMut(i32)) {
+    SETS.with(|s| {
+        let s = s.borrow();
+        let mut g = gen;
+        while let Some(set) = s.get(&g).filter(|_| g != 0) {
+            for (_, _, p) in &set.add {
+                f(*p);
+            }
+            g = set.parent;
+        }
+    })
+}
+
 /// The keys of set `gen`, sorted.
 fn keys(gen: u64) -> Arc<Vec<u64>> {
     if let Some(k) = KEYS.with(|c| c.borrow().get(&gen).cloned()) {
@@ -369,9 +386,8 @@ pub fn restore(g: &mut Globals, gen: u64) {
         g.host.ax.begin();
     } else {
         g.host.ax.clear();
-        for (_, _, p) in members(gen) {
-            g.host.ax.set(p);
-        }
+        let ax = &mut g.host.ax;
+        each_slot(gen, |p| ax.set(p));
         g.host.ax.set = gen;
     }
     ST.with(|s| {

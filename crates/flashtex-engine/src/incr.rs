@@ -1608,25 +1608,22 @@ impl Obs {
         self.reg_jump = None;
         self.aux_jump = None;
         if aux_shift_enabled() && g.host.ax.has_any() {
+            let lines = [&o.lines, &new.lines];
+            let mut marked: Vec<i32> = lines
+                .iter()
+                .flat_map(|l| l.taints.iter().map(|t| t.head))
+                .chain(
+                    lines
+                        .iter()
+                        .flat_map(|l| l.regs.taints.iter().map(|t| t.head)),
+                )
+                .collect();
+            marked.sort_unstable();
             AUX_REQ.with(|c| {
                 *c.borrow_mut() = Some(AuxReq {
                     old: Some(old),
                     held,
-                    marked: o
-                        .lines
-                        .taints
-                        .iter()
-                        .chain(new.lines.taints.iter())
-                        .map(|t| t.head)
-                        .chain(
-                            o.lines
-                                .regs
-                                .taints
-                                .iter()
-                                .chain(new.lines.regs.taints.iter())
-                                .map(|t| t.head),
-                        )
-                        .collect(),
+                    marked: marked.into(),
                     patch: Default::default(),
                     compared: false,
                 })
@@ -2729,7 +2726,7 @@ struct AuxReq {
     held: Option<std::sync::Arc<crate::readset::Patch>>,
     /// The heads of the lists either state marks (line-number taints,
     /// REG-SHIFT's): never left out.
-    marked: std::collections::HashSet<i32>,
+    marked: std::rc::Rc<[i32]>,
     patch: crate::readset::Patch,
     /// `aux_exempt` ran (and `patch` is its answer).
     compared: bool,
@@ -2789,16 +2786,17 @@ fn aux_exempt(
     g: &Globals,
     d: &crate::arena::ChunkDiff,
     words: &[crate::statediff::WordDiff],
-    marked: &std::collections::HashSet<i32>,
+    marked: &[i32],
     old_id: Option<CheckpointId>,
     held: Option<&crate::readset::Patch>,
 ) -> Result<(Vec<i32>, crate::readset::Patch), String> {
     use crate::readset::Meaning;
-    let differ: std::collections::HashSet<i32> = words
+    let mut differ: Vec<i32> = words
         .iter()
         .filter(|w| w.region == "eqtb" && w.scalar.is_none())
         .map(|w| w.index as i32 + 1)
         .collect();
+    differ.sort_unstable();
     let mut slots = vec![];
     let mut patch = crate::readset::Patch::default();
     // (no entry differs, but a body may where it sits: the new pass read the
@@ -2861,13 +2859,13 @@ fn aux_exempt(
             .get(q as usize / 64)
             .is_some_and(|w| w >> (q % 64) & 1 != 0)
     };
-    let mut differ: Vec<i32> = differ.into_iter().collect();
     if !mem_differ.is_empty() {
+        let entries = differ.len();
         for p in g.host.ax.slots() {
-            let w = new.eqtb(p);
-            if differ.contains(&p) || w != old.eqtb(p) {
+            if differ[..entries].binary_search(&p).is_ok() {
                 continue;
             }
+            let w = new.eqtb(p);
             if !(CALL_TY..=LONG_OUTER_CALL_TY).contains(&((w >> 48) as i32 & 0xFFFF)) {
                 continue;
             }
@@ -2923,8 +2921,8 @@ fn aux_exempt(
         let heads = (old.eqtb(p) as u32 as i32, new.eqtb(p) as u32 as i32);
         let name = new.name(p).filter(|n| old.name(p).as_ref() == Some(n));
         let can = !saved.contains(&p)
-            && !marked.contains(&heads.0)
-            && !marked.contains(&heads.1)
+            && marked.binary_search(&heads.0).is_err()
+            && marked.binary_search(&heads.1).is_err()
             && ty(&live).is_some()
             && ty(&stored) == ty(&live)
             && ty(&seen) == ty(&live);
