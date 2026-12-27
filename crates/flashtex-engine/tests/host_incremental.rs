@@ -14581,6 +14581,60 @@ fn a_table_put_back_prints_its_box_reports_again() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A picture a macro draws and that writes to the log is put back only at
+/// the same place of the log's line (§32): after a `\message` its text begins
+/// a line of its own, at a line's start it does not.
+#[test]
+fn a_macros_picture_put_back_writes_to_the_log_as_drawn() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-macrolog");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let text = "\\documentclass{article}\n\
+                \\newenvironment{pic}{\\setbox0\\hbox\\bgroup}{\\egroup\\leavevmode\\box0 }\n\
+                \\newcommand\\shape{\\begin{pic}\\immediate\\write-1{drawn}x\\end{pic}}\n\
+                \\begin{document}\nTyped here.\n\nBefore \\shape\\ and after.\n\\end{document}\n";
+    std::fs::write(proj.join(main), text).unwrap();
+    let env = [
+        ("FLASHTEX_BOXMEMO_NAMES", "none"),
+        ("FLASHTEX_BOXMEMO_SPANS", "pic"),
+    ];
+    let host = start_host_env("macrolog", &env);
+    let scratch = start_host("macrologs");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    // (the log from the text's start to the page)
+    let log = |dir: &Path| {
+        let t = String::from_utf8_lossy(&std::fs::read(dir.join("main.log")).unwrap()).into_owned();
+        let at = t.rfind("\ndrawn").unwrap();
+        t[t[..at].rfind('\n').unwrap()..t.rfind("[1").unwrap()].to_string()
+    };
+    let mut hits = 0;
+    for (key, insert) in ["q", "q", "\\message{m}", "q"].into_iter().enumerate() {
+        let mut r = req(key as i64 + 2, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: main.into(),
+            offset: text.find("yped").unwrap() as u64,
+            delete: 0,
+            insert: insert.into(),
+        }];
+        hits = boxmemo_hits(&compile(&mut c, &mut view, &r).done);
+        let what = format!("key {key}");
+        let (p2, o2) = snapshot(&base, &proj, &out, &what);
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+        assert_eq!(log(&out), log(&o2), "{what}: the log");
+    }
+    assert!(hits > 0, "the picture was drawn again at every key");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// How many calls BOX-MEMO has replayed (`DONE.stages.boxmemo`).
 fn boxmemo_hits(done: &Json) -> i64 {
     done.get("stages")
