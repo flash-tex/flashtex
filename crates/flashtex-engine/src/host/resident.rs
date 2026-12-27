@@ -221,7 +221,7 @@ struct Target {
     /// The compile's first pass is provisional (`incr::Session::
     /// set_on_provisional`, DESIGN.md §5.4): the pages it re-typesets are
     /// sent stale, from its first one on, until a later pass sends them
-    /// again (and at the end, if no later pass ran).
+    /// again (and at the end, if one is due and did not run).
     provisional: bool,
     /// The first page an edit left to a later pass is on (`incr::
     /// OnProvisional`): the pages from there on lack it, and are stale.
@@ -1805,6 +1805,8 @@ impl Engine {
                         // the rest's passes may have stopped for the tools
                         rep.passes = r2.passes;
                         rep.deferred = r2.deferred;
+                        // (and the first one's pages may stand after all)
+                        rep.provisional = r2.provisional;
                         rep.s1_fill_converged = r2.s1_fill_converged;
                         let n = rep.s1_ms.len();
                         rep.s1_ms.extend(r2.s1_ms.iter().skip(n).copied());
@@ -1846,9 +1848,10 @@ impl Engine {
                 live.pages.truncate(count);
                 live.catch_up(&mut t, count as u32);
                 // A provisional first pass's pages are replaced by the
-                // passes after it; with none (the tools are due first),
-                // they stay stale for the tools' follow-up compile.
-                if rep.passes > 1 {
+                // passes after it. With none after it they are current if
+                // none was due, and else stay stale (the tools are due
+                // first) for the tools' follow-up compile.
+                if rep.passes > 1 || !rep.provisional {
                     t.provisional = false;
                 }
                 let mut extra = vec![

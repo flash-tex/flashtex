@@ -7020,7 +7020,9 @@ impl Session {
         };
         let page = self.ck_pages.get(&id).copied();
         let far = page.is_some_and(|p| p >= at + FAR_PAGES)
-            && theirs.iter().all(|p| unread_after(j, &rec, p));
+            && theirs
+                .iter()
+                .all(|p| system::out_key(p) == path || unread_after(j, &rec, p));
         if self.opts.debug {
             eprintln!(
                 "[incr] the stopped run is at page {at}, the edit after page {page:?}: {}",
@@ -7457,9 +7459,9 @@ impl Session {
             };
             self.reemit_pages = self.reemit_pages.max(o.pages_so_far());
         }
-        self.reemit_from = obs
-            .filter(|o| !o.new_pages.is_empty())
-            .and_then(|o| o.keep_r);
+        // (a run that shipped none but was to ship an earlier one's again
+        // leaves them owed)
+        self.reemit_from = obs.filter(|_| self.reemit_pages > 0).and_then(|o| o.keep_r);
         // (the old run's output tails are put back cheaply: a tail the
         // restore kept in its file gets back only the bytes the abandoned
         // run wrote over, `system::put_back_kept`; #1608's deferral of the
@@ -7951,11 +7953,18 @@ impl Session {
     }
 
     /// A compile whose runs ended (none paused) has shipped again what
-    /// abandoned runs had shipped (`reemit_pages`, #2808).
+    /// abandoned runs had shipped (`reemit_pages`, #2808), unless its last
+    /// run left that to one that did not come (`owes_pages`).
     fn reshipped_if_done(&mut self) {
-        if self.paused.is_none() {
+        if self.paused.is_none() && !self.owes_pages() {
             self.reemit_pages = 0;
         }
+    }
+
+    /// A display may hold an abandoned run's version of some pages, and no
+    /// run has started that ships them again.
+    fn owes_pages(&self) -> bool {
+        self.reemit_from.or(self.reemit_later).is_some() && self.reemit_pages > 0
     }
 
     /// After a compile's runs ended (`rep`): a run that replayed calls and
@@ -8086,10 +8095,20 @@ impl Session {
                 rep.fatal = true;
                 break;
             }
-            let Some(lookup_or_key) = (if held { Some(true) } else { self.dirty() }) else {
+            let dirty = if held { Some(true) } else { self.dirty() };
+            // Nothing the run read has changed, but a provisional first pass
+            // left an abandoned run's pages to the pass after it: this one
+            // ships them again, and converges behind them.
+            let mut reship = dirty.is_none() && self.owes_pages();
+            if dirty.is_none() && !reship {
+                // A provisional first pass wrote back what it read (a change
+                // undone after a stopped run had written its own `.aux`): it
+                // was the last pass, and its pages are the document's.
+                rep.provisional &= rep.passes > 1;
                 break;
-            };
+            }
             if !held
+                && !reship
                 && self
                     .defer
                     .as_ref()
@@ -8098,16 +8117,21 @@ impl Session {
                 rep.deferred = true;
                 break;
             }
-            if !lookup_or_key {
+            if dirty == Some(false) {
                 if seen.is_empty() {
                     seen.push(self.read_state());
                 }
                 let now = self.disk_state();
                 if seen.contains(&now) {
-                    rep.oscillation = true;
-                    break;
+                    reship = self.owes_pages();
+                    if !reship {
+                        rep.provisional &= rep.passes > 1;
+                        rep.oscillation = true;
+                        break;
+                    }
                 }
             }
+            max += usize::from(reship);
             // (this pass reads what the one before wrote: `base_redo` was
             // that one's)
             self.keep_compile_base();
@@ -8644,15 +8668,20 @@ impl Session {
         }
         // pages an abandoned run shipped are to be shipped again (from a
         // retained restart point of this engine at or after S₀, which has a
-        // page count)
-        let reemit = self.reemit_from.take().filter(|e| {
-            self.ck_pages.contains_key(e)
-                && self.g.as_ref().is_some_and(|g| {
-                    let ids = g.checkpoints();
-                    let pos = |id: CheckpointId| ids.iter().position(|&i| i == id);
-                    pos(*e).is_some() && pos(*e) >= pos(s0_id)
-                })
-        });
+        // page count; where that one is no longer kept, or comes after an
+        // owed page, from the last one that does not)
+        let from = self.reemit_from.take();
+        let ids = self.g.as_ref().map(|g| g.checkpoints()).unwrap_or_default();
+        let ids = &ids[ids.iter().position(|&i| i == s0_id).unwrap_or(ids.len())..];
+        let owes = self.reemit_pages > 0;
+        let early = |id: &CheckpointId| {
+            let n = self.ck_pages.get(id);
+            n.is_some_and(|&n| !owes || n <= self.reemit_after)
+        };
+        let reemit = from
+            .filter(|e| ids.contains(e) && early(e))
+            .or_else(|| ids.iter().rev().copied().find(|id| owes && early(id)))
+            .or(owes.then_some(s0_id));
         if self.pass == 1 && self.pass_user && pre_r.is_none() && !forced && bad_lookup.is_none() {
             self.hold_back(&mut edits, &mut changed, reemit)?;
             if self.held_back {
@@ -8725,8 +8754,9 @@ impl Session {
         // re-send point (an abandoned background pass's, from near the
         // start) to the passes after it, which re-typeset from there anyway
         // (`reemit_later`); with nothing else changed it restarts there.
-        let defer_reemit =
-            self.provisional && !(edits.is_empty() && changed.is_empty() && bad_lookup.is_none());
+        let defer_reemit = self.provisional
+            && self.pass == 1
+            && !(edits.is_empty() && changed.is_empty() && bad_lookup.is_none());
         if let Some(e) = reemit {
             let g = self.g.as_mut().unwrap();
             let ids = g.checkpoints();
@@ -10634,6 +10664,7 @@ impl Session {
         self.seen_memo = SeenMemo::default();
         self.defpatch.clear();
         self.reemit_from = None;
+        self.reemit_later = None;
         crate::pdftex::reset_state();
         crate::pdftex::utils::arm_pinned_seed();
         // (a new run: a new `.fls`, #2291)
