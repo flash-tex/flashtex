@@ -477,7 +477,7 @@ final class PackageEditingTests: XCTestCase {
         XCTAssertFalse(hint.hasFix)
         XCTAssertEqual(hint.identity.source.path, "main.tex", "its own identity: never the package buffer's mark")
         XCTAssertNotEqual(hint.id, sty.marks[0].id)
-        XCTAssertFalse(EditorDiagnostics.isGap(hint.message), "a red or orange dot in the gutter, not a grey tick")
+        XCTAssertFalse(hint.isGap, "a red or orange dot in the gutter, not a grey tick")
         // Rebased like a primary mark: an edit above shifts it, an edit inside drops it.
         let shifted = "% note\n" + Self.mainLoading
         let after = EditorDiagnostics.report(for: result, resultID: "r", path: "main.tex", compiledText: Self.mainLoading, currentText: shifted)

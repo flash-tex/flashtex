@@ -238,10 +238,10 @@ final class EditorRotorTests: XCTestCase {
 
     /// A mark over `text` with a synthetic identity (the rotor uses range, severity, message and recovery).
     private func mark(_ range: NSRange, _ severity: RuntimeV1.Severity, _ message: String, recovery: String? = nil,
-                      index: Int = 0) -> EditorDiagnostics.Mark {
+                      index: Int = 0, code: String? = nil) -> EditorDiagnostics.Mark {
         EditorDiagnostics.Mark(identity: .init(resultID: "r", index: index,
                                                source: .init(path: "main.tex", startByte: range.location, endByte: NSMaxRange(range))),
-                               nsRange: range, severity: severity, message: message, recovery: recovery, resultStatus: .recovered)
+                               nsRange: range, severity: severity, message: message, recovery: recovery, resultStatus: .recovered, code: code)
     }
 
     func testDiagnosticsRotorFollowsTheOwnersMarksWithoutAnEdit() throws {
@@ -266,7 +266,7 @@ final class EditorRotorTests: XCTestCase {
         var marks = [
             mark(equation, .error, "Undefined control sequence \\foo", recovery: "ignored", index: 2),
             mark(prose, .warning, "Overfull line", index: 0),
-            mark(item, .error, "\\mathbb is not supported in math mode", index: 1),
+            mark(item, .error, "\\mathbb is not supported in math mode", index: 1, code: "unsupported_feature"),
         ]
         tv.diagnosticMarks = { marks }
         let first = try XCTUnwrap(search.rotor(rotor, resultFor: params(current: nil, forward: true)))

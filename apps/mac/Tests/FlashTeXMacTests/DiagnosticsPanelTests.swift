@@ -24,15 +24,15 @@ final class DiagnosticsPanelTests: XCTestCase {
     func diagnostics() -> [RuntimeV1.Diagnostic] {
         let message = "\\in is not supported in math mode"
         func at(_ s: Int, _ e: Int, _ m: String = message, _ sev: RuntimeV1.Severity = .error) -> RuntimeV1.Diagnostic {
-            .init(severity: sev, message: m, source: .init(path: "main.tex", startByte: s, endByte: e), recovery: "rendered as text")
+            .init(severity: sev, message: m, source: .init(path: "main.tex", startByte: s, endByte: e), recovery: "rendered as text",
+                  code: m == message ? "unsupported_feature" : nil)
         }
         return [at(29, 32), at(9, 12), at(39, 49, "\\mathbb is not supported", .warning), at(55, 58),
                 .init(severity: .warning, message: "Overfull line", source: nil, recovery: nil)]
     }
 
     /// Source order: main.tex gap, main.tex warning, main.tex typo, chapter.tex
-    /// typo, chapter.tex gap, chapter.tex warning. Codes so `isGap` does not
-    /// depend on message phrasing.
+    /// typo, chapter.tex gap, chapter.tex warning. The codes say which are gaps (`isGap`).
     func mixedBucketDiagnostics() -> [RuntimeV1.Diagnostic] {
         [
             .init(severity: .error, message: "packages tikz are recognised but not implemented",
@@ -60,41 +60,23 @@ final class DiagnosticsPanelTests: XCTestCase {
 
     // MARK: gap category
 
-    /// The compiler's not-implemented / not-supported messages are gaps, not
-    /// errors or warnings, whatever severity they carry (daniel-fable-ui-qa #1).
-    func testNotImplementedDiagnosticsCountAsGapsNotErrors() {
-        let mk = { (s: RuntimeV1.Severity, m: String) in RuntimeV1.Diagnostic(severity: s, message: m, source: nil, recovery: nil) }
-        let diags = [
-            mk(.warning, "packages fontenc are recognised but not implemented"),
-            mk(.error, "\\setlength is not supported by this compiler version; unrestricted TeX math mode is not implemented"),
-            mk(.error, "\\mathbb is not supported in math mode"),
-            mk(.error, "environment 'tikzpicture' is not implemented; its body is typeset as plain text"),
-            mk(.error, "\\includegraphics is unsupported; image loading is not implemented"),
-            mk(.error, "\\setlength is not supported in the document preamble"),
-            mk(.error, "missing } inserted"),
-            mk(.warning, "Overfull line"),
-        ]
-        let c = EditorDiagnostics.counts(diags)
-        XCTAssertEqual(c.errors, 1)
+    /// Who sent a message decides whether it is a gap, never its words: only
+    /// FlashTeX's own `unsupported_feature` is one. A package that calls
+    /// something unsupported reports an error in the document.
+    func testAPackagesOwnUnsupportedErrorIsAnErrorNotAGap() {
+        func diag(_ severity: RuntimeV1.Severity, _ message: String, _ code: String?) -> RuntimeV1.Diagnostic {
+            .init(severity: severity, message: message, source: nil, recovery: nil, code: code)
+        }
+        let c = EditorDiagnostics.counts([
+            diag(.error, "pgfplots: Sorry, sample dim=3 is unsupported", "package/pgfplots/sorry-sample-dim-is-unsupported"),
+            diag(.error, "\\foo is not implemented", "tex/errmessage"),
+            diag(.warning, "bibtex: the entry type is not implemented", "engine-v3"),
+            diag(.error, "packages tikz are recognised but not implemented", "unsupported_feature"),
+        ])
+        XCTAssertEqual(c.errors, 2)
         XCTAssertEqual(c.warnings, 1)
-        XCTAssertEqual(c.gaps, 6)
-        XCTAssertFalse(EditorDiagnostics.isGap("missing } inserted"))
+        XCTAssertEqual(c.gaps, 1)
         XCTAssertEqual(EditorDiagnostics.counts([]).gaps, 0)
-        // `code` wins over message wording; unknown codes keep the phrase fallback.
-        let byCode: [RuntimeV1.Diagnostic] = [
-            .init(severity: .error, message: "custom wording with no gap phrase", source: nil, recovery: nil,
-                  code: "unsupported_feature"),
-            .init(severity: .error, message: "\\foo is not implemented", source: nil, recovery: nil,
-                  code: "unknown_command"),
-            .init(severity: .error, message: "still a gap phrase: not implemented", source: nil, recovery: nil,
-                  code: "made_up_code"),
-        ]
-        XCTAssertTrue(EditorDiagnostics.isGap(byCode[0]))
-        XCTAssertFalse(EditorDiagnostics.isGap(byCode[1]), "unknown_command is an author error even if the message mentions unimplemented")
-        XCTAssertTrue(EditorDiagnostics.isGap(byCode[2]), "unknown codes fall back to message phrases")
-        let coded = EditorDiagnostics.counts(byCode)
-        XCTAssertEqual(coded.gaps, 2)
-        XCTAssertEqual(coded.errors, 1)
     }
 
     func testGroupsByCodeWhenPresentAndFallsBackToMessage() {

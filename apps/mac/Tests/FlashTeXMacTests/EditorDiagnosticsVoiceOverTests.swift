@@ -25,7 +25,7 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
             .init(severity: .error, message: "Undefined control sequence \\foo",
                   source: .init(path: "main.tex", startByte: 9, endByte: 13), recovery: "ignored"),
             .init(severity: .warning, message: "\\mathbb is not supported in math mode",
-                  source: .init(path: "main.tex", startByte: 30, endByte: 37), recovery: nil),
+                  source: .init(path: "main.tex", startByte: 30, endByte: 37), recovery: nil, code: "unsupported_feature"),
             .init(severity: .warning, message: "Overfull line", source: nil, recovery: nil),
         ]
     }
@@ -70,7 +70,7 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
     /// The mark carries the diagnostic's `code`, and the editor classifies a
     /// gap by the panel's rule: `unsupported_feature` is "Not supported"
     /// whatever the wording, `unknown_command` is an error even when the
-    /// message mentions "not implemented", and no code falls back to the phrases.
+    /// message mentions "not implemented", and so is a message with no code.
     func testGapClassificationFollowsTheCodeLikeThePanel() throws {
         let text = "\\foo \\bar \\baz\n"
         let diags: [RuntimeV1.Diagnostic] = [
@@ -87,9 +87,9 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
         m.setEngineV3CompiledDocuments(["main.tex": text])
         let marks = m.editorMarks.sorted { $0.nsRange.location < $1.nsRange.location }
         XCTAssertEqual(marks.map(\.code), ["unsupported_feature", "unknown_command", nil])
-        XCTAssertEqual(marks.map(\.isGap), [true, false, true])
+        XCTAssertEqual(marks.map(\.isGap), [true, false, false])
         XCTAssertEqual(marks.map { EditorDiagnostics.isGap(diags[$0.diagnosticIndex]) }, marks.map(\.isGap), "the panel's verdicts, exactly")
-        XCTAssertEqual(marks.map(EditorCaretDiagnostics.spokenSeverity), ["Not supported", "Error", "Not supported"])
+        XCTAssertEqual(marks.map(EditorCaretDiagnostics.spokenSeverity), ["Not supported", "Error", "Warning"])
         XCTAssertEqual(EditorCaretDiagnostics.announcementSuffix([marks[0]]), "; Not supported: custom wording with no gap phrase")
         XCTAssertEqual(EditorCaretDiagnostics.announcementSuffix([marks[1]]), "; Error: \\bar is not implemented")
         // The rotor label uses the same word.
@@ -99,7 +99,7 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
         XCTAssertEqual(model.rotorItems(.diagnostics).map(\.label),
                        ["Not supported at line 1: custom wording with no gap phrase",
                         "Error at line 1: \\bar is not implemented",
-                        "Not supported at line 1: \\baz is not implemented"])
+                        "Warning at line 1: \\baz is not implemented"])
     }
 
     // MARK: hosted editor

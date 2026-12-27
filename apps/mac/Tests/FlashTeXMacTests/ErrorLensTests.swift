@@ -30,7 +30,7 @@ final class ErrorLensTests: XCTestCase {
             SourceEditorViewTests.mark(NSRange(location: 2, length: 1), .error, "Missing }"),
             SourceEditorViewTests.mark(NSRange(location: 0, length: 1), .error, String(repeating: "x", count: 120)),
             SourceEditorViewTests.mark(NSRange(location: 4, length: 1), .warning, "meh"),
-            SourceEditorViewTests.mark(NSRange(location: 6, length: 1), .error, "tables are not implemented"),
+            SourceEditorViewTests.mark(NSRange(location: 6, length: 1), .error, "tables are not implemented", code: "unsupported_feature"),
         ]
         let errors = ErrorLens.lines(for: marks, warnings: false, lineOf: { h.line(at: $0) })
         XCTAssertEqual(errors.map(\.line), [0, 1])
