@@ -883,6 +883,39 @@ final class ProjectReplaceUndoTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(one), encoding: .utf8), wanted)
     }
 
+    /// A move that changes several places in one chapter, on screen or not:
+    /// after Undo and after Redo there is a caret and no selection, and a
+    /// letter typed then is only added.
+    func testUndoAndRedoOfAMoveWithSeveralPlacesLeaveOnlyACaret() async throws {
+        try write("s1.tex", "Shared.\n")
+        let body = (0 ..< 30).map { $0 % 10 == 3 ? "\\input{s1}" : "Line \($0)." }.joined(separator: "\n") + "\n"
+        for c in ["c1.tex", "c2.tex"] { try write(c, "\\chapter{\(c)}\n" + body) }
+        try write("main.tex", "\\documentclass{book}\n\\begin{document}\n\\include{c1}\n\\include{c2}\n\\end{document}\n")
+        let (model, tv) = try await open()
+        try await show("c2.tex", model, tv)
+        try await show("c1.tex", model, tv)
+        _ = await model.project.moveDocument("s1.tex", intoFolder: "moved")
+        try await turn()
+        for c in ["c1.tex", "c2.tex"] { // on screen for the move, and hidden
+            try await show(c, model, tv)
+            let old = "\\chapter{\(c)}\n" + body, new = old.replacingOccurrences(of: "{s1}", with: "{moved/s1}")
+            XCTAssertEqual(tv.string, new, c)
+            let line = (new as NSString).range(of: "Line 15.").location // between the second place and the third
+            tv.setSelectedRange(NSRange(location: line, length: 0))
+            tv.undoManager?.undo()
+            try await turn()
+            XCTAssertEqual(tv.string, old, c)
+            XCTAssertEqual(tv.selectedRange(), NSRange(location: (old as NSString).range(of: "Line 15.").location, length: 0), "\(c): undo")
+            tv.undoManager?.redo()
+            try await turn()
+            XCTAssertEqual(tv.string, new, c)
+            XCTAssertEqual(tv.selectedRange(), NSRange(location: line, length: 0), "\(c): redo")
+            tv.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+            try await turn()
+            XCTAssertEqual(text(c, model), new.replacingOccurrences(of: "Line 15.", with: "xLine 15."), c)
+        }
+    }
+
     /// An accent or a Japanese word is half typed in a chapter that has to
     /// change: nothing is renamed, on disk either, and the message says why.
     func testARenameDuringACompositionChangesNothing() async throws {
