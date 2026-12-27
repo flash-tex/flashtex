@@ -9500,6 +9500,78 @@ fn a_comparison_after_the_run_finds_a_size_that_shows_after_all() {
     assert!(failed > 0, "no comparison after a run failed");
 }
 
+/// READ-REVALIDATE's comparison after the run and AUX-SHIFT: a page added
+/// after the window keeps its checkpoints, and the second pass puts the new
+/// page count into their states. The comparison refuses such a state, so
+/// the next key in the window must not go on before it: it would typeset
+/// the pages from the window on twice. Every compile equals scratch runs.
+#[test]
+fn a_key_in_a_held_window_after_a_catch_up_compares_first() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let chapter = |c: usize, typed: usize, added: bool| -> String {
+        let mut s = format!("\\chapter{{Chapter {c}}}\n");
+        for i in 0..40 {
+            s.push_str(&format!(
+                "Chapter {c} paragraph {i} with{} the word theta, and enough text to fill a few \
+                 lines of the page so that the chapter ships several pages; math $a^{i}+b$ and \
+                 more words to make it long enough.\n\n",
+                "x".repeat(if i == 30 { typed } else { 0 })
+            ));
+            if added && i == 20 {
+                s.push_str("\\newpage\\null\\newpage\n");
+            }
+        }
+        s
+    };
+    let dir = e.dir.join("revalidate-catch-up");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // (`ch3.tex` as in `a_comparison_after_the_run_finds_a_size_that_shows_after_all`)
+    let doc = "\\documentclass[openany]{book}\n\\begin{document}\n\\input{ch1}\n\\input{ch2}\n\
+               \\clearpage\n\
+               \\ifnum\\pdffilesize{ch3.tex}>1000000 \\gdef\\late{large}\\fi\\penalty0\n\
+               \\csname @@input\\endcsname ch3.tex\n\\input{ch4}\n\\end{document}\n";
+    std::fs::write(dir.join("doc.tex"), doc).unwrap();
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[("FLASHTEX_SEGMENT_S", "1000"), ("FLASHTEX_TIMED_S", "0")],
+    );
+    let mut step = |typed: usize, added: bool, what: &str| {
+        for c in 1..=4 {
+            let t = chapter(c, if c == 3 { typed } else { 0 }, c == 4 && added);
+            let f = dir.join(format!("ch{c}.tex"));
+            if std::fs::read_to_string(&f).is_ok_and(|old| old == t) {
+                continue;
+            }
+            std::fs::write(f, t).unwrap();
+        }
+        let reference = dir.with_extension("ref");
+        copy_dir(&dir, &reference);
+        let r = h.cmd("compile");
+        check_against(&e, &dir, &reference, &r, what);
+        r
+    };
+    for _ in 0..3 {
+        step(0, false, "settle");
+    }
+    let after = |r: &str| field(r, "revalidated_after") == "true";
+    step(1, false, "a key");
+    let r = step(2, false, "a second key");
+    assert!(after(&r), "the window is not held: {r}");
+    for (typed, added) in [(3, true), (4, false)] {
+        let what = format!("a page added: {added}");
+        let r = step(typed - 1, added, &what);
+        assert_eq!(field(&r, "passes"), "2", "{what}: {r}");
+        let what = format!("the first key after it ({what})");
+        let r = step(typed, added, &what);
+        assert!(!after(&r), "{what}: went on before its comparison: {r}");
+    }
+}
+
 /// Lane LATE-EDIT (Infinite Descent x2, the late page): a destination
 /// `\pdfdest` makes (hyperref's anchors) has three words it sets only at
 /// the shipout, holding whatever the memory held. Two runs that allocated
