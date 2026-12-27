@@ -99,6 +99,8 @@ pub struct GState {
     pub told_tr: u8,
     /// The line state stroked glyphs use (spec §11.4), once told.
     pub told_line: Option<Stroke>,
+    /// A soft mask (an ExtGState's `/SMask`) is in effect.
+    pub soft_mask: bool,
 }
 
 impl GState {
@@ -126,6 +128,7 @@ impl GState {
             told_stroke_alpha: 1.0,
             told_tr: 0,
             told_line: None,
+            soft_mask: false,
         }
     }
 
@@ -2172,25 +2175,47 @@ impl<'a, M: Metrics> Builder<'a, M> {
         id
     }
 
-    /// Whether the reader can draw form `id` under an alpha other than 1: a
-    /// transparency group is painted whole, another form item by item,
-    /// unless it draws an included PDF page ([`PDF_PAGE_ALPHA`]). One not
-    /// made yet ([`Builder::reserve_form`]) may draw one.
-    fn form_takes_alpha(&self, id: u32, depth: usize) -> bool {
-        let Some(f) = self.doc.forms.get((id as usize).wrapping_sub(1)) else {
+    /// Whether form `id`, or one it draws, is `hit` in the graphics state it
+    /// is drawn in. What a transparency group draws is not (the group is
+    /// composited first); a form not made yet ([`Builder::reserve_form`])
+    /// may be.
+    fn form_inherits(&self, id: u32, depth: usize, hit: &dyn Fn(&Built) -> bool) -> bool {
+        if self.doc.is_reserved(id) {
             return true;
-        };
-        if self.doc.reserved_forms.values().any(|&(r, _)| r == id) {
-            return false;
         }
-        let pdf_page = |&i: &u32| {
-            let img = self.doc.images.get(i);
-            img.is_some_and(|i| i.kind == super::images::Kind::Pdf)
+        let Some(f) = self.doc.forms.get((id as usize).wrapping_sub(1)) else {
+            return false;
         };
-        f.dl.flags & flags::GROUP != 0
-            || depth < 16
-                && !f.images.iter().any(pdf_page)
-                && f.forms.iter().all(|&g| self.form_takes_alpha(g, depth + 1))
+        f.dl.flags & flags::GROUP == 0
+            && (depth > 16
+                || hit(f)
+                || f.forms
+                    .iter()
+                    .any(|&g| self.form_inherits(g, depth + 1, hit)))
+    }
+
+    /// Why the reader cannot draw form `id` here as the PDF does, if it
+    /// cannot: an included PDF page under an alpha ([`PDF_PAGE_ALPHA`]), or
+    /// a soft mask in place of the one in effect (the reader's is a clip).
+    fn form_problem(&self, id: u32) -> Option<&'static str> {
+        let gs = &self.cur_ref().gs;
+        let pdf_page = |f: &Built| {
+            f.images.iter().any(|&i| {
+                let img = self.doc.images.get(i);
+                img.is_some_and(|i| i.kind == super::images::Kind::Pdf)
+            })
+        };
+        let mask = |f: &Built| {
+            let items = &mut f.dl.items.iter();
+            items.any(|i| matches!(i, Item::SoftMask { .. }))
+        };
+        if gs.has_alpha() && self.form_inherits(id, 0, &pdf_page) {
+            Some(PDF_PAGE_ALPHA)
+        } else if gs.soft_mask && self.form_inherits(id, 0, &mask) {
+            Some("a soft mask under another")
+        } else {
+            None
+        }
     }
 
     /// Draw form `id` (its origin) at the current point.
@@ -2200,7 +2225,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         let m = extra
             .then(&Mat::translate(x, y))
             .then(&self.cur_ref().gs.ctm);
-        let takes_alpha = !self.cur_ref().gs.has_alpha() || self.form_takes_alpha(id, 0);
+        let problem = self.form_problem(id);
         let s = self.cur();
         // What the PDF has in effect here is what the items told (the PDF is
         // written from them). A FORM inherits the alphas (spec §4.9), and
@@ -2214,8 +2239,8 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 "a form drawn with a line state other than a new page's".into(),
                 None,
             );
-        } else if g.has_alpha() && !takes_alpha {
-            s.unsupported(PDF_PAGE_ALPHA.into(), None);
+        } else if let Some(why) = problem {
+            s.unsupported(why.into(), None);
         } else if other {
             s.dl.flags |= flags::FORM_STATE;
         }

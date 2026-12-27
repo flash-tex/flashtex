@@ -121,7 +121,7 @@ pub struct Supplement {
     /// has nothing to write (a feature that was dropped).
     pub raw: Vec<Option<Raw>>,
     /// By the index of an item made of PDF operators the writer copies (a
-    /// SHADING's `sh`), as it copies an UNSUPPORTED entry's: those.
+    /// SHADING's `sh`, a SOFT_MASK's `gs`), as it copies an UNSUPPORTED entry's: those.
     pub item_ops: std::collections::BTreeMap<usize, Raw>,
     /// `pdf:put @resources <<...>>`.
     pub resources: Dict,
@@ -1040,6 +1040,12 @@ impl Doc {
         if self.diagnostics.len() < 1000 && !self.diagnostics.contains(&msg) {
             self.diagnostics.push(msg);
         }
+    }
+
+    /// Whether form `id` is one a `pdf:uxobj` used and no `pdf:bxobj` made
+    /// yet ([`Doc::reserved_forms`]).
+    pub fn is_reserved(&self, id: u32) -> bool {
+        self.reserved_forms.values().any(|&(r, _)| r == id)
     }
 
     /// The dictionary of named object `n`, if it is a dictionary.
