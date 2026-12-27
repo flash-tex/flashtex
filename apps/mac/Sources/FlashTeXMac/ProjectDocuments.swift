@@ -232,10 +232,10 @@ enum ProjectIncludes {
         case empty, absolute, escapesRoot, forbiddenCharacter(Character)
         var description: String {
             switch self {
-            case .empty: "path is empty"
-            case .absolute: "path must be project-relative, not absolute"
-            case .escapesRoot: "path escapes the project root via '..'"
-            case .forbiddenCharacter(let c): "path contains forbidden character \(String(reflecting: c))"
+            case .empty: "the name is empty"
+            case .absolute: "a path here starts in the project folder, not with / or ~"
+            case .escapesRoot: "that is outside the project folder"
+            case .forbiddenCharacter(let c): "a file name cannot hold \(String(reflecting: c))"
             }
         }
     }

@@ -285,15 +285,12 @@ struct FocusChapterBanner: View {
         let focus = model.engineV3.focus
         if model.engineV3Enabled, focus.isActive {
             let shown = focus.chapters.map(\.path).joined(separator: ", ")
-            HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
-                Image(systemName: "scope")
-                    .foregroundStyle(DS.Colors.accentSelection)
-                    .accessibilityHidden(true)
+            EditorNotice(icon: "scope", iconColor: DS.Colors.accentSelection) {
                 Text("Previewing \(shown) only")
                     .font(DS.Fonts.secondary.weight(.semibold))
                     .lineLimit(1).truncationMode(.middle)
                     .help("The preview compiles \\includeonly{\(focus.names.joined(separator: ","))}: the other chapters are not typeset, and their page numbers and references come from their .aux files. Export and Print are the whole document.")
-                Spacer(minLength: 0)
+            } actions: {
                 Button("Export Chapter…") { model.exportFocusedPDF() }
                     .ideSecondary()
                     .help("Export only the focused chapters, as pdflatex writes them with \\includeonly")
@@ -302,8 +299,6 @@ struct FocusChapterBanner: View {
                     .ideSecondary()
                     .accessibilityIdentifier("focus.show-all")
             }
-            .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.s)
-            .background(DS.Colors.surfaceSecondary)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Previewing \(shown) only")
             .accessibilityIdentifier("focus.banner")
