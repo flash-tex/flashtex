@@ -242,6 +242,18 @@ impl Old {
         }
     }
 
+    /// Whether the old page checkpoint `i` comes before an edit in a file it
+    /// reads: no test can pass there.
+    fn before_edit(&self, i: usize) -> bool {
+        let files = self.pages[i].rec.files.iter();
+        files
+            .filter_map(|f| match &f.stream {
+                Stream::In { path, offset } => Some((path, *offset)),
+                _ => None,
+            })
+            .any(|(p, at)| self.edits.iter().any(|e| e.path == *p && at < e.old_end))
+    }
+
     pub fn summary(&self) -> String {
         let ms: f64 = self.tests.iter().map(|t| t.2).sum();
         let fails: Vec<String> = self
@@ -319,13 +331,15 @@ impl Globals {
             }
         }
         // (a test costs a few milliseconds: none where a jump could save
-        // less than two pages, and none after eight have failed)
+        // less than two pages, and none after eight have failed; nor before
+        // the edit, which a run that restarted far before it reached with
+        // its eight used up)
         let worth = c.pages.last().is_some_and(|l| l.pages >= pages + 2) && c.tests.len() < 8;
         if c.claim.is_none() && worth {
             let old = c.pages.iter().position(|p| p.pages == pages);
             // (not where the old run opens a file for output before its next
             // page, an `\include`: a jump goes no further)
-            if let Some(i) = old.filter(|&i| c.target(i) > i) {
+            if let Some(i) = old.filter(|&i| !c.before_edit(i) && c.target(i) > i) {
                 let t = Instant::now();
                 let mut dormant = None;
                 let mut reg_jump = None;
