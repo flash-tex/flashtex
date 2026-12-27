@@ -2731,7 +2731,7 @@ impl Engine {
                         .session
                         .prepare_rung(p, &p0.to_string_lossy(), over, waiting)
                     {
-                        Ok((k, id, image, head, map)) => {
+                        Ok((k, id, image, (head, hh), map)) => {
                             store_map(&map, &mut maps_used);
                             let at = super::s1::rung_path(&p1, k);
                             written += 1;
@@ -2767,7 +2767,6 @@ impl Engine {
                                 b.2 = Vec::new();
                                 kept.push(b);
                             }
-                            let hh = crate::persist::hash128(&head);
                             base = Some((k, id, head, map.hash, true, hh));
                             why = None;
                             break;
