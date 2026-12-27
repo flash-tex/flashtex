@@ -239,6 +239,15 @@ final class ProjectFontsTests: XCTestCase {
         XCTAssertEqual(model.manifest.fontsByRole, ["text": "Georgia", "math": "STIX Two Math"])
     }
 
+    // MARK: the samples
+
+    /// Each row's "Class default" sample is the face LaTeX uses there; every
+    /// row used to show the roman.
+    func testClassDefaultSamplesAreEachRolesOwnFace() {
+        let names = ProjectFontsState.Role.allCases.map { FontSamples.classDefaultFont($0, size: 12).fontName }
+        XCTAssertEqual(names, ["LMRoman10-Regular", "LatinModernMath-Regular", "LMSans10-Regular", "LMMono10-Regular"])
+    }
+
     // MARK: the completion rows
 
     func testFontCompletionRowsCarryTheSampleFamily() {
