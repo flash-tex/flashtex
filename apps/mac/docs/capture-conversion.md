@@ -41,7 +41,7 @@ security add-generic-password -U -s tech.jay3332.flashtex.ai.xai -a key -w '<key
 
 (`-U` replaces an existing item; remove with
 `security delete-generic-password -s tech.jay3332.flashtex.ai.xai -a key`), or
-**Preferences (⌘,) → Capture conversion → API key → Save to Keychain**. The
+**Settings (⌘,) → Images & Captures → Capture conversion → API key → Save**. The
 item is a generic password in the login keychain, written with
 `SecItemAdd`/`SecItemUpdate` — no third-party code. An item stored by older
 builds under `tech.jay3332.flashtex.xai` (accounts `xai` / `XAI_API_KEY`) is

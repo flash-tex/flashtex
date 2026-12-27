@@ -258,7 +258,9 @@ struct EditorPane: View {
             // The bridge line is lifecycle telemetry: shown once a bridge is
             // attached or a capture exists, not as a permanent orange
             // "no bridge attached" strip under the editor (daniel-fable-ui-qa #5).
-            if model.bridgeStatus != "no bridge attached" || !model.bridgeCaptures.isEmpty || model.bridgeDestination != nil { BridgeBar() }
+            // The Captures inspector says the same things, so not beside it.
+            if !model.captureInboxVisible,
+               model.bridgeStatus != "no bridge attached" || !model.bridgeCaptures.isEmpty || model.bridgeDestination != nil { BridgeBar() }
         }
     }
 
