@@ -13444,8 +13444,12 @@ impl Session {
         }
         // a complete run: its output files are the baseline now
         self.baseline.clear();
-        // (from S₀ or the format: the history before S₁ is this process's)
-        self.s1_complete_if_from_s0();
+        // (from S₀ or the format: the history before S₁ is this process's;
+        // not where a preparation from S₀ went on into a reopen's stored
+        // rungs, whose own stretches nobody ran: `attend`)
+        if !(self.s1_fills_skipped && rep.converged_at.is_some()) {
+            self.s1_complete_if_from_s0();
+        }
         system::guard_every_output(false);
         let base = obs.base;
         let mut pages: Vec<Page> = self.pages[..base.min(self.pages.len())].to_vec();
