@@ -243,6 +243,16 @@ final class ProjectTreeActionTests: XCTestCase {
         XCTAssertEqual(NewFilePath.resolve("../refs", renaming: "refs.bib"), .failure(.invalid("path escapes the project root via '..'")))
     }
 
+    func testTheSheetDoesNotClaimNothingLoadsAPackageOrClass() async throws {
+        try write("house.sty", "\\ProvidesPackage{house}\n")
+        await open("house.sty")
+        let house = model.project.references(to: "house.sty")
+        let notUpdated = ". Lines that load it, such as \\usepackage or \\documentclass, are not updated: change the name there yourself."
+        XCTAssertEqual(house.sentence(for: "house.sty"), notUpdated)
+        XCTAssertEqual(house.sentence(for: "thesis.cls"), notUpdated)
+        XCTAssertEqual(model.project.references(to: "readme.txt").sentence(for: "readme.txt"), "; no other file refers to it.")
+    }
+
     // MARK: dragging into a folder
 
     func testADragIntoAFolderChangesOnlyTheFileAndItsReferences() async throws {
