@@ -14262,6 +14262,68 @@ fn a_box_a_picture_leaves_in_a_register_keeps_its_lines() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A picture a macro draws has the place of the call: the file, where two
+/// files draw the same one at the same line, and the column, where text is
+/// typed before the call (BOX-MEMO.md §33).
+#[test]
+fn a_macros_picture_put_back_has_the_place_of_its_call() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let env = [
+        ("FLASHTEX_BOXMEMO_NAMES", "none"),
+        ("FLASHTEX_BOXMEMO_SPANS", "pic"),
+    ];
+    let host = start_host_env("macropic", &env);
+    let scratch = start_host("macropics");
+    let main = "main.tex";
+    for (case, tail, at) in [
+        ("two files", "\\input{a}\n\n\\input{b}\n\n\\input{a}\n", "yped"),
+        ("one line", "Before \\shape\\ and after.\n", "efore"),
+    ] {
+        let base = common::fresh_dir("flashtex-host-macropic");
+        let (proj, out) = (base.join("proj"), base.join("out"));
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let text = [
+            "\\documentclass{article}\n",
+            "\\newenvironment{pic}{\\setbox0\\hbox\\bgroup}{\\egroup\\leavevmode\\box0 }\n",
+            "\\newcommand\\shape{\\begin{pic}drawn\\end{pic}}\n",
+            "\\newenvironment{wrap}{}{\\shape}\n",
+            "\\begin{document}\nTyped here.\n\n",
+            tail,
+            "\\end{document}\n",
+        ]
+        .concat();
+        std::fs::write(proj.join(main), &text).unwrap();
+        for (f, word) in [("a.tex", "one"), ("b.tex", "two")] {
+            let wrap = format!("\\begin{{wrap}}\nThis is {word}\n\\end{{wrap}}\n");
+            std::fs::write(proj.join(f), wrap).unwrap();
+        }
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        compile(&mut c, &mut view, &req(1, &proj, &out, main));
+        let mut hits = 0;
+        for key in 0..3 {
+            let mut r = req(key + 2, &proj, &out, main);
+            r.edits = vec![Edit {
+                path: main.into(),
+                offset: text.find(at).unwrap() as u64,
+                delete: 0,
+                insert: "q".into(),
+            }];
+            hits = boxmemo_hits(&compile(&mut c, &mut view, &r).done);
+            let what = format!("{case}, key {key}");
+            let (p2, o2) = snapshot(&base, &proj, &out, &what);
+            compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+        }
+        assert!(hits > 0, "{case}: the picture was drawn again at every key");
+        let _ = c.bye();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
 /// A table whose boxes TeX reports in the log (`Underfull \\hbox`), with
 /// character protrusion's kerns in its cells, is put back with its
 /// reports: the log and the warnings are a run from scratch's (§31, §32).

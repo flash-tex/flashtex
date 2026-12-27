@@ -1560,6 +1560,9 @@ struct SpanRec {
     file: SpanFile,
     /// A token list's F (§19.10): its list (`start`) and `loc` at the call.
     toks: Option<(i32, i32)>,
+    /// Where TeX read at the call, for a token list's F ([`Globals::bm_pos`]);
+    /// else `SidePos::Raw(0)`.
+    here: crate::displaylist::SidePos,
     /// F was used up and TeX ended it (`flashtex_bm_list_ended`, §25): what
     /// the span read of it. The level at F's place is from then on the
     /// span's own, and the span ends on the level below.
@@ -2668,6 +2671,18 @@ fn same_op(a: &Op, b: &Op) -> bool {
                 && x.lines == y.lines
         }
         _ => a == b,
+    }
+}
+
+/// [`Globals::bm_pos`] of position `v`.
+fn pos_from(
+    v: crate::displaylist::SidePos,
+    here: crate::displaylist::SidePos,
+) -> crate::displaylist::SidePos {
+    use crate::displaylist::SidePos;
+    match v {
+        SidePos::At(..) if v == here => SidePos::Here,
+        v => v,
     }
 }
 
@@ -5505,6 +5520,12 @@ impl Globals {
         // contributions wait in the main vertical list (`Entry::built_page`)
         let contrib_waits = self.bm_contrib_waits();
         let own_tag = self.bm_level_tag((self.input_ptr - 1).max(0));
+        let here = if span_key.is_some() {
+            let f = self.input_stack[(self.input_ptr - 1) as usize];
+            self.bm_here(&f)
+        } else {
+            crate::displaylist::SidePos::Raw(0)
+        };
         // (the most recent variant whose whole key holds; whether one held
         // up to K3 or K7 but not them)
         ST.with(|s| {
@@ -5595,7 +5616,7 @@ impl Globals {
                     && e.kc.iter().all(|(n, (f, pos, sync))| {
                         let b = self.bm_box_value(*n);
                         b != 0
-                            && self.bm_box_contents(b).is_ok_and(|(g, ps, _)| {
+                            && self.bm_box_contents(b, here).is_ok_and(|(g, ps, _)| {
                                 crate::boxfrag::frag_diff(f, &g).is_none() && ps == *pos
                             })
                             && (sync.is_empty() || *sync == self.bm_box_sync(b, own_tag))
@@ -5915,6 +5936,7 @@ impl Globals {
             let f = self.input_ptr - 1;
             let fl = self.input_stack[f as usize];
             let index = fl.index_field;
+            let here = self.bm_here(&fl);
             let (path, at, toks) = if fl.state_field == TOKEN_LIST {
                 (String::new(), 0, Some((fl.start_field, fl.loc_field)))
             } else {
@@ -5941,6 +5963,7 @@ impl Globals {
                     lines: vec![],
                 },
                 toks,
+                here,
                 ended: None,
                 at,
                 max_buf: self.max_buf_stack,
@@ -7341,13 +7364,13 @@ impl Globals {
             // `\unhcopy` or `\unvcopy` of one (LaTeX's `\strut`): keyed
             // the same way, its list then by value in the output, with the
             // SyncTeX fields it has in the box
-            let Some(f) = self
-                .bm_with_rec(|r| r.span.as_ref().map(|s| s.level()))
+            let Some((f, here)) = self
+                .bm_with_rec(|r| r.span.as_ref().map(|s| (s.level(), s.here)))
                 .flatten()
             else {
                 return self.bm_abort("BoxContent");
             };
-            let mut key = match self.bm_box_contents(p) {
+            let mut key = match self.bm_box_contents(p, here) {
                 Ok(key) => key,
                 Err(w) => return self.bm_abort(w),
             };
@@ -7379,7 +7402,11 @@ impl Globals {
             if known {
                 return;
             }
-            let key = match self.bm_box_contents(p) {
+            let here = self.bm_with_rec(|r| r.span.as_ref().map(|s| s.here));
+            let here = here
+                .flatten()
+                .unwrap_or(crate::displaylist::SidePos::Raw(0));
+            let key = match self.bm_box_contents(p, here) {
                 Ok(key) => key,
                 Err(w) => return self.bm_abort(w),
             };
@@ -7465,14 +7492,39 @@ impl Globals {
         vec![self.mem[p as usize].hh().b0(), m(1), m(2), m(3), m(4)]
     }
 
+    /// The place every node of a span made in level `f`, a token list, has
+    /// on the normal path: the file is not read while the list is, so that
+    /// is where it was read up to at the call. `SidePos::Raw(0)` for a file.
+    fn bm_here(
+        &mut self,
+        f: &crate::generated::types::in_state_record,
+    ) -> crate::displaylist::SidePos {
+        if f.state_field == TOKEN_LIST {
+            self.dl_here_pos()
+        } else {
+            crate::displaylist::SidePos::Raw(0)
+        }
+    }
+
+    /// Node `q`'s source position, as an entry keeps it: `Here` where it is
+    /// the call's own (`here`, [`Self::bm_here`]), so that the same call
+    /// in another file, or further along its line, has its own (§33).
+    fn bm_pos(&self, q: i32, here: crate::displaylist::SidePos) -> crate::displaylist::SidePos {
+        pos_from(self.dl_side_pos(q), here)
+    }
+
     /// Box `p` (a register's) by value, with its nodes' source positions:
     /// what a `\copy` of it reads (§19.6).
-    fn bm_box_contents(&self, p: i32) -> Result<BoxContents, &'static str> {
+    fn bm_box_contents(
+        &self,
+        p: i32,
+        here: crate::displaylist::SidePos,
+    ) -> Result<BoxContents, &'static str> {
         let f = self.frag_take(p, self.bm_link(p), &[], &[])?;
         let pos = if crate::displaylist::enabled() {
             let mut at = vec![];
             self.bm_nodes_one(p, &mut at);
-            at.iter().map(|&q| self.dl_side_pos(q)).collect()
+            at.iter().map(|&q| self.bm_pos(q, here)).collect()
         } else {
             vec![]
         };
@@ -8317,6 +8369,7 @@ impl Globals {
             return self.bm_abort_taken(rec, "Capacity");
         }
         let own = rec.span.as_ref().map(|s| self.bm_level_tag(s.level()));
+        let here = (rec.span.as_ref()).map_or(crate::displaylist::SidePos::Raw(0), |s| s.here);
         for n in gboxes {
             if n < 256 {
                 let e = self.bm_box_value(n);
@@ -8324,7 +8377,7 @@ impl Globals {
                     Val::Plain(0)
                 } else {
                     match self.bm_global_box(&rec, n, e) {
-                        Ok(f) => self.bm_kept_box(e, f, own),
+                        Ok(f) => self.bm_kept_box(e, f, own, here),
                         Err(w) => return self.bm_abort_taken(rec, w),
                     }
                 };
@@ -8348,6 +8401,7 @@ impl Globals {
             &mut rec.ops,
             rec.holes.is_empty() && rec.new_objs.is_empty() && rec.copies.is_empty(),
             own,
+            here,
         ) {
             return self.bm_abort_taken(rec, w);
         }
@@ -8386,7 +8440,7 @@ impl Globals {
                 self.bm_nodes(first, &[], &mut at);
                 lines = at.iter().map(|&p| self.bm_node_sync(p, own)).collect();
                 if dl {
-                    pos = at.iter().map(|&p| self.dl_side_pos(p)).collect();
+                    pos = at.iter().map(|&p| self.bm_pos(p, here)).collect();
                 }
                 match self.frag_take(first, 0, &[], &rec.new_objs) {
                     Ok(f) => f,
@@ -8398,7 +8452,7 @@ impl Globals {
                 };
                 lines = note.glues.iter().map(|g| g.sync).collect();
                 if dl {
-                    pos = note.glues.iter().map(|g| g.pos).collect();
+                    pos = note.glues.iter().map(|g| pos_from(g.pos, here)).collect();
                 }
                 match self.bm_graf_glues(&note.glues) {
                     Ok(f) => f,
@@ -8421,7 +8475,7 @@ impl Globals {
             self.bm_nodes(self.bm_link(head), &skip, &mut at);
             lines.extend(at.iter().map(|&p| self.bm_node_sync(p, own)));
             if dl {
-                pos.extend(at.iter().map(|&p| self.dl_side_pos(p)));
+                pos.extend(at.iter().map(|&p| self.bm_pos(p, here)));
             }
             span_graf = Some(Graf {
                 outer,
@@ -8472,7 +8526,7 @@ impl Globals {
                 self.bm_nodes(first, &skip, &mut at);
                 lines = at.iter().map(|&p| self.bm_node_sync(p, own)).collect();
                 if dl {
-                    pos = at.iter().map(|&p| self.dl_side_pos(p)).collect();
+                    pos = at.iter().map(|&p| self.bm_pos(p, here)).collect();
                 }
             }
         }
@@ -8532,6 +8586,7 @@ impl Globals {
         ops: &mut [Op],
         alone: bool,
         own: Option<i32>,
+        here: crate::displaylist::SidePos,
     ) -> Result<(), &'static str> {
         let mut regs: Vec<i32> = ops
             .iter()
@@ -8571,7 +8626,7 @@ impl Globals {
                     if f.nodes.len() != 1 || !crate::boxfrag::self_contained(&f) {
                         return Err("OuterBoxShared");
                     }
-                    self.bm_kept_box(e, f, own)
+                    self.bm_kept_box(e, f, own, here)
                 }
                 _ => return Err("OuterBox"),
             };
@@ -8588,13 +8643,19 @@ impl Globals {
 
     /// Box `e`, taken as `frag`, as an operation's value; `own` the SyncTeX
     /// tag of the span that made it, if one did.
-    fn bm_kept_box(&self, e: i32, frag: crate::boxfrag::Frag, own: Option<i32>) -> Val {
+    fn bm_kept_box(
+        &self,
+        e: i32,
+        frag: crate::boxfrag::Frag,
+        own: Option<i32>,
+        here: crate::displaylist::SidePos,
+    ) -> Val {
         let mut at = vec![];
         if own.is_some() {
             self.bm_nodes_one(e, &mut at);
         }
         let pos = if crate::displaylist::enabled() {
-            at.iter().map(|&p| self.dl_side_pos(p)).collect()
+            at.iter().map(|&p| self.bm_pos(p, here)).collect()
         } else {
             vec![]
         };
@@ -10075,6 +10136,7 @@ impl Globals {
         tags: Option<&[i32]>,
     ) -> Result<(Option<crate::boxfrag::Frag>, Positions, Synced, Block), &'static str> {
         let span = rec.span.as_ref().ok_or("Page")?;
+        let here = span.here;
         let b = span.block.as_ref().ok_or("Page")?;
         let first = self.bm_link(b.page_tail);
         let waiting = self.bm_link(CONTRIB_HEAD);
@@ -10125,7 +10187,7 @@ impl Globals {
         self.mem[last as usize].set_hh_rh(0);
         let lines = at.iter().map(|&p| self.bm_node_sync(p, own)).collect();
         let pos = if crate::displaylist::enabled() {
-            at.iter().map(|&p| self.dl_side_pos(p)).collect()
+            at.iter().map(|&p| self.bm_pos(p, here)).collect()
         } else {
             vec![]
         };
