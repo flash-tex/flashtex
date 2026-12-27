@@ -15,7 +15,9 @@ use super::proc::Children;
 use super::spare::{self, Inputs, Key, Spares, Started};
 use flashtex_display_list::diag::Diag;
 use flashtex_display_list::json::{obj, s as js, Json};
-use flashtex_display_list::page::{flags, item_ops, op, Item, Page, StreamKind};
+use flashtex_display_list::page::{
+    flags, item_ops, op, without_shadings, without_soft_masks, Item, Page, StreamKind,
+};
 use flashtex_display_list::resource::Font;
 use flashtex_display_list::{frame, kind};
 use std::collections::{HashMap, HashSet};
@@ -264,6 +266,10 @@ impl Job {
 #[derive(Clone, Debug, Default)]
 pub struct Accept {
     pub color_spaces: bool,
+    /// `shading` (spec §4.8): SHADING items; without it each is UNSUPPORTED.
+    pub shading: bool,
+    /// `soft-mask` (spec §4.10): SOFT_MASK items, likewise.
+    pub soft_mask: bool,
     /// `alpha` (spec §11.3): FILL_ALPHA and STROKE_ALPHA alone, for a
     /// reader that takes no other part of `color-spaces` (the app).
     pub alpha: bool,
@@ -1046,6 +1052,24 @@ fn forward(
 /// `body` without the 3.3 items the client did not accept, or `None` when
 /// it has none.
 fn adapt(
+    body: &[u8],
+    sk: StreamKind,
+    accept: &Accept,
+    fonts: &HashMap<u16, [u8; 32]>,
+    images: &HashMap<u32, [u8; 32]>,
+) -> Option<Vec<u8>> {
+    let mut kept = None;
+    if !accept.shading {
+        kept = without_shadings(sk, body);
+    }
+    if !accept.soft_mask {
+        kept = without_soft_masks(sk, kept.as_deref().unwrap_or(body)).or(kept);
+    }
+    adapt_items(kept.as_deref().unwrap_or(body), sk, accept, fonts, images).or(kept)
+}
+
+/// [`adapt`] for the items of `color-spaces`, `alpha` and `line-state`.
+fn adapt_items(
     body: &[u8],
     sk: StreamKind,
     accept: &Accept,

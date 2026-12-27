@@ -44,6 +44,14 @@ pub mod interp;
 mod pdfdict;
 pub mod reads;
 
+/// The bytes of shading `/<name>` of `resources` (the inside of a resources
+/// dictionary) when the display list carries it (spec §4.8): axial or
+/// radial, in a Device space, with functions it reads, nothing indirect.
+/// The Unicode engine's writer asks the same for `sh` as this one does.
+pub fn carried_shading(resources: &[u8], name: &[u8]) -> Option<Vec<u8>> {
+    pdfdict::shading(resources, name)
+}
+
 use crate::generated::Globals;
 use crate::resolver::Format;
 use crate::system::StatSig;

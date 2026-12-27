@@ -49,6 +49,7 @@ final class ShellModel {
         didSet {
             guard activePath != oldValue else { return }
             navigationToken &+= 1; refreshDocumentMirror()
+            windows?.tabsChanged()
             if pendingEdit != nil { refuseEditOfHiddenDocument() }
             if engineV3Enabled { engineV3.scheduleCaretMark() }
             projectPackages.caretMoved()
@@ -290,6 +291,10 @@ final class ShellModel {
     /// names one, and a capture kept in it is found there when the bridge is
     /// attached again.
     @ObservationIgnored var bridgeUnsavedStore: (document: String, store: URL)?
+    /// The folder of the last bridge's stores, for a rename while none is attached.
+    @ObservationIgnored var bridgeStoreRoot: URL?
+    /// Stores still following a renamed file (`BridgeLedgerMoves.swift`); no ledger is opened before they have.
+    @ObservationIgnored var bridgeLedgerMoves: Task<Void, Never>?
     /// Deadline for each `capture_status` during restart reconciliation.
     var bridgeStatusTimeout: TimeInterval = 15
 
@@ -418,7 +423,7 @@ final class ShellModel {
     private func refreshDocumentMirror() {
         let has = !documents.isEmpty
         if toolbarHasDocument != has { toolbarHasDocument = has }
-        if documentCount != documents.count { documentCount = documents.count }
+        if documentCount != documents.count { documentCount = documents.count; windows?.tabsChanged() }
         let entry = documents.first?.path ?? activePath // ProjectDocuments.entryPath
         if menuEntryPath != entry { menuEntryPath = entry }
     }

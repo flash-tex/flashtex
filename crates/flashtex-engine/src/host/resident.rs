@@ -1433,7 +1433,10 @@ impl Engine {
         let incremental =
             conn.minor >= 1 && req.get("incremental").and_then(Json::as_bool) == Some(true);
         let s0_path = self.s0_path(&job);
-        if self.doc.as_ref().map(|d| &d.job) != Some(&job) {
+        // (a folder removed and made again under the same name is another
+        // one: the engine reads by relative names, and would go on looking
+        // in the one that is gone)
+        if self.doc.as_ref().map(|d| &d.job) != Some(&job) || !working_in(&job.root) {
             // (the project's stored files: never pruned while it is open,
             // and used now, `super::s0cache`)
             if let Some(p) = &s0_path {
@@ -2728,7 +2731,7 @@ impl Engine {
                         .session
                         .prepare_rung(p, &p0.to_string_lossy(), over, waiting)
                     {
-                        Ok((k, id, image, head, map)) => {
+                        Ok((k, id, image, (head, hh), map)) => {
                             store_map(&map, &mut maps_used);
                             let at = super::s1::rung_path(&p1, k);
                             written += 1;
@@ -2764,7 +2767,6 @@ impl Engine {
                                 b.2 = Vec::new();
                                 kept.push(b);
                             }
-                            let hh = crate::persist::hash128(&head);
                             base = Some((k, id, head, map.hash, true, hh));
                             why = None;
                             break;
@@ -3591,6 +3593,22 @@ fn read_signed(path: &str) -> Option<(Vec<u8>, Option<crate::system::StatSig>)> 
 /// 2026-10-06: about 2 M wrong lines on plain-120).
 fn under_root(p: &Path, root: &Path, real_root: Option<&Path>) -> bool {
     p.starts_with(root) || real_root.is_some_and(|r| p.starts_with(r))
+}
+
+/// Whether the working directory is still the folder that `root` names.
+/// (Elsewhere than on Unix a process's working directory cannot be removed.)
+fn working_in(root: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        id(Path::new(".")).is_some_and(|here| id(root) == Some(here))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        true
+    }
 }
 
 /// Record the user's files the display list names that the host has not

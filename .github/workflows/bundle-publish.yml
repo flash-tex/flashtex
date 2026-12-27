@@ -37,6 +37,10 @@
 # mirrors the image, then creates the release, never replacing one:
 # a published digest is immutable. It is not the repository's latest release
 # (--latest=false), so the app's releases stay the "latest".
+# The tag goes on main's newest commit, not on the commit the bundle was built
+# from; the release notes name that one. When the approval came days later and
+# main's workflow files had changed since, GitHub answered HTTP 403 to a tag on
+# the older commit (run 49198573678, 2026-12-25).
 #
 # Dispatched by hand only. Without `publish` it is a dry run: the bundle,
 # notes and references stay workflow artifacts (14 days).
@@ -236,7 +240,7 @@ jobs:
             echo "::error::release $TAG exists"; exit 1
           fi
           assets=(); for f in *; do [[ "$f" == notes.md || "$f" == pack.json ]] || assets+=("$f"); done
-          gh release create "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          gh release create "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target main \
             --title "TeX Live 2026 bundle ($TAG)" --notes-file notes.md --latest=false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -253,7 +257,7 @@ jobs:
             echo "biber release $tag exists; kept" >> "$GITHUB_STEP_SUMMARY"; exit 0
           fi
           gh release create "$tag" biber-*.gz biber-*-source.tar.xz biber-NOTICE.txt SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --repo "$GITHUB_REPOSITORY" --target main \
             --title "biber $ver for FlashTeX (TeX Live 2026, unmodified)" --notes-file biber-NOTICE.txt --latest=false
       - name: the lock's URL serves byte ranges of the packed file
         env:

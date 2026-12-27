@@ -1,0 +1,19 @@
+% u17-fadings: soft masks through the dvipdfmx driver (pgf's /SMask): path and scope fadings, a blurred shadow, one under an opacity
+\documentclass{article}
+\usepackage{tikz}
+\usetikzlibrary{fadings,shadows.blur}
+\begin{document}
+\begin{tikzpicture}
+\fill[black!20] (0,0) grid[step=0.5] (4,3);
+\fill[red, path fading=west] (0,0) rectangle (4,1);
+\fill[blue, path fading=circle with fuzzy edge 15 percent, fading transform={rotate=30}] (2,2) circle (1);
+\begin{scope}[scope fading=north, transform shape, rotate=10]
+  \fill[green!50!black] (5,0) rectangle (8,2);
+  \node[white, font=\Large] at (6.5,1) {Dégradé};
+\end{scope}
+\node[draw, fill=white, blur shadow] at (10,1) {Ombre};
+\fill[orange, opacity=0.5, path fading=south] (9,2) rectangle (11,3);
+\end{tikzpicture}
+
+Text after the picture: Ünïcödé.
+\end{document}
