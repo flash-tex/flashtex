@@ -61,9 +61,9 @@ struct WordCountStatusItem: View {
 
     private var labelText: String {
         guard let total = model.wordCount.total?.totalWords else { return "…" }
-        if let selected = selectionCount { return "\(selected) of \(total) words" }
-        if model.caretLengthUTF16 > 0 { return "… of \(total) words" } // a long selection being counted
-        return "\(total) word\(total == 1 ? "" : "s")"
+        if let selected = selectionCount { return "\(selected.formatted()) of \(total.formatted()) words" }
+        if model.caretLengthUTF16 > 0 { return "… of \(total.formatted()) words" } // a long selection being counted
+        return "\(total.formatted()) word\(total == 1 ? "" : "s")"
     }
 
     private struct SelectionKey: Equatable { var path: String; var location: Int; var length: Int; var revision: Int }
