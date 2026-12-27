@@ -5,6 +5,8 @@ import FlashTeXDisplayListV3
 /// Where the user is, told to the host before the first key there (`ATTEND`, protocol §6.10).
 @MainActor
 final class EngineV3AttendTests: XCTestCase {
+    override func setUp() { OwnerStateGuard.install() }
+
     private func ready(_ model: ShellModel, _ capabilities: [String], text: String) throws -> StandInHost {
         let host = try StandInHost(capabilities: capabilities)
         model.engineV3Enabled = true
@@ -110,7 +112,7 @@ final class EngineV3AttendTests: XCTestCase {
     func testAFindBarHitIsTold() async throws {
         let model = ShellModel()
         let (window, tv) = try await MainThreadStall.hostEditor(model)
-        defer { window.close() }
+        defer { window.contentView = nil }
         let host = try ready(model, [DL3.attendCapability], text: model.activeText)
         defer { model.engineV3.stop() }
         let at = (model.activeText as NSString).length - 5
