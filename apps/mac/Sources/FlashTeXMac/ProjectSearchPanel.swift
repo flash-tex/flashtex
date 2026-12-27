@@ -363,9 +363,20 @@ extension ShellModel {
 struct ProjectSearchSheet: View {
     @Environment(ShellModel.self) var model
     @FocusState private var focus: Field?
+    /// Files that would be changed for good, asked about first.
+    @State private var forGood = 0
+    @State private var askingForGood = false
     static let identifier = "project.search"
 
     enum Field: Hashable { case query, replacement }
+
+    static func forGoodTitle(_ files: Int) -> String {
+        files == 1 ? "Replace in 1 file that isn't open?" : "Replace in \(files) files that aren't open?"
+    }
+    static func forGoodMessage(_ files: Int) -> String {
+        let (these, them) = files == 1 ? ("this file", "it") : ("these files", "them")
+        return "The change to \(these) can't be undone, because Version History isn't keeping versions. To be able to undo it, open \(them) first."
+    }
 
     var body: some View {
         @Bindable var state = model.projectSearch
@@ -409,12 +420,18 @@ struct ProjectSearchSheet: View {
                         .accessibilityIdentifier(Self.identifier + ".replacement")
                         .onKeyPress(.escape) { state.shown = false; return .handled }
                     Button(state.replaceButtonTitle) {
-                        Task { await model.replaceInProject() }
+                        forGood = model.filesReplacedForGood
+                        if forGood > 0 { askingForGood = true } else { Task { await model.replaceInProject() } }
                     }
                     .keyboardShortcut(.return, modifiers: [.command])
                     .disabled(state.chosenCount == 0 || state.searching)
                     .help("Replace the ticked matches (⌘Return). Open documents get one undoable edit each; files that are not open are rewritten on disk.")
                     .accessibilityIdentifier(Self.identifier + ".replace")
+                    .confirmationDialog(Self.forGoodTitle(forGood), isPresented: $askingForGood) {
+                        Button("Replace", role: .destructive) { Task { await model.replaceInProject() } }
+                    } message: {
+                        Text(Self.forGoodMessage(forGood))
+                    }
                 }
                 .padding(.horizontal, DS.Space.l).padding(.bottom, DS.Space.m)
             }
