@@ -4659,9 +4659,6 @@ fn last_rotate(b: &[u8]) -> Option<i64> {
         .next_back()
 }
 
-/// A file the resolver finds, without it counting as a read of the run:
-/// the writer's lookups are not the engine's (its read journal, which the
-/// incremental system compares across runs, must not see them).
 /// The PK file `dl_type3` draws font `name` at `dpi` from: one kpathsea
 /// finds (making none) for that name, within pdfTeX's tolerance of `dpi`.
 fn find_type3(name: &[u8], dpi: u32) -> Option<String> {
@@ -4673,6 +4670,9 @@ fn find_type3(name: &[u8], dpi: u32) -> Option<String> {
         .map(|g| g.path.to_string_lossy().into_owned())
 }
 
+/// A file the resolver finds, without it counting as a read of the run:
+/// the writer's lookups are not the engine's (its read journal, which the
+/// incremental system compares across runs, must not see them).
 fn find_quietly(name: &str, format: Format) -> Option<String> {
     crate::system::lookup_again(&lookup_of(name, format))
 }
