@@ -403,6 +403,19 @@ final class ProjectDocuments {
         for key in saveConflicts.keys where !open.contains(key) { saveConflicts.removeValue(forKey: key) }
     }
 
+    /// The old path of a file being moved or renamed, and for a moment after:
+    /// until the references to it are rewritten and read again, the Project
+    /// tree would list it as missing.
+    private(set) var movedAway: Set<String> = []
+    func moving(_ path: String) { movedAway.insert(path) }
+    func moveEnded(_ path: String, moved: Bool) {
+        guard moved else { movedAway.remove(path); return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2)) // the include tree is read again within one
+            self?.movedAway.remove(path)
+        }
+    }
+
     /// Status line from another file's operation (ProjectScaffold.swift).
     func noteStatus(_ line: String) { status = line; FlashTeXLog.write("project: " + line) }
 
@@ -597,7 +610,7 @@ final class ProjectDocuments {
 
     /// Text a document contributes to discovery: the open buffer, else the
     /// rooted disk file. Nil when the text is not available.
-    nonisolated private static func discoveryText(for path: String, _ inputs: DiscoveryInputs) -> String? {
+    nonisolated static func discoveryText(for path: String, _ inputs: DiscoveryInputs) -> String? {
         if let text = inputs.texts[path] { return text }
         guard let root = inputs.root, case .file(let url) = Self.rootedFile(path, under: root),
               let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
@@ -845,6 +858,7 @@ final class ProjectDocuments {
     /// the include tree was watched, so the preview kept the old layout and
     /// painted the new pixels into it until ⌘B.
     func watchGraphics(_ paths: Set<String>) {
+        model.folderFiles.use(paths) // the Project tree dims the figures no page shows
         let root = projectRoot
         for path in graphicsWatchers.keys where !paths.contains(path) || root == nil {
             graphicsWatchers.removeValue(forKey: path)?.stop()
@@ -1166,7 +1180,7 @@ final class ProjectDocuments {
         guard path != entryPath else { return note(.refused("cannot detach the entry document \(path)")) }
         guard let doc = model.documents.first(where: { $0.path == path }) else { return note(.refused("\(path) is not open")) }
         if isDirty(path), !discardingEdits {
-            return note(.refused("\(path) has unsaved edits; save or discard them before detaching"))
+            return note(.refused("\(path) has unsaved edits; save or discard them before closing it"))
         }
         if model.activePath == path, case .refused(let why) = switchDocument(to: entryPath, passive: true) {
             return note(.refused("cannot detach \(path): \(why)"))

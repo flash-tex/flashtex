@@ -21,12 +21,15 @@
 //! * `lookupproof` — what a lookup's answer depends on, checked without
 //!   making the lookup again.
 //! * `formats` — the format cache (feature `distribution`).
+//! * `cachetidy` — its clean-up (feature `distribution`).
 //! * `bundle` — the no-TeX-Live bundle (feature `distribution`).
 //! * `trace` — the file trace (`FLASHTEX_FILE_TRACE`).
 
 #[cfg(all(feature = "distribution", not(feature = "tex82")))]
 pub mod bundle;
 pub mod busy;
+#[cfg(feature = "distribution")]
+pub mod cachetidy;
 #[cfg(feature = "distribution")]
 pub mod formats;
 pub mod fswatch;

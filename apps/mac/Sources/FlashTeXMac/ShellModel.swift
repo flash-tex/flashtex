@@ -1251,12 +1251,7 @@ final class ShellModel {
     func closeActiveTab() -> Bool {
         let path = activePath
         guard documents.count > 1, path != project.entryPath, documents.contains(where: { $0.path == path }) else { return false }
-        Task { @MainActor in
-            switch await project.detachDocument(path) {
-            case .refused(let why): captureNote = why
-            case .detached(let p): captureNote = "Detached \(p) — " + ProjectDocuments.detachScopeNote
-            }
-        }
+        closeTab(path)
         return true
     }
 
@@ -1276,8 +1271,12 @@ final class ShellModel {
     /// An unopened file the project reads changed on disk (ProjectDocuments'
     /// include watchers): the engine compiles again.
     func implicitFilesChanged() {
+        fileChanges += 1
         if engineV3Enabled { engineV3.compileNow(model: self, reason: "files") }
     }
+
+    /// Compiles asked for because files changed (tests count them).
+    @ObservationIgnored private(set) var fileChanges = 0
 
     /// Documents (path → text) the engine's last compile read.
     func setCompiledDocuments(_ docs: [String: String]) { compiledDocuments = docs }

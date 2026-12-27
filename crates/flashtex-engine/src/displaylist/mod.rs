@@ -576,9 +576,11 @@ impl Body {
     pub fn set_packed(&self, mut z: Vec<u8>, sha: [u8; 32]) {
         // (kept until the page changes: no slack)
         z.shrink_to_fit();
+        // (the bytes are freed once the lock is let go: a keystroke may want it)
+        let _plain;
         let mut s = self.state();
         if matches!(*s, BodyState::Plain(_)) {
-            *s = BodyState::Packed { z, sha };
+            _plain = std::mem::replace(&mut *s, BodyState::Packed { z, sha });
         }
     }
 
