@@ -225,6 +225,11 @@ final class ProjectTreeActionTests: XCTestCase {
             if new.hasSuffix(".bib") { // each line keeps its way of naming it
                 expected["notes.tex"] = "\\addbibresource{\(new)}\n\\bibliography{other,\(new.dropLast(4))}\n"
             }
+            if new == "home.sty" { // open: its own name follows as an edit there
+                XCTAssertEqual(text("home.sty"), "\\ProvidesPackage{home}\n")
+                guard case .saved = model.project.saveDocumentNow("home.sty") else { return XCTFail("home.sty was not saved") }
+                expected[new] = "\\ProvidesPackage{home}\n"
+            }
             XCTAssertEqual(try disk(), expected, "\(old) renamed to \(typed)")
             model.flushChrome()
         }
