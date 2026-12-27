@@ -73,6 +73,10 @@ final class WorkspaceShellTests: XCTestCase {
         XCTAssertEqual(model.caretUTF16, items[3].utf16.location)
         XCTAssertEqual(model.caretLengthUTF16, 0, "shown, not selected")
         XCTAssertEqual(model.navigationNote, "\\subsection at line 6.")
+        // Text typed above it since the outline was read: still that heading.
+        model.updateActiveText("% typed since\n" + Self.sample)
+        model.reveal(outlineItem: items[3])
+        XCTAssertEqual(model.selection?.nsRange.location, items[3].utf16.location + 14)
         let token = model.selection?.token
         // A stale item (buffer shrank) is refused with a note, never applied.
         model.updateActiveText("short")

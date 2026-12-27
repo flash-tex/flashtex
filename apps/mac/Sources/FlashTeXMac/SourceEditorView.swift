@@ -123,6 +123,8 @@ struct SourceEditorView: NSViewRepresentable {
     /// (`goToMatching`, `project.openDocument`). The caret is placed on the
     /// clicked token first, so `goToMatching` sees it.
     var onDefinitionRequest: (EditorIntelligence.DefinitionTarget) -> Void = { _ in }
+    /// The right-click menu's Show in Preview, at the caret; nil: not offered.
+    var showInPreview: (() -> Void)?
     /// The user's own definition of a command name for the hover peek
     /// (`ShellModel.definitionSummary`; EditorNavigation.swift).
     var userDefinition: (String) -> String? = { _ in nil }

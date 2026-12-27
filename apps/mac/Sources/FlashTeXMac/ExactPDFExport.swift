@@ -29,7 +29,7 @@ extension ShellModel {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.nameFieldStringValue = "\(exportJobName).pdf"
-        panel.message = "Export the PDF pdflatex would write for this document"
+        panel.message = "Export the PDF \(engineV3.engineName) would write for this document"
         if let dir = exportDirectory { panel.directoryURL = dir }
         guard panel.runModal() == .OK, let out = panel.url else { return }
         rememberExportDirectory(of: out)

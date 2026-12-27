@@ -4,9 +4,8 @@ import FlashTeXDisplayListV3
 @testable import FlashTeXMac
 
 /// The window chrome under the new engine, with no host (`FLASHTEX_HOST=none`):
-/// the title bar's Compile tooltip and the preview HUD's tooltip name the new
-/// engine with its route help (app-parity row C21), and say only that the
-/// engine is not running while its session is off; the HUD's "N / M"
+/// the title bar's Compile tooltip says whose LaTeX the pages are like
+/// (app-parity row C21), in words a writer knows; the HUD's "N / M"
 /// readout and the pane's accessibility value count the v3 pages (rows C9,
 /// C20).
 @MainActor
@@ -39,44 +38,31 @@ final class EngineV3ChromeTests: XCTestCase {
         return model
     }
 
-    // MARK: C21: the tooltips
+    // MARK: C21: the tooltip
 
-    func testUnderV3BothTooltipsCarryTheRouteHelpNotTheProducer() {
+    func testTheCompileTooltipSaysWhoseLaTeXItIsLike() {
         let model = makeModel(v3: true)
         defer { model.engineV3Enabled = false }
         XCTAssertEqual(model.chrome.route, .engineV3)
-        let routeHelp = model.chrome.routeHelp
-        XCTAssertFalse(routeHelp.isEmpty)
-
-        let compile = TitleBarRow.compileHelp(route: model.chrome.route, routeHelp: routeHelp)
-        let hud = PreviewHUD.help(chrome: model.chrome)
-        for tip in [compile, hud] {
-            XCTAssertTrue(tip.contains(routeHelp), tip)
-            XCTAssertFalse(tip.contains("producer"), tip)
-        }
-        XCTAssertEqual(compile, "Compile (File > Compile, ⌘B) — engine v3: " + routeHelp)
-        XCTAssertEqual(hud, "Engine v3 preview — " + routeHelp)
+        XCTAssertEqual(TitleBarRow.compileHelp(route: model.chrome.route, routeHelp: model.chrome.routeHelp),
+                       "Compile like pdfLaTeX (⌘B)")
     }
 
     /// There is no old route any more (S6): with the engine's session off
-    /// (route `.none`), the Compile tooltip is the bare command and the HUD
-    /// says the engine is not running; neither names a producer.
-    func testOnTheOldRouteBothTooltipsAreUnchanged() {
+    /// (route `.none`), the Compile tooltip is the bare command.
+    func testWithTheEngineOffTheTooltipIsTheBareCommand() {
         let model = makeModel(v3: false)
         XCTAssertEqual(model.chrome.route, .none)
         XCTAssertEqual(model.chrome.routeHelp, "")
         XCTAssertEqual(TitleBarRow.compileHelp(route: model.chrome.route, routeHelp: model.chrome.routeHelp),
-                       "Compile (File > Compile, ⌘B)")
-        XCTAssertEqual(PreviewHUD.help(chrome: model.chrome), "Preview — the engine is not running")
+                       "Compile (⌘B)")
     }
 
     /// The views use these helpers (so the strings tested above are the ones shown).
     func testTheViewsUseTheTooltipHelpers() throws {
         let titleBar = try String(contentsOf: Self.sources.appendingPathComponent("TitleBar.swift"), encoding: .utf8)
         XCTAssertTrue(titleBar.contains(".help(TitleBarRow.compileHelp(route: model.chrome.route, routeHelp: model.chrome.routeHelp))"))
-        XCTAssertEqual(titleBar.components(separatedBy: "— engine v3: ").count - 1, 1, "the route wording lives in the helper only")
         let content = try String(contentsOf: Self.sources.appendingPathComponent("ContentView.swift"), encoding: .utf8)
-        XCTAssertTrue(content.contains(".help(Self.help(chrome: chrome))"))
         XCTAssertTrue(content.contains("if let readout = Self.pageReadout(page: model.previewVisiblePage, of: pageCount)"))
         XCTAssertTrue(content.contains("let pageCount = model.previewPageCount"))
     }

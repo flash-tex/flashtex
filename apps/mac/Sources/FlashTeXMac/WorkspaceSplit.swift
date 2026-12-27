@@ -429,19 +429,21 @@ final class WorkspaceSplitViewController: ThinSplitViewController {
 
 // MARK: - showing and hiding the panels
 
-/// The sidebar's two sections, by the setting that shows each (every window shares it).
+/// The sidebar's two sections, by the setting that says whether a new window
+/// shows each: as the window last toggled had it.
 enum SidebarSection: String {
     case project = "FlashTeX.workspace.projectVisible"
     case outline = "FlashTeX.workspace.outlineVisible"
-    var shownByDefault: Bool { self == .project }
+    var shownInNewWindow: Bool { UserDefaults.standard.object(forKey: rawValue) as? Bool ?? (self == .project) }
 }
 
 extension ShellModel {
     /// The rail's Project and Outline buttons, and View > Toggle Project and
     /// Toggle Outline. A section the narrow window hid shows.
     func toggleSidebar(_ section: SidebarSection) {
-        let on = UserDefaults.standard.object(forKey: section.rawValue) as? Bool ?? section.shownByDefault
-        let show = !on || sidebarYielded
+        let flag: ReferenceWritableKeyPath<ShellModel, Bool> = section == .project ? \.projectVisible : \.outlineVisible
+        let show = !self[keyPath: flag] || sidebarYielded
+        self[keyPath: flag] = show
         UserDefaults.standard.set(show, forKey: section.rawValue)
         sidebarForced = show && (sidebarYielded || sidebarForced)
     }

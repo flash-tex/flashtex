@@ -44,13 +44,13 @@ final class ConversionCredentialTests: XCTestCase {
         let skipped = ConversionCredential.status(for: .xai, environment: Self.envOnly, keychain: keychain)
         XCTAssertNil(skipped.resolution)
         XCTAssertTrue(skipped.keychainSkipped)
-        XCTAssertTrue(skipped.text.hasPrefix("xAI API key: absent"), skipped.text)
+        XCTAssertTrue(skipped.text.hasPrefix("xAI API key: none saved"), skipped.text)
         let envWhileSkipped = try XCTUnwrap(ConversionCredential.resolve(for: .xai, environment: ["FLASHTEX_KEYCHAIN_OFF": "1", "XAI_API_KEY": "e"], keychain: keychain))
         XCTAssertEqual(envWhileSkipped.source, .environment)
 
         // Provider "none" never resolves anything, even with a key around.
         XCTAssertNil(ConversionCredential.resolve(for: .none, environment: env, keychain: keychain))
-        XCTAssertEqual(ConversionCredential.status(for: .none, environment: env, keychain: keychain).text, "conversion disabled: no provider selected")
+        XCTAssertEqual(ConversionCredential.status(for: .none, environment: env, keychain: keychain).text, "Captures are kept, not converted.")
 
         XCTAssertNil(ConversionCredential.resolve(for: .xai, environment: ["PATH": "/usr/bin"], keychain: MemoryKeychain()))
         // Unusable values are not credentials.
@@ -98,7 +98,7 @@ final class ConversionCredentialTests: XCTestCase {
             XCTAssertFalse(text.contains("SUPER"), text)
         }
         XCTAssertEqual(r.description, "key present (Keychain)")
-        XCTAssertEqual(status.text, "xAI API key: key present (Keychain)")
+        XCTAssertEqual(status.text, "xAI API key: saved in your Keychain")
         let envR = try XCTUnwrap(ConversionCredential.resolve(for: .xai, environment: ["XAI_API_KEY": secret], keychain: MemoryKeychain()))
         XCTAssertEqual(envR.description, "key present (environment: XAI_API_KEY)")
         // Removal.
@@ -183,6 +183,16 @@ final class ConversionCredentialTests: XCTestCase {
         XCTAssertEqual(ConversionCredential.bridgeEnvironment(provider: .none, credential: credential, model: "m", from: env), without)
     }
 
+    /// Settings says where the key is in words, never with the name of an environment variable.
+    func testTheKeyStatusNamesNoEnvironmentVariable() {
+        let statuses = [ConversionCredential.status(for: .xai, environment: [:], keychain: MemoryKeychain()),
+                        ConversionCredential.status(for: .xai, environment: Self.envOnly, keychain: MemoryKeychain()),
+                        ConversionCredential.status(for: .xai, environment: ["XAI_API_KEY": "e"], keychain: MemoryKeychain())]
+        for text in statuses.map(\.text) {
+            XCTAssertFalse(text.contains("FLASHTEX") || text.contains("API_KEY"), text)
+        }
+    }
+
     // MARK: the bridge, launched through the shell with the key in its environment
 
     func testBridgeConversionUsesTheProviderFlagAndTheKeyOnlyWhenPresent() async throws {
@@ -205,8 +215,8 @@ final class ConversionCredentialTests: XCTestCase {
         let image = try BridgeClientTests.fixtureCapture().image
         let received = await model.submitCapture(image: image, captureId: "conv-gate-1", instructions: "%grokgate"); XCTAssertNotNil(received, model.captureNote ?? "")
         let refused = await model.convertCapture(captureId: "conv-gate-1"); XCTAssertNil(refused)
-        XCTAssertTrue(model.captureNote?.contains("provider_disabled") == true, model.captureNote ?? "")
-        XCTAssertTrue(model.captureNote?.contains("Preferences (⌘,)") == true, model.captureNote ?? "")
+        XCTAssertTrue(model.captureNote?.contains("No conversion service") == true, model.captureNote ?? "")
+        XCTAssertTrue(model.captureNote?.contains("Settings › Images & Captures") == true, model.captureNote ?? "")
         model.detachBridge()
 
         // Provider "none" with a key present: still no flag, no key on the child.
@@ -238,9 +248,9 @@ final class ConversionCredentialTests: XCTestCase {
         XCTAssertEqual(model.activeText, "Hello FlashTeX.\n")
         // Bridge provider errors map to guidance without the key.
         let note = ShellModel.conversionFailureNote(BridgeClient.Failure.bridge(.init(code: "provider_auth_error", message: "provider returned HTTP 401")), provider: .xai)
-        XCTAssertTrue(note.contains("401/403") && note.contains("Capture conversion"), note)
-        XCTAssertTrue(ShellModel.conversionFailureNote(BridgeClient.Failure.bridge(.init(code: "provider_rate_limited", message: "")), provider: .xai).contains("429"))
-        XCTAssertTrue(ShellModel.conversionFailureNote(BridgeClient.Failure.bridge(.init(code: "provider_timeout", message: "")), provider: .xai).contains("90 s"))
+        XCTAssertTrue(note.contains("rejected the API key") && note.contains("Images & Captures"), note)
+        XCTAssertTrue(ShellModel.conversionFailureNote(BridgeClient.Failure.bridge(.init(code: "provider_rate_limited", message: "")), provider: .xai).contains("Try again later"))
+        XCTAssertTrue(ShellModel.conversionFailureNote(BridgeClient.Failure.bridge(.init(code: "provider_timeout", message: "")), provider: .xai).contains("90 seconds"))
         XCTAssertTrue(ShellModel.conversionFailureNote(BridgeClient.Failure.timeout(3), provider: .xai).hasPrefix("Conversion unavailable (xAI enabled): no reply"))
         model.detachBridge()
     }

@@ -44,6 +44,18 @@ enum DocumentOutline {
         var end: Int? = nil
 
         var id: String { "\(kind.rawValue):\(utf16.location)" }
+
+        /// This item where it is in `text`, which may have been edited since
+        /// the scan that found it: the nearest with its title. Nil: it is gone.
+        func asIn(_ text: String) -> Item? {
+            let ns = text as NSString
+            if NSMaxRange(utf16) <= ns.length {
+                let found = ns.substring(with: utf16)
+                if found.hasPrefix("\\" + command), found.contains(title) { return self }
+            }
+            return DocumentOutline.scan(text).filter { $0.kind == kind && $0.command == command && $0.title == title }
+                .min { abs($0.utf16.location - utf16.location) < abs($1.utf16.location - utf16.location) }
+        }
         /// Sidebar text: the caption when there is one ("figure: Loss curves").
         var displayTitle: String { caption.map { "\(title): \($0)" } ?? title }
     }
@@ -336,8 +348,7 @@ extension ShellModel {
         if let path, path != activePath {
             if case .refused(let why) = project.switchDocument(to: path, keepsKeyboard: keepsKeyboard) { navigationNote = why; return }
         }
-        let ns = (activeText as NSString)
-        guard item.utf16.location + item.utf16.length <= ns.length else {
+        guard let item = item.asIn(activeText) else {
             navigationNote = "\(item.title) moved: the outline is older than the buffer."; return
         }
         caretUTF16 = item.utf16.location

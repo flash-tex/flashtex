@@ -214,7 +214,7 @@ final class ShellModelBridgeTests: XCTestCase {
         XCTAssertNotNil(r1, model.captureNote ?? "")
         let c1 = await model.convertCapture(captureId: "fixture-capture-1")
         XCTAssertNil(c1)
-        XCTAssertTrue(model.captureNote?.contains("provider_disabled") == true, model.captureNote ?? "")
+        XCTAssertTrue(model.captureNote?.contains("No conversion service") == true, model.captureNote ?? "")
         XCTAssertTrue(model.bridgeStatus.contains("provider_disabled"), model.bridgeStatus)
         XCTAssertEqual(model.bridgeCaptures.last?.state, .received, "still convertible once a provider is configured")
         XCTAssertTrue(model.proposals.isEmpty)

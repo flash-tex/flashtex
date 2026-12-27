@@ -171,7 +171,7 @@ final class CaptureAcceptanceTests: XCTestCase {
         // text, prepare is refused (proposal_missing), and still nothing is staged.
         let proposal = await model.convertCapture(captureId: "acceptance-drop-1")
         XCTAssertNil(proposal)
-        XCTAssertTrue(model.captureNote?.contains("provider_disabled") == true, model.captureNote ?? "")
+        XCTAssertTrue(model.captureNote?.contains("No conversion service") == true, model.captureNote ?? "")
         XCTAssertEqual(model.bridgeCaptures.first { $0.captureId == "acceptance-drop-1" }?.state, .received, "still convertible once a provider is configured")
         do { _ = try await model.bridge!.prepare(captureId: "acceptance-drop-1", expectedRevision: model.editorRevision); XCTFail("no proposal, no prepared edit") }
         catch let f as BridgeClient.Failure { XCTAssertEqual(f.code, "proposal_missing", f.text) }

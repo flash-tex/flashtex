@@ -211,6 +211,16 @@ final class ProjectSearchState {
         return outcome.results
     }
 
+    /// Whether `results` are the current query's, searched for now when the
+    /// typing pause before a search has not passed yet.
+    func bringUpToDate() async -> Bool {
+        if results?.query != currentQuery || searching {
+            pendingSearch?.cancel()
+            await searchNow()
+        }
+        return results?.query == currentQuery
+    }
+
     /// ↑/↓ in the query field: the previous / next result row (wrapping).
     func moveSelection(_ delta: Int) {
         let all = hits
@@ -406,10 +416,20 @@ extension ShellModel {
         }
     }
 
-    /// Return in the sheet: the highlighted row, else the first.
-    func openSelectedSearchHit() {
-        guard let hit = projectSearch.selectedHit else { return }
-        openSearchHit(hit)
+    /// Return in the sheet: the highlighted row, else the first. Pressed
+    /// before the typed query was searched for, it waits for that search:
+    /// the rows still shown are the last query's.
+    @discardableResult
+    func openSelectedSearchHit() -> Task<Void, Never>? {
+        let state = projectSearch
+        if state.results?.query == state.currentQuery, !state.searching {
+            if let hit = state.selectedHit { openSearchHit(hit) }
+            return nil
+        }
+        return Task {
+            guard await state.bringUpToDate(), state.shown, let hit = state.selectedHit else { return }
+            openSearchHit(hit)
+        }
     }
 
     private func revealSearchHit(_ hit: ProjectSearch.Hit) {
@@ -479,7 +499,7 @@ struct ProjectSearchSheet: View {
                     }
                     .keyboardShortcut(.return, modifiers: [.command])
                     .disabled(state.chosenCount == 0 || state.searching || state.undoing)
-                    .help("Replace the ticked matches (⌘Return)")
+                    .help("Replace the selected matches (⌘Return)")
                     .accessibilityIdentifier(Self.identifier + ".replace")
                     .confirmationDialog(asked.title, isPresented: $asking) {
                         Button(asked.action) { Task { await model.replaceInProject() } }
@@ -539,8 +559,11 @@ struct ProjectSearchSheet: View {
                     } header: {
                         HStack(spacing: DS.Space.s) {
                             if state.replaceShown {
-                                Toggle("", isOn: Binding(get: { file.hits.contains { state.isChosen($0) } },
-                                                         set: { state.setChosen(file: file, $0) }))
+                                // Two values that differ draw the box half ticked: some of the file's matches are.
+                                Toggle("", sources: [Binding(get: { file.hits.allSatisfy { state.isChosen($0) } },
+                                                             set: { state.setChosen(file: file, $0) }),
+                                                     Binding(get: { file.hits.contains { state.isChosen($0) } }, set: { _ in })],
+                                       isOn: \.self)
                                     .toggleStyle(.checkbox).labelsHidden()
                                     .accessibilityLabel("Replace in \(file.path)")
                             }
@@ -591,17 +614,19 @@ struct ProjectSearchRow: View {
                     .toggleStyle(.checkbox).labelsHidden()
                     .accessibilityLabel("Replace line \(hit.line) of \(hit.path)")
             }
-            Text("\(hit.line)")
-                .font(DS.Fonts.monoSecondary).foregroundStyle(DS.Colors.textTertiary)
-                .frame(minWidth: DS.Space.xxxl, alignment: .trailing)
-                .accessibilityHidden(true)
-            Text(Self.preview(hit, replacement: replacement))
-                .font(DS.Fonts.mono)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture { open() }
+            HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
+                Text("\(hit.line)")
+                    .font(DS.Fonts.monoSecondary).foregroundStyle(DS.Colors.textTertiary)
+                    .frame(minWidth: DS.Space.xxxl, alignment: .trailing)
+                    .accessibilityHidden(true)
+                Text(Self.preview(hit, replacement: replacement))
+                    .font(DS.Fonts.mono)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { open() }
         }
         .accessibilityElement(children: replaceShown ? .contain : .ignore)
         .accessibilityLabel(Self.spoken(hit, replacement: replacement))

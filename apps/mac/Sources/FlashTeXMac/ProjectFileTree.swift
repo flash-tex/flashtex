@@ -167,14 +167,13 @@ enum ProjectTreeExpansion {
     }
 }
 
-/// Settings > Editor > Sidebar.
+/// Settings > General > Sidebar.
 struct ProjectTreeSettingsRows: View {
     @AppStorage(ProjectTreeMode.defaultsKey) private var tree = ProjectTreeMode.defaultValue
 
     var body: some View {
         Toggle("Show project files as a folder tree", isOn: $tree)
-            .accessibilityHint("On groups the Project sidebar's files under expandable folders; off lists every file by its full path.")
-        Text("Off lists each file by its path relative to the project, in one flat list.")
-            .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+            .help("On groups the Project sidebar's files under expandable folders; off lists every file by its full path.")
+        SettingsNote("Off lists each file by its path relative to the project, in one flat list.")
     }
 }

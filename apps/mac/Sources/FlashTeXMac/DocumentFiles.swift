@@ -179,6 +179,11 @@ final class DocumentFilesState {
         FlashTeXLog.write("files: " + s)
     }
 
+    /// Shown when a part of the app that reads and changes `flashtex.toml`
+    /// and finds packages is not there. (A developer's build: set
+    /// FLASHTEX_PROJECT_FILES, or build crates/project-files.)
+    static let missingHelper = "part of this copy of FlashTeX is missing. Reinstalling FlashTeX brings it back"
+
     private func executable() -> (URL, [String])? {
         switch policy {
         case .disabled: return nil
@@ -232,7 +237,7 @@ final class DocumentFilesState {
             return .direct(reason)
         }
         guard let (exe, args) = executable() else {
-            let reason = "no flashtex-project-files helper (set FLASHTEX_PROJECT_FILES or build crates/project-files); direct file access with best-effort conflict checks"
+            let reason = Self.missingHelper
             backend = .direct(reason: reason)
             return .direct(reason)
         }
@@ -363,7 +368,7 @@ final class DocumentFilesState {
         switch acquirePackagesClient(for: root) {
         case .direct(let reason):
             note(reason)
-            return .failure(.init("packages are resolved by the project-files helper, which is not available: \(reason)"))
+            return .failure(.init("packages can't be looked up: \(reason)"))
         case .unavailable(let reason):
             return .failure(.init(reason))
         case .client(let client):
@@ -385,7 +390,7 @@ final class DocumentFilesState {
         switch acquire(for: root.appendingPathComponent(ProjectManifest.fileName)) {
         case .direct(let reason):
             note(reason)
-            return .failure(.init("flashtex.toml is written by the project-files helper, which is not available: \(reason)"))
+            return .failure(.init("flashtex.toml can't be changed: \(reason)"))
         case .unavailable(let reason):
             return .failure(.init(reason))
         case .client(let client):
@@ -413,7 +418,7 @@ final class DocumentFilesState {
     private func acquirePackagesClient(for root: URL) -> Acquired {
         if case .disabled(let reason) = policy { return .direct(reason) }
         guard let (exe, args) = executable() else {
-            return .direct("no flashtex-project-files helper (set FLASHTEX_PROJECT_FILES or build crates/project-files)")
+            return .direct(Self.missingHelper)
         }
         let bound = Self.root(for: root.appendingPathComponent(ProjectManifest.fileName))
         if let packagesClient {
@@ -436,7 +441,7 @@ final class DocumentFilesState {
         switch acquire(for: root.appendingPathComponent(ProjectManifest.fileName)) {
         case .direct(let reason):
             note(reason)
-            return .failure(.init("flashtex.toml is written by the project-files helper, which is not available: \(reason)"))
+            return .failure(.init("flashtex.toml can't be changed: \(reason)"))
         case .unavailable(let reason):
             return .failure(.init(reason))
         case .client(let client):
@@ -464,7 +469,7 @@ final class DocumentFilesState {
         switch acquire(for: root.appendingPathComponent(ProjectManifest.fileName)) {
         case .direct(let reason):
             note(reason)
-            return .failure(.init("flashtex.toml is written by the project-files helper, which is not available: \(reason)"))
+            return .failure(.init("flashtex.toml can't be changed: \(reason)"))
         case .unavailable(let reason):
             return .failure(.init(reason))
         case .client(let client):
@@ -491,7 +496,7 @@ final class DocumentFilesState {
         switch acquire(for: root.appendingPathComponent(ProjectManifest.fileName)) {
         case .direct(let reason):
             note(reason)
-            return .failure(.init("flashtex.toml is read by the project-files helper, which is not available: \(reason)"))
+            return .failure(.init("flashtex.toml can't be read: \(reason)"))
         case .unavailable(let reason):
             return .failure(.init(reason))
         case .client(let client):
@@ -1233,7 +1238,7 @@ extension ShellModel {
         case .text(let text):
             let routes = discarding == nil ? nil : discardRecoveryRoutes
             guard adoptOpenedText(text, url: url, discarding: discarding) else { return .saveFailed }
-            captureNote = "Opened \(url.lastPathComponent) (\(text.utf8.count) bytes)"
+            captureNote = "Opened \(url.lastPathComponent)"
                 + (routes.map { "; discarded text kept: \($0)" } ?? (recoverableBuffer == nil ? "" : "; the previous unsaved text is kept (Edit > Restore Discarded Buffer)"))
             // A snapshot kept by an earlier session (or an earlier discard) of
             // this file is offered, never applied: the disk text is what opened.
@@ -1267,7 +1272,9 @@ extension ShellModel {
         // The project's manifest is read before the engine session hears of
         // the new project (its mode depends on it: UnicodeFonts.swift).
         engineChoicePending = true
-        replaceProject(entryText: text, named: url.lastPathComponent, sameFile: isOpenEntry(url))
+        let sameFile = isOpenEntry(url)
+        replaceProject(entryText: text, named: url.lastPathComponent, sameFile: sameFile)
+        if !sameFile { goToLastPlace(in: text, of: url) }
         documentURL = url
         savedText = text
         noteVersion(url: url, text: text) // what it was before any edit made here (VersionHistorySheet.swift)
@@ -1283,6 +1290,18 @@ extension ShellModel {
         // Now the engine opens the project (stored pages, compile).
         if engineV3Enabled, let at = engineV3OpenedAt { engineV3.projectChanged(model: self, openedAt: at) }
         return true
+    }
+
+    /// The entry just opened shows where you left it (ReadingPlaces.swift).
+    /// A jump asked for after this wins.
+    private func goToLastPlace(in text: String, of url: URL) {
+        let place = windows?.places?[url]
+        engineV3.lastPlace = place
+        guard let place else { return }
+        let caret = NSRange(location: place.caret(in: text), length: 0)
+        caretUTF16 = caret.location
+        caretLengthUTF16 = 0
+        selection = .init(path: activePath, nsRange: caret, token: 1, restores: true, passive: true)
     }
 
     /// Restores the buffer discarded by the last authorized open (undo of the
@@ -1405,8 +1424,15 @@ extension ShellModel {
     /// (autosave after a tab switch). Never opens a Save panel.
     @discardableResult
     func saveEntryTex() -> Bool {
-        guard let url = documentURL, let entry = documents.first(where: { $0.path == project.entryPath }) else { return false }
-        return write(to: url, text: entry.text, expected: expectedOnDisk(for: url), force: false)
+        guard let entry = documents.first(where: { $0.path == project.entryPath }) else { return false }
+        return saveEntryTex(entry.text)
+    }
+
+    /// `saveEntryTex` for `text`, the entry's text as a capture's insertion
+    /// left it (BridgeSession.exportSource).
+    func saveEntryTex(_ text: String) -> Bool {
+        guard let url = documentURL else { return false }
+        return write(to: url, text: text, expected: expectedOnDisk(for: url), force: false)
     }
 
     /// Vim's `:wq`: saves the active document, then closes it. A member is

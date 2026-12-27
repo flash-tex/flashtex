@@ -859,9 +859,9 @@ is **capture conversion**: a drawing or photo sent from the iPad companion is
 converted to LaTeX/TikZ by the bridge helper and comes back as a *reviewed
 proposal* — **nothing is inserted unless you approve it**.
 
-- **Preferences (⌘,) › Capture conversion**: choose the provider (*None* —
-  captures are journaled but not converted — or *xAI*), paste the API key
-  and *Save to Keychain* (login Keychain item
+- **Settings (⌘,) › Images & Captures › Capture conversion**: choose the
+  provider (*None* — captures are kept but not converted — or *xAI*), paste
+  the API key and *Save* it (login Keychain item
   `tech.jay3332.flashtex.ai.<provider>`, never a file; *Remove* deletes it),
   and pick the model. Environment overrides for one launch:
   `FLASHTEX_CONVERSION_PROVIDER`, `FLASHTEX_CONVERSION_MODEL`,
@@ -1008,7 +1008,7 @@ not shared** each one left out and why.
 | ⌘⇧Space | Signature help for the command whose argument the caret is in |
 | ⌘F / ⌘⌥F | Find… / Find and Replace… (native find bar in the editor) |
 | ⌘⇧F | Find in Project… (all open documents and project files; Match Case, Whole Word, Regular Expression; Replace with a preview of each change) |
-| ⌘Return | In Find in Project: replace the ticked matches |
+| ⌘Return | In Find in Project: replace the selected matches |
 | ⌘G / ⌘⇧G | Find next / previous match of the find bar's search |
 | ⌘E / ⌘J | Use selection for Find / jump to (center) the current selection |
 | ⌘/ | Comment or uncomment the selected lines |

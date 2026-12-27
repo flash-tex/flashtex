@@ -48,14 +48,13 @@ enum PreviewStaleDimming {
     static let footnote = "Pages the next compile will change are dimmed with an orange border if they take more than a moment to redraw."
 }
 
-/// The Settings row (Settings > Editor > Preview).
+/// The Settings row (Settings > Preview).
 struct PreviewStaleDimmingRows: View {
-    @State private var on = PreviewStaleDimming.enabled
+    @AppStorage(PreviewStaleDimming.key) private var on = PreviewStaleDimming.defaultValue
 
     var body: some View {
         Toggle("Dim pages that are being updated", isOn: $on)
             .onChange(of: on) { _, v in PreviewStaleDimming.enabled = v }
-        Text(PreviewStaleDimming.footnote)
-            .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+        SettingsNote(PreviewStaleDimming.footnote)
     }
 }

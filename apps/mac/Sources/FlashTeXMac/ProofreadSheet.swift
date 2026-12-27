@@ -259,7 +259,7 @@ struct ProofreadSheet: View {
     var body: some View {
         let state = model.proofread
         VStack(alignment: .leading, spacing: DS.Space.l) {
-            Text("Check Before Submitting").font(DS.Fonts.header)
+            Text("Check Before Submitting").font(.title2.bold())
             if let refusal = state.refusal {
                 secondary(refusal)
                 buttons(state)
