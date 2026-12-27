@@ -249,6 +249,22 @@ final class VersionHistorySheetTests: XCTestCase {
         state.close()
     }
 
+    /// Replace All in a file that is not open, saved moments before by
+    /// another program: there is no ⌘Z, so the text it replaced stays, also
+    /// after the next save.
+    func testReplaceAllKeepsAClosedFilesTextSavedMomentsBefore() async throws {
+        let m = try paper(["main.tex": main, "part.tex": "A part.\n"])
+        let part = dir.appendingPathComponent("paper/part.tex")
+        m.noteVersion(url: part, text: "A first part.\n")
+        m.noteVersion(url: part, text: "A part.\n")
+        let plan = try XCTUnwrap(ProjectSearch.FileEdits.make(path: "part.tex", text: "A part.\n", edits: [.init(location: 0, length: 1, text: "The")]))
+        let outcome = await m.applyProjectEdits([plan], actionName: "Replace All")
+        XCTAssertEqual(outcome.onDisk, ["part.tex"])
+        m.noteVersion(url: part, text: "The part, saved.\n")
+        let versions = await kept(m, "part.tex")
+        XCTAssertEqual(versions, ["The part, saved.\n", "A part.\n", "A first part.\n"])
+    }
+
     /// A replace in a file that is not open cannot be undone: its text from
     /// before is a version.
     func testARewriteOfAClosedFileKeepsItsTextFromBefore() async throws {
