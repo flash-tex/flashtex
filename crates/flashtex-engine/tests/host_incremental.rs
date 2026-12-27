@@ -2702,13 +2702,14 @@ fn jumps_in_a_deck_start_beside_the_letter_typed() {
             break;
         }
     }
+    assert_eq!(view.count, 110, "two slides a frame");
     let text = std::fs::read_to_string(proj.join("main.tex")).unwrap();
     let keys = [(38, "\\label{typed}"), (2, "x"), (50, "y"), (18, "w")];
     let place = |frame: usize| {
         let at = text.find(&format!("What frame {frame} says")).unwrap() + "What".len();
-        let line = text[..at].matches('\n').count() as u32 + 1;
-        let page = page_of_line(&view, line, "main.tex").expect("a line on one slide");
-        (at as u64, page)
+        // (a frame's second slide: beamer reads the frame whole, and both
+        // slides are of its last line)
+        (at as u64, 2 * frame as u32 - 1)
     };
     let places: Vec<(u64, u32)> = keys.iter().map(|&(frame, _)| place(frame)).collect();
     let first = id + 1;
