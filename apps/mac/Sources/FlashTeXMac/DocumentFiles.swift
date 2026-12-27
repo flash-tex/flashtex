@@ -1405,8 +1405,15 @@ extension ShellModel {
     /// (autosave after a tab switch). Never opens a Save panel.
     @discardableResult
     func saveEntryTex() -> Bool {
-        guard let url = documentURL, let entry = documents.first(where: { $0.path == project.entryPath }) else { return false }
-        return write(to: url, text: entry.text, expected: expectedOnDisk(for: url), force: false)
+        guard let entry = documents.first(where: { $0.path == project.entryPath }) else { return false }
+        return saveEntryTex(entry.text)
+    }
+
+    /// `saveEntryTex` for `text`, the entry's text as a capture's insertion
+    /// left it (BridgeSession.exportSource).
+    func saveEntryTex(_ text: String) -> Bool {
+        guard let url = documentURL else { return false }
+        return write(to: url, text: text, expected: expectedOnDisk(for: url), force: false)
     }
 
     /// Vim's `:wq`: saves the active document, then closes it. A member is

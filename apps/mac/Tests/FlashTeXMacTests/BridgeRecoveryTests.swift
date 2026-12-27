@@ -520,6 +520,37 @@ final class BridgeRecoveryTests: XCTestCase {
         model.detachBridge()
     }
 
+    /// Inserting a capture saves the file as Save does: a read-only file and
+    /// one changed on disk keep their bytes, and a later save goes through.
+    func testInsertingACaptureNeverReplacesAReadOnlyOrChangedFile() async throws {
+        for readOnly in [true, false] {
+            let store = try BridgeClientTests.tempStore()
+            let model = ShellModel()
+            model.autoCompile = false
+            defer { model.detachBridge() }
+            let proposal = try await stage(model, store: store)
+            let bridge = try XCTUnwrap(model.bridge)
+            let url = store.appendingPathComponent("doc.tex")
+            let onDisk = readOnly ? model.activeText : "Written by another program.\n"
+            try onDisk.write(to: url, atomically: true, encoding: .utf8)
+            if readOnly { try chmod(url, 0o444) }
+            model.documentURL = url
+            model.savedText = model.activeText
+            _ = await model.approveBridgeProposal(proposal, latex: proposal.latex)
+            let after = "Hello\\fakecapture{fixture-capture-1} FlashTeX.\n"
+            model.editApplied(try XCTUnwrap(model.pendingEdit), newText: after)
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), onDisk)
+            XCTAssertEqual(model.activeText, after, "the insertion stays in the window")
+            XCTAssertTrue(model.isDirty)
+            XCTAssertEqual(bridge.transactionTrace, ["ledger"])
+
+            if readOnly { try chmod(url, 0o644) } else { try "Hello FlashTeX.\n".write(to: url, atomically: true, encoding: .utf8) }
+            XCTAssertTrue(model.saveTex(), model.captureNote ?? "")
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), after)
+            XCTAssertEqual(bridge.transactionTrace.prefix(3), ["ledger", "source", "receipt"])
+        }
+    }
+
     // MARK: 2. corrupt / unreadable durable store fails closed
 
     func testCorruptOrUnreadableDurableStoreDisablesApplication() async throws {
