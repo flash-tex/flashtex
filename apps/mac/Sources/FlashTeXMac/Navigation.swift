@@ -475,11 +475,13 @@ struct NavigationCommands: Commands {
             Divider()
             Button("Select Environment") { model.selectEnvironment() }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
-            Button("Wrap Selection in Environment…") { model.presentWrapInEnvironment() }
+            Button("Wrap Selection in Environment…") { model.changeText(.wrapInEnvironment) { model.presentWrapInEnvironment() } }
+                .disabled(model.sheetIsOpen)
                 .keyboardShortcut("w", modifiers: [.command, .shift])
             // ⌘⇧R: a chord without ⌘ is no key equivalent, so ⌥⇧R typed
             // `‰` into the file instead (#2724).
-            Button("Rename Symbol…") { model.presentRenameSymbol() }
+            Button("Rename Symbol…") { model.changeText(.renameSymbol) { model.presentRenameSymbol() } }
+                .disabled(model.sheetIsOpen)
                 .keyboardShortcut("r", modifiers: [.command, .shift])
             Divider()
             Button("Next Diagnostic") { model.goToDiagnostic(forward: true) }

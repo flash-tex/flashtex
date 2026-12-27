@@ -4606,11 +4606,99 @@ fn a_run_that_replayed_and_ends_near_main_memorys_end_is_compiled_again() {
 /// from the format without replays.
 #[test]
 fn a_converged_pass_that_replayed_and_ends_near_main_memorys_end_is_compiled_again() {
+    converged_pass_near_main_memorys_end(
+        "memory-near-converged",
+        &[("FLASHTEX_BOXMEMO_NAMES", "measure")],
+    );
+}
+
+/// (#2566) [`a_converged_pass_that_replayed_and_ends_near_main_memorys_end_is_compiled_again`]
+/// with BOX-MEMO and D9 off: no call is replayed, and the old run's later
+/// pages that the converged passes keep still ran with the room the
+/// previous document left them, more than the edited one leaves (pdfTeX,
+/// running the edited document, could stop in them). The compile is made
+/// again from the format all the same; before, only a run that replayed
+/// was.
+#[test]
+fn a_converged_pass_that_ends_near_main_memorys_end_is_compiled_again() {
+    converged_pass_near_main_memorys_end(
+        "memory-near-converged-no-replay",
+        &[("FLASHTEX_BOXMEMO", "off"), ("FLASHTEX_INTRINSICS", "off")],
+    );
+}
+
+/// (#2566) The first pass, from the format, ends within an eighth of main
+/// memory's end with no debt; the second reads the `.aux` line that puts a
+/// box of about 660,000 words on page 1 (as in the test above), converges,
+/// and keeps the seventh page, whose macros pdfTeX then has no room for: a
+/// scratch run stops there, as TeX Live's does. A debt any pass has asks
+/// for the compile from the format, not only the first pass that came near.
+#[test]
+fn a_later_pass_that_converges_past_main_memorys_end_is_compiled_again() {
     let Some(e) = env() else {
         common::no_texlive();
         return;
     };
-    let dir = e.dir.join("memory-near-converged");
+    let doc = |fill: usize| {
+        format!(
+            "\\documentclass{{article}}\n\\newcount\\kc \\newcount\\fc\n\
+             \\def\\kloop{{\\ifnum\\kc<150000\\relax \\advance\\kc 1 \\kern0.1pt \\expandafter\\kloop\\fi}}\n\
+             \\def\\T{{{}}}\n\\def\\lim{{{fill}}}\n\
+             \\def\\fill{{\\ifnum\\fc<\\lim\\relax \\advance\\fc 1 \\message{{\\the\\fc}}\
+             \\expandafter\\edef\\csname m\\the\\fc\\endcsname{{\\T}}\\expandafter\\fill\\fi}}\n\
+             \\gdef\\flag{{0}}\n\\begin{{document}}\nPage one.\\par\n\
+             \\immediate\\write\\csname @auxout\\endcsname{{\\gdef\\string\\flag{{1}}}}\n\
+             \\ifnum\\flag=1 \\begingroup\\kc=0 \\setbox9\\hbox{{\\kloop}}\\endgroup\\fi\n\
+             \\gdef\\flag{{0}}\\kc=0 \\newpage\n{}\\fill\nThe macros.\\newpage\nThe last page.\n\
+             \\end{{document}}\n",
+            "t".repeat(10_000),
+            "A page.\\newpage\n".repeat(5),
+        )
+    };
+    let full = "TeX capacity exceeded, sorry [main memory size=5000000]";
+    let dir = e.dir.join("memory-near-later-pass");
+    let start = |fill: usize| {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("doc.tex"), doc(fill)).unwrap();
+        // (an earlier run's, with the page count: else the second pass
+        // finds an `.aux` that was not there, and does not converge)
+        let aux = "\\relax \n\\gdef \\@abspage@last{8}\n";
+        std::fs::write(dir.join("doc.aux"), aux).unwrap();
+    };
+    // the step a scratch run without the box runs out at
+    start(10_000);
+    let mut c = Command::new(e.fmt.join("pdftex"));
+    c.args(ARGS).current_dir(&dir);
+    engine_env(&mut c, &e);
+    c.stdin(Stdio::null()).stdout(Stdio::null());
+    c.status().unwrap();
+    let log = std::fs::read_to_string(dir.join("doc.log")).unwrap();
+    let at = log.find(full).expect("the scratch run runs out");
+    let last: usize = log[..at]
+        .split_whitespace()
+        .rev()
+        .find_map(|w| w.parse().ok())
+        .expect("the last step's number");
+    // 50 macros fewer: about 500,000 words of room without the box
+    let fill = last - 50;
+    start(fill);
+    let no_replays = [("FLASHTEX_BOXMEMO", "off"), ("FLASHTEX_INTRINSICS", "off")];
+    let mut h = Host::start_env(&e, &dir, &no_replays);
+    let r = compile_and_check(&e, &mut h, &dir, &[], "the later pass");
+    assert!(r.contains("in a converged compile: again"), "{r}");
+    let log = std::fs::read_to_string(dir.join("doc.log")).unwrap();
+    assert!(log.contains(full), "{log}");
+}
+
+/// The tests of a converged pass near main memory's end, with the host's
+/// environment `host_env`.
+fn converged_pass_near_main_memorys_end(tag: &str, host_env: &[(&str, &str)]) {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join(tag);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let doc = |word: &str, extra: bool, fill: &str| -> String {
@@ -4637,8 +4725,7 @@ fn a_converged_pass_that_replayed_and_ends_near_main_memorys_end_is_compiled_aga
             },
         )
     };
-    let env = [("FLASHTEX_BOXMEMO_NAMES", "measure")];
-    let mut h = Host::start_env(&e, &dir, &env);
+    let mut h = Host::start_env(&e, &dir, host_env);
     let full = "TeX capacity exceeded, sorry [main memory size=5000000]";
     // from the format: the step a scratch run runs out at
     let r = compile_and_check(
@@ -12838,6 +12925,133 @@ fn shifted_counters_converge() {
                         .unwrap_or_else(|_| panic!("{what}: kept past page {by}: {r}"));
                     assert!(k < by, "{what}: kept past page {by}: {r}");
                 }
+            }
+        }
+    }
+}
+
+/// REG-SHIFT and BOX-MEMO: a call that is replayed runs none of the hooks
+/// that journal which counters a page reads, so its replay journals what
+/// the call did when it was recorded. `shifted_counters_converge`'s
+/// document, with a registered call `\memo` on page 20 that the old run
+/// replayed there (two edits on that page record it and replay it):
+///
+/// * `Other`: it draws with another sparse counter and leaves the pictures'
+///   alone: no barrier, the whole old run is kept. (Before, any such call
+///   was replayed as reading every counter: on *Infinite Descent* no run
+///   after an edit that adds a picture ended before the document did.)
+/// * `Reads`: it compares the pictures' counter: a barrier, page 20.
+/// * `Names`: it advances the counter and leaves a name made from it;
+///   `Copy`: it copies such a name. Page 22 typesets the name it left: the
+///   barrier is there, and the names kept until then have the new digits.
+/// * `Literal`: `Copy`, but the replayed call was recorded where the name
+///   was the same characters typed by hand, which no counter shifts: what
+///   its replay would journal is not known, so page 20 is a barrier.
+///
+/// Every compile equals scratch runs.
+#[test]
+fn a_replay_journals_the_counters_its_call_reads() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |case: &str, edit: bool, word: &str, literal: bool| -> String {
+        let memo = match case {
+            "Other" => {
+                "\\begingroup\\setbox0\\hbox{\\other=4 \\advance\\other by 1 \\the\\other}\
+                 \\global\\dimen1=\\wd0 \\global\\advance\\another by 1 \\endgroup"
+            }
+            "Reads" => {
+                "\\begingroup\\setbox0\\hbox{\\ifnum\\serial>51 wide\\else i\\fi}\
+                 \\global\\dimen1=\\wd0 \\endgroup"
+            }
+            "Names" => "\\global\\advance\\serial by 1 \\xdef\\held{pid\\the\\serial}",
+            _ => "\\xdef\\held{\\picid}",
+        };
+        let mut s = format!(
+            "\\documentclass{{article}}\n\\countdef\\serial=300 \\serial=10\n\
+             \\countdef\\other=301 \\countdef\\another=302 \\def\\held{{}}\n\
+             \\def\\pic{{\\global\\advance\\serial by 1 \\edef\\picid{{pid\\the\\serial}}%\n\
+             \\xdef\\lastpic{{\\picid}}\\ifx\\lastpic\\picid\\else\\errmessage{{bad}}\\fi}}\n\
+             \\def\\memo{{{memo}}}\n\\begin{{document}}\n"
+        );
+        for p in 1..=24 {
+            s.push_str(&para(p, if p == 20 { word } else { "lorem" }));
+            s.push_str("\\pic\\pic\n");
+            if p == 3 && edit {
+                s.push_str("\\pic\\pic\n");
+            }
+            if p == 20 {
+                if literal {
+                    s.push_str("\\def\\picid{pid50}\n");
+                }
+                s.push_str("A\\relax\\memo\\the\\dimen1.\n\n");
+            }
+            if p == 22 {
+                s.push_str("Held \\held.\n\n");
+            }
+            s.push_str("\\newpage\n");
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    for case in ["Other", "Reads", "Names", "Copy", "Literal"] {
+        let dir = e.dir.join(format!("regshift-replay-{case}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stats = dir.with_extension("bmstats");
+        let _ = std::fs::remove_file(&stats);
+        let stats_s = stats.to_string_lossy().into_owned();
+        let mut h = Host::start_env(
+            &e,
+            &dir,
+            &[
+                UNTIMED[0],
+                UNTIMED[1],
+                ("FLASHTEX_BOXMEMO", "on"),
+                ("FLASHTEX_BOXMEMO_NAMES", "memo"),
+                ("FLASHTEX_BOXMEMO_STATS", &stats_s),
+            ],
+        );
+        let first = case == "Literal";
+        for (word, literal) in [
+            ("lorem", first),
+            ("ipsum", first),
+            ("lorem", first),
+            ("ipsum", first),
+            ("lorem", false),
+        ] {
+            let d = doc(case, false, word, literal);
+            let what = format!("settle {word} ({case})");
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &d)], &what);
+        }
+        let s = std::fs::read_to_string(&stats).unwrap_or_default();
+        let hits = s.lines().find_map(|l| {
+            let (k, v) = l.trim().trim_end_matches(',').split_once(':')?;
+            (k.trim().trim_matches('"') == "hits").then(|| v.trim().parse::<u64>().ok())?
+        });
+        assert!(hits >= Some(1), "{case}: the call was not replayed:\n{s}");
+        for (edit, what) in [(true, "two more pictures"), (false, "back")] {
+            let what = format!("{what} ({case})");
+            let d = doc(case, edit, "lorem", false);
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &d)], &what);
+            let at: usize = field(&r, "converged_at")
+                .parse()
+                .unwrap_or_else(|_| panic!("{what}: no convergence: {r}"));
+            assert!(at <= 5, "{what}: converged late: {r}");
+            let kept = field(&r, "rerun_from");
+            if case == "Other" {
+                assert_eq!(kept, "null", "{what}: {r}");
+                continue;
+            }
+            let k: usize = kept
+                .parse()
+                .unwrap_or_else(|_| panic!("{what}: kept past what reads the counter: {r}"));
+            // (`Literal`, back: the run before made page 20's call itself)
+            match case {
+                "Reads" => assert!(k < 20, "{what}: page 20 was kept: {r}"),
+                "Literal" if edit => assert!(k < 20, "{what}: page 20 was kept: {r}"),
+                _ => assert!((20..22).contains(&k), "{what}: {r}"),
             }
         }
     }

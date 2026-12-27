@@ -593,8 +593,14 @@ enum DS {
         static let citationWindowMinHeight: CGFloat = 300
         static let sheetListMaxHeight: CGFloat = 200
         static let nearbyEventsMaxHeight: CGFloat = 120
-        /// The Settings window's fixed content width.
+        /// Small prompts and progress sheets.
         static let settingsWidth: CGFloat = 460
+        /// The Settings window: resizable, with a sidebar of panes.
+        static let settingsMinSize = CGSize(width: 760, height: 440)
+        static let settingsIdealSize = CGSize(width: 860, height: 600)
+        /// Fits the longest pane name; the sidebar never gets narrower.
+        static let settingsSidebarWidth: CGFloat = 220
+        static let settingsSidebarMaxWidth: CGFloat = 280
         /// The release-notes scroller inside the Check for Updates alert (UpdateChecker.swift).
         static let updateNotesWidth: CGFloat = 440
         static let updateNotesHeight: CGFloat = 180

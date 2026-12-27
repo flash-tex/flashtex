@@ -75,6 +75,10 @@ final class ShellModel {
     @ObservationIgnored var diagnosticAnnouncements: [String] = []
     var fixtureURL: URL?
     var loadError: String?
+    /// A sheet is open on the window: the commands that change text are greyed (TextCommands.swift).
+    var sheetIsOpen = false
+    /// Palette commands waiting for the palette's own sheet to close (`afterSheet`).
+    @ObservationIgnored var waitingForSheet: [@MainActor () -> Void] = []
     var selection: Selection? {
         didSet { if let selection, !selection.passive { revealEditor(keyboard: !selection.keepsKeyboard) } } // EditorVisibility.swift
     }
@@ -312,7 +316,7 @@ final class ShellModel {
     /// document" or "N open documents" and rescans when a document opens or
     /// closes, without reading `documents` (a keystroke reassigns it).
     private(set) var documentCount = 0
-    /// `project.entryPath`, change-only, for File > Move To…'s enabled state:
+    /// `project.entryPath`, change-only, for File > Rename… and Move To…'s enabled state:
     /// `entryPath` reads `documents`, so the App scene (every menu) was
     /// re-evaluated on every keystroke (P5-KEYSTROKE-MAIN).
     private(set) var menuEntryPath = "main.tex"

@@ -1103,10 +1103,10 @@ impl Engine {
                         Ok(r) => r,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             if trim_due {
-                                trim_due = false;
                                 save_due = true;
-                                if trim_after.is_some() {
-                                    self.trim();
+                                trim_due = trim_after.is_some() && !self.trim(&|| rx.waiting());
+                                if trim_due {
+                                    continue;
                                 }
                             }
                             save_due = save_due && !self.save_idle(&|| rx.waiting());
@@ -1242,22 +1242,28 @@ impl Engine {
             d.session.apply_profile(&self.profile);
         }
         if shrinks && self.profile.trim_after_ms.is_some() {
-            self.trim();
+            self.trim(&|| false);
         }
     }
 
     /// The idle trim (`Profile::trim_after_ms`): the old run's cached
     /// chunks go (and, when lean, the restores' spare tail buffers), and
-    /// the heap's free pages go back to the system.
-    fn trim(&mut self) {
+    /// the heap's free pages go back to the system. It took 11-22 ms on
+    /// *Infinite Descent*: like the save it ends early, with `false`, once
+    /// a request is `waiting`, to be done again at the next idle moment.
+    fn trim(&mut self, waiting: &dyn Fn() -> bool) -> bool {
         if let Some(d) = self.doc.as_mut() {
-            if self.profile.lean {
-                d.session.trim_caches_deep();
+            let done = if self.profile.lean {
+                d.session.trim_caches_deep(waiting)
             } else {
-                d.session.trim_caches();
+                d.session.trim_caches(waiting)
+            };
+            if !done {
+                return false;
             }
         }
         give_back_free_memory();
+        true
     }
 
     fn s0_path(&self, job: &Job) -> Option<PathBuf> {

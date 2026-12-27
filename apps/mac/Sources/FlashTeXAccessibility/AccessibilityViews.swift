@@ -473,7 +473,7 @@ public struct AccessibilityHelpView: View {
         "Problems: each row says whether it is an error or a warning, the message, and the file and line. Activate a row to go there. A row with no place in your files says “\(DiagnosticRowAccessibility.noSourceHint)”",
         "Command palette (⌘⇧P): type part of a command's name. ↑ and ↓ choose, Return runs it, Esc closes.",
         "Capture bar: where the next capture from your iPad or iPhone goes, and how many are waiting for you to look at.",
-        "Settings (⌘,): a form named “Editor preferences”; each control reads its label and value (“Editor font size, 13 points”, “Tab width, 4 columns”); hints explain the wrap, appearance, brace and completion switches.",
+        "Settings (⌘,): a search field and a list of panes on the left, with the selected pane on the right, named for its contents (“Editor settings”, “Compile settings”). Choosing a search result opens its pane. Every switch reads its name and whether it is on.",
         "Nearby Companion (⌘⇧N): Return shows a pairing code and Esc cancels it. The code is read digit by digit, and each step of pairing is announced.",
     ]
 

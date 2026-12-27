@@ -8432,15 +8432,31 @@ fn an_edit_after_a_reopen_from_an_s1_ladder_converges_at_the_next_rung() {
 
 /// The next line a host says with `what` in it.
 fn said(notes: &std::sync::mpsc::Receiver<String>, what: &str) -> String {
+    said_all(notes, &[what]).remove(0)
+}
+
+/// The next line with each of `what`, in whichever order they come: the
+/// host says some from the engine's thread and some from the writer's.
+fn said_all(notes: &std::sync::mpsc::Receiver<String>, what: &[&str]) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(900);
+    let mut lines: Vec<Option<String>> = vec![None; what.len()];
     while Instant::now() < deadline {
         match notes.recv_timeout(Duration::from_millis(200)) {
-            Ok(l) if l.contains(what) => return l,
-            Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(e) => panic!("the host ended before it said {what}: {e}"),
+            Ok(l) => {
+                for (w, line) in what.iter().zip(&mut lines) {
+                    if line.is_none() && l.contains(w) {
+                        *line = Some(l.clone());
+                    }
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(e) => panic!("the host ended before it said {what:?}, only {lines:?}: {e}"),
+        }
+        if lines.iter().all(Option::is_some) {
+            return lines.into_iter().flatten().collect();
         }
     }
-    panic!("the host never said {what}");
+    panic!("the host never said {what:?}, only {lines:?}");
 }
 
 /// A letter typed in `text`'s third part, at the S₁ tests' viewport.
@@ -8579,9 +8595,8 @@ fn an_idle_save_cut_off_anywhere_leaves_a_sound_reopen() {
                 return looks;
             }
             if finish {
-                l = said(&notes, "\"idle_save\"");
+                l = said_all(&notes, &["\"idle_save\"", "\"saved_s1\""]).remove(0);
                 assert!(l.contains("done"), "{what}: {l}");
-                said(&notes, "\"saved_s1\"");
             }
             // (the host is killed, not told to end)
             drop(host);
@@ -11840,6 +11855,200 @@ fn a_cold_pass_notes_only_its_own_missing_fonts() {
     assert_eq!(o.done.str_field("mode"), Some("cold"), "{}", o.done);
     passes += o.done.int_field("passes").unwrap();
     assert_eq!(notes(), passes, "after the preamble edit: {}", o.done);
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// (#2566) A report whose passes never settle, near main memory's end: its
+/// list of readings (a `\@starttoc` file, as a table of contents is) prints
+/// the full table when the last run's Summary was on page 1, which pushes
+/// the Summary to page 2, and one row when it was on page 2, which brings
+/// it back. The full table takes about 200,000 words more, and the word
+/// lists put the end of the run without it above an eighth of main
+/// memory's room and with it below.
+fn alternating_report(dir: &Path) {
+    let para = |i: usize| {
+        format!(
+            "Measurement {i} was repeated on three days with the same instrument, and the \
+             spread between the days was smaller than the reading error, so the values are \
+             pooled here and the pooled mean is quoted with its standard error throughout.\n\n"
+        )
+    };
+    let paras = |r: std::ops::Range<usize>| r.map(para).collect::<String>();
+    let mut table = String::new();
+    for r in 0..60 {
+        let cells: Vec<String> = (0..40)
+            .map(|c| (r * 41 + c * 7) % 1000)
+            .map(|v| format!("{}.{}", v / 10, v % 10))
+            .collect();
+        table.push_str(&format!("{}\\\\\n", cells.join("&")));
+    }
+    let mut s = format!(
+        "\\documentclass{{article}}\n\\usepackage{{graphicx}}\n\\input{{terms}}\n\\makeatletter\n\
+         \\newcommand\\l@reading[2]{{\\ifnum#2>1 \\shortreading\\else\\fullreading\\fi}}\n\
+         \\newcommand\\listofreadings{{\\@starttoc{{lor}}}}\n\\makeatother\n\
+         \\newcommand\\shortreading{{\\begin{{center}}\\resizebox{{2cm}}{{!}}{{\
+         \\begin{{tabular}}{{*{{2}}{{r}}}}1.0&2.0\\\\\\end{{tabular}}}}\\end{{center}}\n\
+         The readings are in the archive.\\par}}\n\
+         \\newcommand\\fullreading{{\\begin{{center}}\\resizebox{{4cm}}{{!}}{{\
+         \\begin{{tabular}}{{*{{40}}{{r}}}}\n{table}\\end{{tabular}}}}\\end{{center}}\n\
+         The full table of readings is printed above.\\par\n{}}}\n\
+         \\begin{{document}}\n\
+         \\begin{{titlepage}}\\centering\\Large Pooled readings of one instrument\\end{{titlepage}}\n\
+         \\section{{Readings}}\n\
+         The quick brown fox jumps over the lazy dog, and the instrument reads 0.1, 2.3, 4.5, 6.7 \
+         and 8.9 on its scale.\n\n{}\\listofreadings\n\n\
+         \\section{{Summary}}\\addcontentsline{{lor}}{{reading}}{{Summary}}\n\
+         The summary follows the readings.\n\n{}\\clearpage\n\\section{{Discussion}}\n",
+        paras(100..102),
+        paras(0..10),
+        paras(20..28),
+    );
+    for k in 0..6 {
+        let mut part = String::new();
+        for i in 30 + 195 * k..225 + 195 * k {
+            if i % 25 == 0 {
+                part.push_str(&format!("\\section{{Run {}}}\n", i / 25));
+            }
+            part.push_str(&para(i));
+        }
+        std::fs::write(dir.join(format!("part{k}.tex")), part).unwrap();
+        s.push_str(&format!("\\input{{part{k}}}\n"));
+    }
+    s.push_str("\\end{document}\n");
+    std::fs::write(dir.join("main.tex"), s).unwrap();
+    let mut terms = format!("\\def\\wordlist{{{}}}\n", "t".repeat(10_000));
+    for i in 0..383 {
+        terms.push_str(&format!(
+            "\\expandafter\\edef\\csname list{i}\\endcsname{{\\wordlist}}\n"
+        ));
+    }
+    std::fs::write(dir.join("terms.tex"), terms).unwrap();
+}
+
+/// (#2566) [`alternating_report`] in the app's host, opened after pdfTeX
+/// ran it: the second pass converges with a debt near main memory's end, so
+/// the compile is made again from the format, and so does that compile's.
+/// The host stops there (it once asked for another compile each time and
+/// never answered): `DONE` comes, after no more passes than any compile
+/// has; the `.aux` and the list are those TeX Live's own pdfTeX leaves
+/// after as many runs, and the pages a scratch compile's; and the host is
+/// then idle. The same after a letter typed in a late chapter.
+#[test]
+fn passes_that_alternate_near_main_memorys_end_stop_in_the_host() {
+    let Some(tl) = find_texlive_bin() else {
+        common::no_texlive();
+        return;
+    };
+    let base = common::fresh_dir("flashtex-host-alternate");
+    let proj = base.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    alternating_report(&proj);
+    let pdflatex = |dir: &Path, runs: usize| {
+        for _ in 0..runs {
+            let st = Command::new(tl.join("pdflatex"))
+                .args(["-interaction=nonstopmode", "main.tex"])
+                .current_dir(dir)
+                .env("SOURCE_DATE_EPOCH", "0")
+                .env("FORCE_SOURCE_DATE", "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(st.success(), "pdflatex in {}: {st}", dir.display());
+        }
+    };
+    // (the list says page 2 now: the next run prints one row)
+    pdflatex(&proj, 2);
+    let host = start_host("alternate");
+    let pid = host.0.id().to_string();
+    let cpu_s = || -> f64 {
+        let o = Command::new("ps")
+            .args(["-o", "time=", "-p", &pid])
+            .output()
+            .unwrap();
+        let t = String::from_utf8(o.stdout).unwrap();
+        t.trim()
+            .split([':', '-'])
+            .fold(0.0, |a, x| a * 60.0 + x.parse::<f64>().unwrap())
+    };
+    // (a host that never answers fails the test: `next_event` finds the
+    // connection closed)
+    let (answered, wait) = std::sync::mpsc::channel::<()>();
+    let killer = pid.clone();
+    std::thread::spawn(move || {
+        if wait.recv_timeout(Duration::from_secs(600)).is_err() {
+            let _ = Command::new("kill").args(["-KILL", &killer]).status();
+        }
+    });
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    for id in 1..=2 {
+        let mut r = req(id, &proj, &proj, "main.tex");
+        if id == 2 {
+            let part = std::fs::read_to_string(proj.join("part4.tex")).unwrap();
+            r.edits = vec![Edit {
+                path: "part4.tex".into(),
+                offset: part.find("instrument").unwrap() as u64,
+                delete: 1,
+                insert: "j".into(),
+            }];
+        }
+        let theirs = base.join(format!("pdftex{id}"));
+        copy_dir(&proj, &theirs);
+        if let Some(e) = r.edits.first() {
+            let f = theirs.join(&e.path);
+            let mut t = std::fs::read(&f).unwrap();
+            let at = e.offset as usize;
+            t.splice(at..at + 1, e.insert.bytes());
+            std::fs::write(f, t).unwrap();
+        }
+        let o = compile(&mut c, &mut view, &r);
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+        // (two a compile: the second leaves the files the first read)
+        assert_eq!(o.done.int_field("passes"), Some(2), "{}", o.done);
+        if id == 1 {
+            assert_eq!(o.done.str_field("mode"), Some("cold"), "{}", o.done);
+        }
+        // as many runs of TeX Live's: two, and two made again. After the
+        // letter three: the first pass reads what the last run read again
+        // (DESIGN.md §5.4, a provisional page), which is not one of
+        // pdfTeX's runs, and its files count as read, so one run fewer
+        // comes before the ones made again.
+        pdflatex(&theirs, if id == 1 { 4 } else { 3 });
+        for f in ["main.aux", "main.lor"] {
+            assert!(
+                std::fs::read(proj.join(f)).unwrap() == std::fs::read(theirs.join(f)).unwrap(),
+                "compile {id}: {f} differs from pdfTeX's: {}",
+                o.done
+            );
+        }
+        // what it saves when idle first (S₀ and S₁, after 2 s)
+        std::thread::sleep(Duration::from_secs(8));
+        let t = cpu_s();
+        std::thread::sleep(Duration::from_secs(5));
+        let used = cpu_s() - t;
+        assert!(
+            used <= 1.0,
+            "compile {id}: {used} s of CPU in 5 s of idleness"
+        );
+    }
+    let _ = answered.send(());
+    let scratch = start_host("alternate-scratch");
+    let p2 = base.join("scratch");
+    copy_dir(&proj, &p2);
+    // (the client's edit is in the buffer it sent, not on disk)
+    std::fs::copy(base.join("pdftex2/part4.tex"), p2.join("part4.tex")).unwrap();
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &proj,
+        &p2,
+        &p2,
+        "main.tex",
+        "the alternating report",
+    );
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }

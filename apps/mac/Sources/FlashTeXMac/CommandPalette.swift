@@ -89,6 +89,7 @@ enum CommandPaletteModel {
     /// Returns false for commands that cannot be run from the palette.
     @MainActor
     static func perform(_ command: AccessibilityCommand, model: ShellModel, openWindow: OpenWindowAction) -> Bool {
+        if let change = command.textChange, !model.mayChangeText(change) { return true } // TextCommands.swift
         switch command {
         case .editorPreferences:
             NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
@@ -97,6 +98,7 @@ enum CommandPaletteModel {
         case .newProject: model.scaffold.presentNewProject() // ProjectScaffoldViews.swift
         case .newWindow: openWindow(value: (model.windows ?? .shared).newWindow()) // ProjectWindows.swift
         case .newFile: model.scaffold.presentNewFile()
+        case .renameFile: model.scaffold.presentRename(model.activePath) // ProjectScaffoldViews.swift
         case .moveFile: model.scaffold.presentMove(model.activePath) // ProjectMove.swift
         case .projectFonts: model.projectFonts.present() // ProjectFonts.swift
         case .save: model.saveTexInteractive()
@@ -446,7 +448,8 @@ struct CommandPalette: View {
             }
             dismiss()
             // Run after the sheet is gone so panels and windows open over the main window.
-            DispatchQueue.main.async { _ = CommandPaletteModel.perform(command, model: model, openWindow: openWindow) }
+            let run: @MainActor () -> Void = { _ = CommandPaletteModel.perform(command, model: model, openWindow: openWindow) }
+            if command.textChange != nil { model.afterSheet(run) } else { DispatchQueue.main.async { run() } }
         case .file(let path, let open, let from):
             dismiss()
             if open { model.switchOrNote(path) }

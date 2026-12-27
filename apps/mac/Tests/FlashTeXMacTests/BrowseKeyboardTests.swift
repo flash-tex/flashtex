@@ -83,9 +83,9 @@ final class BrowseKeyboardTests: XCTestCase {
         return outline
     }
 
-    private func event(_ code: UInt16, _ characters: String, type: NSEvent.EventType = .keyDown, repeated: Bool = false) throws -> NSEvent {
+    private func event(_ code: UInt16, _ characters: String, type: NSEvent.EventType = .keyDown, repeated: Bool = false, in target: NSWindow? = nil) throws -> NSEvent {
         try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                       windowNumber: window?.windowNumber ?? 0, context: nil, characters: characters,
+                                       windowNumber: (target ?? window)?.windowNumber ?? 0, context: nil, characters: characters,
                                        charactersIgnoringModifiers: characters, isARepeat: repeated, keyCode: code))
     }
 
@@ -251,6 +251,59 @@ final class BrowseKeyboardTests: XCTestCase {
         try await settle()
         assertKeyboard(in: tv, "Return")
         try assertUnchanged("Return in the outline")
+    }
+
+    // MARK: Go to Symbol
+
+    /// The picker as it is used: its sheet, a typed name, ↓ and Return. Two
+    /// files have a heading of that name. macOS puts the sheet on a display
+    /// although the test's window is off every one, so this runs only on
+    /// GitHub's own Macs, never over somebody's work.
+    func testGoToSymbolShowsTheHeadingItNamedAndChangesNoText() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted", "shows a sheet on the display")
+        files["beta.tex"] = "Beta's text.\n\\section{Setup}\nMore.\n"
+        files["gamma.tex"] = "Gamma's text.\n\nSome more.\n\\section{Setup}\nThe end.\n"
+        try await open()
+        // Each file is first opened by the picker, then only shown by it.
+        for (name, line) in [("gamma.tex", 4), ("beta.tex", 2), ("gamma.tex", 4), ("beta.tex", 2)] {
+            let what = "Return on \(name):\(line)"
+            tv.setSelectedRange(NSRange(location: 0, length: 0))
+            try await pick("Setup", in: name)
+            try await wait(what) { model.activePath == name && window.attachedSheet == nil }
+            try await settle()
+            XCTAssertEqual(model.activePath, name, what)
+            let caret = tv.selectedRange()
+            XCTAssertEqual(caret.length, 0, what)
+            let above = (files[name]! as NSString).substring(to: caret.location)
+            XCTAssertEqual(above.components(separatedBy: "\n").count, line, "\(what): the caret's line")
+            assertKeyboard(in: tv, what)
+            try assertUnchanged(what)
+        }
+        try press(6, "z")
+        try await settle()
+        try assertUnchanged(except: ["beta.tex": "Beta's text.\nz\\section{Setup}\nMore.\n"], "a letter goes in at the caret")
+    }
+
+    /// Opens Go to Symbol, types `query`, and chooses the row for `name`.
+    private func pick(_ query: String, in name: String) async throws {
+        _ = CommandPaletteModel.perform(.goToSymbol, model: model, openWindow: EnvironmentValues().openWindow)
+        try await wait("the sheet") { window.attachedSheet != nil }
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        func all(_ v: NSView) -> [NSView] { v.subviews.flatMap { [$0] + all($0) } }
+        func views<V: NSView>(_: V.Type) -> [V] { sheet.contentView.map(all)?.compactMap { $0 as? V } ?? [] }
+        try await wait("the search field") { views(NSTextField.self).contains { $0.isEditable } }
+        let field = try XCTUnwrap(views(NSTextField.self).first { $0.isEditable })
+        if field.currentEditor() == nil { sheet.makeFirstResponder(field) }
+        try XCTUnwrap(field.currentEditor() as? NSTextView).insertText(query, replacementRange: NSRange(location: NSNotFound, length: 0))
+
+        let rows = ShellModel.symbolPickerEntries(query: query, outlines: await model.symbolPickerOutlinesOffMain())
+        XCTAssertEqual(rows.count, 2)
+        let row = try XCTUnwrap(rows.firstIndex { $0.path == name })
+        try await wait("the two rows") { views(NSTableView.self).first?.numberOfRows == rows.count }
+        try await settle()
+        for _ in 0 ..< row { sheet.sendEvent(try event(125, "\u{F701}", in: sheet)) }
+        try await settle()
+        sheet.sendEvent(try event(36, "\r", in: sheet))
     }
 
     // MARK: a held Return

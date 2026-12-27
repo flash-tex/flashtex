@@ -78,7 +78,6 @@ struct HybridConcealSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: DS.Layout.settingsWidth)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Conceal preferences")
     }

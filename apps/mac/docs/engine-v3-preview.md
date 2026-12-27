@@ -364,7 +364,7 @@ says which bundle the host reads and from which configuration.
 
 ## Dark preview
 
-The title bar's moon (its default follows Settings ▸ Appearance and the
+The title bar's moon (its default follows Settings ▸ General ▸ Appearance and the
 system) draws the pages dark.
 
 - **What changes:** the ground is dark, ink has its lightness inverted with
