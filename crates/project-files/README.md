@@ -138,7 +138,7 @@ pub enum Refused { SymlinkComponent{component}, NotADirectory{component}, NotARe
                    EscapesRoot{component}, TooLarge{limit,size}, LockUnavailable{lock_path}, Unsupported }
 pub struct SaveConflict { path, kind: SaveConflictKind, ours: Option<Digest>, theirs: Option<Digest>, mtime, size }
 pub enum SaveConflictKind { ModifiedExternally, DeletedExternally, AlreadyExists, ModifiedDuringSave }
-pub const LOCK_FILE: &str = ".flashtex/project.lock";
+pub const LOCK_FILE: &str = ".flashtex/project.lock"; // only where a directory cannot be locked
 pub const DEFAULT_READ_LIMIT: u64 = 64 MiB;
 ```
 
@@ -232,7 +232,12 @@ mtime, identity and mode from the same open descriptor.
    size, hash and mtime.
 
 **Lock.** `ProjectRoot::lock` takes a non-blocking advisory `flock(LOCK_EX)`
-on `<root>/.flashtex/project.lock` (created if missing) and returns
+on the root directory itself, through a descriptor opened for that lock, so
+nothing is created in the project. Where the volume cannot lock a directory
+(some network file systems) it locks `<root>/.flashtex/project.lock` instead,
+created if missing. Versions before December 2026 always used that file; it
+can be deleted, and a save made by one of them at the same moment is caught by
+the checks below rather than kept out. It returns
 `Refused::LockUnavailable{lock_path}` if any other open file description —
 another process, or another handle in this one — holds it. The lock is held
 for the whole sequence above and released on drop. `ProjectRoot::save` and
