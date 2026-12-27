@@ -153,7 +153,7 @@ enum SettingsIndex {
 }
 
 /// A switch whose own name is its label. In a grouped form the label is drawn
-/// as separate text, which left the switch itself nameless to VoiceOver.
+/// as separate text, and the switch itself had no name of its own.
 struct NamedSwitchStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         LabeledContent {

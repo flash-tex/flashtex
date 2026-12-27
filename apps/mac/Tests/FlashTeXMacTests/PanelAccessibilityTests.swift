@@ -152,7 +152,9 @@ final class PanelAccessibilityTests: XCTestCase {
             let owner = KeyViewWalk.owner(of: window.firstResponder)
             XCTAssertTrue(owner === v, "\(panel): first responder is \(String(describing: window.firstResponder)) after focusing \(KeyViewWalk.describe(v))", file: file, line: line)
             if let previous { XCTAssertFalse(owner === previous, "\(panel): previous control kept focus", file: file, line: line) }
-            XCTAssertNotNil(v.nextKeyView, "\(panel): SwiftUI wired \(KeyViewWalk.describe(v)) into its focus bridge", file: file, line: line)
+            // Tab reaches a borderless button only with Full Keyboard Access on.
+            let tabSkips = !NSApp.isFullKeyboardAccessEnabled && (v as? NSButton)?.isBordered == false
+            if !tabSkips { XCTAssertNotNil(v.nextKeyView, "\(panel): SwiftUI wired \(KeyViewWalk.describe(v)) into its focus bridge", file: file, line: line) }
             previous = v
         }
         // Documented limitation: the bridge answers Tab only for a key window.

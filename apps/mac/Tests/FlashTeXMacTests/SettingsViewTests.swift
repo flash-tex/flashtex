@@ -74,23 +74,40 @@ final class SettingsViewTests: XCTestCase {
 
     private struct Spoken { let role: String; let name: String }
 
+    /// SwiftUI's accessibility nodes answer the AppKit calls without declaring
+    /// the protocol, so they are asked by selector.
+    private func ask(_ object: NSObject, _ name: String) -> Any? {
+        let selector = Selector((name))
+        return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil
+    }
+
     private func spoken(_ element: Any, depth: Int = 0) -> [Spoken] {
-        guard depth < 40, let e = element as? NSAccessibilityProtocol else { return [] }
+        guard depth < 40, let e = element as? NSObject else { return [] }
         var out: [Spoken] = []
-        if e.isAccessibilityElement(), let role = e.accessibilityRole() {
-            let title = (e.accessibilityTitleUIElement() as? NSAccessibilityProtocol).flatMap { $0.accessibilityLabel() ?? $0.accessibilityValue() as? String }
-            let name = [e.accessibilityLabel(), e.accessibilityTitle(), title].compactMap { $0 }.first { !$0.isEmpty } ?? ""
-            out.append(Spoken(role: role.rawValue, name: name))
+        if let role = ask(e, "accessibilityRole") as? String {
+            let title = (ask(e, "accessibilityTitleUIElement") as? NSObject).flatMap { ask($0, "accessibilityLabel") as? String ?? ask($0, "accessibilityValue") as? String }
+            let name = [ask(e, "accessibilityLabel") as? String, ask(e, "accessibilityTitle") as? String, title].compactMap { $0 }.first { !$0.isEmpty } ?? ""
+            out.append(Spoken(role: role, name: name))
         }
-        return out + (e.accessibilityChildren() ?? []).flatMap { spoken($0, depth: depth + 1) }
+        return out + (ask(e, "accessibilityChildren") as? [Any] ?? []).flatMap { spoken($0, depth: depth + 1) }
+    }
+
+    /// SwiftUI builds its accessibility tree only for an app that something
+    /// like VoiceOver is reading; this says so for the test process.
+    private func setAccessibilityClient(_ on: Bool) {
+        _ = NSApplication.shared.perform(Selector(("accessibilitySetValue:forAttribute:")), with: on as NSNumber, with: "AXEnhancedUserInterface")
     }
 
     func testEverySwitchInEveryPaneHasAName() {
+        setAccessibilityClient(true)
+        defer { setAccessibilityClient(false) }
         let prefs = EditorPreferences(defaults: defaults)
         prefs.environmentRules = .init(indentByDefault: true, rules: [.init(environment: "itemize", indent: true, newLine: "\\item ")])
         for pane in SettingsPane.allCases {
             let window = host(pane, prefs)
             defer { window.orderOut(nil) }
+            _ = spoken(window.contentView!) // the first reading starts the tree
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
             let all = spoken(window.contentView!)
             let switches = all.filter { $0.role == NSAccessibility.Role.checkBox.rawValue || $0.role.contains("Switch") }
             if [.general, .editor, .typing, .preview, .compile, .conceal].contains(pane) {
