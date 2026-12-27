@@ -902,6 +902,8 @@ slide's ~300 offers read the same few hundred xcolor, pgf and beamer macros.
   it (`flashtex_bm_freed`, a hook in changes/boxmemo.ch behind `bm_on`); every restore of the word
   space, a format load, and another engine on the thread empty them all. 93 % of K3's comparisons
   are answered so on beamer-30.
+  Since 2026-12-27 a recording takes the bodies it keeps from these entries too, and adds those it
+  copies out (`bm_meaning`).
 - **Names at their location.** A `Meaning::Name` (§11.6) is the name `id_lookup` finds at `p`:
   for a location of the hash's chains that is the text there, compared in place (`id_lookup`
   enters a name only where it found none, in that name's chain; a location's text stays). The

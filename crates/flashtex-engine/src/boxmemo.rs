@@ -3049,6 +3049,16 @@ impl Seen {
         ok
     }
 
+    /// What `p` holding `t` and `e` was found equal to since.
+    fn body(&self, p: i32, t: i32, e: i32) -> Option<std::rc::Rc<[i32]>> {
+        let s = self.at.get(p as usize)?;
+        if s.e == e && s.t == t {
+            s.body.clone()
+        } else {
+            None
+        }
+    }
+
     /// `p` holding `t` and `e` was just found equal to `toks` (`mem_len`:
     /// the size of `mem`, for the bits).
     fn note(&mut self, p: i32, t: i32, e: i32, toks: &std::rc::Rc<[i32]>, mem_len: usize) {
@@ -3800,11 +3810,19 @@ impl Globals {
         let w = self.bm_eq(p).hh();
         let (t, e) = (w.b0(), w.rh());
         if (CALL..=LONG_OUTER_CALL).contains(&t) && e != 0 {
+            // (found before, and its list not freed since: §12.4's entries,
+            // which tell an offer so, save the recording the copy)
+            if let Some(toks) = with_seen(self, |s| s.body(p, t, e)) {
+                return Some(Meaning::Macro(t, toks));
+            }
             let mut v = vec![];
             if !self.bm_tokens(self.bm_link(e), &mut v) {
                 return None;
             }
-            return Some(Meaning::Macro(t, intern_tokens(v)));
+            let toks = intern_tokens(v);
+            with_seen(self, |s| s.note(p, t, e, &toks, self.mem.len()));
+            SEEN_ANY.with(|a| a.set(true));
+            return Some(Meaning::Macro(t, toks));
         }
         if (t == REGISTER || t == TOKS_REGISTER) && e > LO_MEM_STAT_MAX {
             let st = self.mem[e as usize].hh().b0() / 16;
