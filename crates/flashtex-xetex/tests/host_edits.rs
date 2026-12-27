@@ -14,6 +14,8 @@
 
 use flashtex_display_list::client::{Client, CompileRequest, Event};
 use flashtex_display_list::json::Json;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
@@ -280,6 +282,48 @@ fn starts(done: &Json) -> String {
         .unwrap_or_default()
 }
 
+/// The source map a client was sent. Two sessions may number the same lines
+/// otherwise, so the pages are compared by the lines their spans name.
+#[derive(Default)]
+struct Lines {
+    files: HashMap<u32, String>,
+    spans: HashMap<u32, (u32, u32)>,
+}
+
+impl Lines {
+    /// Takes a message of the map; in a page, puts a number of the file and
+    /// line named in each span's stead.
+    fn place(&mut self, e: &mut Event) {
+        use flashtex_display_list::page::Item;
+        let p = match e {
+            Event::Sources(s) => {
+                self.files.extend(s.files.iter().cloned());
+                let spans = s.spans.iter().map(|&(id, f, line)| (id, (f, line)));
+                self.spans.extend(spans);
+                return;
+            }
+            Event::Page(p) => p,
+            _ => return,
+        };
+        let place = |s: u32| match s {
+            0 => 0,
+            s => {
+                let (f, line) = self.spans[&s];
+                let mut h = std::hash::DefaultHasher::new();
+                (&self.files[&f], line).hash(&mut h);
+                h.finish() as u32
+            }
+        };
+        let mut last = None;
+        p.items.retain_mut(|x| {
+            let Item::Span(s) = x else { return true };
+            *s = place(*s);
+            last.replace(*s) != Some(*s)
+        });
+        p.links.iter_mut().for_each(|l| l.span = place(l.span));
+    }
+}
+
 /// Runs `steps` in `dir/run` (the same paths both times: the log names
 /// them). `resident`: one host for the sequence (a new one at a reopen),
 /// with an S₀ cache; else the oracle, a host per compile, each with a
@@ -330,6 +374,7 @@ fn run(
         e
     };
     let mut host: Option<(Client, Host)> = None;
+    let mut lines = Lines::default();
     let mut outs = vec![];
     let mut said = vec![];
     for (i, s) in steps.iter().enumerate() {
@@ -348,6 +393,7 @@ fn run(
             let h = start_with(&sub, &envs(i), &err);
             let c = Client::connect(&h.sock).unwrap();
             host = Some((c, h));
+            lines = Lines::default();
         }
         let (c, _) = host.as_mut().unwrap();
         let id = i as i64 + 1;
@@ -362,7 +408,8 @@ fn run(
             std::thread::sleep(Duration::from_millis(*ms));
             apply(&proj, &fonts, 1000 + i, ops);
         }
-        let (ev, done) = events(c, id);
+        let (mut ev, done) = events(c, id);
+        ev.iter_mut().for_each(|e| lines.place(e));
         if let Some((_, ops)) = s.during.as_ref().filter(|_| !resident) {
             apply(&proj, &fonts, 1000 + i, ops);
         }
