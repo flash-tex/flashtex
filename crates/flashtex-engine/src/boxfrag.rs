@@ -122,6 +122,24 @@ pub struct Frag {
 }
 
 impl Frag {
+    /// Whether a character or ligature in it has a font that `is` holds of.
+    pub fn has_font(&self, is: &impl Fn(i32) -> bool) -> bool {
+        fn list(v: &[Node], is: &impl Fn(i32) -> bool) -> bool {
+            v.iter().any(|n| match n {
+                Node::Char(info) => is(info >> 16 & 0xffff),
+                Node::Big { words, fields, .. } => {
+                    let half = |w: u64, by: u32| (w >> by) as i32 & 0xffff;
+                    half(words[0], 48) == k::ligature_node && is(half(words[1], 48))
+                        || fields
+                            .iter()
+                            .any(|f| matches!(&f.to, Ref::List(l) if list(l, is)))
+                }
+                Node::Hole(_) | Node::Copy(..) => false,
+            })
+        }
+        list(&self.nodes, is)
+    }
+
     /// Rough size in bytes (the store's budget).
     pub fn bytes(&self) -> usize {
         fn n(v: &[Node]) -> usize {
