@@ -198,11 +198,23 @@ final class PaletteCellView: NSTableCellView {
         contextField.stringValue = row.context
         capField.isHidden = row.shortcut == nil
         capField.stringValue = row.shortcut.map { " \($0) " } ?? ""
-        capField.layer?.borderColor = DS.Palette.componentBorder.cgColor
+        colourCap()
         hintIcon.isHidden = !row.hint
         hintIcon.contentTintColor = DS.Palette.textTertiary
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(row.accessibilityLabel ?? row.title)
+    }
+
+    /// A layer keeps the colour it was given: again when light turns dark.
+    private func colourCap() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            capField.layer?.borderColor = DS.Palette.componentBorder.cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        colourCap()
     }
 }

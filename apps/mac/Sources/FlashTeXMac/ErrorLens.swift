@@ -3,7 +3,7 @@ import SwiftUI
 import FlashTeXProtocol
 
 /// Error lens (lane mac-editor-dx-3): the diagnostic message of a line drawn
-/// dimmed after its last glyph, from the same `EditorDiagnostics.Mark`s the
+/// after its last glyph, from the same `EditorDiagnostics.Mark`s the
 /// gutter and the underlines use — no second source of truth. Errors only by
 /// default; warnings by preference. Nothing is inserted in the text storage:
 /// the painter draws in the text view's foreground pass for the visible
@@ -146,7 +146,7 @@ final class ErrorLensPainter {
             var origin = NSPoint(x: fragment.maxX + inset.width + 24, y: fragment.minY + inset.height)
             let band = NSRect(x: origin.x, y: origin.y, width: tv.bounds.width - origin.x, height: fragment.height)
             guard band.intersects(rect) else { continue }
-            let color = (entry.severity == .error ? NSColor.systemRed : NSColor.systemOrange).withAlphaComponent(0.85)
+            let color = entry.severity == .error ? DS.Palette.severityError : DS.Palette.severityWarning
             let text = (entry.severity == .error ? "✕ " : "△ ") + entry.text
             let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
             let size = (text as NSString).size(withAttributes: attrs)
@@ -175,7 +175,7 @@ final class ErrorLensPainter {
         let line = table.line(at: caret)
         guard let fragment = fragment(ofLine: line, lm: lm, container: container, table: table) else { return }
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: font, .foregroundColor: NSColor.controlAccentColor.withAlphaComponent(0.95),
+            .font: font, .foregroundColor: DS.Accent.text,
         ]
         let size = (text as NSString).size(withAttributes: attrs)
         let after = lensEndX[line].map { $0 + 12 } ?? (fragment.maxX + inset.width + 24)
@@ -203,10 +203,10 @@ struct ErrorLensPreferenceRows: View {
     @State private var warnings = ErrorLens.showsWarnings
 
     var body: some View {
-        Toggle("Show diagnostics inline (error lens)", isOn: $enabled)
+        Toggle("Show errors beside their lines", isOn: $enabled)
             .onChange(of: enabled) { _, v in ErrorLens.enabled = v }
-            .help("Draws each line's error message dimmed after the line, from the same diagnostics as the gutter")
-        Toggle("Include warnings in the error lens", isOn: $warnings)
+            .help("Shows each error's message after the end of its line")
+        Toggle("Show warnings there too", isOn: $warnings)
             .disabled(!enabled)
             .onChange(of: warnings) { _, v in ErrorLens.showsWarnings = v }
     }

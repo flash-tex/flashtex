@@ -672,10 +672,10 @@ final class LineNumberGutter: NSRulerView {
     /// Left to right: the problem dots, the line numbers, and the fold
     /// arrows beside the text. The dot covered the arrow of a heading with a
     /// problem, which could not be seen or clicked then.
-    static let dotColumn: CGFloat = 18
+    static let dotColumn: CGFloat = 20
     static let dotFrame = (x: CGFloat(4), size: CGFloat(7))
     /// The ring around a dot whose problem has a fix: its gap and thickness.
-    static let fixRing = (inset: CGFloat(2.5), width: CGFloat(1.5))
+    static let fixRing = (inset: CGFloat(2), width: CGFloat(1.5))
     static let foldColumn: CGFloat = 14
 
     /// Adjusts the width to the line count and the editor font.
@@ -773,7 +773,7 @@ final class LineNumberGutter: NSRulerView {
                 let d = Self.dotFrame.size
                 let dot = NSRect(x: Self.dotFrame.x, y: inRuler.midY - d / 2, width: d, height: d)
                 (severity == .error ? DS.NSColors.severityError : DS.NSColors.severityWarning).setFill()
-                NSBezierPath(ovalIn: dot).fill()
+                Self.problemMark(severity, in: dot).fill()
                 if fixLines.contains(line) {
                     // Fix available: an accent ring around the dot (shape, not
                     // colour alone). Tab with the caret on the line applies it.
@@ -788,6 +788,18 @@ final class LineNumberGutter: NSRulerView {
             }
             line += 1
         }
+    }
+
+    /// A problem's mark: a disc for an error, a triangle for a warning, so
+    /// that the two differ in more than their colour.
+    static func problemMark(_ severity: RuntimeV1.Severity, in box: NSRect) -> NSBezierPath {
+        guard severity != .error else { return NSBezierPath(ovalIn: box) }
+        let path = NSBezierPath() // (the ruler is flipped: minY is the top)
+        path.move(to: NSPoint(x: box.midX, y: box.minY))
+        path.line(to: NSPoint(x: box.maxX, y: box.maxY - 0.5))
+        path.line(to: NSPoint(x: box.minX, y: box.maxY - 0.5))
+        path.close()
+        return path
     }
 
     /// Disclosure triangle beside the text: collapsed ▶ when folded, ▼ when open.
