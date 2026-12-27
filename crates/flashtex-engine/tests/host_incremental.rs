@@ -11154,12 +11154,6 @@ fn remembered_maths_fonts_are_the_ones_in_force() {
     let mut view = View::default();
     let mut r = req(1, &proj, &out, "main.tex");
     compile(&mut c, &mut view, &r);
-    let hits = |d: &Json| {
-        d.get("stages")
-            .and_then(|s| s.get("boxmemo"))
-            .and_then(|b| b.as_array()?.get(1)?.as_i64())
-            .unwrap()
-    };
     // (two keys a page: the first records what the second replays)
     for (page, name) in ["one", "two", "three", "one"].iter().enumerate() {
         let mut before = 0;
@@ -11177,11 +11171,11 @@ fn remembered_maths_fonts_are_the_ones_in_force() {
             assert_eq!(o.done.str_field("mode"), Some("incremental"), "{}", o.done);
             // (four changes of size a `\text`, each row typeset twice)
             assert!(
-                key == 0 || hits(&o.done) - before >= 32,
+                key == 0 || boxmemo_hits(&o.done) - before >= 32,
                 "page {name}: the maths fonts were made again: {}",
                 o.done
             );
-            before = hits(&o.done);
+            before = boxmemo_hits(&o.done);
         }
         std::fs::write(proj.join("main.tex"), &text).unwrap();
         let (p2, o2) = snapshot(&base, &proj, &out, &format!("k{page}"));
@@ -13383,6 +13377,81 @@ fn a_key_during_the_preparation_of_its_place() {
         let _ = c.bye();
     }
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A picture recorded while its page is prepared is there for the first key:
+/// no checkpoint is taken inside its recording, which would end it
+/// (`checkpoint.rs`, `REQ_SEGMENT`), also where one is due at every line.
+#[test]
+fn a_picture_on_a_prepared_page_is_replayed_by_the_first_key() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-attendpic");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    // (it reads its line's number, then begins a paragraph on the page)
+    let mut text = String::from(
+        "\\documentclass{article}\n\
+         \\newenvironment{pic}{\\setbox0\\hbox\\bgroup\\count1=\\inputlineno}%\n\
+         {\\egroup\\leavevmode\\box0 \\kern1pt }\n\\begin{document}\n",
+    );
+    for i in 0..60 {
+        text += &format!(
+            "Page {i} begins here.\n\n\\begin{{pic}}\n\\vrule height {i}pt width 2pt\n\\end{{pic}}\n\n\
+             After it.\\newpage\n"
+        );
+    }
+    text += "\\end{document}\n";
+    std::fs::write(proj.join(main), &text).unwrap();
+    let env = [
+        ("FLASHTEX_DENSE", "1"),
+        ("FLASHTEX_FAR", "2"),
+        ("FLASHTEX_SEGMENT_S", "0"),
+        ("FLASHTEX_BOXMEMO_NAMES", "none"),
+        ("FLASHTEX_BOXMEMO_SPANS", "pic"),
+    ];
+    let host = start_host_env("attp", &env);
+    let scratch = start_host("attps");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    let mut hits = 0;
+    while id < 5 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, main));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+        hits = boxmemo_hits(&o.done);
+    }
+    let place = (text.find("Page 30 ").unwrap() + 4) as u64;
+    c.attend(0, Some((main, place))).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let mut r = req(id + 1, &proj, &out, main);
+    r.edits = vec![Edit {
+        path: main.into(),
+        offset: place,
+        delete: 0,
+        insert: "q".into(),
+    }];
+    let done = compile(&mut c, &mut view, &r).done;
+    assert!(boxmemo_hits(&done) > hits, "drawn again: {done}");
+    let (p2, o2) = snapshot(&base, &proj, &out, "key");
+    compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, "key");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// How many calls BOX-MEMO has replayed (`DONE.stages.boxmemo`).
+fn boxmemo_hits(done: &Json) -> i64 {
+    done.get("stages")
+        .and_then(|s| s.get("boxmemo"))
+        .and_then(|b| b.as_array()?.get(1)?.as_i64())
+        .unwrap()
 }
 
 /// `ATTEND` during the idle save: the save gives way, the place is prepared,
