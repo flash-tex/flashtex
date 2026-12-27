@@ -915,6 +915,24 @@ pub fn whole_after_arm(arm: Option<usize>, i: usize, f: &system::FileRead) -> bo
     f.closed_at == Some(u64::MAX) && arm.is_some_and(|a| i >= a)
 }
 
+/// `Key::arm` of the reads `files`, from the one at `from` on
+/// ([`whole_after_arm`]).
+pub fn arm_reads(files: &[system::FileRead], from: usize, arm: Option<usize>) -> Vec<ArmRead> {
+    files
+        .iter()
+        .enumerate()
+        .skip(from)
+        .filter(|(i, f)| whole_after_arm(arm, *i, f))
+        .map(|(_, f)| {
+            let hash = match (&f.content, f.hash) {
+                (Some(c), [0, 0]) => crate::persist::hash128(c),
+                (_, h) => h,
+            };
+            (f.path.clone(), f.size, f.stamp, hash)
+        })
+        .collect()
+}
+
 pub fn make_key(
     g: &mut Globals,
     id: CheckpointId,
@@ -1129,19 +1147,7 @@ pub fn make_key_from(
             String::new()
         };
         let dirs = reads.dirs.clone();
-        let arm = reads.files[..nf.min(reads.files.len())]
-            .iter()
-            .enumerate()
-            .skip(from.0)
-            .filter(|(i, f)| whole_after_arm(arm, *i, f))
-            .map(|(_, f)| {
-                let hash = match (&f.content, f.hash) {
-                    (Some(c), [0, 0]) => crate::persist::hash128(c),
-                    (_, h) => h,
-                };
-                (f.path.clone(), f.size, f.stamp, hash)
-            })
-            .collect();
+        let arm = arm_reads(&reads.files[..nf.min(reads.files.len())], from.0, arm);
         let (config, config_files) = config_now();
         Ok(Key {
             arm,

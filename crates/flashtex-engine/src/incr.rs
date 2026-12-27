@@ -11260,6 +11260,10 @@ impl Session {
                         // run is this one's up to `p2` (`crate::revalidate`)
                         let held = std::mem::take(&mut o.probe_shifts);
                         drop(o);
+                        let arm = g.layer().arm_reads;
+                        let arm_now = system::reads_so_far()
+                            .filter(|_| cont.is_some())
+                            .map(|j| host::arm_reads(&j.files, 0, arm));
                         let (edits, changed, shifts, fixed_writes) = again.ok_or("no edits")?;
                         // (lazily: the restore to `p2` next takes the word
                         // space from it, `arena::Core::restore_after_lazy`;
@@ -11276,7 +11280,16 @@ impl Session {
                             // the reads at the document's start left nothing
                             // behind: the anchor is the old run's again, and
                             // the restart is the one decided before
-                            if let Some((s0, cover, retaken, state)) = self.anchor_saved.take() {
+                            if let Some((mut s0, cover, retaken, state)) = self.anchor_saved.take()
+                            {
+                                // (and holds for those files as this run read
+                                // them: S₀ persisted with the `.aux`'s old
+                                // length was refused at the next open)
+                                if let (Some(s), Some(a)) = (&mut s0, arm_now) {
+                                    if a.iter().map(|x| &x.0).eq(s.key.arm.iter().map(|x| &x.0)) {
+                                        s.key.arm = a;
+                                    }
+                                }
                                 self.s0 = s0;
                                 self.key_cover = cover;
                                 if let Some(b) = self.before_pass.as_mut() {
