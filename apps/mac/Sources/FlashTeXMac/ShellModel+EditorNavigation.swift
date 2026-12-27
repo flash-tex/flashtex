@@ -303,26 +303,40 @@ extension ShellModel {
 
     /// ⌃⌘J on a `\cite` key: its entry in the project's bibliography
     /// (`@article{key,`), the `.bib` opening as a tab (#2756: citations had
-    /// no route at all).
+    /// no route at all). The files are read off the main thread.
     func goToCitation(_ key: String) {
-        guard let entry = BibScanner.entries(for: bibliographySources()).first(where: { $0.key == key }) else {
-            navigationNote = "No entry \(key) in the project's bibliography files."
-            return
-        }
+        let sources = bibliographySources(), token = navigationToken
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            let opened = await self.openAndSwitch(entry.path, role: .opened) { self.navigationNote = $0 }
-            guard opened, self.activePath == entry.path else { return }
-            let ns = self.activeText as NSString
-            let pattern = "@[A-Za-z]+\\s*[{(]\\s*" + NSRegularExpression.escapedPattern(for: key) + "\\s*,"
-            guard let m = try? NSRegularExpression(pattern: pattern).firstMatch(in: self.activeText, range: NSRange(location: 0, length: ns.length)) else {
-                self.navigationNote = "\(entry.path) no longer has the entry \(key)."
+            let entry = await Task.detached(priority: .userInitiated) { BibScanner.entries(for: sources).first { $0.key == key } }.value
+            guard let self, self.navigationToken == token else { return } // went elsewhere meanwhile
+            guard let entry else {
+                self.navigationNote = "No entry \(key) in the project's bibliography files."
                 return
             }
-            self.selectInEditor(m.range)
-            let line = SourceEditorView.lineColumn(text: self.activeText, utf16: m.range.location)?.line ?? 0
-            self.navigationNote = "Bibliography entry \(key) at line \(line) in \(entry.path)."
+            await self.goToCitation(key, in: entry.path)
         }
+    }
+
+    /// Opens `path` at the entry of `key`: `@article{key,` in a `.bib`,
+    /// `\bibitem{key}` in a LaTeX file.
+    func goToCitation(_ key: String, in path: String) async {
+        let opened = await openAndSwitch(path, role: .opened) { navigationNote = $0 }
+        guard opened, activePath == path else { return }
+        let ns = activeText as NSString
+        let place: NSRange?
+        if BibScanner.isBibliographyPath(path) {
+            let pattern = "@[A-Za-z]+\\s*[{(]\\s*" + NSRegularExpression.escapedPattern(for: key) + "\\s*,"
+            place = (try? NSRegularExpression(pattern: pattern))?.firstMatch(in: activeText, range: NSRange(location: 0, length: ns.length))?.range
+        } else {
+            place = CitationKeys.latexOccurrences(in: ns).first { $0.role == .bibitem && $0.key == key }?.range
+        }
+        guard let place else {
+            navigationNote = "\(path) no longer has the entry \(key)."
+            return
+        }
+        selectInEditor(place)
+        let line = SourceEditorView.lineColumn(text: activeText, utf16: place.location)?.line ?? 0
+        navigationNote = "Bibliography entry \(key) at line \(line) in \(path)."
     }
 
     func goToDefinition(ofCommand name: String) {
@@ -427,10 +441,17 @@ extension ShellModel {
         }
     }
 
+    /// ⌘⇧T: the picker of headings, environments and labels.
+    func presentSymbolPicker() {
+        guard mayOpenSheet() else { return }
+        editorNavigation.symbolPickerShown = true
+    }
+
     // MARK: go to line
 
     /// ⌘L: open the Go to Line field, remembering the caret so Esc can restore it.
     func presentGoToLine() {
+        guard mayOpenSheet() else { return }
         editorNavigation.goToLineRestore = GoToLineCaret(caret: caretUTF16, length: caretLengthUTF16)
         editorNavigation.goToLineInput = ""
         editorNavigation.goToLineHint = EditorNavigation.emptyLineTargetHint

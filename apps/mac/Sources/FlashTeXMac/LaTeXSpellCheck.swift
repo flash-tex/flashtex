@@ -30,6 +30,12 @@ enum LaTeXProse {
         "usepackage", "RequirePackage", "documentclass", "LoadClass", "usetikzlibrary", "usepgfplotslibrary",
         "input", "include", "includeonly", "includegraphics", "includepdf", "bibliography", "bibliographystyle",
         "addbibresource", "graphicspath", "url", "path",
+        "lstinputlisting", "inputminted", "verbatiminput", "VerbatimInput", "subfile", "import", "subimport",
+        "includesvg", "includestandalone", "externaldocument", "loadglsentries",
+        // Fonts, by family or file name (fontspec, unicode-math, xeCJK).
+        "setmainfont", "setsansfont", "setmonofont", "setmathfont", "setromanfont", "setmathrm", "setmathsf", "setmathtt", "setboldmathrm",
+        "setCJKmainfont", "setCJKsansfont", "setCJKmonofont", "setCJKfamilyfont",
+        "fontspec", "addfontfeatures", "addfontfeature", "defaultfontfeatures", "fontfamily", "usefont",
         "newcommand", "renewcommand", "providecommand", "newenvironment", "renewenvironment",
         "DeclareMathOperator", "DeclareRobustCommand", "newtheorem", "theoremstyle", "newlength", "newcounter",
         "setlength", "addtolength", "setcounter", "addtocounter", "numberwithin", "setlist", "newlist",
@@ -42,6 +48,9 @@ enum LaTeXProse {
     /// Commands whose optional arguments and first `{…}` argument are non-prose
     /// (the second argument is text: `\href{url}{text}`, `\textcolor{red}{text}`).
     static let skipFirstArgument: Set<String> = ["href", "textcolor", "colorbox", "hyperref"]
+    /// Commands that name a font: a command of the user's, then arguments as
+    /// `skipArguments`' (`\newfontfamily\heading[Path=fonts/]{Lato-Bold.ttf}`).
+    static let fontDefinitions: Set<String> = ["newfontfamily", "newfontface", "renewfontfamily", "setfontfamily", "setfontface", "newCJKfontfamily"]
     /// Environments whose body is math.
     static let mathEnvironments: Set<String> = [
         "equation", "equation*", "align", "align*", "alignat", "alignat*", "gather", "gather*",
@@ -180,6 +189,16 @@ enum LaTeXProse {
         return j
     }
 
+    /// Past the control word at `j`, after spaces; `j` when there is none.
+    private static func skipCommand(_ u: Units, from j: Int) -> Int {
+        var k = j
+        while k < u.count, isHSpace(u[k]) { k += 1 }
+        guard k < u.count, u[k] == backslash else { return j }
+        k += 1
+        while k < u.count, isLetter(u[k]) { k += 1 }
+        return k
+    }
+
     private static func unmarkWord(before i: Int, _ u: Units, _ prose: inout [Bool]) {
         var k = i - 1
         while k >= 0, isWordUnit(u[k]) { prose[k] = false; k -= 1 }
@@ -249,8 +268,14 @@ enum LaTeXProse {
             unmarkWord(before: i, u, &prose)
             return skipAccentedWord(u, from: j)
         }
-        if skipArguments.contains(name) {
-            var k = j
+        if name == "font" { // `\font\big=cmr10 at 12pt`: the command and the font's name
+            var k = skipCommand(u, from: j)
+            while k < u.count, isHSpace(u[k]) || u[k] == equals { k += 1 }
+            while k < u.count, !isHSpace(u[k]), u[k] != newline, u[k] != backslash, u[k] != percent { k += 1 }
+            return k
+        }
+        if skipArguments.contains(name) || fontDefinitions.contains(name) {
+            var k = fontDefinitions.contains(name) ? skipCommand(u, from: j) : j
             while k < u.count, isHSpace(u[k]) { k += 1 }
             return k < u.count && (u[k] == lbrace || u[k] == lbracket) ? skipAdjacentGroups(u, from: k) : j
         }

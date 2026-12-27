@@ -55,6 +55,7 @@ final class ReferenceNavigationTests: XCTestCase {
         m.updateActiveText(text)
         m.caretUTF16 = (text as NSString).range(of: "nosuch").location + 1
         m.goToDefinition()
+        for _ in 0 ..< 200 where m.navigationNote?.hasPrefix("No entry") != true { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(m.navigationNote, "No entry nosuch in the project's bibliography files.")
     }
 

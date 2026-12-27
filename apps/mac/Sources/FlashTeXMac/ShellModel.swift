@@ -229,8 +229,10 @@ final class ShellModel {
         /// (the Wrap commands act on a selection); else it leaves a caret.
         var undoRestoresSelection = false
         /// The Edit menu's undo title ("Undo Edit Table"); nil keeps the
-        /// default ("Change Environment" for grouped edits, else "Insert Capture").
+        /// default ("Change Environment" for grouped edits, else "Edit").
         var actionName: String? = nil
+        /// The name of a capture's insertion, which VoiceOver is told of too.
+        static let insertCapture = "Insert Capture"
     }
     struct CaptureRefund: Equatable { var proposal: RuntimeV1.CaptureProposal; var anchorBefore: InsertionAnchor }
     var caretUTF16: Int = 0 {
@@ -1144,7 +1146,7 @@ final class ShellModel {
             }
             CFRunLoopWakeUp(CFRunLoopGetMain())
         }
-        let started = path == entry ? saveEntryTexInBackground(completion: next) : project.saveDocumentInBackground(path, completion: { _ in next() })
+        let started = path == entry ? saveEntryTexInBackground(autosave: true, completion: next) : project.saveDocumentInBackground(path, completion: { _ in next() })
         if !started { autosaveInBackground(rest, entry: entry, generation: generation) }
     }
 
@@ -1421,7 +1423,8 @@ final class ShellModel {
         var reviewed = proposal
         reviewed.latex = latex
         pendingEdit = .init(path: anchor.path, nsRange: ns, text: insert, token: nextEditToken(),
-                            revision: editorRevision, captureRefund: .init(proposal: reviewed, anchorBefore: anchor))
+                            revision: editorRevision, captureRefund: .init(proposal: reviewed, anchorBefore: anchor),
+                            actionName: PendingEdit.insertCapture)
         appliedCaptureIDs.insert(proposal.captureId)
         proposals.removeAll { $0.captureId == proposal.captureId }
         reviewing = proposals.first

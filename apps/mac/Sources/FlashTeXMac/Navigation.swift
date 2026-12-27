@@ -485,7 +485,7 @@ struct NavigationCommands: Commands {
             // Editor navigation lane (ShellModel+EditorNavigation.swift / EditorNavigation.swift).
             Button("Go to Definition") { model.goToDefinition() }
                 .keyboardShortcut("j", modifiers: [.command, .control])
-            Button("Go to Symbol…") { model.editorNavigation.symbolPickerShown = true }
+            Button("Go to Symbol…") { model.presentSymbolPicker() }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
                 .disabled(model.sheetIsOpen)
             Divider()

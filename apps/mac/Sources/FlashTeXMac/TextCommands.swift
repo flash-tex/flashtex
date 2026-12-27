@@ -49,16 +49,26 @@ extension AccessibilityCommand {
 extension ShellModel {
     /// Whether a sheet or a modal window is over the text now. (`sheetIsOpen`
     /// is the same for sheets, observable, for greying the menu items.)
-    var textIsCovered: Bool { editorColumn?.view.window?.attachedSheet != nil || NSApp?.modalWindow != nil }
+    var textIsCovered: Bool { sheetIsAttached || commandPaletteShown || NSApp?.modalWindow != nil }
+    private var sheetIsAttached: Bool { editorColumn?.view.window?.attachedSheet != nil }
 
     /// Whether a command may change the text now. Refused, the status bar says why.
     func mayChangeText(_ change: AccessibilityCommand.TextChange) -> Bool {
         if textIsCovered {
             NSSound.beep()
-            navigationNote = "A sheet is open, so nothing was changed. Close it first."
+            navigationNote = commandPaletteShown ? "The command palette is open, so nothing was changed. Close it first."
+                : "A sheet is open, so nothing was changed. Close it first."
             return false
         }
         return change == .notAtCaret || caretIsOnScreen() // EditorVisibility.swift
+    }
+
+    /// Whether a command may open its sheet now. SwiftUI keeps a sheet asked
+    /// for while another is open, and opened it by itself once that one closed.
+    func mayOpenSheet() -> Bool {
+        guard textIsCovered else { return true }
+        NSSound.beep()
+        return false
     }
 
     /// Runs a menu item's command if the text may change now.
@@ -67,9 +77,9 @@ extension ShellModel {
         run()
     }
 
-    /// Runs `command` once the sheet it was chosen in (the palette) is gone.
+    /// Runs `command` once the sheet it was chosen in is gone.
     func afterSheet(_ command: @escaping @MainActor () -> Void) {
-        if editorColumn?.view.window?.attachedSheet != nil { waitingForSheet.append(command) } else { DispatchQueue.main.async { command() } }
+        if sheetIsAttached { waitingForSheet.append(command) } else { DispatchQueue.main.async { command() } }
     }
 
     /// The window's sheet began or ended (EditorPreviewSplitViewController).

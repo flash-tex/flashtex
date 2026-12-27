@@ -71,6 +71,59 @@ final class SaveFailureTests: XCTestCase {
         XCTAssertEqual(SaveFailureBanner.headline(["main.tex", "ch/one.tex"]), "main.tex and one.tex are not saved.")
     }
 
+    /// A save replaces the file, which needs only its folder: a file marked
+    /// read-only was overwritten, by autosave too.
+    func testAReadOnlyFileIsNeverReplaced() async throws {
+        let one = root.appendingPathComponent("ch/one.tex"), autosave = EditorPreferences.shared.autosave
+        EditorPreferences.shared.autosave = true
+        defer { EditorPreferences.shared.autosave = autosave }
+        var policies: [DocumentFilesState.HelperPolicy] = [.disabled(reason: "test: direct")]
+        if let helper = DocumentFilesTests.realHelper { policies.append(.executable(helper, arguments: [])) }
+        for policy in policies {
+            let model = try await open(chapter: true)
+            model.files.policy = policy
+            model.dirtySnapshots.directory = root.appendingPathComponent("snapshots")
+            let before = (try Data(contentsOf: main), try Data(contentsOf: one))
+            chmod(main.path, 0o444)
+            chmod(one.path, 0o444)
+            model.updateActiveText("One, mine.\n")
+            model.project.switchDocument(to: "main.tex")
+            model.updateActiveText(source + "% mine\n")
+            for _ in 1 ... 2 { // the timer's autosave, twice
+                model.captureNote = nil
+                model.scheduleAutosave()
+                model.flushPendingAutosave(inBackground: true)
+                try await ShellModelBridgeTests.waitUntil { model.files.saveFailures.count == 2 && !model.files.backgroundSavesInFlight }
+                XCTAssertNil(model.captureNote, "the banner says it, once")
+            }
+            XCTAssertFalse(model.saveTex())
+            XCTAssertFalse(model.overwriteOnDisk(), "Keep Mine does not replace it either")
+            guard case .failed = model.project.saveDocumentNow("ch/one.tex") else { return XCTFail(model.project.status) }
+            XCTAssertEqual(try Data(contentsOf: main), before.0, "\(policy)")
+            XCTAssertEqual(try Data(contentsOf: one), before.1, "\(policy)")
+            model.flushChrome()
+            XCTAssertEqual(model.unsavedAfterFailure.map(\.path), ["main.tex", "ch/one.tex"])
+            XCTAssertEqual(Set(model.unsavedAfterFailure.map(\.why)), ["The file is read-only."])
+            XCTAssertEqual(SaveFailure.lock(main), "the file is read-only")
+            XCTAssertEqual(model.activeText, source + "% mine\n")
+            XCTAssertEqual(model.dirtySnapshots.read(for: main)?.text, source + "% mine\n", "a copy survives a crash")
+            XCTAssertEqual(model.dirtySnapshots.read(for: one)?.text, "One, mine.\n")
+
+            chmod(main.path, 0o644)
+            chmod(one.path, 0o644)
+            model.updateActiveText(source + "% mine, more\n")
+            model.flushPendingAutosave()
+            model.flushChrome()
+            XCTAssertTrue(model.unsavedAfterFailure.isEmpty)
+            XCTAssertEqual(try disk("main.tex"), source + "% mine, more\n")
+            XCTAssertEqual(try disk("ch/one.tex"), "One, mine.\n")
+            XCTAssertNil(model.dirtySnapshots.read(for: main), "saved: nothing left to offer")
+            model.files.detachHelper()
+            try source.write(to: main, atomically: true, encoding: .utf8)
+            try "One.\n".write(to: one, atomically: true, encoding: .utf8)
+        }
+    }
+
     func testALockedFileIsShownAsLocked() throws {
         XCTAssertNil(SaveFailure.lock(main))
         XCTAssertEqual(chflags(main.path, UInt32(UF_IMMUTABLE)), 0)
