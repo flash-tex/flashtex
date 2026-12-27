@@ -62,15 +62,16 @@ final class EngineV3PolishTests: XCTestCase {
     func testDoubleClickOnTextIsOneClick() async throws {
         let (model, pages, window) = try await pane()
         defer { model.engineV3.stop(); window.contentView = nil }
-        model.previewZoom = 2
         let s = model.engineV3, text = Self.doc
+        model.previewZoom = 2
+        pages.update(revision: s.layoutRevision, zoom: 2)
         let at = try XCTUnwrap(s.place(path: "main.tex", byte: text.utf8.distance(from: text.startIndex, to: text.range(of: "gamma")!.lowerBound), in: text))
         let word = try XCTUnwrap(pages.viewPoint(page: 0, CGPoint(x: at.rect.midX, y: at.rect.midY)))
         try click(pages, at: word, count: 1, in: window)
-        let selection = try XCTUnwrap(model.selection)
+        let selection = try XCTUnwrap(model.selection, model.navigationNote ?? "")
         try click(pages, at: word, count: 2, in: window)
         XCTAssertEqual(model.selection, selection, "the second click jumps nowhere again")
-        XCTAssertEqual(model.previewZoom, 2)
+        XCTAssertEqual(model.previewZoom, 2, model.navigationNote ?? "")
 
         let blank = try XCTUnwrap(pages.viewPoint(page: 0, CGPoint(x: 300, y: 400)))
         try click(pages, at: blank, count: 2, in: window)
