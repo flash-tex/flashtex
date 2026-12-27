@@ -99,6 +99,10 @@ final class ShellModel {
     // Occurrence work from there too (DiagnosticsPanel.swift).
     /// Closed until asked for: the status bar's count opens it.
     var problemsVisible = false
+    /// This window's sidebar shows the Project tree and the Outline
+    /// (`toggleSidebar`): another project's window keeps its own.
+    var projectVisible = SidebarSection.project.shownInNewWindow
+    var outlineVisible = SidebarSection.outline.shownInNewWindow
     /// The sidebar gave its width to the preview in a narrow window
     /// (WorkspaceSplit.swift); the rail's buttons bring it back (`sidebarForced`).
     var sidebarYielded = false
