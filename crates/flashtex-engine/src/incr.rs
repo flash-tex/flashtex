@@ -2765,7 +2765,12 @@ fn aux_exempt(
         .collect();
     let mut slots = vec![];
     let mut patch = crate::readset::Patch::default();
-    if differ.is_empty() && held.is_none() {
+    // (no entry differs, but a body may where it sits: the new pass read the
+    // `.aux` into the nodes the old one did)
+    let bodies = words
+        .iter()
+        .any(|w| w.region == "mem" && w.scalar.is_none());
+    if differ.is_empty() && !bodies && held.is_none() {
         return Ok((slots, patch));
     }
     let old = crate::readset::View::old(g, d)?;

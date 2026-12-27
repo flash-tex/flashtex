@@ -13216,6 +13216,11 @@ fn a_key_during_the_catch_up_equals_scratch_runs() {
             std::fs::write(dir.join("doc.tex"), &added).unwrap();
             let r = h.cmd(&format!("compile-interrupt 2 0 {nth}"));
             if field(&r, "preempted") != "true" {
+                // (the pass is as short after all these stops as before
+                // them: the new meanings now sit where the old ones did, and
+                // the convergence test took their digits for a difference)
+                let pages = typeset_pages(&r);
+                assert!(pages < 25, "{what}: {pages} pages typeset: {r}");
                 break;
             }
             match reconverged(&r).is_empty() {

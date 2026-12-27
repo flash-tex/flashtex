@@ -299,11 +299,14 @@ fn iserve_on_this_thread(o: crate::system::RunOptions, ho: &HostOpts) -> i32 {
                     let asked = std::rc::Rc::new(std::cell::Cell::new(0usize));
                     let a2 = asked.clone();
                     s.set_preempt(Some(std::rc::Rc::new(move |p: usize, pages: usize| {
-                        if p != pass || pages < n || a2.get() >= nth {
+                        if p != pass || pages < n {
                             return false;
                         }
+                        // (and from then on, as a newer edit goes on
+                        // waiting: one asked for inside a convergence test
+                        // only ends the test, and the run asks again)
                         a2.set(a2.get() + 1);
-                        a2.get() == nth
+                        a2.get() >= nth
                     })));
                     // (stopped where asked: `Session::set_protect_edit`)
                     s.set_protect_edit(false);
