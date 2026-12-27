@@ -18,80 +18,83 @@ use super::pdfobj::{Dict, Obj, Parser};
 use flashtex_display_list::page::{paint, Item, Path};
 use flashtex_engine::displaylist::fixed::{Fx, Mat};
 
-/// The specials of a page's bytes, in order (for the scan dvipdfmx makes
-/// before a page: its size).
-pub fn scan_specials(b: &[u8]) -> Vec<Vec<u8>> {
-    let mut out = Vec::new();
+/// The specials of a page's bytes, in order, read as they are asked for
+/// (for the scan dvipdfmx makes before a page: its size).
+pub fn scan_specials(b: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut i = 0usize;
-    let rd = |i: usize, n: usize| -> Option<u32> {
+    let rd = move |i: usize, n: usize| -> Option<u32> {
         Some(
             b.get(i..i + n)?
                 .iter()
                 .fold(0u32, |a, &c| (a << 8) | c as u32),
         )
     };
-    while i < b.len() {
-        let op = b[i];
-        i += 1;
-        let skip = match op {
-            0..=127 | 138 | 140..=142 | 147 | 152 | 161 | 166 | 171..=234 => 0,
-            // set1..4, put1..4, fnt1..4: 1 to 4 bytes
-            128..=131 => op as usize - 127,
-            133..=136 => op as usize - 132,
-            235..=238 => op as usize - 234,
-            132 | 137 => 8,
-            139 => 44,
-            143..=146 => op as usize - 142,
-            148..=151 => op as usize - 147,
-            153..=156 => op as usize - 152,
-            157..=160 => op as usize - 156,
-            162..=165 => op as usize - 161,
-            167..=170 => op as usize - 166,
-            239..=242 => {
-                let n = op as usize - 238;
-                let Some(k) = rd(i, n) else { break };
-                let st = i + n;
-                if let Some(s) = b.get(st..st + k as usize) {
-                    out.push(s.to_vec());
-                }
-                n + k as usize
-            }
-            243..=246 => {
-                let n = op as usize - 242;
-                let Some(a) = rd(i + n + 12, 1) else { break };
-                let Some(l) = rd(i + n + 13, 1) else { break };
-                n + 14 + a as usize + l as usize
-            }
-            247 => {
-                let Some(k) = rd(i + 13, 1) else { break };
-                14 + k as usize
-            }
-            252 => {
-                let Some(fl) = rd(i + 8, 2) else { break };
-                let Some(l) = rd(i + 10, 1) else { break };
-                let mut n = 11 + l as usize + 4;
-                for f in [0x0200, 0x1000, 0x2000, 0x4000] {
-                    if fl & f != 0 {
-                        n += 4;
+    std::iter::from_fn(move || {
+        while i < b.len() {
+            let op = b[i];
+            i += 1;
+            let skip = match op {
+                0..=127 | 138 | 140..=142 | 147 | 152 | 161 | 166 | 171..=234 => 0,
+                // set1..4, put1..4, fnt1..4: 1 to 4 bytes
+                128..=131 => op as usize - 127,
+                133..=136 => op as usize - 132,
+                235..=238 => op as usize - 234,
+                132 | 137 => 8,
+                139 => 44,
+                143..=146 => op as usize - 142,
+                148..=151 => op as usize - 147,
+                153..=156 => op as usize - 152,
+                157..=160 => op as usize - 156,
+                162..=165 => op as usize - 161,
+                167..=170 => op as usize - 166,
+                239..=242 => {
+                    let n = op as usize - 238;
+                    let Some(k) = rd(i, n) else { break };
+                    let st = i + n;
+                    i = st + k as usize;
+                    if let Some(s) = b.get(st..i) {
+                        return Some(s);
                     }
+                    0
                 }
-                n
-            }
-            253 => {
-                let Some(k) = rd(i + 4, 2) else { break };
-                6 + 10 * k as usize
-            }
-            254 => {
-                let Some(l) = rd(i, 2) else { break };
-                let j = i + 2 + 2 * l as usize;
-                let Some(k) = rd(j + 4, 2) else { break };
-                2 + 2 * l as usize + 6 + 10 * k as usize
-            }
-            _ => break,
-        };
-        i += skip;
-    }
-    out
+                243..=246 => {
+                    let n = op as usize - 242;
+                    let Some(a) = rd(i + n + 12, 1) else { break };
+                    let Some(l) = rd(i + n + 13, 1) else { break };
+                    n + 14 + a as usize + l as usize
+                }
+                247 => {
+                    let Some(k) = rd(i + 13, 1) else { break };
+                    14 + k as usize
+                }
+                252 => {
+                    let Some(fl) = rd(i + 8, 2) else { break };
+                    let Some(l) = rd(i + 10, 1) else { break };
+                    let mut n = 11 + l as usize + 4;
+                    for f in [0x0200, 0x1000, 0x2000, 0x4000] {
+                        if fl & f != 0 {
+                            n += 4;
+                        }
+                    }
+                    n
+                }
+                253 => {
+                    let Some(k) = rd(i + 4, 2) else { break };
+                    6 + 10 * k as usize
+                }
+                254 => {
+                    let Some(l) = rd(i, 2) else { break };
+                    let j = i + 2 + 2 * l as usize;
+                    let Some(k) = rd(j + 4, 2) else { break };
+                    2 + 2 * l as usize + 6 + 10 * k as usize
+                }
+                _ => break,
+            };
+            i += skip;
+        }
+        None
+    })
+    .fuse()
 }
 
 /// What a special does to the paper, as dvi.c's `scan_special` reads it
@@ -2770,7 +2773,11 @@ impl<M: Metrics> Builder<'_, M> {
         s.use_image(id);
         // a raster is painted with the fill alpha; a PDF page is a
         // form, whose strokes have the stroke alpha too
-        s.sync_alpha(img.kind == super::images::Kind::Pdf);
+        let pdf_page = img.kind == super::images::Kind::Pdf;
+        s.sync_alpha(pdf_page);
+        if pdf_page && s.gs.has_alpha() {
+            s.unsupported(super::page::PDF_PAGE_ALPHA.into(), None);
+        }
         s.push(Item::Image { id, matrix: n });
         if clip {
             s.restore();
@@ -3521,8 +3528,8 @@ mod tests {
         let mut b = vec![235, 5, 239, 3, b'a', b'b', b'c', 133, 65, 239, 1, b'x'];
         b.extend([236, 0, 5, 134, 0, 65, 239, 1, b'y', 128, 66, 239, 1, b'z']);
         assert_eq!(
-            scan_specials(&b),
-            [b"abc".to_vec(), b"x".to_vec(), b"y".to_vec(), b"z".to_vec()]
+            scan_specials(&b).collect::<Vec<_>>(),
+            [&b"abc"[..], b"x", b"y", b"z"]
         );
     }
 

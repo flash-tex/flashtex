@@ -21,6 +21,22 @@ def copy(ib, doc, work):
         shutil.copy(os.path.join(src, 'main.tex'), os.path.join(work, 'main.tex'))
 
 
+def copy_as_app(ib, doc, work, out, typed):
+    """The document as the app hands it to the host (EngineV3Mirror): the files in `typed`, open in the
+    editor, are real; every other is a link to the original; `out` has the project's folders too."""
+    src = os.path.join(ib, 'docs', doc)
+    for d, dirs, files in os.walk(src):
+        rel = os.path.relpath(d, src)
+        for top in (work, out):
+            os.makedirs(os.path.join(top, rel), exist_ok=True)
+        for f in files:
+            name = os.path.normpath(os.path.join(rel, f))
+            if name in typed:
+                shutil.copy(os.path.join(d, f), os.path.join(work, name))
+            elif name != 'doc.json':
+                os.symlink(os.path.realpath(os.path.join(d, f)), os.path.join(work, name))
+
+
 def edit_args(ib, doc):
     """dl3-keys' arguments for an in-body keystroke: the chapter it goes into."""
     s = spec(ib, doc)
