@@ -113,11 +113,11 @@ final class SettingsViewTests: XCTestCase {
             if [.general, .editor, .typing, .preview, .compile, .conceal].contains(pane) {
                 XCTAssertFalse(switches.isEmpty, "\(pane): no switch found, so nothing was checked: \(all)")
             }
-            // A stepper's two arrows are the system's: VoiceOver reads them as
-            // "increment arrow button", and the stepper around them has the name.
-            let arrows = [NSAccessibility.Subrole.incrementArrow, .decrementArrow].map(\.rawValue)
-            for s in all where !arrows.contains(s.subrole) && [NSAccessibility.Role.checkBox, .slider, .popUpButton, .button, .incrementor].map(\.rawValue).contains(s.role) || s.role.contains("Switch") {
-                XCTAssertFalse(s.name.isEmpty, "\(pane): a \(s.role) has no name")
+            // The parts of a stepper or a scroll bar are the system's: VoiceOver
+            // reads them as "increment arrow button", "decrement page button".
+            let systemParts = [NSAccessibility.Subrole.incrementArrow, .decrementArrow, .incrementPage, .decrementPage].map(\.rawValue)
+            for s in all where !systemParts.contains(s.subrole) && [NSAccessibility.Role.checkBox, .slider, .popUpButton, .button, .incrementor].map(\.rawValue).contains(s.role) || s.role.contains("Switch") {
+                XCTAssertFalse(s.name.isEmpty, "\(pane): a \(s.role) \(s.subrole) has no name")
                 XCTAssertFalse(s.name.contains("\\(") || s.name.contains("(row."), "\(pane): “\(s.name)” is source code")
             }
             if pane == .typing {
