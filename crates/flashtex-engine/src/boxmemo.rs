@@ -2125,7 +2125,10 @@ fn next_version(parent: i32, change: [i32; 4], stretched: bool) -> i32 {
     let (v, main) = (named(parent), main_version(parent));
     let main = if stretched { main } else { named(main) };
     if main != v {
-        MAIN_VERSION.lock().unwrap_or_else(|e| e.into_inner()).insert(v, main);
+        MAIN_VERSION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(v, main);
     }
     v
 }
