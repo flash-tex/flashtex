@@ -44,6 +44,9 @@ impl Place {
 /// A key this many bytes from the prepared caret is typed there.
 const NEAR: u64 = 80;
 
+/// The most pages typeset for the read point after a file's opening.
+const OPENING_PAGES: usize = 4;
+
 /// What a preparation does after its last page: the comparison with the run
 /// it repeats, the end of the document, retention (instructions).
 const AFTER_PAGES: u64 = 300_000_000;
@@ -118,6 +121,18 @@ impl Session {
         if let Some(why) = self.cannot_attend() {
             return Ok(Attended::No(why));
         }
+        if let Some((r, to)) = self.opening_span(place) {
+            let never = std::rc::Rc::new(|| false);
+            let attended = self.attended;
+            let done = self.attend_run(place, r, to, t0, &stop, never)?;
+            // (the caret's own pages are still to come)
+            self.attended = attended;
+            if done == Attended::Stopped {
+                if stop() {
+                    return Ok(Attended::Stopped);
+                }
+            }
+        }
         let (r, to) = match self.attend_span(place) {
             Ok(Some(x)) => x,
             Ok(None) => {
@@ -161,6 +176,23 @@ impl Session {
     /// of the stored one (`compile_pass_once`) and typesets every page.
     fn before_rungs(&self, r: CheckpointId) -> bool {
         self.s1_open.is_some() && self.s0.as_ref().is_some_and(|s| s.id == r)
+    }
+
+    /// After a reopen, the pages between two stored rungs where the caret's
+    /// file is opened, when they are few (`resident::save_s1` stores the page
+    /// before it). A key restarts before the file is opened and compares at
+    /// the read point just after (`Session::revalidation`); a stored run has
+    /// none, and every key typeset those pages first.
+    fn opening_span(&mut self, place: &Place) -> Option<(CheckpointId, usize)> {
+        self.s1_open?;
+        let (p0, _) = self.caret_restart(place).filter(|(_, p2)| p2.is_some())?;
+        let from = *self.ck_pages.get(&p0)?;
+        let to = self.attend_end(p0, from + 1).ok()?;
+        let g = self.g.as_mut()?;
+        let ids = g.checkpoints();
+        let next = *ids.get(ids.iter().position(|&i| i == p0)? + 1)?;
+        (to <= from + OPENING_PAGES && self.s1_rungs.contains(&p0) && self.s1_rungs.contains(&next))
+            .then_some((p0, to))
     }
 
     /// `attend_for`'s run from the checkpoint `r` up to page `to`.
