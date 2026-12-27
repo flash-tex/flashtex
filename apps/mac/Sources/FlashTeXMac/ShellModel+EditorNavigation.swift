@@ -47,6 +47,14 @@ struct SymbolPickerEntry: Identifiable, Equatable {
     var item: DocumentOutline.Item
     var score: Int
     var id: String { path + "#" + item.id }
+
+    /// Its row in the picker, drawn as the command palette's are.
+    var resultRow: PaletteResultsView.Row {
+        .init(id: id, icon: OutlineItemStyle.icon(item), iconColor: OutlineItemStyle.nsColor(item),
+              title: item.title.isEmpty ? "(untitled)" : item.title,
+              context: "\(item.kind == .section ? "\\" + item.command : item.kind.rawValue) · \(path):\(item.line)",
+              accessibilityLabel: "\(item.command) \(item.title), line \(item.line) in \(path)")
+    }
 }
 
 extension ShellModel {
@@ -435,9 +443,7 @@ extension ShellModel {
             guard let self else { return }
             let opened = await self.openAndSwitch(entry.path, role: .included(from: self.project.entryPath)) { self.navigationNote = $0 }
             guard opened, self.activePath == entry.path else { return }
-            let same = DocumentOutline.scan(self.activeText).filter { $0.kind == entry.item.kind && $0.command == entry.item.command && $0.title == entry.item.title }
-            let item = same.min { abs($0.line - entry.item.line) < abs($1.line - entry.item.line) } ?? entry.item
-            self.reveal(outlineItem: item, in: entry.path)
+            self.reveal(outlineItem: entry.item, in: entry.path)
         }
     }
 
@@ -732,20 +738,11 @@ struct SymbolPickerSheet: View {
             } else if rows.isEmpty {
                 ContentUnavailableView.search(text: query).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(rows, selection: $selected) { e in
-                    HStack(spacing: DS.Space.m) {
-                        Image(systemName: e.item.kind == .section ? "number" : e.item.kind == .environment ? "curlybraces" : "tag").foregroundStyle(.secondary)
-                        Text(e.item.title.isEmpty ? "(untitled)" : e.item.title).lineLimit(1)
-                        Text(e.item.kind == .section ? e.item.command : e.item.kind.rawValue).font(.caption2).foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(e.path):\(e.item.line)").font(.caption.monospaced()).foregroundStyle(.tertiary)
-                    }
-                    .tag(e.id)
-                    .contentShape(Rectangle())
-                    .onTapGesture { model.goToSymbol(e) }
-                    .accessibilityLabel("\(e.item.command) \(e.item.title), line \(e.item.line) in \(e.path)")
-                }
-                .listStyle(.plain)
+                PaletteResultsView(rows: rows.map(\.resultRow), selectedID: selected,
+                                   onRun: { id in if let e = rows.first(where: { $0.id == id }) { model.goToSymbol(e) } },
+                                   onSelect: { selected = $0 },
+                                   label: "Headings, environments and labels",
+                                   query: query)
                 .accessibilityIdentifier(Self.identifier)
             }
         }
