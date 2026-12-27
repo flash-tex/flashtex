@@ -187,7 +187,10 @@ final class ShellModel {
         didSet {
             if engineV3Enabled, !engineChoicePending, documentURL != oldValue, let at = engineV3OpenedAt { engineV3.projectChanged(model: self, openedAt: at) }
             if oldValue == nil, documentURL != nil { dropUntitledDraft() } // UntitledDrafts.swift: the buffer has a file now
-            if let documentURL, documentURL != oldValue { windows?.noteRecent(documentURL) } // File > Open Recent
+            if let documentURL, documentURL != oldValue {
+                windows?.noteRecent(documentURL) // File > Open Recent
+                caretFollow.documentOpened()
+            }
         }
     }
     /// When `replaceProject` began (engine-v3 open → pixels timing).
