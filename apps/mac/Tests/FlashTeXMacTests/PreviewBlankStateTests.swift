@@ -18,6 +18,14 @@ final class PreviewBlankStateTests: XCTestCase {
     override func tearDown() async throws { env.restore() }
 
     func testAFailedFirstCompileNamesItsErrorAndGoesThere() async throws {
+        try await check(["Too many }'s."], named: "Too many }'s") // TeX went on after it and made no page
+    }
+
+    func testAMissingPackageIsNamed() async throws {
+        try await check(["LaTeX Error: File `nosuch.sty' not found.", "Emergency stop."], named: "nosuch")
+    }
+
+    private func check(_ errors: [String], named: String) async throws {
         let model = ShellModel()
         model.autoCompile = false
         model.replaceProject(entryText: "\\documentclass{article}\n\\begin{document}\nword}\n\\end{document}\n", named: "main.tex")
@@ -25,8 +33,10 @@ final class PreviewBlankStateTests: XCTestCase {
         let s = model.engineV3
         defer { s.stop() }
         s.handle(.started(.object(["id": .int(1), "keep": .bool(true)])))
-        s.handle(.diagnostic(.object(["severity": .string("error"), "message": .string("Too many }'s."),
-                                      "file": .string("main.tex"), "line": .int(3)])))
+        for message in errors {
+            s.handle(.diagnostic(.object(["severity": .string("error"), "message": .string(message),
+                                          "file": .string("main.tex"), "line": .int(3)])))
+        }
         s.handle(.done(.object(["id": .int(1), "status": .string("failed"), "pages": .int(0)]), compileID: 1))
         let deadline = Date().addingTimeInterval(10)
         while model.compileSummary.state != .failed || model.compileSummary.mainError == nil, Date() < deadline {
@@ -38,7 +48,7 @@ final class PreviewBlankStateTests: XCTestCase {
             return XCTFail("a blank preview: \(summary)")
         }
         XCTAssertEqual(file, "main.tex")
-        XCTAssertTrue(error?.contains("Too many }'s") ?? false, error ?? "nil")
+        XCTAssertTrue(error?.contains(named) ?? false, error ?? "nil")
         XCTAssertEqual(place, "Line 3")
         model.goToMainError()
         XCTAssertEqual((model.activeText as NSString).substring(to: model.caretUTF16).components(separatedBy: "\n").count, 3)
