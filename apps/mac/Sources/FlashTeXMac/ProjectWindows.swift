@@ -602,24 +602,16 @@ extension ShellModel {
     }
 }
 
-extension View {
-    /// AppKit does not bring this window back at the next launch. After a
-    /// crash with Nearby Companion open it did, and the app then started with
-    /// that window alone: the project windows, which reopen the last
-    /// projects, are only made when AppKit restores nothing.
-    /// (`restorationBehavior(.disabled)` does this from macOS 15.)
-    func windowNotRestored() -> some View { background(WindowNotRestored()) }
-}
-
-private struct WindowNotRestored: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { WindowView() }
-    func updateNSView(_ view: NSView, context: Context) {}
-
-    private final class WindowView: NSView {
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            window?.isRestorable = false
-        }
+extension ProjectWindows {
+    /// macOS brings back no windows at launch; the app reopens the last
+    /// projects itself. After a crash or a force quit, macOS restores the
+    /// windows it saved, and SwiftUI then opens no project window: with Nearby
+    /// Companion open the app came back with that window alone. Marking the
+    /// windows not restorable is not enough, as the saved state is still there.
+    /// Called before the app launches. The key is the one behind Xcode's
+    /// "Launch application without state restoration".
+    static func ignoreSavedWindows(in defaults: UserDefaults = .standard) {
+        defaults.register(defaults: ["ApplePersistenceIgnoreState": true])
     }
 }
 
