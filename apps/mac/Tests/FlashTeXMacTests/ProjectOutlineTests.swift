@@ -91,7 +91,7 @@ final class ProjectOutlineTests: XCTestCase {
         }
         XCTAssertEqual(titles(.standard), ["Naïve sets & Russell’s paradox", "Definition", "Theorem: Cantor–Schröder", "Question",
                                            "Strategy: Induction on $n^{2}$", "Quotient-inductive sets", "Figure: A pi plot", "Licence"])
-        XCTAssertEqual(titles([.environments, .labels]), ["sec:a", "def:a", "itemize", "thm", "proof"])
+        XCTAssertEqual(titles([.environments, .labels]), ["def:a", "itemize", "thm", "proof"], "a label inside a heading is part of its row")
         XCTAssertEqual(DocumentOutline.scan(macros), [], "a definition is not a place in the document")
         XCTAssertEqual(DocumentOutline.scan("\\newcommand{\\a}{\n\\section{Typed}").map(\.title), ["Typed"], "not closed yet: nothing is hidden")
         let plain = ProjectOutline.File(path: "one.tex", text: "\\label{a}")
