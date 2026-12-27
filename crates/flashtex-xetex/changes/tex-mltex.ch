@@ -40,11 +40,11 @@
 @d char_info_end(#)==#].qqqq
 @d char_info(#)==font_info[char_base[#]+char_info_end
 @y
-@d char_info_end(#)==#)].qqqq
-@d char_info(#)==font_info[char_base[#]+effective_char(true,#,char_info_end
+@d char_info_end(#)==#))].qqqq
+@d char_info(#)==font_info[char_info_loc(char_base[#]+effective_char(true,#,char_info_end
 @#
-@d orig_char_info_end(#)==#].qqqq
-@d orig_char_info(#)==font_info[char_base[#]+orig_char_info_end
+@d orig_char_info_end(#)==#)].qqqq
+@d orig_char_info(#)==font_info[char_info_loc(char_base[#]+orig_char_info_end
 @z
 
 @x xetex.web l.13093 - tex.ch [30.560]: ML\TeX's functions come before |read_font_info|
@@ -166,7 +166,18 @@ effective_char:=c;
 end;
 
 @ |effective_char_info| is |char_info| of the effective character, without
-a second mapping.
+a second mapping. |char_info_loc(k)| is where |char_info| and
+|orig_char_info| read: |k|, or for a |k| outside |font_info| the word
+past every font, |font_mem_size|, which no font writes and so is zero (the
+information of no character: width, height and depth~0). web2c's
+texmfmem.h reads a character node's |character| as a C \&{short}, so a
+code of 32768 or more is negative there (web2rust's \.{--signed-field}), and
+|char_base[f]| plus it can be below~0: the post-break text of a
+discretionary that |hyphenate| makes in a font with a left boundary
+character starts with the character |max_hyph_char|, "FE30 under the
+\LaTeX\ format's patterns. TeX Live's xetex then reads the heap before its
+|font_info| array, which gives width~0 on macOS (TeX Live 2026); the port's
+checked read panicked.
 
 @<Declare additional functions for ML\TeX@>=
 function effective_char_info(@!f:internal_font_number;
@@ -175,6 +186,11 @@ begin if (not xtx_ligature_present) and (font_mapping[f]<>nil) then
   c:=apply_tfm_font_mapping(font_mapping[f],c);
 xtx_ligature_present:=false;
 effective_char_info:=orig_char_info(f)(c);
+end;
+@#
+function char_info_loc(@!k:integer):integer;
+begin if (k<0)or(k>font_mem_size) then char_info_loc:=font_mem_size
+else char_info_loc:=k;
 end;
 
 @* \[55] Index.
