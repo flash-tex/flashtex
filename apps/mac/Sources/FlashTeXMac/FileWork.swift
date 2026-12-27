@@ -56,7 +56,10 @@ final class FileWork {
             let answer = FirstAnswer(continuation)
             // Not left to `work`: a read of a disk that is gone cannot be interrupted.
             wait.onCancel { DispatchQueue.global().asyncAfter(deadline: .now() + Self.grace) { answer.give(nil) } }
-            DispatchQueue.global(qos: .userInitiated).async { answer.give(work(wait)) }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let found = work(wait)
+                answer.give(wait.wasInterrupted ? nil : found) // (a failure that is only the Cancel is not one)
+            }
         }
     }
 
@@ -95,12 +98,15 @@ final class FileWait: @unchecked Sendable {
     private var client: ProjectFilesClient?
     private var waiting: DispatchSemaphore?
     private var cancelled = false
+    private var interrupted = false
     private var cancelHandler: (@Sendable () -> Void)?
     private final class Box<Reply>: @unchecked Sendable { var result: Result<Reply, LineProcessFailure>? }
 
     init(helper: DocumentFilesState.HelperCommand) { self.helper = helper }
 
     var isCancelled: Bool { lock.withLock { cancelled } }
+    /// Cancel kept a request from its answer.
+    var wasInterrupted: Bool { lock.withLock { interrupted } }
 
     func onCancel(_ handler: @escaping @Sendable () -> Void) { lock.withLock { cancelHandler = handler } }
 
@@ -125,9 +131,11 @@ final class FileWait: @unchecked Sendable {
         let client: ProjectFilesClient
         switch helperProcess(at: root) {
         case .success(let c): client = c
-        case .failure(let f): return .failure(f)
+        case .failure(let f):
+            lock.withLock { if cancelled { interrupted = true } }
+            return .failure(f)
         }
-        guard lock.withLock({ if !cancelled { waiting = answered }; return !cancelled }) else { return .failure(.init("cancelled")) }
+        guard lock.withLock({ if cancelled { interrupted = true } else { waiting = answered }; return !cancelled }) else { return .failure(.init("cancelled")) }
         let box = Box<Reply>()
         client.send(make, as: Reply.self) { [lock] result in
             lock.withLock { box.result = result }
@@ -136,6 +144,7 @@ final class FileWait: @unchecked Sendable {
         _ = answered.wait(timeout: .now() + timeout)
         return lock.withLock {
             waiting = nil
+            if cancelled, (try? box.result?.get()) == nil { interrupted = true }
             if let result = box.result { return result.mapError { Failure($0.text) } }
             return .failure(.init(cancelled ? "cancelled" : "the disk did not answer within \(Int(timeout)) s"))
         }
