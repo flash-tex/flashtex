@@ -1709,6 +1709,9 @@ impl Obs {
         // the C parts (OBJ-RENUMBER, `crate::objrows`: but for `avl`
         // entries of renumbered objects, put in by the jump)
         self.obj_jump = None;
+        // (what a test that passed left for a jump that newer work stopped is
+        // no later test's: the run may have read the line since)
+        self.dormant = None;
         let mut avl_diffs = vec![];
         if let Some(part) = new.cstate.difference_detail(&o.cstate) {
             if !crate::objrows::enabled() || !new.cstate.same_but_avl(&o.cstate) {
