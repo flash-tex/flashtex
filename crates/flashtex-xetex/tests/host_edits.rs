@@ -1095,6 +1095,45 @@ fn a_cancelled_compile_keeps_the_old_pages() {
     check_noting("cancel-old-pages", &steps, &["[conv] jumped at page"]);
 }
 
+/// A run stopped after an edit that removed or added lines leaves the lines
+/// the old pages name as they were: undone, or with other lines removed
+/// next, every page's source lines and columns are a new session's. (The
+/// first edit's lines were counted twice when the text came back.)
+#[test]
+fn lines_removed_or_added_and_undone_before_the_run_ends() {
+    let part = |i: usize| {
+        let text = filler(&format!("S{i}"), 4);
+        format!("\\section{{Part {i}}}\n{text}")
+    };
+    let doc = |parts: &mut dyn Iterator<Item = usize>| {
+        let body: String = parts.map(part).collect();
+        format!(
+            "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\begin{{document}}\n\\tableofcontents\n{body}\\end{{document}}\n"
+        )
+    };
+    let whole = doc(&mut (1..=60));
+    let cut = doc(&mut (1..=60).filter(|i| !(4..=9).contains(i)));
+    let cut_later = doc(&mut (1..=60).filter(|i| !(30..=33).contains(i)));
+    let added = whole.replacen("S3 1.", &format!("{}S3 1.", "More.\n\n".repeat(12)), 1);
+    let stopped = |text: &str| Step {
+        ops: vec![w("main.tex", text)],
+        cancel_ms: Some(20),
+        ..Step::default()
+    };
+    let settled = |text: &str| step(vec![w("main.tex", text)]);
+    let steps = vec![
+        settled(&whole),
+        settled(&whole),
+        stopped(&cut),
+        settled(&whole),
+        stopped(&added),
+        settled(&whole),
+        stopped(&cut),
+        settled(&cut_later),
+    ];
+    check("lines-undone", &steps);
+}
+
 /// An edit more than eight pages into a chapter, whose run restarts before
 /// the chapter (LaTeX's `\\input` reads the file's size first): the pages
 /// typeset on the way to the edit use up no convergence test.

@@ -2498,7 +2498,7 @@ impl Engine {
             }
             _ => g.lines_from(None, &[]),
         }
-        g.follow_lines(&self.texts);
+        let lines_before = g.follow_lines(&self.texts);
         let mut resumed = Ok(());
         if let (Start::Page(i), Some(o)) = (start, out.as_mut()) {
             // the pages before the restart point, sent again from the
@@ -2780,6 +2780,7 @@ impl Engine {
             // its own again); this run's and its journal do not
             new_pages.clear();
             (self.journal, opens, instances) = before;
+            g.unfollow_lines(lines_before);
             if let Some(t) = texts_before {
                 let texts = std::mem::replace(&mut self.texts, t);
                 // (the sizes read before it are as good as the new ones)

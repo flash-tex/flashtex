@@ -305,6 +305,9 @@ pdfTeX's own, each needing a XeTeX counterpart written against `xetex.web`:
    name the right lines with no renumbering; span numbers therefore differ
    from a fresh run's. Still open: an Overfull box prints its lines, so a
    run joins only up to the next one after the edit.
+   A run stopped and undone puts the spans and definition sites back from
+   a copy (`Globals::unfollow_lines`): moving them back by the undo is not
+   the inverse.
 6. **L4 viewport first and L5 passes**, as Classic has them.
    *Kept pages (lane UNICODE; protocol 3.1 `incremental`):* the host
    (`host::compile::Held`, per connection) remembers a digest of every page
