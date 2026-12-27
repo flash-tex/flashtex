@@ -35,7 +35,17 @@ final class ProjectScaffoldState {
     var projectName = "Untitled"
     var template: ProjectTemplate = .articleWithSections
     var newFileName = ""
-    var insertReference = true
+    /// Where the caret was when New File… opened: in the main file, in its body.
+    private var caretInMainFile = false
+    private var caretInBody = false
+    /// The box in New File…: ticked where the line would work (`\input` in
+    /// the body, `\usepackage` above it) until the user says otherwise.
+    var insertReference: Bool {
+        get { insertChoice ?? (caretInMainFile && (NewFilePath.referenceCommand(for: newFilePath ?? "")?.hasPrefix("\\usepackage") == true) != caretInBody) }
+        set { insertChoice = newValue }
+    }
+    private var insertChoice: Bool?
+    private var newFilePath: String? { try? NewFilePath.resolve(newFileName).get() }
     var renameTo = ""
     /// Destination folder of the Move to… sheet (rooted; empty = the root).
     var moveTo = ""
@@ -117,16 +127,22 @@ final class ProjectScaffoldState {
 
     init(model: ShellModel) { self.model = model }
 
-    func presentNewProject() { note = nil; sheet = .newProject }
+    func presentNewProject() {
+        note = nil
+        if folder == nil { folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first }
+        sheet = .newProject
+    }
 
     func presentNewFile() {
         guard model.project.projectRoot != nil else {
-            model.navigationNote = "Save the entry document first (⌘S): a new file needs a project folder to live in."
+            model.navigationNote = "Save this document first (⌘S). A new file goes in its folder."
             return
         }
         note = nil
         newFileName = ""
-        insertReference = model.activePath == model.project.entryPath
+        insertChoice = nil
+        caretInMainFile = model.activePath == model.project.entryPath
+        caretInBody = caretInMainFile && NewFilePath.isInBody(model.activeText, caretUTF16: model.caretUTF16)
         sheet = .newFile
     }
 
@@ -382,22 +398,11 @@ struct NewProjectSheet: View {
                     Text("Name")
                     TextField("Project name", text: $state.projectName)
                         .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Project name")
                         .accessibilityIdentifier("project.new.name")
                 }
-                GridRow {
-                    Text("Template").gridColumnAlignment(.leading)
-                    Picker("Template", selection: $state.template) {
-                        // Each radio option speaks its name AND description:
-                        // the summary below the picker describes only the
-                        // selected template, so without this VoiceOver hears
-                        // just "Blank article" with no hint what it creates.
-                        ForEach(ProjectTemplate.allCases) { Text($0.title).tag($0).accessibilityLabel($0.accessibilityLabel) }
-                    }
-                    .pickerStyle(.radioGroup)
-                    .labelsHidden()
-                    .accessibilityIdentifier("project.new.template")
-                }
             }
+            TemplateChoice(template: $state.template)
             Text(state.template.summary).font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
             if let folder = state.folder {
                 Text("Creates \(folder.appendingPathComponent(state.projectName.trimmingCharacters(in: .whitespacesAndNewlines)).path)/\(state.template.files(projectName: state.projectName).map(\.path).joined(separator: ", "))")
@@ -459,11 +464,13 @@ struct NewFileSheet: View {
                 Text(PackageTemplate.kind(of: path) == nil ? "Creates \(path)"
                      : "Creates \(path) with a \(PackageTemplate.kind(of: path) == .package ? "package" : "class") template (\\NeedsTeXFormat, \\Provides…, \\ProcessOptions)")
                     .font(.caption).foregroundStyle(DS.Colors.textSecondary)
-            case .failure(let f): Text(state.newFileName.isEmpty ? "A .tex, .sty or .cls name, subfolders allowed, inside the project folder." : f.text).font(.caption).foregroundStyle(state.newFileName.isEmpty ? Color.secondary : DS.Colors.severityWarning)
+            case .failure(let f): Text(state.newFileName.isEmpty ? "A .tex, .bib, .sty or .cls name, subfolders allowed, inside the project folder." : f.text).font(.caption).foregroundStyle(state.newFileName.isEmpty ? Color.secondary : DS.Colors.severityWarning)
             }
             // `\usepackage{…}` for a new package; nothing to insert for a class.
             if case .success(let path) = resolved, PackageTemplate.kind(of: path) == .documentClass {
                 Text("A class is named by the document's \\documentclass; nothing is inserted.").font(.caption).foregroundStyle(DS.Colors.textSecondary)
+            } else if case .success(let path) = resolved, NewFilePath.isBibliography(path) {
+                Text("Name it in the document with \\bibliography or \\addbibresource; nothing is inserted.").font(.caption).foregroundStyle(DS.Colors.textSecondary)
             } else {
                 Toggle("Insert \({ if case .success(let p) = resolved, PackageTemplate.kind(of: p) == .package { return "\\usepackage{…}" } else { return "\\input{…}" } }()) at the caret in \(model.activePath)", isOn: $state.insertReference)
                     .accessibilityIdentifier("project.newfile.insert")

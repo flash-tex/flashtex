@@ -151,7 +151,7 @@ struct ProjectSection: View {
                 }
                 .buttonStyle(PressableStyle(cornerRadius: DS.Radius.control))
                 .disabled(model.project.projectRoot == nil)
-                .help("New File… (⌘N): a rooted .tex file in this project, opened in a tab")
+                .help(model.project.projectRoot == nil ? "Save this document first (⌘S). A new file goes in its folder." : "New File… (⌘N)")
                 .accessibilityLabel("New file")
                 .accessibilityIdentifier("project.newfile")
             }

@@ -1080,7 +1080,7 @@ extension ShellModel {
     /// Names the dirty documents for a Save/Discard prompt.
     var unsavedDocumentsDescription: String {
         let dirty = project.listing.filter(\.isDirty).map(\.path)
-        if documentURL == nil || dirty.isEmpty { return documentURL?.lastPathComponent ?? "the unsaved buffer" }
+        if documentURL == nil || dirty.isEmpty { return documentURL?.lastPathComponent ?? "the untitled document" }
         return dirty.joined(separator: ", ")
     }
 
@@ -1212,7 +1212,7 @@ extension ShellModel {
             let routes = discarding == nil ? nil : discardRecoveryRoutes
             guard adoptOpenedText(text, url: url, discarding: discarding) else { return .saveFailed }
             captureNote = "Opened \(url.lastPathComponent) (\(text.utf8.count) bytes)"
-                + (routes.map { "; discarded text kept: \($0)" } ?? (recoverableBuffer == nil ? "" : "; previous unsaved buffer kept (Edit > Restore Discarded Buffer)"))
+                + (routes.map { "; discarded text kept: \($0)" } ?? (recoverableBuffer == nil ? "" : "; the previous unsaved text is kept (Edit > Restore Discarded Buffer)"))
             // A snapshot kept by an earlier session (or an earlier discard) of
             // this file is offered, never applied: the disk text is what opened.
             files.offeredSnapshots = []

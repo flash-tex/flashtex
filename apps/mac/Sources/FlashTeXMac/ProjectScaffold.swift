@@ -316,18 +316,34 @@ enum NewFilePath {
         }
     }
 
-    /// `raw` normalized to a rooted `.tex` path — or a `.sty`/`.cls` path
-    /// when the name says so (a package or class file gets its template,
-    /// `PackageTemplate`); any other extension is completed with `.tex`.
+    /// `raw` normalized to a rooted `.tex` path — or a `.bib`, `.sty` or
+    /// `.cls` path when the name says so (a package or class file gets its
+    /// template, `PackageTemplate`); any other extension is completed with `.tex`.
     static func resolve(_ raw: String) -> Result<String, Failure> {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let path: String
         do { path = try ProjectIncludes.normalize(trimmed) }
         catch { return .failure(.invalid("\(error)")) }
-        let withExt = path.hasSuffix(".tex") || PackageTemplate.kind(of: path) != nil ? path : path + ".tex"
+        let withExt = path.hasSuffix(".tex") || isBibliography(path) || PackageTemplate.kind(of: path) != nil ? path : path + ".tex"
         if withExt == ProjectTemplate.entryPath { return .failure(.isEntry) }
-        if withExt.split(separator: "/").last.map({ $0 == ".tex" || $0 == ".sty" || $0 == ".cls" }) ?? true { return .failure(.invalid("empty file name")) }
+        if withExt.split(separator: "/").last.map({ [".tex", ".bib", ".sty", ".cls"].contains($0) }) ?? true { return .failure(.invalid("empty file name")) }
         return .success(withExt)
+    }
+
+    static func isBibliography(_ path: String) -> Bool { (path as NSString).pathExtension.lowercased() == "bib" }
+
+    /// Whether a line added at `caret` lands in the body of a main file:
+    /// after its `\begin{document}`, before `\end{document}`. The first of
+    /// each that is not in a comment counts, as TeX reads them.
+    static func isInBody(_ text: String, caretUTF16 caret: Int) -> Bool {
+        let ns = text as NSString
+        func position(of command: String) -> NSRange {
+            ns.range(of: "(?m)^(?:[^%\\n\\\\]|\\\\[^\\n])*?\\\\\(command)\\s*\\{document\\}", options: .regularExpression)
+        }
+        let begin = position(of: "begin")
+        guard begin.location != NSNotFound, caret >= NSMaxRange(begin) else { return false }
+        let end = position(of: "end")
+        return end.location == NSNotFound || caret <= NSMaxRange(end) - ("\\end{document}" as NSString).length
     }
 
     /// The path `raw` gives the file at `old`: a name typed without an
@@ -354,8 +370,9 @@ enum NewFilePath {
     /// it: `\input{sections/a}` for a `.tex` file, `\usepackage{mystyle}`
     /// for a `.sty` (the compiler resolves it by name next to the entry),
     /// nil for a `.cls` — a class is named by `\documentclass`, which the
-    /// document already has.
+    /// document already has — and for a `.bib`, which `\input` cannot read.
     static func referenceCommand(for path: String, kind: ProjectIncludes.Kind = .input) -> String? {
+        if isBibliography(path) { return nil }
         switch PackageTemplate.kind(of: path) {
         case .package: return "\\usepackage{\(PackageTemplate.name(of: path))}"
         case .documentClass: return nil
