@@ -2201,6 +2201,229 @@ fn a_key_during_a_later_pass_starts_at_its_page() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A paragraph typed in the first chapter, then letters in the seventh before
+/// the pages after the paragraph are there, and back: each key's compile
+/// starts beside the letter typed, not at the paragraph (the owner's
+/// *Infinite Descent*, from page 272 to page 443: 170 pages and 8.3 s before
+/// the first letter showed). The paragraph's page keeps its new text
+/// meanwhile, no page that lacks the paragraph counts as current, and a
+/// compile that ends has taken everything up.
+#[test]
+fn a_jump_to_another_chapter_starts_beside_the_letter_typed() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    // (the output beside the project, as the Mac app has it, and in it)
+    for out in ["out", "proj/out"] {
+        jump_between_chapters(out);
+    }
+}
+
+/// What a host sent since it was last asked: `(compile, page)` for each PAGE,
+/// and each compile's DONE.
+#[derive(Default)]
+struct Sent {
+    cur: i64,
+    pages: Vec<(i64, u32)>,
+    done: BTreeMap<i64, Json>,
+    marks: Option<Json>,
+}
+
+fn jump_between_chapters(out: &str) {
+    // As many pages at most from a compile's restart to the page typed on.
+    const NEAR: i64 = 10;
+    let base = common::fresh_dir("flashtex-host-jump");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let base = std::fs::canonicalize(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join(out));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    write_book(&proj, 8);
+    let (host, scratch) = (start_host("ju"), start_host("js"));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let place = |view: &View, file: &str, p: usize| {
+        let t = std::fs::read_to_string(proj.join(file)).unwrap();
+        (p..p + 9)
+            .find_map(|p| {
+                let at = t.find(&format!("end of paragraph {p}."))?;
+                let line = t[..at].matches('\n').count() as u32 + 1;
+                Some((at as u64, page_of_line(view, line, file)?))
+            })
+            .expect("a paragraph on one page")
+    };
+    let key = |id: i64, file: &str, at: u64, insert: &str, page: u32| {
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.viewport = Some(page);
+        r.edits = vec![Edit {
+            path: file.into(),
+            offset: at,
+            delete: 0,
+            insert: insert.into(),
+        }];
+        r
+    };
+    let mut sent = Sent::default();
+    // Takes what comes until compile `id` has sent `page`, or (`None`) ended.
+    // `first`: from that page on nothing is current, and `old`, that page's
+    // text before the paragraph, is not sent.
+    let wait = |c: &mut Client,
+                    view: &mut View,
+                    sent: &mut Sent,
+                    (id, page): (i64, Option<u32>),
+                    first: Option<(u32, &Page)>| loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Started(j) => sent.cur = j.int_field("id").unwrap(),
+            Event::Font(f) => {
+                view.fonts.insert(f.id, f.key);
+            }
+            Event::Sources(s) => {
+                view.files.extend(s.files);
+                view.spans
+                    .extend(s.spans.into_iter().map(|(i, f, l)| (i, (f, l))));
+            }
+            Event::Page(p) => {
+                let i = p.index;
+                if let Some((a, old)) = first {
+                    assert!(
+                        i != a || p.items != old.items,
+                        "compile {} sent page {a} without the paragraph typed on it",
+                        sent.cur
+                    );
+                }
+                sent.pages.push((sent.cur, i));
+                view.page_fonts.insert(i, view.fonts.clone());
+                view.pages.insert(i, p);
+                if (sent.cur, Some(i)) == (id, page) {
+                    return;
+                }
+            }
+            Event::Pages(j) => {
+                if let Some((a, _)) = first {
+                    let current = j.get("current").and_then(Json::as_array).unwrap();
+                    let last = current
+                        .last()
+                        .and_then(|r| r.as_array()?.last()?.as_i64())
+                        .unwrap_or(-1);
+                    assert!(
+                        last <= a as i64
+                            && j.get("complete").and_then(Json::as_bool) == Some(false),
+                        "pages after page {a} lack the paragraph: {j}"
+                    );
+                }
+                sent.marks = Some(j);
+            }
+            Event::Done(d) => {
+                let of = d.int_field("id").unwrap();
+                sent.done.insert(of, d);
+                if of == id {
+                    return;
+                }
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    };
+    // The compile ended with every page current, and the files and pages are
+    // a from-scratch compile's.
+    let settled = |view: &mut View, sent: &Sent, id: i64, what: &str| {
+        let d = &sent.done[&id];
+        assert_eq!(d.str_field("status"), Some("ok"), "{what}: {d}");
+        let marks = sent.marks.as_ref().expect("PAGES");
+        assert_eq!(marks.int_field("id"), Some(id), "{what}: {marks}");
+        assert_eq!(
+            marks.get("complete").and_then(Json::as_bool),
+            Some(true),
+            "{what}: {marks}"
+        );
+        view.count = d.int_field("pages").unwrap() as usize;
+        let count = view.count;
+        view.pages.retain(|&i, _| (i as usize) < count);
+        // (`id`: a directory the from-scratch host has not seen)
+        let (p2, o2) = snapshot(&base, &proj, &out, &id.to_string());
+        compare_with_scratch(&scratch.1, view, &proj, &out, &p2, &o2, "main.tex", what);
+        for n in (1..=8).map(|c| format!("ch{c}.aux")) {
+            let read = |d: &Path| std::fs::read(d.join(&n)).unwrap();
+            assert!(read(&out) == read(&o2), "{what}: {n} differs");
+        }
+        let read = |d: &Path| std::fs::read(d.join("main.aux")).unwrap();
+        assert!(read(&out) == read(&o2), "{what}: main.aux differs");
+    };
+    // No compile but the last of `ids` ended, and each started near `page`.
+    let near = |sent: &Sent, ids: std::ops::Range<i64>, page: u32, what: &str| {
+        for i in ids {
+            let d = &sent.done[&i];
+            let from = d.int_field("restart_page").unwrap();
+            let n = d.int_field("typeset_pages").unwrap();
+            assert!(
+                (page as i64 - from).abs() <= NEAR && n <= 2 * NEAR,
+                "{what}: compile {i} began at page {from} and typeset {n} for page {page}: {d}"
+            );
+        }
+    };
+
+    let more = "more words and glue here. ".repeat(80) + "\n\n";
+    for (round, what) in ["back again", "and a compile without an edit"]
+        .into_iter()
+        .enumerate()
+    {
+        // The paragraph, then letters far on, each once the last one shows.
+        let (at1, a) = place(&view, "ch1.tex", 4 + round);
+        let (at7, p) = place(&view, "ch7.tex", 30);
+        let old = view.pages[&a].clone();
+        let first = Some((a, &old));
+        id += 1;
+        c.compile(&key(id, "ch1.tex", at1, &more, a)).unwrap();
+        wait(&mut c, &mut view, &mut sent, (id, Some(a)), None);
+        let from = id + 1;
+        for k in 0..6 {
+            id += 1;
+            c.compile(&key(id, "ch7.tex", at7 + k, "x", p)).unwrap();
+            wait(&mut c, &mut view, &mut sent, (id, Some(p)), first);
+        }
+        id += 1;
+        if round == 0 {
+            // A letter after the paragraph, while the pass that takes it up
+            // runs: its page first, and the text typed far on stays.
+            let at = at1 + more.len() as u64;
+            c.compile(&key(id, "ch1.tex", at, "x", a + 1)).unwrap();
+        } else {
+            c.compile(&req(id, &proj, &out, "main.tex")).unwrap();
+        }
+        wait(&mut c, &mut view, &mut sent, (id, None), None);
+        near(&sent, from..id, p, what);
+        settled(&mut view, &sent, id, what);
+    }
+
+    // The other way: a paragraph far on, then letters in the first chapter.
+    let (at7, p) = place(&view, "ch7.tex", 20);
+    let (at1, a) = place(&view, "ch1.tex", 30);
+    id += 1;
+    c.compile(&key(id, "ch7.tex", at7, &more, p)).unwrap();
+    wait(&mut c, &mut view, &mut sent, (id, Some(p)), None);
+    let from = id + 1;
+    for k in 0..4 {
+        id += 1;
+        c.compile(&key(id, "ch1.tex", at1 + k, "x", a)).unwrap();
+        wait(&mut c, &mut view, &mut sent, (id, Some(a)), None);
+    }
+    wait(&mut c, &mut view, &mut sent, (id, None), None);
+    near(&sent, from..id, a, "typed further up");
+    settled(&mut view, &sent, id, "typed further up");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Issue #2808: an undo while the edit's long run is still shipping pages.
 /// The edit (a word replaced on every page) runs, ships several pages, and
 /// is stopped by the undo, which puts the text back as the complete run

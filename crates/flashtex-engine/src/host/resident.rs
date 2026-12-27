@@ -223,6 +223,9 @@ struct Target {
     /// sent stale, from its first one on, until a later pass sends them
     /// again (and at the end, if no later pass ran).
     provisional: bool,
+    /// The first page an edit left to a later pass is on (`incr::
+    /// OnProvisional`): the pages from there on lack it, and are stale.
+    waits_from: Option<usize>,
 }
 
 impl Target {
@@ -279,6 +282,7 @@ impl Target {
         // compile took over a stopped provisional run's pages, `on_continue`)
         if self.provisional {
             cur = cur.min(self.first_index.map_or(0, |i| i as usize));
+            cur = cur.min(self.waits_from.unwrap_or(cur));
         }
         let complete = complete && !self.provisional;
         let mut current = vec![];
@@ -1550,6 +1554,7 @@ impl Engine {
             missing: Default::default(),
             owed: Vec::new(),
             provisional: false,
+            waits_from: None,
         });
         let stop_at = req
             .int_field("viewport")
@@ -1609,9 +1614,10 @@ impl Engine {
                 }));
             let live = self.live.clone();
             doc.session
-                .set_on_provisional(Some(std::rc::Rc::new(move || {
+                .set_on_provisional(Some(std::rc::Rc::new(move |waits: Option<usize>| {
                     if let Some(t) = live.borrow_mut().target.as_mut() {
                         t.provisional = true;
+                        t.waits_from = waits.or(t.waits_from);
                     }
                 })));
             let live = self.live.clone();

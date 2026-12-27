@@ -848,6 +848,10 @@ struct Obs {
     painted_before: usize,
     /// The pages shipped when the page typed on was out.
     shown: Option<usize>,
+    /// A stopped run that goes on to an edit it has not read is held up to
+    /// this many pages shipped (`FAR_PAGES`): stopped there, the next key's
+    /// compile goes on with it, so nothing is typeset twice.
+    hold_until: Option<usize>,
     /// Whether the run is still on its way there (`Session::awaiting`).
     awaiting: std::rc::Rc<std::cell::Cell<bool>>,
     /// The first pass of an incremental compile.
@@ -885,12 +889,23 @@ const PROTECT_PAGES: usize = 3;
 /// the complete run came back and the next key made the whole way again.
 const SETTLE_PAGES: usize = 4;
 
+/// A key waits for at most this many pages between an earlier edit and the
+/// one typed now (`Session::hold_back`): with more, the pages from the
+/// earlier edit on are left to a later pass; and a stopped run that has to go
+/// on to the edit is held for this many pages at a time.
+const FAR_PAGES: usize = 8;
+
 /// Whether newer work waits: (pass, pages the run shipped) -> stop now.
 pub type Preempt = std::rc::Rc<dyn Fn(usize, usize) -> bool>;
 
 /// How many pages it did not hold this compile has sent the client
 /// (`Session::set_painted`).
 pub type Painted = std::rc::Rc<dyn Fn() -> usize>;
+
+/// A pass begins whose pages are provisional (`Session::set_on_provisional`).
+/// `Some(n)`: so are the pages from `n` on that it does not typeset, which
+/// come before it and lack an edit it left for later (`Session::hold_back`).
+pub type OnProvisional = std::rc::Rc<dyn Fn(Option<usize>)>;
 
 /// `Session::set_kept_pages`'s check: the pages before the last stored
 /// checkpoint loaded, the hash of their frames, and the engine holding
@@ -5102,7 +5117,7 @@ impl Obs {
         let held = match (self.shown, self.reached) {
             (Some(_), _) => self.settling(),
             (None, Some(n)) => self.new_pages.len() < n + PROTECT_PAGES,
-            (None, None) => true,
+            (None, None) => self.hold_until.is_none_or(|n| self.new_pages.len() < n),
         };
         self.protect_edit
             && held
@@ -5155,6 +5170,7 @@ impl Obs {
         self.focus = focus;
         self.reached = None;
         self.shown = None;
+        self.hold_until = None;
     }
 
     /// The run has not read the edit it is protected to yet, and no
@@ -5487,6 +5503,12 @@ pub struct Session {
     /// `reemit_pages` is set: a READ-REVALIDATE jump to there or earlier
     /// ships them all again, one past it would leave some.
     reemit_after: usize,
+    /// While a pass holds changes back (`held_back`): (`reemit_after`,
+    /// `reemit_pages`) of the runs before it, whose pages the next pass
+    /// ships again; the two fields are then the held passes' own. As one
+    /// range the pages between the two places were owed too, and the pass
+    /// for a letter at the first typeset every page up to the second.
+    reemit_waits: (usize, usize),
     /// `arm_window`'s run from `\document`'s start: S₀, the key's cover,
     /// the pass's flag and the anchor's bookkeeping, put back when its
     /// comparison at the anchor holds.
@@ -5590,7 +5612,10 @@ pub struct Session {
     /// tools' follow-up).
     user_edit: bool,
     /// `set_on_provisional` (`None`: no provisional pass is run).
-    on_provisional: Option<std::rc::Rc<dyn Fn()>>,
+    on_provisional: Option<OnProvisional>,
+    /// The running compile's first pass left changes to the pass after it
+    /// (`hold_back`), which is therefore due whatever the first one wrote.
+    held_back: bool,
     /// The compile's first pass is to take the last run's own outputs as
     /// fixed inputs and is provisional if they changed (`compile`).
     provisional_due: bool,
@@ -5713,6 +5738,7 @@ impl Session {
             user_edit: false,
             on_provisional: None,
             provisional_due: false,
+            held_back: false,
             provisional: false,
             fixed_changed: false,
             reemit_later: None,
@@ -5725,6 +5751,7 @@ impl Session {
             reemit_from: None,
             reemit_pages: 0,
             reemit_after: 0,
+            reemit_waits: (0, 0),
             anchor_saved: None,
             midline_refill: None,
             stale_midline: vec![],
@@ -6926,7 +6953,7 @@ impl Session {
     /// after it, which take up the changed outputs, replace them
     /// (`Report::provisional`). `None` (the default): the first pass takes
     /// up every change, as before.
-    pub fn set_on_provisional(&mut self, c: Option<std::rc::Rc<dyn Fn()>>) {
+    pub fn set_on_provisional(&mut self, c: Option<OnProvisional>) {
         self.on_provisional = c;
     }
 
@@ -6945,6 +6972,148 @@ impl Session {
             (None, Some(_)) => Some(b),
             (None, None) => Some(a),
         }
+    }
+
+    /// The stopped run is `FAR_PAGES` or more before the edit typed now
+    /// (`focus`), in a file it has not come to, and the run it was replacing
+    /// has a checkpoint there that read nothing after it of what the stopped
+    /// run is for: that change can wait (`hold_back`).
+    fn far_before_focus(&mut self) -> bool {
+        let Some((path, _)) = self.focus.clone() else {
+            return false;
+        };
+        let Some(g) = self.g.as_mut() else {
+            return false;
+        };
+        let Some(o) = g
+            .layer()
+            .observer
+            .take()
+            .and_then(|o| o.into_any().downcast::<Obs>().ok())
+        else {
+            return false;
+        };
+        let (from, at, theirs) = (o.focus_from, o.pages_so_far(), o.changed.clone());
+        g.layer().observer = Some(o);
+        let Some(j) = self.before_pass.as_ref().and_then(|b| b.journal.as_ref()) else {
+            return false;
+        };
+        let read = j
+            .files
+            .iter()
+            .enumerate()
+            .skip(from)
+            .find(|(_, f)| f.closed_at.is_none() && system::out_key(&f.path) == path);
+        let Some((read, _)) = read else {
+            return false;
+        };
+        // the last checkpoint before the old run opened the file (their
+        // reads only grow)
+        let ids = g.pending_ids();
+        let n = ids.partition_point(|&id| g.pending_record(id).is_some_and(|r| r.reads.0 <= read));
+        let Some((&id, rec)) = n
+            .checked_sub(1)
+            .and_then(|i| ids.get(i))
+            .and_then(|id| Some((id, g.pending_record(*id)?)))
+        else {
+            return false;
+        };
+        let page = self.ck_pages.get(&id).copied();
+        let far = page.is_some_and(|p| p >= at + FAR_PAGES)
+            && theirs.iter().all(|p| unread_after(j, &rec, p));
+        if self.opts.debug {
+            eprintln!(
+                "[incr] the stopped run is at page {at}, the edit after page {page:?}: {}",
+                if far {
+                    "given up for a run there"
+                } else {
+                    "it goes on"
+                }
+            );
+        }
+        far
+    }
+
+    /// The user types far after a change no complete run has taken up yet
+    /// (an edit of another file, or pages an abandoned run shipped,
+    /// `reemit`): the first pass is for the edit typed now alone, from
+    /// beside it, and provisional; the rest is left out of `edits` and
+    /// `changed`, and the pass after it takes it up (`held_back`). Its
+    /// journal lists the files left out as the old run read them, so that
+    /// they are changed files to that pass, and to the next compile if this
+    /// one is stopped. Only where the run from there reads none of them.
+    ///
+    /// Without it each key's run began at the earlier edit and typeset every
+    /// page up to the one typed on (Infinite Descent, from page 272 to page
+    /// 443: 8.3 s; the old run's pages from there on had the old text, so
+    /// that it did not converge before).
+    fn hold_back(
+        &mut self,
+        edits: &mut Vec<Edit>,
+        changed: &mut Vec<String>,
+        reemit: Option<CheckpointId>,
+    ) -> Result<(), String> {
+        let (Some(on), Some((path, _))) = (self.on_provisional.clone(), self.focus.clone()) else {
+            return Ok(());
+        };
+        let (here, rest): (Vec<String>, Vec<String>) = changed
+            .iter()
+            .cloned()
+            .partition(|p| system::out_key(p) == path);
+        if here.is_empty() || (rest.is_empty() && reemit.is_none()) {
+            return Ok(());
+        }
+        // (what the run writes itself is taken as the old run read it by
+        // the fixed inputs, with their own rules)
+        let own = self.journal.as_ref().map(own_outputs).unwrap_or_default();
+        if rest.iter().any(|p| own.contains(p)) {
+            return Ok(());
+        }
+        let (e_here, e_rest): (Vec<Edit>, Vec<Edit>) =
+            edits.iter().cloned().partition(|e| here.contains(&e.path));
+        let Some(near) = self.restart_point(&e_here, &here, None) else {
+            return Ok(());
+        };
+        let first = match rest.is_empty() {
+            true => None,
+            false => self.restart_point(&e_rest, &rest, None),
+        };
+        let Some(first) = self.earlier_ck(first, reemit) else {
+            return Ok(());
+        };
+        let page = |id| self.ck_pages.get(&id).copied();
+        let (Some(a), Some(b)) = (page(first), page(near)) else {
+            return Ok(());
+        };
+        if b < a + FAR_PAGES {
+            return Ok(());
+        }
+        let rec = self.g.as_mut().ok_or("no engine")?.record_of(near)?;
+        let before = self.before_pass.as_ref().and_then(|b| b.journal.as_ref());
+        let (Some(j), Some(before)) = (self.journal.as_mut(), before) else {
+            return Ok(());
+        };
+        if !rest.iter().all(|p| unread_after(before, &rec, p)) {
+            return Ok(());
+        }
+        // (`changes` noted what they hold now)
+        for (f, old) in j.files_mut().iter_mut().zip(before.files.iter()) {
+            if rest.contains(&f.path) {
+                *f = old.clone();
+            }
+        }
+        self.line_shifts.retain(|s| !rest.contains(&s.path));
+        *edits = e_here;
+        *changed = here;
+        self.held_back = true;
+        self.provisional = true;
+        on(Some(a));
+        if self.opts.debug {
+            eprintln!(
+                "[incr] typed after page {b}: {rest:?} from page {a} on is left to the next pass"
+            );
+        }
+        Ok(())
     }
 
     /// The pages the paused run has shipped (0: none paused).
@@ -7525,11 +7694,14 @@ impl Session {
                 // and going on, it reaches the edit only after every page
                 // before it: for a user's edit it is abandoned instead,
                 // for a provisional pass at the edit (`set_on_provisional`)
+                // A key's run far before the edit is, too: the first pass
+                // then starts beside the edit, and the change that run was
+                // for waits for the next one (`hold_back`).
                 Some(false)
                     if user
-                        && !self.pass_user
                         && self.on_provisional.is_some()
-                        && self.can_abandon() =>
+                        && self.can_abandon()
+                        && (!self.pass_user || self.far_before_focus()) =>
                 {
                     paused_how = self.abandon_paused(true)?;
                     abandoning = true;
@@ -7549,7 +7721,7 @@ impl Session {
                     // (a provisional run's pages stay provisional)
                     if self.paused.as_ref().is_some_and(|p| p.report.provisional) {
                         if let Some(c) = self.on_provisional.clone() {
-                            c();
+                            c(None);
                         }
                     }
                     if let Some(c) = self.on_continue.clone() {
@@ -7639,7 +7811,7 @@ impl Session {
         if settled_provisional {
             if let Some(c) = self.on_provisional.clone() {
                 self.provisional = true;
-                c();
+                c(None);
             }
         }
         // (After an abandoned run the fixed inputs are already the complete
@@ -7840,6 +8012,7 @@ impl Session {
                 .as_ref()
                 .is_some_and(|g| g.history == FATAL_ERROR_STOP);
             let ends = !self.base_redo.is_empty()
+                && !self.held_back
                 && (fatal
                     || self.dirty().is_some()
                         && self
@@ -7901,21 +8074,26 @@ impl Session {
             // of the whole book (#2815). What the run left stays on disk, as
             // pdfTeX left it: the next compile reads it, as a run from
             // scratch on the directory would.
-            if self
-                .g
-                .as_ref()
-                .is_some_and(|g| g.history == FATAL_ERROR_STOP)
+            // (A first pass that left changes to the next one, `hold_back`,
+            // ends no compile, whatever it wrote and however it ended.)
+            let held = self.held_back;
+            if !held
+                && self
+                    .g
+                    .as_ref()
+                    .is_some_and(|g| g.history == FATAL_ERROR_STOP)
             {
                 rep.fatal = true;
                 break;
             }
-            let Some(lookup_or_key) = self.dirty() else {
+            let Some(lookup_or_key) = (if held { Some(true) } else { self.dirty() }) else {
                 break;
             };
-            if self
-                .defer
-                .as_ref()
-                .is_some_and(|d| d(self.journal.as_ref()))
+            if !held
+                && self
+                    .defer
+                    .as_ref()
+                    .is_some_and(|d| d(self.journal.as_ref()))
             {
                 rep.deferred = true;
                 break;
@@ -7949,6 +8127,15 @@ impl Session {
                     pp.report = rep.clone();
                 }
                 return Ok(());
+            }
+            // (the pass after one that left changes to it is the first to
+            // take up all of the edits: the compile does not end on it
+            // unless it read the files the passes rewrite as the last
+            // complete compile left them)
+            if held {
+                if let (Some(b), Some(j)) = (self.compile_base.as_ref(), self.journal.as_ref()) {
+                    self.base_redo = b.differs(j, &own_outputs(j));
+                }
             }
             rep.pass_modes.push(p.mode.clone());
             rep.pass_s.push(p.total_s);
@@ -8291,6 +8478,16 @@ impl Session {
 
     fn compile_pass_once(&mut self, t0: Instant, stop_at: Option<usize>) -> Result<Report, String> {
         system::file_trace(|| format!("pass {}", self.pass));
+        let owed = (self.reemit_after, self.reemit_pages);
+        let (near, rest) = match std::mem::take(&mut self.held_back) {
+            true => (owed, std::mem::take(&mut self.reemit_waits)),
+            false => ((0, 0), owed),
+        };
+        (self.reemit_after, self.reemit_pages) = match (near.1, rest.1) {
+            (0, _) => rest,
+            (_, 0) => near,
+            _ => (near.0.min(rest.0), near.1.max(rest.1)),
+        };
         self.take_up_outside_writes();
         self.before_pass = self
             .g
@@ -8391,7 +8588,7 @@ impl Session {
                     );
                 }
                 if let Some(c) = self.on_provisional.clone() {
-                    c();
+                    c(None);
                 }
             } else {
                 let later = self.reemit_later.take();
@@ -8405,7 +8602,7 @@ impl Session {
         }
         // (cleared when this pass has run; a cold run below uses them)
         let fixed = self.fixed_inputs.clone();
-        let (edits, mut changed, bad_lookup) = match changes {
+        let (mut edits, mut changed, bad_lookup) = match changes {
             Ok(x) => x,
             Err(why) => return self.cold(t0, stop_at, Some(why)),
         };
@@ -8456,6 +8653,13 @@ impl Session {
                     pos(*e).is_some() && pos(*e) >= pos(s0_id)
                 })
         });
+        if self.pass == 1 && self.pass_user && pre_r.is_none() && !forced && bad_lookup.is_none() {
+            self.hold_back(&mut edits, &mut changed, reemit)?;
+            if self.held_back {
+                self.reemit_waits = rest;
+                (self.reemit_after, self.reemit_pages) = near;
+            }
+        }
         // A command an earlier compile ran reads what no journal lists: a
         // run from scratch runs it again, on the files as they are now
         // (`system::stale_command_before`). The run goes on from a
@@ -10318,6 +10522,7 @@ impl Session {
             reached: None,
             painted_before: 0,
             shown: None,
+            hold_until: None,
             first_incremental: false,
             edit_out: false,
             held_stop: false,
@@ -11535,6 +11740,7 @@ impl Session {
                     self.complete_reads.as_ref(),
                 );
                 o.protect_edit = self.protect_edit;
+                o.hold_until = Some(o.new_pages.len() + FAR_PAGES);
             }
             self.awaiting.set(o.protect_edit && o.shown.is_none());
             match &again {
@@ -12507,6 +12713,20 @@ fn first_reads<'a>(j: &'a ReadLog, changed: &[String]) -> HashMap<&'a str, usize
         }
     }
     m
+}
+
+/// Whether the run with journal `j` read nothing of `path` after the
+/// checkpoint whose record is `r`: not open there, nor opened again.
+fn unread_after(j: &ReadLog, r: &ExtRecord, path: &str) -> bool {
+    let key = system::out_key(path);
+    !r.files
+        .iter()
+        .any(|f| matches!(&f.stream, Stream::In { path, .. } if system::out_key(path) == key))
+        && !j
+            .files
+            .iter()
+            .skip(r.reads.0)
+            .any(|f| f.closed_at.is_none() && system::out_key(&f.path) == key)
 }
 
 /// How much of a file a reader open at `offset` has seen (review of
