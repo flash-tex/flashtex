@@ -301,7 +301,7 @@ extension ShellModel {
     @discardableResult
     func closeTab(_ path: String, ask: @escaping @MainActor (ShellModel, String) async -> CloseTabAnswer = ShellModel.askBeforeClosingTab) -> Task<CloseTabOutcome, Never> {
         if let closing = closingTabs[path] { return closing }
-        let closing = Task {
+        let closing = Task<CloseTabOutcome, Never> {
             defer { closingTabs[path] = nil }
             var discarding = false
             if project.isDirty(path) {
