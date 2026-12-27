@@ -179,6 +179,115 @@ final class ProjectFolderFilesTests: XCTestCase {
         XCTAssertTrue(m.navigationNote?.hasPrefix("Nothing was copied: ") == true, m.navigationNote ?? "")
     }
 
+    /// A Trash of the test's own, in `bin`.
+    private func useOwnTrash(_ m: ShellModel) throws -> URL {
+        let bin = root.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        m.scaffold.trash = { url in
+            let to = bin.appendingPathComponent(url.lastPathComponent)
+            try FileManager.default.moveItem(at: url, to: to)
+            return to
+        }
+        return bin
+    }
+
+    /// Replace is answered, and while the first file goes to the Trash the
+    /// others are typed in, one saved and one not yet: both stay.
+    func testReplaceKeepsWhatWasTypedSinceTheAnswer() async throws {
+        try write(["main.tex": "Main.\n", "a.tex": "old a", "b.tex": "old b", "c.tex": "old c",
+                   "outside/a.tex": "new a", "outside/b.tex": "new b", "outside/c.tex": "new c"])
+        let m = ShellModel()
+        m.files.policy = .disabled(reason: "test: direct")
+        XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        for path in ["b.tex", "c.tex"] { _ = await m.project.openDocument(path) }
+        _ = try useOwnTrash(m)
+        let move = m.scaffold.trash, started = DispatchSemaphore(value: 0), goOn = DispatchSemaphore(value: 0)
+        m.scaffold.trash = { url in
+            if url.lastPathComponent == "a.tex" { started.signal(); goOn.wait() }
+            return try move(url)
+        }
+        m.scaffold.confirmTaken = { _, _ in .replace }
+        let drop = Task { await m.scaffold.dropFiles(["a.tex", "b.tex", "c.tex"].map { self.root.appendingPathComponent("outside/" + $0) }, intoFolder: "") }
+        try await waitFor("the first file goes to the Trash") { started.wait(timeout: .now()) == .success }
+        m.project.switchDocument(to: "b.tex")
+        m.updateActiveText("typed b")
+        guard case .saved = m.project.saveDocumentNow("b.tex") else { return XCTFail("not saved") }
+        m.project.switchDocument(to: "c.tex")
+        m.updateActiveText("typed c")
+        goOn.signal()
+        await drop.value
+        func text(_ name: String) -> String? { try? String(contentsOf: root.appendingPathComponent(name), encoding: .utf8) }
+        XCTAssertEqual(text("a.tex"), "new a")
+        XCTAssertEqual(text("b.tex"), "typed b", "saved since: kept")
+        XCTAssertEqual(text("c.tex"), "old c", "being typed in: kept")
+        XCTAssertEqual(text("b-2.tex"), "new b")
+        XCTAssertEqual(text("c-2.tex"), "new c")
+        XCTAssertTrue(m.navigationNote?.contains("b.tex, c.tex changed meanwhile") == true, m.navigationNote ?? "")
+    }
+
+    /// ⌘Z in the tree leaves a dropped file that was changed since, or that
+    /// is open in any window, and says why; once it can, it takes it back.
+    func testUndoingADropLeavesAFileChangedSinceOrOpenElsewhere() async throws {
+        try write(["main.tex": "Main.\n", "outside/one.tex": "one", "outside/two.tex": "two"])
+        let windows = ProjectWindows(defaults: nil)
+        windows.makeModel = { _ in
+            let m = ShellModel(startup: .untitledDocument, launchHooks: false)
+            m.files.policy = .disabled(reason: "test: direct")
+            return m
+        }
+        let m = windows.model(for: ProjectWindowID())
+        XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        _ = try useOwnTrash(m)
+        let undo = UndoManager()
+        m.scaffold.undoManager = undo
+        func text(_ name: String) -> String? { try? String(contentsOf: root.appendingPathComponent(name), encoding: .utf8) }
+
+        await m.scaffold.dropFiles([root.appendingPathComponent("outside/one.tex")], intoFolder: "")
+        try write(["one.tex": "one, and a day's work"])
+        m.navigationNote = nil
+        undo.undo()
+        try await waitFor("answered") { m.navigationNote != nil }
+        XCTAssertEqual(text("one.tex"), "one, and a day's work")
+        XCTAssertEqual(m.navigationNote, "one.tex stayed as it was: one.tex has changed since.")
+
+        undo.removeAllActions()
+        await m.scaffold.dropFiles([root.appendingPathComponent("outside/two.tex")], intoFolder: "")
+        let other = try XCTUnwrap(windows.open(root.appendingPathComponent("two.tex"), from: m).model)
+        XCTAssertFalse(other === m)
+        m.navigationNote = nil
+        undo.undo()
+        try await waitFor("answered") { m.navigationNote != nil }
+        XCTAssertEqual(text("two.tex"), "two")
+        XCTAssertEqual(m.navigationNote, "two.tex stayed as it was: two.tex is open in another window. Close it there first.")
+
+        XCTAssertEqual(other.openTex(at: root.appendingPathComponent("main.tex")), .opened) // no longer two.tex
+        undo.undo()
+        try await waitFor("taken back") { text("two.tex") == nil }
+    }
+
+    /// A redo that fails can be tried again, and ⌘Z does not do it instead.
+    func testAFailedRedoOfADropStaysTheNextRedo() async throws {
+        try write(["main.tex": "Main.\n", "outside/one.tex": "one"])
+        let m = ShellModel(), fm = FileManager.default
+        m.files.policy = .disabled(reason: "test: direct")
+        XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        let binned = try useOwnTrash(m).appendingPathComponent("one.tex"), away = root.appendingPathComponent("away.tex")
+        let undo = UndoManager(), copy = root.appendingPathComponent("one.tex")
+        m.scaffold.undoManager = undo
+        await m.scaffold.dropFiles([root.appendingPathComponent("outside/one.tex")], intoFolder: "")
+        undo.undo()
+        try await waitFor("taken back") { m.navigationNote?.hasPrefix("Took back") == true }
+        try fm.moveItem(at: binned, to: away)
+        undo.redo()
+        try await waitFor("the redo failed") { m.navigationNote?.contains("stayed as it was") == true }
+        try fm.moveItem(at: away, to: binned)
+        undo.undo()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(fm.fileExists(atPath: copy.path), "Undo made the copy again")
+        undo.redo()
+        try await waitFor("copied again") { fm.fileExists(atPath: copy.path) }
+    }
+
     func testTabTitlesNameTheFolderOnlyWhereTwoMatch() {
         XCTAssertEqual(DocumentTab.titles(["main.tex", "chapters/intro.tex", "a/x/notes.tex", "b/x/notes.tex", "old/main.tex"]),
                        ["main.tex": "main.tex", "chapters/intro.tex": "intro.tex", "a/x/notes.tex": "a/x/notes.tex",

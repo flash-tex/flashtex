@@ -484,6 +484,7 @@ final class ProjectWindows {
     func openWhenRead(_ url: URL, from requester: ShellModel?) async -> (result: OpenResult, model: ShellModel?)? {
         if isEntryOpen(url) { return open(url, from: requester) }
         let asker = requester ?? frontmost ?? placeholder
+        let staysPut = movedOnSince()
         let read = await asker.fileWork.run("Opening \(url.lastPathComponent)…", helper: asker.files.helperCommand) { ProjectOnDisk.read(url, $0) }
         guard let read else {
             asker.captureNote = "Stopped opening \(url.lastPathComponent)."
@@ -492,7 +493,10 @@ final class ProjectWindows {
         // (Its window may have closed meanwhile.)
         let requester = requester.flatMap { entry(for: $0) == nil ? nil : $0 }
         switch read {
-        case .success(let ready): return open(ready.url, from: requester, ready: ready)
+        case .success(let ready):
+            // Open already, as a chapter: no other tab under your typing.
+            if let (entry, path) = window(showing: ready.url), staysPut(entry.model) { return bringForward(entry, path: path) }
+            return open(ready.url, from: requester, ready: ready)
         case .failure(let f):
             noteOpenFailure("Could not open \(url.lastPathComponent): \(f.why)", requester: requester)
             return (.failed(.readFailed), nil)

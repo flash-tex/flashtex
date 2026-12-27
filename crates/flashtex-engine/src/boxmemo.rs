@@ -361,7 +361,7 @@ enum Val {
     /// the box the register holds when the call ends, which nothing outside
     /// the call made or shares (§16). A replay makes it fresh, as the
     /// normal path's `box_end` made it.
-    Box(std::rc::Rc<crate::boxfrag::Frag>),
+    Box(std::rc::Rc<KeptBox>),
     /// While recording, such a box by its node; `bm_finish` takes it by
     /// value ([`Val::Box`]) or abandons the recording. Never in an entry.
     BoxNode(i32),
@@ -626,7 +626,7 @@ fn ops_bytes(ops: &[Op], lists: bool) -> usize {
             } => 32 + 4 * l.len(),
             // (and once more in `Entry::new_cs`)
             Op::NewCs { name, .. } => 2 * (32 + 4 * name.len()),
-            Op::Def { v: Val::Box(f), .. } => 32 + f.bytes(),
+            Op::Def { v: Val::Box(b), .. } => 32 + b.bytes(),
             _ => std::mem::size_of::<Op>(),
         })
         .sum()
@@ -1365,6 +1365,23 @@ type Positions = Vec<crate::displaylist::SidePos>;
 /// What a span read of a token list's F (§19.10): its tokens (`None`: F is a
 /// file), and the arguments its `out_param` tokens name.
 type SpanRead = (Option<Vec<i32>>, Vec<(i32, Vec<i32>)>);
+
+/// A box a call left in a register, by value: what [`Val::Box`] makes again.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct KeptBox {
+    frag: crate::boxfrag::Frag,
+    /// Its nodes' source positions and SyncTeX fields where a span made it,
+    /// which reads many lines (empty for a macro call, whose nodes all have
+    /// the call's).
+    pos: Positions,
+    lines: Synced,
+}
+
+impl KeptBox {
+    fn bytes(&self) -> usize {
+        self.frag.bytes() + std::mem::size_of_val(&self.pos[..]) + 8 * self.lines.len()
+    }
+}
 
 /// The SyncTeX tag and line of each of those nodes: [`OWN_TAG`] for the tag
 /// `get_node` writes at the span's file level, with line 0 where the node
@@ -2481,7 +2498,14 @@ fn same_op(a: &Op, b: &Op) -> bool {
                 v: Val::Box(y),
                 kind: l,
             },
-        ) => p == q && t == u && kind == l && crate::boxfrag::frag_diff(x, y).is_none(),
+        ) => {
+            p == q
+                && t == u
+                && kind == l
+                && crate::boxfrag::frag_diff(&x.frag, &y.frag).is_none()
+                && x.pos == y.pos
+                && x.lines == y.lines
+        }
         _ => a == b,
     }
 }
@@ -8084,6 +8108,7 @@ impl Globals {
         if self.bm_cap_need(&rec).is_none() {
             return self.bm_abort_taken(rec, "Capacity");
         }
+        let own = rec.span.as_ref().map(|s| self.bm_level_tag(s.level()));
         for n in gboxes {
             if n < 256 {
                 let e = self.bm_box_value(n);
@@ -8091,7 +8116,7 @@ impl Globals {
                     Val::Plain(0)
                 } else {
                     match self.bm_global_box(&rec, n, e) {
-                        Ok(f) => Val::Box(std::rc::Rc::new(f)),
+                        Ok(f) => self.bm_kept_box(e, f, own),
                         Err(w) => return self.bm_abort_taken(rec, w),
                     }
                 };
@@ -8114,6 +8139,7 @@ impl Globals {
         if let Err(w) = self.bm_outer_boxes(
             &mut rec.ops,
             rec.holes.is_empty() && rec.new_objs.is_empty() && rec.copies.is_empty(),
+            own,
         ) {
             return self.bm_abort_taken(rec, w);
         }
@@ -8129,7 +8155,6 @@ impl Globals {
         // own `synctex_tag`: once the SyncTeX controller is off, a file
         // keeps the node tag of the level that opened it, changes/synctex.ch)
         let copied: Vec<i32> = rec.copies.iter().map(|c| c.1).collect();
-        let own = rec.span.as_ref().map(|s| self.bm_level_tag(s.level()));
         // (.. or one of a foreign box's whose list it copied)
         let tags: Option<Vec<i32>> =
             own.map(|t| std::iter::once(t).chain(rec.tags.iter().copied()).collect());
@@ -8293,7 +8318,12 @@ impl Globals {
     /// earlier assignment of the register at that level is replayed with the
     /// same box: the next one at the level destroys it (`eq_destroy`) on both
     /// paths, and a fresh box is never "reassigning".
-    fn bm_outer_boxes(&self, ops: &mut [Op], alone: bool) -> Result<(), &'static str> {
+    fn bm_outer_boxes(
+        &self,
+        ops: &mut [Op],
+        alone: bool,
+        own: Option<i32>,
+    ) -> Result<(), &'static str> {
         let mut regs: Vec<i32> = ops
             .iter()
             .filter_map(|o| match o {
@@ -8332,7 +8362,7 @@ impl Globals {
                     if f.nodes.len() != 1 || !crate::boxfrag::self_contained(&f) {
                         return Err("OuterBoxShared");
                     }
-                    Val::Box(std::rc::Rc::new(f))
+                    self.bm_kept_box(e, f, own)
                 }
                 _ => return Err("OuterBox"),
             };
@@ -8345,6 +8375,22 @@ impl Globals {
             }
         }
         Ok(())
+    }
+
+    /// Box `e`, taken as `frag`, as an operation's value; `own` the SyncTeX
+    /// tag of the span that made it, if one did.
+    fn bm_kept_box(&self, e: i32, frag: crate::boxfrag::Frag, own: Option<i32>) -> Val {
+        let mut at = vec![];
+        if own.is_some() {
+            self.bm_nodes_one(e, &mut at);
+        }
+        let pos = if crate::displaylist::enabled() {
+            at.iter().map(|&p| self.dl_side_pos(p)).collect()
+        } else {
+            vec![]
+        };
+        let lines = at.iter().map(|&p| self.bm_node_sync(p, own)).collect();
+        Val::Box(std::rc::Rc::new(KeptBox { frag, pos, lines }))
     }
 
     /// The box `e` a span leaves in register `n`, which it assigned
@@ -10323,14 +10369,23 @@ impl Globals {
                 }
                 (None, q)
             }
-            Val::Box(f) => {
+            Val::Box(kept) => {
                 // (as the draw calls' fragments are made: SyncTeX's and the
                 // display list's fields are `get_node`'s, at the call's
-                // place, which the normal path's nodes have too)
+                // place, which a macro call's nodes have on the normal path
+                // too, and a span's do not)
                 let save = self.scanner_status;
                 self.scanner_status = 0;
-                let (b, _) = self.frag_make(f, &[], &[]);
+                let (b, _) = self.frag_make(&kept.frag, &[], &[]);
                 self.scanner_status = save;
+                if !kept.lines.is_empty() {
+                    let mut at = vec![];
+                    self.bm_nodes_one(b, &mut at);
+                    self.bm_put_lines(&at, &kept.lines);
+                    if crate::displaylist::enabled() && !kept.pos.is_empty() {
+                        self.bm_put_positions(&at, &kept.pos);
+                    }
+                }
                 (None, b)
             }
             Val::BoxNode(_) => unreachable!("boxmemo: a box by its node in an entry"),
