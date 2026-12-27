@@ -8163,6 +8163,8 @@ impl Session {
                 rep.paused = true;
                 rep.preempted = p.preempted;
                 rep.pages = p.pages;
+                // (the barriers it met: `finish` adds those after the stop)
+                rep.reconverged.extend(p.reconverged.iter().copied());
                 rep.total_s = t0.elapsed().as_secs_f64();
                 if let Some(pp) = self.paused.as_mut() {
                     pp.report = rep.clone();
