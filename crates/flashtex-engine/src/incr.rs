@@ -888,6 +888,8 @@ struct Obs {
     in_end: bool,
     s0: Option<CheckpointId>,
     keep_r: Option<CheckpointId>,
+    /// The stored rungs a reopen loaded (`Session::s1_rungs`), kept too.
+    keep_rungs: Vec<CheckpointId>,
     /// The fixed inputs the run took (`Session::fixed_inputs`,
     /// `fixed_created`): files an earlier stopped run was rewriting, which
     /// hold that run's partial output on disk until a run rewrites them
@@ -1181,7 +1183,7 @@ impl Obs {
             self.far,
             self.cursor,
             self.s0,
-            self.keep_r.as_slice(),
+            &[self.keep_r.as_slice(), &self.keep_rungs].concat(),
             &pages,
             &ck,
             &mut stop,
@@ -7520,6 +7522,24 @@ impl Session {
         (self.ck_pages.get(&id) == Some(&k) && self.is_live_checkpoint(id)).then_some(id)
     }
 
+    /// The page count of the last page checkpoint before the run first asked
+    /// for the file it reads after page `k`.
+    pub fn page_before_file(&mut self, k: usize) -> Option<usize> {
+        let id = self.page_checkpoint(k)?;
+        let rec = self.g.as_mut()?.record_of(id).ok()?;
+        let path = rec.files.iter().rev().find_map(|f| match &f.stream {
+            Stream::In { path, .. } => Some(path),
+            _ => None,
+        })?;
+        let asked = (self.journal.as_ref()?.files.iter()).position(|f| f.path == *path)?;
+        (1..k).rev().find(|&n| {
+            let id = self.page_checkpoint(n);
+            id.zip(self.g.as_mut())
+                .and_then(|(id, g)| g.record(id).ok())
+                .is_some_and(|r| r.reads.0 <= asked)
+        })
+    }
+
     /// Lane REOPEN: whether checkpoint `id` is in the run's history (the
     /// live chain).
     pub fn is_live_checkpoint(&self, id: CheckpointId) -> bool {
@@ -11854,6 +11874,10 @@ impl Session {
 
     fn observer(&self, t0: Instant, base: usize, stop_at: Option<usize>) -> Obs {
         Obs {
+            keep_rungs: match self.s1_open {
+                Some(_) => self.s1_rungs.clone(),
+                None => vec![],
+            },
             old_outputs: vec![],
             old_reads_end: 0,
             end_same: false,

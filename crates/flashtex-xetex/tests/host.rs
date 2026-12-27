@@ -3255,12 +3255,12 @@ fn a_key_far_into_a_chapter_restarts_beside_it() {
                 assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
                 held.apply(&ev, &done);
                 let notes = std::fs::read_to_string(log).unwrap_or_default();
-                // (the page its last run started from)
+                // (the furthest page one of its runs started from)
                 let from = notes.lines().filter_map(|l| {
                     let (_, l) = l.strip_prefix("[conv] start ")?.split_once("page ")?;
                     l.split(',').next()?.parse::<usize>().ok()
                 });
-                got.push((held.pages.clone(), files(), from.last()));
+                got.push((held.pages.clone(), files(), from.max()));
             }
             c.bye().unwrap();
             drop(h);
@@ -3650,6 +3650,73 @@ fn a_key_restarts_between_two_instances_of_a_file() {
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Keys far into a chapter whose size LaTeX reads before its text: once a
+/// comparison has shown that the size makes no difference, a key's run
+/// begins beside the letter typed, and the comparison comes after it. In a
+/// chapter that prints, or keeps for its last page, whether its size is over
+/// a limit, the letter that crosses it is typed in a stopped compile: the
+/// next settled pages are right, and from then on no run begins there
+/// without a comparison first. Every settled compile's pages and files are
+/// those of a compile from scratch.
+#[test]
+fn a_chapters_size_is_looked_at_again_after_the_typed_page() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let main = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\n\
+                \\tableofcontents\nOne.\n\\include{ch}\nLast.\n\\end{document}\n";
+    let big = "\\ifnum\\filesize{ch.tex}>LIMIT big\\else small\\fi";
+    for (name, head, tail) in [
+        ("plain", String::new(), ""),
+        ("printed", format!("It is {big}.\n\n"), ""),
+        (
+            "kept",
+            format!("\\edef\\size{{{big}}}\n"),
+            "It is \\size.\n",
+        ),
+    ] {
+        let mut body = format!("\\section{{A}}\n{head}");
+        for i in 1..=100 {
+            body.push_str(&format!("P{i} starts. {}\n\n", para.repeat(5)));
+        }
+        body.push_str(tail);
+        // (three letters more than it has now are the most below it)
+        let body = body.replace("LIMIT", &format!("{:05}", body.len() + 3));
+        let key = |t: &str| body.replacen("P80 starts.", t, 1);
+        let steps: Vec<Step> = [
+            (body.clone(), false),
+            (body.clone(), false),
+            (key("P80 starts x."), false),
+            (key("P80 starts xy."), false),
+            (key("P80 starts xyz."), true),
+            (key("P80 starts xyzz."), true),
+            (key("P80 starts xyzzy."), false),
+            (key("P80 starts xyzzyx."), false),
+            (body.clone(), false),
+        ]
+        .map(|(t, stop)| (vec![("main.tex", main.to_string()), ("ch.tex", t)], stop))
+        .into();
+        let dir = scratch(&format!("chapter-size-{name}"));
+        let files = ["main.pdf", "main.aux", "main.toc", "ch.aux"];
+        let got = typed(&dir, "1", &files, &steps);
+        for k in (2..steps.len()).filter(|&k| !steps[k].1) {
+            as_from_scratch(&dir, &files, &steps, &got, k);
+        }
+        let beside: Vec<bool> = got.iter().map(|g| g.from >= Some(15)).collect();
+        let crossed = name == "plain";
+        let want = [true, true, true, true, crossed, crossed];
+        assert_eq!(
+            beside[3..],
+            want,
+            "{name}: which runs began beside the letter"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// A document in `\include`d chapters, each of which opens an `.aux` of its

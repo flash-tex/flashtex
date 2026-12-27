@@ -1582,6 +1582,32 @@ fn a_picture_with_a_link_target_is_replayed_until_a_page_has_the_name() {
     assert_eq!(stat(&s, "hits"), 2, "{s}");
 }
 
+#[test]
+fn a_run_of_refused_pictures_turns_no_other_picture_off() {
+    // 70 pictures that add to the page, which is refused, each at its own
+    // line; then one in a paragraph, that can be put back
+    let refused = "\\begin{pic}\\kern1pt\n\\end{pic}\n".repeat(70);
+    let good = "\\begin{pic}\\vrule width1pt\n\\end{pic}\n";
+    let s = check_files(
+        "span-refused-run",
+        &[
+            ("p.tex", good),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    &refused,
+                    "\\one\\one\\one\\par\\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert_eq!(stat(&s, "Page"), 70, "{s}");
+    assert_eq!(stat(&s, "hits"), 2, "{s}");
+}
+
 /// The calls below define `\reserved@a` before they read it, as LaTeX's
 /// `\@ifnextchar` and expl3's `\tl_set:Nn` do; between the calls the
 /// document gives it other meanings (BOX-MEMO.md §17).
