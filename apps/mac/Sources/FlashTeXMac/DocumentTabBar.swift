@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import FlashTeXProtocol
 
@@ -99,12 +100,12 @@ struct DocumentTab: View {
                     if locked != nil {
                         Image(systemName: "lock.fill").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                     }
-                    if doc.isDirty {
-                        Circle().fill(DS.Colors.statusModified).frame(width: DS.Size.modifiedDot, height: DS.Size.modifiedDot)
-                    }
                 }
                 .padding(.leading, DS.Space.l)
                 .padding(.trailing, doc.role == .entry ? DS.Space.l : DS.Space.xxs)
+                .overlay(alignment: .trailing) {
+                    if doc.isDirty, doc.role == .entry { modifiedDot.padding(.trailing, DS.Space.xxs) }
+                }
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
             }
@@ -121,7 +122,8 @@ struct DocumentTab: View {
                     Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
                         // Seen on hover and on the active tab only (§5); clear
                         // rather than hidden, so VoiceOver finds it on every tab.
-                        .foregroundStyle(hovering || active ? DS.Colors.textSecondary : .clear)
+                        .foregroundStyle(hovering || active && !doc.isDirty ? DS.Colors.textSecondary : .clear)
+                        .overlay { if doc.isDirty, !hovering { modifiedDot } }
                         .frame(width: DS.Size.inlineIconButton, height: DS.Size.inlineIconButton)
                         .background(hovering ? DS.Colors.hover : .clear, in: RoundedRectangle(cornerRadius: DS.Radius.control))
                         .frame(width: DS.Size.toolbarButton, height: DS.Size.toolbarButton) // the target is larger than the glyph
@@ -169,8 +171,22 @@ struct DocumentTab: View {
             } else if model.focusChapter(for: doc.path) != nil {
                 Button("Focus Preview on This Chapter") { model.focusPreview(on: doc.path) }
             }
+            Button("Reveal in Finder") {
+                if !RevealInFinder.reveal(path: doc.path, root: model.project.projectRoot) { model.captureNote = "\(doc.path) is not on disk." }
+            }
+            .disabled(model.project.projectRoot == nil)
+            Divider()
+            if doc.role != .entry { Button("Close") { model.closeTab(doc.path) } }
+            Button("Close Others") { model.closeOtherTabs(than: doc.path) }
+                .disabled(!model.chrome.listing.contains { $0.role != .entry && $0.path != doc.path })
         }
         .accessibilityElement(children: .contain) // the tab and its Close button, each its own control
+    }
+
+    /// Unsaved edits. It takes no width of its own: at every key and save
+    /// the tabs after it would move.
+    private var modifiedDot: some View {
+        Circle().fill(DS.Colors.statusModified).frame(width: DS.Size.modifiedDot, height: DS.Size.modifiedDot)
     }
 
     /// What each tab is called: the file's name, with as much of its folder
@@ -270,13 +286,57 @@ struct ProjectMenu: View {
 }
 
 extension ShellModel {
-    /// The tab's Close button: the file stays in the project and on disk.
-    func closeTab(_ path: String) {
+    /// The tab's Close button and ⌘W: the file stays in the project and on
+    /// disk. Edits not saved yet are saved first, as autosave would have in
+    /// a moment; with autosave off `ask` decides.
+    @discardableResult
+    func closeTab(_ path: String, ask: @escaping @MainActor (ShellModel, String) async -> CloseTabAnswer = ShellModel.askBeforeClosingTab) -> Task<CloseTabOutcome, Never> {
         Task {
-            switch await project.detachDocument(path) {
-            case .refused(let why): captureNote = why
-            case .detached(let path): captureNote = "Closed \(path). It is still in the project."
+            var discarding = false
+            if project.isDirty(path) {
+                switch EditorPreferences.shared.autosave ? .save : await ask(self, path) {
+                case .save:
+                    await saveDocumentInteractive(path)
+                    guard !project.isDirty(path) else { return .kept } // not saved: its note and banner say why
+                case .dontSave: discarding = true
+                case .cancel: return .cancelled
+                }
             }
+            switch await project.detachDocument(path, discardingEdits: discarding) {
+            case .refused(let why):
+                captureNote = why
+                return .kept
+            case .detached(let path):
+                captureNote = "Closed \(path). It is still in the project." + (discarding ? " Its unsaved edits are in File > Restore Unsaved Snapshot…" : "")
+                return .closed
+            }
+        }
+    }
+
+    /// Closes every tab but `path`'s and the main file's. Cancel, when one
+    /// asks, leaves the rest open too.
+    @discardableResult
+    func closeOtherTabs(than path: String, ask: @escaping @MainActor (ShellModel, String) async -> CloseTabAnswer = ShellModel.askBeforeClosingTab) -> Task<Void, Never> {
+        let others = documents.map(\.path).filter { $0 != path && $0 != project.entryPath }
+        return Task { for other in others where await closeTab(other, ask: ask).value == .cancelled { return } }
+    }
+
+    /// `kept`: its edits could not be saved.
+    enum CloseTabOutcome: Equatable { case closed, kept, cancelled }
+    enum CloseTabAnswer { case save, dontSave, cancel }
+
+    private static func askBeforeClosingTab(_ model: ShellModel, _ path: String) async -> CloseTabAnswer {
+        guard !runningUnderXCTest, let window = ProjectWindows.shared.entry(for: model)?.window ?? NSApp.keyWindow else { return .cancel }
+        let alert = NSAlert()
+        alert.messageText = "Save changes to \(path)?"
+        alert.informativeText = "If you don't save, the file keeps its last saved text."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Don't Save")
+        switch await alert.beginSheetModal(for: window) {
+        case .alertFirstButtonReturn: return .save
+        case .alertThirdButtonReturn: return .dontSave
+        default: return .cancel
         }
     }
 }
