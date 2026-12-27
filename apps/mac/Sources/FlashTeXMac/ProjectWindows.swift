@@ -602,6 +602,27 @@ extension ShellModel {
     }
 }
 
+extension View {
+    /// AppKit does not bring this window back at the next launch. After a
+    /// crash with Nearby Companion open it did, and the app then started with
+    /// that window alone: the project windows, which reopen the last
+    /// projects, are only made when AppKit restores nothing.
+    /// (`restorationBehavior(.disabled)` does this from macOS 15.)
+    func windowNotRestored() -> some View { background(WindowNotRestored()) }
+}
+
+private struct WindowNotRestored: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { WindowView() }
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    private final class WindowView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.isRestorable = false
+        }
+    }
+}
+
 /// Tells `ProjectWindows` about the window's AppKit side: the `NSWindow`
 /// (to bring it forward), when it becomes key, and when it closes.
 struct ProjectWindowAccessor: NSViewRepresentable {
