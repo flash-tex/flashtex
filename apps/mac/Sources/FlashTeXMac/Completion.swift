@@ -3339,9 +3339,8 @@ final class CompletingTextView: NSTextView {
         let ok = super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
         if blockStepPending {
             blockStepPending = false
-            if ok, allowsUndo, let manager = undoManager, !manager.isUndoing, !manager.isRedoing {
-                registerReplayMarker(MultiPlaceStep(ranges: [affectedCharRange], lengths: [(replacementString as NSString?)?.length ?? 0]), on: manager)
-            }
+            if ok { markStep(ranges: [affectedCharRange], lengths: [(replacementString as NSString?)?.length ?? 0], selectionBefore: blockStepSelection) }
+            blockStepSelection = nil
         }
         if ok { shiftSnippetStops(edit: affectedCharRange, replacementLength: (replacementString as NSString?)?.length ?? 0) }
         if ok { texpandEditor?.willChange(affectedCharRange, replacement: replacementString) } // the exact edit TeXpand sees (TeXpandEditor.swift)
@@ -3356,6 +3355,9 @@ final class CompletingTextView: NSTextView {
     struct MultiPlaceStep: Equatable {
         var ranges: [NSRange]
         var lengths: [Int]
+        /// What the user had selected, for undo to select again. nil or
+        /// empty: undo leaves a caret.
+        var selectionBefore: NSRange?
 
         init(ranges: [NSRange], lengths: [Int]) { (self.ranges, self.lengths) = (ranges, lengths) }
 
@@ -3410,6 +3412,18 @@ final class CompletingTextView: NSTextView {
     /// (#2771: undoing Re-indent Document selected three quarters of a
     /// chapter in vim NORMAL, and the next `i` + key replaced it).
     var blockStepPending = false
+    /// With `blockStepPending`: the selection a command (Toggle Comment, Wrap
+    /// in Environment) was used on, which its undo gives back.
+    var blockStepSelection: NSRange?
+
+    /// The step being registered leaves a caret when undone and redone, or
+    /// `selectionBefore` when undone.
+    func markStep(ranges: [NSRange], lengths: [Int], selectionBefore: NSRange? = nil) {
+        guard allowsUndo, let manager = undoManager, !manager.isUndoing, !manager.isRedoing else { return }
+        var step = MultiPlaceStep(ranges: ranges, lengths: lengths)
+        step.selectionBefore = selectionBefore
+        registerReplayMarker(step, on: manager)
+    }
 
     /// The step an undo or redo in progress replays, and the caret before it.
     private var replayStep: MultiPlaceStep?
@@ -3453,7 +3467,10 @@ final class CompletingTextView: NSTextView {
         defer { replayStep = nil; replayCaret = nil }
         guard let step = replayStep, let caret = replayCaret else { return }
         let moved = undo ? step.caretBefore(caret) : step.caretAfter(caret)
-        let at = NSRange(location: min(max(0, moved), (string as NSString).length), length: 0)
+        var at = NSRange(location: min(max(0, moved), (string as NSString).length), length: 0)
+        if undo, let before = step.selectionBefore, NSMaxRange(before) <= (string as NSString).length {
+            at = NSRange(location: before.location, length: vimActive ? 0 : before.length) // with vim on, a selection is VISUAL mode
+        }
         setSelectedRange(at)
         scrollRangeToVisible(at)
     }
@@ -3530,7 +3547,10 @@ final class CompletingTextView: NSTextView {
         let sel = selectedRange()
         guard let edit = EditorIntelligence.toggleComment(in: text, selection: sel) else { return }
         breakUndoCoalescing()
+        blockStepPending = true
+        blockStepSelection = sel
         insertText(edit.replacement, replacementRange: edit.range)
+        (blockStepPending, blockStepSelection) = (false, nil)
         setSelectedRange(edit.selection)
         undoManager?.setActionName("Toggle Comment")
         breakUndoCoalescing()
