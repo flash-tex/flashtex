@@ -860,6 +860,29 @@ final class ProjectReplaceUndoTests: XCTestCase {
         XCTAssertEqual(text(one, model), tv.string)
     }
 
+    /// The same in use: Replace All across the project, Undo, and one letter
+    /// typed without clicking first. Only that letter is new, in the editor,
+    /// the model and the file.
+    func testALetterTypedAfterUndoingAReplaceOnScreenReplacesNothing() async throws {
+        let lines = (0 ..< 40).map { "Line \($0) filler." }.joined(separator: "\n") + "\n"
+        try write(one, lines)
+        let (model, tv) = try await open()
+        try await show(one, model, tv)
+        let caret = (lines as NSString).range(of: "Line 20").location
+        tv.setSelectedRange(NSRange(location: caret, length: 0))
+        try await replaceAll("filler", with: "longer padding", model)
+        tv.undoManager?.undo()
+        try await turn()
+        XCTAssertEqual(tv.string, lines)
+        tv.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0)) // as a key: over the selection
+        try await turn()
+        let wanted = lines.replacingOccurrences(of: "Line 20 ", with: "xLine 20 ")
+        XCTAssertEqual(tv.string, wanted)
+        XCTAssertEqual(text(one, model), wanted)
+        try await save(model)
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(one), encoding: .utf8), wanted)
+    }
+
     /// An accent or a Japanese word is half typed in a chapter that has to
     /// change: nothing is renamed, on disk either, and the message says why.
     func testARenameDuringACompositionChangesNothing() async throws {
