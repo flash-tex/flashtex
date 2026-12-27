@@ -10,10 +10,11 @@
 
 use super::doc::{Col, Named, Raw};
 use super::page::{Builder, Metrics};
-use super::pdfobj::{is_delim, is_white, Obj, Parser, Writer};
+use super::pdfobj::{is_delim, is_white, Dict, Obj, Parser, Writer};
 use super::special::scan_specials;
 use flashtex_display_list::page::{paint, Item, Path, Seg, StreamKind};
 use flashtex_engine::displaylist::fixed::{Fx, Mat};
+use std::collections::HashMap;
 
 /// A token of a content stream.
 #[derive(Clone, Debug)]
@@ -458,8 +459,8 @@ impl<M: Metrics> Builder<'_, M> {
 
     /// The `/ExtGState` resources the current stream is still to get: a
     /// `pdf:put @resources` holds for the whole stream, and pgf gives a
-    /// transparency group its resources just before `pdf:exobj`. The rest
-    /// of the page is read once for each stream that needs it.
+    /// transparency group its resources just before `pdf:exobj`. Read
+    /// once for each stream that needs it, up to the stream's end.
     fn later_gstates(&mut self) -> Vec<Obj> {
         if let Some(l) = &self.cur_ref().later_gstates {
             return l.clone();
@@ -490,6 +491,31 @@ impl<M: Metrics> Builder<'_, M> {
         found
     }
 
+    /// What the rest of the page puts in the dictionaries made with
+    /// `pdf:obj @name`. Such a dictionary is one object of the PDF, so an
+    /// entry holds wherever the name is used: pgf fills `@pgfextgs` after
+    /// the transparency groups that use it. Read once for a page that
+    /// needs it.
+    fn read_later_puts(&mut self) {
+        if self.later_puts.is_some() {
+            return;
+        }
+        let mut puts: HashMap<Vec<u8>, Dict> = HashMap::new();
+        for s in scan_specials(self.bytes.get(self.next..).unwrap_or_default()) {
+            let Some(r) = s.trim_ascii_start().strip_prefix(b"pdf:") else {
+                continue;
+            };
+            let mut p = Parser::new(r);
+            if p.word() != Some(b"put") {
+                continue;
+            }
+            if let (Some(Obj::Named(n)), Some(Obj::Dict(d))) = (p.object(), p.object()) {
+                puts.entry(n).or_default().merge(&d);
+            }
+        }
+        self.later_puts = Some(puts);
+    }
+
     /// `/name gs`: the constant alphas and line width of the ExtGState in
     /// the stream's resources; any other key cannot be expressed.
     fn ext_gstate(&mut self, name: Option<&Obj>, text: &[u8]) {
@@ -505,6 +531,18 @@ impl<M: Metrics> Builder<'_, M> {
         if d.is_none() {
             let later = self.later_gstates();
             d = later.iter().find_map(|o| entry(self, o));
+            if d.is_none() {
+                self.read_later_puts();
+                let puts = self.later_puts.as_ref();
+                d = now.iter().chain(&later).find_map(|o| match o {
+                    Obj::Named(n) if !self.doc.closed.contains(n) => {
+                        self.doc.named_dict(n)?;
+                        let e = puts?.get(n)?.get(name)?;
+                        Some(self.doc.deref(e).clone())
+                    }
+                    _ => None,
+                });
+            }
             // A name the page never gets does nothing in the PDF (the
             // page's bytes have the `gs`); a dictionary given by name may
             // still get it on a later page.
@@ -795,6 +833,27 @@ mod tests {
         forms.sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert_eq!(forms, [vec![0.25], vec![0.5, 0.5]]);
         assert_eq!(alphas(&page), [0.75]);
+
+        // a dictionary given by name gets its entries after the streams
+        // that use it, as pgf's `@pgfextgs` does
+        let (doc, page) = build(&[
+            "pdf:obj @gs <<>>",
+            "pdf:bxobj @outer width 10pt height 10pt",
+            "pdf:bxobj @inner width 10pt height 10pt",
+            "pdf:code q /half gs 0 0 5 5 re f Q",
+            "pdf:put @resources << /ExtGState @gs >>",
+            "pdf:exobj",
+            "pdf:code q /third gs 0 0 5 5 re f Q",
+            "pdf:put @resources << /ExtGState @gs >>",
+            "pdf:exobj",
+            "pdf:put @other << /third << /ca 0.1 >> >>",
+            "pdf:put @gs << /half << /ca 0.5 >> >>",
+            "pdf:put @gs << /third << /ca 0.3 >> >>",
+        ]);
+        let mut forms: Vec<_> = doc.forms.iter().map(|f| alphas(f)).collect();
+        forms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(forms, [[0.3], [0.5]]);
+        assert_eq!(alphas(&page), Vec::<f64>::new());
 
         let (_, page) = build(&["pdf:code /half gs 0 0 5 5 re f"]);
         assert_eq!(page.dl.unsupported, Vec::<String>::new());
