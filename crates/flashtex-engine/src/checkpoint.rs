@@ -2969,6 +2969,10 @@ impl Globals {
                     self.hook_checkpoint(Point::Segment);
                 }
             }
+            // (asked for where a BOX-MEMO span begins a paragraph: a
+            // checkpoint inside the recording would end it, `LineShift`.
+            // The next `build_page` after the span asks again)
+            REQ_SEGMENT if crate::boxmemo::span_recording(self) => {}
             REQ_SEGMENT if self.layer().file_read_due => {
                 self.layer().file_read_due = false;
                 self.layer().stats.segments += 1;
