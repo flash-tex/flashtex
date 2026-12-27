@@ -2747,16 +2747,24 @@ final class EngineV3Session {
     /// Puts the editor's caret back where the snapshot's session left it:
     /// its documents hash as they did, so the offset is still the same
     /// place (no line table is built). Not when the document is not open
-    /// or cannot be switched to.
+    /// or cannot be switched to, nor in another tab than the one a restart
+    /// brought back (`tabRestoredFor`): the snapshot is as old as the last
+    /// compile, the window list as the last tab change.
     func restoreCaret(_ s: EngineV3Snapshot, model: ShellModel) {
         guard let path = s.caretPath, let at = s.caretUTF16,
               let doc = model.documents.first(where: { $0.path == path }), at <= doc.text.utf16.count else { return }
-        if path != model.activePath, case .refused = model.project.switchDocument(to: path, passive: true) { return }
+        if path != model.activePath {
+            if let url = tabRestoredFor, url == model.documentURL { return }
+            if case .refused = model.project.switchDocument(to: path, passive: true) { return }
+        }
         let ns = NSRange(location: at, length: 0)
         model.selection = .init(path: path, nsRange: ns, token: (model.selection?.token ?? 0) + 1, passive: true)
         model.caretUTF16 = at
         model.caretLengthUTF16 = 0
     }
+
+    /// The project whose tabs the app's restart brought back (`ProjectWindows.restore`).
+    @ObservationIgnored var tabRestoredFor: URL?
 
     /// Checks a shown snapshot's other input files on the snapshot queue;
     /// drops its pages if any changed (or the folder cannot be listed).
