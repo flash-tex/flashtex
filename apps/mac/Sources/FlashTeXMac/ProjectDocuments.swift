@@ -406,8 +406,21 @@ final class ProjectDocuments {
     /// Status line from another file's operation (ProjectScaffold.swift).
     func noteStatus(_ line: String) { status = line; FlashTeXLog.write("project: " + line) }
 
+    /// The entry's file has another name now (Save As, a rename outside the
+    /// app): its tab follows, the same document with its ID and undo history.
+    func retargetEntry(to newPath: String) {
+        let entry = entryPath
+        guard newPath != entry, let i = model.documents.firstIndex(where: { $0.path == entry }),
+              !model.documents.contains(where: { $0.path != entry && $0.path.caseInsensitiveCompare(newPath) == .orderedSame }) else { return }
+        model.documents[i].path = newPath
+        if model.activePath == entry { model.activePath = newPath }
+        retarget(entry, to: newPath)
+    }
+
     /// Moves a member's metadata to its new path after a rename (ProjectScaffold.swift).
     func retarget(_ path: String, to newPath: String) {
+        if model.anchor?.path == path { model.anchor?.path = newPath } // the pinned capture destination, as the UI names it
+        model.bridge?.destinationRenamed(path, to: newPath) // and the one the companion sees
         model.editorDocumentIDs.move(path, to: newPath) // its undo history goes with it
         roles[newPath] = roles.removeValue(forKey: path)
         origins[newPath] = origins.removeValue(forKey: path)
