@@ -297,10 +297,12 @@ struct ProjectMenu: View {
 extension ShellModel {
     /// The tab's Close button and ⌘W: the file stays in the project and on
     /// disk. Edits not saved yet are saved first, as autosave would have in
-    /// a moment; with autosave off `ask` decides.
+    /// a moment; with autosave off `ask` decides. The tab beside it shows next.
     @discardableResult
     func closeTab(_ path: String, ask: @escaping @MainActor (ShellModel, String) async -> CloseTabAnswer = ShellModel.askBeforeClosingTab) -> Task<CloseTabOutcome, Never> {
-        Task {
+        if let closing = closingTabs[path] { return closing }
+        let closing = Task<CloseTabOutcome, Never> {
+            defer { closingTabs[path] = nil }
             var discarding = false
             if project.isDirty(path) {
                 switch EditorPreferences.shared.autosave ? .save : await ask(self, path) {
@@ -320,6 +322,8 @@ extension ShellModel {
                 return .closed
             }
         }
+        closingTabs[path] = closing
+        return closing
     }
 
     /// Closes every tab but `path`'s and the main file's. Cancel, when one
@@ -327,6 +331,7 @@ extension ShellModel {
     @discardableResult
     func closeOtherTabs(than path: String, ask: @escaping @MainActor (ShellModel, String) async -> CloseTabAnswer = ShellModel.askBeforeClosingTab) -> Task<Void, Never> {
         let others = documents.map(\.path).filter { $0 != path && $0 != project.entryPath }
+        if others.contains(activePath) { _ = project.switchDocument(to: path, passive: true) } // the tab that stays
         return Task { for other in others where await closeTab(other, ask: ask).value == .cancelled { return } }
     }
 
