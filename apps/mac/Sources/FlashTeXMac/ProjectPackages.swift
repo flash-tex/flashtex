@@ -832,7 +832,7 @@ final class ProjectPackagesState {
         declined.formUnion(offers.map(\.name))
         offers = []
         shown = false
-        model.navigationNote = "Packages not fetched; File › Fetch Missing Packages… asks again"
+        model.navigationNote = "Packages not fetched; File › Project › Fetch Missing Packages… asks again"
     }
 
     /// Never for this project: writes `fetch = "never"` into the manifest
@@ -968,7 +968,7 @@ struct MissingPackagesBanner: View {
                 Button(offers.isEmpty ? "Dismiss" : "Not Now") { state.notNow() }
                     .ideSecondary()
                     .disabled(state.applying)
-                    .help("File › Fetch Missing Packages… asks again")
+                    .help("File › Project › Fetch Missing Packages… asks again")
             }
             .padding(DS.Space.m)
             .background(DS.Colors.surfaceSecondary)
@@ -1056,7 +1056,7 @@ struct ProjectPackagesSheet: View {
                 }
                 Button("Not Now") { state.notNow() }
                     .keyboardShortcut(.cancelAction)
-                    .accessibilityHint("Fetches nothing; File › Fetch Missing Packages… asks again.")
+                    .accessibilityHint("Fetches nothing; File › Project › Fetch Missing Packages… asks again.")
                     .accessibilityIdentifier("project.packages.not-now")
                 Button(state.applying ? "Fetching…" : "Fetch") { Task { await state.fetch() } }
                     .keyboardShortcut(.defaultAction)

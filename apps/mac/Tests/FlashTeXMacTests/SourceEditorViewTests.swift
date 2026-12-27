@@ -1378,6 +1378,37 @@ final class SourceEditorViewTests: XCTestCase {
 
     // MARK: large document keystrokes
 
+    /// TextKit does not redraw the margin beside the text after an edit, so
+    /// the current line's highlight must stay out of it.
+    func testTheCurrentLineHighlightStaysOutOfTheMargin() async throws {
+        let model = ShellModel()
+        model.autoCompile = false
+        model.replaceProject(entryText: "one\ntwo\nthree\n")
+        let (window, tv) = try await host(model, probe: Probe())
+        defer { window.orderOut(nil) }
+        tv.setSelectedRange(NSRange(location: 5, length: 0))
+        try await turn()
+        let picture = try XCTUnwrap(tv.bitmapImageRepForCachingDisplay(in: tv.bounds))
+        tv.cacheDisplay(in: tv.bounds, to: picture)
+        let scale = CGFloat(picture.pixelsWide) / tv.bounds.width
+        func color(_ x: CGFloat, line: Int) throws -> NSColor? {
+            let start = [0, 4, 8][line]
+            let row = try XCTUnwrap(tv.layoutManager).lineFragmentRect(forGlyphAt: start, effectiveRange: nil).midY + tv.textContainerOrigin.y
+            return picture.colorAt(x: Int(x * scale), y: Int(row * scale))
+        }
+        let inset = tv.textContainerOrigin.x
+        XCTAssertNotEqual(try color(tv.bounds.midX, line: 1), try color(tv.bounds.midX, line: 0), "the highlight is drawn")
+        for x in [1, inset - 1, tv.bounds.maxX - 2] {
+            XCTAssertEqual(try color(x, line: 1), try color(x, line: 0), "at \(x)")
+        }
+    }
+
+    func testTheRingAroundADotIsClearOfTheLineNumbers() {
+        let dot = LineNumberGutter.dotFrame, ring = LineNumberGutter.fixRing, reach = ring.inset + ring.width / 2
+        XCTAssertGreaterThanOrEqual(dot.x - reach, 0)
+        XCTAssertLessThanOrEqual(dot.x + dot.size + reach, LineNumberGutter.dotColumn - 3)
+    }
+
     func testLargeDocumentKeystrokeRoundTripAndCaretBytesStayCorrect() async throws {
         let load = TimingGate.loadAverage1
         let model = ShellModel()

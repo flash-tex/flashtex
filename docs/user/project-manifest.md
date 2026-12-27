@@ -18,7 +18,7 @@ extra directories of `.sty`/`.cls` files to search, where output goes, the
 project's fonts, and the package policy.
 
 The file is `flashtex.toml`, at the project root. Every key is optional.
-Create one with *File › Create flashtex.toml…*
+Create one with *File › Project › Create flashtex.toml…*
 in the app, which writes this template, with your actual entry filled in:
 
 ```toml
@@ -65,7 +65,7 @@ at the filesystem root. The folder the manifest is found in is the
 | `[project] texinputs` | Directories searched after the project folder, in order, relative to the manifest's folder. Every `.sty`, `.cls`, `.tex`, `.bib`, `.def` and `.clo` file **directly** in each (no recursion, like `TEXINPUTS` without `//`) joins the document set the engine sees, after the entry's own include closure. A directory under the root keeps its real paths (`styles/mystyle.sty`); one you explicitly place outside it (`../shared-macros`) is presented at the stable virtual path `texinputs/<index>/<file>`, `<index>` being its position in this list. Absolute paths, `~`, backslashes and colons, and `"."` are ignored with a warning. | `[]` |
 | `[project] output` | Where the PDF (and, later, auxiliary files) go, relative to the manifest's folder; created on demand. `-o` on the command line still wins. | next to the entry (`<entry>.pdf`) |
 | `[project] mode` | Which engine typesets the project: `"classic"` (pdfLaTeX-compatible) or `"unicode"` (XeLaTeX-compatible: `fontspec`, `unicode-math`, OpenType fonts). `flashtex` runs `flashtex-host` for Classic and `flashtex-host-unicode` for Unicode. Precedence, highest first: `flashtex --mode`, `FLASHTEX_MODE`, this key, a `% !TEX program = xelatex` (or `pdflatex`; `xetex` is Unicode with plain XeTeX's format) line among the main file's leading comments, Classic. `"flashtex"` is reserved for FlashTeX's own mode and is an error in this version; any other value is a warning and Classic, and then a `% !TEX program` line does not choose instead. A `% !TEX program = lualatex` line is a warning (LuaTeX is not supported) and Classic. The manifest is looked for up to the repository's root, never in the home directory or a directory others may write. | unset (Classic) |
-| `[fonts] text`, `math`, `mono`, `sans` | The installed font family each role defaults to — `text` is the body (`\rmdefault`), `sans` is `\textsf`/`\sffamily`, `mono` is `\texttt`/`\ttfamily`, `math` is the OpenType math font (`flashtex-host-unicode --list-fonts` lists the families Unicode mode finds), set with `unicode-math`'s `\setmathfont` at `\begin{document}` unless the document loads `unicode-math` itself. Applied in Unicode mode only, as `xelatex` would apply the equivalent fontspec setup (see [`[fonts]` in the app](#fonts-in-the-app)). Names resolve as XeTeX resolves them. Precedence, highest first: a local `\fontspec` group, the document's `\setmainfont`/`\setsansfont`/`\setmonofont`, this table, the class default. Set it from *File › Project Fonts…* in the app or by hand. | unset (Latin Modern / Computer Modern) |
+| `[fonts] text`, `math`, `mono`, `sans` | The installed font family each role defaults to — `text` is the body (`\rmdefault`), `sans` is `\textsf`/`\sffamily`, `mono` is `\texttt`/`\ttfamily`, `math` is the OpenType math font (`flashtex-host-unicode --list-fonts` lists the families Unicode mode finds), set with `unicode-math`'s `\setmathfont` at `\begin{document}` unless the document loads `unicode-math` itself. Applied in Unicode mode only, as `xelatex` would apply the equivalent fontspec setup (see [`[fonts]` in the app](#fonts-in-the-app)). Names resolve as XeTeX resolves them. Precedence, highest first: a local `\fontspec` group, the document's `\setmainfont`/`\setsansfont`/`\setmonofont`, this table, the class default. Set it from *File › Project › Project Fonts…* in the app or by hand. | unset (Latin Modern / Computer Modern) |
 | `[packages] source` | Where a package that is neither in the project, a local library nor the cache may be fetched from: `"ctan"` (the CTAN JSON API and `mirrors.ctan.org`), `"none"` (never fetch, whatever `fetch` says) or a registry URL serving the CTAN archive layout (`<url>/macros/latex/contrib/<name>/`). See [Packages](#packages). | `"ctan"` |
 | `[packages] fetch` | What happens when `\usepackage` names such a package: `"ask"` — the app shows one consent sheet per project, the CLI never fetches; `"always"` — fetch without asking (what the sheet writes when you tick *Remember*); `"never"` — use only what is cached (what *Never for this project* writes). | `"ask"` |
 | `[packages] pin` | Exact versions, `{ siunitx = "3.3.24" }`: the cached copy of that version is used, and a fetch that would bring another version is refused naming both (CTAN keeps only the current version). Never written by a build. For a registry URL the version is the content hash the fetch reported. | `{}` |
@@ -139,9 +139,9 @@ them; click one to open it as a project member. The app's project
 root is the entry's folder, so a `texinputs` directory beside a manifest
 *above* the entry (`proj/flashtex.toml`, `proj/styles/`, entry
 `proj/paper/main.tex`) is read like an outside directory — compiled, listed,
-not openable in place. *File › Create flashtex.toml…* writes the template
+not openable in place. *File › Project › Create flashtex.toml…* writes the template
 next to the entry and opens it; `.toml` buffers are coloured as plain text
-with comments. *File › Project Fonts…* (also in the command palette) edits
+with comments. *File › Project › Project Fonts…* (also in the command palette) edits
 the `[fonts]` table as four rows — Text, Math, Sans, Mono — each a
 searchable picker over the families the engine's own index finds, with a
 sample line in that family and *Class default* first; Apply writes the

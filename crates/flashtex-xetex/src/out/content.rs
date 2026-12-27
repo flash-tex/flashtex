@@ -2,17 +2,17 @@
 //! `pdf:literal`, `pdf:content`), read as a PDF viewer reads them into
 //! display-list items: the graphics state (`q`, `Q`, `cm`, line state,
 //! colours, constant alpha through `gs`), paths and their painting and
-//! clipping, and the shadings and soft masks it carries (spec §4.8,
-//! §4.10). What the display list cannot express (other shadings, patterns,
-//! inline images, text shown by the operators, other `ExtGState` keys,
-//! XObjects not made by the specials) is an UNSUPPORTED item whose
-//! operators the PDF writer copies ([`super::doc::Raw`]).
+//! clipping, and the shadings, soft masks and tiling patterns it carries
+//! (spec §4.8, §4.10, §4.11). What the display list cannot express (other
+//! shadings and patterns, inline images, text shown by the operators, other
+//! `ExtGState` keys, XObjects not made by the specials) is an UNSUPPORTED
+//! item whose operators the PDF writer copies ([`super::doc::Raw`]).
 
 use super::doc::{Col, Named, Raw};
-use super::page::{Builder, Metrics};
+use super::page::{line, Builder, Metrics};
 use super::pdfobj::{is_delim, is_white, Dict, Obj, Parser, Writer};
 use super::special::scan_specials;
-use flashtex_display_list::page::{paint, Item, Path, Seg, StreamKind};
+use flashtex_display_list::page::{paint, FillPattern, Item, Path, Seg, StreamKind};
 use flashtex_engine::displaylist::fixed::{Fx, Mat};
 use std::collections::HashMap;
 
@@ -159,21 +159,25 @@ impl<M: Metrics> Builder<'_, M> {
             b"w" => {
                 if let Some(v) = n(0) {
                     self.cur().gs.line_width = v;
+                    self.cur().gs.line_set |= line::WIDTH;
                 }
             }
             b"J" => {
                 if let Some(v) = n(0) {
                     self.cur().gs.cap = v as u8;
+                    self.cur().gs.line_set |= line::CAP;
                 }
             }
             b"j" => {
                 if let Some(v) = n(0) {
                     self.cur().gs.join = v as u8;
+                    self.cur().gs.line_set |= line::JOIN;
                 }
             }
             b"M" => {
                 if let Some(v) = n(0) {
                     self.cur().gs.miter = v;
+                    self.cur().gs.line_set |= line::MITER;
                 }
             }
             b"d" => {
@@ -182,6 +186,7 @@ impl<M: Metrics> Builder<'_, M> {
                     let s = self.cur();
                     s.gs.dash = d;
                     s.gs.phase = ph;
+                    s.gs.line_set |= line::DASH;
                 }
             }
             b"m" => {
@@ -260,10 +265,20 @@ impl<M: Metrics> Builder<'_, M> {
                     } else {
                         self.set_literal_colors(None, Some(c));
                     }
+                } else if let Some(n) = fill.then(|| self.pattern_space(a.first())).flatten() {
+                    // (its pattern, which `scn` names, makes the item)
+                    let gs = &mut self.cur().gs;
+                    gs.odd_fill = true;
+                    gs.told_fill = Col(Vec::new());
+                    gs.pattern = false;
+                    gs.pattern_space = Some(n);
+                    gs.pattern_cs = text.to_vec();
                 } else {
                     let s = self.cur();
                     if fill {
                         s.gs.odd_fill = true;
+                        s.gs.pattern_space = None;
+                        s.gs.pattern = false;
                         // the reader no longer knows the colour: the next one set is
                         // told again
                         s.gs.told_fill = Col(Vec::new());
@@ -291,10 +306,13 @@ impl<M: Metrics> Builder<'_, M> {
                             self.set_literal_colors(None, Some(c));
                         }
                     }
+                    None if fill && self.fill_pattern(a, text) => {}
                     _ => {
+                        self.pattern_cs_as_is(fill);
                         let s = self.cur();
                         if fill {
                             s.gs.odd_fill = true;
+                            s.gs.pattern = false;
                             // the reader no longer knows the colour: the next one set is
                             // told again
                             s.gs.told_fill = Col(Vec::new());
@@ -360,6 +378,108 @@ impl<M: Metrics> Builder<'_, M> {
         }
     }
 
+    /// The components of the base of `name`, a pattern space the display
+    /// list carries (spec §4.11): `/Pattern` (0), or one of the stream's
+    /// `/ColorSpace` resources (pgf's `/pgfprgb`: `[/Pattern /DeviceRGB]`).
+    fn pattern_space(&mut self, name: Option<&Obj>) -> Option<u8> {
+        let name = name?.as_name()?;
+        if name == b"Pattern" {
+            return Some(0);
+        }
+        let space = self.resource(b"ColorSpace", name)?;
+        let space = Obj::Dict(Dict(vec![(b"S".to_vec(), self.direct(&space, 0)?)]));
+        flashtex_engine::displaylist::carried_pattern_space(&written(&space), b"S")
+    }
+
+    /// `c1 ... cn /P scn` in a pattern space, when the display list carries
+    /// the pattern: a FILL_PATTERN item (spec §4.11), written as the
+    /// operators are. False for any other colour or pattern.
+    fn fill_pattern(&mut self, a: &[Obj], text: &[u8]) -> bool {
+        let Some(n) = self.cur_ref().gs.pattern_space else {
+            return false;
+        };
+        let Some((Obj::Name(name), nums)) = a.split_last() else {
+            return false;
+        };
+        let color: Vec<f64> = nums.iter().filter_map(num).collect();
+        if color.len() != n as usize || nums.len() != color.len() {
+            return false;
+        }
+        let Some((dict, content)) = self.carried_pattern(name) else {
+            return false;
+        };
+        let s = self.cur();
+        s.gs.odd_fill = true;
+        s.gs.told_fill = Col(Vec::new());
+        s.gs.pattern = true;
+        let mut ops = std::mem::take(&mut s.gs.pattern_cs);
+        if !ops.is_empty() {
+            ops.push(b' ');
+        }
+        ops.extend_from_slice(text);
+        let ctm = s.gs.ctm.to_f64();
+        let at = s.dl.items.len();
+        let ops = Raw {
+            ops,
+            ctm,
+            paints: false,
+        };
+        s.sup.item_ops.insert(at, ops);
+        s.push(Item::FillPattern(Box::new(FillPattern {
+            dict,
+            content,
+            color,
+        })));
+        true
+    }
+
+    /// The dictionary and cell of pattern `/name` of the stream's resources
+    /// (pgf's `pdf:stream @pgfpatternobject...`), when the display list
+    /// carries it. A pattern's `/Matrix` maps it to the space the stream's
+    /// content is written in; a form's is about dvipdfmx's reference point,
+    /// where the display list's is about the form's origin.
+    fn carried_pattern(&mut self, name: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+        let Obj::Named(n) = self.resource(b"Pattern", name)? else {
+            return None;
+        };
+        let Named::Stream(d, data) = self.doc.named.get(n.as_slice())? else {
+            return None;
+        };
+        let Obj::Dict(mut d) = self.direct(&Obj::Dict(d.clone()), 0)? else {
+            return None;
+        };
+        if self.cur_ref().dl.kind == StreamKind::Form && self.mag == 1000 {
+            let (x, y) = self.cur_ref().form_ref;
+            let mut m = match d.get(b"Matrix") {
+                None => vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                Some(Obj::Array(a)) => a.iter().filter_map(num).collect(),
+                Some(_) => return None,
+            };
+            if m.len() != 6 {
+                return None;
+            }
+            m[4] -= x;
+            m[5] -= y;
+            let mut text = Vec::new();
+            push_matrix(&mut text, &[m[0], m[1], m[2], m[3], m[4], m[5]]);
+            let nums = text.split(|&c| c == b' ').map(|t| Obj::Num(t.to_vec()));
+            d.set(b"Matrix", Obj::Array(nums.collect()));
+        }
+        let dict = written(&Obj::Dict(d));
+        let inside = dict.strip_prefix(b"<<")?.strip_suffix(b">>")?;
+        flashtex_engine::displaylist::carried_tiling_pattern(inside)
+            .then(|| (dict.clone(), data.clone()))
+    }
+
+    /// A pattern space's `cs` no item has yet, written as it is before
+    /// operators the display list cannot express.
+    fn pattern_cs_as_is(&mut self, fill: bool) {
+        if fill && !self.cur_ref().gs.pattern_cs.is_empty() {
+            let cs = std::mem::take(&mut self.cur().gs.pattern_cs);
+            self.raw("a pattern or separation colour", &cs, false);
+        }
+    }
+
     /// Paint the current path (`bits`: fill/stroke), closing it first for
     /// `close`, and clip with it when a `W`/`W*` came before.
     fn paint(&mut self, bits: u8, close: bool) {
@@ -372,14 +492,20 @@ impl<M: Metrics> Builder<'_, M> {
         if segs.is_empty() {
             return;
         }
-        let odd = (bits & (paint::FILL | paint::FILL_EVEN_ODD) != 0 && s.gs.odd_fill)
+        let fill = bits & (paint::FILL | paint::FILL_EVEN_ODD) != 0;
+        self.pattern_cs_as_is(fill);
+        let s = self.cur();
+        let odd = (fill && s.gs.odd_fill && !s.gs.pattern)
             || (bits & paint::STROKE != 0 && s.gs.odd_stroke);
         let m = s.matrix(s.gs.ctm.to_f64());
         if bits != 0 {
-            if bits & (paint::FILL | paint::FILL_EVEN_ODD) != 0 {
+            if fill && s.gs.pattern {
+                s.sync_alpha(false);
+            } else if fill {
                 s.sync_fill(None, None);
             }
             if bits & paint::STROKE != 0 {
+                s.sup.line_reads |= line::ALL & !s.gs.line_set;
                 s.sync_stroke();
             }
             if odd {
@@ -425,10 +551,7 @@ impl<M: Metrics> Builder<'_, M> {
         let sh = self.direct(sh, 0)?;
         // (as the inside of a resources dictionary)
         let mut text = b"/Shading <</S ".to_vec();
-        Writer {
-            named: &mut |_| None,
-        }
-        .write(&sh, &mut text);
+        text.extend(written(&sh));
         text.extend_from_slice(b">>");
         flashtex_engine::displaylist::carried_shading(&text, b"S")
     }
@@ -457,12 +580,12 @@ impl<M: Metrics> Builder<'_, M> {
         })
     }
 
-    /// The `/ExtGState` resources the current stream is still to get: a
-    /// `pdf:put @resources` holds for the whole stream, and pgf gives a
-    /// transparency group its resources just before `pdf:exobj`. Read
-    /// once for each stream that needs it, up to the stream's end.
-    fn later_gstates(&mut self) -> Vec<Obj> {
-        if let Some(l) = &self.cur_ref().later_gstates {
+    /// The resources the current stream is still to get: a `pdf:put
+    /// @resources` holds for the whole stream, and pgf gives a transparency
+    /// group its resources just before `pdf:exobj`. Read once for each
+    /// stream that needs it, up to the stream's end.
+    fn later_resources(&mut self) -> Vec<Dict> {
+        if let Some(l) = &self.cur_ref().later_resources {
             return l.clone();
         }
         let mut found = Vec::new();
@@ -481,14 +604,43 @@ impl<M: Metrics> Builder<'_, M> {
                         continue;
                     }
                     if let Some(Obj::Dict(d)) = p.object() {
-                        found.extend(d.get(b"ExtGState").cloned());
+                        found.push(d);
                     }
                 }
                 _ => {}
             }
         }
-        self.cur().later_gstates = Some(found.clone());
+        self.cur().later_resources = Some(found.clone());
         found
+    }
+
+    /// Resource `/name` of the stream's `kind` (`ExtGState`, `Pattern`):
+    /// what it is now, else what the stream or the named dictionary it is
+    /// in gets later on the page. A reference to anything but an object
+    /// (a stream) stays one.
+    fn resource(&mut self, kind: &[u8], name: &[u8]) -> Option<Obj> {
+        let entry = |this: &Self, o: &Obj| {
+            let e = this.doc.deref(o).as_dict()?.get(name)?;
+            Some(this.doc.deref(e).clone())
+        };
+        let now = self.cur_ref().sup.resources.get(kind).cloned();
+        if let Some(d) = now.as_ref().and_then(|o| entry(self, o)) {
+            return Some(d);
+        }
+        let later = self.later_resources();
+        let later = later.iter().filter_map(|r| r.get(kind));
+        if let Some(d) = later.clone().find_map(|o| entry(self, o)) {
+            return Some(d);
+        }
+        self.read_later_puts();
+        let puts = self.later_puts.as_ref()?;
+        now.iter().chain(later).find_map(|o| match o {
+            Obj::Named(n) if !self.doc.closed.contains(n) => {
+                self.doc.named_dict(n)?;
+                Some(self.doc.deref(puts.get(n)?.get(name)?).clone())
+            }
+            _ => None,
+        })
     }
 
     /// What the rest of the page puts in the dictionaries made with
@@ -522,35 +674,17 @@ impl<M: Metrics> Builder<'_, M> {
         let Some(name) = name.and_then(Obj::as_name) else {
             return;
         };
-        let now = self.cur_ref().sup.resources.get(b"ExtGState").cloned();
-        let entry = |this: &Self, o: &Obj| {
-            let e = this.doc.deref(o).as_dict()?.get(name)?;
-            Some(this.doc.deref(e).clone())
-        };
-        let mut d = now.as_ref().and_then(|o| entry(self, o));
+        let d = self.resource(b"ExtGState", name);
         if d.is_none() {
-            let later = self.later_gstates();
-            d = later.iter().find_map(|o| entry(self, o));
-            if d.is_none() {
-                self.read_later_puts();
-                let puts = self.later_puts.as_ref();
-                d = now.iter().chain(&later).find_map(|o| match o {
-                    Obj::Named(n) if !self.doc.closed.contains(n) => {
-                        self.doc.named_dict(n)?;
-                        let e = puts?.get(n)?.get(name)?;
-                        Some(self.doc.deref(e).clone())
-                    }
-                    _ => None,
-                });
-            }
             // A name the page never gets does nothing in the PDF (the
             // page's bytes have the `gs`); a dictionary given by name may
             // still get it on a later page.
-            let by_name = |o: &Obj| matches!(o, Obj::Named(_));
+            let by_name = |r: &Dict| matches!(r.get(b"ExtGState"), Some(Obj::Named(_)));
             let copied = self.cur_ref().dl.kind == StreamKind::Page
                 && self.mag == 1000
                 && self.dpx_buf.is_some();
-            if d.is_none() && copied && !now.iter().chain(&later).any(by_name) {
+            let now = by_name(&self.cur_ref().sup.resources);
+            if copied && !now && !self.later_resources().iter().any(by_name) {
                 return;
             }
         }
@@ -591,6 +725,7 @@ impl<M: Metrics> Builder<'_, M> {
                 b"LW" => {
                     if let Some(w) = v.as_num() {
                         self.cur().gs.line_width = w;
+                        self.cur().gs.line_set |= line::WIDTH;
                     }
                 }
                 b"Type" => {}
@@ -709,6 +844,16 @@ impl<M: Metrics> Builder<'_, M> {
     }
 }
 
+/// `o`, which has no references ([`Builder::direct`]), as PDF text.
+fn written(o: &Obj) -> Vec<u8> {
+    let mut text = Vec::new();
+    Writer {
+        named: &mut |_| None,
+    }
+    .write(o, &mut text);
+    text
+}
+
 /// The inverse of the affine matrix `m` (`a b c d e f`), if it has one.
 fn invert(m: &[f64; 6]) -> Option<[f64; 6]> {
     let [a, b, c, d, e, f] = *m;
@@ -754,6 +899,7 @@ mod tests {
     use super::super::page::tests::{page_bytes, special, NoTfm};
     use super::super::page::Builder;
     use super::super::pdf::{geometry, place};
+    use super::push_matrix;
     use flashtex_display_list::page::{flags, paint, Item};
 
     #[test]
@@ -946,6 +1092,37 @@ mod tests {
         Builder::page(doc, &NoTfm, mag, 1, &page_bytes(&body)).unwrap()
     }
 
+    /// A form drawn in a changed line state is what the display list draws
+    /// unless it, or a form it draws, strokes in a part of it before
+    /// setting that part.
+    #[test]
+    fn a_form_needs_the_line_state_it_strokes_in() {
+        for (form, inherits) in [
+            ("pdf:code 0 0 5 5 re f", false),
+            ("pdf:code 1 w 0 0 m 5 5 l S", false),
+            ("pdf:code q 1 w Q 0 0 m 5 5 l S", true),
+            ("pdf:code 1 J 0 0 m 5 5 l S", true),
+        ] {
+            let mut doc = Doc::new();
+            let built = page_of(
+                &mut doc,
+                1000,
+                &[
+                    "pdf:bxobj @f width 10pt height 10pt",
+                    form,
+                    "pdf:exobj",
+                    "pdf:bxobj @g width 10pt height 10pt",
+                    "pdf:uxobj @f",
+                    "pdf:exobj",
+                    "pdf:uxobj @g",
+                    "pdf:code 3 w",
+                    "pdf:uxobj @g",
+                ],
+            );
+            assert_eq!(built.dl.unsupported.len(), inherits as usize, "{form}");
+        }
+    }
+
     const PGF_SHADING: &str =
         "pdf:obj @pgfsh1 << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 10 0] \
          /Domain [0 1] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> \
@@ -988,6 +1165,60 @@ mod tests {
         assert_eq!(built.sup.item_ops[&sh[0]].ops, b"/pgfsh1 sh");
         // a type 1 (function-based) shading is not carried
         assert_eq!(built.dl.unsupported, vec!["a shading (sh)".to_string()]);
+    }
+
+    /// pgf's `pattern=`: a path filled after `/pgfprgb cs r g b /pgfpat1
+    /// scn` is preceded by a FILL_PATTERN item with the pattern's
+    /// dictionary and cell; the PDF keeps the operators. In a form the
+    /// pattern is moved as dvipdfmx's reference point is.
+    #[test]
+    fn a_tiling_pattern_is_a_fill_pattern_item() {
+        let pattern = "pdf:stream @pat (0 0 m 3 3 l S) << /Type /Pattern /PatternType 1 \
+                       /PaintType 2 /TilingType 1 /BBox [0 0 3 3] /XStep 3 /YStep 3 \
+                       /Matrix [1 0 0 1 2 0] /Resources <</Pattern <<>>>> >>";
+        let resources = "pdf:put @resources << /Pattern @pats \
+                         /ColorSpace << /pgfprgb [/Pattern /DeviceRGB] >> >>";
+        let fill = "pdf:code q /pgfprgb cs 1 0 0 /pgfpat1 scn 0 0 9 9 re f Q";
+        let mut doc = Doc::new();
+        let built = page_of(
+            &mut doc,
+            1000,
+            &[
+                pattern,
+                "pdf:obj @pats <<>>",
+                resources,
+                fill,
+                "pdf:bxobj @f width 10pt height 10pt",
+                resources,
+                fill,
+                "pdf:exobj",
+                "pdf:uxobj @f",
+                // (pgf fills the dictionary at the end of the page)
+                "pdf:put @pats << /pgfpat1 @pat >>",
+            ],
+        );
+        let form = &doc.forms[0];
+        for b in [&built, form] {
+            assert_eq!(b.dl.unsupported, Vec::<String>::new());
+            let items = &b.dl.items;
+            let at = items.iter().position(|i| matches!(i, Item::FillPattern(_)));
+            let at = at.expect("a FILL_PATTERN");
+            let Item::FillPattern(p) = &items[at] else {
+                unreachable!()
+            };
+            assert_eq!(p.color, [1.0, 0.0, 0.0]);
+            assert_eq!(p.content, b"0 0 m 3 3 l S");
+            let (x, y) = b.sup.dpx_form.as_ref().map_or((0.0, 0.0), |f| f.origin);
+            let mut m = b"/Matrix [".to_vec();
+            push_matrix(&mut m, &[1.0, 0.0, 0.0, 1.0, 2.0 - x, 0.0 - y]);
+            let m = String::from_utf8_lossy(&m);
+            let d = String::from_utf8_lossy(&p.dict);
+            assert!(d.contains(&*m), "{d} has {m}");
+            assert!(matches!(items[at + 1], Item::Path(_)), "{items:?}");
+            let ops = b"/pgfprgb cs 1 0 0 /pgfpat1 scn";
+            assert_eq!(b.sup.item_ops[&at].ops, ops);
+        }
+        assert!(form.sup.dpx_form.is_some());
     }
 
     /// The display list draws a shading and sets a soft mask under the CTM

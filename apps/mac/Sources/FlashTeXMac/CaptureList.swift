@@ -234,7 +234,7 @@ enum CaptureList {
             phase = .failed(note: "capture listing \(refusal?.isTransient == true ? "unavailable, retry" : "refused"): \(code ?? "transport") — \(message)")
         }
 
-        /// Edit > Retry Bridge Reconciliation re-runs the listing from the start.
+        /// File > Captures > Check Capture Connection re-runs the listing from the start.
         mutating func reset() { phase = .idle; rows = [] }
     }
 

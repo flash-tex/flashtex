@@ -15,17 +15,18 @@
 //! page, form, font or image, named by the hash of its bytes), to which a
 //! save appends the records it does not hold yet, and `HASH.s1p`, the
 //! manifest, written whole (a temporary file and a rename): the pack's
-//! identity, the S₀ file's content hash, the pages it keeps and the hash
-//! of their frames (`frames_hash`), the writer's names, and where each
+//! identity, the S₀ file's content hash, the pages it keeps and their
+//! frames (`frames_hold`), the writer's names, and where each
 //! record is in the pack. A save after a keystroke writes the pages that
 //! changed and the manifest; when the pack holds twice the bytes the
 //! manifest names, the save writes a new one.
 //!
-//! **Soundness.** The manifest names the pages before the last stored
-//! checkpoint of the run whose pages they were (`pages`), with the hash of
-//! that run's page frames there. A reopen uses them only when the
-//! checkpoint it loaded last is at that page and its frames hash the same
-//! (`incr::Session::set_kept_pages`). Every record is checked against its
+//! **Soundness.** The manifest names the pages of the run whose pages they
+//! were (`pages`), with that run's page frames. A reopen uses those before
+//! the checkpoint it loaded last, only when that checkpoint's frames are
+//! theirs (`incr::Session::set_kept_pages`): the pages of a run cut short
+//! while its rungs were written, or edited since only after that checkpoint
+//! (lane reopen-fix), are as good as those of a whole save. Every record is checked against its
 //! hash when read. The writer's names go back before the open loads
 //! anything (`displaylist::restore_names`), so that the spans the new
 //! process gives the places it loads, and every page it ships, are the
@@ -37,7 +38,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const MAGIC: &[u8] = b"flashtex S1 pages v1";
+const MAGIC: &[u8] = b"flashtex S1 pages v2";
 const PACK_MAGIC: &[u8] = b"flashtex S1 pack v1";
 
 /// The manifest beside S₁'s `s1`.
@@ -82,7 +83,7 @@ struct Manifest {
     pack: [u64; 2],
     s0_data: [u64; 2],
     pages: u64,
-    frames: [u64; 2],
+    frames: Vec<Frame>,
     names: Names,
     page_refs: Vec<Ref>,
     form_refs: Vec<Ref>,
@@ -205,10 +206,9 @@ fn dec_font(b: &[u8]) -> Result<FontData, String> {
 /// [`Save::write`] on the writer thread.
 pub struct Save {
     pub s0_data: [u64; 2],
-    /// The pages kept (those before the last stored checkpoint), and the
-    /// hash of their frames ([`frames_hash`]).
+    /// The pages kept (all the run shipped), and their frames.
     pub pages: usize,
-    pub frames: [u64; 2],
+    pub frames: Vec<Frame>,
     pub names: Names,
     pub page_list: Vec<Emitted>,
     pub forms: Vec<Emitted>,
@@ -216,9 +216,17 @@ pub struct Save {
     pub images: Vec<([u8; 32], String)>,
 }
 
-/// The hash a manifest names the kept pages' frames by: each page's PDF
-/// bytes' hash and length (`incr::Session`'s pages), in order.
-pub fn frames_hash(frames: &[([u64; 2], u64)]) -> [u64; 2] {
+/// A page's frame: its PDF bytes' hash and length (`incr::Session`'s pages).
+pub type Frame = ([u64; 2], u64);
+
+/// Whether the kept pages' frames (`kept`) begin with the `at.0` that hash
+/// to `at.1` ([`frames_hash`]).
+pub fn frames_hold(kept: &[Frame], at: (usize, [u64; 2])) -> bool {
+    kept.get(..at.0).is_some_and(|f| frames_hash(f) == at.1)
+}
+
+/// The hash of page frames, in order.
+pub fn frames_hash(frames: &[Frame]) -> [u64; 2] {
     let mut w = Vec::with_capacity(frames.len() * 24);
     for f in frames {
         f.enc(&mut w);
@@ -413,9 +421,9 @@ fn pack_id(p: &Path) -> Option<[u64; 2]> {
 /// read meanwhile, [`Head::pages`]).
 pub struct Head {
     pub s0_data: [u64; 2],
-    /// The pages kept and the hash of their frames.
+    /// The pages kept and their frames.
     pub pages: usize,
-    pub frames: [u64; 2],
+    pub frames: Vec<Frame>,
     pub names: Names,
     m: Manifest,
     pack: PathBuf,
@@ -438,13 +446,13 @@ pub fn read_head(s1: &Path) -> Result<Head, String> {
     if pack_id(&pp) != Some(m.pack) {
         return Err("kept pages: the pack is another".into());
     }
-    if m.page_refs.len() as u64 != m.pages {
+    if m.page_refs.len() as u64 != m.pages || m.frames.len() as u64 != m.pages {
         return Err("kept pages: a manifest that does not add up".into());
     }
     Ok(Head {
         s0_data: m.s0_data,
         pages: m.pages as usize,
-        frames: m.frames,
+        frames: m.frames.clone(),
         names: m.names.clone(),
         m,
         pack: pp,
@@ -532,7 +540,7 @@ mod tests {
         Save {
             s0_data: [1, 2],
             pages: texts.len(),
-            frames: [3, 4],
+            frames: (0..texts.len() as u64).map(|i| ([3, i], 4)).collect(),
             names: Names {
                 cwd: "/d".into(),
                 files: vec![b"a.tex".to_vec()],
@@ -590,7 +598,13 @@ mod tests {
         assert_eq!(same, Written::default(), "nothing changed, nothing written");
         assert!(w2.pack < 1000, "only the changed page appended: {w2:?}");
         let h = read_head(&s1).unwrap();
-        assert_eq!((h.pages, h.frames, h.s0_data), (3, [3, 4], [1, 2]));
+        assert_eq!((h.pages, h.s0_data), (3, [1, 2]));
+        let at = |n: u64, len| {
+            let f: Vec<Frame> = (0..n).map(|i| ([3, i], len)).collect();
+            (f.len(), frames_hash(&f))
+        };
+        assert!(frames_hold(&h.frames, at(2, 4)) && frames_hold(&h.frames, at(3, 4)));
+        assert!(!frames_hold(&h.frames, at(2, 5)) && !frames_hold(&h.frames, at(4, 4)));
         assert_eq!(h.names.spans, vec![(1, 1), (1, 2)]);
         let k = h.pages().unwrap();
         assert_eq!(

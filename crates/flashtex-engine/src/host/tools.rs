@@ -18,7 +18,7 @@
 //!   `save PATH` (persist S₀), `quit`.
 //! * `iserve` likewise for the incremental engine (`crate::incr`), with
 //!   `compile [PAGE]`, `compile-interrupt PASS PAGES [NTH]`,
-//!   `compile-interrupt-at SECONDS`, `finish`, `save`,
+//!   `compile-interrupt-at SECONDS`, `compile-interrupt-owed NTH`, `finish`, `save`,
 //!   `open`, `warm`, `pages`, `terminal` and `diagnostics` (the last
 //!   compile's `diag-v1` messages, `src/host/diag.rs`).
 //! * `bench` compiles once cold, then `--reps N` times after editing
@@ -339,6 +339,30 @@ fn iserve_on_this_thread(o: crate::system::RunOptions, ho: &HostOpts) -> i32 {
                     r
                 }
                 _ => Err(format!("compile-interrupt PASS PAGES [NTH], not {a}")),
+            }
+        } else if let Some(a) = line.strip_prefix("compile-interrupt-owed ") {
+            // A newer edit arrives when the comparison left for after the
+            // run is due (`Session::compare_owed`: the run shipped pages and
+            // is asked at none again): NTH 1 before it begins, 2 inside it.
+            match a.trim().parse::<usize>() {
+                Ok(nth) => {
+                    let shipped = std::cell::Cell::new(false);
+                    let asked = std::cell::Cell::new(0usize);
+                    s.set_preempt(Some(std::rc::Rc::new(move |_: usize, pages: usize| {
+                        if pages > 0 {
+                            shipped.set(true);
+                        } else if shipped.get() {
+                            asked.set(asked.get() + 1);
+                            // (the run that compares asks at once)
+                            crate::checkpoint::hint_preempt();
+                        }
+                        asked.get() >= nth
+                    })));
+                    let r = s.compile(None).map(|r| r.json());
+                    s.set_preempt(None);
+                    r
+                }
+                Err(_) => Err(format!("compile-interrupt-owed NTH, not {a}")),
             }
         } else if let Some(a) = line.strip_prefix("compile-interrupt-at ") {
             // A newer edit arrives SECONDS after the compile started (typing

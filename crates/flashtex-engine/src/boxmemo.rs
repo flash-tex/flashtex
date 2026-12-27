@@ -213,6 +213,12 @@ pub const DEFAULT_NAMES: &[&str] = &[
     // `\colorlet`s and a `\color`, whose `\aftergroup\reset@color` and
     // trailing `\ignorespaces` a recording now takes (§18.2, §18.3)
     "\\beamer@usebeamercolor",
+    // LaTeX's maths fonts for a size and a maths version (`\glb@settings`
+    // calls it at every change of size): 33 names built and looked up, for
+    // assignments only. amsmath's `\text` with a formula in it changes the
+    // size four times (BOX-MEMO.md §22).
+    "mv@normal",
+    "mv@bold",
 ];
 
 /// The environments offered as spans (§19) when `FLASHTEX_BOXMEMO_SPANS`

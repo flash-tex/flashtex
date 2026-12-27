@@ -97,7 +97,7 @@ final class SaveFailureTests: XCTestCase {
                 XCTAssertNil(model.captureNote, "the banner says it, once")
             }
             XCTAssertFalse(model.saveTex())
-            XCTAssertFalse(model.overwriteOnDisk(), "Keep Mine does not replace it either")
+            XCTAssertFalse(model.overwriteOnDisk(), "Overwrite File does not replace it either")
             guard case .failed = model.project.saveDocumentNow("ch/one.tex") else { return XCTFail(model.project.status) }
             XCTAssertEqual(try Data(contentsOf: main), before.0, "\(policy)")
             XCTAssertEqual(try Data(contentsOf: one), before.1, "\(policy)")
@@ -176,10 +176,16 @@ final class SaveFailureTests: XCTestCase {
         XCTAssertTrue(model.project.isDirty("ch/one.tex"), "the chapter itself is not saved yet")
     }
 
+    func testNoErrorNumberIsShown() {
+        XCTAssertEqual(SaveFailure.plain("io: Permission denied (os error 13)"), "You don't have permission to change it or its folder.")
+        XCTAssertEqual(SaveFailure.plain("io: Input/output error (os error 5)"), "Input/output error")
+        XCTAssertEqual(SaveFailure.plain("chapter.tex is not open"), "chapter.tex is not open")
+    }
+
     func testReturnInTheConflictPanelKeepsEditing() {
         let conflict = DocumentConflict(url: main, kind: .modifiedExternally, ours: nil, theirs: nil, size: nil, mtimeUnixMs: nil, viaHelper: false)
         let alert = ConflictPanel.alert(conflict, mine: "a\n", disk: "b\n", reloadNote: "")
-        XCTAssertEqual(alert.buttons.map(\.title), ["Keep Editing", "Reload", "Keep Mine"])
+        XCTAssertEqual(alert.buttons.map(\.title), ["Keep Editing", "Reload", "Overwrite File"])
         XCTAssertEqual(alert.buttons.map { $0.keyEquivalent == "\r" }, [true, false, false])
         XCTAssertNotNil(alert.accessoryView)
         XCTAssertFalse(ConflictPanel.alert(conflict, mine: "a\n", disk: nil, reloadNote: "").buttons[1].isEnabled, "nothing to reload")

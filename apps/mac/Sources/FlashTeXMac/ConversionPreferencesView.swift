@@ -74,7 +74,7 @@ struct ConversionPreferencesSection: View {
                 Text(note).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     .accessibilityLabel("Conversion status note")
             }
-            Text("Conversion runs in flashtex-bridge with the key only in that process's environment; the app itself never contacts a provider. Re-attach the bridge (Edit > Attach Capture Bridge) after changing the provider or key. Every converted proposal is reviewed before anything is inserted.")
+            Text("Conversion runs in flashtex-bridge with the key only in that process's environment; the app itself never contacts a provider. Re-attach the bridge (File > Captures > Turn On Conversion) after changing the provider or key. Every converted proposal is reviewed before anything is inserted.")
                 .font(.caption2).foregroundStyle(.tertiary)
         }
         .onAppear { refresh() }

@@ -32,8 +32,10 @@ struct ProjectEditOutcome: Equatable {
     /// "path (why)" for every file left alone.
     var skipped: [String] = []
 
+    private var counts: String { "\(edits) change\(edits == 1 ? "" : "s") in \(changed.count) file\(changed.count == 1 ? "" : "s")" }
+
     func summary(_ label: String) -> String {
-        var s = "\(label): \(edits) change\(edits == 1 ? "" : "s") in \(changed.count) file\(changed.count == 1 ? "" : "s")"
+        var s = "\(label): \(counts)"
         if !onDisk.isEmpty {
             s += " (\(onDisk.count) not open, rewritten on disk: \(onDisk.joined(separator: ", ")))"
         }
@@ -41,12 +43,31 @@ struct ProjectEditOutcome: Equatable {
         if !skipped.isEmpty { s += " Skipped: " + skipped.joined(separator: "; ") + "." }
         return s
     }
+
+    /// The counts, and the first files left alone; `details` names the rest.
+    var brief: String {
+        var s = counts + "."
+        if !skipped.isEmpty {
+            s += " Skipped: " + skipped.prefix(2).joined(separator: "; ") + (skipped.count > 2 ? "; and \(skipped.count - 2) more" : "") + "."
+        }
+        return s
+    }
+
+    /// Every file, one per line, for the tooltip over `brief`.
+    var details: String {
+        let lines = changed.map { onDisk.contains($0) ? "\($0) (not open, saved to disk)" : $0 } + skipped.map { "Skipped: \($0)" }
+        return (lines.prefix(Self.maxDetailLines) + (lines.count > Self.maxDetailLines ? ["and \(lines.count - Self.maxDetailLines) more"] : []))
+            .joined(separator: "\n")
+    }
+
+    static let maxDetailLines = 30
 }
 
 extension ShellModel {
     /// Applies `plans` (see the type comment for the routes and refusals).
-    /// `actionName` is the Edit menu's undo title in each open document.
-    func applyProjectEdits(_ plans: [ProjectSearch.FileEdits], actionName: String) async -> ProjectEditOutcome {
+    /// `actionName` is the Edit menu's undo title in each open document;
+    /// undoing the edit there also undoes `move`.
+    func applyProjectEdits(_ plans: [ProjectSearch.FileEdits], actionName: String, move: FileMove? = nil) async -> ProjectEditOutcome {
         var out = ProjectEditOutcome()
         if !liveShare.canEdit {
             out.skipped = plans.map { "\($0.path) (a Live Share viewer cannot edit)" }
@@ -72,7 +93,7 @@ extension ShellModel {
                 out.skipped.append("\(plan.path) (could not be opened)")
                 continue
             }
-            if let why = editOpenDocument(plan, actionName: actionName) {
+            if let why = editOpenDocument(plan, actionName: actionName, move: move) {
                 out.skipped.append("\(plan.path) (\(why))")
                 continue
             }
@@ -143,7 +164,8 @@ extension ShellModel {
         guard projectSearch.results?.query == projectSearch.currentQuery, !liveShare.isActive, liveShare.guest == nil else { return nil }
         let plans = replacePlans
         let closed = plans.filter { openDocumentID($0.path) == nil }.count
-        return closed == 0 ? nil : .init(matches: plans.reduce(0) { $0 + $1.edits.count }, files: plans.count, closed: closed)
+        return closed == 0 ? nil : .init(matches: plans.reduce(0) { $0 + $1.edits.count }, files: plans.count, closed: closed,
+                                       deletes: projectSearch.replacement.isEmpty)
     }
 
     /// Replaces the ticked matches of the current results with the
@@ -165,7 +187,7 @@ extension ShellModel {
         }
         let outcome = await applyProjectEdits(plans, actionName: "Replace All")
         let summary = outcome.summary("Replaced “\(results.query.text)” with “\(state.replacement)”")
-        state.recordReplace(summary, changed: plans.filter { outcome.changed.contains($0.path) }, root: project.projectRoot)
+        state.recordReplace(summary, outcome: outcome, changed: plans.filter { outcome.changed.contains($0.path) }, root: project.projectRoot)
         navigationNote = summary
         FlashTeXLog.write("find in project: " + summary)
         state.scheduleSearch()
@@ -201,13 +223,17 @@ extension ShellModel {
 /// What a Replace is about to change, for the question before it.
 struct ReplaceScope: Equatable {
     var matches: Int, files: Int, closed: Int
+    /// The replacement is empty.
+    var deletes = false
 
-    var title: String { "Replace \(matches) match\(matches == 1 ? "" : "es") in \(files) file\(files == 1 ? "" : "s")?" }
+    var action: String { deletes ? "Delete" : "Replace" }
+
+    var title: String { "\(action) \(matches) match\(matches == 1 ? "" : "es") in \(files) file\(files == 1 ? "" : "s")?" }
 
     var message: String {
         let which = files == closed ? (files == 1 ? "This file isn't open, so it is" : "These files aren't open, so they are")
             : closed == 1 ? "1 of them isn't open, so it is" : "\(closed) of them aren't open, so they are"
-        return which + " saved to disk at once. Undo Replace in this window puts every file back, until you replace again or quit."
+        return (deletes ? "The replacement is empty, so the matches will be deleted. " : "") + which + " saved to disk at once. Undo Replace in this window puts every file back, until you replace again or quit."
     }
 }
 
