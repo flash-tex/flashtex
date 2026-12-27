@@ -9591,7 +9591,11 @@ fn a_provisional_pass_with_none_due_after_it_ends_complete() {
     }
     let base = common::fresh_dir("flashtex-host-prov-none-due");
     let _ = std::fs::remove_dir_all(&base);
-    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&base).unwrap();
+    // (the output inside the project, by the path the engine sees: beside
+    // it, the undo goes on from the stopped pass)
+    let base = std::fs::canonicalize(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join("proj/out"));
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(&out).unwrap();
     let mut text = String::from(
@@ -9635,7 +9639,7 @@ fn a_provisional_pass_with_none_due_after_it_ends_complete() {
     // The page of the second pass after which the undo comes (`None`: before
     // any).
     for after in [None, Some(5)] {
-        let mut came = false;
+        let (mut came, mut seen) = (false, vec![]);
         for _ in 0..8 {
             let (change, undo) = (id + 1, id + 2);
             id = undo;
@@ -9722,12 +9726,13 @@ fn a_provisional_pass_with_none_due_after_it_ends_complete() {
                     break;
                 }
             }
+            seen.push((in_second, second, only));
             if only && in_second && (second == 0) == after.is_none() {
                 came = true;
                 break;
             }
         }
-        assert!(came, "{after:?}: no undo came in time");
+        assert!(came, "{after:?}: no undo came in time: {seen:?}");
         if after.is_none() {
             let (p2, o2) = snapshot(&base, &proj, &out, "none-due");
             compare_with_scratch(
