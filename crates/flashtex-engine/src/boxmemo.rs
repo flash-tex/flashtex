@@ -2765,45 +2765,33 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
             }
         }
         /// `o`, at `i` in the group ops[b] begins, by a value that is not
-        /// the group's own; `None` when it has none.
+        /// the group's own; `None` when it has none. (With `sparse`, one
+        /// from the state is then what the group's entry state gives, §32.)
         fn resolve(&self, o: &Op, b: usize, i: usize, cur: &Now) -> Option<Op> {
             let Op::Def { p, kind, v, t } = o else {
                 return Some(o.clone());
             };
-            if self.is_from_entry(v, b, i) {
-                return Some(o.clone());
-            }
             if !self.sparse {
-                return None;
+                return self.is_from_entry(v, b, i).then(|| o.clone());
             }
-            let (Val::LetCs(q) | Val::GlueFrom(q, _)) = v else {
-                return None;
+            let q = match v {
+                Val::LetCs(q) => *q,
+                Val::GlueFrom(q, _) if *q > 0 => *q,
+                Val::GlueFrom(..) => return None,
+                _ => return Some(o.clone()),
             };
-            if *q <= 0 {
-                return None;
+            match cur.get(&q) {
+                // (not assigned, or in groups that ended and only locally:
+                // it holds what it held at the group's start)
+                None => Some(o.clone()),
+                Some(None) => None,
+                Some(Some((t1, v1))) => Some(Op::Def {
+                    p: *p,
+                    t: if matches!(v, Val::LetCs(_)) { *t1 } else { *t },
+                    v: v1.clone(),
+                    kind: *kind,
+                }),
             }
-            let (t, v) = match cur.get(q) {
-                // (assigned in groups that ended, and only locally: it holds
-                // again what it held at the group's start, §32)
-                None => return Some(o.clone()),
-                Some(None) => return None,
-                Some(Some((t1, v1))) => {
-                    let t = if matches!(v, Val::LetCs(_)) { *t1 } else { *t };
-                    (t, v1)
-                }
-            };
-            // (what it was taken from may since have been assigned, and
-            // given back)
-            let still = match v {
-                Val::LetCs(r) | Val::GlueFrom(r, _) if *r > 0 => !cur.contains_key(r),
-                v => by_value(v),
-            };
-            still.then(|| Op::Def {
-                p: *p,
-                t,
-                v: v.clone(),
-                kind: *kind,
-            })
         }
         /// Whether a value from the state reads `p`.
         fn is_read(&self, p: i32) -> bool {
@@ -2905,11 +2893,25 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         // makes 10^5 assignments to a few thousand locations)
         let mut last: Vec<Option<Op>> = vec![];
         let mut at: IntMap<usize> = IntMap::default();
+        // (what `o` reads of the entry state is still there where it is
+        // made: no other one of these assigns it, or by the value it had.
+        // pgf's scopes put `\pgf@strokecolor@global` back so)
         let put = |p: i32, o: Op, last: &mut Vec<Option<Op>>, at: &mut IntMap<usize>| {
+            if let Op::Def {
+                v: Val::LetCs(q) | Val::GlueFrom(q, _),
+                ..
+            } = &o
+            {
+                let same = |i: &usize| matches!(&last[*i], Some(Op::Def { v: Val::LetCs(r) | Val::GlueFrom(r, _), .. }) if r == q);
+                if log.sparse && *q != p && !at.get(q).is_none_or(same) {
+                    return None;
+                }
+            }
             if let Some(i) = at.insert(p, last.len()) {
                 last[i] = None;
             }
             last.push(Some(o));
+            Some(())
         };
         // (a span's, §19.5: `cur` holds what each control sequence the
         // group assigned holds now, as a value; a `\let` from one of them
@@ -2954,7 +2956,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                             }
                             _ => unreachable!(),
                         };
-                        put(p, o, &mut last, &mut at);
+                        put(p, o, &mut last, &mut at)?;
                     }
                     i = log.end[i] + 1;
                     continue;
@@ -2984,14 +2986,14 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                         }
                     }
                     if *kind > 1 {
-                        put(*p, r?, &mut last, &mut at);
+                        put(*p, r?, &mut last, &mut at)?;
                     }
                 }
                 Op::Sa { t, n, v, kind } if *kind > 1 => {
                     if !log.sparse || !by_value(v) {
                         return None;
                     }
-                    put(sa_loc(*t, *n), log.ops[i].clone(), &mut last, &mut at);
+                    put(sa_loc(*t, *n), log.ops[i].clone(), &mut last, &mut at)?;
                 }
                 Op::Sa { .. } => {}
                 Op::BoxDim { n, .. } => {
@@ -11820,7 +11822,7 @@ mod tests {
             Op::End,
         ];
         assert_eq!(compress_groups_with(&ops2, true), vec![let_(5, 8, 2)]);
-        // of a `\let` whose source changed since: kept
+        // of a `\let` whose source changed since: what that was
         let ops3 = vec![
             Op::Begin(1),
             let_(8, 9, 0),
@@ -11828,16 +11830,25 @@ mod tests {
             let_(5, 8, 2),
             Op::End,
         ];
-        assert_eq!(
-            compress_groups_with(&ops3, true),
-            vec![
-                Op::Begin(1),
-                let_(8, 9, 0),
-                list(9, 0, vec![4]),
-                let_(5, 8, 2),
-                Op::End
-            ]
-        );
+        assert_eq!(compress_groups_with(&ops3, true), vec![let_(5, 9, 2)]);
+        // one put back to what it was, and one that takes what another
+        // was before the group assigned it for good: that is kept
+        let ops4 = vec![
+            Op::Begin(1),
+            let_(8, 9, 0),
+            list(9, 2, vec![4]),
+            let_(9, 8, 2),
+            Op::End,
+        ];
+        assert_eq!(compress_groups_with(&ops4, true), vec![let_(9, 9, 2)]);
+        let ops5 = vec![
+            Op::Begin(1),
+            let_(8, 9, 0),
+            list(9, 2, vec![4]),
+            let_(5, 8, 2),
+            Op::End,
+        ];
+        assert_eq!(compress_groups_with(&ops5, true), ops5);
     }
 
     #[test]
