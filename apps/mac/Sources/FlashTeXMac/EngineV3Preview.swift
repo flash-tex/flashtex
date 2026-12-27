@@ -912,14 +912,14 @@ final class EngineV3PagesView: NSView {
     /// view with no event at hand (launch, a window becoming key), so the
     /// editor keeps the focus it has at launch.
     override var acceptsFirstResponder: Bool {
-        selection.ends != nil // ⌘C copies it (EngineV3Selection.swift)
+        selection.hasText // ⌘C copies it (EngineV3Selection.swift)
             || Self.acceptsFocus(eventType: NSApp.currentEvent?.type, voiceOver: NSWorkspace.shared.isVoiceOverEnabled)
     }
 
     override func becomeFirstResponder() -> Bool {
         let took = super.becomeFirstResponder()
         // Not for a selection made with the mouse: its highlight says so.
-        if took { showFocusRing(selection.anchor == nil) }
+        if took { showFocusRing(!selection.begun) }
         return took
     }
 
@@ -1372,6 +1372,7 @@ final class EngineV3PagesView: NSView {
             let stays = caretMark.map { m in held.contains(m.page) && !held.contains { $0 < m.page && !k.pages.contains($0) } } ?? false
             if !stays { session.scheduleCaretMark() }
         }
+        selectionPagesShown()
     }
 
     /// Brings page `i`'s tiles in line with the scale, its content and the

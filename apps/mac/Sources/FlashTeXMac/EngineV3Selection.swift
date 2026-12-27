@@ -1,11 +1,14 @@
 import AppKit
+import FlashTeXPreviewV3
 
-// Selecting the preview's text with the mouse, and ⌘C.
+// Selecting the preview's text with the mouse or ⌘A, and ⌘C.
 //
 // The words and their places are the ones VoiceOver reads
 // (EngineV3Accessibility.swift). They are worked out when a drag begins and
 // forgotten with the selection, so drawing a page and typing cost nothing
 // more; the highlight is layers over the pages, never in their bitmaps.
+// Select All works out the pages in view alone, for their highlight: ⌘C
+// reads the others, off the main thread.
 
 /// One page's text in the order it is selected: line by line, and down one
 /// column of a two-column page before the next.
@@ -17,6 +20,10 @@ struct PreviewSelectableText {
         static func < (a: Place, b: Place) -> Bool { (a.line, a.offset) < (b.line, b.offset) }
     }
     private enum Column { case left, right, across }
+
+    init(_ prepared: DL3PreparedPage, index: DL3SourceIndex) {
+        self.init(words: EngineV3PageText.words(EngineV3PageText.glyphs(prepared, index: index)), rules: EngineV3PageText.rules(prepared.page))
+    }
 
     let lines: [PreviewPageText.Line]
     private let columns: [Column]
@@ -171,7 +178,10 @@ final class PreviewSelection {
 
     var anchor: End?
     var head: End?
-    /// The pages it covers, as they were when it was made.
+    /// Select All: every page, as it is by the time it is copied.
+    var everything = false
+    var copying = false
+    /// The pages it covers, as they were when it was made (of Select All's, those in view).
     var texts: [Int: (hash: [UInt8], text: PreviewSelectableText)] = [:]
     var marks: [Int: CALayer] = [:]
     /// Who had the keyboard before the selection took it.
@@ -183,6 +193,8 @@ final class PreviewSelection {
         guard let anchor, let head, anchor != head else { return nil }
         return (min(anchor, head), max(anchor, head))
     }
+    var begun: Bool { everything || anchor != nil }
+    var hasText: Bool { everything || ends != nil }
 }
 
 extension EngineV3PagesView: NSMenuItemValidation {
@@ -253,8 +265,7 @@ extension EngineV3PagesView: NSMenuItemValidation {
     private func selectableText(_ i: Int) -> PreviewSelectableText? {
         if let kept = selection.texts[i] { return kept.text }
         guard let session, let prepared = session.pages[i], let index = session.sourceIndex(page: i) else { return nil }
-        let text = PreviewSelectableText(words: EngineV3PageText.words(EngineV3PageText.glyphs(prepared, index: index)),
-                                         rules: EngineV3PageText.rules(prepared.page))
+        let text = PreviewSelectableText(prepared, index: index)
         selection.texts[i] = (prepared.page.shownHash, text)
         return text
     }
@@ -270,11 +281,12 @@ extension EngineV3PagesView: NSMenuItemValidation {
 
     /// What is selected on page `i`.
     private func selected(on i: Int) -> (text: PreviewSelectableText, from: PreviewSelectableText.Place, to: PreviewSelectableText.Place)? {
+        if selection.everything { return frames.indices.contains(i) ? selectableText(i).map { ($0, $0.start, $0.end) } : nil }
         guard let (from, to) = selection.ends, from.page <= i, i <= to.page, let text = selectableText(i) else { return nil }
         return (text, i == from.page ? from.place : text.start, i == to.page ? to.place : text.end)
     }
 
-    private func markSelection(on pages: ClosedRange<Int>) {
+    private func markSelection(on pages: some Sequence<Int>) {
         wantsLayer = true
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -303,6 +315,14 @@ extension EngineV3PagesView: NSMenuItemValidation {
     /// The pages were laid out again or one arrived: the highlight follows
     /// them, and a selection whose text changed is dropped.
     func selectionPagesChanged(moved: Bool) {
+        if selection.everything {
+            for (i, kept) in selection.texts where kept.hash != session?.pages[i]?.page.shownHash {
+                selection.texts[i] = nil
+                removeMarks([i])
+            }
+            if moved { removeMarks(Array(selection.marks.keys)) }
+            return selectionPagesShown()
+        }
         guard let anchor = selection.anchor else { return }
         let head = selection.head ?? anchor
         let pages = min(anchor.page, head.page) ... max(anchor.page, head.page)
@@ -314,7 +334,34 @@ extension EngineV3PagesView: NSMenuItemValidation {
         }
     }
 
+    /// Pages came into view or left it: of Select All's, those in view are highlighted.
+    func selectionPagesShown() {
+        guard selection.everything else { return }
+        let shown = Set(heldPageIndexes)
+        let gone = selection.texts.keys.filter { !shown.contains($0) }
+        for i in gone { selection.texts[i] = nil }
+        removeMarks(gone)
+        markSelection(on: shown.filter { selection.marks[$0] == nil })
+    }
+
     // MARK: the keyboard
+
+    /// Edit > Select All, while the preview has the keyboard, and its own menu's.
+    override func selectAll(_ sender: Any?) {
+        guard !frames.isEmpty, !selection.everything else { return }
+        forgetSelection()
+        selection.everything = true
+        selectionPagesShown()
+        takeKeyboard()
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = NSMenu()
+        for (title, action) in [("Copy", #selector(copy(_:))), ("Select All", #selector(selectAll(_:)))] {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        return menu
+    }
 
     /// ⌘C goes to whoever has the keyboard: the preview, while it has a selection.
     private func takeKeyboard() {
@@ -325,7 +372,7 @@ extension EngineV3PagesView: NSMenuItemValidation {
 
     /// Drops the selection; the editor (or who had it) has the keyboard again.
     func clearSelection() {
-        guard selection.anchor != nil else { return }
+        guard selection.begun else { return }
         forgetSelection()
         guard let before = selection.typingIn else { return }
         selection.typingIn = nil
@@ -336,18 +383,22 @@ extension EngineV3PagesView: NSMenuItemValidation {
     func forgetSelection() {
         selection.anchor = nil
         selection.head = nil
+        selection.everything = false
         selection.texts = [:]
+        removeMarks(Array(selection.marks.keys))
+    }
+
+    private func removeMarks(_ pages: [Int]) {
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        for mark in selection.marks.values { mark.removeFromSuperlayer() }
+        for i in pages { selection.marks.removeValue(forKey: i)?.removeFromSuperlayer() }
         CATransaction.commit()
-        selection.marks = [:]
     }
 
     /// A key while something is selected: Escape drops the selection, and
     /// typing goes where it went before it. Not Delete: it would take away
     /// source text nobody is looking at. Whether the key was used.
     func selectionTakes(_ event: NSEvent, ignored: Bool) -> Bool {
-        guard selection.anchor != nil else { return false }
+        guard selection.begun else { return false }
         if event.keyCode == 53 { clearSelection(); return true }
         if event.keyCode == 51 || event.keyCode == 117 { return true } // Delete, Forward Delete
         guard ignored, selection.typingIn != nil else { return false }
@@ -364,13 +415,48 @@ extension EngineV3PagesView: NSMenuItemValidation {
 
     /// Edit > Copy.
     @objc func copy(_ sender: Any?) {
+        if selection.everything { return copyEverything() }
         let text = selectedText
         guard !text.isEmpty else { return }
         selection.pasteboard.clearContents()
         selection.pasteboard.setString(text, forType: .string)
     }
 
+    /// Every page's text, read in the background: a long book takes seconds.
+    /// Something else copied meanwhile is left on the pasteboard.
+    private func copyEverything() {
+        guard let session, !selection.copying else { return }
+        let pages = frames.indices.map { session.pages[$0] }, missing = pages.filter { $0 == nil }.count
+        let pasteboard = selection.pasteboard, before = pasteboard.changeCount
+        let copying = "Copying the whole document…"
+        session.model?.navigationNote = copying
+        selection.copying = true
+        Task { [weak self, weak session] in
+            let text = await Task.detached(priority: .userInitiated) {
+                pages.compactMap { page in
+                    page.map { page in
+                        autoreleasepool {
+                            let text = PreviewSelectableText(page, index: DL3SourceIndex(page))
+                            return text.text(from: text.start, to: text.end)
+                        }
+                    }
+                }.filter { !$0.isEmpty }.joined(separator: "\n")
+            }.value
+            self?.selection.copying = false
+            if !text.isEmpty, pasteboard.changeCount == before {
+                pasteboard.clearContents()
+                pasteboard.setString(text, forType: .string)
+            }
+            guard let model = session?.model, model.navigationNote == copying else { return }
+            model.navigationNote = missing == 0 ? nil : "\(missing) of \(pages.count) pages could not be copied: not typeset yet."
+        }
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item.action != #selector(copy(_:)) || selection.ends != nil
+        switch item.action {
+        case #selector(copy(_:)): return selection.hasText
+        case #selector(selectAll(_:)): return !frames.isEmpty
+        default: return true
+        }
     }
 }
