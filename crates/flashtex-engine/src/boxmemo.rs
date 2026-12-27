@@ -5386,7 +5386,6 @@ impl Globals {
                 });
             }
         }
-        k.push(n(w));
         k.push(n(end - w));
         k.extend((w..end).map(|i| self.font_info[i as usize].0));
         k
