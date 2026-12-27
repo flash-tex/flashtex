@@ -341,6 +341,9 @@ pub struct Report {
     /// again: `rerun_from`'s, or a later run's after a barrier (pages
     /// typeset: `rerun_pages` and the pages from here on).
     pub tail_from: Option<usize>,
+    /// Pages typeset after a convergence, going on to the end (from
+    /// `tail_from`, or the end's own), in every pass: not in `rerun_pages`.
+    pub tail_pages: usize,
     /// Pages this compile typeset.
     pub rerun_pages: usize,
     pub pages: usize,
@@ -457,7 +460,7 @@ pub const GARBAGE_REDO: &str =
 impl Report {
     pub fn json(&self) -> String {
         format!(
-            "{{\"mode\":\"{}\",\"cold_reason\":{},\"status\":{},\"paused\":{},\"restart_pages\":{},\"cursor\":{},\"restart_mid_page\":{},\"restart_preamble\":{},\"restart_midline\":{},\"revalidated\":{},\"revalidated_at_read\":{},\"arm_revalidated\":{},\"preamble_patched\":{},\"restart_gap\":{},\"converged_at\":{},\"rerun_from\":{},\"dormant\":{},\"rerun_pages\":{},\"pages\":{},\"find_s\":{:.6},\"key_s\":{:.6},\"changes_s\":{:.6},\"restore_s\":{:.6},\"page_s\":{:.6},\"total_s\":{:.6},\"tests\":{},\"test_s\":{:.6},\"log_bytes\":{},\"checkpoints\":{},\"diffs\":{:?},\"page_times\":[{}],\"edited\":{},\"passes\":{},\"pass_modes\":{:?},\"pass_s\":[{}],\"oscillation\":{},\"ck_stats\":{},\"l5\":{:?},\"rs_events\":{},\"preempted\":{},\"deferred\":{},\"dead_cells\":{},\"s1_pages\":{},\"s1_error\":{},\"s1_fill_converged\":{},\"provisional\":{},\"end_kept\":{},\"fatal\":{},\"reconverged\":[{}],\"tail_from\":{}}}",
+            "{{\"mode\":\"{}\",\"cold_reason\":{},\"status\":{},\"paused\":{},\"restart_pages\":{},\"cursor\":{},\"restart_mid_page\":{},\"restart_preamble\":{},\"restart_midline\":{},\"revalidated\":{},\"revalidated_at_read\":{},\"arm_revalidated\":{},\"preamble_patched\":{},\"restart_gap\":{},\"converged_at\":{},\"rerun_from\":{},\"dormant\":{},\"rerun_pages\":{},\"pages\":{},\"find_s\":{:.6},\"key_s\":{:.6},\"changes_s\":{:.6},\"restore_s\":{:.6},\"page_s\":{:.6},\"total_s\":{:.6},\"tests\":{},\"test_s\":{:.6},\"log_bytes\":{},\"checkpoints\":{},\"diffs\":{:?},\"page_times\":[{}],\"edited\":{},\"passes\":{},\"pass_modes\":{:?},\"pass_s\":[{}],\"oscillation\":{},\"ck_stats\":{},\"l5\":{:?},\"rs_events\":{},\"preempted\":{},\"deferred\":{},\"dead_cells\":{},\"s1_pages\":{},\"s1_error\":{},\"s1_fill_converged\":{},\"provisional\":{},\"end_kept\":{},\"fatal\":{},\"reconverged\":[{}],\"tail_from\":{},\"tail_pages\":{}}}",
             self.mode,
             self.cold_reason
                 .as_ref()
@@ -548,6 +551,7 @@ impl Report {
             self.tail_from
                 .map(|p| p.to_string())
                 .unwrap_or_else(|| "null".into()),
+            self.tail_pages,
         )
     }
 }
@@ -6090,7 +6094,7 @@ impl Session {
         for f in &rec.files {
             if let Stream::In { path, .. } = &f.stream {
                 let err = |e: std::io::Error| format!("{path}: {e}");
-                let (hash, content) = if system::is_user_file(path) {
+                let (hash, content) = if system::keeps_content(path) {
                     let d = system::read_logical(path).map_err(err)?;
                     (hash128(&d), Some(std::sync::Arc::new(d)))
                 } else {
@@ -6372,8 +6376,9 @@ impl Session {
         &mut self,
         viewport: usize,
         s0_file: &str,
+        stop: &dyn Fn() -> bool,
     ) -> Result<(usize, CheckpointId, host::S0Image, host::s1::MapTable), String> {
-        self.prepare_s1_over(viewport, s0_file, None, false)
+        self.prepare_s1_over(viewport, s0_file, None, false, stop)
             .map(|(k, id, img, _, map)| (k, id, img, map))
     }
 
@@ -6396,6 +6401,7 @@ impl Session {
         s0_file: &str,
         base: Option<(CheckpointId, usize, &[u8], bool)>,
         rung: bool,
+        stop: &dyn Fn() -> bool,
     ) -> Result<
         (
             usize,
@@ -6437,7 +6443,7 @@ impl Session {
             lines,
         };
         // (a refusal holds for every earlier checkpoint too)
-        host::s1::prepare_with_head(g, input).map(|(img, hb, map)| (k, id, img, hb, map))
+        host::s1::prepare_with_head(g, input, stop).map(|(img, hb, map)| (k, id, img, hb, map))
     }
 
     /// The page checkpoint [`prepare_s1_over`](Self::prepare_s1_over) takes
@@ -6656,6 +6662,7 @@ impl Session {
         page: usize,
         s0_file: &str,
         base: Option<(CheckpointId, usize, &[u8], bool)>,
+        stop: &dyn Fn() -> bool,
     ) -> Result<
         (
             usize,
@@ -6669,7 +6676,7 @@ impl Session {
         if base.is_some_and(|(_, b, _, _)| page <= b) {
             return Err(format!("page {page} is not after the rung before"));
         }
-        self.prepare_s1_over(page + S1_MARGIN, s0_file, base, true)
+        self.prepare_s1_over(page + S1_MARGIN, s0_file, base, true, stop)
     }
 
     /// Memory accounting (lane P4-MEMORY; DESIGN.md §5.2's budget): the
@@ -7896,6 +7903,7 @@ impl Session {
                 rep.tests += p.tests;
                 rep.test_s += p.test_s;
                 rep.rerun_pages += p.rerun_pages;
+                rep.tail_pages += p.tail_pages;
                 seen.clear();
                 continue;
             }
@@ -7969,6 +7977,7 @@ impl Session {
             rep.tests += p.tests;
             rep.test_s += p.test_s;
             rep.rerun_pages += p.rerun_pages;
+            rep.tail_pages += p.tail_pages;
             rep.reconverged.extend(p.reconverged.iter().copied());
             rep.l5
                 .extend(p.l5.iter().map(|s| format!("pass {}: {s}", rep.passes)));
@@ -8096,6 +8105,7 @@ impl Session {
         rep.tests += p.tests;
         rep.test_s += p.test_s;
         rep.rerun_pages += p.rerun_pages;
+        rep.tail_pages += p.tail_pages;
         if rep.diffs.len() < 8 {
             rep.diffs
                 .extend(p.diffs.iter().take(8 - rep.diffs.len()).cloned());
@@ -11067,6 +11077,10 @@ impl Session {
                         // run is this one's up to `p2` (`crate::revalidate`)
                         let held = std::mem::take(&mut o.probe_shifts);
                         drop(o);
+                        let arm = g.layer().arm_reads;
+                        let arm_now = system::reads_so_far()
+                            .filter(|_| cont.is_some())
+                            .map(|j| host::arm_reads(&j.files, 0, arm));
                         let (edits, changed, shifts, fixed_writes) = again.ok_or("no edits")?;
                         // (lazily: the restore to `p2` next takes the word
                         // space from it, `arena::Core::restore_after_lazy`;
@@ -11083,7 +11097,16 @@ impl Session {
                             // the reads at the document's start left nothing
                             // behind: the anchor is the old run's again, and
                             // the restart is the one decided before
-                            if let Some((s0, cover, retaken, state)) = self.anchor_saved.take() {
+                            if let Some((mut s0, cover, retaken, state)) = self.anchor_saved.take()
+                            {
+                                // (and holds for those files as this run read
+                                // them: S₀ persisted with the `.aux`'s old
+                                // length was refused at the next open)
+                                if let (Some(s), Some(a)) = (&mut s0, arm_now) {
+                                    if a.iter().map(|x| &x.0).eq(s.key.arm.iter().map(|x| &x.0)) {
+                                        s.key.arm = a;
+                                    }
+                                }
                                 self.s0 = s0;
                                 self.key_cover = cover;
                                 if let Some(b) = self.before_pass.as_mut() {
@@ -11415,6 +11438,7 @@ impl Session {
         // (`rerun_from` stays this run's barrier: where the old run's pages
         // stopped being kept first)
         rep.tail_from = r.tail_from;
+        rep.tail_pages += r.tail_pages;
         rep.rerun_pages += r.rerun_pages;
         rep.tests += r.tests;
         rep.test_s += r.test_s;
@@ -12175,6 +12199,7 @@ impl Session {
                 });
                 return Ok(());
             }
+            rep.tail_pages += o2.new_pages.len();
             self.pages.extend(o2.new_pages.iter().cloned());
             for (id, n) in &o2.taken {
                 self.ck_pages.insert(*id, *n);
