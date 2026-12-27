@@ -6204,7 +6204,7 @@ pub fn capture_terminal(on: bool) -> Option<Vec<u8>> {
     TERMINAL.with(|t| std::mem::replace(&mut *t.borrow_mut(), on.then(Vec::new)))
 }
 
-fn terminal_captured() -> bool {
+pub(crate) fn terminal_captured() -> bool {
     TERMINAL.with(|t| t.borrow().is_some())
 }
 
@@ -8180,6 +8180,23 @@ impl AlphaFile {
             err: self.err,
             stream,
         })
+    }
+
+    /// The bytes `from..to` this output stream wrote, read back from its
+    /// file (`None`: it has no file, or not those bytes).
+    pub(crate) fn written(&mut self, from: u64, to: u64) -> Option<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let Stream::Out { path, len, .. } = self.snapshot().ok()?.stream else {
+            return None;
+        };
+        if to > len {
+            return None;
+        }
+        let mut f = std::fs::File::open(path).ok()?;
+        f.seek(SeekFrom::Start(from)).ok()?;
+        let mut out = vec![0; to.checked_sub(from)? as usize];
+        f.read_exact(&mut out).ok()?;
+        Some(out)
     }
 
     /// Flush the output buffer (a checkpoint flushes every output stream

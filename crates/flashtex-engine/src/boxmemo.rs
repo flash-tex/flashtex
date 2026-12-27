@@ -1262,6 +1262,9 @@ struct Frame {
     interaction: i32,
     arm: (i32, i32),
     outputs: (i32, i32, u64, usize, usize),
+    /// `selector`, and how many notes and warnings the run has given the
+    /// host so far (`crate::diag`), and errors.
+    said: (i32, usize, u64, u64),
     /// The line-shift journal (`crate::lineshift::journal_mark`).
     lines: (u64, Vec<(i32, i32)>, bool),
     /// The call's list's `aux` and `eTeX_aux`, and in math mode the words of
@@ -1474,6 +1477,46 @@ struct SpanEntry {
     params: Vec<(i32, Vec<i32>)>,
     /// Those tokens were F's last and TeX ended F inside the span (§25).
     ended: bool,
+    /// What it printed.
+    said: Option<Box<Said>>,
+}
+
+/// What a span printed on the terminal and in the log (§33): the reports of
+/// a table's overfull and underfull boxes, a package's messages. A replay
+/// writes the same bytes, so it must begin as the recording did: with the
+/// same `selector` and `history`, and at the same place of the output's
+/// line; or, where the text begins with a new line, at any but the first.
+#[derive(Clone, Debug, PartialEq)]
+struct Said {
+    log: Vec<u8>,
+    term: Vec<u8>,
+    selector: i32,
+    history: i32,
+    /// `file_offset` and `term_offset` at the start (-1: any but 0) and at
+    /// the end.
+    at: (i32, i32),
+    after: (i32, i32),
+    /// The host's notes of the reports, their places in the terminal's text
+    /// counted from the recording's start, and where the first and last
+    /// character of each report's box come from (a number of a place in
+    /// the source does not stay, §19.4).
+    notes: Vec<(crate::diag::Note, [crate::displaylist::SidePos; 2])>,
+    warnings: u64,
+}
+
+impl Said {
+    fn bytes(&self) -> usize {
+        let note = |n: &crate::diag::Note| {
+            let frames = n.frames.iter();
+            256 + n.text.len()
+                + frames
+                    .map(|f| 160 + f.name.len() + f.before.len() + f.after.len())
+                    .sum::<usize>()
+        };
+        128 + self.log.len()
+            + self.term.len()
+            + self.notes.iter().map(|(n, _)| note(n)).sum::<usize>()
+    }
 }
 
 /// A paragraph skip a span's `new_graf` appended to the main vertical
@@ -4591,6 +4634,12 @@ impl Globals {
                 crate::system::terminal_len(),
                 crate::system::external_effects_len(),
             ),
+            said: (
+                self.selector,
+                crate::diag::len(),
+                crate::diag::warnings(),
+                crate::diag::errors(),
+            ),
             lines: crate::lineshift::journal_mark(),
             aux: self.cur_list.aux_field.0,
             eaux: self.cur_list.eTeX_aux_field,
@@ -6154,6 +6203,7 @@ impl Globals {
                             toks: None,
                             params: vec![],
                             ended: false,
+                            said: None,
                         })
                     }),
                     // (expanded for real: needs no room)
@@ -8084,6 +8134,9 @@ impl Globals {
                     .flatten()
                     .is_some_and(|e0| self.eof_seen[(index - 1) as usize] != e0)
         });
+        let said = (span_f.is_some() && end.outputs != start.outputs)
+            .then(|| self.bm_said(&start, &end))
+            .flatten();
         let why = if span_lost {
             Some("SpanFile")
         } else if span_eof {
@@ -8194,7 +8247,7 @@ impl Globals {
             Some("Objects")
         } else if end.interaction != start.interaction || end.arm != start.arm {
             Some("State")
-        } else if end.outputs != start.outputs && std::env::var_os("PROBE_OUT").is_none() {
+        } else if end.outputs != start.outputs && said.is_none() {
             Some("Output")
         } else if (end.lines != start.lines
             && (span_f.is_none()
@@ -8427,6 +8480,7 @@ impl Globals {
                 toks: span_read,
                 params: span_params,
                 ended: s.ended.is_some(),
+                said: said.clone(),
             })
         });
         if let Some(i) = rec.verify {
@@ -8695,6 +8749,7 @@ impl Globals {
                 + 4 * s.end.buf.len()
                 + 16 * s.pos.len()
                 + 8 * s.lines.len()
+                + s.said.as_ref().map_or(0, |t| t.bytes())
                 + s.block
                     .as_ref()
                     .map_or(0, |b| std::mem::size_of_val(&b.items[..]) + 256)
@@ -9096,6 +9151,9 @@ impl Globals {
                         }
                         _ => diffs.push("the span's paragraph: one path began one".to_string()),
                     }
+                    if a.said != b.said {
+                        diffs.push("what the span printed differs".to_string());
+                    }
                     if a.pos != b.pos || a.lines != b.lines {
                         diffs.push("the span's source positions differ".to_string());
                     }
@@ -9466,6 +9524,7 @@ impl Globals {
                     // (a paragraph begun on the main vertical list: the
                     // page builder's run there must fire nothing, §19.3)
                     && self.bm_block_holds(sp.block.as_ref())
+                    && sp.said.as_ref().is_none_or(|t| self.bm_said_holds(t))
                     && sp
                         .graf
                         .as_ref()
@@ -10276,6 +10335,103 @@ impl Globals {
                 .bm_span_journal(s.level(), s.line0, s.journal)
                 .unwrap_or_default(),
         }
+    }
+
+    /// What the recording printed between `start` and `end` (§33); `None`
+    /// where a replay could not say it again: something other than the
+    /// terminal or the log was written, there is no captured terminal to
+    /// take it from, `selector` changed, an error was reported, or a note
+    /// holds more than the key does.
+    fn bm_said(&mut self, start: &Frame, end: &Frame) -> Option<Box<Said>> {
+        let ((f0, t0, l0, c0, x0), (f1, t1, l1, c1, x1)) = (start.outputs, end.outputs);
+        let ((sel0, n0, w0, e0), (sel1, _, w1, e1)) = (start.said, end.said);
+        if x0 != x1
+            || (sel0, e0) != (sel1, e1)
+            || !crate::system::terminal_captured()
+            || !(k::term_only..=k::term_and_log).contains(&sel0)
+        {
+            return None;
+        }
+        let (line0, toks) = self.bm_with_rec(|r| {
+            let s = r.span.as_ref()?;
+            Some((s.line0, s.toks.is_some()))
+        })??;
+        // (a token list's: the notes show the levels below it)
+        if toks {
+            return None;
+        }
+        let log = self.log_file.written(l0, l1)?;
+        let term = crate::system::terminal_slice(c0, c1);
+        let any = |at: i32, text: &[u8]| {
+            if at > 0 && text.first().is_none_or(|&b| b == b'\n') {
+                -1
+            } else {
+                at
+            }
+        };
+        let mut notes = vec![];
+        for n in crate::diag::notes_from(n0) {
+            let mut n = (*n).clone();
+            // (the key holds the span's first line from `loc` on, and no
+            // place where a macro was defined: a package's stays)
+            let in_key = n.pos.as_ref().is_some_and(|p| p.line > line0);
+            let defs = n.frames.iter().filter_map(|f| f.def.as_ref());
+            let stays = |p: &crate::diag::Pos| {
+                p.file.first() == Some(&b'/') && p.file.windows(6).any(|w| w == b"/texmf")
+            };
+            if !in_key || !defs.into_iter().all(stays) || n.at < c0 {
+                return None;
+            }
+            let at = [n.first, n.last].map(|(s, c)| crate::displaylist::span_place(s, c));
+            (n.at, n.end) = (n.at - c0, n.end - c0);
+            (n.first, n.last) = Default::default();
+            notes.push((n, at));
+        }
+        Some(Box::new(Said {
+            at: (any(f0, &log), any(t0, &term)),
+            after: (f1, t1),
+            log,
+            term,
+            selector: sel0,
+            history: self.history,
+            notes,
+            warnings: w1 - w0,
+        }))
+    }
+
+    /// Whether what a span printed is what it would print here.
+    fn bm_said_holds(&self, t: &Said) -> bool {
+        let at = |want: i32, now: i32| if want < 0 { now > 0 } else { now == want };
+        (self.selector, self.history) == (t.selector, t.history)
+            && at(t.at.0, self.file_offset)
+            && at(t.at.1, self.term_offset)
+    }
+
+    /// Entry `i` of `cs` is replayed: print what it printed.
+    fn bm_say(&mut self, cs: i32, i: usize) {
+        let said = ST.with(|s| {
+            let s = s.borrow();
+            let e = s.store.get(&cs)?.get(i)?;
+            e.span.as_ref()?.said.clone()
+        });
+        let Some(t) = said else { return };
+        let from = crate::system::terminal_len();
+        for &b in &t.log {
+            crate::system::wr_char(&mut self.log_file, b);
+        }
+        for &b in &t.term {
+            crate::system::wr_char(&mut self.term_out, b);
+        }
+        (self.file_offset, self.term_offset) = t.after;
+        let notes: Vec<_> = (t.notes.into_iter())
+            .map(|(mut n, at)| {
+                (n.at, n.end) = (n.at + from, n.end + from);
+                [n.first, n.last] = at.map(crate::displaylist::place_span);
+                std::sync::Arc::new(n)
+            })
+            .collect();
+        crate::diag::append(&notes, 0);
+        crate::diag::set_warnings(crate::diag::warnings() + t.warnings);
     }
 
     /// The line-shift journal's entries since `mark`, each a read of the
@@ -11101,6 +11257,7 @@ impl Globals {
                 self.bm_put_positions(&at, &pos[n_outer..]);
             }
         }
+        self.bm_say(cs, i);
         if let Some((n, end, _, _, _, toks, _, _, ended)) = &span {
             // (the line-shift journal's entries, as the normal path made
             // them: reads of the file level's lines, whose first is `line`

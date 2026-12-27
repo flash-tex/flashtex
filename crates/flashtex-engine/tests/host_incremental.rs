@@ -14195,6 +14195,63 @@ fn a_box_a_picture_leaves_in_a_register_keeps_its_lines() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A table whose boxes TeX reports in the log (`Underfull \\hbox`), with
+/// character protrusion's kerns in its cells, is put back with its
+/// reports: the log and the warnings are a run from scratch's (§32, §33).
+#[test]
+fn a_table_put_back_prints_its_box_reports_again() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-reports");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let text = "\\documentclass{article}\n\\usepackage[expansion=false]{microtype}\n\
+                \\begin{document}\nTyped here.\n\nEarly $x^2$ \\hbox to 200pt{words}\n\n\
+                \\begin{tabular}{ll}\n\\parbox{40pt}{\\raggedright A cell, with words, on lines.} &\n\
+                \\hbox to 100pt{thin} \\\\\n\
+                \\parbox{30pt}{incomprehensibilities, and more. \\\\[2pt] x} & b\n\\end{tabular}\n\n\
+                After.\n\\end{document}\n";
+    std::fs::write(proj.join(main), text).unwrap();
+    let env = [
+        ("FLASHTEX_BOXMEMO_NAMES", "none"),
+        ("FLASHTEX_BOXMEMO_SPANS", "tabular"),
+    ];
+    let host = start_host_env("reports", &env);
+    let scratch = start_host("reportss");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    // (the log from its first report to the page)
+    let log = |dir: &Path| {
+        let t = String::from_utf8_lossy(&std::fs::read(dir.join("main.log")).unwrap()).into_owned();
+        let at = t.find("Overfull").or(t.find("Underfull")).unwrap();
+        t[at..t.find("\n[1").unwrap()].to_string()
+    };
+    let mut hits = 0;
+    for key in 0..3 {
+        let mut r = req(key + 2, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: main.into(),
+            offset: text.find("yped").unwrap() as u64,
+            delete: 0,
+            insert: "q".into(),
+        }];
+        hits = boxmemo_hits(&compile(&mut c, &mut view, &r).done);
+        let what = format!("key {key}");
+        let (p2, o2) = snapshot(&base, &proj, &out, &what);
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+        assert_eq!(log(&out), log(&o2), "{what}: the log");
+        assert!(log(&out).matches("in paragraph at lines").count() >= 2);
+    }
+    assert!(hits > 0, "the table was set again at every key");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// How many calls BOX-MEMO has replayed (`DONE.stages.boxmemo`).
 fn boxmemo_hits(done: &Json) -> i64 {
     done.get("stages")
