@@ -7006,6 +7006,17 @@ impl Session {
             });
         }
         j.dirs = s0.key.dirs.clone();
+        // The files the preamble opened for output, closed since or still
+        // open there (makeidx's `.idx`): the tools' rules, and the later
+        // passes, ask what the run wrote (`external::snapshot`).
+        j.outputs = s0.key.written.iter().map(|w| w.0.clone()).collect();
+        for f in &rec.files {
+            if let Stream::Out { path, .. } = &f.stream {
+                if !j.outputs.contains(path) {
+                    j.outputs.push(path.clone());
+                }
+            }
+        }
         let counts = (j.files.len(), j.lookups.len(), j.outputs.len());
         g.set_record_reads(id, counts);
         self.key_cover = (counts.0, open);
