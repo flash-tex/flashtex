@@ -8680,7 +8680,9 @@ fn a_reopen_after_an_edit_that_changed_the_aux_goes_on_from_s1() {
     let mut id = 0;
     for what in ["the open", "the edit"] {
         if what == "the edit" {
-            let edited = main.replacen("The end.", "The end.\\label{typed}", 1);
+            // (a title: no label's meaning changes, which would keep the
+            // earlier pages' states out of S₁)
+            let edited = main.replacen("\\section{Last}", "\\section{Last of all}", 1);
             assert_ne!(edited, main);
             std::fs::write(proj.join("main.tex"), edited).unwrap();
         }
