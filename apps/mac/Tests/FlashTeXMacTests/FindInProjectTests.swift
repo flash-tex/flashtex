@@ -138,12 +138,10 @@ final class FindInProjectTests: XCTestCase {
         let found = await state.searchNow()
         XCTAssertEqual(found?.hitCount, 5)
         XCTAssertEqual(state.replaceButtonTitle, "Replace All")
+        let buffer = m.activeText
         await m.replaceInProject()
-        // The active document: one grouped edit (one ⌘Z), applied by the editor.
-        let edit = try XCTUnwrap(m.pendingEdit)
-        let buffer = (m.documents.first { $0.path == "main.tex" }?.text ?? "") as NSString
-        XCTAssertEqual(edit.nsRange, NSRange(location: buffer.range(of: "Alpha alpha").location, length: 11))
-        XCTAssertEqual(edit.text, "gamma gamma")
+        // The active document.
+        XCTAssertEqual(m.activeText, buffer.replacingOccurrences(of: "Alpha alpha", with: "gamma gamma"))
         // Another open document: its buffer.
         XCTAssertEqual(m.documents.first { $0.path == "ch1.tex" }?.text, "gamma in chapter one\n")
         // A file that is not open: rewritten on disk; generated and skipped files untouched.
@@ -189,7 +187,7 @@ final class FindInProjectTests: XCTestCase {
         for _ in 0 ..< 500 where state.searching || state.results?.query.text != "two" { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(state.hits.count, 1)
         await m.replaceInProject()
-        XCTAssertEqual(m.pendingEdit?.nsRange, NSRange(location: 4, length: 3))
+        XCTAssertEqual(m.activeText, "one x")
     }
 
     func testRegexTemplateAndUntickedMatches() async throws {
@@ -209,10 +207,7 @@ final class FindInProjectTests: XCTestCase {
         XCTAssertEqual(state.replaceButtonTitle, "Replace 2 Ticked")
         XCTAssertEqual(results.files[0].hits[1].replacement(for: state.replacement, isRegex: true), "\\textit{b}", "the row's preview")
         await m.replaceInProject()
-        let edit = try XCTUnwrap(m.pendingEdit)
-        XCTAssertEqual(edit.nsRange, NSRange(location: 0, length: 17))
-        XCTAssertEqual(edit.text, "\\textit{a} \\textit{b}")
-        XCTAssertEqual(edit.caretAfter, 0)
+        XCTAssertEqual(m.activeText, "\\textit{a} \\textit{b}")
         XCTAssertEqual(m.documents[1].text, "\\emph{c}", "unticked")
         XCTAssertTrue(state.note?.contains(": 2 changes in 1 file.") == true, state.note ?? "nil")
     }
@@ -271,9 +266,7 @@ final class FindInProjectTests: XCTestCase {
         XCTAssertTrue(state.planIsCurrent)
 
         await state.apply()
-        let edit = try XCTUnwrap(m.pendingEdit)
-        let renamed = (citeMain as NSString).replacingCharacters(in: edit.nsRange, with: edit.text)
-        XCTAssertEqual(renamed, citeMain.replacingOccurrences(of: "{knuth84,", with: "{knuth1984,").replacingOccurrences(of: "\\nocite{knuth84}", with: "\\nocite{knuth1984}"),
+        XCTAssertEqual(m.activeText, citeMain.replacingOccurrences(of: "{knuth84,", with: "{knuth1984,").replacingOccurrences(of: "\\nocite{knuth84}", with: "\\nocite{knuth1984}"),
                        "the commented-out \\cite keeps its key")
         XCTAssertEqual(disk(root, "ch2.tex"), "\\cite{knuth1984}\n")
         XCTAssertEqual(disk(root, "refs.bib"), "@book{knuth1984, title={TeX}}\n@book{lamport94, title={LaTeX}, crossref={knuth1984}}\n")
