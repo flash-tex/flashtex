@@ -8018,14 +8018,17 @@ fn reopen_out(path: &str, len: u64, at: u64) -> Result<Tracked, String> {
     if logical.is_none() && disk > len {
         blank(path, disk.saturating_sub(BLANK_END).max(len), disk)
             .map_err(|e| format!("{path}: {e}"))?;
+        // (a tail a pending restore keeps stays: closed since, the file was
+        // cut, `cut_to_logical`, and its old bytes are all in memory;
+        // `Globals::go_back`)
         LOGICAL.with(|m| {
-            m.borrow_mut().insert(
-                out_key(path),
-                Logical {
-                    len: Some(len),
+            m.borrow_mut()
+                .entry(out_key(path))
+                .or_insert(Logical {
+                    len: None,
                     keep: None,
-                },
-            )
+                })
+                .len = Some(len);
         });
         logical = Some(());
     }
@@ -8718,6 +8721,32 @@ mod reopen_tests {
         assert!(put_back_kept(&p, 4).unwrap());
         assert_eq!(std::fs::read(&p).unwrap(), b"0X23456789");
         assert!(reopen_out(&p, 11, 11).is_err(), "a file is never extended");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A run that goes back to a checkpoint of its own reopens a file it has
+    /// closed since (`Globals::go_back`): an abandon still has the old bytes.
+    #[test]
+    fn a_file_closed_and_reopened_keeps_the_old_tail() {
+        let d = std::env::temp_dir().join(format!("flashtex-reopen-2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("a.aux").to_string_lossy().into_owned();
+        std::fs::write(&p, b"0123456789").unwrap();
+        stamp_output(&p);
+        keep_tail(&p, 4).unwrap();
+        let mut a = reopen_out(&p, 4, 4).unwrap();
+        a.write_all(b"abcd").unwrap();
+        drop(a);
+        cut_to_logical(&p);
+        assert_eq!(std::fs::read(&p).unwrap(), b"0123abcd");
+        let mut a = reopen_out(&p, 6, 6).unwrap();
+        a.write_all(b"Z").unwrap();
+        drop(a);
+        assert_eq!(&read_logical(&p).unwrap(), b"0123abZ");
+        assert_eq!(kept_tail(&p, 4, 0).unwrap(), b"456789");
+        assert!(put_back_kept(&p, 4).unwrap());
+        assert_eq!(std::fs::read(&p).unwrap(), b"0123456789");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
