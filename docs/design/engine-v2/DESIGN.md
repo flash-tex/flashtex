@@ -664,7 +664,13 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   pages are **provisional**: the host sends them at once, and `PAGES` marks them stale from
   the first one on. The passes after it take up the changed files and replace them before
   `DONE`; if none runs before `DONE` (the tools are due first), the pages stay stale until
-  the follow-up compile sends them again. Such a compile may run one pass more than the
+  the follow-up compile sends them again. That is the host's list, for a client that wants
+  to know what may still change. **The Mac app marks a page stale only while it still shows
+  old text**: a page that the newest client compile has sent, or has listed as current, is
+  not dimmed, not counted in the status line and not "stale" to VoiceOver, whatever that
+  compile's later passes or its tools' follow-up list. A page not yet sent for the newest
+  edit, a stored page after a reopen and the old pages kept after a fatal error are marked
+  as before. Such a compile may run one pass more than the
   `MAX_PASSES` cap, since the provisional pass takes nothing up. `DONE` and the output files
   are the later passes', so the final output equals a fresh compile's. The same holds for a
   stopped background pass the edit is ahead of: it is abandoned, as before, and the pages
@@ -1508,6 +1514,7 @@ by CI or by a named reference run. Lane runs are REPORTED evidence.
 | 2026-11-08 | **App: the editor keeps its flat text buffer**; a rope waits until the reference Mac measures a problem, since the remaining per-key memmove is at most about 0.3 ms on 3 MB (#2334) | Commander (kabir-claude), from evidence |
 | 2026-11-08 | **Today's engine-fix PRs land in the INTEGRATOR order** posted on #1319 ([issuecomment-6729723302](https://github.com/flash-tex/flashtex/issues/1319#issuecomment-6729723302)) | Commander (kabir-claude), from evidence |
 | 2026-12-26 | Subagent models move to the 5.6 generation: Opus 5.6 (high for technical work, medium for easier work), Sonnet 5.6 for docs, QA and search; no 5.5 model; Fable only as Fable 5.2. Supersedes the 2026-09-29 Opus 5.5 row | Owner |
+| 2026-12-26 | **A page looks stale only while it shows old text** (§5.4): the Mac app no longer dims, counts or announces as stale a page that the newest compile has sent or listed as current, though the host lists it as stale because a later pass may refine it. On *Infinite Descent* the edited page was marked for 7.2 s after the last key of a burst, although it had arrived 26 ms after that compile started. The host's messages do not change | Commander (kabir-claude) |
 
 | 2026-12-12 | **ADOPTED 2026-12-12 (agent ruling under owner delegation; owner may overrule). CROSS-ORACLE rule** (refinement of decision 3; review 2026-11-08 §8.3, open since review 2026-11-01). A board's old (v1) cell is CROSS-ORACLE when its baseline was measured against a different TeX Live tree from the board's oracle. Such a cell counts as green only while the new cell on the same row is 100 %, since old cannot exceed that. Otherwise the cell reads `missing`, and the row is not green, until v1 is re-measured on the board's tree. This applies from the LaTeX 2026-11-01 re-pin onward. The board tool does not enforce it yet; on the last all-green boards (review 2026-11-08) every CROSS-ORACLE row's new cell was 100 %, so no row would change | Agent ruling (parent session) under the owner's delegation of rulings; the owner may overrule |
 
