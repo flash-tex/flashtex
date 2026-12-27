@@ -13373,9 +13373,10 @@ fn a_stretched_font_gone_renames_the_later_fonts_in_the_pdf_only() {
     let s = std::fs::read_to_string(&stats).unwrap();
     let hits = s.split(" hits: ").nth(1).unwrap();
     let hits: usize = hits.split(',').next().unwrap().parse().unwrap();
-    // (two calls in each of the six edits, but for those that record them
-    // or load a font first)
-    assert!(hits >= 8, "{s}");
+    // (two calls in each of the six edits, all but the two that record
+    // them; numbered as in pdfTeX, those of the first edit without the copy
+    // are drawn again: 8)
+    assert!(hits >= 10, "{hits}: {s}");
 }
 
 /// (lane F-FONTKEY, the note on #2338) `get_expand_font` links an expanded
