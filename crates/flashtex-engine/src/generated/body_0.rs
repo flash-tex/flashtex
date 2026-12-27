@@ -1067,6 +1067,7 @@ impl Globals {
     /// @<Declare the routines of pdf\TeX's C parts
     // §1889
     pub fn pdf_mark_char(&mut self, mut f: internal_font_number, mut c: eight_bits) {
+        self.note_used_char(f, c);
         if (!self.pdf_char_marked(f, c)) {
             { let __v35 = (self.pdf_char_used[crate::ix::U((f) as usize)][crate::ix::U(((c / 8i32)) as usize)]).wrapping_add(self.pdf_char_bit(c)); self.pdf_char_used[crate::ix::U((f) as usize)][crate::ix::U(((c / 8i32)) as usize)] = __v35; }
         }

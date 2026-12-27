@@ -49,6 +49,7 @@ final class ShellModel {
         didSet {
             guard activePath != oldValue else { return }
             navigationToken &+= 1; refreshDocumentMirror()
+            windows?.tabsChanged()
             if pendingEdit != nil { refuseEditOfHiddenDocument() }
             if engineV3Enabled { engineV3.scheduleCaretMark() }
             projectPackages.caretMoved()
@@ -210,6 +211,9 @@ final class ShellModel {
         /// its last occurrence, and selecting that left thousands of
         /// characters selected (VISUAL in vim, #2726).
         var caretAfter: Int? = nil
+        /// Undo selects again what was selected when the edit was applied
+        /// (the Wrap commands act on a selection); else it leaves a caret.
+        var undoRestoresSelection = false
         /// The Edit menu's undo title ("Undo Edit Table"); nil keeps the
         /// default ("Change Environment" for grouped edits, else "Insert Capture").
         var actionName: String? = nil
@@ -419,7 +423,7 @@ final class ShellModel {
     private func refreshDocumentMirror() {
         let has = !documents.isEmpty
         if toolbarHasDocument != has { toolbarHasDocument = has }
-        if documentCount != documents.count { documentCount = documents.count }
+        if documentCount != documents.count { documentCount = documents.count; windows?.tabsChanged() }
         let entry = documents.first?.path ?? activePath // ProjectDocuments.entryPath
         if menuEntryPath != entry { menuEntryPath = entry }
     }

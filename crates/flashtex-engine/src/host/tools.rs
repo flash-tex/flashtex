@@ -228,6 +228,29 @@ fn iserve(o: crate::system::RunOptions, ho: &HostOpts) -> i32 {
     }
 }
 
+/// `iserve`'s `attend` commands: `at` is `FILE OFFSET` or a page; stopped
+/// at the `stop`th question.
+fn attend(s: &mut crate::incr::Session, at: &str, stop: Option<usize>) -> Result<String, String> {
+    use crate::incr::Place;
+    let place = match at.rsplit_once(' ') {
+        Some((path, o)) => Place::Caret {
+            path: path.to_string(),
+            offset: o.parse().map_err(|_| format!("bad offset {o}"))?,
+        },
+        None => Place::Page(at.trim().parse().map_err(|_| format!("bad page {at}"))?),
+    };
+    let asked = std::cell::Cell::new(0usize);
+    let a = s.attend(
+        &place,
+        std::rc::Rc::new(move || {
+            asked.set(asked.get() + 1);
+            stop.is_some_and(|k| asked.get() >= k)
+        }),
+    )?;
+    s.prepare_next(&mut || false);
+    Ok(format!("{{\"attended\":{:?}}}", format!("{a:?}")))
+}
+
 fn iserve_on_this_thread(o: crate::system::RunOptions, ho: &HostOpts) -> i32 {
     use crate::incr::{Options, Session};
     use crate::profile::{Mode, Pinned, Profile};
@@ -250,7 +273,7 @@ fn iserve_on_this_thread(o: crate::system::RunOptions, ho: &HostOpts) -> i32 {
     // that path's final output against scratch.
     let provisional = std::env::var("FLASHTEX_PROVISIONAL").as_deref() == Ok("1");
     if provisional {
-        s.set_on_provisional(Some(std::rc::Rc::new(|| {})));
+        s.set_on_provisional(Some(std::rc::Rc::new(|_| {})));
     }
     let mut reason = "end of input";
     // (a sweep's stopped preparations: below)
@@ -299,11 +322,14 @@ fn iserve_on_this_thread(o: crate::system::RunOptions, ho: &HostOpts) -> i32 {
                     let asked = std::rc::Rc::new(std::cell::Cell::new(0usize));
                     let a2 = asked.clone();
                     s.set_preempt(Some(std::rc::Rc::new(move |p: usize, pages: usize| {
-                        if p != pass || pages < n || a2.get() >= nth {
+                        if p != pass || pages < n {
                             return false;
                         }
+                        // (and from then on, as a newer edit goes on
+                        // waiting: one asked for inside a convergence test
+                        // only ends the test, and the run asks again)
                         a2.set(a2.get() + 1);
-                        a2.get() == nth
+                        a2.get() >= nth
                     })));
                     // (stopped where asked: `Session::set_protect_edit`)
                     s.set_protect_edit(false);
@@ -357,6 +383,20 @@ fn iserve_on_this_thread(o: crate::system::RunOptions, ho: &HostOpts) -> i32 {
                 None => Err(format!(
                     "profile low-memory|balanced|high-performance, not {m}"
                 )),
+            }
+        } else if let Some(a) = line.strip_prefix("attend ") {
+            // The caret at byte OFFSET of FILE, or page N on screen, as the
+            // socket's ATTEND says (`attend FILE OFFSET`, `attend N`).
+            attend(&mut s, a, None)
+        } else if let Some(a) = line.strip_prefix("attend-stop ") {
+            // ... and newer work comes the Kth time it asks
+            // (`attend-stop FILE OFFSET K`).
+            match a
+                .rsplit_once(' ')
+                .and_then(|(p, k)| Some((p, k.parse().ok()?)))
+            {
+                Some((p, k)) => attend(&mut s, p, Some(k)),
+                None => Err(format!("attend-stop FILE OFFSET K, not {a}")),
             }
         } else if let Some(p) = line.strip_prefix("save ") {
             let t = std::time::Instant::now();

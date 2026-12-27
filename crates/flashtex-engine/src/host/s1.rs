@@ -49,16 +49,17 @@ use std::collections::HashMap;
 /// in a file of its own named by its hash ([`map_path`]), which the magic
 /// is followed by; v7: the side table's entries the same as at S₀ by place
 /// too (S₀ v16 holds them, `displaylist::SidePlaces`); v8 (lane fuzz-4): the
-/// forms its writer had emitted (`Head::forms`).
-pub const MAGIC: &[u8] = b"flashtex S1 v8";
+/// forms its writer had emitted (`Head::forms`); v9: the records hold the
+/// length of the used-character journal (`ExtRecord::marks`).
+pub const MAGIC: &[u8] = b"flashtex S1 v9";
 
 /// Lane REOPEN: a ladder's rung stored over the rung before it: the chunks
 /// that differ from that rung's, and its header as a difference from that
 /// rung's header ([`delta`]). After the magic: the rung before's page count
 /// (`File::base`), the font map's hash (as [`MAGIC`]'s), the header's hash,
 /// the difference; then the chunk lists, as an S₁ file's (v2: dense; v3:
-/// the header as S₁ v8's).
-pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v3";
+/// the header as S₁ v8's; v4: as v9's).
+pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v4";
 
 /// One step of a header stored as a difference ([`delta`]): copy `len`
 /// bytes from `off` in the header before (`lit` empty), or put `lit`.
@@ -68,11 +69,19 @@ pub type DeltaOp = (u64, u64, Vec<u8>);
 /// `new` by a rolling hash, each extended both ways as far as the bytes
 /// agree.
 pub fn delta(base: &[u8], new: &[u8]) -> Vec<DeltaOp> {
+    delta_unless(base, new, &|| false).expect("nothing stops it")
+}
+
+/// [`delta`], or `None` once `stop` holds: headers of 8-12 MB take some
+/// 20 ms, and a key must not wait for them.
+fn delta_unless(base: &[u8], new: &[u8], stop: &dyn Fn() -> bool) -> Option<Vec<DeltaOp>> {
+    // (between two looks at `stop`)
+    const LOOK: usize = 1 << 20;
     const B: usize = 64;
     const K: u64 = 0x100000001b3;
     let mut ops: Vec<DeltaOp> = vec![];
     if base.len() < B || new.len() < B {
-        return vec![(0, 0, new.to_vec())];
+        return Some(vec![(0, 0, new.to_vec())]);
     }
     let hash = |w: &[u8]| {
         w.iter()
@@ -81,11 +90,21 @@ pub fn delta(base: &[u8], new: &[u8]) -> Vec<DeltaOp> {
     let pow = (1..B).fold(1u64, |p, _| p.wrapping_mul(K));
     let mut at: HashMap<u64, usize> = HashMap::new();
     for o in (0..=base.len() - B).step_by(B) {
+        if o % LOOK == 0 && stop() {
+            return None;
+        }
         at.entry(hash(&base[o..o + B])).or_insert(o);
     }
     let (mut i, mut lit) = (0usize, 0usize);
     let mut h = hash(&new[..B]);
+    let mut look = 0;
     while i + B <= new.len() {
+        if i >= look {
+            if stop() {
+                return None;
+            }
+            look = i + LOOK;
+        }
         if let Some(&o0) = at.get(&h).filter(|&&o| base[o..o + B] == new[i..i + B]) {
             let (mut o, mut j, mut m) = (o0, i, B);
             while o + m < base.len() && j + m < new.len() && base[o + m] == new[j + m] {
@@ -118,7 +137,7 @@ pub fn delta(base: &[u8], new: &[u8]) -> Vec<DeltaOp> {
     if lit < new.len() {
         ops.push((0, 0, new[lit..].to_vec()));
     }
-    ops
+    Some(ops)
 }
 
 /// The bytes [`delta`]'s steps make over `base`.
@@ -679,13 +698,13 @@ pub const GAVE_WAY: &str = "a request came";
 const LOOK_EVERY: usize = 256;
 
 /// [`prepare`], with the header as encoded (a ladder's next rung is stored
-/// as a difference from it: `RungBase::head`) and the font map table it
+/// as a difference from it: `RungBase::head`), its hash and the font map table it
 /// names ([`MapTable`]), which the caller stores unless it is there.
 pub fn prepare_with_head(
     g: &mut Globals,
     i: Input,
     stop: &dyn Fn() -> bool,
-) -> Result<(S0Image, Vec<u8>, MapTable), String> {
+) -> Result<(S0Image, (Vec<u8>, [u64; 2]), MapTable), String> {
     // (nothing below changes the engine, so it can end at any of these)
     let go_on = || match stop() {
         true => Err(GAVE_WAY.to_string()),
@@ -1079,14 +1098,16 @@ pub fn prepare_with_head(
     let mut hb = vec![];
     head.enc(&mut hb);
     go_on()?;
+    let hash = crate::persist::hash128(&hb);
+    go_on()?;
     let mut h = vec![];
     match &i.base {
         Some(b) => {
             RUNG_MAGIC.to_vec().enc(&mut h);
             (b.pages as u64).enc(&mut h);
             map.hash.enc(&mut h);
-            crate::persist::hash128(&hb).enc(&mut h);
-            self::delta(b.head, &hb).enc(&mut h);
+            hash.enc(&mut h);
+            delta_unless(b.head, &hb, stop).ok_or(GAVE_WAY)?.enc(&mut h);
         }
         None => {
             MAGIC.to_vec().enc(&mut h);
@@ -1134,7 +1155,7 @@ pub fn prepare_with_head(
             all: true,
             dense: true,
         },
-        hb,
+        (hb, hash),
         map,
     ))
 }
@@ -1641,6 +1662,7 @@ impl File {
         system::truncate_terminal(0);
         system::append_terminal(&h.terminal);
         crate::diag::truncate(0);
+        crate::marks::reset();
         let notes: Vec<std::sync::Arc<crate::diag::Note>> =
             h.notes.iter().cloned().map(std::sync::Arc::new).collect();
         crate::diag::append(&notes, 0);
@@ -1916,6 +1938,20 @@ mod delta_tests {
         }
         assert_eq!(undelta(b"", &delta(b"", b"abc")).unwrap(), b"abc");
         assert_eq!(undelta(b"abc", &delta(b"abc", b"")).unwrap(), b"");
+        // (stopped at any look: nothing; there are looks in both passes)
+        let (base, new) = (vec![7u8; 3 << 20], vec![8u8; 3 << 20]);
+        let looks = std::cell::Cell::new(0);
+        let mut n = 0;
+        while super::delta_unless(&base, &new, &|| {
+            looks.set(looks.get() + 1);
+            looks.get() > n
+        })
+        .is_none()
+        {
+            assert_eq!(looks.replace(0), n + 1, "it ends at the look");
+            n += 1;
+        }
+        assert_eq!(n, 6, "one look a megabyte of each");
     }
 
     /// A rung file whose first word is not a header length its file can
