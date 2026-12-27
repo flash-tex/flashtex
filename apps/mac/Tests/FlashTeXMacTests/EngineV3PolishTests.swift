@@ -86,6 +86,13 @@ final class EngineV3PolishTests: XCTestCase {
         pages.copy(nil)
         XCTAssertEqual(pages.selection.pasteboard.string(forType: .string), "Alpha beta")
 
+        for (code, name) in [(UInt16(51), "Delete"), (117, "Forward Delete")] {
+            pages.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                               context: nil, characters: "\u{7F}", charactersIgnoringModifiers: "\u{7F}", isARepeat: false, keyCode: code)))
+            XCTAssertTrue(window.firstResponder === pages, "\(name) stays out of the editor")
+            XCTAssertEqual(pages.selectedText, "Alpha beta")
+        }
+
         model.updateActiveText(text.replacingOccurrences(of: "gamma", with: "delta"))
         try await waitUntil("the selection dropped") { pages.selectedText.isEmpty }
         XCTAssertTrue(pages.selection.marks.isEmpty)

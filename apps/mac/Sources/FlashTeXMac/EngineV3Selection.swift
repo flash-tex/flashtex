@@ -344,10 +344,12 @@ extension EngineV3PagesView: NSMenuItemValidation {
     }
 
     /// A key while something is selected: Escape drops the selection, and
-    /// typing goes where it went before it. Whether the key was used.
+    /// typing goes where it went before it. Not Delete: it would take away
+    /// source text nobody is looking at. Whether the key was used.
     func selectionTakes(_ event: NSEvent, ignored: Bool) -> Bool {
         guard selection.anchor != nil else { return false }
         if event.keyCode == 53 { clearSelection(); return true }
+        if event.keyCode == 51 || event.keyCode == 117 { return true } // Delete, Forward Delete
         guard ignored, selection.typingIn != nil else { return false }
         clearSelection()
         if let editor = window?.firstResponder, editor !== self { editor.keyDown(with: event) }
