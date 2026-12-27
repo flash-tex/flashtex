@@ -2531,94 +2531,6 @@ fn a_stopped_run_goes_back_and_keeps_the_run_behind_it() {
     }
 }
 
-/// READ-TRACK beside a stopped run that goes back: a command peeks at the
-/// next line, typesets 14 pages and only then reads that line, and more pages
-/// follow it. A letter in the line, past the one peeked at, keeps the old
-/// run's pages up to the read, but another letter there stops the run in that
-/// jump, and it goes back to before the line. The comparison that then passes,
-/// after the line, is no longer the one that jump was for: with the first
-/// letter's line and its place in the file still put into every later state,
-/// the end of the document read the file on from that line again. The files
-/// are a from-scratch run's.
-#[test]
-fn a_jump_stopped_past_a_dormant_line_leaves_nothing_behind() {
-    let Some(e) = env() else {
-        common::no_texlive();
-        return;
-    };
-    let pages = |n: std::ops::Range<usize>, word: &str| -> String {
-        n.map(|i| format!("{}\\newpage\n", para(i, word))).collect()
-    };
-    let doc = |word: &str, line: &str| {
-        format!(
-            "\\documentclass{{article}}\n\\newcommand\\tail[1][]{{#1{}}}\n\\begin{{document}}\n\
-             {}{}{}\\tail\n{line}\n\n{}\\end{{document}}\n",
-            pages(10..24, "tail"),
-            pages(1..2, "body"),
-            pages(2..3, word),
-            pages(3..6, "body"),
-            pages(30..38, "more")
-        )
-    };
-    let dir = e.dir.join("dormant-goes-back");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let log = dir.with_extension("stderr");
-    let err = std::fs::File::create(&log).unwrap();
-    let mut env = vec![("FLASHTEX_PROVISIONAL", "1"), ("FLASHTEX_INCR_DEBUG", "1")];
-    env.extend(UNTIMED);
-    let mut h = Host::start_full(&e, &dir, &[], &env, Stdio::from(err));
-    for _ in 0..3 {
-        let text = doc("body", "Zword");
-        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &text)], "settle");
-        if r.contains("\"mode\":\"unchanged\"") {
-            break;
-        }
-    }
-    let len = || std::fs::metadata(&log).unwrap().len() as usize;
-    let since =
-        |at: usize| String::from_utf8_lossy(&std::fs::read(&log).unwrap()[at..]).into_owned();
-    // (stopped the NTH time the run asks: found between a stop before the
-    // comparison has passed and one that never comes, the jump done)
-    let (mut early, mut late, mut nth) = (0, None, 1);
-    let mut stopped = None;
-    for i in 0..40 {
-        // (a word on page 2 too, so that the run has pages of its own before
-        // the line)
-        let word = format!("bo{}y", (b'a' + i % 26) as char);
-        let line = format!("Z{}word", (b'a' + i % 26) as char);
-        std::fs::write(dir.join("doc.tex"), doc(&word, &line)).unwrap();
-        let at = len();
-        let r = h.cmd(&format!("compile-interrupt 1 1 {nth}"));
-        let passed =
-            since(at).contains("a dormant line (") && since(at).contains(", kept to checkpoint");
-        if passed && r.contains("\"preempted\":true") {
-            stopped = Some((word, line));
-            break;
-        }
-        match passed {
-            true => late = Some(nth),
-            false => early = nth,
-        }
-        nth = late.map_or(2 * nth, |l| (early + l) / 2).max(1);
-        h.cmd("compile");
-    }
-    let (word, line) = stopped.expect("no stop after the comparison passed");
-    let last = doc(&word, &line.replacen('Z', "Zx", 1));
-    std::fs::write(dir.join("doc.tex"), &last).unwrap();
-    let reference = dir.with_extension("ref");
-    copy_dir(&dir, &reference);
-    let at = len();
-    let r = h.cmd("compile");
-    check_against(&e, &dir, &reference, &r, "the line typed on again");
-    assert!(
-        since(at).contains("the stopped run goes back to") && since(at).contains(": Ok(())"),
-        "it did not go back: {r}"
-    );
-    assert_eq!(field(&r, "dormant"), "false", "{r}");
-    assert_ne!(field(&r, "converged_at"), "null", "{r}");
-}
-
 /// A beamer deck of 8 frames; frame 2 defines `\later`, which every later
 /// frame uses, from `words[2]`, and frame i says `words[i]`. A frame at
 /// `\AtEndDocument` ships after beamer opened its `.nav`, `.toc` and `.snm`
@@ -10992,6 +10904,34 @@ fn a_run_stopped_past_a_dormant_line_forgets_it_once_read() {
     let r = h.cmd("compile");
     let reference = dir.with_extension("ref");
     check_against(&e, &dir, &reference, &r, "the line read, then gone on");
+    assert_eq!(field(&r, "dormant"), "false", "{r}");
+    assert_ne!(field(&r, "converged_at"), "null", "{r}");
+}
+
+/// The same where another letter in that line sends the stopped run back to
+/// before it (`Session::go_back`): the comparison that then passes, after the
+/// line, is no longer the one the stopped jump was for.
+#[test]
+fn a_run_that_goes_back_before_a_dormant_line_forgets_it() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("dormant-goes-back");
+    let log = dir.with_extension("stderr");
+    let env = [("FLASHTEX_PROVISIONAL", "1")];
+    let (mut h, _, word, line) = stopped_past_a_dormant_line(&e, &dir, &log, &env);
+    let last = dormant_doc(&word, &line.replacen('Z', "Zx", 1));
+    let reference = dir.with_extension("ref");
+    std::fs::write(dir.join("doc.tex"), &last).unwrap();
+    std::fs::write(reference.join("doc.tex"), &last).unwrap();
+    let at = std::fs::metadata(&log).unwrap().len() as usize;
+    let r = h.cmd("compile");
+    check_against(&e, &dir, &reference, &r, "the line typed on again");
+    let went_back = said_since(&log, at)
+        .lines()
+        .any(|l| l.contains("the stopped run goes back to") && l.contains("Ok(())"));
+    assert!(went_back, "it did not go back: {r}");
     assert_eq!(field(&r, "dormant"), "false", "{r}");
     assert_ne!(field(&r, "converged_at"), "null", "{r}");
 }
