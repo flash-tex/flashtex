@@ -2490,35 +2490,19 @@ fn jump_between_chapters(out: &str, one_file: bool) {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// A deck of slides in one file, with a label typed on a slide in its middle
-/// (the slides after it never converge: the `.aux` is another one): a letter
-/// near the start, one near the end and one between, each as soon as the last
-/// one shows. Each compile starts near its own slide (a 118-slide deck
-/// typeset the 80 slides up to the letter near the end, and that letter and
-/// the next waited 1.4 s), and the last one's end is a from-scratch
-/// compile's.
-#[test]
-fn jumps_in_a_deck_start_beside_the_letter_typed() {
-    if find_texlive_bin().is_none() {
-        common::no_texlive();
-        return;
-    }
+/// `text`, one file with the words `What place N says` for each N of `keys`
+/// (each on one page): each key is typed there as soon as the last one's page
+/// shows. Each compile starts within `NEAR` pages of its own key's page and
+/// typesets few pages, and the last one's end is a from-scratch compile's.
+fn typed_as_the_last_one_shows(name: &str, text: &str, keys: &[(usize, &str)]) {
     const NEAR: i64 = 10;
-    let base = common::fresh_dir("flashtex-host-deck");
+    let base = common::fresh_dir(&format!("flashtex-host-{name}"));
     let _ = std::fs::remove_dir_all(&base);
     let (proj, out) = (base.join("proj"), base.join("out"));
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(&out).unwrap();
-    let mut deck = String::from("\\documentclass{beamer}\n\\begin{document}\n");
-    for n in 1..=55 {
-        deck += &format!(
-            "\\begin{{frame}}{{Frame {n}}}\nSome words of frame {n} on both of its slides, \
-             enough of them for a line or two.\n\\pause\n\nWhat frame {n} says at its end \
-             comes on the second slide alone.\n\\end{{frame}}\n"
-        );
-    }
-    std::fs::write(proj.join("main.tex"), deck + "\\end{document}\n").unwrap();
-    let (host, scratch) = (start_host("deck"), start_host("decks"));
+    std::fs::write(proj.join("main.tex"), text).unwrap();
+    let (host, scratch) = (start_host(name), start_host(&format!("{name}s")));
     let mut c = Client::connect(&host.1).unwrap();
     let mut view = View::default();
     let mut id = 0;
@@ -2529,15 +2513,13 @@ fn jumps_in_a_deck_start_beside_the_letter_typed() {
             break;
         }
     }
-    let text = std::fs::read_to_string(proj.join("main.tex")).unwrap();
-    let keys = [(38, "\\label{typed}"), (2, "x"), (50, "y"), (18, "w")];
-    let place = |frame: usize| {
-        let at = text.find(&format!("What frame {frame} says")).unwrap() + "What".len();
+    let place = |n: usize| {
+        let at = text.find(&format!("What place {n} says")).unwrap() + "What".len();
         let line = text[..at].matches('\n').count() as u32 + 1;
-        let page = page_of_line(&view, line, "main.tex").expect("a line on one slide");
+        let page = page_of_line(&view, line, "main.tex").expect("a line on one page");
         (at as u64, page)
     };
-    let places: Vec<(u64, u32)> = keys.iter().map(|&(frame, _)| place(frame)).collect();
+    let places: Vec<(u64, u32)> = keys.iter().map(|&(n, _)| place(n)).collect();
     let first = id + 1;
     let key = |k: usize| {
         let mut r = req(first + k as i64, &proj, &out, "main.tex");
@@ -2605,6 +2587,68 @@ fn jumps_in_a_deck_start_beside_the_letter_typed() {
     );
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A deck of slides in one file, with a label typed on a slide in its middle
+/// (the slides after it never converge: the `.aux` is another one): a letter
+/// near the start, one near the end and one between, each as soon as the last
+/// one shows. Each compile starts near its own slide (a 118-slide deck
+/// typeset the 80 slides up to the letter near the end, and that letter and
+/// the next waited 1.4 s), and the last one's end is a from-scratch
+/// compile's.
+#[test]
+fn jumps_in_a_deck_start_beside_the_letter_typed() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let mut deck = String::from("\\documentclass{beamer}\n\\begin{document}\n");
+    for n in 1..=55 {
+        deck += &format!(
+            "\\begin{{frame}}{{Frame {n}}}\nSome words of frame {n} on both of its slides, \
+             enough of them for a line or two.\n\\pause\n\nWhat place {n} says at its end \
+             comes on the second slide alone.\n\\end{{frame}}\n"
+        );
+    }
+    deck += "\\end{document}\n";
+    let keys = [(38, "\\label{typed}"), (2, "x"), (50, "y"), (18, "w")];
+    typed_as_the_last_one_shows("deck", &deck, &keys);
+}
+
+/// A paper in one file: a label and a few letters typed in one paragraph,
+/// each stopping the run of the one before it on the pages after it, then a
+/// letter far on, one far back and one far on again. The runs stopped beside
+/// the paragraph go back to their checkpoint before it and leave the pages
+/// after them as they were (`Session::go_back`): kept, they were all there
+/// was of the document, and the first letter far on typeset every page from
+/// the paragraph to its own (a 41-page paper, 1.1 s).
+#[test]
+fn a_jump_after_typing_in_a_paper_starts_beside_the_letter_typed() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let mut paper = String::from("\\documentclass{article}\n\\begin{document}\n");
+    for n in 1..=70 {
+        paper += &format!("\\section{{Section {n}}}\\label{{s{n}}}\n");
+        for k in 0..6 {
+            let words = "some words of a paragraph with $a_1+b^2$ in it, ".repeat(8);
+            paper += &format!("Paragraph {k} of section \\ref{{s{n}}}: {words}\n\n");
+        }
+        paper += &format!("What place {n} says is short.\n\\newpage\n");
+    }
+    paper += "\\end{document}\n";
+    let keys = [
+        (20, "\\label{typed}"),
+        (20, "x"),
+        (20, "y"),
+        (20, "z"),
+        (20, "w"),
+        (60, "x"),
+        (8, "y"),
+        (45, "z"),
+    ];
+    typed_as_the_last_one_shows("paper", &paper, &keys);
 }
 
 /// While a paragraph typed in the first chapter waits for the pass after the

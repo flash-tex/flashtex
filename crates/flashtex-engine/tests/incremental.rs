@@ -2419,6 +2419,118 @@ fn interrupt_then_written(
     }
 }
 
+/// A page typed on again while its run typesets the pages after it: that run
+/// goes back to its own checkpoint before the change and goes on from there,
+/// and converges with the complete run it was replacing (`Session::go_back`).
+/// It was kept instead, and the complete run given up: every page after the
+/// kept one's last was typeset again, here and at the next jump. Then the
+/// same where the run is stopped a second time after it went back, where the
+/// change is before the page it started from, where its lines move, where it
+/// wrote a file after the change, and where other changes are typed at both
+/// ends. Each compile's files are a from-scratch run's.
+#[test]
+fn a_stopped_run_goes_back_and_keeps_the_run_behind_it() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    const PAGES: usize = 40;
+    // (the word typed on page 10 shows on every page up to 15, so that no
+    // run converges before page 16)
+    let doc = |typed: &[(usize, &str)]| {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n\\gdef\\mk{}\n");
+        for n in 1..=PAGES {
+            let of = |p: usize| typed.iter().filter(move |t| t.0 == p).map(|t| t.1);
+            let typed: String = of(n).collect();
+            let reset = if n == 16 { "\\gdef\\mk{}\n" } else { "" };
+            s += &format!(
+                "{reset}\\section{{Page {n}}}\\label{{p{n}}}\n\
+                 The first paragraph of page {n}, with a few words\\mk.\n\n\
+                 What page {n} says{typed} is on a line of its own.\n\n\
+                 The last paragraph refers to page \\pageref{{p{n}}}.\n\\newpage\n"
+            );
+        }
+        s + "\\end{document}\n"
+    };
+    let word = |w: &str| format!("\\gdef\\mk{{ {w}}}");
+    let file = "\\immediate\\openout15=doc.x\\immediate\\write15{w}\\immediate\\closeout15 ";
+    // (what is typed first, then the changes on top of it, each but the last
+    // stopped when its run has shipped so many pages; whether the last one's
+    // run is to keep the pages after page 16)
+    let (w1, w2, w3) = (word("one"), word("two"), word("three"));
+    let cases: [(&str, &str, &[(usize, &str, usize)], bool); 6] = [
+        ("once", &w1, &[(12, "x", 0)], true),
+        (
+            "twice",
+            &w2,
+            &[(12, "x", 5), (13, "y", 5), (12, "z", 0)],
+            true,
+        ),
+        (
+            "before the restart",
+            &w3,
+            &[(12, "x", 5), (8, "y", 0)],
+            false,
+        ),
+        ("lines", &w1, &[(12, "\n\nA new line.\n\nAnd one", 0)], true),
+        ("a file", &w2, &[(13, file, 5), (12, "x", 0)], false),
+        (
+            "far apart",
+            &w3,
+            &[(12, "x", 5), (30, "y", 4), (9, "z", 0)],
+            false,
+        ),
+    ];
+    for (i, (what, first, then, keeps)) in cases.into_iter().enumerate() {
+        for timed in [false, true] {
+            let what = format!("{what}, timed {timed}");
+            let dir = e.dir.join(format!("goes-back-{i}-{timed}"));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut env = vec![("FLASHTEX_PROVISIONAL", "1")];
+            env.extend(TIMED.iter().filter(|_| timed));
+            let mut h = Host::start_env(&e, &dir, &env);
+            for _ in 0..3 {
+                let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(&[]))], &what);
+                if r.contains("\"mode\":\"unchanged\"") {
+                    break;
+                }
+            }
+            let reference = dir.with_extension("ref");
+            copy_dir(&dir, &reference);
+            let mut typed = vec![(10, first)];
+            std::fs::write(dir.join("doc.tex"), doc(&typed)).unwrap();
+            let r = h.cmd("compile-interrupt 1 5");
+            assert!(r.contains("\"preempted\":true"), "{what}: not stopped: {r}");
+            for &(page, text, pages) in then {
+                typed.push((page, text));
+                std::fs::write(dir.join("doc.tex"), doc(&typed)).unwrap();
+                if pages > 0 {
+                    let r = h.cmd(&format!("compile-interrupt 1 {pages}"));
+                    assert!(r.contains("\"preempted\":true"), "{what}: not stopped: {r}");
+                }
+            }
+            std::fs::write(reference.join("doc.tex"), doc(&typed)).unwrap();
+            let r = h.cmd("compile");
+            check_against(&e, &dir, &reference, &r, &what);
+            if keeps {
+                let n = typeset_pages(&r);
+                assert!(n <= 10, "{what}: {n} pages typeset again: {r}");
+                let back = field(&r, "restart_pages").parse::<usize>().unwrap();
+                assert!((10..=13).contains(&back), "{what}: from page {back}: {r}");
+            }
+            // (and it is the document: the next key converges beside its page)
+            typed.push((20, "end"));
+            std::fs::write(dir.join("doc.tex"), doc(&typed)).unwrap();
+            copy_dir(&dir, &reference);
+            let r = h.cmd("compile");
+            check_against(&e, &dir, &reference, &r, &format!("{what}, the next key"));
+            let n = typeset_pages(&r);
+            assert!(n <= 8, "{what}: the next key typeset {n} pages: {r}");
+        }
+    }
+}
+
 /// A beamer deck of 8 frames; frame 2 defines `\later`, which every later
 /// frame uses, from `words[2]`, and frame i says `words[i]`. A frame at
 /// `\AtEndDocument` ships after beamer opened its `.nav`, `.toc` and `.snm`

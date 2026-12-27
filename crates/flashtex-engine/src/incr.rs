@@ -44,6 +44,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 mod attend;
+mod back;
 pub use attend::{Attended, Place};
 
 /// One shipped page.
@@ -1011,6 +1012,12 @@ struct Obs {
     /// only every 32 pages let the logs overshoot the budget for longer).
     ticks: usize,
     thin_at: usize,
+    /// The run was stopped, and went back to a checkpoint of its own before
+    /// a later change (`Session::go_back`): the pages it had shipped by
+    /// then, and the changes after it (`edits` has those before it too,
+    /// against the old run's text).
+    went_back: usize,
+    unread: Option<Vec<Edit>>,
 }
 
 /// Mid-run retention merges for at least this long before newer work stops
@@ -1105,6 +1112,11 @@ static BRANCH_THINNED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 pub type Defer = std::rc::Rc<dyn Fn(Option<&ReadLog>) -> bool>;
 
 impl Obs {
+    /// The pages the run shipped from where it started, or went back to.
+    fn pages_from_here(&self) -> usize {
+        self.new_pages.len() - self.went_back
+    }
+
     /// The run has not read past an edit yet: a checkpoint now is a restart
     /// point before it, which the next keystroke there needs (the hold
     /// rested on the restart point being the newest one before the edit;
@@ -1114,7 +1126,7 @@ impl Obs {
     /// keystroke, MEM-FOOTPRINT). A level reading an edited file at or
     /// before the edit's first byte says so.
     fn before_the_edit(&self, g: &mut Globals) -> bool {
-        reads_before(g, &self.edits)
+        reads_before(g, self.unread.as_ref().unwrap_or(&self.edits))
     }
 
     /// Retention in the middle of a run (a long run would otherwise hold
@@ -5640,7 +5652,7 @@ impl Observer for Obs {
             self.note_focus(g, !unchanged);
         }
         if !self.edit_out
-            && (self.edited.is_some() || !unchanged || self.new_pages.len() >= PROTECT_PAGES)
+            && (self.edited.is_some() || !unchanged || self.pages_from_here() >= PROTECT_PAGES)
         {
             // the edited page is out (or none changed in the pages it could
             // be): restart points between pages again, where retention
@@ -5883,7 +5895,8 @@ impl Obs {
     /// The run restarted `PROTECT_PAGES` pages or more before the edit it
     /// has now read.
     fn long_way(&self) -> bool {
-        self.reached.is_some_and(|n| n >= PROTECT_PAGES)
+        self.reached
+            .is_some_and(|n| n >= self.went_back + PROTECT_PAGES)
     }
 
     /// At a page: whether the run has read the edit it is protected to, and
@@ -6322,6 +6335,10 @@ pub struct Session {
     /// point for the change after the checkpoint it started from: it has
     /// typeset something before the change, which a settle keeps.
     paused_ahead: bool,
+    /// ... and where it may go back to instead of being settled: its own
+    /// nearer checkpoint, with what it read as the files are now and the
+    /// signatures of its lookups' directories (`go_back`).
+    back_to: Option<back::BackTo>,
     /// Lane REOPEN-2 (`set_kept_pages`): the host's check of the pages it
     /// kept with the stored checkpoints, asked once the open loaded them;
     /// and whether it took them, so that the ladder's fills do not run.
@@ -6524,6 +6541,7 @@ impl Session {
             s1_fallback_used: false,
             s0_taken: 0,
             paused_ahead: false,
+            back_to: None,
             kept_pages: None,
             s1_fills_skipped: false,
             s1_kept_shown: false,
@@ -8240,6 +8258,7 @@ impl Session {
         let pos = |id: CheckpointId| ids.iter().position(|&i| i == id);
         let newest = ids.last().copied();
         self.paused_ahead = false;
+        self.back_to = None;
         let answer = match r {
             Ok((edits, changed, bad)) => {
                 if changed.is_empty() && bad.is_none() {
@@ -8250,7 +8269,15 @@ impl Session {
                         && self.change_before_next_rung(&edits, &changed, bad);
                     match (rp, newest, started) {
                         // a checkpoint the paused run took before the change
-                        (Some(rp), Some(n), Some(k)) if rp != n && pos(rp) > pos(k) => Some(true),
+                        (Some(rp), Some(n), Some(k)) if rp != n && pos(rp) > pos(k) => {
+                            self.back_to = Some(back::BackTo {
+                                to: rp,
+                                unread: edits,
+                                reads: self.journal.take(),
+                                dirs: self.dirs_seen.clone(),
+                            });
+                            Some(true)
+                        }
                         // It has not reached the change, pages on from its
                         // restart: an earlier edit's run, whose later pages do
                         // not converge, and the user types beyond it now. Going
@@ -8677,6 +8704,19 @@ impl Session {
                     rep.paused_s = paused_s;
                     rep.paused_instr = paused_instr;
                     rep.paused_flt = paused_flt;
+                    return Ok(rep);
+                }
+                // it typeset pages before the change and goes on from there,
+                // the run it was replacing still there to converge with
+                Some(true) if user && self.go_back(t0, stop_at) => {
+                    let paused_s = t0.elapsed().as_secs_f64();
+                    let mut rep = self.finish()?;
+                    if rep.mode == "continued" {
+                        rep.mode = "incremental".into();
+                    }
+                    rep.paused_how = "went back";
+                    rep.paused_s = paused_s;
+                    rep.cursor = self.cursor;
                     return Ok(rep);
                 }
                 // it typeset pages before the change: they stay, unless
@@ -11773,6 +11813,8 @@ impl Session {
             held_stop: false,
             ticks: 0,
             thin_at: 31,
+            went_back: 0,
+            unread: None,
         }
     }
 
@@ -12275,31 +12317,12 @@ impl Session {
         let g = self.g.as_mut().unwrap();
         // the edits' line shifts, their lines before the edit counted from
         // where the restart point reads each file
-        // (one file under two names -- a symlink, a case variant -- is in the
-        // journal twice, with the same edit: one shift, #1591. Only an
-        // identical edit is merged, whatever the names say: two files that
-        // a stale or wrong resolution takes for one keep their own shifts,
-        // `first` and all; and the merged shift keeps every name, so that
-        // two byte-identical files edited alike both keep their lines'
-        // shift.)
-        let mut pending: Vec<crate::lineshift::Pending> = vec![];
-        for p in std::mem::take(&mut self.line_shifts) {
-            match pending.iter_mut().find(|q| q.same_edit(&p)) {
-                Some(q) => q.absorb(p),
-                None => pending.push(p),
-            }
-        }
+        let pending = std::mem::take(&mut self.line_shifts);
         obs.shifts = match &recon {
             // (RECONVERGE: the edits' shifts, resolved where the first run
             // restarted; the old run's later checkpoints are uncorrected)
             Some(c) => c.shifts.clone(),
-            None => pending
-                .into_iter()
-                .map(|p| {
-                    let (line, at) = crate::lineshift::level_at(g, &rec, p.names());
-                    p.resolve(line, at)
-                })
-                .collect(),
+            None => resolved_shifts(g, &rec, pending),
         };
         // (the definitions this run makes are in the new numbering)
         crate::diag::new_run();
@@ -12369,22 +12392,11 @@ impl Session {
         }
         self.awaiting.set(obs.protect_edit);
         obs.focus_from = rec.reads.0;
-        let mut before_edited = vec![];
-        if obs.first_incremental && !obs.edit_out && self.opts.boxed {
-            // (up to the edit both runs' files are the same)
-            for e in &obs.edits {
-                let old = jr.files.iter().find(|f| f.path == e.path);
-                let before = old
-                    .and_then(|f| f.content.as_deref())
-                    .and_then(|c| c.get(..e.prefix as usize));
-                // the newline that ends the line before, and where it begins
-                let end = before.and_then(|b| b.iter().rposition(|&c| c == b'\n'));
-                if let Some((b, end)) = before.zip(end) {
-                    let start = b[..end].iter().rposition(|&c| c == b'\n');
-                    before_edited.push((e.path.clone(), start.map_or(0, |i| i as u64 + 1)));
-                }
-            }
-        }
+        let before_edited = if obs.first_incremental && !obs.edit_out && self.opts.boxed {
+            lines_before(&obs.edits, jr)
+        } else {
+            vec![]
+        };
         if first_pass {
             obs.aim(
                 focus_in_run(&self.focus),
@@ -12970,26 +12982,8 @@ impl Session {
         // pages before it can be kept, and the run goes on live from there.
         // The journal is left as it was, as `dirty` leaves it.
         let saved = self.journal.clone();
-        let live = system::reads_so_far();
-        let own = live.as_ref().map(own_outputs).unwrap_or_default();
-        let writing = live
-            .as_ref()
-            .zip(self.journal.as_ref())
-            .map(|(l, j)| being_written(l, j))
-            .unwrap_or_default();
-        let (carry, created_carry) = self.paused_carry();
-        let mut fixed = self.fixed_inputs.clone();
-        fixed.extend(own);
-        fixed.extend(writing);
-        fixed.extend(carry);
-        let mut created = self.fixed_created.clone();
-        created.extend(live.as_ref().map(created_outputs).unwrap_or_default());
-        created.extend(created_carry);
-        let saved_fixed = std::mem::replace(&mut self.fixed_inputs, fixed);
-        let saved_created = std::mem::replace(&mut self.fixed_created, created);
-        let again = self.changes();
-        self.fixed_inputs = saved_fixed;
-        self.fixed_created = saved_created;
+        let carry = self.paused_carry();
+        let again = self.changes_beside_paused(carry);
         self.journal = saved;
         let g = self.g.as_mut().unwrap();
         // The newer work is now this compile's (`set_preempt`): not the
@@ -13074,6 +13068,36 @@ impl Session {
             return again;
         }
         Ok(rep)
+    }
+
+    /// `changes` against the old run's reads (`journal`) while a run is
+    /// stopped that took the fixed inputs `carry` (`paused_carry`): what it
+    /// writes itself is no change (`finish`).
+    #[allow(clippy::type_complexity)]
+    fn changes_beside_paused(
+        &mut self,
+        (carry, created_carry): (Vec<String>, Vec<String>),
+    ) -> Result<(Vec<Edit>, Vec<String>, Option<usize>), String> {
+        let live = system::reads_so_far();
+        let own = live.as_ref().map(own_outputs).unwrap_or_default();
+        let writing = live
+            .as_ref()
+            .zip(self.journal.as_ref())
+            .map(|(l, j)| being_written(l, j))
+            .unwrap_or_default();
+        let mut fixed = self.fixed_inputs.clone();
+        fixed.extend(own);
+        fixed.extend(writing);
+        fixed.extend(carry);
+        let mut created = self.fixed_created.clone();
+        created.extend(live.as_ref().map(created_outputs).unwrap_or_default());
+        created.extend(created_carry);
+        let saved_fixed = std::mem::replace(&mut self.fixed_inputs, fixed);
+        let saved_created = std::mem::replace(&mut self.fixed_created, created);
+        let changes = self.changes();
+        self.fixed_inputs = saved_fixed;
+        self.fixed_created = saved_created;
+        changes
     }
 
     /// After a run returned: pause, converge or complete.
@@ -13178,7 +13202,7 @@ impl Session {
             rep.paused = true;
             rep.preempted = obs.preempted;
             rep.page_s = obs.page_s;
-            rep.rerun_pages += obs.new_pages.len();
+            rep.rerun_pages += obs.pages_from_here();
             rep.pages = obs.pages_so_far().max(self.pages.len());
             rep.total_s = t0.elapsed().as_secs_f64();
             if self.s0.is_none() {
@@ -13244,7 +13268,7 @@ impl Session {
         for (id, n) in &obs.taken {
             self.ck_pages.insert(*id, *n);
         }
-        rep.rerun_pages += obs.new_pages.len();
+        rep.rerun_pages += obs.pages_from_here();
         if let Some((j, old)) = obs.converged {
             let busy_jump = crate::busy::enter(crate::busy::Part::Jump);
             rep.converged_at = Some(j);
@@ -14044,6 +14068,52 @@ fn focus_in_run(focus: &Option<(String, u64)>) -> Option<(String, u64)> {
         let shift = system::read_as_of(&p).map_or(0, |(_, s)| s);
         (p, n.saturating_add_signed(-shift))
     })
+}
+
+/// The edits' line shifts, their lines before the edit counted from where
+/// the engine, at a checkpoint whose record is `rec`, reads each file.
+/// One file under two names (a symlink, a case variant) is in the journal
+/// twice, with the same edit: one shift (#1591). Only an identical edit is
+/// merged, whatever the names say: two files that a stale or wrong
+/// resolution takes for one keep their own shifts, `first` and all; and the
+/// merged shift keeps every name, so that two byte-identical files edited
+/// alike both keep their lines' shift.
+fn resolved_shifts(
+    g: &Globals,
+    rec: &ExtRecord,
+    shifts: Vec<crate::lineshift::Pending>,
+) -> Vec<crate::lineshift::Shift> {
+    let mut pending: Vec<crate::lineshift::Pending> = vec![];
+    for p in shifts {
+        match pending.iter_mut().find(|q| q.same_edit(&p)) {
+            Some(q) => q.absorb(p),
+            None => pending.push(p),
+        }
+    }
+    let at = |p: crate::lineshift::Pending| {
+        let (line, at) = crate::lineshift::level_at(g, rec, p.names());
+        p.resolve(line, at)
+    };
+    pending.into_iter().map(at).collect()
+}
+
+/// Where the line before each edit begins in its file (up to the edit both
+/// runs' files are the same): `Layer::before_edited`.
+fn lines_before(edits: &[Edit], j: &ReadLog) -> Vec<(String, u64)> {
+    let mut lines = vec![];
+    for e in edits {
+        let old = j.files.iter().find(|f| f.path == e.path);
+        let before = old
+            .and_then(|f| f.content.as_deref())
+            .and_then(|c| c.get(..e.prefix as usize));
+        // the newline that ends the line before, and where it begins
+        let end = before.and_then(|b| b.iter().rposition(|&c| c == b'\n'));
+        if let Some((b, end)) = before.zip(end) {
+            let start = b[..end].iter().rposition(|&c| c == b'\n');
+            lines.push((e.path.clone(), start.map_or(0, |i| i as u64 + 1)));
+        }
+    }
+    lines
 }
 
 /// Whether the run with journal `j` read nothing of `path` after the
