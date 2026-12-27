@@ -3084,3 +3084,59 @@ Assigning a void box instead would make no entry where the register was void bef
 
 Tests (tests/boxmemo.rs): `a_watermark_behind_every_page_replays`,
 `a_box_the_call_moved_out_again_leaves_its_register_void`.
+
+## 28. What the entries share (2026-12-27)
+
+A store smaller than what one key needs keeps nothing: each entry is dropped just before it is asked for
+again (§19.24). The plots paper 2406.11852v2 is one: `tabularx` typesets its tables several times, each
+time with new node names, so that one key draws some 180 pgfplots pictures, and each was 0.92 MB.
+
+One of them, as counted: token lists 290 kB, 7,300 operations 234 kB, 7,800 meanings 125 kB, the box and
+the rest 270 kB. But they are nearly the same picture. Between two passes over one plot 12 of 8,051
+operations differ; of the operations of 33 plots in pieces of 64, 7 % are distinct.
+
+So the entries share what is equal (src/boxpool.rs):
+
+- an entry's operations and its meanings are lists of pieces of 64 (`Pieces`), and its box is one
+  value; a pool holds each distinct one once;
+- the token lists and the macro bodies are in such a pool already (§19.20);
+- the budget counts what the pools hold, once, and an entry's own part. Until now it counted a token
+  list in every entry that holds it. An operation and a meaning count what they take (40 and 32 bytes,
+  not 32 and 16);
+- a replay takes the list of pieces, not the operations. Where counters moved, it sets the new values in
+  its own copy.
+
+The lists of the logs only verification keeps have their own pool, so that verification keeps the
+entries a run without it keeps. `MAX_SPAN_BYTES` still limits an entry by its size with nothing shared.
+
+Tests: `equal_pieces_are_held_and_counted_once` (src/boxpool.rs), `the_stores_lists_are_held_once`
+(src/boxmemo.rs).
+
+## 29. Stretched fonts are not part of a key (2026-12-27)
+
+With font expansion (microtype), pdfTeX makes a copy of a font the first time a line needs it stretched or
+shrunk by some ratio. Each such copy changed the fonts' version (K5) and `font_ptr`, which every key held.
+So a letter typed in one paragraph, whose lines now stretch otherwise, changed the key of every picture
+after it: in the plots paper 2406.11852v2 four settled keys of six put back none of some 180 pictures.
+
+A picture that breaks no line does not see those copies. So the version has two forms:
+
+- the **whole version** (`bm_font_version`), as before;
+- its **main version** (`main_version`): the same without the changes that make a stretched font
+  (`flashtex_bm_font_stretched`) or link it to its font (`flashtex_bm_font_set` with -4).
+
+Every key holds the main version. An entry holds the whole version and `font_ptr` too
+(`Entry::stretched`) when its recording
+
+- took a stretched font for a line, made then or found (`expand_font`'s hook, `flashtex_bm_stretch`);
+- copied a box with a character in one, or has one in its output (`Frag::has_font`). A box is keyed by
+  its contents, which name a font by its number, and only the whole version says which stretched font
+  has that number;
+- replayed an entry that holds them.
+
+Two states with one main version agree on whether a number is a stretched font's: a font made at a number
+whose first font was of the other sort changes the main version too. A font's limits, step and `autoexpand`
+decide how a paragraph breaks even where no line stretches, so `\pdffontexpand` names them in the main
+version (`flashtex_bm_font_limits`).
+
+Test: `a_font_stretched_elsewhere_does_not_miss` (tests/boxmemo.rs).

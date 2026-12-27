@@ -498,19 +498,6 @@ impl TailBytes {
     }
 }
 
-/// Put back the state of `path` an absent tail stands for (`TailBytes::Absent`):
-/// no file, as one of the old run's commands left it.
-fn put_back_absent(path: &str) -> Result<(), String> {
-    match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("{path}: {e}")),
-    }
-    system::file_trace(|| format!("absent {path}"));
-    system::mark_removed_by_command(path);
-    Ok(())
-}
-
 impl Drop for TailBytes {
     fn drop(&mut self) {
         match self {
@@ -1477,12 +1464,18 @@ impl Globals {
 
     /// The host record of checkpoint `id`.
     pub fn record_of(&mut self, id: CheckpointId) -> Result<ExtRecord, String> {
+        self.record(id).cloned()
+    }
+
+    /// [`Self::record_of`], borrowed: a search looks at about ten of them at
+    /// every keystroke, and a copy is most of what each look costs.
+    pub fn record(&mut self, id: CheckpointId) -> Result<&ExtRecord, String> {
         self.layer()
             .records
             .iter()
             .rev()
             .find(|(i, _)| *i == id)
-            .map(|(_, r)| r.clone())
+            .map(|(_, r)| r)
             .ok_or_else(|| format!("checkpoint {id} has no host record"))
     }
 
@@ -1945,7 +1938,7 @@ impl Globals {
         for t in &tails {
             use std::io::{Seek, Write};
             if matches!(t.bytes, TailBytes::Absent) {
-                put_back_absent(&t.path)?;
+                system::put_back_absent(&t.path)?;
                 continue;
             }
             // The first `base` bytes are on disk unless the abandoned run
@@ -2431,7 +2424,7 @@ impl Globals {
                 // (the old run opened it after `id` and one of its commands
                 // removed it: no file, as it left it)
                 if reopened.contains(&k) {
-                    put_back_absent(&t.path)?;
+                    system::put_back_absent(&t.path)?;
                 }
                 continue;
             }

@@ -6649,6 +6649,51 @@ fn a_file_written_and_read_back_converges_after_a_stopped_run() {
     }
 }
 
+/// A paper that writes its plots' data in its middle, `filecontents` with
+/// `overwrite`, and reads it back. LaTeX looks for the file before writing
+/// it, and the old run found there what the run before had written: counted
+/// a read of a file the runs write, it ended the old pages kept by every
+/// edit before it, and all pages from there on were typeset again
+/// (arXiv 2402.16428: its last 13 pages, plots, 4.5 s before a key typed
+/// after them showed). Changed data is still read as changed.
+#[test]
+fn a_file_the_body_writes_again_the_same_ends_no_kept_pages() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("filecontents-again");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str, data: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\n{}{}             \\begin{{filecontents}}[overwrite]{{\\jobname-data.tex}}\nData {data}.\n             \\end{{filecontents}}\n\\input{{\\jobname-data.tex}}\n\n{}\\end{{document}}\n",
+            paras(0, 20, word),
+            paras(20, 200, "alpha"),
+            paras(200, 260, "alpha"),
+        )
+    };
+    let mut h = Host::start(&e, &dir);
+    settle(&e, &mut h, &dir, &doc("alpha", "one"));
+    for (word, data, same) in [
+        ("alhpa", "one", true),
+        ("alpha", "one", true),
+        // (the file holds other data than the old run found)
+        ("alpha", "two", false),
+        ("alhpa", "two", false),
+        ("alpha", "two", true),
+        ("alhpa", "one", false),
+    ] {
+        let what = format!("{word}, data {data}");
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word, data))], &what);
+        if same {
+            let conv = field(&r, "converged_at").parse::<usize>();
+            assert!(conv.is_ok_and(|n| n <= 3), "{what}: {r}");
+            assert_eq!(field(&r, "rerun_from"), "null", "{what}: {r}");
+        }
+    }
+}
+
 /// *Infinite Descent* ×2's hints (`hints_doc`, the book twice): the first
 /// copy writes `\jobname.hnt` through its body, closes it and reads it at
 /// its end; the second copy writes to the closed stream (the log) and reads
