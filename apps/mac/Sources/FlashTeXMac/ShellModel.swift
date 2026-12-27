@@ -1333,7 +1333,7 @@ final class ShellModel {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.message = "Choose a runtime v1 capture_proposal JSON file"
-        if panel.runModal() == .OK, let url = panel.url { loadProposal(from: url) }
+        Task { if let url = await panel.choose(for: self) { loadProposal(from: url) } }
     }
 
     func loadProposal(from url: URL) {
