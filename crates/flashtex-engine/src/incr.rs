@@ -206,6 +206,10 @@ pub struct Options {
     /// keeps (`Obs::take_held_segment`; FLASHTEX_SEGMENT_HOLD=0 takes them
     /// all).
     pub segment_hold: bool,
+    /// A key typed at a place being prepared waits for that always, or never
+    /// (FLASHTEX_ATTEND_WAITS=1 or 0, for tests), not where it gains by it
+    /// (`Session::attend_for`).
+    pub attend_waits: Option<bool>,
     /// Test convergence after each page of an incremental run.
     pub converge: bool,
     /// Print what differs at each convergence test to stderr.
@@ -248,6 +252,7 @@ impl Default for Options {
                 Err(_) => Some(DEFAULT_PREAMBLE_LINE_S),
             },
             segment_hold: std::env::var("FLASHTEX_SEGMENT_HOLD").map_or(true, |v| v != "0"),
+            attend_waits: (std::env::var("FLASHTEX_ATTEND_WAITS").ok()).map(|v| v != "0"),
             converge: true,
             debug: std::env::var_os("FLASHTEX_INCR_DEBUG").is_some(),
             relabel: std::env::var_os("FLASHTEX_NO_RELABEL").is_none(),
@@ -938,7 +943,7 @@ pub type KeptPages = Box<dyn FnMut(usize, [u64; 2], &mut Globals) -> bool>;
 /// A heartbeat: (pass, pages the run shipped, the engine's state to read
 /// the file it is in from), at every page and segment checkpoint (the
 /// host's `progress-v1`, spec §6.8). It never stops a run and only reads.
-pub type Progress = std::rc::Rc<dyn Fn(usize, usize, &Globals)>;
+pub type Progress = std::rc::Rc<dyn Fn(usize, usize, &mut Globals)>;
 
 /// A convergence test stopped by newer work (`Obs::test`).
 const PREEMPTED: &str = "preempted during the test";
@@ -985,30 +990,7 @@ impl Obs {
     /// keystroke, MEM-FOOTPRINT). A level reading an edited file at or
     /// before the edit's first byte says so.
     fn before_the_edit(&self, g: &mut Globals) -> bool {
-        let mut before = false;
-        for j in 1..=g.in_open.max(0) {
-            let Some(path) = crate::lineshift::level_file(g, j).map(str::to_string) else {
-                continue;
-            };
-            let Some(at) = self
-                .edits
-                .iter()
-                .filter(|e| e.path == path)
-                .map(|e| e.prefix)
-                .min()
-            else {
-                continue;
-            };
-            match g
-                .input_file
-                .get_mut(j as usize - 1)
-                .and_then(|f| f.read_offset())
-            {
-                Some(off) if off <= at => before = true,
-                _ => return false,
-            }
-        }
-        before
+        reads_before(g, &self.edits)
     }
 
     /// Retention in the middle of a run (a long run would otherwise hold
@@ -5268,6 +5250,30 @@ fn position_only(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
     }
 }
 
+/// The run reads a file of `edits`, and at or before the first byte of each
+/// in the files it reads ([`Obs::before_the_edit`]).
+fn reads_before(g: &mut Globals, edits: &[Edit]) -> bool {
+    let mut before = false;
+    for j in 1..=g.in_open.max(0) {
+        let Some(path) = crate::lineshift::level_file(g, j).map(str::to_string) else {
+            continue;
+        };
+        let its = edits.iter().filter(|e| e.path == path);
+        let Some(at) = its.map(|e| e.prefix).min() else {
+            continue;
+        };
+        match g
+            .input_file
+            .get_mut(j as usize - 1)
+            .and_then(|f| f.read_offset())
+        {
+            Some(off) if off <= at => before = true,
+            _ => return false,
+        }
+    }
+    before
+}
+
 impl Observer for Obs {
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
         self
@@ -6084,6 +6090,12 @@ pub struct Session {
     /// restart point it need not prepare again.
     attend_to: Option<usize>,
     attended: Option<CheckpointId>,
+    /// Whether newer work waits, while one of its runs goes on.
+    attend_newer: Option<std::rc::Rc<dyn Fn() -> bool>>,
+    /// One of its runs went past the pages it was for (`Session::attend_for`).
+    attend_ran_on: bool,
+    /// Its last run read the caret's line on the last page it was for.
+    attend_read_last: bool,
     /// The pages before the first one an abandoned run shipped, while
     /// `reemit_pages` is set: a READ-REVALIDATE jump to there or earlier
     /// ships them all again, one past it would leave some.
@@ -6350,6 +6362,9 @@ impl Session {
             reemit_pages: 0,
             attend_to: None,
             attended: None,
+            attend_newer: None,
+            attend_ran_on: false,
+            attend_read_last: false,
             reemit_after: 0,
             reemit_waits: (0, 0),
             anchor_saved: None,
@@ -13578,7 +13593,7 @@ impl Session {
         let budget = self.opts.budget.saturating_sub(crate::fmtimage::bytes());
         let (dense, far) = (self.opts.dense, self.opts.far);
         // (`attend`: newer work comes first; the compile it is does this)
-        let newer = self.attend_to.and(self.preempt.clone());
+        let newer = self.attend_newer.clone();
         let Some(g) = self.g.as_mut() else { return };
         // (`crate::midline`: the checkpoints a refill left holding the old line)
         let stale = std::mem::take(&mut self.stale_midline);
@@ -13608,7 +13623,7 @@ impl Session {
             &keep,
             &pages,
             &self.ck_pages,
-            &mut || newer.as_ref().is_some_and(|p| p(1, 0)),
+            &mut || newer.as_ref().is_some_and(|p| p()),
         );
         let ids: std::collections::HashSet<CheckpointId> = g.checkpoints().into_iter().collect();
         self.ck_pages.retain(|k, _| ids.contains(k));
