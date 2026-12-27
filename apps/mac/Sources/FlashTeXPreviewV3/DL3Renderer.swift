@@ -173,16 +173,17 @@ public final class DL3RenderFont: @unchecked Sendable {
                 for code in 0 ..< 256 { glyphs[code] = unicodeGlyph(code) }
             }
         }
-        return .success(DL3RenderFont(key: font.keyHex, cgFont: cg, glyphs: glyphs, fontTransform: (inProgram ? .identity : fontTransform(font, cg)).concatenating(pdfTextUnit)))
+        return .success(DL3RenderFont(key: font.keyHex, cgFont: cg, glyphs: glyphs, fontTransform: inProgram ? .identity : fontTransform(font, cg)))
     }
 
-    /// The text unit Core Graphics draws a PDF's glyphs in: 1000 times
-    /// single precision's 0.001, not quite 1. It shows at a font size of a
-    /// whole number of pixels, up to 18: there it draws an outline of its
-    /// own for that size, but not for a PDF's text, whose size is never
-    /// whole. Drawn at exactly 9 bp and 2x, every letter's edges differed
-    /// from the PDF's (Type 1, TrueType and OpenType, pdfTeX's PDFs and
-    /// xdvipdfmx's); in this unit none do, at any size from 5 to 17.5 bp.
+    /// Not quite 1, for a `glyph_ids` font. At a size of a whole number of
+    /// pixels, up to 18, Core Graphics adjusts a font's outlines by the
+    /// letters it finds in it. The PDF's font is CID-keyed, so it finds none
+    /// there; here the font is the whole file, and every letter's edges
+    /// differed (9 bp at 2x). A size a hair off whole is not adjusted.
+    /// Not for a font with an encoding: the PDF's subset has its letters'
+    /// names and is adjusted too, as the whole font is where the text uses
+    /// the alphabet (a subset of a few letters can still differ).
     static let pdfTextUnit = CGAffineTransform(scaleX: Double(Float(0.001)) * 1000, y: Double(Float(0.001)) * 1000)
 
     /// Glyph space → text space beyond the program's own 1/unitsPerEm.

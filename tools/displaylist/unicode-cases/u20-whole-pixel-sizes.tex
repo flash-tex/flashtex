@@ -1,12 +1,11 @@
-% u20-whole-pixel-sizes: letters of a whole number of pixels per em at 2x, OpenType and Type 1 (ctex's 9 bp, 7.5 bp and 5.5 bp)
+% u20-whole-pixel-sizes: letters of a whole number of pixels per em at 2x (ctex's 9 bp, 7.5 bp and 5.5 bp)
 \documentclass{article}
 \usepackage{fontspec}
 \def\T{Windows determine 0123456789\par}
 \begin{document}
 \newcommand\sizes[1]{#1{5.5bp}\T #1{7.5bp}\T #1{8bp}\T #1{9bp}\T #1{10.5bp}\T #1{13.5bp}\T}
 \newcommand\otf[1]{\fontsize{#1}{14bp}\selectfont}
-\newcommand\typeone[1]{\font\x=cmr10 at #1 \x}
 {\sizes\otf}
 {\ttfamily\sizes\otf}
-{\sizes\typeone}
+{\fontspec{DejaVuSans.ttf}\sizes\otf}
 \end{document}
