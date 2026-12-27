@@ -44,6 +44,14 @@ pub mod interp;
 mod pdfdict;
 pub mod reads;
 
+/// The bytes of shading `/<name>` of `resources` (the inside of a resources
+/// dictionary) when the display list carries it (spec §4.8): axial or
+/// radial, in a Device space, with functions it reads, nothing indirect.
+/// The Unicode engine's writer asks the same for `sh` as this one does.
+pub fn carried_shading(resources: &[u8], name: &[u8]) -> Option<Vec<u8>> {
+    pdfdict::shading(resources, name)
+}
+
 use crate::generated::Globals;
 use crate::resolver::Format;
 use crate::system::StatSig;
@@ -181,9 +189,36 @@ struct FontMemo {
     /// The SHA-256 of the program read from that file (`compile_scope`
     /// tells a changed program from a signature that only moved).
     sha: [u8; 32],
+    /// The encoding file the entry names, as `read_enc` found it.
+    enc: Option<(String, KeyFile)>,
     /// The compile the key holds in (`State::compile`).
     compile: u64,
 }
+
+/// A file a font's key was made from beside its program (lane
+/// INCR-AUDIT-3): what its lookup found, and the SHA-256 of what that file
+/// held (of nothing, where it found none or could not read it). No journal
+/// lists these files (an encoding, a PK font: pdfTeX reads them only as
+/// the PDF ends), so `compile_scope` looks them up again.
+#[derive(Clone, PartialEq)]
+struct KeyFile {
+    found: Option<String>,
+    sha: [u8; 32],
+}
+
+impl KeyFile {
+    /// `found`, with the SHA-256 of what it holds now.
+    fn of(found: Option<String>) -> KeyFile {
+        let sha = found
+            .as_deref()
+            .and_then(read_program)
+            .map_or_else(|| sha256(&[]), |(_, sha, _)| sha);
+        KeyFile { found, sha }
+    }
+}
+
+/// An encoding's glyph names, by code.
+type GlyphNames = Arc<Vec<Vec<u8>>>;
 
 struct State {
     // Names: they outlive restores and compiles.
@@ -208,7 +243,8 @@ struct State {
     fonts: HashMap<[u8; 32], FontRes>,
     images: HashMap<[u8; 32], Json>,
     programs: HashMap<String, Program>,
-    encodings: HashMap<String, Option<Arc<Vec<Vec<u8>>>>>,
+    /// Encoding files' glyph names, by the file's SHA-256.
+    encodings: HashMap<[u8; 32], Option<GlyphNames>>,
     /// Type 1 programs' built-in encodings, by the program's SHA-256.
     builtin_encodings: HashMap<[u8; 32], Arc<Vec<Vec<u8>>>>,
     // Engine state as the writer saw it: dropped at every restore.
@@ -225,6 +261,11 @@ struct State {
     /// restores, and hold in a compile only where `compile_scope` vouched
     /// for what they were made from, or the compile made them.
     font_memo: HashMap<Vec<u8>, FontMemo>,
+    /// The PK file each Type 3 font's key was made from, by font name and
+    /// resolution (lane INCR-AUDIT-3): `compile_scope` looks them up again.
+    type3_files: HashMap<(Vec<u8>, u32), KeyFile>,
+    /// The encoding files Type 3 fonts' keys were made from, by name.
+    type3_encs: HashMap<String, KeyFile>,
     /// The compile now (`compile_scope`): every compile, its end, and every
     /// new job counts one.
     compile: u64,
@@ -314,6 +355,8 @@ impl State {
             images: HashMap::new(),
             programs: HashMap::new(),
             encodings: HashMap::new(),
+            type3_files: HashMap::new(),
+            type3_encs: HashMap::new(),
             builtin_encodings: HashMap::new(),
             font_keys: HashMap::new(),
             image_keys: HashMap::new(),
@@ -1828,7 +1871,8 @@ const FONT_MEMO_MAX: usize = 4096;
 /// Work between compiles makes its keys again.
 ///
 /// A font whose lookup finds another file now, or whose file holds another
-/// program, has another key, also on the pages shipped before where the
+/// program (or the encoding file its map entry names, or the PK file of a
+/// Type 3 font: `KeyFile`), has another key, also on the pages shipped before where the
 /// compile restarts, which it does not ship again (lane INCR-AUDIT-3: no
 /// journal lists the font files, which pdfTeX reads only as the PDF ends):
 /// [`CompileScope::font_changed`] says so, and the compile runs from the
@@ -1838,28 +1882,68 @@ pub fn compile_scope() -> CompileScope {
     if !enabled() {
         return none;
     }
-    let Some(mut memo) = with(|st| {
+    let Some((mut memo, mut type3, mut type3_encs)) = with(|st| {
         st.compile += 1;
-        std::mem::take(&mut st.font_memo)
+        (
+            std::mem::take(&mut st.font_memo),
+            std::mem::take(&mut st.type3_files),
+            std::mem::take(&mut st.type3_encs),
+        )
     }) else {
         return none;
     };
     if memo.len() > FONT_MEMO_MAX {
         memo.clear();
     }
+    if type3.len() > FONT_MEMO_MAX {
+        type3.clear();
+    }
+    if type3_encs.len() > FONT_MEMO_MAX {
+        type3_encs.clear();
+    }
     let mut verify = crate::lookupproof::Verifier::new();
     let mut changed = None;
+    // (an encoding or a PK file found anew, or holding other bytes)
+    type3.retain(|(name, dpi), k| {
+        let same = KeyFile::of(find_type3(name, *dpi)) == *k;
+        if !same {
+            changed.get_or_insert_with(|| {
+                format!("{}: the PK font changed", String::from_utf8_lossy(name))
+            });
+        }
+        same
+    });
+    // (an encoding many fonts name is looked at once, and its lookup, like
+    // a font program's below, made again only where the directories it
+    // depends on changed: every keystroke comes through here)
+    let mut encs: HashMap<String, KeyFile> = HashMap::new();
+    let mut enc_same = |verify: &mut crate::lookupproof::Verifier, name: &str, was: &KeyFile| {
+        if let Some(k) = encs.get(name) {
+            return k == was;
+        }
+        let k = KeyFile::of(verify.lookup_again_deps(&lookup_of(name, Format::Enc)).0);
+        let same = k == *was;
+        encs.insert(name.to_string(), k);
+        same
+    };
+    type3_encs.retain(|name, k| {
+        let same = enc_same(&mut verify, name, k);
+        if !same {
+            changed.get_or_insert_with(|| format!("{name}: the encoding file changed"));
+        }
+        same
+    });
     memo.retain(|_, m| {
+        if let Some((name, k)) = &m.enc {
+            if !enc_same(&mut verify, name, k) {
+                changed.get_or_insert_with(|| format!("{name}: the encoding file changed"));
+                return false;
+            }
+        }
         let Some((name, format, found, sig)) = &m.file else {
             return true;
         };
-        let l = crate::system::Lookup {
-            name: name.clone(),
-            format: *format,
-            must_exist: None,
-            found: None,
-        };
-        if verify.lookup_again_deps(&l).0 != *found {
+        if verify.lookup_again_deps(&lookup_of(name, *format)).0 != *found {
             changed.get_or_insert_with(|| format!("{name}: another font file is found"));
             return false;
         }
@@ -1891,6 +1975,8 @@ pub fn compile_scope() -> CompileScope {
             m.compile = st.compile;
         }
         st.font_memo = memo;
+        st.type3_files = type3;
+        st.type3_encs = type3_encs;
     });
     CompileScope { changed }
 }
@@ -3478,11 +3564,11 @@ impl interp::Env for WidthEnv<'_> {
         if f <= 0 || f > g.font_ptr {
             return true;
         }
-        if g.pdf_char_marked(f, code as i32) {
+        if g.ask_used_char(f, code as i32) {
             return true;
         }
         (1..=g.font_ptr)
-            .any(|k| g.pdf_font_num[k as usize] == -f && g.pdf_char_marked(k, code as i32))
+            .any(|k| g.pdf_font_num[k as usize] == -f && g.ask_used_char(k, code as i32))
     }
     fn image_is_pdf_page(&mut self, image: u32) -> bool {
         // By the IMAGE the display list names it with (`dl_image_info`).
@@ -4016,6 +4102,7 @@ impl Globals {
             }
         }
         let mut file_dep = None;
+        let mut enc_dep = None;
         let tex_name = if fi <= self.font_ptr {
             self.str_bytes(self.font_name[fi as usize])
         } else {
@@ -4065,12 +4152,20 @@ impl Globals {
                 subfont = Some((c.clone(), fm.pid, fm.eid));
             }
             if let Some(enc) = &fm.encname {
-                names = read_enc(&String::from_utf8_lossy(enc));
+                let name = String::from_utf8_lossy(enc).into_owned();
+                let (n, k) = read_enc(&name);
+                names = n;
+                enc_dep = Some((name, k));
             }
         } else if kind != FontKind::Mapped {
             format = "type3";
             if let Some(enc) = fm.as_ref().and_then(|fm| fm.encname.clone()) {
-                names = read_enc(&String::from_utf8_lossy(&enc));
+                let name = String::from_utf8_lossy(&enc).into_owned();
+                let (n, k) = read_enc(&name);
+                names = n;
+                // (Type 3 fonts' keys are made again after every restore:
+                // the pages before the compile's restart hold the old one)
+                with(|st| st.type3_encs.insert(name, k));
             }
             if kind == FontKind::Pgc {
                 problem = Some("Type 3 font from a .pgc file".to_string());
@@ -4208,6 +4303,7 @@ impl Globals {
                         key,
                         file: file_dep,
                         sha: program_sha,
+                        enc: enc_dep,
                         compile,
                     },
                 );
@@ -4253,20 +4349,14 @@ impl Globals {
         let matrix = format!("{s} 0 0 {s} 0 0");
         let dpi = self.pk_dpi(f);
         let name = self.c_string(self.font_name[f as usize]);
-        let program = crate::system::find_pk_quietly(&String::from_utf8_lossy(&name), dpi)
-            .filter(|g| {
-                g.name == name
-                    && crate::pdftex::writet3::bitmap_tolerance(
-                        g.dpi as f32 as f64,
-                        dpi as f32 as f64,
-                    )
-            })
-            .and_then(|g| {
-                let path = g.path.to_string_lossy().into_owned();
-                let (data, _, _) = read_program(&path)?;
-                crate::pdftex::writet3::type3_bitmap_program(data.as_ref().clone())
-                    .map(|p| (path, p))
-            });
+        let found = find_type3(&name, dpi);
+        // (the PK file, looked up again by every compile: `compile_scope`)
+        let k = KeyFile::of(found.clone());
+        with(|st| st.type3_files.insert((name.clone(), dpi), k));
+        let program = found.and_then(|path| {
+            let (data, _, _) = read_program(&path)?;
+            crate::pdftex::writet3::type3_bitmap_program(data.as_ref().clone()).map(|p| (path, p))
+        });
         Type3 {
             matrix,
             dpi,
@@ -4579,16 +4669,32 @@ fn last_rotate(b: &[u8]) -> Option<i64> {
         .next_back()
 }
 
+/// The PK file `dl_type3` draws font `name` at `dpi` from: one kpathsea
+/// finds (making none) for that name, within pdfTeX's tolerance of `dpi`.
+fn find_type3(name: &[u8], dpi: u32) -> Option<String> {
+    crate::system::find_pk_quietly(&String::from_utf8_lossy(name), dpi)
+        .filter(|g| {
+            g.name == name
+                && crate::pdftex::writet3::bitmap_tolerance(g.dpi as f32 as f64, dpi as f32 as f64)
+        })
+        .map(|g| g.path.to_string_lossy().into_owned())
+}
+
 /// A file the resolver finds, without it counting as a read of the run:
 /// the writer's lookups are not the engine's (its read journal, which the
 /// incremental system compares across runs, must not see them).
 fn find_quietly(name: &str, format: Format) -> Option<String> {
-    crate::system::lookup_again(&crate::system::Lookup {
+    crate::system::lookup_again(&lookup_of(name, format))
+}
+
+/// The lookup of `name` as the writer makes it, its answer not known.
+fn lookup_of(name: &str, format: Format) -> crate::system::Lookup {
+    crate::system::Lookup {
         name: name.to_string(),
         format,
         must_exist: None,
         found: None,
-    })
+    }
 }
 
 /// A font program, its SHA-256 and the file's signature taken before it
@@ -4673,16 +4779,24 @@ fn cleartext(program: &[u8]) -> &[u8] {
 
 /// The glyph names of an encoding file (`/Name [ /a /b ... ] def`), read as
 /// writet1.c's `load_enc_file` reads them (without its log output).
-fn read_enc(name: &str) -> Option<Arc<Vec<Vec<u8>>>> {
-    if let Some(hit) = with(|st| st.encodings.get(name).cloned()).flatten() {
-        return hit;
+fn read_enc(name: &str) -> (Option<Arc<Vec<Vec<u8>>>>, KeyFile) {
+    // (looked up each time, its bytes read once per change of the file:
+    // an encoding changed in a session is read again, `compile_scope`)
+    let found = find_quietly(name, Format::Enc);
+    let read = found.as_deref().and_then(read_program);
+    let k = KeyFile {
+        found,
+        sha: read.as_ref().map_or_else(|| sha256(&[]), |r| r.1),
+    };
+    let Some((data, sha, _)) = read else {
+        return (None, k);
+    };
+    if let Some(hit) = with(|st| st.encodings.get(&sha).cloned()).flatten() {
+        return (hit, k);
     }
-    let names = find_quietly(name, Format::Enc)
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|d| parse_enc(&d))
-        .map(Arc::new);
-    with(|st| st.encodings.insert(name.to_string(), names.clone()));
-    names
+    let names = parse_enc(&data).map(Arc::new);
+    with(|st| st.encodings.insert(sha, names.clone()));
+    (names, k)
 }
 
 /// `read_enc`'s parse of an encoding file's bytes.

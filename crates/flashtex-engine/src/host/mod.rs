@@ -764,7 +764,7 @@ impl Session {
                     // (#2309) a run that replayed calls and then ran out of
                     // main memory did not stop where pdfTeX does: again
                     // from the format, without replays (`crate::capacity`)
-                    if crate::capacity::take_rerun() {
+                    if crate::capacity::take_rerun(false) {
                         let mut r = self.cold()?;
                         r.mode = crate::capacity::rerun_mode().into();
                         r.total_s = t0.elapsed().as_secs_f64();
@@ -823,7 +823,7 @@ impl Session {
         let status = status?;
         // (#2309, as in `compile`: replays are off for the second run, so it
         // is not made a third time)
-        if crate::capacity::take_rerun() {
+        if crate::capacity::take_rerun(false) {
             drop(g);
             let mut r = self.cold()?;
             r.mode = crate::capacity::rerun_mode().into();
@@ -913,6 +913,24 @@ pub fn written_before(rec: &ExtRecord, reads: &system::ReadLog) -> Result<Writte
 /// (`incr::Session::take_s0`'s list of files not keyed whole).
 pub fn whole_after_arm(arm: Option<usize>, i: usize, f: &system::FileRead) -> bool {
     f.closed_at == Some(u64::MAX) && arm.is_some_and(|a| i >= a)
+}
+
+/// `Key::arm` of the reads `files`, from the one at `from` on
+/// ([`whole_after_arm`]).
+pub fn arm_reads(files: &[system::FileRead], from: usize, arm: Option<usize>) -> Vec<ArmRead> {
+    files
+        .iter()
+        .enumerate()
+        .skip(from)
+        .filter(|(i, f)| whole_after_arm(arm, *i, f))
+        .map(|(_, f)| {
+            let hash = match (&f.content, f.hash) {
+                (Some(c), [0, 0]) => crate::persist::hash128(c),
+                (_, h) => h,
+            };
+            (f.path.clone(), f.size, f.stamp, hash)
+        })
+        .collect()
 }
 
 pub fn make_key(
@@ -1129,19 +1147,7 @@ pub fn make_key_from(
             String::new()
         };
         let dirs = reads.dirs.clone();
-        let arm = reads.files[..nf.min(reads.files.len())]
-            .iter()
-            .enumerate()
-            .skip(from.0)
-            .filter(|(i, f)| whole_after_arm(arm, *i, f))
-            .map(|(_, f)| {
-                let hash = match (&f.content, f.hash) {
-                    (Some(c), [0, 0]) => crate::persist::hash128(c),
-                    (_, h) => h,
-                };
-                (f.path.clone(), f.size, f.stamp, hash)
-            })
-            .collect();
+        let arm = arm_reads(&reads.files[..nf.min(reads.files.len())], from.0, arm);
         let (config, config_files) = config_now();
         Ok(Key {
             arm,
@@ -1828,8 +1834,9 @@ pub fn read_s0_keeping(
 // took, `Key::day`; v14: the records hold the warning count,
 // `ExtRecord::warnings`; v15: the kept forms hold what they read,
 // `KeptForm::reads`; v16: the side table by place,
-// `displaylist::SidePlaces`)
-const MAGIC: &[u8] = b"flashtex S0 v16";
+// `displaylist::SidePlaces`; v17: the records hold the length of the
+// used-character journal, `ExtRecord::marks`)
+const MAGIC: &[u8] = b"flashtex S0 v17";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).

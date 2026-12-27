@@ -8,9 +8,11 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import docspec  # noqa: E402
 import t7  # noqa: E402
 
 FIXTURE = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata', 't7-summary-trim.json')))
@@ -304,6 +306,71 @@ class RealDocTests(unittest.TestCase):
         r = [r for r in t7.summarise([d]) if r['edit'].startswith('typing')][0]
         self.assertIn('not painted by their own compile', '; '.join(t7.verdict([r], None)))
 
+    def test_the_project_is_set_up_as_the_app_does(self):
+        with tempfile.TemporaryDirectory() as ib:
+            os.makedirs(f'{ib}/docs/infdesc-x2/book')
+            for f in ('main.tex', 'doc.json', 'book/open.tex', 'book/other.tex'):
+                with open(f'{ib}/docs/infdesc-x2/{f}', 'w') as h:
+                    h.write(f)
+            work = f'{ib}/infdesc-x2'
+            out = t7.out_dir(work)
+            self.assertFalse(out.startswith(work + '/'))  # beside the project, not in it
+            self.assertEqual(t7.out_dir(f'{ib}/book300'), f'{ib}/book300/out')  # (a generated document's, as before)
+            docspec.copy_as_app(ib, 'infdesc-x2', work, out, {'book/open.tex'})
+            self.assertEqual([os.path.islink(f'{work}/{f}') for f in ('main.tex', 'book/other.tex', 'book/open.tex')], [True, True, False])
+            self.assertFalse(os.path.lexists(f'{work}/doc.json'))
+            self.assertTrue(os.path.isdir(f'{out}/book'))  # (\include's .aux goes there)
+
+    def test_the_stop_row_runs_only_where_it_is_named(self):
+        stop = {n: a for n, a, _ in t7.real_phases('infdesc-x2') if 'typed-' in n}
+        self.assertEqual(list(stop), ['stop@typed-variables'] + [f'words@burst{v}@typed-functions' for v in ('', '-1', '+3')])  # (none of a site's usual rows, which would warm the place)
+        args = stop['stop@typed-variables']
+        self.assertEqual(args[args.index('--line') + 1], '537')  # the owner's
+        self.assertEqual(args[args.index('--stop-rejoined') + 1], t7.HOST_STDERR)
+
+    def words(self, past, reruns=None, gate='hosted'):
+        """words@burst@typed-functions' verdict: the edited page is 135 (0-based), key k's compile restarts there and
+        typesets past[k] pages after it."""
+        n = len(past)
+        dones = [dict(id=20 + k, restart_page=135, typeset_pages=1 + p, rerun_pages=(reruns or {}).get(k, p + 2),
+                      status='cancelled' if k < n - 1 else 'ok') for k, p in enumerate(past)]
+        ks = [dict(key=k, edited_page_ms=5.0, first_page_ms=5.0, done_ms=5.0, complete=True, by=20 + k) for k in range(n)]
+        d = dict(doc='infdesc-x2', pages=1152, rss_peak=1, real=dict(target_ms=20.0, oracle_pages=1152, gate=gate),
+                 phases={'words@burst@typed-functions': dict(keys=ks, dones=dones, summary=dict(edited_page=135), load=[1, 1])})
+        return t7.verdict(t7.summarise([d]), None)
+
+    def test_a_compile_that_goes_on_past_the_edited_page_while_a_key_waits_fails(self):
+        self.assertEqual(self.words([4, 0, 1, 0, 1, 3]), [])  # (the first is cold; the last has no key waiting)
+        self.assertIn('2 of 4 compiles went on over 1 page past the edited one ([3, 2])', self.words([3, 3, 0, 2, 0, 3])[0])
+        self.assertIn('typing here goes back', self.words([0, 0, 0, 0], reruns={3: 21})[0])
+        self.assertIn('tested nothing', self.words([3, 3])[0])
+
+    def stopped(self, reruns, rejoined=4, ms=5.0, gate='hosted'):
+        """stop@typed-variables' verdict and row: key k's compile re-typeset reruns[k] pages; the last `rejoined`
+        but one were stopped after they had rejoined the old run."""
+        n = len(reruns)
+        dones = [dict(id=20 + k, rerun_pages=r, status='cancelled' if k < n - 1 else 'ok',
+                      converged_at=451 if k >= n - 1 - rejoined else None) for k, r in enumerate(reruns)]
+        ks = [dict(key=k, edited_page_ms=ms, first_page_ms=ms, done_ms=ms, complete=True, by=20 + n - 1) for k in range(n)]
+        d = dict(doc='infdesc-x2', pages=1152, rss_peak=1, real=dict(target_ms=20.0, oracle_pages=1152, gate=gate),
+                 phases={'stop@typed-variables': dict(keys=ks, dones=dones, summary={}, load=[1, 1])})
+        rows = t7.summarise([d])
+        return t7.verdict(rows, None), rows[0]
+
+    def test_typing_that_goes_back_to_the_chapters_start_fails(self):
+        self.assertEqual(self.stopped([36, 7, 7, 7, 10, 7, 7, 3])[0], [])  # (the first may find the place cold)
+        for seen in ([4, 3, 3, 32, 31, 31, 31, 31], [7, 7, 7, 7, 33, 33, 33, 33]):  # what the two stuck builds did
+            self.assertIn('typing here goes back', self.stopped(seen)[0][0])
+
+    def test_one_runaway_compile_fails(self):  # main before #3192
+        self.assertIn('1 of 7 compiles after the first re-typeset over 10 pages ([732])', self.stopped([3, 1, 3, 732, 3, 3, 3, 3])[0][0])
+
+    def test_no_clock_is_gated(self):
+        self.assertEqual(self.stopped([3] * 8, ms=1400.0, gate='wall')[0], [])
+
+    def test_a_stop_row_that_stopped_nothing_after_it_rejoined_fails(self):
+        self.assertIn('tested nothing', self.stopped([7] * 8, rejoined=0)[0][0])
+
     def test_oracle_pages(self):
         rows = t7.summarise([self.real(5.0, pages=1140)])
         self.assertEqual(t7.verdict(rows, None), [])  # reported, not gated (a parity question)
@@ -362,6 +429,16 @@ class HostedGateTests(unittest.TestCase):
         d = self.doc(ms=5.0, rerun=2, instr_m=50, by_own=False)
         d['real']['gate'] = 'wall'  # (the wall profile still gates it)
         self.assertIn('not painted by their own compile', '; '.join(t7.verdict(t7.summarise([d]), None)))
+
+
+
+class NeedPdfTests(unittest.TestCase):
+    def test_a_first_compile_without_a_pdf_ends_the_document(self):
+        with tempfile.NamedTemporaryFile(suffix='.pdf') as f:
+            t7.need_pdf('book', dict(status='error', exit_code=1, pages=592, pdf=f.name))  # (errors, but a PDF)
+        for pdf in (None, '/nonexistent/main.pdf'):
+            with self.assertRaisesRegex(RuntimeError, 'book: the first compile left no PDF .*570 pages'):
+                t7.need_pdf('book', dict(status='fatal', exit_code=1, pages=570, pdf=pdf))
 
 
 if __name__ == '__main__':

@@ -32,6 +32,8 @@
 //! translation of Knuth's `tex.web` and so leaves out `pdftex/`.
 
 pub mod arena;
+#[cfg(not(feature = "tex82"))]
+pub mod auxread;
 #[cfg(all(feature = "bibtex", not(feature = "tex82")))]
 pub mod bibtex;
 #[cfg(not(feature = "tex82"))]
@@ -84,6 +86,8 @@ pub mod macroprof;
 pub mod makeglossaries;
 #[cfg(all(feature = "makeindex", not(feature = "tex82")))]
 pub mod makeindex;
+#[cfg(not(feature = "tex82"))]
+pub mod marks;
 #[cfg(not(feature = "tex82"))]
 pub mod midline;
 #[cfg(not(feature = "tex82"))]

@@ -46,7 +46,7 @@ use crate::displaylist::{self, Emitted, Peer, Sink};
 use crate::incr;
 use flashtex_display_list::json::{obj, s as js, Json};
 use flashtex_display_list::kind;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -224,8 +224,11 @@ struct Target {
     /// The compile's first pass is provisional (`incr::Session::
     /// set_on_provisional`, DESIGN.md §5.4): the pages it re-typesets are
     /// sent stale, from its first one on, until a later pass sends them
-    /// again (and at the end, if no later pass ran).
+    /// again (and at the end, if one is due and did not run).
     provisional: bool,
+    /// The first page an edit left to a later pass is on (`incr::
+    /// OnProvisional`): the pages from there on lack it, and are stale.
+    waits_from: Option<usize>,
 }
 
 impl Target {
@@ -282,6 +285,7 @@ impl Target {
         // compile took over a stopped provisional run's pages, `on_continue`)
         if self.provisional {
             cur = cur.min(self.first_index.map_or(0, |i| i as usize));
+            cur = cur.min(self.waits_from.unwrap_or(cur));
         }
         let complete = complete && !self.provisional;
         let mut current = vec![];
@@ -452,9 +456,11 @@ impl Live {
             .get(i)
             .and_then(|c| c.as_ref())
             .is_none_or(|c| c.e.hash != e.hash);
+        // (nor is one typeset again with no compile going on,
+        // `Engine::attend`: the client holds it as it is)
         let version = match &self.pages[i] {
             Some(c)
-                if delivered
+                if (delivered || self.target.is_none())
                     && c.e.hash == e.hash
                     && c.same_body(&e)
                     && c.e.fonts == e.fonts
@@ -794,6 +800,7 @@ fn save_pages(
     l: usize,
     s0_data: Option<[u64; 2]>,
     lean: bool,
+    waiting: &dyn Fn() -> bool,
 ) {
     let refuse = |why: &str| {
         eprintln!("flashtex-host: no kept pages: {why}");
@@ -905,7 +912,7 @@ fn save_pages(
         .into_owned();
     if lean {
         let t = Instant::now();
-        let r = work(&|| false);
+        let r = work(waiting);
         done(r, t.elapsed().as_secs_f64());
     } else {
         super::s0write::submit_work(&key, work, done);
@@ -959,6 +966,59 @@ struct DocTools {
     deferred: Option<(Arc<Conn>, Json, i64)>,
 }
 
+/// For the tests of an idle save cut off (`Engine::save_idle`):
+/// `FLASHTEX_SAVE_CUT=N:LOOK`, the process's `N`th idle save finds a request
+/// waiting from its `LOOK`th look on; `FLASHTEX_SAVE_SLOW=MS`, every
+/// 100th look takes `MS`.
+fn save_test() -> (Option<(usize, usize)>, std::time::Duration) {
+    let var = |n: &str| std::env::var(n).ok();
+    let cut = var("FLASHTEX_SAVE_CUT").and_then(|v| {
+        let (s, l) = v.split_once(':')?;
+        Some((s.parse().ok()?, l.parse().ok()?))
+    });
+    let slow = var("FLASHTEX_SAVE_SLOW").and_then(|v| v.parse().ok());
+    (cut, std::time::Duration::from_millis(slow.unwrap_or(0)))
+}
+
+/// The engine thread's requests, with a slot for one taken early: the idle
+/// save looks whether one waits (`waiting`), and `mpsc` has no peek.
+struct Inbox {
+    rx: mpsc::Receiver<Req>,
+    held: RefCell<Option<Req>>,
+}
+
+impl Inbox {
+    /// Whether a request waits; the next `recv` of any kind returns it.
+    fn waiting(&self) -> bool {
+        let mut held = self.held.borrow_mut();
+        if held.is_none() {
+            *held = self.rx.try_recv().ok();
+        }
+        held.is_some()
+    }
+
+    fn try_recv(&self) -> Result<Req, mpsc::TryRecvError> {
+        match self.held.take() {
+            Some(r) => Ok(r),
+            None => self.rx.try_recv(),
+        }
+    }
+
+    fn recv_timeout(&self, d: std::time::Duration) -> Result<Req, mpsc::RecvTimeoutError> {
+        match self.held.take() {
+            Some(r) => Ok(r),
+            None => self.rx.recv_timeout(d),
+        }
+    }
+
+    fn recv(&self) -> Result<Req, mpsc::RecvError> {
+        match self.held.take() {
+            Some(r) => Ok(r),
+            None => self.rx.recv(),
+        }
+    }
+}
+
 pub(crate) struct Engine {
     cfg: Arc<Config>,
     /// The performance mode in effect (`crate::profile`): the host's
@@ -970,11 +1030,15 @@ pub(crate) struct Engine {
     peers: HashMap<u64, PeerState>,
     live: Rc<RefCell<Live>>,
     gens: u64,
+    /// Idle saves begun (`save_idle`).
+    saves: usize,
     /// The files the host last wrote (`apply_changes`), with their stat
     /// signature then: the next edit splices into these bytes instead of
     /// reading the file again (a 1,000-page source is 4 MB) while the file
     /// is as the host left it.
     written: Written,
+    /// The last `ATTEND` still to act on (`Engine::attend`).
+    attention: Option<(Arc<Conn>, incr::Place, u64)>,
 }
 
 type Written = HashMap<PathBuf, (crate::system::StatSig, Arc<Vec<u8>>)>;
@@ -995,11 +1059,17 @@ impl Engine {
             peers: HashMap::new(),
             live,
             gens: 0,
+            saves: 0,
             written: HashMap::new(),
+            attention: None,
         }
     }
 
     pub fn run(mut self, rx: mpsc::Receiver<Req>) {
+        let rx = Inbox {
+            rx,
+            held: RefCell::new(None),
+        };
         // `--keep-warm`: after a compile, poll (a busy core) until then.
         let mut hot_until: Option<Instant> = None;
         // The heap's free pages go back to the system once the host has
@@ -1010,6 +1080,9 @@ impl Engine {
         // (S₀'s key signatures, checked again at each idle moment until they
         // are settled: `save_sigs`)
         let mut sigs_due = false;
+        // (the idle save, S₀ then S₁: due after the trim, and again at the
+        // next idle moment when a request cut it off)
+        let mut save_due = false;
         loop {
             let pause = self.cfg.keep_warm_pause;
             let trim_after = self
@@ -1047,36 +1120,21 @@ impl Engine {
                 // (merged: the profile's idle trim, and #1551's save of an
                 // S₀ a preamble restart took; a profile without the trim
                 // still saves that S₀ after the old 2 s idle wait)
-                _ if (trim_due || sigs_due) && idle_wait.is_some() => {
+                _ if (trim_due || save_due || sigs_due) && idle_wait.is_some() => {
                     match rx.recv_timeout(idle_wait.unwrap_or_default()) {
                         Ok(r) => r,
-                        Err(mpsc::RecvTimeoutError::Timeout) if !trim_due => {
-                            sigs_due = !self.save_sigs();
-                            continue;
-                        }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
-                            trim_due = false;
-                            if trim_after.is_some() {
-                                self.trim();
+                            if trim_due {
+                                save_due = true;
+                                trim_due = trim_after.is_some() && !self.trim(&|| rx.waiting());
+                                if trim_due {
+                                    continue;
+                                }
                             }
-                            // (S₀ a restart in the preamble took, now that
-                            // the keystrokes have stopped)
-                            if self
-                                .doc
-                                .as_ref()
-                                .is_some_and(|d| d.s0_when_idle && !d.session.is_paused())
-                            {
-                                self.save_s0();
+                            save_due = save_due && !self.save_idle(&|| rx.waiting());
+                            if !save_due {
+                                sigs_due = !self.save_sigs();
                             }
-                            // (S₁ at the last viewport, lane COLD-OPEN)
-                            if self
-                                .doc
-                                .as_ref()
-                                .is_some_and(|d| d.s1_when_idle && !d.session.is_paused())
-                            {
-                                self.save_s1();
-                            }
-                            sigs_due = !self.save_sigs();
                             continue;
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -1106,9 +1164,16 @@ impl Engine {
                         server::send_json(&conn.out, kind::PROFILE, &j);
                     }
                 }
+                Req::Attend { conn, place, n } => self.attention = Some((conn, place, n)),
                 Req::Compile { conn, req, t0 } => {
                     crate::sched::key_begun();
                     conn.queued.fetch_sub(1, Ordering::SeqCst);
+                    // (its offset was in the text before this compile's
+                    // edits, which say where the user is now; one with none
+                    // moves nobody)
+                    if has_edits(&req) {
+                        self.attention = None;
+                    }
                     let c = conn.clone();
                     self.compile(conn, req, t0, None);
                     crate::sched::set(crate::sched::Work::Fill);
@@ -1133,10 +1198,63 @@ impl Engine {
                     report,
                 } => self.tools_done(gen, conn, req, id, report),
             }
+            trim_due |= self.attend();
             if compiled && self.profile.keep_warm_ms > 0 {
                 hot_until = Some(
                     Instant::now() + std::time::Duration::from_millis(self.profile.keep_warm_ms),
                 );
+            }
+        }
+    }
+
+    /// Prepare the restart points where the client's user is
+    /// (`incr::Session::attend`), unless a compile waits or the document's
+    /// is not over: then after it. Whether it ran the engine.
+    fn attend(&mut self) -> bool {
+        let settled =
+            |d: &Doc| !d.tools.running && d.tools.deferred.is_none() && !d.session.is_paused();
+        let Some(doc) = self.doc.as_mut().filter(|d| settled(d)) else {
+            return false;
+        };
+        // (a waiting compile without edits keeps the place)
+        let free =
+            |(c, ..): &mut (Arc<Conn>, incr::Place, u64)| c.queued.load(Ordering::SeqCst) == 0;
+        let Some((conn, place, n)) = self.attention.take_if(free) else {
+            return false;
+        };
+        // (a client whose last compile was another document's)
+        let its = self
+            .peers
+            .get(&conn.id)
+            .is_some_and(|p| p.doc_gen == doc.gen);
+        if !its || !self.profile.prepare {
+            return false;
+        }
+        let _busy = crate::busy::enter(crate::busy::Part::Prepare);
+        let c = conn.clone();
+        let newer =
+            move || c.queued.load(Ordering::SeqCst) > 0 || c.attends.load(Ordering::SeqCst) != n;
+        let done = doc.session.attend(&place, Rc::new(newer.clone()));
+        match done {
+            Ok(a) => {
+                if self.cfg.opts.debug {
+                    eprintln!("[incr] attend {place:?}: {a:?}");
+                }
+                if !matches!(a, incr::Attended::Stopped) {
+                    doc.session.prepare_next(&mut || newer());
+                } else if conn.queued.load(Ordering::SeqCst) > 0 {
+                    // (again after the compile, if that has no edits)
+                    self.attention = Some((conn, place, n));
+                }
+                matches!(a, incr::Attended::Prepared { .. })
+            }
+            Err(e) => {
+                // The engine's state is unknown: the next compile opens the
+                // document afresh.
+                eprintln!("flashtex-host: attend: {e}");
+                self.doc = None;
+                self.live.borrow_mut().clear();
+                false
             }
         }
     }
@@ -1208,22 +1326,28 @@ impl Engine {
             d.session.apply_profile(&self.profile);
         }
         if shrinks && self.profile.trim_after_ms.is_some() {
-            self.trim();
+            self.trim(&|| false);
         }
     }
 
     /// The idle trim (`Profile::trim_after_ms`): the old run's cached
     /// chunks go (and, when lean, the restores' spare tail buffers), and
-    /// the heap's free pages go back to the system.
-    fn trim(&mut self) {
+    /// the heap's free pages go back to the system. It took 11-22 ms on
+    /// *Infinite Descent*: like the save it ends early, with `false`, once
+    /// a request is `waiting`, to be done again at the next idle moment.
+    fn trim(&mut self, waiting: &dyn Fn() -> bool) -> bool {
         if let Some(d) = self.doc.as_mut() {
-            if self.profile.lean {
-                d.session.trim_caches_deep();
+            let done = if self.profile.lean {
+                d.session.trim_caches_deep(waiting)
             } else {
-                d.session.trim_caches();
+                d.session.trim_caches(waiting)
+            };
+            if !done {
+                return false;
             }
         }
         give_back_free_memory();
+        true
     }
 
     fn s0_path(&self, job: &Job) -> Option<PathBuf> {
@@ -1393,7 +1517,10 @@ impl Engine {
         let incremental =
             conn.minor >= 1 && req.get("incremental").and_then(Json::as_bool) == Some(true);
         let s0_path = self.s0_path(&job);
-        if self.doc.as_ref().map(|d| &d.job) != Some(&job) {
+        // (a folder removed and made again under the same name is another
+        // one: the engine reads by relative names, and would go on looking
+        // in the one that is gone)
+        if self.doc.as_ref().map(|d| &d.job) != Some(&job) || !working_in(&job.root) {
             // (the project's stored files: never pruned while it is open,
             // and used now, `super::s0cache`)
             if let Some(p) = &s0_path {
@@ -1520,6 +1647,7 @@ impl Engine {
             missing: Default::default(),
             owed: Vec::new(),
             provisional: false,
+            waits_from: None,
         });
         let stop_at = req
             .int_field("viewport")
@@ -1564,12 +1692,8 @@ impl Engine {
             // Edits before the document has converged (DESIGN.md §5.4): a
             // user's compile may run a provisional first pass, whose pages
             // go out at once, marked stale.
-            let edited = ["edits", "buffers"].iter().any(|k| {
-                req.get(k)
-                    .and_then(Json::as_array)
-                    .is_some_and(|a| !a.is_empty())
-            });
-            doc.session.set_user_edit(cause.is_none() && edited);
+            doc.session
+                .set_user_edit(cause.is_none() && has_edits(&req));
             // (the last edit is where the user types)
             let last = req.get("edits").and_then(Json::as_array);
             doc.session
@@ -1579,9 +1703,10 @@ impl Engine {
                 }));
             let live = self.live.clone();
             doc.session
-                .set_on_provisional(Some(std::rc::Rc::new(move || {
+                .set_on_provisional(Some(std::rc::Rc::new(move |waits: Option<usize>| {
                     if let Some(t) = live.borrow_mut().target.as_mut() {
                         t.provisional = true;
+                        t.waits_from = waits.or(t.waits_from);
                     }
                 })));
             let live = self.live.clone();
@@ -1763,12 +1888,18 @@ impl Engine {
                         rep.pages = r2.pages;
                         rep.converged_at = r2.converged_at;
                         rep.dead_cells = r2.dead_cells;
+                        // (the comparison left for after the page: made now)
+                        if rep.revalidated_after {
+                            rep.revalidated = r2.revalidated;
+                        }
                         rep.rerun_pages = r2.rerun_pages;
                         rep.paused = r2.paused;
                         rep.preempted = r2.preempted;
                         // the rest's passes may have stopped for the tools
                         rep.passes = r2.passes;
                         rep.deferred = r2.deferred;
+                        // (and the first one's pages may stand after all)
+                        rep.provisional = r2.provisional;
                         rep.s1_fill_converged = r2.s1_fill_converged;
                         let n = rep.s1_ms.len();
                         rep.s1_ms.extend(r2.s1_ms.iter().skip(n).copied());
@@ -1810,9 +1941,10 @@ impl Engine {
                 live.pages.truncate(count);
                 live.catch_up(&mut t, count as u32);
                 // A provisional first pass's pages are replaced by the
-                // passes after it; with none (the tools are due first),
-                // they stay stale for the tools' follow-up compile.
-                if rep.passes > 1 {
+                // passes after it. With none after it they are current if
+                // none was due, and else stay stale (the tools are due
+                // first) for the tools' follow-up compile.
+                if rep.passes > 1 || !rep.provisional {
                     t.provisional = false;
                 }
                 let mut extra = vec![
@@ -1837,6 +1969,11 @@ impl Engine {
                     (
                         "revalidated".to_string(),
                         rep.revalidated.map(Json::Bool).unwrap_or(Json::Null),
+                    ),
+                    // ... compared after the run, the edited page sent before
+                    (
+                        "revalidated_after".to_string(),
+                        Json::Bool(rep.revalidated_after),
                     ),
                     // ... in the middle of the main file's line (`crate::midline`)
                     (
@@ -2313,7 +2450,7 @@ impl Engine {
         doc.sigs_when_idle = self.cfg.s0_cache.is_some() && !stopped;
         doc.sigs_tries = 8;
         if save {
-            self.save_s0();
+            self.save_s0(&|| false);
         }
         if cancelled {
             return;
@@ -2369,16 +2506,66 @@ impl Engine {
         }
     }
 
+    /// The idle save: S₀ a restart in the preamble took, now that the
+    /// keystrokes have stopped, then S₁ at the last viewport (lane
+    /// COLD-OPEN). It took 3-9 s on *Infinite Descent* on a busy Mac, and a
+    /// key typed after a pause waited for all of it: it ends within a few
+    /// milliseconds of `waiting` (a request came), with `false`, to go on
+    /// from what it wrote at the next idle moment.
+    fn save_idle(&mut self, waiting: &dyn Fn() -> bool) -> bool {
+        let due = |f: fn(&Doc) -> bool, d: &Option<Doc>| {
+            d.as_ref().is_some_and(|d| f(d) && !d.session.is_paused())
+        };
+        let (s0, s1) = (
+            due(|d| d.s0_when_idle, &self.doc),
+            due(|d| d.s1_when_idle, &self.doc),
+        );
+        if !s0 && !s1 {
+            return true;
+        }
+        self.saves += 1;
+        let (t, nth, (cut, slow)) = (Instant::now(), self.saves, save_test());
+        // (the looks, the last one's time, and the longest time between two)
+        let looks = Cell::new((0usize, t, std::time::Duration::ZERO));
+        let waiting = || {
+            let (n, last, longest) = looks.get();
+            if n % 100 == 0 {
+                std::thread::sleep(slow);
+            }
+            looks.set((n + 1, Instant::now(), longest.max(last.elapsed())));
+            waiting() || cut.is_some_and(|(s, l)| s == nth && n + 1 >= l)
+        };
+        let done = (!s0 || self.save_s0(&waiting)) && (!s1 || self.save_s1(&waiting));
+        let (n, last, longest) = looks.get();
+        server::say(&format!(
+            "flashtex-host: {}",
+            obj([
+                ("idle_save", js(if done { "done" } else { "gave way" })),
+                (
+                    "ms",
+                    Json::Num((t.elapsed().as_secs_f64() * 1e4).round() / 10.0)
+                ),
+                ("looks", Json::Int(n as i64)),
+                (
+                    "longest_ms",
+                    Json::Num((longest.max(last.elapsed()).as_secs_f64() * 1e4).round() / 10.0)
+                ),
+            ])
+        ));
+        done
+    }
+
     /// Persist the resident document's S₀ (`--s0-cache`), with one line
-    /// for a supervisor (and the measurements).
-    fn save_s0(&mut self) {
+    /// for a supervisor (and the measurements). `false`: it gave way to a
+    /// request, and is still due (`Doc::s0_when_idle`).
+    fn save_s0(&mut self, waiting: &dyn Fn() -> bool) -> bool {
         let path = self.doc.as_ref().and_then(|d| self.s0_path(&d.job));
         let Some(doc) = self.doc.as_mut() else {
-            return;
+            return true;
         };
         doc.s0_when_idle = false;
         let Some(p) = path else {
-            return;
+            return true;
         };
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
@@ -2400,7 +2587,7 @@ impl Engine {
             Ok(i) => i,
             Err(e) => {
                 eprintln!("flashtex-host: saving S0: {e}");
-                return;
+                return true;
             }
         };
         let shown = p.display().to_string();
@@ -2424,32 +2611,46 @@ impl Engine {
         if self.profile.lean {
             // (Low Memory: no second copy alive; written here, as before)
             let t = Instant::now();
-            let r = image.write(&p.to_string_lossy(), &|| false);
+            let r = image.write(&p.to_string_lossy(), waiting);
+            if r.is_err() && waiting() {
+                doc.s0_when_idle = true;
+                return false;
+            }
             done(r, t.elapsed().as_secs_f64());
         } else {
             super::s0write::submit(&p.to_string_lossy(), image, done);
         }
+        true
     }
 
     /// Persist S₁ at the resident document's last viewport (`--s0-cache`,
     /// lane COLD-OPEN; `incr::Session::prepare_s1`), after its S₀: on the
     /// writer thread, as S₀ is.
-    fn save_s1(&mut self) {
+    ///
+    /// `false`: it gave way to a request, and is still due
+    /// (`Doc::s1_when_idle`). The files are then what a host killed at that
+    /// moment leaves, each whole or absent (`s0write`): a ladder of fewer
+    /// rungs, the S₁ and the kept pages of the save before. A reopen checks
+    /// each against the disk and S₀'s file, and the kept pages against the
+    /// ladder it loaded, as it does after such a kill.
+    fn save_s1(&mut self, waiting: &dyn Fn() -> bool) -> bool {
         let path = self.doc.as_ref().and_then(|d| self.s0_path(&d.job));
         let lean = self.profile.lean;
         let Some(doc) = self.doc.as_mut() else {
-            return;
+            return true;
         };
-        doc.s1_when_idle = false;
         let (Some(p0), Some(v)) = (path, doc.viewport) else {
-            return;
+            doc.s1_when_idle = false;
+            return true;
         };
         let p1 = p0.with_extension("s1");
         // (S₁ is taken over the stored S₀: the one this process writes, first)
-        super::s0write::flush(
-            Some(&p0.to_string_lossy()),
-            std::time::Duration::from_secs(30),
-        );
+        // (the writer needs seconds on a busy Mac; nothing is changed yet)
+        let limit = std::time::Duration::from_secs(30);
+        super::s0write::flush_unless(Some(&p0.to_string_lossy()), limit, waiting);
+        if waiting() {
+            return false;
+        }
         // Lane REOPEN: the ladder, rungs every `n` pages and at the last
         // page checkpoint that can be one, each stored over the one before
         // (`s1::RUNG_MAGIC`), written before S₁ (whose message says both
@@ -2463,8 +2664,12 @@ impl Engine {
         let spacing = super::s1::ladder_spacing(total);
         if spacing.is_some() || !doc.ladder.is_empty() {
             // (the last save's rungs on disk before they are kept or removed)
-            super::s0write::flush(None, std::time::Duration::from_secs(30));
+            super::s0write::flush_unless(None, limit, waiting);
+            if waiting() {
+                return false;
+            }
         }
+        doc.s1_when_idle = false;
         // Lane REOPEN-2: what this save keeps of the last (the S₀ file it
         // was stored over is this one, the font map file it names is
         // there, and no run since reached its checkpoint).
@@ -2523,9 +2728,22 @@ impl Engine {
         // a failed write left, would put that one's chunks under ours. The
         // header in memory, which the rung over it was a delta of, made a
         // reopen refuse such a chain before; its hash does now.)
+        // What a save that gives way leaves for the next: the rungs so far
+        // hold (`touched` is this one's), S₁'s own mark only if no run
+        // reached it.
+        let give_way = |doc: &mut Doc, mut kept: Vec<Rung>| {
+            for r in &mut kept {
+                r.2 = Vec::new();
+            }
+            doc.ladder = kept;
+            doc.s1_last_s0 = s0_data;
+            doc.s1_last = doc.s1_last.take().filter(|l| l.page <= touched);
+            doc.s1_when_idle = true;
+            false
+        };
         let t_head = Instant::now();
         match kept.last().filter(|r| r.2.is_empty()).map(|r| {
-            super::s1::ladder_head(&p1, r.0).and_then(|h| {
+            super::s1::ladder_head(&p1, r.0, waiting).and_then(|h| {
                 if crate::persist::hash128(&h) == r.5 {
                     Ok(h)
                 } else {
@@ -2546,6 +2764,7 @@ impl Engine {
                 }
                 kept.last_mut().unwrap().2 = h;
             }
+            Some(Err(e)) if e == super::s1::GAVE_WAY => return give_way(doc, kept),
             Some(Err(e)) => {
                 if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
                     eprintln!("flashtex-host: the ladder is not kept: {e}");
@@ -2558,6 +2777,9 @@ impl Engine {
             maps_used.push(r.3);
         }
         super::s1::remove_ladder_after(&p1, kept.last().map_or(0, |r| r.0));
+        if waiting() {
+            return give_way(doc, kept);
+        }
         if let Some(n) = spacing {
             let from = kept.last().map_or(0, |r| r.0);
             let mut targets: Vec<usize> = (1..)
@@ -2581,6 +2803,10 @@ impl Engine {
             let mut base: Option<Rung> = kept.pop();
             let (mut written, mut bytes) = (0usize, 0usize);
             for t in targets {
+                if waiting() {
+                    kept.extend(base);
+                    return give_way(doc, kept);
+                }
                 // (the last one tried nearer the end, back from it by 2, 4,
                 // 8, ... pages: an external command late in the document
                 // refuses the checkpoints after it, and the reopen runs on
@@ -2599,8 +2825,11 @@ impl Engine {
                     let over = base
                         .as_ref()
                         .map(|(k, id, h, _, mine, _)| (*id, *k, h.as_slice(), *mine));
-                    match doc.session.prepare_rung(p, &p0.to_string_lossy(), over) {
-                        Ok((k, id, image, head, map)) => {
+                    match doc
+                        .session
+                        .prepare_rung(p, &p0.to_string_lossy(), over, waiting)
+                    {
+                        Ok((k, id, image, (head, hh), map)) => {
                             store_map(&map, &mut maps_used);
                             let at = super::s1::rung_path(&p1, k);
                             written += 1;
@@ -2621,7 +2850,11 @@ impl Engine {
                                 // queue: about 12 of 9-26 MB each on a
                                 // 1,140-page book)
                                 let t = Instant::now();
-                                let r = image.write(&at.to_string_lossy(), &|| false);
+                                let r = image.write(&at.to_string_lossy(), waiting);
+                                if r.is_err() && waiting() {
+                                    kept.extend(base);
+                                    return give_way(doc, kept);
+                                }
                                 done(r, t.elapsed().as_secs_f64());
                             } else {
                                 super::s0write::submit(&at.to_string_lossy(), image, done);
@@ -2632,10 +2865,13 @@ impl Engine {
                                 b.2 = Vec::new();
                                 kept.push(b);
                             }
-                            let hh = crate::persist::hash128(&head);
                             base = Some((k, id, head, map.hash, true, hh));
                             why = None;
                             break;
+                        }
+                        Err(e) if e == super::s1::GAVE_WAY => {
+                            kept.extend(base);
+                            return give_way(doc, kept);
                         }
                         Err(e) => {
                             why.get_or_insert(e);
@@ -2653,6 +2889,9 @@ impl Engine {
                 "flashtex-host: {{\"saved_ladder\":{},\"kept\":{stay},\"written\":{written},\"bytes\":{bytes}}}",
                 kept.len()
             ));
+            if waiting() {
+                return give_way(doc, kept);
+            }
             for r in &mut kept {
                 r.2 = Vec::new();
             }
@@ -2660,7 +2899,7 @@ impl Engine {
             // Lane REOPEN-2: the pages before the last rung, as the host
             // has them, for a reopen to send at once
             match doc.ladder.last().map(|r| r.0) {
-                Some(l) => save_pages(&self.live, &doc.session, &p1, l, s0_data, lean),
+                Some(l) => save_pages(&self.live, &doc.session, &p1, l, s0_data, lean, waiting),
                 None => super::pages::remove(&p1),
             }
         } else {
@@ -2701,14 +2940,19 @@ impl Engine {
                 } else {
                     super::s0write::then(Box::new(move |_, _| server::say(&said)));
                 }
-                return;
+                return true;
             }
         }
         let t = Instant::now();
         let r = match target {
-            Ok(_) => doc.session.prepare_s1(v, &p0.to_string_lossy()),
+            Ok(_) => doc.session.prepare_s1(v, &p0.to_string_lossy(), waiting),
             Err(e) => Err(e),
         };
+        if r.as_ref().is_err_and(|e| e == super::s1::GAVE_WAY) {
+            // (the rungs and the kept pages are saved: only S₁ is left)
+            doc.s1_when_idle = true;
+            return false;
+        }
         let engine_ms = (t.elapsed().as_secs_f64() * 1e4).round() / 10.0;
         let saved = doc.s1_saved.clone();
         *saved.lock().unwrap() = Some(r.as_ref().map(|x| x.0).map_err(|e| e.clone()));
@@ -2726,7 +2970,7 @@ impl Engine {
                     "flashtex-host: {}",
                     obj([("no_s1", js(e.as_str())), ("viewport", Json::Int(v as i64))])
                 ));
-                return;
+                return true;
             }
         };
         store_map(&map, &mut maps_used);
@@ -2761,11 +3005,17 @@ impl Engine {
         });
         if self.profile.lean {
             let t = Instant::now();
-            let r = image.write(&p1.to_string_lossy(), &|| false);
+            let r = image.write(&p1.to_string_lossy(), waiting);
+            if r.is_err() && waiting() {
+                doc.s1_last = None;
+                doc.s1_when_idle = true;
+                return false;
+            }
             done(r, t.elapsed().as_secs_f64());
         } else {
             super::s0write::submit(&p1.to_string_lossy(), image, done);
         }
+        true
     }
 
     /// After a compile's `DONE`: let the tools look at what it left
@@ -3041,6 +3291,15 @@ fn give_back_free_memory() {
             unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
         }
     }
+}
+
+/// Whether a `COMPILE` changes the text.
+fn has_edits(req: &Json) -> bool {
+    ["edits", "buffers"].iter().any(|k| {
+        req.get(k)
+            .and_then(Json::as_array)
+            .is_some_and(|a| !a.is_empty())
+    })
 }
 
 /// Write the `buffers` (whole files) and `edits` (byte splices) of a
@@ -3442,6 +3701,22 @@ fn read_signed(path: &str) -> Option<(Vec<u8>, Option<crate::system::StatSig>)> 
 /// 2026-10-06: about 2 M wrong lines on plain-120).
 fn under_root(p: &Path, root: &Path, real_root: Option<&Path>) -> bool {
     p.starts_with(root) || real_root.is_some_and(|r| p.starts_with(r))
+}
+
+/// Whether the working directory is still the folder that `root` names.
+/// (Elsewhere than on Unix a process's working directory cannot be removed.)
+fn working_in(root: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        id(Path::new(".")).is_some_and(|here| id(root) == Some(here))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        true
+    }
 }
 
 /// Record the user's files the display list names that the host has not

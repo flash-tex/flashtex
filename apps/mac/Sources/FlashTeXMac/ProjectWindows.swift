@@ -440,7 +440,8 @@ final class ProjectWindows {
     /// The windows to reopen, the most recently key last (so it ends up in
     /// front): those with a file. An untitled buffer has nothing to reopen;
     /// its unsaved text was offered for saving when the app quit. Kept at
-    /// each open and close too, so a crash still reopens what was open.
+    /// each open and close and as tabs change too (`tabsChanged`), so a
+    /// crash still reopens what was open.
     var restorable: [Restorable] {
         if let restorableAtQuit { return restorableAtQuit }
         return byRecency.reversed().compactMap { e in
@@ -455,9 +456,28 @@ final class ProjectWindows {
 
     static let restoreKey = "FlashTeX.windows.open"
 
+    /// Restores still opening their tabs: until they are in, the list the
+    /// last run left stays, as what is open now is only part of it.
+    @ObservationIgnored private var restoring = 0
+    @ObservationIgnored private var tabsSave: Timer?
+
+    /// A window's tabs opened, closed or switched: the list is written a
+    /// second later, once for them all. Typing changes no tab and never comes here.
+    func tabsChanged() {
+        guard defaults != nil, tabsSave == nil, !terminating else { return }
+        let timer = Timer(timeInterval: 1, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.tabsSave = nil
+                self?.saveRestorable()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        tabsSave = timer
+    }
+
     /// Writes `restorable` to `defaults`.
     func saveRestorable() {
-        guard let defaults, let data = try? JSONEncoder().encode(restorable) else { return }
+        guard restoring == 0, let defaults, let data = try? JSONEncoder().encode(restorable) else { return }
         defaults.set(data, forKey: Self.restoreKey)
     }
 
@@ -524,6 +544,7 @@ final class ProjectWindows {
     func restore(_ list: [Restorable], first: ShellModel) {
         var into: ShellModel? = first
         var restored: [ShellModel] = []
+        restoring += 1
         defer { stagger(restored) }
         for r in list {
             let url = URL(fileURLWithPath: r.path)
@@ -540,15 +561,20 @@ final class ProjectWindows {
             // (one that is gone is left out), then the one it showed.
             if r.members?.isEmpty == false || r.activePath != nil {
                 let members = r.members ?? [], active = r.activePath
-                Task { @MainActor [weak model] in
-                    for p in members { guard let model else { return }; _ = await model.project.openDocument(p) }
+                model.engineV3.tabRestoredFor = model.documentURL
+                restoring += 1
+                Task { @MainActor [weak self, weak model] in
+                    for p in members { guard let model else { break }; _ = await model.project.openDocument(p) }
                     if let model, let active, active != model.activePath, model.project.isOpen(active) { model.project.switchDocument(to: active) }
+                    self?.restoring -= 1
+                    self?.saveRestorable()
                 }
             }
             if let frame = r.frame.map(NSRectFromString), frame.width > 0, frame.height > 0, let e = entry(for: model) {
                 if let w = e.window { w.setFrame(frame, display: true) } else { e.pendingFrame = frame }
             }
         }
+        restoring -= 1
         saveRestorable()
     }
 }
@@ -599,6 +625,19 @@ extension ShellModel {
         let folder = url.deletingLastPathComponent().lastPathComponent
         guard !folder.isEmpty, folder != "/" else { return url.lastPathComponent }
         return "\(url.lastPathComponent) — \(folder)"
+    }
+}
+
+extension ProjectWindows {
+    /// macOS brings back no windows at launch; the app reopens the last
+    /// projects itself. After a crash or a force quit, macOS restores the
+    /// windows it saved, and SwiftUI then opens no project window: with Nearby
+    /// Companion open the app came back with that window alone. Marking the
+    /// windows not restorable is not enough, as the saved state is still there.
+    /// Called before the app launches. The key is the one behind Xcode's
+    /// "Launch application without state restoration".
+    static func ignoreSavedWindows(in defaults: UserDefaults = .standard) {
+        defaults.register(defaults: ["ApplePersistenceIgnoreState": true])
     }
 }
 
