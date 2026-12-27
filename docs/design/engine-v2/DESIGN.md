@@ -671,7 +671,8 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   compile's later passes or its tools' follow-up list. A page not yet sent for the newest
   edit, a stored page after a reopen and the old pages kept after a fatal error are marked
   as before. So are the pages that the follow-up lists after an edit to a `.bib`: its
-  compile sends no page, and the follow-up is the first run to show the change. Such a compile may run one pass more than the
+  compile sends no page, and the follow-up is the first run to show the change.
+  A compile with a provisional pass may run one pass more than the
   `MAX_PASSES` cap, since the provisional pass takes nothing up. `DONE` and the output files
   are the later passes', so the final output equals a fresh compile's. The same holds for a
   stopped background pass the edit is ahead of: it is abandoned, as before, and the pages
