@@ -53,7 +53,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
             .init("Restore Default Settings…", "reset"),
         ]
         case .editor: [
-            .init("Font", "family typeface monospaced"),
+            .init("Family", "font typeface monospaced"),
             .init("Size", "font text bigger smaller zoom"),
             .init("Line height", "spacing leading"),
             .init("Font ligatures", "arrows"),
@@ -200,7 +200,10 @@ struct SettingsRootView: View {
                     }
                 }
             }
-            .searchable(text: $query, placement: .sidebar, prompt: "Search Settings")
+            // Not `.searchable`: it puts the field against the sidebar's top edge.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                SettingsSearchField(text: $query).padding(DS.Space.m)
+            }
             .overlay {
                 if results.isEmpty {
                     Text("No settings match “\(query)”.")
@@ -208,8 +211,9 @@ struct SettingsRootView: View {
                         .multilineTextAlignment(.center).padding(DS.Space.l)
                 }
             }
-            .navigationSplitViewColumnWidth(min: DS.Layout.settingsSidebarWidth, ideal: DS.Layout.settingsSidebarWidth, max: DS.Layout.settingsSidebarMaxWidth)
             .toolbar(removing: .sidebarToggle)
+            // Last: a toolbar modifier after it makes SwiftUI ignore the width.
+            .navigationSplitViewColumnWidth(min: DS.Layout.settingsSidebarWidth, ideal: DS.Layout.settingsSidebarWidth, max: DS.Layout.settingsSidebarMaxWidth)
         } detail: {
             SettingsPaneView(pane: pane)
                 .id(pane) // a fresh page starts at its top
@@ -220,6 +224,46 @@ struct SettingsRootView: View {
         .background(ResizableWindow())
         .onAppear { if selection == nil { selection = .pane(storedPane) } }
         .onChange(of: selection) { _, new in if let new { storedPane = new.pane } }
+    }
+}
+
+/// The system search field, which has the focus when the window opens.
+private struct SettingsSearchField: NSViewRepresentable {
+    @Binding var text: String
+
+    final class Field: NSSearchField {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.initialFirstResponder = self
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let window, window.firstResponder === window else { return }
+                window.makeFirstResponder(self)
+            }
+        }
+    }
+
+    @MainActor final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var text: Binding<String>
+        init(text: Binding<String>) { self.text = text }
+        func controlTextDidChange(_ note: Notification) {
+            if let field = note.object as? NSSearchField { text.wrappedValue = field.stringValue }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+    func makeNSView(context: Context) -> Field {
+        let field = Field()
+        field.placeholderString = "Search Settings"
+        field.setAccessibilityLabel("Search Settings")
+        field.controlSize = .large
+        field.delegate = context.coordinator
+        return field
+    }
+
+    func updateNSView(_ field: Field, context: Context) {
+        context.coordinator.text = $text
+        if field.stringValue != text { field.stringValue = text }
     }
 }
 
@@ -278,7 +322,7 @@ struct GeneralSettingsPane: View {
 
     var body: some View {
         Form {
-            Section("Appearance") {
+            Section {
                 Picker("Appearance", selection: $prefs.appearance) {
                     ForEach(EditorPreferences.Appearance.allCases) { Text($0.label).tag($0) }
                 }
@@ -316,10 +360,11 @@ struct EditorSettingsPane: View {
     var body: some View {
         Form {
             Section("Font") {
-                Picker("Font", selection: $prefs.fontFamily) {
+                Picker("Family", selection: $prefs.fontFamily) {
                     Text(EditorPreferences.defaultFaceLabel).tag(String?.none)
                     ForEach(families, id: \.self) { family in Text(family).tag(String?.some(family)) }
                 }
+                .accessibilityLabel("Font family")
                 .accessibilityHint("Lists the monospaced fonts installed on this Mac.")
                 LabeledContent("Size") {
                     HStack {

@@ -72,7 +72,7 @@ final class SettingsViewTests: XCTestCase {
         return window
     }
 
-    private struct Spoken { let role: String; let name: String }
+    private struct Spoken { let role: String; let subrole: String; let name: String }
 
     /// SwiftUI's accessibility nodes answer the AppKit calls without declaring
     /// the protocol, so they are asked by selector.
@@ -87,7 +87,7 @@ final class SettingsViewTests: XCTestCase {
         if let role = ask(e, "accessibilityRole") as? String {
             let title = (ask(e, "accessibilityTitleUIElement") as? NSObject).flatMap { ask($0, "accessibilityLabel") as? String ?? ask($0, "accessibilityValue") as? String }
             let name = [ask(e, "accessibilityLabel") as? String, ask(e, "accessibilityTitle") as? String, title].compactMap { $0 }.first { !$0.isEmpty } ?? ""
-            out.append(Spoken(role: role, name: name))
+            out.append(Spoken(role: role, subrole: ask(e, "accessibilitySubrole") as? String ?? "", name: name))
         }
         return out + (ask(e, "accessibilityChildren") as? [Any] ?? []).flatMap { spoken($0, depth: depth + 1) }
     }
@@ -113,13 +113,52 @@ final class SettingsViewTests: XCTestCase {
             if [.general, .editor, .typing, .preview, .compile, .conceal].contains(pane) {
                 XCTAssertFalse(switches.isEmpty, "\(pane): no switch found, so nothing was checked: \(all)")
             }
-            for s in all where [NSAccessibility.Role.checkBox, .slider, .popUpButton, .button].map(\.rawValue).contains(s.role) || s.role.contains("Switch") {
+            // A stepper's two arrows are the system's: VoiceOver reads them as
+            // "increment arrow button", and the stepper around them has the name.
+            let arrows = [NSAccessibility.Subrole.incrementArrow, .decrementArrow].map(\.rawValue)
+            for s in all where !arrows.contains(s.subrole) && [NSAccessibility.Role.checkBox, .slider, .popUpButton, .button, .incrementor].map(\.rawValue).contains(s.role) || s.role.contains("Switch") {
                 XCTAssertFalse(s.name.isEmpty, "\(pane): a \(s.role) has no name")
                 XCTAssertFalse(s.name.contains("\\(") || s.name.contains("(row."), "\(pane): “\(s.name)” is source code")
             }
             if pane == .typing {
                 XCTAssertTrue(all.contains { $0.name == "Indent the body of itemize" }, "\(all.map(\.name))")
             }
+        }
+    }
+
+    // MARK: sidebar
+
+    private func views<V: NSView>(_ type: V.Type, in view: NSView) -> [V] {
+        (view as? V).map { [$0] } ?? view.subviews.flatMap { views(type, in: $0) }
+    }
+
+    /// The sidebar keeps its width, every pane name fits in it, and the search
+    /// field has the same space above it as at its sides.
+    func testSidebarFitsItsNamesAndSearchField() throws {
+        let window = HostedWindowSupport.window(contentRect: NSRect(origin: .zero, size: DS.Layout.settingsMinSize), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.orderOut(nil) }
+        HostedWindowSupport.prepare()
+        window.contentViewController = NSHostingController(rootView: SettingsRootView().environment(ShellModel()))
+        window.setContentSize(DS.Layout.settingsMinSize)
+        window.orderFrontRegardless()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        let content = try XCTUnwrap(window.contentView)
+        let list = try XCTUnwrap(views(NSTableView.self, in: content).first)
+        let search = try XCTUnwrap(views(NSSearchField.self, in: content).first)
+        let sidebar = try XCTUnwrap(list.enclosingScrollView)
+        XCTAssertGreaterThanOrEqual(sidebar.frame.width, DS.Layout.settingsSidebarWidth)
+
+        let field = search.convert(search.bounds, to: sidebar), room = sidebar.bounds
+        let above = sidebar.isFlipped ? field.minY - room.minY : room.maxY - field.maxY
+        XCTAssertEqual(field.minX - room.minX, DS.Space.m, accuracy: 1)
+        XCTAssertEqual(room.maxX - field.maxX, DS.Space.m, accuracy: 1)
+        XCTAssertEqual(above, DS.Space.m, accuracy: 1)
+
+        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        for pane in SettingsPane.allCases {
+            let name = (pane.title as NSString).size(withAttributes: [.font: font]).width
+            XCTAssertLessThanOrEqual(name + 64, sidebar.frame.width, "\(pane.title): the icon and margins take about 64 points")
         }
     }
 

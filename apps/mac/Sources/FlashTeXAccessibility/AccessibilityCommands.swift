@@ -584,7 +584,7 @@ public enum PanelFocusOrder {
                 Control(name: "Check for updates automatically", sourceMarker: "Toggle(\"Check for updates automatically\"", when: "in General"),
                 Control(name: "Restore Default Settings", sourceMarker: "Button(\"Restore Default Settings…\"", when: "in General"),
                 Control(name: "Restore Defaults", sourceMarker: "Button(\"Restore Defaults\"", when: "in General, to confirm"),
-                Control(name: "Font", sourceMarker: "Picker(\"Font\"", when: "in Editor"),
+                Control(name: "Font family", sourceMarker: "Picker(\"Family\"", when: "in Editor"),
                 Control(name: "Font size (slider)", sourceMarker: "Slider(value: $prefs.fontSize", when: "in Editor"),
                 Control(name: "Font size (stepper)", sourceMarker: "Stepper(value: $prefs.fontSize", when: "in Editor"),
                 Control(name: "Line height (slider)", sourceMarker: "Slider(value: $prefs.lineHeight", when: "in Editor"),
