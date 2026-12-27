@@ -46,7 +46,7 @@ const NEAR: u64 = 80;
 
 /// What a preparation does after its last page: the comparison with the run
 /// it repeats, the end of the document, retention (instructions).
-const AFTER_PAGES: u64 = 200_000_000;
+const AFTER_PAGES: u64 = 300_000_000;
 
 /// How far a preparation is, for a key at its place that may wait for it.
 #[derive(Default)]
@@ -61,19 +61,16 @@ struct Preparing {
 }
 
 impl Preparing {
-    /// Whether the key gains by waiting: what is left of the run, `done`
-    /// instructions and `pages` of `all` pages on, is less than what the key
-    /// then starts after. (A run that is still before the caret saves more
-    /// than it has done.) Where all is read at once (a caret in the argument
-    /// of a macro around pages), nothing is saved.
+    /// Whether the key gains by waiting: the caret's line has been read, and
+    /// what is left of the run, `done` instructions and `pages` of `all`
+    /// pages on, is less than what the key then need not do. (Before that
+    /// line nothing says how much more the run has to do.) Where all is read
+    /// at once (a caret in the argument of a macro around pages), nothing is
+    /// saved.
     fn worth(&self, done: u64, pages: usize, all: usize) -> bool {
-        let saved = match self.before.get() {
-            true => done,
-            false => self.saved.get(),
-        };
-        let halves = 2 * all.saturating_sub(pages) as u64;
-        let left = done / (2 * pages as u64 + 1) * halves.saturating_sub(1);
-        saved > left + AFTER_PAGES
+        let a_page = 2 * done / (2 * pages as u64 + 1);
+        let left = a_page * all.saturating_sub(pages) as u64 + AFTER_PAGES;
+        !self.before.get() && self.saved.get() > left
     }
 }
 
