@@ -95,8 +95,12 @@ final class EditorPreviewSplitViewController: ThinSplitViewController {
         }
     }
 
+    /// While `showEditor(keyboard: false)` shows the column.
+    private var keyboardStays = false
+
     /// Makes the editor's text view the window's first responder.
     func focusEditor() {
+        if keyboardStays { return }
         let pane = editorItem.viewController.view
         guard let window = view.window,
               let tv = TypingBenchDriver.findTextView(in: [pane]) ?? Self.textView(in: pane) else { return }
@@ -104,9 +108,11 @@ final class EditorPreviewSplitViewController: ThinSplitViewController {
     }
 
     /// Shows the editor's column, however it was hidden (the narrow layout's
-    /// toggle, a divider dragged over it), and gives it the keyboard
+    /// toggle, a divider dragged over it), and gives it the `keyboard`
     /// (`ShellModel.revealEditor`).
-    func showEditor() {
+    func showEditor(keyboard: Bool = true) {
+        keyboardStays = !keyboard
+        defer { keyboardStays = false }
         if previewShownWhileNarrow { previewShownWhileNarrow = false }
         guard editorItem.isCollapsed else { return }
         editorItem.isCollapsed = false
