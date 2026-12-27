@@ -594,6 +594,9 @@ struct Doc {
     /// is to be persisted for it once the host is idle.
     viewport: Option<usize>,
     s1_when_idle: bool,
+    /// The user edited the document (what the app sends as it opens it is
+    /// no edit): a host that ends saves it first (`super::leave`).
+    edited: bool,
     /// How the last save of S₁ went (`save_s1`: the page it was taken at,
     /// or why there is none), which every later DONE says (`s1_save`): a
     /// refusal is otherwise only in the host's stderr. Shared with the
@@ -1176,6 +1179,11 @@ impl Engine {
                 Req::Closed(id) => {
                     self.peers.remove(&id);
                 }
+                Req::Leave(said) => {
+                    let done = self.leave(&said);
+                    let _ = said.send(done);
+                    break;
+                }
                 Req::Profile {
                     conn,
                     profile,
@@ -1431,6 +1439,7 @@ impl Engine {
             s0_when_idle: false,
             viewport: None,
             s1_when_idle: false,
+            edited: false,
             s1_saved: Default::default(),
             sigs_when_idle: false,
             sigs_tries: 0,
@@ -1547,6 +1556,7 @@ impl Engine {
             // (the project's stored files: never pruned while it is open,
             // and used now, `super::s0cache`)
             if let Some(p) = &s0_path {
+                super::leave::opened(p);
                 super::s0cache::hold(&[p, &p.with_extension("s1")]);
             }
             if let Err(e) = self.open(job.clone()) {
@@ -1554,6 +1564,7 @@ impl Engine {
             }
         }
         let doc = self.doc.as_mut().unwrap();
+        doc.edited |= has_edits(&req) && doc.compiles > 0;
         // Source spans follow their lines through the edits.
         let t_moved = Instant::now();
         move_spans(doc, &self.written);
@@ -2580,6 +2591,37 @@ impl Engine {
             ])
         ));
         done
+    }
+
+    /// The app has quit (`super::leave`): the files a stopped compile had
+    /// begun to rewrite are put back, or the idle save due for an edited
+    /// document is made, within `leave::SAVE`.
+    fn leave(&mut self, said: &mpsc::Sender<&'static str>) -> &'static str {
+        let Some(doc) = self.doc.as_mut() else {
+            return "no document";
+        };
+        if doc.session.is_paused() {
+            return match doc.session.give_back() {
+                Ok(true) => "a stopped run's files put back",
+                Ok(false) => "a stopped run left as it was",
+                Err(_) => "a stopped run's files not put back",
+            };
+        }
+        if !doc.edited {
+            return "not edited";
+        }
+        if !(doc.s0_when_idle || doc.s1_when_idle || doc.sigs_when_idle) {
+            return "saved before";
+        }
+        let _ = said.send(super::leave::SAVING);
+        let end = Instant::now() + super::leave::SAVE;
+        let late = || Instant::now() >= end;
+        self.save_idle(&late);
+        super::s0write::flush_unless(None, super::leave::SAVE, &late);
+        while !self.save_sigs() && !late() {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        "saved for the next open"
     }
 
     /// Persist the resident document's S₀ (`--s0-cache`), with one line

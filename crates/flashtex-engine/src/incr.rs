@@ -8111,6 +8111,16 @@ impl Session {
         }
     }
 
+    /// The host ends with a run stopped: the complete run it was replacing
+    /// comes back, and with it the output files the stopped one had begun to
+    /// rewrite (`abandon_paused`). `false`: there is none to go back to.
+    pub fn give_back(&mut self) -> Result<bool, String> {
+        if self.paused.is_none() || !self.can_abandon() {
+            return Ok(false);
+        }
+        self.abandon_paused(false).map(|_| true)
+    }
+
     /// Whether `abandon_paused` can bring the complete run back (else it
     /// settles the paused run).
     fn can_abandon(&mut self) -> bool {
