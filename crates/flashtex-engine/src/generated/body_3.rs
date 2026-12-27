@@ -2372,6 +2372,9 @@ impl Globals {
         loop {
             'l_done_f: {
                 // §510
+                if self.bm_rec_on {
+                    self.flashtex_bm_read_ln(m);
+                }
                 self.begin_file_reading();
                 self.cur_input.name_field = (m).wrapping_add(1i32);
                 if ((*self.read_open.at::<17>(crate::ix::U((m) as usize))) == closed) {
@@ -2937,6 +2940,9 @@ impl Globals {
                         // §528
                         {
                             self.scan_four_bit_int_or_18();
+                            if self.bm_rec_on {
+                                self.flashtex_bm_eof(self.cur_val);
+                            }
                             if (self.cur_val == 18i32) {
                                 b = (!self.shellenabledp);
                             } else {
@@ -6032,6 +6038,9 @@ impl Globals {
         // §1618
         old_setting = self.selector;
         j = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_b0();
+        if self.bm_rec_on {
+            self.flashtex_bm_write(j);
+        }
         if (j == 18i32) {
             self.selector = new_string;
         } else {

@@ -1507,6 +1507,47 @@ fn a_span_abandoned_at_its_place_is_not_recorded_again() {
 }
 
 #[test]
+fn a_picture_that_reads_a_data_file_is_keyed_by_what_it_holds() {
+    // drawn twice; the run writes the file anew: drawn twice more, from the
+    // new content; then as at first
+    let write = |w: &str| {
+        format!("\\immediate\\openout3=d.dat \\immediate\\write3{{{w}}}\\immediate\\closeout3\n")
+    };
+    let files = |tail: &str| {
+        let pic = format!(
+            "\\begin{{pic}}\\openin1=none.dat \\ifeof1 \\kern1pt\\fi\\openin1=d.dat\n\
+             \\read1 to\\x \\vrule width\\x \\loop\\ifeof1 \\else\\read1 to\\x \\repeat{tail}\n\
+             \\end{{pic}}\n"
+        );
+        let text = [
+            SPAN_PRELUDE,
+            "\\def\\loop#1\\repeat{\\def\\body{#1\\expandafter\\body\\fi}\\body}\n\\let\\repeat\\fi\n",
+            "\\one\\one",
+            &write("5pt"),
+            "\\one\\one",
+            &write("3pt"),
+            "\\one\\par\\showlists\\stop\n",
+        ]
+        .concat();
+        [
+            ("d.dat", "3pt\n".to_string()),
+            ("p.tex", pic),
+            ("t.tex", text),
+        ]
+    };
+    let run = |tag: &str, tail: &str| {
+        let f = files(tail);
+        let f: Vec<(&str, &str)> = f.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        check_files(tag, &f, "pic")
+    };
+    let s = run("span-data", "\\closein1 ");
+    assert_eq!(stat(&s, "hits"), 3, "{s}");
+    // a stream left open is not the picture's alone
+    let s = run("span-data-open", "\\openin1=d.dat ");
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
 fn a_run_of_refused_pictures_turns_no_other_picture_off() {
     // 70 pictures that add to the page, which is refused, each at its own
     // line; then one in a paragraph, that can be put back
