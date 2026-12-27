@@ -13378,18 +13378,41 @@ fn a_run_stopped_after_a_barrier_is_not_taken_back() {
         s + "\\end{document}\n"
     }
     type Doc = fn(bool) -> String;
-    let docs: [(&str, Doc); 4] = [
-        ("index", recon_index_doc),
-        ("link", |edit| renumber_doc(edit, Later::Link)),
-        ("clock", |edit| {
+    // (page 5 reads what page 9 wrote the pass before, so the edit takes a
+    // second pass, which rejoins the first one after page 5)
+    fn second_pass(edit: bool) -> String {
+        let made = if edit { "more here" } else { "here" };
+        barrier(edit, "\\ifnum\\pdfelapsedtime<0 Never.\\fi\n\n")
+            .replace(
+                &para(5, "lorem"),
+                &format!(
+                    "{}\\InputIfFileExists{{made.tex}}{{}}{{}}\n\n",
+                    para(5, "lorem")
+                ),
+            )
+            .replace(
+                &para(9, "lorem"),
+                &format!(
+                    "{}\\newwrite\\W\\immediate\\openout\\W=made.tex \
+                     \\immediate\\write\\W{{Made {made}.}}\\immediate\\closeout\\W\n\n",
+                    para(9, "lorem")
+                ),
+            )
+    }
+    // (how often each case below is tried, and the pass stopped)
+    let docs: [(&str, usize, usize, Doc); 5] = [
+        ("index", 2, 1, recon_index_doc),
+        ("link", 1, 1, |edit| renumber_doc(edit, Later::Link)),
+        ("clock", 1, 1, |edit| {
             barrier(edit, "\\ifnum\\pdfelapsedtime<0 Never.\\fi\n\n")
         }),
-        ("command", |edit| {
+        ("command", 1, 1, |edit| {
             barrier(edit, "\\immediate\\write18{kpsewhich no-such-file.xyz}\n\n")
         }),
+        ("second pass", 1, 2, second_pass),
     ];
     let mut wrong = vec![];
-    for (name, doc) in docs {
+    for (name, rounds, pass, doc) in docs {
         let (base, first) = (doc(false), doc(true));
         let on = |t: &str, p: usize, word: &str| {
             let was = para(p, "lorem");
@@ -13423,9 +13446,11 @@ fn a_run_stopped_after_a_barrier_is_not_taken_back() {
         // (the stop points: those of the run before the barrier come first,
         // and those after it are gone through again when they run out)
         let (mut hits, mut nth, mut past) = (0, 0, None);
-        while hits < 2 * nexts.len() {
+        while pass > 1 || hits < rounds * nexts.len() {
             nth += 1;
-            let dir = e.dir.join(format!("recon-stop-{name}-{nth}"));
+            let dir = e
+                .dir
+                .join(format!("recon-stop-{}-{nth}", name.replace(' ', "-")));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let mut h = Host::start_env(&e, &dir, UNTIMED);
@@ -13435,17 +13460,23 @@ fn a_run_stopped_after_a_barrier_is_not_taken_back() {
             let reference = dir.with_extension("ref");
             copy_dir(&dir, &reference);
             std::fs::write(dir.join("doc.tex"), &first).unwrap();
-            let r = h.cmd(&format!("compile-interrupt 1 1 {nth}"));
+            let r = h.cmd(&format!("compile-interrupt {pass} 1 {nth}"));
             if field(&r, "paused") != "true" {
+                // (the report does not say where a later pass was stopped:
+                // the edit is undone after each of its stops)
+                if pass > 1 {
+                    assert!(hits > 10, "{name}: {hits} stops");
+                    break;
+                }
                 nth = past.expect("no stop after the barrier") - 1;
                 continue;
             }
             // (stopped before it converged after the barrier)
-            if !r.contains(",0]") {
+            if pass == 1 && !r.contains(",0]") {
                 continue;
             }
             past = past.or(Some(nth));
-            let (what, texts) = &nexts[hits % nexts.len()];
+            let (what, texts) = &nexts[if pass == 1 { hits % nexts.len() } else { 0 }];
             hits += 1;
             let what = format!("{name}, stop {nth}, {what}");
             // (before the next run's first page, and after it)
