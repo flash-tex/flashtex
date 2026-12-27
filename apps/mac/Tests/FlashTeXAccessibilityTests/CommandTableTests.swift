@@ -190,7 +190,8 @@ final class CommandTableTests: XCTestCase {
             let start = try XCTUnwrap(text.range(of: "Button(\"\(escaped)\")"))
             let tail = text[start.upperBound...]
             let next = tail.range(of: "Button(")?.lowerBound ?? tail.endIndex
-            let disabled = tail[..<next].contains(".disabled(")
+            // Grey under a sheet, as every command that changes text is, is no requirement of its own.
+            let disabled = tail[..<next].replacingOccurrences(of: ".disabled(model.sheetIsOpen)", with: "").contains(".disabled(")
             XCTAssertEqual(e.requires != nil, disabled, "\(e.command): help says requires \(e.requires ?? "nothing"), wiring \(disabled ? "has" : "has no") .disabled()")
         }
         // Every shell item with a key equivalent is in the table (menu items
