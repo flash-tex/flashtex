@@ -49,6 +49,7 @@ final class ShellModel {
         didSet {
             guard activePath != oldValue else { return }
             navigationToken &+= 1; refreshDocumentMirror()
+            windows?.tabsChanged()
             if pendingEdit != nil { refuseEditOfHiddenDocument() }
             if engineV3Enabled { engineV3.scheduleCaretMark() }
             projectPackages.caretMoved()
@@ -419,7 +420,7 @@ final class ShellModel {
     private func refreshDocumentMirror() {
         let has = !documents.isEmpty
         if toolbarHasDocument != has { toolbarHasDocument = has }
-        if documentCount != documents.count { documentCount = documents.count }
+        if documentCount != documents.count { documentCount = documents.count; windows?.tabsChanged() }
         let entry = documents.first?.path ?? activePath // ProjectDocuments.entryPath
         if menuEntryPath != entry { menuEntryPath = entry }
     }
