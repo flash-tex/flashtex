@@ -156,7 +156,7 @@ extension ShellModel: CaptureSink, DestinationProvider {
             guard await bridgePinAndWait(destinationId: id, path: anchor.path, revision: anchor.revision,
                                          startByte: anchor.byteOffset, endByte: end, mode: .caret) != nil else { return false }
         }
-        captureNote = "Insertion point: the caret (\(anchor.path) byte \(anchor.byteOffset)); pin (⌘⌥P) to override."
+        captureNote = "Captures go to the caret. Pin (⌘⌥P) to choose another place."
         return true
     }
 
@@ -183,7 +183,7 @@ extension ShellModel: CaptureSink, DestinationProvider {
     /// inserted without a proposal the user has seen.
     @discardableResult
     func recoverCaptureAtCaret(_ item: CaptureInbox.Item) async -> ApproveOutcome {
-        guard let bridge, bridge.running else { captureNote = "No bridge attached."; return .refused("no bridge") }
+        guard let bridge, bridge.running else { captureNote = "Conversion is off. Turn it on in the Captures panel."; return .refused("no bridge") }
         guard await pinCaretForCompanion(id: item.destinationId) else { return .refused(captureNote ?? "the caret could not be pinned") }
         captureInbox.clearFailure(item.id)
         if let proposal = captureInboxProposal(item) {
@@ -207,26 +207,25 @@ extension ShellModel: CaptureSink, DestinationProvider {
         guard let proposal = await convertCaptureForInbox(captureId: item.id) else {
             return .refused(captureNote ?? "conversion failed")
         }
-        captureNote = "Capture \(item.id) is bound at the caret and converted; click Insert at caret to insert it."
+        captureNote = "The capture is converted. Insert at Caret puts it in the document."
         _ = proposal
         return .refused("review the proposal, then Insert at caret")
     }
 
-    /// Opening the Captures panel: advertise (a paired iPad connects without
-    /// the Nearby window) and attach the discovered bridge when none is
+    /// Opening the Captures panel: attach the discovered bridge when none is
     /// attached, so the first capture converts instead of waiting in the inbox.
+    /// Nothing is announced on the network: the panel's Turn On does that.
     ///
     /// Only a panel that is shown does this (#2151): SwiftUI builds an
     /// inspector's content, and runs its `onAppear`, while the inspector is
-    /// still collapsed, so every window that opened used to advertise and
-    /// launch a bridge of its own. And the app has one capture bridge, not
+    /// still collapsed, so every window that opened used to launch a bridge
+    /// of its own. And the app has one capture bridge, not
     /// one per window: while another window's session claims the store, a
     /// second bridge would only exit with `store_in_use` and relaunch three
     /// times, so this window attaches none (Edit > Attach Capture Bridge
     /// still can).
-    func prepareCaptureInbox(nearby: NearbyState) {
+    func prepareCaptureInbox() {
         guard captureInboxVisible else { return }
-        if !nearby.isAdvertising { nearby.startAdvertising() }
         if !bridgeAttached, !bridgeAttachPending, CaptureInboxFeature.autoAttachBridge,
            !BridgeSession.storeClaimed(BridgeClient.defaultStoreDirectory()) {
             attachDiscoveredBridge()

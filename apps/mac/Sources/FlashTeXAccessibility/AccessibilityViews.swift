@@ -451,31 +451,46 @@ public extension View {
     }
 }
 
-/// The "Accessibility Help" window: focus order, what VoiceOver reads in
-/// each pane, and the command table grouped by menu. `FlashTeXMacApp`
-/// presents it from Help > FlashTeX Accessibility Help as
+/// The "Accessibility Help" window: every keyboard shortcut, by menu, from
+/// the app's command table (the test target checks the table against the
+/// menus' own wiring, so a shortcut cannot go missing or stale here), then
+/// how VoiceOver reads each part of the window. `FlashTeXMacApp` presents it
+/// from Help > FlashTeX Accessibility Help as
 /// `Window("Accessibility Help", id: AccessibilityHelpView.windowID)`.
 public struct AccessibilityHelpView: View {
     public static let windowID = "a11y-help"
     public static let windowTitle = "Accessibility Help"
     public static let menuItem = "FlashTeX Accessibility Help"
 
-    /// Per-pane VoiceOver notes beyond the focus-order table.
+    /// How VoiceOver reads each part of the window: its name, then what to expect there.
     public static let voiceOverNotes: [String] = [
-        "Tool rail: the leftmost stripe; one toggle per tool window (Project, Outline, and Problems at the bottom), each reading its name and whether it is selected. Toggling shows or hides that tool window; ⌘⇧M is Problems' shortcut.",
-        "Sidebar: stacked tool windows toggled from the rail; Project rows read “path, entry, bibliography, edited, active” and open includes read “path, not open, included from …; activate to open”; Outline rows (when the Outline tool window is shown) read “section Title, line n”, “environment name, line n” or “label key, line n” inside Sections / Environments / Labels disclosure groups with their counts. Problems counts are a status-bar button; the list is the bottom panel.",
-        "Tabs: the “Open documents” group; each tab is a button reading “path, entry, edited” with the selected trait on the active one, followed by “Detach path” on non-entry members; then the Project menu, the kind indicator and the byte counts.",
-        "Editor: the text view is “LaTeX source”; every caret move that is not a typing step says “Line L, column C” (or the selection extent). ⌘⇧] and ⌘⇧[ move to the next or previous diagnostic and say “Error n of m, line L: message — recovery note”.",
-        "Completion popup (Esc or ⌃Space): a list named “Completions”; each row reads the candidate, its kind (command, environment, label, citation, word) and where it comes from; ↑/↓ or Tab/⇧Tab choose and each choice is announced as “n of m: candidate, kind, origin”, Return inserts, Esc closes; the list never takes the keyboard from the editor.",
-        "Preview: the “PDF preview” group, whose value is the page under the top of the view (“Page n of m”); it takes keyboard focus, and Page Down / Page Up step to the next or previous page and announce it. Use the Pages rotor to reach any page of the document (“Page n of m”, “not loaded” for an elided page; choosing one scrolls there) — the Landmarks rotor lists only the pages currently built (“Page n of m, k lines”); inside a page each line is a group or static text (“Page n, line k: text”) whose value is the line’s text — the whole page’s text is the landmark’s value — and the “Go to source” action goes to the source in the editor.",
-        "Problems: the panel header reads the counts (“3 errors”, “1 warning”, “2 not implemented”), the “Problems severity filter” segments and “Hide Problems”; the list is “Diagnostics” and its value is the spoken count summary; each list row is “Diagnostic n of m: Error, Warning or Not implemented: message, path line n” (grouped rows say “k places, j of k, path line n” instead); its value is the recovery line and source bytes; rows with a source open the source with VO-Space or the “Go to source” action, rows without say “No source mapping; listed only.” A compile that changes the counts announces the new summary (never more than once every two seconds).",
-        "Command palette (⌘⇧P): a sheet whose “Command palette search” field has the keyboard; ↑/↓ move through the filtered rows, each read as its help line (title, shortcut, menu, description; keys that cannot be run from the palette say so), Return runs the row, Esc closes.",
-        "Capture bar: one group whose value reads the pinned insertion point and how many proposals are waiting; the review sheet approves with Return.",
+        "Tool rail: buttons on the left edge that show or hide Project, Outline and Problems. Each says whether it is on.",
+        "Sidebar: the project's files and, when shown, the outline of the open file. Activate a row to open the file or go to that place.",
+        "Tabs: the “Open documents” group. The open tab is the selected one.",
+        "Editor: moving the caret says its line and column. ⌘⇧] and ⌘⇧[ go to the next and previous problem and read it.",
+        "Completion popup: press Esc or ⌃Space to open the “\(CompletionAccessibility.listLabel)” list. ↑ and ↓ choose, Return inserts, Esc closes. You can keep typing while it is open.",
+        "Preview: the “PDF preview” group. Page Down / Page Up move one page and say its number. The Pages rotor lists every page. On a line, “\(PreviewAccessibility.goToSourceAction)” finds it in the editor.",
+        "Problems: each row says whether it is an error or a warning, the message, and the file and line. Activate a row to go there. A row with no place in your files says “\(DiagnosticRowAccessibility.noSourceHint)”",
+        "Command palette (⌘⇧P): type part of a command's name. ↑ and ↓ choose, Return runs it, Esc closes.",
+        "Capture bar: where the next capture from your iPad or iPhone goes, and how many are waiting for you to look at.",
         "Settings (⌘,): a form named “Editor preferences”; each control reads its label and value (“Editor font size, 13 points”, “Tab width, 4 columns”); hints explain the wrap, appearance, brace and completion switches.",
-        "Nearby Companion (⌘⇧N): the status row reads “Pairing state: <state>” with a countdown-free value; the step indicator reads “Pairing step n of 4: <step>, <in progress | interrupted | done>”; the code reads its six digits one by one and the expiry reads “n seconds left”; each companion row reads its name, pair id, connected/not connected, paired and last-seen times; every transition (code shown, companion connected, paired, cancelled, interrupted, reconnected, disconnected, capture received or refused) is announced.",
+        "Nearby Companion (⌘⇧N): Return shows a pairing code and Esc cancels it. The code is read digit by digit, and each step of pairing is announced.",
     ]
 
-    public init() {}
+    /// A command and the keys that run it.
+    public struct Shortcut: Equatable, Identifiable {
+        public var command: AccessibilityCommand
+        public var title: String
+        public var keys: [String]
+        public var id: String { command.rawValue }
+    }
+
+    @State private var search = ""
+
+    /// The grey of the keys and captions: this module does not see the app's colours.
+    private let captionColor: Color
+
+    public init(captionColor: Color = .secondary) { self.captionColor = captionColor }
 
     /// Menus in the order the menu bar shows them.
     static var menus: [(menu: String, entries: [AccessibilityCommand.Entry])] {
@@ -488,32 +503,57 @@ public struct AccessibilityHelpView: View {
         return order.map { ($0, byMenu[$0] ?? []) }
     }
 
+    /// The commands with a key, by menu: a command reached only through its
+    /// menu or a click is no keyboard shortcut. `search` matches a command's
+    /// name, its menu or its keys.
+    static func shortcuts(matching search: String = "") -> [(menu: String, shortcuts: [Shortcut])] {
+        let term = search.trimmingCharacters(in: .whitespaces)
+        var out: [(menu: String, shortcuts: [Shortcut])] = []
+        for group in menus {
+            let menu = group.menu == "File / toolbar" ? "File" : group.menu
+            let found = group.entries.compactMap { e -> Shortcut? in
+                let keys = e.shortcuts.filter { !$0.contains(" > ") && !$0.hasPrefix("Click") }
+                guard !keys.isEmpty else { return nil }
+                guard term.isEmpty || ([e.title, menu] + keys).contains(where: { $0.localizedCaseInsensitiveContains(term) }) else { return nil }
+                return Shortcut(command: e.command, title: e.title, keys: keys)
+            }
+            guard !found.isEmpty else { continue }
+            if let i = out.firstIndex(where: { $0.menu == menu }) { out[i].shortcuts += found } else { out.append((menu, found)) }
+        }
+        return out
+    }
+
     public var body: some View {
-        List {
-            Section("Focus order: \(FocusOrder.description)") {
-                ForEach(FocusOrder.helpLines, id: \.self) { Text($0).font(.callout) }
-                ForEach(FocusOrder.statusLines, id: \.self) { Text($0).font(.callout).foregroundStyle(.secondary) }
-            }
-            Section("What VoiceOver reads") {
-                ForEach(Self.voiceOverNotes, id: \.self) { Text($0).font(.callout) }
-            }
-            Section("Panels: keyboard focus order") {
-                ForEach(PanelFocusOrder.helpLines, id: \.self) { Text($0).font(.callout) }
-            }
-            ForEach(Self.menus, id: \.menu) { group in
-                Section("\(group.menu) commands") {
-                    ForEach(group.entries, id: \.command) { e in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(e.title) — \(e.shortcuts.joined(separator: " or "))").bold()
-                            Text(e.description + (e.requires.map { " Requires \($0)." } ?? "")).font(.callout)
+        let groups = Self.shortcuts(matching: search)
+        VStack(spacing: 0) {
+            TextField("Search shortcuts", text: $search)
+                .textFieldStyle(.roundedBorder)
+                .padding(12)
+            Divider()
+            List {
+                ForEach(groups, id: \.menu) { group in
+                    Section(group.menu) {
+                        ForEach(group.shortcuts) { s in
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(s.title)
+                                Spacer(minLength: 16)
+                                Text(s.keys.joined(separator: " or ")).foregroundStyle(captionColor)
+                            }
+                            .accessibilityElement(children: .combine)
                         }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel(e.helpLine)
+                    }
+                }
+                if groups.isEmpty {
+                    Text("No shortcut matches “\(search)”.").foregroundStyle(captionColor)
+                }
+                if search.isEmpty {
+                    Section("Using VoiceOver") {
+                        ForEach(Self.voiceOverNotes, id: \.self) { Text($0).fixedSize(horizontal: false, vertical: true) }
                     }
                 }
             }
+            .accessibilityLabel("Keyboard shortcuts")
         }
-        .accessibilityLabel(Self.windowTitle)
-        .frame(minWidth: 520, minHeight: 400)
+        .frame(minWidth: 420, idealWidth: 480, minHeight: 400, idealHeight: 640)
     }
 }

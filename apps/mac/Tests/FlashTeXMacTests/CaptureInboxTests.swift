@@ -30,10 +30,10 @@ final class CaptureInboxTests: XCTestCase {
         func s(_ bridge: BridgeSession.CaptureState?, queued: Bool = false, applied: Bool = false, attached: Bool = true, conv: Bool = true) -> CaptureInbox.State {
             CaptureInbox.state(for: item, bridge: bridge, bridgeNote: "n", queued: queued, applied: applied, bridgeAttached: attached, conversionEnabled: conv)
         }
-        XCTAssertEqual(s(nil, attached: false), .received(note: "in the Mac's inbox; attach the capture bridge to convert it"))
+        XCTAssertEqual(s(nil, attached: false), .received(note: "Received. Turn on conversion above to get its LaTeX"))
         XCTAssertEqual(s(nil).label, "received")
-        XCTAssertEqual(s(.received).label, "journaled")
-        XCTAssertTrue(s(.received, conv: false).detail!.contains("Preferences"))
+        XCTAssertEqual(s(.received).label, "saved")
+        XCTAssertTrue(s(.received, conv: false).detail!.contains("Settings"))
         XCTAssertEqual(s(.converting), .converting)
         XCTAssertEqual(s(.proposed), .proposalReady)
         XCTAssertEqual(s(.received, queued: true), .proposalReady, "a queued proposal wins over the bridge's row")
@@ -185,7 +185,7 @@ final class CaptureInboxTests: XCTestCase {
         guard case .success = r else { return XCTFail("\(r)") }
         try await Task.sleep(nanoseconds: 200_000_000)
         let item = try XCTUnwrap(model.captureInbox.item("pad-cap-3"))
-        XCTAssertEqual(model.captureInboxState(item).label, "journaled", "no auto-convert without a provider")
+        XCTAssertEqual(model.captureInboxState(item).label, "saved", "no auto-convert without a provider")
         let proposal = await model.convertCaptureForInbox(captureId: "pad-cap-3")
         XCTAssertNil(proposal)
         guard case .failed(let why) = model.captureInboxState(model.captureInbox.item("pad-cap-3")!) else { return XCTFail() }
@@ -203,7 +203,7 @@ final class CaptureInboxTests: XCTestCase {
         guard case .success(let ack) = r else { return XCTFail("\(r)") }
         XCTAssertFalse(ack.durable)
         let item = try XCTUnwrap(model.captureInbox.item("pad-cap-4"))
-        XCTAssertEqual(model.captureInboxState(item), .received(note: "in the Mac's inbox; attach the capture bridge to convert it"))
+        XCTAssertEqual(model.captureInboxState(item), .received(note: "Received. Turn on conversion above to get its LaTeX"))
         XCTAssertNil(model.captureInboxProposal(item))
         let refused = await model.insertCaptureFromInbox(item, latex: "x")
         XCTAssertEqual(refused, .refused("no proposal"))
@@ -247,27 +247,39 @@ final class CaptureInboxTests: XCTestCase {
         let second = ShellModel()
         second.autoCompile = false
         XCTAssertFalse(second.captureInboxVisible)
-        second.prepareCaptureInbox(nearby: nearby) // the collapsed inspector's onAppear
+        second.prepareCaptureInbox() // the collapsed inspector's onAppear
         try await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertFalse(nearby.isAdvertising, "a collapsed Captures panel started advertising")
         XCTAssertNil(second.bridge, "a collapsed Captures panel attached a bridge")
         XCTAssertEqual(second.bridgeStatus, "no bridge attached")
 
         second.captureInboxVisible = true
-        second.prepareCaptureInbox(nearby: nearby)
+        second.prepareCaptureInbox()
         try await Task.sleep(nanoseconds: 200_000_000)
-        XCTAssertTrue(nearby.isAdvertising, "a shown Captures panel advertises")
+        XCTAssertFalse(nearby.isAdvertising, "opening Captures announced the Mac on the network without asking")
         XCTAssertNil(second.bridge, "a second window launched a bridge on the store the first window's bridge holds")
         XCTAssertEqual(second.bridgeStatus, "no bridge attached")
 
         // Once the first window lets go of the store, a shown panel attaches as before.
         first.detachBridge()
         XCTAssertFalse(BridgeSession.storeClaimed(store))
-        second.prepareCaptureInbox(nearby: nearby)
+        second.prepareCaptureInbox()
         XCTAssertTrue(second.bridgeAttachPending || second.bridge != nil, "a shown panel attaches when no window holds the store")
         try await ShellModelBridgeTests.waitUntil { !second.bridgeAttachPending }
         XCTAssertTrue(second.bridgeAttached, second.bridgeStatus)
         second.detachBridge()
+    }
+
+    /// The panel says what is on in plain words, and never claims a service that is not chosen.
+    func testPanelHeaderText() {
+        XCTAssertEqual(CapturePanelText.nearby(on: false, connected: 0), "Nearby devices: off")
+        XCTAssertEqual(CapturePanelText.nearby(on: true, connected: 0), "Nearby devices: on")
+        XCTAssertEqual(CapturePanelText.nearby(on: true, connected: 1), "1 device connected")
+        XCTAssertEqual(CapturePanelText.conversion(attached: false, provider: "X"), "Conversion: off")
+        XCTAssertEqual(CapturePanelText.conversion(attached: true, provider: nil), "Conversion: no service chosen")
+        XCTAssertEqual(CapturePanelText.conversion(attached: true, provider: "OpenAI"), "Converts with OpenAI")
+        XCTAssertTrue(NearbyFlowView.connectionText(on: false, status: "listener failed: x", macName: "M").contains("Local Network"))
+        XCTAssertFalse(NearbyFlowView.connectionText(on: false, status: "off", macName: "M").contains("Local Network"))
     }
 
     func testCodeRequestFlagIsPublishedOnNearbyState() {

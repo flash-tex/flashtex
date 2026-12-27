@@ -243,7 +243,7 @@ struct FlashTeXMacApp: App {
         }
         .windowResizability(.contentSize)
         Window("Accessibility Help", id: AccessibilityHelpView.windowID) {
-            AccessibilityHelpView() // FlashTeXAccessibility: focus order, VoiceOver notes, command table
+            AccessibilityHelpView(captionColor: DS.Colors.textSecondary) // FlashTeXAccessibility: focus order, VoiceOver notes, command table
         }
         Settings { SettingsRootView().environment(windows.commandTarget(focused: nil)) } // EditorPreferences.swift (⌘,): Editor, Compile and Conversion tabs, applying live
     }

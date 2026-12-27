@@ -907,7 +907,7 @@ extension PairingFlow.Phase {
     var title: String {
         switch self {
         case .off: return "Off"
-        case .advertising: return "Advertising"
+        case .advertising: return "Ready to connect"
         case .codeShown: return "Pairing code shown"
         case .verifying: return "Verifying companion"
         case .paired: return "Paired"
@@ -920,7 +920,7 @@ extension PairingFlow.Phase {
     /// One precise sentence for the current state, evaluated at `now`.
     func detail(now: Date = Date()) -> String {
         switch self {
-        case .off: return "Not advertising. Turn on Advertise or show a pairing code."
+        case .off: return "Nearby devices cannot connect. Turn it on above, or show a pairing code."
         case .advertising: return "Paired companions can connect. No pairing in progress."
         case .codeShown(let a):
             let lead = a.rolls > 0 ? "The previous code expired unused; enter the new code on the companion." : "Enter the code on the companion."
