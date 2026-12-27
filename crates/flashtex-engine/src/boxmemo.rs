@@ -1755,6 +1755,8 @@ struct Rec {
     /// The streams it wrote to with `\immediate\write` whose files were
     /// open, and how long each file was before.
     wrote: Vec<(usize, u64)>,
+    /// It ran `\scantokens`.
+    scanned: bool,
     /// The call packed a box (`hpack`, `vpackage`), so it set `last_badness`.
     packed: bool,
     /// A call was replayed inside the recording ([`Entry::nested`]); the
@@ -6081,6 +6083,7 @@ impl Globals {
             files: None,
             unopened: 0,
             wrote: vec![],
+            scanned: false,
             packed: false,
             nested: false,
             nest_room: Room::default(),
@@ -6775,8 +6778,8 @@ impl Globals {
             }
         } else if self.cur_input.state_field != TOKEN_LIST
             // (a line `\\read` takes from the call's own file,
-            // `flashtex_bm_read_ln`)
-            && !(1..=16).contains(&self.cur_input.name_field)
+            // `flashtex_bm_read_ln`; or `\scantokens`)
+            && !matches!(self.cur_input.name_field, 1..=16 | 18)
         {
             return self.bm_abort("File");
         }
@@ -7682,6 +7685,14 @@ impl Globals {
                 k::job_name_code,
             ]
             .contains(&chr),
+            // `\scantokens`: its pseudo file is made and closed inside the
+            // call; what is left of it is the buffer's `last` (`bm_span_end`)
+            c if c == k::input && chr == 2 => {
+                self.bm_with_rec(|r| {
+                    r.scanned = r.span.is_some();
+                    r.scanned
+                }) == Some(true)
+            }
             _ => false,
         };
         if !ok {
@@ -8419,6 +8430,10 @@ impl Globals {
         if self.bm_cap_need(&rec).is_none() {
             return self.bm_abort_taken(rec, "Capacity");
         }
+        if rec.scanned && !rec.tags.contains(&0) {
+            // (what a pseudo file's nodes have)
+            rec.tags.push(0);
+        }
         let own = rec.span.as_ref().map(|s| self.bm_level_tag(s.level()));
         let here = (rec.span.as_ref()).map_or(crate::displaylist::SidePos::Raw(0), |s| s.here);
         for n in gboxes {
@@ -8602,7 +8617,7 @@ impl Globals {
             Box::new(SpanEntry {
                 block: block_out,
                 file: s.file.clone(),
-                end: self.bm_span_end(s, rec.files.is_some()),
+                end: self.bm_span_end(s, rec.files.is_some() || rec.scanned),
                 graf: span_graf,
                 pos,
                 lines,
@@ -10777,6 +10792,7 @@ impl Globals {
             };
             if let Some(r) = &mut s.rec {
                 r.unopened |= span.unopened;
+                r.scanned |= span.end.last.is_some();
             }
             (span.said.clone(), span.wrote.clone())
         });

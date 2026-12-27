@@ -1637,6 +1637,52 @@ fn a_picture_is_read_again_once_a_category_code_it_was_read_with_changed() {
     }
 }
 
+#[test]
+fn a_picture_that_scans_its_text_again_is_replayed() {
+    // (tikz's `babel` library reads each node's text with `\scantokens`);
+    // its line breaks, an `\everyeof`, one in another; a group that ends in
+    // another file than it began in, and `\tracingscantokens`, print; the
+    // line number there is not one of the picture's
+    for (tag, body, hits) in [
+        (
+            "plain",
+            "\\scantokens{\\vrule width3pt \\count1=4?}\\vrule width\\count1 pt",
+            3,
+        ),
+        (
+            "lines",
+            "\\newlinechar=`! \\scantokens{\\kern1pt!\\kern2pt!}",
+            3,
+        ),
+        ("eof", "\\everyeof{\\kern5pt}\\scantokens{\\kern1pt}", 3),
+        (
+            "nested",
+            "\\scantokens{\\kern1pt\\scantokens{\\hbox{\\kern2pt}}\\kern3pt}",
+            3,
+        ),
+        (
+            "warns",
+            "\\tracingnesting=1 \\scantokens{\\begingroup}\\endgroup",
+            0,
+        ),
+        ("line", "\\scantokens{\\count1=\\inputlineno}", 0),
+        ("traced", "\\tracingscantokens=1 \\scantokens{\\kern1pt}", 0),
+    ] {
+        let pic = format!("\\begin{{pic}}{body}\n\\end{{pic}}\n");
+        let text = [
+            SPAN_PRELUDE,
+            "\\setbox1\\vbox{\\one\\one\\catcode`\\?=9 \\one\\one\\one\\par}\\showbox1\\stop\n",
+        ]
+        .concat();
+        let s = check_files(
+            &format!("span-scan-{tag}"),
+            &[("p.tex", &pic), ("t.tex", &text)],
+            "pic",
+        );
+        assert_eq!(stat(&s, "hits"), hits, "{tag}: {s}");
+    }
+}
+
 /// The calls below define `\reserved@a` before they read it, as LaTeX's
 /// `\@ifnextchar` and expl3's `\tl_set:Nn` do; between the calls the
 /// document gives it other meanings (BOX-MEMO.md §17).
