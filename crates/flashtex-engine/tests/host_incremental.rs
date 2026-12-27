@@ -9526,7 +9526,8 @@ fn an_idle_save_cut_off_anywhere_leaves_a_sound_reopen() {
 /// they are written first. The reopen goes on from the last rung there is
 /// and shows the pages before it as they are; it typeset them all again
 /// (Infinite Descent: 38 s), the pages on disk being the save's before. The
-/// pages, PDF and log equal a scratch compile's.
+/// same when it ended just after the pages, with the rungs of the text before
+/// beside them. The pages, PDF and log equal a scratch compile's.
 #[test]
 fn a_reopen_after_a_quit_during_the_idle_save_runs_no_fill() {
     if find_texlive_bin().is_none() {
@@ -9558,9 +9559,26 @@ fn a_reopen_after_a_quit_during_the_idle_save_runs_no_fill() {
         e.extend(ladder);
         e
     };
+    // (the files with extension `ext...`, by when they were written)
+    let stamps = |ext: &str| -> Vec<(PathBuf, std::time::SystemTime)> {
+        let mut v: Vec<_> = std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .map(|e| (e.path(), e.metadata().unwrap().modified().unwrap()))
+            .filter(|(p, _)| {
+                p.extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|x| x.starts_with(ext) && !x.ends_with("tmp"))
+            })
+            .collect();
+        v.sort();
+        v
+    };
     // Open, type a letter, and end the host at look `cut` of the save (the
-    // last page's rung is not written then); how many looks there were.
-    let quit = |cut: &'static str, insert: &str| -> usize {
+    // last page's rung is not written then): how many looks there were, and
+    // the rungs it wrote. The kept pages are the new text's.
+    let quit = |cut: &'static str, insert: &str| -> (usize, usize) {
+        let (pages, rungs) = (stamps("s1p"), stamps("s1r"));
         let (tx, notes) = std::sync::mpsc::channel();
         let host = start_host_lines("s1quitb", &env(cut), Some(tx));
         let mut c = Client::connect(&host.1).unwrap();
@@ -9577,41 +9595,49 @@ fn a_reopen_after_a_quit_during_the_idle_save_runs_no_fill() {
         // save, is 2 s after)
         std::thread::sleep(Duration::from_millis(if cut == "0:0" { 5000 } else { 700 }));
         let looks = l.split("\"looks\":").nth(1).unwrap();
-        looks[..looks.find([',', '}']).unwrap()].parse().unwrap()
+        assert_ne!(stamps("s1p"), pages, "cut {cut}: no pages kept");
+        let new = stamps("s1r").iter().filter(|r| !rungs.contains(r)).count();
+        let looks = looks[..looks.find([',', '}']).unwrap()].parse().unwrap();
+        (looks, new)
     };
-    let looks = quit("0:0", "Tiny ");
-    let cut: &'static str = Box::leak(format!("1:{}", looks / 2).into_boxed_str());
-    quit(cut, "Very ");
-    let host = start_host_env("s1quitc", &env("0:0"));
+    let (looks, _) = quit("0:0", "Tiny ");
+    let half: &'static str = Box::leak(format!("1:{}", looks / 2).into_boxed_str());
     let scratch = start_host("s1quits");
-    let mut c = Client::connect(&host.1).unwrap();
-    let mut view = View::default();
-    let mut r = req(1, &proj, &out, "main.tex");
-    r.viewport = Some(S1_VIEW);
-    let done = compile(&mut c, &mut view, &r).done;
-    eprintln!("cut at {cut} of {looks} looks: {done}");
-    let n = done.int_field("s1_pages").expect("rungs loaded");
-    assert!(n < done.int_field("pages").unwrap(), "{done}");
-    assert_eq!(done.int_field("s1_kept_pages"), Some(n), "{done}");
-    assert_eq!(done.int_field("passes"), Some(1), "{done}");
-    let (p2, o2) = snapshot(&base, &proj, &out, "a");
-    compare_with_scratch(
-        &scratch.1,
-        &view,
-        &proj,
-        &out,
-        &p2,
-        &o2,
-        "main.tex",
-        "the reopen",
-    );
-    let _ = c.bye();
-    drop(host);
-    let read = |n: &str| std::fs::read(out.join(n)).unwrap();
-    let (pdf, log) = (read("main.pdf"), read("main.log"));
-    let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
-    assert_same_pdf(&out, &pdf, &pdf0, "the reopen and a scratch compile");
-    assert!(log == log0, "the log differs from a scratch compile's");
+    // (halfway: rungs of the new text up to a page; just after the pages:
+    // none, beside those of the text before that hold)
+    for (cut, insert) in [(half, "Very "), ("1:50", "Most ")] {
+        let (_, new) = quit(cut, insert);
+        assert_eq!(new > 0, cut == half, "{new} rungs written at {cut}");
+        let host = start_host_env("s1quitc", &env("0:0"));
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        let done = compile(&mut c, &mut view, &r).done;
+        eprintln!("cut at {cut} of {looks} looks: {done}");
+        let n = done.int_field("s1_pages").expect("rungs loaded");
+        assert!(n < done.int_field("pages").unwrap(), "{done}");
+        assert_eq!(done.int_field("s1_kept_pages"), Some(n), "{done}");
+        assert_eq!(done.int_field("passes"), Some(1), "{done}");
+        let (p2, o2) = snapshot(&base, &proj, &out, insert.trim());
+        compare_with_scratch(
+            &scratch.1,
+            &view,
+            &proj,
+            &out,
+            &p2,
+            &o2,
+            "main.tex",
+            "the reopen",
+        );
+        let _ = c.bye();
+        drop(host);
+        let read = |n: &str| std::fs::read(out.join(n)).unwrap();
+        let (pdf, log) = (read("main.pdf"), read("main.log"));
+        let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+        assert_same_pdf(&out, &pdf, &pdf0, "the reopen and a scratch compile");
+        assert!(log == log0, "the log differs from a scratch compile's");
+    }
     let _ = std::fs::remove_dir_all(&base);
 }
 
