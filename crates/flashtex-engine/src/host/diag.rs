@@ -111,17 +111,18 @@ impl<'a> Builder<'a> {
 
     fn place(&mut self, d: &mut Diag, p: &Pos) {
         let path = self.path(&p.file);
-        d.line = Some(p.line as i64);
+        let line = crate::displaylist::line_now(&path, p.line.max(0) as u32) as i32;
+        d.line = Some(line as i64);
         if p.col >= 0 {
             d.col = Some(p.col as i64);
             if p.from >= 0 && p.from <= p.col {
                 d.range = Some((p.from as i64, p.col as i64));
             }
-            if let Some(s) = self.line_start(&path, p.line as i64) {
+            if let Some(s) = self.line_start(&path, line as i64) {
                 d.offset = Some((s + p.col as usize) as i64);
             }
         }
-        d.span = self.span(&p.file, p.line);
+        d.span = self.span(&p.file, line);
         d.file = Some(path);
     }
 
@@ -272,6 +273,7 @@ impl<'a> Builder<'a> {
                     // No side table: TeX's lines, in the file it reads.
                     let first = d.lines.map(|l| l.0 as i32).unwrap_or(p.line);
                     let path = self.path(&p.file);
+                    let first = crate::displaylist::line_now(&path, first.max(0) as u32) as i32;
                     d.line = Some(first as i64);
                     d.span = self.span(&p.file, first);
                     d.file = Some(path);

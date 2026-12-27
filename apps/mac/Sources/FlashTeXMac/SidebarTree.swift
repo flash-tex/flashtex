@@ -77,6 +77,10 @@ struct SidebarTree: NSViewRepresentable {
     var dragPath: (String) -> String? = { _ in nil }
     var dropFolder: (_ path: String, _ rowID: String?) -> String? = { _, _ in nil }
     var onMove: (_ path: String, _ folder: String) -> Void = { _, _ in }
+    /// Files dropped from Finder, and the folder they would land in on row
+    /// `id` (nil id = the empty space; a nil folder refuses them).
+    var dropFilesFolder: (_ rowID: String?) -> String? = { _ in nil }
+    var onDropFiles: (_ files: [URL], _ folder: String) -> Void = { _, _ in }
     /// Folder expansion (rows with `children`): `expandedIDs` is asked for the
     /// folder ids to expand only when `expansionScope` (the project) changes,
     /// never on an ordinary update; every expand/collapse is reported through
@@ -128,8 +132,9 @@ struct SidebarTree: NSViewRepresentable {
         outline.target = context.coordinator
         outline.action = #selector(Coordinator.rowClicked(_:))
         outline.doubleAction = #selector(Coordinator.rowDoubleClicked(_:))
-        // Row moves are local drags only (never a file promise to Finder).
-        outline.registerForDraggedTypes([Coordinator.rowPasteboardType])
+        // Row moves are local drags only (never a file promise to Finder);
+        // Finder's files are copied in.
+        outline.registerForDraggedTypes([Coordinator.rowPasteboardType, .fileURL])
         outline.setDraggingSourceOperationMask(.move, forLocal: true)
         outline.setDraggingSourceOperationMask([], forLocal: false)
         context.coordinator.outline = outline
@@ -622,17 +627,25 @@ struct SidebarTree: NSViewRepresentable {
         /// the target is the folder row itself, or the folder holding the file
         /// row the pointer is over (that folder is what highlights).
         func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation {
-            guard let path = draggedPath(info) else { return [] }
-            let target = dropTarget(proposed: item as? Node, childIndex: index)
-            guard parent.dropFolder(path, target?.row.id) != nil else { return [] }
+            let target = dropTarget(proposed: item as? Node, childIndex: index), path = draggedPath(info)
+            guard path != nil || info.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: Self.filesOnly) else { return [] }
+            guard path.map({ parent.dropFolder($0, target?.row.id) }) ?? parent.dropFilesFolder(target?.row.id) != nil else { return [] }
             outlineView.setDropItem(target, dropChildIndex: NSOutlineViewDropOnItemIndex)
-            return .move
+            return path == nil ? .copy : .move
         }
+        private static let filesOnly: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
 
         func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
-            guard let path = draggedPath(info),
-                  let folder = parent.dropFolder(path, dropTarget(proposed: item as? Node, childIndex: index)?.row.id) else { return false }
-            parent.onMove(path, folder)
+            let row = dropTarget(proposed: item as? Node, childIndex: index)?.row.id
+            if let path = draggedPath(info) {
+                guard let folder = parent.dropFolder(path, row) else { return false }
+                parent.onMove(path, folder)
+                return true
+            }
+            guard let folder = parent.dropFilesFolder(row),
+                  let files = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: Self.filesOnly) as? [URL], !files.isEmpty else { return false }
+            outlineView.window?.makeFirstResponder(outlineView) // ⌘Z takes the copy back
+            parent.onDropFiles(files, folder)
             return true
         }
 

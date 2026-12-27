@@ -491,7 +491,7 @@ final class DocumentFilesTests: XCTestCase {
         XCTAssertTrue(model.isDirty)
         XCTAssertEqual(model.activeText, "edited\n")
         XCTAssertEqual(try disk(url), "base\n")
-        XCTAssertTrue(model.captureNote?.contains("no save receipt") == true, model.captureNote ?? "")
+        XCTAssertTrue(model.captureNote?.contains("has not confirmed the save") == true, model.captureNote ?? "")
         XCTAssertTrue(model.files.status.contains("did not confirm"), model.files.status)
         XCTAssertNil(model.files.conflict, "a lost reply is not a conflict")
         XCTAssertEqual(model.files.helperRestarts, 1, "switching to the hanging fake restarted the helper")

@@ -545,11 +545,11 @@ enum DS {
         static let editorMinWidth: CGFloat = 340
         static let previewMinWidth: CGFloat = 380
         /// Sidebar floors at 170 (VS Code `sidebarPart.ts`); defaults to
-        /// `min(300, windowWidth / 4)` (VS Code `layout.ts`), which the split
-        /// controller computes at first layout.
+        /// `min(240, windowWidth / 4)`, which the split controller computes
+        /// at first layout (VS Code's 300 is a quarter of a 1440 pt window
+        /// with the rail, more than file names and headings need).
         static let sidebarMinWidth: CGFloat = 170
-        static let sidebarDefaultWidth: CGFloat = 300
-        static let sidebarIdealWidth: CGFloat = 260
+        static let sidebarDefaultWidth: CGFloat = 240
         static let sidebarMaxWidth: CGFloat = 420
         static let inspectorMinWidth: CGFloat = 300
         static let inspectorIdealWidth: CGFloat = 360

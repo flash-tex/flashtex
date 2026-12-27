@@ -98,6 +98,31 @@ final class EngineV3PolishTests: XCTestCase {
         XCTAssertTrue(pages.selection.marks.isEmpty)
     }
 
+    /// Select All reads only the pages in view, for their highlight; ⌘C reads the rest.
+    func testSelectAllCopiesEveryPageAndReadsThemOnlyThen() async throws {
+        let body = (1 ... 12).map { "Leaf number \($0) here." }.joined(separator: "\n\\newpage\n")
+        let (model, pages, window) = try await pane("\\documentclass{article}\n\\begin{document}\n\(body)\n\\end{document}\n")
+        defer { model.engineV3.stop(); window.contentView = nil }
+        pages.selection.pasteboard = NSPasteboard(name: .init("tech.flashtex.tests.\(UUID().uuidString)"))
+        defer { pages.selection.pasteboard.releaseGlobally() }
+        XCTAssertEqual(pages.frames.count, 12)
+        XCTAssertFalse(pages.validateMenuItem(NSMenuItem(title: "", action: #selector(EngineV3PagesView.copy(_:)), keyEquivalent: "")))
+
+        pages.selectAll(nil)
+        XCTAssertTrue(window.firstResponder === pages, "⌘C is the preview's")
+        XCTAssertEqual(Set(pages.selection.marks.keys), Set(pages.heldPageIndexes), "the pages in view are highlighted")
+        XCTAssertLessThan(pages.selection.texts.count, 12, "the others are not read")
+        pages.copy(nil)
+        try await waitUntil("the copy") { pages.selection.pasteboard.string(forType: .string) != nil }
+        let copied = try XCTUnwrap(pages.selection.pasteboard.string(forType: .string)).split(separator: "\n").filter { $0.hasPrefix("Leaf") }
+        XCTAssertEqual(copied, (1 ... 12).map { "Leaf number \($0) here." })
+        XCTAssertLessThan(pages.selection.texts.count, 12, "nor kept")
+
+        pages.clearSelection()
+        XCTAssertTrue(pages.selection.marks.isEmpty)
+        XCTAssertTrue(pages.selectedText.isEmpty)
+    }
+
     /// On text the second click of a double-click does nothing more; beside it, Fit Width.
     func testDoubleClickOnTextIsOneClick() async throws {
         let (model, pages, window) = try await pane()

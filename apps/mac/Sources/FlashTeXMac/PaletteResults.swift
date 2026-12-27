@@ -167,13 +167,22 @@ private final class PaletteTableView: NSTableView {
     }
 }
 
+/// A shortcut with room round it. (Spaces in the text are no substitute: the
+/// one at the end is left out when a line is centred.)
+private final class KeyCapField: NSTextField {
+    override var intrinsicContentSize: NSSize {
+        let size = super.intrinsicContentSize
+        return NSSize(width: size.width + 2 * DS.Space.xs, height: size.height)
+    }
+}
+
 /// icon → title → dimmed context → spacer → key cap (rounded bordered mono).
 final class PaletteCellView: NSTableCellView {
     static let reuseID = NSUserInterfaceItemIdentifier("PaletteCellView")
     private let iconView = NSImageView()
     private let titleField = NSTextField(labelWithString: "")
     private let contextField = NSTextField(labelWithString: "")
-    private let capField = NSTextField(labelWithString: "")
+    private let capField = KeyCapField(labelWithString: "")
     private let hintIcon = NSImageView()
     /// What VoiceOver's press does: the same as a click on the row.
     var onPress: (() -> Void)?
@@ -246,7 +255,7 @@ final class PaletteCellView: NSTableCellView {
         titleField.attributedStringValue = title
         contextField.stringValue = row.context
         capField.isHidden = row.shortcut == nil
-        capField.stringValue = row.shortcut.map { " \($0) " } ?? ""
+        capField.stringValue = row.shortcut ?? ""
         colourCap()
         hintIcon.isHidden = !row.hint
         hintIcon.contentTintColor = DS.Palette.textTertiary

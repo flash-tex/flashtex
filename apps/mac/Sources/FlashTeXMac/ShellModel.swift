@@ -63,6 +63,8 @@ final class ShellModel {
     /// Bumped by every document switch and every `openAndSwitch` request, so a
     /// slow open only switches if nothing navigated after it was requested.
     @ObservationIgnored var navigationToken = 0
+    /// The tabs being closed (their edits are saved first): `closeTab`.
+    @ObservationIgnored var closingTabs: [String: Task<CloseTabOutcome, Never>] = [:]
     /// Bumped by every `replaceProject` (open, fixture): an asynchronous save
     /// that resumes in a different generation must not touch the new project.
     @ObservationIgnored private(set) var projectGeneration = 0
@@ -1204,6 +1206,12 @@ final class ShellModel {
         return task
     }
 
+    /// Returns once no save of `path` is on its way.
+    func saveSettled(of path: String) async {
+        await savesInFlight[path]?.task.value
+        await files.backgroundRequestsSettled()
+    }
+
     /// Performs a pending autosave immediately instead of waiting out
     /// `autosaveInterval` (real time is suppressed under XCTest, see
     /// `autosaveSuppressedUnderTest`, so tests exercise the write through
@@ -1265,7 +1273,8 @@ final class ShellModel {
     var exportAvailable: Bool { engineV3Enabled && engineV3.exportAvailable }
 
     /// ⌘W (#2719): detaches the active tab, as its × button does, when it
-    /// is not the entry and other tabs are open; returns whether ⌘W was
+    /// is not the entry and other tabs are open. Pressed again before that tab
+    /// is gone, it does nothing: the next tab is not on screen yet. Returns whether ⌘W was
     /// taken (a tab that could not be saved stays, and so does the window). False: the entry or the only tab is active, so ⌘W closes
     /// the window.
     func closeActiveTab() -> Bool {
@@ -1324,7 +1333,7 @@ final class ShellModel {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.message = "Choose a runtime v1 capture_proposal JSON file"
-        if panel.runModal() == .OK, let url = panel.url { loadProposal(from: url) }
+        Task { if let url = await panel.choose(for: self) { loadProposal(from: url) } }
     }
 
     func loadProposal(from url: URL) {

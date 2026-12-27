@@ -120,10 +120,10 @@ final class ProjectScaffoldTests: XCTestCase {
         let m = model()
         let state = m.scaffold
         var chosen = 0
-        state.chooseFolder = { [tmp] in chosen += 1; return tmp }
+        state.chooseFolder = { [tmp] _ in chosen += 1; return tmp }
         state.confirmOverwrite = { _ in XCTFail("no conflict expected"); return false }
         XCTAssertEqual(state.createProject(), .refused("no folder"))
-        state.folder = state.chooseFolder()
+        state.folder = await state.chooseFolder(m)
         XCTAssertEqual(chosen, 1)
         state.projectName = "thesis"
         state.template = .reportWithChapters

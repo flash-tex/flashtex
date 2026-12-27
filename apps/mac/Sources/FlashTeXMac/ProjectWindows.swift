@@ -166,6 +166,7 @@ final class ProjectWindows {
     @ObservationIgnored private var restoreFrontID: ProjectWindowID?
     /// You chose a window while the restore's windows were ordering in.
     @ObservationIgnored private var choseDuringSettle = false
+    @ObservationIgnored private var settleKeepsKeyboard = false
     /// Whether the key change now being handled comes from your input, not
     /// from AppKit ordering a restored window in. Tests replace it.
     @ObservationIgnored var keyChangeIsYours: @MainActor () -> Bool = { ProjectWindows.currentEventIsInput() }
@@ -265,7 +266,10 @@ final class ProjectWindows {
     func becameKey(_ id: ProjectWindowID, yours: Bool? = nil) {
         guard let e = entries.first(where: { $0.id == id }) else { return }
         if let settles = restoreSettlesAt, Date() < settles, id != frontmostID {
-            guard yours ?? keyChangeIsYours() else { return } // a restored window ordering in
+            guard yours ?? keyChangeIsYours() else { // a restored window ordering in
+                if settleKeepsKeyboard, NSApp.isActive { entries.first { $0.id == frontmostID }?.window?.makeKeyAndOrderFront(nil) }
+                return
+            }
             choseDuringSettle = true
         }
         keyCounter += 1
@@ -635,11 +639,7 @@ final class ProjectWindows {
         guard let front = restored.last, let frontID = entry(for: front)?.id else { return }
         becameKey(frontID)
         guard restored.count > 1 else { return }
-        // Once the windows are in, the front one comes forward (`settleRestore`).
-        restoreSettlesAt = Date().addingTimeInterval(restoreSettle)
-        restoreFrontID = frontID
-        choseDuringSettle = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + restoreSettle) { [weak self] in _ = self?.settleRestore() }
+        settle(on: frontID)
         guard staggerRestore else { return }
         for m in restored.dropLast() {
             guard let id = entry(for: m)?.id else { continue }
@@ -649,6 +649,17 @@ final class ProjectWindows {
         let waiting = held
         front.engineV3.afterNextDone = { [weak self] in self?.releaseHeld(waiting) }
         DispatchQueue.main.asyncAfter(deadline: .now() + staggerTimeout) { [weak self] in self?.releaseHeld(waiting) }
+    }
+
+    /// Once the windows are in, the one in front comes forward (`settleRestore`).
+    /// `keepingKeyboard`: it takes the keyboard straight back from a window
+    /// that comes in, because you may be typing.
+    private func settle(on frontID: ProjectWindowID, keepingKeyboard: Bool = false) {
+        settleKeepsKeyboard = keepingKeyboard
+        restoreSettlesAt = Date().addingTimeInterval(restoreSettle)
+        restoreFrontID = frontID
+        choseDuringSettle = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + restoreSettle) { [weak self] in _ = self?.settleRestore() }
     }
 
     /// The restore's windows are in: the front window is ordered in front
@@ -680,48 +691,82 @@ final class ProjectWindows {
     /// own, in order, so the window that was in front comes up in front.
     /// Each gets its frame and the document it showed. A file that is gone
     /// is skipped (and said in the log); nothing is asked.
+    ///
+    /// Read off the main thread, side by side. One whose disk is slow does
+    /// not hold the others or the app: it opens when it answers.
     func restore(_ list: [Restorable], first: ShellModel) {
-        var into: ShellModel? = first
         var restored: [ShellModel] = []
         restoring += 1
         defer { stagger(restored) }
-        for r in list {
-            let url = URL(fileURLWithPath: r.path)
-            guard FileManager.default.fileExists(atPath: url.path) else {
-                FlashTeXLog.write("windows: not reopening \(r.path): no such file")
-                continue
-            }
-            let (result, model) = open(url, from: into)
-            guard let model, result != .failed(.readFailed) else { continue }
-            if case .failed = result { continue }
-            into = nil
-            restored.append(model)
-            // Its other documents, read from disk like the sidebar opens them
-            // (one that is gone is left out), then the one it showed.
-            if r.members?.isEmpty == false || r.activePath != nil {
-                let members = r.members ?? [], active = r.activePath
-                model.engineV3.tabRestoredFor = model.documentURL
-                restoring += 1
-                let navigation = model.navigationToken, revision = model.editorRevision
-                Task { @MainActor [weak self, weak model] in
-                    for p in members { guard let model else { break }; _ = await model.project.openDocument(p) }
-                    // (Reading them took a while and you typed or went elsewhere: you stay there.)
-                    if let model, let active, active != model.activePath, model.project.isOpen(active),
-                       model.navigationToken == navigation, model.editorRevision == revision { model.project.switchDocument(to: active) }
-                    self?.restoring -= 1
-                    self?.saveRestorable()
-                }
-            }
-            if let frame = r.frame.map(NSRectFromString), frame.width > 0, frame.height > 0, let e = entry(for: model) {
-                if let w = e.window { w.setFrame(frame, display: true) } else { e.pendingFrame = frame }
-            }
-            if let tab = r.tab, let e = entry(for: model) {
-                e.pendingTab = tab
-                joinTabs(e) // the launch window is up already; the others join as they appear
-            }
+        let helper = first.files.helperCommand
+        for (r, found) in zip(list, FileWait.soon(list, helper: helper) { StoredWindow($0, $1) }) {
+            if let found { if let model = reopen(r, found, into: first) { restored.append(model) } } else { reopenLater(r, into: first) }
         }
         restoring -= 1
         saveRestorable()
+    }
+
+    /// What is on disk for one window to reopen.
+    private enum StoredWindow: Sendable {
+        case gone, project(ProjectOnDisk)
+        init(_ r: Restorable, _ wait: FileWait) {
+            let url = URL(fileURLWithPath: r.path)
+            guard FileManager.default.fileExists(atPath: url.path), case .success(let project) = ProjectOnDisk.read(url, wait) else { self = .gone; return }
+            self = .project(project)
+        }
+    }
+
+    /// Reopens `r` once its disk answers (Cancel in the status bar leaves it
+    /// out), behind the window you are in by then.
+    private func reopenLater(_ r: Restorable, into first: ShellModel) {
+        restoring += 1 // the list the last run left still names it
+        Task { @MainActor in
+            defer { restoring -= 1; saveRestorable() }
+            let name = (r.path as NSString).lastPathComponent
+            guard let found = await first.fileWork.run("Opening \(name)…", helper: first.files.helperCommand, { StoredWindow(r, $0) }) else {
+                first.captureNote = "Stopped opening \(name)."
+                return
+            }
+            guard !terminating else { return }
+            let front = frontmostID
+            guard let model = reopen(r, found, into: entry(for: first) == nil ? nil : first), let front, entry(for: model)?.id != front else { return }
+            settle(on: front, keepingKeyboard: true)
+        }
+    }
+
+    /// Reopens one window: in `first` while that holds nothing, else in one of its own.
+    private func reopen(_ r: Restorable, _ found: StoredWindow, into first: ShellModel?) -> ShellModel? {
+        guard case .project(let ready) = found else {
+            FlashTeXLog.write("windows: not reopening \(r.path): no such file")
+            return nil
+        }
+        let (result, model) = open(ready.url, from: first, ready: ready)
+        guard let model else { return nil }
+        if case .failed = result { return nil }
+        // Its other documents, read from disk like the sidebar opens them
+        // (one that is gone is left out), then the one it showed.
+        if r.members?.isEmpty == false || r.activePath != nil {
+            let members = r.members ?? [], active = r.activePath
+            model.engineV3.tabRestoredFor = model.documentURL
+            restoring += 1
+            let navigation = model.navigationToken, revision = model.editorRevision
+            Task { @MainActor [weak self, weak model] in
+                for p in members { guard let model else { break }; _ = await model.project.openDocument(p) }
+                // (Reading them took a while and you typed or went elsewhere: you stay there.)
+                if let model, let active, active != model.activePath, model.project.isOpen(active),
+                   model.navigationToken == navigation, model.editorRevision == revision { model.project.switchDocument(to: active) }
+                self?.restoring -= 1
+                self?.saveRestorable()
+            }
+        }
+        if let frame = r.frame.map(NSRectFromString), frame.width > 0, frame.height > 0, let e = entry(for: model) {
+            if let w = e.window { w.setFrame(frame, display: true) } else { e.pendingFrame = frame }
+        }
+        if let tab = r.tab, let e = entry(for: model) {
+            e.pendingTab = tab
+            joinTabs(e) // the launch window is up already; the others join as they appear
+        }
+        return model
     }
 }
 
@@ -874,9 +919,9 @@ struct ProjectWindowAccessor: NSViewRepresentable {
             // ⌘W closes the active tab first (#2719). Only for this window's
             // own key events: in a sheet or panel ⌘W still closes that.
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] e in
-                guard let self, let window, e.window === window, Self.isCloseKey(e),
-                      self.windows?.closeActiveTab(self.id) == true else { return e }
-                return nil
+                guard let self, let window, e.window === window, Self.isCloseKey(e) else { return e }
+                if e.isARepeat { return nil } // ⌘W held down closes one tab, not all of them
+                return self.windows?.closeActiveTab(self.id) == true ? nil : e
             }
             windows?.attach(window, to: id)
             let id = id
