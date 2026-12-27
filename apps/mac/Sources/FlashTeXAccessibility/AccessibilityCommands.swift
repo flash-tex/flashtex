@@ -553,7 +553,7 @@ public enum FocusOrder {
     /// can say what VoiceOver reads when it walks the whole window.
     public static let statusLines: [String] = [
         "Toolbar: in the title bar, Compile (⌘B), the project's name, Export PDF (⌘⇧E) and the Captures inspector toggle. The command palette (⌘⇧P) has every other command; the zoom, Dark Preview and chapter focus are in the View menu.",
-        "Preview HUD (over the pages): a quiet compile spinner and the engine's state line (preparing the format, stale pages, a failure) when they apply; the page indicator on pointer-over and briefly after scrolling. The engine's route is in the HUD tooltip.",
+        "Preview HUD (over the pages): a quiet compile spinner and the engine's state line (preparing the format, stale pages, a failure) when they apply; the page indicator on pointer-over and briefly after scrolling.",
         "Status bar (bottom): the breadcrumb, then the last navigation note, the stale-diagnostics note, or the preview-click hint; the word count, the keystroke-to-page latency, the Classic/Unicode mode, the editor revision (with View > Show Preview Debug Status), error and warning counts (a button that shows the Problems panel); capture notes and the export progress on the right.",
     ]
 

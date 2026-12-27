@@ -54,8 +54,11 @@ struct PreviewV3Scroll: View {
 struct PreviewBlankState: View {
     @Environment(ShellModel.self) var model
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
 
     enum Reason: Equatable {
+        /// The app lacks its engine: only a fresh copy helps, not another try.
+        case engineMissing
         case engineStopped(String)
         /// `place`: where its error is ("Line 12"); nil when TeX named none.
         case failed(file: String, error: String?, place: String?)
@@ -63,7 +66,7 @@ struct PreviewBlankState: View {
 
     static func reason(phase: EngineV3Session.Phase, summary: CompileSummary) -> Reason? {
         guard !summary.hasPages else { return nil }
-        if case .failed(let why) = phase { return .engineStopped(why) }
+        if case .failed(let why) = phase { return why == EngineV3Session.missingHostMessage ? .engineMissing : .engineStopped(why) }
         guard summary.state == .failed else { return nil }
         let place = summary.mainError.flatMap { error in
             error.path.map { path in
@@ -88,6 +91,14 @@ struct PreviewBlankState: View {
 
     @ViewBuilder private func message(_ reason: Reason) -> some View {
         switch reason {
+        case .engineMissing:
+            ContentUnavailableView {
+                Label("The preview isn\u{2019}t running", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(EngineV3Session.missingHostMessage)
+            } actions: {
+                Button("Download FlashTeX") { openURL(UpdateFeed.latestReleasePage) }.ideDefault()
+            }
         case .engineStopped(let why):
             ContentUnavailableView {
                 Label("The preview isn\u{2019}t running", systemImage: "exclamationmark.triangle")
@@ -146,16 +157,23 @@ private struct PreviewV3Notice: View {
         }
     }
 
+    /// Owner decision 9A: a downloaded project runs no shell commands until
+    /// trusted. `others`: the downloaded files of its folder that it can read,
+    /// which trusting it covers too.
+    private static func trustText(others: Int) -> String {
+        "This project came from another computer. Until you trust it, it can\u{2019}t run other programs or read your files outside its folder."
+            + (others > 0 ? " Trusting it also covers \(others) other downloaded file\(others == 1 ? "" : "s") in that folder." : "")
+    }
+
     var body: some View {
         let session = model.engineV3
         let wait = wait(session)
         if !session.projectTrusted || wait != nil || model.previewDebugStatus {
             VStack(alignment: .leading, spacing: DS.Space.xs) {
                 if !session.projectTrusted {
-                    // Owner decision 9A: a downloaded project runs no shell commands until trusted.
                     HStack(spacing: DS.Space.m) {
                         Image(systemName: "exclamationmark.shield")
-                        Text("This project came from another computer\(session.trustOtherCount > 0 ? ", with \(session.trustOtherCount) other downloaded file\(session.trustOtherCount == 1 ? "" : "s") in its folder that it can read" : ""), so it compiles with shell escape off and reads only its own folder, the TeX tree and the system fonts. Trust \(session.trustOtherCount > 0 ? "them" : "it") to compile as pdflatex does.")
+                        Text(Self.trustText(others: session.trustOtherCount))
                             .fixedSize(horizontal: false, vertical: true)
                         Button("Trust This Project") { session.trustProject() }
                             .accessibilityIdentifier("engine-v3.trust")
@@ -762,10 +780,12 @@ final class EngineV3PagesView: NSView {
         l.zPosition = 10
         layer?.addSublayer(l)
         flashLayer = l
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 1; fade.toValue = 0; fade.beginTime = CACurrentMediaTime() + 0.6; fade.duration = 0.5
-        fade.fillMode = .forwards; fade.isRemovedOnCompletion = false
-        l.add(fade, forKey: "fade")
+        if !ReduceMotion.isEnabled { // the mark itself stays: it says where; only its fade is motion
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1; fade.toValue = 0; fade.beginTime = CACurrentMediaTime() + 0.6; fade.duration = 0.5
+            fade.fillMode = .forwards; fade.isRemovedOnCompletion = false
+            l.add(fade, forKey: "fade")
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak l] in l?.removeFromSuperlayer() }
     }
 
