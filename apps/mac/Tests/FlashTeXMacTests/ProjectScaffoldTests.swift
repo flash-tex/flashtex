@@ -361,7 +361,7 @@ final class ProjectScaffoldTests: XCTestCase {
     func testNewFileWithoutReferenceSwitchesAtOnceAndTheSheetDefaultsFollowTheActiveDocument() async throws {
         let m = model()
         _ = try openProject(m)
-        m.caretUTF16 = (m.text as NSString).range(of: "Main.").location
+        m.caretUTF16 = (m.activeText as NSString).range(of: "Main.").location
         m.scaffold.presentNewFile()
         XCTAssertEqual(m.scaffold.sheet, .newFile)
         XCTAssertTrue(m.scaffold.insertReference, "the caret is in the main file's body: insert on by default")
