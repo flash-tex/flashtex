@@ -209,7 +209,7 @@ final class ProjectMoveTests: XCTestCase {
 
         let outcome = await m.project.moveDocument("sections/a.tex", intoFolder: "chapters")
         XCTAssertEqual(outcome, .moved(from: "sections/a.tex", to: "chapters/a.tex", references: 3, open: ["main.tex"], onDisk: ["notes.tex"]))
-        XCTAssertEqual(m.project.status, "moved sections/a.tex → chapters/a.tex; 3 references updated in main.tex (⌘Z reverts the edit in each document; the file itself stays moved); on disk in notes.tex")
+        XCTAssertEqual(m.project.status, "moved sections/a.tex → chapters/a.tex; 3 references updated in main.tex; on disk in notes.tex. ⌘Z takes the move back.")
         // The file moved and the member followed it.
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("sections/a.tex").path))
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("chapters/a.tex"), encoding: .utf8), "A.\n")

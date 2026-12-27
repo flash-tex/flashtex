@@ -20,15 +20,22 @@ struct WorkspaceSidebar: View {
     let outlineVisible: Bool
     /// Outline of the active buffer, rescanned ~150 ms after edits settle so
     /// a keystroke never pays for a scan on its own frame (TypingBench).
-    @State private var outline: [DocumentOutline.Item] = []
+    @State private var outline = ProjectOutline.File()
+    /// The project's other files, read again when the open file or what it
+    /// includes changes, never while typing.
+    @State private var project = ProjectOutline()
+    @State private var outlineEntries: [ProjectOutline.Entry] = []
+    /// The project is being read; asked for again meanwhile.
+    @State private var projectReading = false
+    @State private var projectAsked = false
     @State private var outlineFor: (path: String, revision: Int) = ("", -1)
     /// A scan was started (running or done): later ones wait for a quiet
     /// period (each holds its text while it runs; see StatusBreadcrumb).
     @State private var outlineScanStarted = false
     /// The header's filter (D1's in-header "Show" menu): which item kinds the
-    /// outline lists. Document order is never regrouped — for prose the order
-    /// is the meaning (design-principles §7).
-    @State private var shownKinds: Set<DocumentOutline.Kind> = Set(DocumentOutline.Kind.allCases)
+    /// outline lists, kept from one launch to the next. Document order is
+    /// never regrouped — for prose the order is the meaning (design-principles §7).
+    @AppStorage(OutlineKinds.defaultsKey) private var shownKinds = OutlineKinds.standard
     /// Follow-caret: id of the outline item the caret is in.
     @State private var currentOutlineID: String?
 
@@ -42,7 +49,9 @@ struct WorkspaceSidebar: View {
             }
             if projectVisible && outlineVisible { Divider().overlay(DS.Colors.separator) }
             if outlineVisible {
-                OutlineSection(outline: outline,
+                OutlineSection(outline: outlineEntries,
+                                  active: outline,
+                                  theorems: project.theorems,
                                   shownKinds: $shownKinds,
                                   stale: outlineFor.revision != model.chrome.editorRevision,
                                   currentID: currentOutlineID)
@@ -61,18 +70,46 @@ struct WorkspaceSidebar: View {
             if outlineFor.revision >= 0 || outlineScanStarted { try? await Task.sleep(for: .milliseconds(150)) }
             guard !Task.isCancelled else { return }
             outlineScanStarted = true
-            let scanned = await DocumentOutline.scanOffMain(model.activeText)
+            let text = model.activeText
+            let scanned = await Task.detached(priority: .userInitiated) { ProjectOutline.File(path: path, text: text) }.value
             guard !Task.isCancelled else { return }
+            let moved = scanned.path != outline.path || scanned.includes.map(\.argument) != outline.includes.map(\.argument)
             outline = scanned
             outlineFor = (path, revision)
+            if moved { readProject() } else { outlineEntries = project.entries(active: scanned) }
         })
-        .background(IsolatedTask(id: { [outline] in "\(model.caretUTF16)/\(outline.count)/\(outline.first?.utf16.location ?? -1)" }) { _ in
+        // A chapter was added, moved or found again.
+        .background(IsolatedTask(id: { "\(outlineVisible)/\(model.chrome.closure.paths.joined(separator: "\n"))" }) { _ in
+            if outlineVisible, outlineFor.revision >= 0 { readProject() }
+        })
+        .background(IsolatedTask(id: { [outline, shownKinds] in "\(shownKinds.rawValue)/\(model.caretUTF16)/\(outline.path)/\(outline.entries.count)/\(outline.entries.first?.item.utf16.location ?? -1)" }) { _ in
             guard outlineVisible else { return }
             try? await Task.sleep(for: .milliseconds(80))
             guard !Task.isCancelled else { return }
-            let id = DocumentOutline.current(at: model.caretUTF16, in: outline)?.id
+            let theorems = project.theorems.merging(outline.theorems) { _, typed in typed }
+            let item = DocumentOutline.current(at: model.caretUTF16, in: outline.entries.map(\.item).filter { shownKinds.contains($0.outlineKind(theorems: theorems)) })
+            let id = item.flatMap { item in outline.entries.first { $0.item.id == item.id }?.id }
             if id != currentOutlineID { currentOutlineID = id }
         })
+    }
+
+    /// Reads the project's other files, one reading at a time: a key typed
+    /// meanwhile neither stops it nor starts another.
+    private func readProject() {
+        // The file in the editor shows at once; the others follow.
+        outlineEntries = project.entryPath == model.project.entryPath ? project.entries(active: outline) : outline.entries
+        projectAsked = true
+        guard !projectReading else { return }
+        projectReading = true
+        Task {
+            while projectAsked {
+                projectAsked = false
+                let inputs = model.project.closureInputs(), last = project
+                project = await Task.detached(priority: .utility) { ProjectOutline(inputs, reusing: last) }.value
+                outlineEntries = project.entries(active: outline)
+            }
+            projectReading = false
+        }
     }
 }
 
@@ -128,14 +165,17 @@ struct ProjectSection: View {
         let kinds = model.documentKinds
         let closure = model.chrome.closure
         let packages = model.chrome.packageInputs
+        let folder = model.folderFiles, away = model.project.movedAway
+        // Not before the document's own files are known: they would be listed as unused.
+        let known = model.chrome.closureKey == ProjectDocuments.closureKey(root: model.project.projectRoot, entryPath: model.chrome.entryPath)
+        let items = known ? folder.items : []
         VStack(spacing: 0) {
             ToolWindowHeader(title: "Project", icon: "folder") {
-                Text("\(listing.count)").font(DS.Fonts.monoSecondary).foregroundStyle(DS.Colors.textTertiary)
                 Button { treeMode.toggle() } label: {
                     Image(systemName: treeMode ? "list.bullet" : "list.bullet.indent")
                         .font(DS.Fonts.base)
                         .foregroundStyle(DS.Colors.textSecondary)
-                        .frame(width: DS.Size.inlineIconButton, height: DS.Size.inlineIconButton)
+                        .frame(width: DS.Size.toolbarButton, height: DS.Size.toolbarButton)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle(cornerRadius: DS.Radius.control))
@@ -146,18 +186,21 @@ struct ProjectSection: View {
                     Image(systemName: "plus")
                         .font(DS.Fonts.base)
                         .foregroundStyle(DS.Colors.textSecondary)
-                        .frame(width: DS.Size.inlineIconButton, height: DS.Size.inlineIconButton)
+                        .frame(width: DS.Size.toolbarButton, height: DS.Size.toolbarButton)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle(cornerRadius: DS.Radius.control))
                 .disabled(model.project.projectRoot == nil)
-                .help("New File… (⌘N): a rooted .tex file in this project, opened in a tab")
+                .help(model.project.projectRoot == nil ? "Save this document first (⌘S). A new file goes in its folder." : "New File… (⌃⌘N)")
                 .accessibilityLabel("New file")
                 .accessibilityIdentifier("project.newfile")
             }
             let scope = model.project.projectRoot?.path ?? ""
-            SidebarTree(rows: treeMode ? Self.treeRows(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: model.activePath)
-                                       : Self.rows(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: model.activePath),
+            SidebarTree(rows: (treeMode ? Self.treeRows(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: model.activePath,
+                                                        folder: items, figures: folder.figuresUsed, movedAway: away)
+                                        : Self.rows(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: model.activePath,
+                                                    folder: items, figures: folder.figuresUsed, movedAway: away))
+                            + (folder.incomplete ? [Self.moreFiles] : []),
                         selectedID: model.activePath,
                         onSelect: { id in select(id, listing: listing, closure: closure) },
                         onBrowse: { id in select(id, listing: listing, closure: closure, keepsKeyboard: true) },
@@ -174,7 +217,12 @@ struct ProjectSection: View {
                         keepsExpansion: { ProjectTreeExpansion.folderExists(id: $0, root: model.project.projectRoot) },
                         onExpansionChange: { ProjectTreeExpansion.save($0, scope: scope) })
         }
+        .task(id: model.project.projectRoot) { model.folderFiles.follow(model.project.projectRoot) }
     }
+
+    private static let moreFiles = SidebarTree.Row(
+        id: "packages:more", icon: "ellipsis", iconColor: DS.Palette.textTertiary,
+        title: "Only the first \(ProjectFolderFiles.limit) files are shown", dimmed: true, selectable: false)
 
     /// A row drags as its file when the rename rules allow a move now (not
     /// the entry, no unsaved edits); missing-file rows never drag.
@@ -197,8 +245,10 @@ struct ProjectSection: View {
     /// and package inputs a prefixed reference so they never collide with
     /// an open path.
     static func rows(listing: [ProjectDocument], kinds: DocumentKinds, closure: ProjectDocuments.Closure,
-                     packages: [ProjectManifest.Row] = [], activePath: String) -> [SidebarTree.Row] {
-        let parts = entries(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: activePath)
+                     packages: [ProjectManifest.Row] = [], activePath: String,
+                     folder: [ProjectFileTree.Item] = [], figures: Set<String> = [], movedAway: Set<String> = []) -> [SidebarTree.Row] {
+        let parts = entries(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: activePath,
+                            folder: folder, figures: figures, movedAway: movedAway)
         var rows = parts.files.map(\.row)
         // Resolved packages under one caption row, after the project's files
         // and before the missing includes (the flat list's order).
@@ -212,8 +262,10 @@ struct ProjectSection: View {
     /// Tree mode: the same rows grouped under folder rows by path; resolved
     /// packages become one expandable "Packages" folder after the project's.
     static func treeRows(listing: [ProjectDocument], kinds: DocumentKinds, closure: ProjectDocuments.Closure,
-                         packages: [ProjectManifest.Row] = [], activePath: String) -> [SidebarTree.Row] {
-        let parts = entries(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: activePath)
+                         packages: [ProjectManifest.Row] = [], activePath: String,
+                         folder: [ProjectFileTree.Item] = [], figures: Set<String> = [], movedAway: Set<String> = []) -> [SidebarTree.Row] {
+        let parts = entries(listing: listing, kinds: kinds, closure: closure, packages: packages, activePath: activePath,
+                            folder: folder, figures: figures, movedAway: movedAway)
         var rows = ProjectFileTree.build(parts.files + parts.missing)
         if var group = parts.packagesGroup {
             group.icon = "shippingbox"
@@ -226,7 +278,8 @@ struct ProjectSection: View {
 
     /// The rows by section, each file row with the path that places it.
     private static func entries(listing: [ProjectDocument], kinds: DocumentKinds, closure: ProjectDocuments.Closure,
-                                packages: [ProjectManifest.Row], activePath: String)
+                                packages: [ProjectManifest.Row], activePath: String,
+                                folder: [ProjectFileTree.Item], figures: Set<String>, movedAway: Set<String>)
         -> (files: [ProjectFileTree.Item], packagesGroup: SidebarTree.Row?, packages: [ProjectFileTree.Item], missing: [ProjectFileTree.Item]) {
         var files: [ProjectFileTree.Item] = listing.map { doc in
             let style = FileTypeStyle.of(path: doc.path, entry: doc.role == .entry,
@@ -251,10 +304,9 @@ struct ProjectSection: View {
             let from = n.from + (more == 0 ? "" : " and \(more) more place\(more == 1 ? "" : "s")")
             files.append(.init(path: name, row: SidebarTree.Row(
                 id: "closed:\(name)",
-                icon: "doc.badge.plus",
-                iconColor: DS.Palette.textTertiary,
+                icon: FileTypeStyle.of(path: name).systemImage,
+                iconColor: FileTypeStyle.of(path: name).nsColor,
                 title: name,
-                dimmed: true,
                 tooltip: "\\\(n.reference.kind.rawValue){\(n.reference.argument)} from \(from) — click to open",
                 accessibilityLabel: "\(name), not open, included from \(from); activate to open")))
         }
@@ -268,7 +320,6 @@ struct ProjectSection: View {
                 icon: style.systemImage,
                 iconColor: style.nsColor,
                 title: bib,
-                dimmed: true,
                 tooltip: "Bibliography of this project — click to open",
                 accessibilityLabel: "\(bib), bibliography, not open; activate to open")))
         }
@@ -283,9 +334,23 @@ struct ProjectSection: View {
                 icon: style.systemImage,
                 iconColor: style.nsColor,
                 title: p.path,
-                dimmed: true,
+                // Bright once something the document reads loads it.
+                dimmed: !closure.packages.contains { $0 == p.path || (p.texinput != nil && p.path.hasSuffix("/" + $0)) },
                 tooltip: p.tooltip,
                 accessibilityLabel: p.spoken)))
+        }
+        // Every other file of the folder: dimmed, unless a page shows it.
+        if !folder.isEmpty {
+            let shown = Set(files.map { ProjectSearchSources.foldedKey($0.path) })
+            for item in folder where !shown.contains(ProjectSearchSources.foldedKey(item.path)) {
+                var item = item
+                if figures.contains(item.path) {
+                    item.row.dimmed = false
+                    item.row.tooltip = "Used by the document — double-click to open it in its own app"
+                    item.row.accessibilityLabel = item.path
+                }
+                files.append(item)
+            }
         }
         // Resolved packages (ProjectPackages.swift) under one caption row:
         // not project files, so never openable; the tooltip says where each
@@ -295,7 +360,7 @@ struct ProjectSection: View {
         if !resolved.isEmpty {
             group = SidebarTree.Row(
                 id: "packages:group", icon: "shippingbox", iconColor: DS.Palette.textTertiary, title: "Packages", dimmed: true,
-                tooltip: "Packages resolved from local libraries and the package cache (File › Fetch Missing Packages…)",
+                tooltip: "Packages resolved from local libraries and the package cache (File › Project › Fetch Missing Packages…)",
                 accessibilityLabel: "Packages, \(resolved.count) resolved file\(resolved.count == 1 ? "" : "s")", selectable: false)
         }
         let packageItems: [ProjectFileTree.Item] = resolved.map { p in
@@ -306,13 +371,13 @@ struct ProjectSection: View {
         }
         // One row per missing file, however many places load it.
         var missing: [ProjectFileTree.Item] = []
-        let absent = closure.missing
+        let absent = closure.missing.filter { !movedAway.contains($0.missingPath) }
         for n in absent where listed.insert("missing:" + n.missingPath).inserted {
             let name = n.missingPath, more = absent.filter { $0.missingPath == name }.count - 1
             let from = n.from + (more == 0 ? "" : " and \(more) more place\(more == 1 ? "" : "s")")
             missing.append(.init(path: name, row: SidebarTree.Row(
                 id: "missing:\(n.reference.argument):\(n.from)",
-                icon: "doc.badge.plus",
+                icon: "exclamationmark.triangle",
                 iconColor: DS.Palette.severityWarning,
                 title: "\(name) — missing, create",
                 dimmed: true,
@@ -328,6 +393,13 @@ struct ProjectSection: View {
             let name = String(id.dropFirst("closed:".count))
             let from = closure.nodes.first { ($0.resolvedPath ?? $0.reference.argument) == name && $0.state == .available }?.from ?? model.chrome.entryPath
             Task { await model.openAndSwitch(name, role: .included(from: from), keepsKeyboard: keepsKeyboard) { model.captureNote = $0 } }
+        } else if id.hasPrefix(ProjectFolderFiles.idPrefix) {
+            let path = String(id.dropFirst(ProjectFolderFiles.idPrefix.count))
+            if ProjectFolderFiles.opensElsewhere(path) {
+                openInItsApp(path)
+            } else {
+                Task { await model.openAndSwitch(path, role: .opened, keepsKeyboard: keepsKeyboard) { model.captureNote = $0 } }
+            }
         } else if id.hasPrefix("bib:") {
             let path = String(id.dropFirst("bib:".count))
             Task { await model.openAndSwitch(path, role: .opened, keepsKeyboard: keepsKeyboard) { model.captureNote = $0 } }
@@ -355,6 +427,13 @@ struct ProjectSection: View {
         }
     }
 
+    private func openInItsApp(_ path: String) {
+        guard let url = RevealInFinder.target(path: path, root: model.project.projectRoot), NSWorkspace.shared.open(url) else {
+            model.captureNote = "\(path) could not be opened."
+            return
+        }
+    }
+
     private func menu(for id: String, listing: [ProjectDocument]) -> [SidebarTree.MenuItem] {
         guard let doc = listing.first(where: { $0.path == id }) else {
             var items: [SidebarTree.MenuItem] = [.init(title: "New File…", action: { model.scaffold.presentNewFile() })]
@@ -365,6 +444,12 @@ struct ProjectSection: View {
                 items.append(.divider)
                 items.append(.init(title: "Move to…", action: { model.scaffold.presentMove(path) }))
                 items += focusItems(path) // EngineV3FocusChapter.swift
+            }
+            if id.hasPrefix(ProjectFolderFiles.idPrefix) {
+                let path = String(id.dropFirst(ProjectFolderFiles.idPrefix.count))
+                items.append(.divider)
+                if ProjectFolderFiles.opensElsewhere(path) { items.append(.init(title: "Open in Its Own App", action: { openInItsApp(path) })) }
+                items.append(.init(title: "Reveal in Finder", action: { RevealInFinder.reveal(path: path, root: model.project.projectRoot) }))
             }
             // Tree mode's folder rows: the folder itself, when it is on disk.
             if id.hasPrefix(ProjectFileTree.folderPrefix) {
@@ -451,89 +536,120 @@ struct ProjectSection: View {
 
 // MARK: - Outline
 
-private struct OutlineSection: View {
-    @Environment(ShellModel.self) var model
-    let outline: [DocumentOutline.Item]
-    @Binding var shownKinds: Set<DocumentOutline.Kind>
+struct OutlineSection: View {
+    @Environment(ShellModel.self) private var model
+    let outline: [ProjectOutline.Entry]
+    let active: ProjectOutline.File
+    let theorems: [String: String]
+    @Binding var shownKinds: OutlineKinds
     let stale: Bool
     let currentID: String?
 
     var body: some View {
-        let rows = Self.rows(outline: outline, shownKinds: shownKinds, stale: stale, activePath: model.activePath)
+        let rows = Self.rows(outline: outline, shownKinds: shownKinds, stale: stale, active: active, theorems: theorems)
         VStack(spacing: 0) {
             ToolWindowHeader(title: "Outline", icon: "list.bullet.indent") {
                 if stale { ProgressView().controlSize(.mini) }
                 // D1's in-header filter: which kinds are shown; order is
                 // always the document's own.
                 Menu {
-                    ForEach(DocumentOutline.Kind.allCases, id: \.self) { kind in
-                        Toggle(kind.title, isOn: Binding(
+                    ForEach(OutlineKinds.menu, id: \.kind) { kind, title in
+                        Toggle(title, isOn: Binding(
                             get: { shownKinds.contains(kind) },
                             set: { if $0 { shownKinds.insert(kind) } else { shownKinds.remove(kind) } }))
                     }
                 } label: {
                     // The rail's plain-outline vocabulary, not a circled or
                     // filled variant (owner on #653: one icon style); a
-                    // filter that hides something tints accent instead.
-                    let filtering = shownKinds.count != DocumentOutline.Kind.allCases.count
+                    // changed filter tints accent instead.
+                    let filtering = shownKinds != .standard
                     Image(systemName: "line.3.horizontal.decrease")
                         .font(DS.Fonts.base)
                         .foregroundStyle(filtering ? DS.Colors.accentSelection : DS.Colors.textSecondary)
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("Show or hide sections, environments and labels; the list always keeps document order")
+                .help("Choose what the outline lists; it always keeps the document's order")
                 .accessibilityLabel("Filter outline")
             }
             SidebarTree(rows: rows,
                         selectedID: currentID,
                         onSelect: { id in
-                            if let item = outline.first(where: { $0.id == id }) { model.reveal(outlineItem: item) }
+                            guard let entry = outline.first(where: { $0.id == id }) else { return }
+                            Task { await model.reveal(outlineEntry: entry) }
                         },
                         onBrowse: { id in
-                            if let item = outline.first(where: { $0.id == id }) { model.reveal(outlineItem: item, keepsKeyboard: true) }
+                            // The arrows stay in this file: another one opens with Return.
+                            if let entry = outline.first(where: { $0.id == id }), entry.path == model.activePath {
+                                model.reveal(outlineItem: entry.item, keepsKeyboard: true)
+                            }
                         },
-                        accessibilityLabel: "Outline")
+                        accessibilityLabel: "Outline",
+                        keepsSelectionInView: true,
+                        expansionScope: model.project.projectRoot?.path ?? "")
         }
     }
 
-    /// One flat list in document order (never grouped by type — for prose
-    /// the order is the meaning, §7), indented by nesting: sections by their
-    /// sectioning level, environments and labels one step under the section
-    /// they follow. Item kinds are told apart by their typed icon.
-    static func rows(outline: [DocumentOutline.Item], shownKinds: Set<DocumentOutline.Kind>,
-                     stale: Bool, activePath: String) -> [SidebarTree.Row] {
-        if outline.isEmpty {
-            return [SidebarTree.Row(
-                id: "outline:empty", icon: stale ? "clock" : "list.bullet.indent",
-                iconColor: DS.Palette.textTertiary,
-                title: stale ? "Scanning…" : "No sections in \(activePath)",
-                dimmed: true, selectable: false)]
-        }
-        let topLevel = outline.filter { $0.kind == .section }.map(\.level).min() ?? 0
-        var sectionDepth = 0
+    /// Document order (never grouped by type — for prose the order is the
+    /// meaning, §7), indented by nesting: sections by their sectioning level,
+    /// environments and labels one step under the section they follow, and
+    /// what is on a slide folded under it. Item kinds are told apart by their
+    /// typed icon. With several files, each file's first section names it,
+    /// and the icons of the file in the editor are in the accent colour.
+    /// `theorems`: the project's own, by name (`ProjectOutline.theorems`).
+    static func rows(outline: [ProjectOutline.Entry], shownKinds: OutlineKinds, stale: Bool, active: ProjectOutline.File,
+                     theorems: [String: String] = [:]) -> [SidebarTree.Row] {
+        let theorems = theorems.merging(active.theorems) { _, typed in typed }
+        let outline = outline.map { (entry: $0, kind: $0.item.outlineKind(theorems: theorems)) }
+            .filter { $0.kind == .sections || shownKinds.contains($0.kind) }
         var out: [SidebarTree.Row] = []
-        for item in outline {
-            let indent: Int
-            switch item.kind {
-            case .section:
-                sectionDepth = min(max(0, item.level - topLevel), 4)
-                guard shownKinds.contains(.section) else { continue }
-                indent = sectionDepth
-            case .environment, .label:
-                guard shownKinds.contains(item.kind) else { continue }
-                indent = min(sectionDepth + 1 + max(0, item.level), 5)
-            }
-            out.append(SidebarTree.Row(
-                id: item.id,
-                icon: OutlineItemStyle.icon(item),
-                iconColor: OutlineItemStyle.nsColor(item),
-                title: item.displayTitle.isEmpty ? "(untitled)" : item.displayTitle,
-                trailing: "\(item.line)",
-                indent: indent,
-                tooltip: tooltip(item),
-                accessibilityLabel: spoken(item)))
+        if active.tooLong {
+            out.append(SidebarTree.Row(id: "outline:long", icon: "list.bullet.indent", iconColor: DS.Palette.textTertiary,
+                                       title: "\(active.path) is too long to list its sections", dimmed: true, selectable: false))
         }
-        return out
+        let topLevel = outline.filter { $0.kind == .sections }.map(\.entry.item.level).min() ?? 0
+        let severalFiles = outline.contains { $0.entry.path != outline[0].entry.path }
+        var named: Set<String> = []
+        /// Nil before the first section: nothing to step in under.
+        var sectionDepth: Int?
+        /// The slide being listed: its row, nesting level and end.
+        var slide: (row: Int, level: Int, end: Int, path: String)?
+        for (entry, kind) in outline {
+            let item = entry.item
+            if let open = slide, item.utf16.location >= open.end || entry.path != open.path { slide = nil }
+            if item.kind == .section { sectionDepth = min(max(0, item.level - topLevel), 4) }
+            guard shownKinds.contains(kind) else { continue }
+            let here = entry.path == active.path
+            // Nested environments step in only when all of them are listed.
+            let depth = shownKinds.contains(.environments) ? max(0, item.level) : 0
+            let under = sectionDepth.map { $0 + (item.isSlide ? 2 : 1) } ?? 0 // slides further: a deck's parts stand out
+            let indent = item.kind == .section ? sectionDepth ?? 0 : min(under + (slide == nil ? depth : 0), 5)
+            let title = item.rowTitle(theorems: theorems)
+            var row = SidebarTree.Row(
+                id: entry.id,
+                icon: kind == .theorems ? OutlineItemStyle.theoremIcon : OutlineItemStyle.icon(item),
+                iconColor: severalFiles && here && item.kind == .section ? .controlAccentColor
+                    : kind == .theorems ? DS.Palette.typePurple : OutlineItemStyle.nsColor(item),
+                title: title,
+                trailing: here ? "\(item.line)" : nil,
+                indent: indent,
+                tooltip: tooltip(item) + (severalFiles ? " of \(entry.path)" : ""),
+                accessibilityLabel: spoken(item, title) + (severalFiles ? here ? ", in the open file" : ", in \(entry.path)" : ""))
+            if severalFiles, item.kind == .section, named.insert(entry.path).inserted { row.trailing = (entry.path as NSString).lastPathComponent }
+            if let slide {
+                row.indent = max(0, item.kind == .environment ? depth - slide.level - 1 : 0)
+                out[slide.row].children = (out[slide.row].children ?? []) + [row]
+                out[slide.row].opensItself = true
+                continue
+            }
+            out.append(row)
+            if item.isSlide, let end = item.end { slide = (out.count - 1, item.level, end, entry.path) }
+        }
+        return out.isEmpty ? [nothing(stale: stale, active: active)] : out
+    }
+
+    private static func nothing(stale: Bool, active: ProjectOutline.File) -> SidebarTree.Row {
+        SidebarTree.Row(id: "outline:empty", icon: stale ? "clock" : "list.bullet.indent", iconColor: DS.Palette.textTertiary,
+                        title: stale || active.path.isEmpty ? "Scanning…" : "No sections in \(active.path)", dimmed: true, selectable: false)
     }
 
     static func tooltip(_ item: DocumentOutline.Item) -> String {
@@ -544,10 +660,10 @@ private struct OutlineSection: View {
         }
     }
 
-    static func spoken(_ item: DocumentOutline.Item) -> String {
+    static func spoken(_ item: DocumentOutline.Item, _ title: String) -> String {
         switch item.kind {
-        case .section: return "\(item.command) \(item.title), line \(item.line)"
-        case .environment: return "environment \(item.title)" + (item.caption.map { ", \($0)" } ?? "") + ", line \(item.line)"
+        case .section: return "\(item.command) \(title), line \(item.line)"
+        case .environment: return (title == item.title ? "environment " : "") + "\(title), line \(item.line)"
         case .label: return "label \(item.title), line \(item.line)"
         }
     }
@@ -558,12 +674,15 @@ private struct OutlineSection: View {
 /// kind, the colour its *type identity* (floats green/blue, math purple,
 /// labels orange, structure neutral) — never decoration.
 enum OutlineItemStyle {
+    static let theoremIcon = "text.book.closed"
+
     static func icon(_ item: DocumentOutline.Item) -> String {
         switch item.kind {
+        case _ where item.isSlide: return "rectangle"
         case .section: return item.command == "part" ? "book.closed" : item.level <= 1 ? "number" : "number.square"
         case .environment:
             if DocumentOutline.floatEnvironments.contains(item.title) { return item.title.hasPrefix("table") ? "tablecells" : "photo" }
-            if DocumentOutline.theoremEnvironments.contains(item.title) { return "text.book.closed" }
+            if DocumentOutline.theoremEnvironments.contains(item.title) { return theoremIcon }
             if mathEnvironments.contains(item.title) { return "function" }
             return "curlybraces"
         case .label: return "tag"

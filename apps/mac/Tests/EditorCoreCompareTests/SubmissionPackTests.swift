@@ -1,7 +1,7 @@
 import XCTest
 import FlashTeXEditorCore
 
-/// File › Package for Submission…'s rules (SubmissionPack): the `flashtex
+/// File › Export › Package for Submission…'s rules (SubmissionPack): the `flashtex
 /// pack` command line and reading its answer; with FLASHTEX_COMPARE_CLI
 /// (and FLASHTEX_HOST), the command line itself.
 final class SubmissionPackTests: XCTestCase {

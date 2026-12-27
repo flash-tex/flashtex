@@ -15,9 +15,11 @@
 //! **Where.** `FLASHTEX_FORMAT_CACHE_DIR`, else the per-user cache
 //! (`~/Library/Caches/FlashTeX`, `$XDG_CACHE_HOME/flashtex`), in
 //! `formats-unicode/<engine build>/<format>/`. A build takes an exclusive
-//! lock on the slot, so two hosts starting together build once.
+//! lock on the slot, so two hosts starting together build once. What older
+//! versions left there is removed by `flashtex_engine::cachetidy`.
 
 use flashtex_display_list::sha256::{hex, Sha256};
+use flashtex_engine::cachetidy;
 use flashtex_engine::resolver::Format;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -360,6 +362,7 @@ pub fn ensure(exe: &Path, fmt: &str, children: &super::proc::Children) -> Result
             .map_err(|e| format!("lock {}: {e}", slot.display()))?;
         Ok(f)
     };
+    cachetidy::slot_in_use(&slot);
     match check() {
         Some(None) => return Ok(slot),
         Some(Some(_)) => {
@@ -416,6 +419,7 @@ pub fn ensure(exe: &Path, fmt: &str, children: &super::proc::Children) -> Result
     write_atomic(&manifest, encode(&files, &lookups).as_bytes())
         .map_err(|e| format!("{}: {e}", manifest.display()))?;
     let _ = fs::remove_dir_all(&work);
+    cachetidy::after_write(&root);
     Ok(slot)
 }
 

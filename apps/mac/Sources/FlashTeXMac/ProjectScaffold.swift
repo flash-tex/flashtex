@@ -316,18 +316,34 @@ enum NewFilePath {
         }
     }
 
-    /// `raw` normalized to a rooted `.tex` path — or a `.sty`/`.cls` path
-    /// when the name says so (a package or class file gets its template,
-    /// `PackageTemplate`); any other extension is completed with `.tex`.
+    /// `raw` normalized to a rooted `.tex` path — or a `.bib`, `.sty` or
+    /// `.cls` path when the name says so (a package or class file gets its
+    /// template, `PackageTemplate`); any other extension is completed with `.tex`.
     static func resolve(_ raw: String) -> Result<String, Failure> {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let path: String
         do { path = try ProjectIncludes.normalize(trimmed) }
         catch { return .failure(.invalid("\(error)")) }
-        let withExt = path.hasSuffix(".tex") || PackageTemplate.kind(of: path) != nil ? path : path + ".tex"
+        let withExt = path.hasSuffix(".tex") || isBibliography(path) || PackageTemplate.kind(of: path) != nil ? path : path + ".tex"
         if withExt == ProjectTemplate.entryPath { return .failure(.isEntry) }
-        if withExt.split(separator: "/").last.map({ $0 == ".tex" || $0 == ".sty" || $0 == ".cls" }) ?? true { return .failure(.invalid("empty file name")) }
+        if withExt.split(separator: "/").last.map({ [".tex", ".bib", ".sty", ".cls"].contains($0) }) ?? true { return .failure(.invalid("empty file name")) }
         return .success(withExt)
+    }
+
+    static func isBibliography(_ path: String) -> Bool { (path as NSString).pathExtension.lowercased() == "bib" }
+
+    /// Whether a line added at `caret` lands in the body of a main file:
+    /// after its `\begin{document}`, before `\end{document}`. The first of
+    /// each that is not in a comment counts, as TeX reads them.
+    static func isInBody(_ text: String, caretUTF16 caret: Int) -> Bool {
+        let ns = text as NSString
+        func position(of command: String) -> NSRange {
+            ns.range(of: "(?m)^(?:[^%\\n\\\\]|\\\\[^\\n])*?\\\\\(command)\\s*\\{document\\}", options: .regularExpression)
+        }
+        let begin = position(of: "begin")
+        guard begin.location != NSNotFound, caret >= NSMaxRange(begin) else { return false }
+        let end = position(of: "end")
+        return end.location == NSNotFound || caret <= NSMaxRange(end) - ("\\end{document}" as NSString).length
     }
 
     /// The path `raw` gives the file at `old`: a name typed without an
@@ -354,8 +370,9 @@ enum NewFilePath {
     /// it: `\input{sections/a}` for a `.tex` file, `\usepackage{mystyle}`
     /// for a `.sty` (the compiler resolves it by name next to the entry),
     /// nil for a `.cls` — a class is named by `\documentclass`, which the
-    /// document already has.
+    /// document already has — and for a `.bib`, which `\input` cannot read.
     static func referenceCommand(for path: String, kind: ProjectIncludes.Kind = .input) -> String? {
+        if isBibliography(path) { return nil }
         switch PackageTemplate.kind(of: path) {
         case .package: return "\\usepackage{\(PackageTemplate.name(of: path))}"
         case .documentClass: return nil
@@ -780,18 +797,18 @@ extension ProjectDocuments {
 
     /// Whether `path` can be renamed or deleted now: not the entry, and not
     /// carrying unsaved edits (they would be lost or land in the wrong file).
-    func changeRefusal(for path: String) -> String? {
+    func changeRefusal(for path: String, unsavedIsFine: Bool = false) -> String? {
         if path == entryPath { return "\(path) is the entry document" }
         if let why = readOnlyNote(for: path) { return why }
         if let why = model.liveShareChangeRefusal(for: path) { return why }
-        if isDirty(path) { return "\(path) has unsaved edits; save them first (⌘S)" }
+        if !unsavedIsFine, isDirty(path) { return "\(path) has unsaved edits; save them first (⌘S)" }
         return nil
     }
 
     /// Rename…: the file and every reference to it, by Move's route
-    /// (`relocate`, ProjectMove.swift): open documents get one undoable edit
-    /// each, closed ones of the include tree are rewritten on disk, and a
-    /// rename that cannot finish changes nothing. `reviewed`: the files the
+    /// (`relocate`, ProjectMove.swift): open documents are edited, closed ones
+    /// of the include tree are rewritten on disk, and a rename that cannot
+    /// finish changes nothing. ⌘Z takes all of it back. `reviewed`: the files the
     /// user was shown.
     func renameDocument(_ path: String, to rawNewPath: String, reviewed: MoveReferences? = nil, leavingCaptures: Bool = false) async -> RenameOutcome {
         unreadableCaptures = false
@@ -802,8 +819,11 @@ extension ProjectDocuments {
         case .failure(let f): return noteRename(.refused("cannot rename \(path): \(f.text)"))
         }
         if newPath == path { return noteRename(.refused("cannot rename \(path): same name")) }
-        switch await relocate(path, to: newPath, reviewed: reviewed, leavingCaptures: leavingCaptures) {
-        case .success(let r): return noteRename(.renamed(from: path, to: newPath, references: r.count), r)
+        let move = projectRoot.map { FileMove(from: path, to: newPath, root: $0, project: self) }
+        switch await relocate(path, to: newPath, reviewed: reviewed, leavingCaptures: leavingCaptures, move: move) {
+        case .success(let r):
+            if let move { offerUndo(of: move, edited: r.updated.open) }
+            return noteRename(.renamed(from: path, to: newPath, references: r.count), r)
         case .failure(let refusal): return noteRename(.refused("cannot rename \(path): \(refusal.why)"))
         }
     }
@@ -852,7 +872,7 @@ extension ProjectDocuments {
 
     private func noteRename(_ o: RenameOutcome, _ done: Relocated = .init()) -> RenameOutcome {
         switch o {
-        case .renamed(let f, let t, _): noteStatus("renamed \(f) to \(t)" + done.summary)
+        case .renamed(let f, let t, _): noteStatus("renamed \(f) to \(t)" + done.summary + ". ⌘Z takes the rename back.")
         case .refused(let why): noteStatus(why)
         }
         return o

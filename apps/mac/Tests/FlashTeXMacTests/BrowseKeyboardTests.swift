@@ -52,6 +52,7 @@ final class BrowseKeyboardTests: XCTestCase {
         window = nil; tv = nil; model = nil
         UserDefaults.standard.removeObject(forKey: ProjectTreeMode.defaultsKey)
         UserDefaults.standard.removeObject(forKey: Self.outlineKey)
+        UserDefaults.standard.removeObject(forKey: OutlineKinds.defaultsKey)
         env.restore()
         try? FileManager.default.removeItem(at: root)
     }
@@ -225,6 +226,7 @@ final class BrowseKeyboardTests: XCTestCase {
     // MARK: the outline
 
     func testArrowingThroughTheOutlineKeepsTheKeyboardThere() async throws {
+        UserDefaults.standard.set(OutlineKinds.everything.rawValue, forKey: OutlineKinds.defaultsKey) // labels are off by default
         let outline = try await tree("Outline", listing: 3) // One, its label, Two
         let coordinator = try XCTUnwrap(outline.dataSource as? SidebarTree.Coordinator)
         func row(_ title: String) throws -> Int {

@@ -9587,6 +9587,88 @@ fn a_comparison_after_the_run_finds_a_size_that_shows_after_all() {
     assert!(failed > 0, "no comparison after a run failed");
 }
 
+/// A key that comes when the comparison left for after the run is due, or
+/// while it is made, is not kept waiting for it (22 ms of typesetting on
+/// *Infinite Descent*'s chapters): the compile stops there, and the
+/// comparison stays owed. The size shows after all once five letters are
+/// typed, which no stopped compile finds; the first compile that nothing
+/// stops does, and equals a scratch run.
+#[test]
+fn a_key_does_not_wait_for_the_comparison_after_the_run() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let chapter = |c: usize, typed: usize| -> String {
+        format!("\\chapter{{Chapter {c}}}\n")
+            + &(0..40)
+                .map(|i| {
+                    format!(
+                        "Chapter {c} paragraph {i} with{} the word theta, and enough text to \
+                         fill a few lines of the page so that the chapter ships several pages; \
+                         math $a^{i}+b$ and more words to make it long enough.\n\n",
+                        "x".repeat(if c == 3 && i == 30 { typed } else { 0 })
+                    )
+                })
+                .collect::<String>()
+    };
+    let dir = e.dir.join("revalidate-stopped");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // (as in `a_comparison_after_the_run_finds_a_size_that_shows_after_all`,
+    // with text between the restart point and the size's read, and a label
+    // and a contents page, which later passes read)
+    let doc = format!(
+        "\\documentclass[openany]{{book}}\n\\begin{{document}}\n\\def\\late{{small}}\n\
+         \\tableofcontents\n\\input{{ch1}}\n\\input{{ch2}}\n\
+         \\clearpage\nA line before the third chapter.\n\n\
+         \\ifnum\\pdffilesize{{ch3.tex}}>{} \\gdef\\late{{large}}\\fi\\penalty0\n\
+         \\csname @@input\\endcsname ch3.tex\n\
+         \\input{{ch4}}\nThe third chapter is \\late.\n\\end{{document}}\n",
+        chapter(3, 0).len() + 4
+    );
+    std::fs::write(dir.join("doc.tex"), doc).unwrap();
+    for c in 1..=4 {
+        std::fs::write(dir.join(format!("ch{c}.tex")), chapter(c, 0)).unwrap();
+    }
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        // (a run asks inside a page where it notes a node for the display list)
+        &[
+            ("FLASHTEX_SEGMENT_S", "1000"),
+            ("FLASHTEX_TIMED_S", "0"),
+            ("FLASHTEX_DISPLAY_LIST", "/dev/null"),
+        ],
+    );
+    let reference = dir.with_extension("ref");
+    for _ in 0..4 {
+        copy_dir(&dir, &reference);
+        let r = h.cmd("compile");
+        check_against(&e, &dir, &reference, &r, "settle");
+    }
+    for nth in [1, 2] {
+        // (typed up past the bound, then back under it)
+        for (from, to) in [(0, 6), (6, 1)] {
+            let what = format!("asked {nth} times, {from} to {to} letters");
+            // the files a scratch run starts from: the last complete compile's
+            copy_dir(&dir, &reference);
+            let (mut n, mut stopped) = (from, 0);
+            while n != to {
+                n = if to > n { n + 1 } else { n - 1 };
+                std::fs::write(dir.join("ch3.tex"), chapter(3, n)).unwrap();
+                let r = h.cmd(&format!("compile-interrupt-owed {nth}"));
+                stopped += usize::from(field(&r, "preempted") == "true");
+                eprintln!("{what}: {n}: {}", field(&r, "preempted"));
+            }
+            assert!(stopped >= 3, "{what}: {stopped} compiles stopped");
+            std::fs::copy(dir.join("ch3.tex"), reference.join("ch3.tex")).unwrap();
+            let r = h.cmd("compile");
+            check_against(&e, &dir, &reference, &r, &what);
+        }
+    }
+}
+
 /// READ-REVALIDATE's comparison after the run and AUX-SHIFT: a page added
 /// after the window keeps its checkpoints, and the second pass puts the new
 /// page count into their states. The comparison refuses such a state, so

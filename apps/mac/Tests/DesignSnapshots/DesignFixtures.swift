@@ -38,7 +38,7 @@ enum DesignFixtures {
         // Park the caret inside §"At the café" so caret-derived chrome (the
         // status-bar breadcrumb) has something honest to show.
         if let r = (model.activeText as NSString?)?.range(of: "two readers"), r.location != NSNotFound {
-            model.caretUTF16 = r.location
+            model.selectInEditor(NSRange(location: r.location, length: 0))
         }
         model.previewZoom = 1 // fit width; never the machine's persisted zoom
         model.darkPreview = false // never inherit the machine's preference into a snapshot

@@ -33,6 +33,8 @@ enum EngineV3ErrorPolicy {
     /// names XeLaTeX: `recoveredNote(engine:)`).
     static let recoveredNote = recoveredNote(engine: "pdfLaTeX")
     static func recoveredNote(engine: String) -> String { "\(engine) would report an error here" }
+    /// Whether a row's message carries the mark, whichever engine it names.
+    static func isRecovered(message: String) -> Bool { message.hasSuffix(recoveredNote(engine: "") + ")") }
 
     /// The messages TeX stops with (the host's `fatal` rule,
     /// crates/flashtex-engine/src/host/diag.rs), for hosts that send DIAGNOSTICs.
