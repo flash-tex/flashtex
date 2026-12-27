@@ -2216,8 +2216,19 @@ fn a_jump_to_another_chapter_starts_beside_the_letter_typed() {
     }
     // (the output beside the project, as the Mac app has it, and in it)
     for out in ["out", "proj/out"] {
-        jump_between_chapters(out);
+        jump_between_chapters(out, false);
     }
+}
+
+/// The same in a paper of one file: the paragraph, some lines longer, is
+/// before the letters in the file they are typed in.
+#[test]
+fn a_jump_within_a_file_starts_beside_the_letter_typed() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    jump_between_chapters("out", true);
 }
 
 /// What a host sent since it was last asked: `(compile, page)` for each PAGE,
@@ -2230,7 +2241,7 @@ struct Sent {
     marks: Option<Json>,
 }
 
-fn jump_between_chapters(out: &str) {
+fn jump_between_chapters(out: &str, one_file: bool) {
     // As many pages at most from a compile's restart to the page typed on.
     const NEAR: i64 = 10;
     let base = common::fresh_dir("flashtex-host-jump");
@@ -2241,6 +2252,16 @@ fn jump_between_chapters(out: &str) {
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(&out).unwrap();
     write_book(&proj, 8);
+    if one_file {
+        let mut t = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+        for c in 1..=8 {
+            let ch = proj.join(format!("ch{c}.tex"));
+            let text = std::fs::read_to_string(&ch).unwrap();
+            t = t.replace(&format!("\\include{{ch{c}}}\n"), &text);
+            std::fs::remove_file(ch).unwrap();
+        }
+        std::fs::write(proj.join("main.tex"), t).unwrap();
+    }
     let (host, scratch) = (start_host("ju"), start_host("js"));
     let mut c = Client::connect(&host.1).unwrap();
     let mut view = View::default();
@@ -2252,21 +2273,27 @@ fn jump_between_chapters(out: &str) {
             break;
         }
     }
-    let place = |view: &View, file: &str, p: usize| {
+    let path = |chapter: usize| match one_file {
+        true => "main.tex".to_string(),
+        false => format!("ch{chapter}.tex"),
+    };
+    let place = |view: &View, chapter: usize, p: usize| {
+        let file = &path(chapter);
         let t = std::fs::read_to_string(proj.join(file)).unwrap();
+        let from = t.find(&format!("\\chapter{{Chapter {chapter}}}")).unwrap();
         (p..p + 9)
             .find_map(|p| {
-                let at = t.find(&format!("end of paragraph {p}."))?;
+                let at = from + t[from..].find(&format!("end of paragraph {p}."))?;
                 let line = t[..at].matches('\n').count() as u32 + 1;
                 Some((at as u64, page_of_line(view, line, file)?))
             })
             .expect("a paragraph on one page")
     };
-    let key = |id: i64, file: &str, at: u64, insert: &str, page: u32| {
+    let key = |id: i64, chapter: usize, at: u64, insert: &str, page: u32| {
         let mut r = req(id, &proj, &out, "main.tex");
         r.viewport = Some(page);
         r.edits = vec![Edit {
-            path: file.into(),
+            path: path(chapter),
             offset: at,
             delete: 0,
             insert: insert.into(),
@@ -2352,7 +2379,8 @@ fn jump_between_chapters(out: &str) {
         // (`id`: a directory the from-scratch host has not seen)
         let (p2, o2) = snapshot(&base, &proj, &out, &id.to_string());
         compare_with_scratch(&scratch.1, view, &proj, &out, &p2, &o2, "main.tex", what);
-        for n in (1..=8).map(|c| format!("ch{c}.aux")) {
+        let chapters = if one_file { 0 } else { 8 };
+        for n in (1..=chapters).map(|c| format!("ch{c}.aux")) {
             let read = |d: &Path| std::fs::read(d.join(&n)).unwrap();
             assert!(read(&out) == read(&o2), "{what}: {n} differs");
         }
@@ -2373,22 +2401,25 @@ fn jump_between_chapters(out: &str) {
     };
 
     let more = "more words and glue here. ".repeat(80) + "\n\n";
+    // (as far as what is typed before them moves the letters far on)
+    let along = |n: usize| if one_file { n as u64 } else { 0 };
     for (round, what) in ["back again", "and a compile without an edit"]
         .into_iter()
         .enumerate()
     {
         // The paragraph, then letters far on, each once the last one shows.
-        let (at1, a) = place(&view, "ch1.tex", 4 + round);
-        let (at7, p) = place(&view, "ch7.tex", 30);
+        let (at1, a) = place(&view, 1, 4 + round);
+        let (at7, p) = place(&view, 7, 30);
+        let at7 = at7 + along(more.len());
         let old = view.pages[&a].clone();
         let first = Some((a, &old));
         id += 1;
-        c.compile(&key(id, "ch1.tex", at1, &more, a)).unwrap();
+        c.compile(&key(id, 1, at1, &more, a)).unwrap();
         wait(&mut c, &mut view, &mut sent, (id, Some(a)), None);
         let from = id + 1;
         for k in 0..6 {
             id += 1;
-            c.compile(&key(id, "ch7.tex", at7 + k, "x", p)).unwrap();
+            c.compile(&key(id, 7, at7 + k, "x", p)).unwrap();
             wait(&mut c, &mut view, &mut sent, (id, Some(p)), first);
         }
         id += 1;
@@ -2396,7 +2427,7 @@ fn jump_between_chapters(out: &str) {
             // A letter after the paragraph, while the pass that takes it up
             // runs: its page first, and the text typed far on stays.
             let at = at1 + more.len() as u64;
-            c.compile(&key(id, "ch1.tex", at, "x", a + 1)).unwrap();
+            c.compile(&key(id, 1, at, "x", a + 1)).unwrap();
         } else {
             c.compile(&req(id, &proj, &out, "main.tex")).unwrap();
         }
@@ -2411,33 +2442,34 @@ fn jump_between_chapters(out: &str) {
     // letter behind it. Kept for the pages before it, it was all there was of
     // the document, and the next compile typeset every page up to the letter
     // far on.
-    let (at1, a) = place(&view, "ch1.tex", 28);
-    let (at2, _) = place(&view, "ch1.tex", 32);
-    let (at7, p) = place(&view, "ch7.tex", 30);
+    let (at1, a) = place(&view, 1, 28);
+    let (at2, _) = place(&view, 1, 32);
+    let (at7, p) = place(&view, 7, 30);
     id += 1;
-    c.compile(&key(id, "ch1.tex", at1, &more, a)).unwrap();
+    c.compile(&key(id, 1, at1, &more, a)).unwrap();
     wait(&mut c, &mut view, &mut sent, (id, Some(a + 3)), None);
     id += 3;
     let at2 = at2 + more.len() as u64;
-    c.compile(&key(id - 2, "ch1.tex", at2, "x", a + 1)).unwrap();
-    c.compile(&key(id - 1, "ch7.tex", at7, "x", p)).unwrap();
+    let at7 = at7 + along(more.len() + 1);
+    c.compile(&key(id - 2, 1, at2, "x", a + 1)).unwrap();
+    c.compile(&key(id - 1, 7, at7, "x", p)).unwrap();
     wait(&mut c, &mut view, &mut sent, (id - 1, Some(p)), None);
-    c.compile(&key(id, "ch7.tex", at7 + 1, "x", p)).unwrap();
+    c.compile(&key(id, 7, at7 + 1, "x", p)).unwrap();
     wait(&mut c, &mut view, &mut sent, (id, None), None);
     let what = "after a letter the paragraph's run lacks";
     near(&sent, id - 1..id, p, what);
     settled(&mut view, &sent, id, what);
 
     // The other way: a paragraph far on, then letters in the first chapter.
-    let (at7, p) = place(&view, "ch7.tex", 20);
-    let (at1, a) = place(&view, "ch1.tex", 30);
+    let (at7, p) = place(&view, 7, 20);
+    let (at1, a) = place(&view, 1, 30);
     id += 1;
-    c.compile(&key(id, "ch7.tex", at7, &more, p)).unwrap();
+    c.compile(&key(id, 7, at7, &more, p)).unwrap();
     wait(&mut c, &mut view, &mut sent, (id, Some(p)), None);
     let from = id + 1;
     for k in 0..4 {
         id += 1;
-        c.compile(&key(id, "ch1.tex", at1 + k, "x", a)).unwrap();
+        c.compile(&key(id, 1, at1 + k, "x", a)).unwrap();
         wait(&mut c, &mut view, &mut sent, (id, Some(a)), None);
     }
     wait(&mut c, &mut view, &mut sent, (id, None), None);

@@ -239,6 +239,8 @@ struct State {
     /// (`Peer::moved`), not every moved span.
     span_shifts: Vec<(u32, u32, i64)>,
     span_shift_base: u64,
+    /// [`read_as`].
+    read_as: Option<ReadAs>,
     // Resources by key: descriptions that do not depend on engine state.
     fonts: HashMap<[u8; 32], FontRes>,
     images: HashMap<[u8; 32], Json>,
@@ -340,6 +342,24 @@ struct Job {
     rotate_inherited: bool,
 }
 
+/// [`read_as`]: the lines of `path` (absolute) from `from` on are `delta`
+/// further along in the file.
+struct ReadAs {
+    path: String,
+    from: u32,
+    delta: i32,
+}
+
+impl ReadAs {
+    fn line(&self, path: &str, line: u32) -> u32 {
+        if path == self.path && line >= self.from {
+            line.saturating_add_signed(self.delta)
+        } else {
+            line
+        }
+    }
+}
+
 impl State {
     fn new() -> State {
         State {
@@ -351,6 +371,7 @@ impl State {
             retired: Vec::new(),
             span_shifts: Vec::new(),
             span_shift_base: 0,
+            read_as: None,
             fonts: HashMap::new(),
             images: HashMap::new(),
             programs: HashMap::new(),
@@ -391,15 +412,31 @@ impl State {
         self.files.push(name.to_vec());
         let id = self.files.len() as u32;
         self.file_ids.insert(name.to_vec(), id);
-        let mut path = String::from_utf8_lossy(name).into_owned();
-        if !path.starts_with('/') {
-            if let Some(cwd) = &self.cwd {
-                let p = cwd.join(path.trim_start_matches("./"));
-                path = p.to_string_lossy().into_owned();
-            }
-        }
+        let path = self.absolute(&String::from_utf8_lossy(name));
         self.file_paths.push(path);
         id
+    }
+
+    /// The absolute path of the file TeX or the journal names `name`.
+    fn absolute(&self, name: &str) -> String {
+        match &self.cwd {
+            Some(cwd) if !name.starts_with('/') => {
+                let p = cwd.join(name.trim_start_matches("./"));
+                p.to_string_lossy().into_owned()
+            }
+            _ => name.to_string(),
+        }
+    }
+
+    /// [`line_now`] of file `f`.
+    fn line_now(&self, f: u32, line: u32) -> u32 {
+        let path = (f as usize)
+            .checked_sub(1)
+            .and_then(|i| self.file_paths.get(i));
+        match (&self.read_as, path) {
+            (Some(r), Some(p)) => r.line(p, line),
+            _ => line,
+        }
     }
 
     fn span_id(&mut self, file: u32, line: u32) -> u32 {
@@ -1737,19 +1774,8 @@ pub fn span_text(path: &str) -> Option<std::sync::Arc<Vec<u8>>> {
 /// run makes from `now` and the old run's moved ones agree. Without it the
 /// next compile's `move_spans` moved both, the new ones a second time.
 pub fn catch_up(name: &str, now: &std::sync::Arc<Vec<u8>>) {
-    let Some(path) = with(|st| {
-        if name.starts_with('/') {
-            Some(name.to_string())
-        } else {
-            let cwd = st.cwd.as_ref()?;
-            Some(
-                cwd.join(name.trim_start_matches("./"))
-                    .to_string_lossy()
-                    .into_owned(),
-            )
-        }
-    })
-    .flatten() else {
+    let known = |st: &mut State| name.starts_with('/') || st.cwd.is_some();
+    let Some(path) = with(|st| known(st).then(|| st.absolute(name))).flatten() else {
         return;
     };
     let Some(had) = span_text(&path) else {
@@ -1761,6 +1787,29 @@ pub fn catch_up(name: &str, now: &std::sync::Arc<Vec<u8>>) {
     let (from, old_end, new_end) = crate::host::line_change(&had, now);
     move_lines(&path, from, old_end, new_end);
     set_span_text(&path, now.clone());
+}
+
+/// The run reads the file `name` (a journal path) as a text whose lines from
+/// `from` on are `delta` further along in the file (`system::read_as`): the
+/// spans it makes name the file's lines. `None`: as it is.
+pub fn read_as(to: Option<(&str, u32, i32)>) {
+    with(|st| {
+        st.read_as = to.map(|(name, from, delta)| ReadAs {
+            path: st.absolute(name),
+            from,
+            delta,
+        });
+    });
+    forget_file_cache();
+}
+
+/// The line of the file `name` that the run numbers `line` ([`read_as`]).
+pub fn line_now(name: &str, line: u32) -> u32 {
+    with(|st| match &st.read_as {
+        Some(r) => r.line(&st.absolute(name), line),
+        None => line,
+    })
+    .unwrap_or(line)
 }
 
 /// Lines of the file at `path` (absolute) changed: its old lines
@@ -2264,6 +2313,7 @@ impl Globals {
             let bytes = self.str_bytes(name);
             let s = with(|st| {
                 let f = st.file_id(&bytes);
+                let line = st.line_now(f, line);
                 st.span_id(f, line)
             })
             .unwrap_or(0);
