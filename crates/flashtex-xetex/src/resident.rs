@@ -1164,17 +1164,25 @@ impl Engine {
         let Some(g) = self.g.as_ref() else {
             return Ok(None);
         };
-        let texts = s0
-            .rec
-            .files
-            .iter()
-            .filter_map(|f| match &f.stream {
-                crate::system::Stream::In { path, .. } => {
-                    self.texts.get(path).map(|b| (path.clone(), b.to_vec()))
-                }
-                _ => None,
-            })
+        let open = s0.rec.files.iter().filter_map(|f| match &f.stream {
+            crate::system::Stream::In { path, .. } => Some(path),
+            _ => None,
+        });
+        // (and those it read before S₀ that the runs write, beamer's `.nav`:
+        // `rewritten` tells one of them by its text)
+        let outputs: HashSet<String> = (self.opens.iter())
+            .map(|p| flashtex_engine::system::out_key(p))
             .collect();
+        let written = (s0.key.files.iter()).filter(|(p, hash, _)| {
+            outputs.contains(&flashtex_engine::system::out_key(p))
+                && (self.texts.get(p))
+                    .is_some_and(|t| flashtex_engine::persist::hash128(t) == *hash)
+        });
+        let texts: std::collections::BTreeMap<String, Vec<u8>> = open
+            .chain(written.map(|f| &f.0))
+            .filter_map(|p| Some((p.clone(), self.texts.get(p)?.to_vec())))
+            .collect();
+        let texts = texts.into_iter().collect();
         let meta = crate::s0file::Meta {
             point: k.enc(&f),
             key: s0.key.clone(),
