@@ -5653,7 +5653,8 @@ impl Observer for Obs {
                 }
                 // Back off after three misses (an edit that reflows the
                 // rest never converges): test at 1, 2, 4, ... pages on.
-                if self.os_wait.is_none() {
+                // (one put off to `join_page` is no miss)
+                if self.os_wait.is_none() && j >= self.join_page {
                     self.fails += 1;
                     self.next_test = j + if self.fails < 3 {
                         1
