@@ -1403,7 +1403,7 @@ pub(crate) fn span_place(s: u32, c: u16) -> SidePos {
 pub(crate) fn place_span(p: SidePos) -> (u32, u16) {
     match p {
         SidePos::At(f, l, c) => (with(|st| st.span_id(f, l)).unwrap_or(0), c),
-        SidePos::Raw(_) => (0, 0),
+        SidePos::Raw(_) | SidePos::Here => (0, 0),
     }
 }
 
@@ -2288,7 +2288,19 @@ impl Globals {
     /// file). A span id is the live span of a (file, line) when it is made,
     /// and an edit replaces it: the line is what stays.
     pub(crate) fn dl_side_pos(&self, p: i32) -> SidePos {
-        let v = self.side_get(p);
+        Self::dl_loc_pos(self.side_get(p))
+    }
+
+    /// Where TeX is reading, as [`Globals::dl_side_pos`] names the position
+    /// of a node made now.
+    pub(crate) fn dl_here_pos(&mut self) -> SidePos {
+        if !enabled() {
+            return SidePos::Raw(0);
+        }
+        Self::dl_loc_pos(self.dl_here())
+    }
+
+    fn dl_loc_pos(v: Loc) -> SidePos {
         let s = loc_span(v);
         if s == 0 {
             return SidePos::Raw(v);
@@ -2303,6 +2315,7 @@ impl Globals {
     pub(crate) fn dl_side_put(&mut self, p: i32, v: SidePos) {
         let loc = match v {
             SidePos::Raw(x) => x,
+            SidePos::Here => self.dl_here(),
             SidePos::At(f, l, c) => {
                 let s = with(|st| st.span_id(f, l)).unwrap_or(0);
                 loc_pack(s, c)
@@ -2319,6 +2332,8 @@ impl Globals {
 pub enum SidePos {
     Raw(u64),
     At(u32, u32, u16),
+    /// Where TeX is reading when the position is put back.
+    Here,
 }
 
 impl Globals {
