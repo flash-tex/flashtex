@@ -69,17 +69,16 @@ final class EditorDiagnosticsTests: XCTestCase {
 
     // MARK: recovery
 
-    /// Marks of a `recovered` result always carry a recovery line: the
-    /// worker's note, or "no provisional rendering" — and an error stays an
-    /// error. Marks of an `ok` result with no note have no recovery line.
-    func testRecoveredResultsAlwaysShowRecoveryAndKeepErrors() throws {
+    /// A mark has a recovery line only when the compiler said how it went
+    /// on, whatever the result's status, and an error stays an error.
+    func testARecoveryLineIsTheCompilersOwnAndErrorsStayErrors() throws {
         let recovered = result([diagnostic(.error, recovery: .some(nil)), diagnostic(.warning, start: 0, end: 5)], status: .recovered)
         let marks = EditorDiagnostics.marks(for: recovered, path: "main.tex", compiledText: Self.text, currentText: Self.text)
         XCTAssertEqual(marks.map(\.severity), [.error, .warning], "recovery never downgrades or hides the error")
-        XCTAssertEqual(marks.map(\.recoveryLine), ["no provisional rendering", "no provisional rendering"])
+        XCTAssertEqual(marks.map(\.recoveryLine), [nil, nil])
         guard marks.count == 2 else { return XCTFail("expected two marks, got \(marks.count)") }
-        XCTAssertEqual(marks[0].toolTip, "error here\n↳ no provisional rendering")
-        XCTAssertEqual(marks[1].spokenDescription, "Warning: warning here — no provisional rendering")
+        XCTAssertEqual(marks[0].toolTip, "error here")
+        XCTAssertEqual(marks[1].spokenDescription, "Warning: warning here")
 
         let ok = result([diagnostic(.warning)], status: .ok)
         let okMarks = EditorDiagnostics.marks(for: ok, path: "main.tex", compiledText: Self.text, currentText: Self.text)
@@ -91,7 +90,7 @@ final class EditorDiagnosticsTests: XCTestCase {
         let failedMarks = EditorDiagnostics.marks(for: failed, path: "main.tex", compiledText: Self.text, currentText: Self.text)
         XCTAssertEqual(failedMarks.map(\.toolTip), ["error here\n↳ recovery: rendered without bold"],
                        "a note given by the worker is shown whatever the status")
-        XCTAssertEqual(EditorDiagnostics.recoveryLine(recovery: nil, status: .failed), nil)
+        XCTAssertEqual(EditorDiagnostics.recoveryLine(recovery: nil), nil)
     }
 
     // MARK: rebase and stale
@@ -111,7 +110,7 @@ final class EditorDiagnosticsTests: XCTestCase {
         XCTAssertEqual(("XY " + Self.text as NSString).substring(with: mark.nsRange), "wörld")
         XCTAssertEqual(mark.severity, .warning)
         XCTAssertNil(mark.recovery)
-        XCTAssertEqual(mark.toolTip, "warning here\n↳ no provisional rendering")
+        XCTAssertEqual(mark.toolTip, "warning here")
 
         let inside = EditorDiagnostics.report(for: res, resultID: "r", path: "main.tex",
                                               compiledText: Self.text, currentText: "Hello wöXrld end")
@@ -313,7 +312,7 @@ final class EditorDiagnosticsTests: XCTestCase {
         // The caret lands on the mark; stepping again by identity goes on.
         let second = try XCTUnwrap(EditorDiagnostics.step(marks, fromUTF16: first.item.nsRange.location, forward: true,
                                                           currentID: first.item.id, in: text))
-        XCTAssertEqual(second.announcement, "Warning 2 of 3, line 2: second — no provisional rendering")
+        XCTAssertEqual(second.announcement, "Warning 2 of 3, line 2: second")
         let third = try XCTUnwrap(EditorDiagnostics.step(marks, fromUTF16: 0, forward: true, currentID: second.item.id, in: text))
         XCTAssertEqual(third.announcement, "Warning 3 of 3, line 3: third — recovery: kept")
         // Past the end: wraps to the first and says so.

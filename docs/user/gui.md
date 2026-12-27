@@ -445,6 +445,9 @@ without leaving the app, or open an existing `.tex` file.
   depth; theorem-like environments and figures/tables show their caption or
   first line; the row of the caret's section is highlighted and clicking any
   row jumps to it.
+- **Keys in the project tree and the outline**: ↑/↓ show each file or place while
+  the keyboard stays in the list. Return or a click moves the keyboard to the
+  text.
 - **Error lens** (Preferences › *Show diagnostics inline*): each line with a
   diagnostic shows its message dimmed at the end of the line (errors only by
   default; a second toggle adds warnings), from the same marks as the gutter.

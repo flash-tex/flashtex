@@ -148,11 +148,24 @@ impl Host {
     }
 
     fn cmd(&mut self, c: &str) -> String {
+        let line = self.answer(c);
+        assert!(!line.contains("\"error\""), "{c}: {line}");
+        line
+    }
+
+    /// The host's answer to `c`, an error too. What a document's `\write18`
+    /// prints is on the same output and is no answer: bibtex's "I couldn't
+    /// open file name" was taken for one, and on a loaded machine the PDF
+    /// was compared while the compile still wrote it.
+    fn answer(&mut self, c: &str) -> String {
         writeln!(self.stdin, "{c}").unwrap();
         self.stdin.flush().unwrap();
         let mut line = String::new();
-        self.stdout.read_line(&mut line).unwrap();
-        assert!(!line.contains("\"error\""), "{c}: {line}");
+        while !line.starts_with('{') {
+            line.clear();
+            let n = self.stdout.read_line(&mut line).unwrap();
+            assert!(n > 0, "{c}: the host is gone");
+        }
         line
     }
 }
@@ -1666,13 +1679,15 @@ fn a_command_reading_a_file_a_later_page_writes_runs_again() {
         std::fs::write(dir.join("refs.bib"), bib).unwrap();
         let mut h = Host::start(&e, &dir);
         for _ in 0..3 {
-            compile_and_check(
+            let r = compile_and_check(
                 &e,
                 &mut h,
                 &dir,
                 &[("doc.tex", &doc(cmd, input, write, &entry("a"), "lorem"))],
                 &format!("{cmd}: settle"),
             );
+            // (not a line the command printed: `Host::answer`)
+            assert!(r.contains("\"mode\":"), "{cmd}: {r}");
         }
         let log = std::fs::read_to_string(dir.join("doc.log")).unwrap_or_default();
         assert!(
@@ -6701,10 +6716,7 @@ fn preamble_patch_title_keystrokes_equal_scratch_runs() {
     // S₀ holds the old title: not persisted
     let s0 = dir.with_extension("s0");
     let _ = std::fs::remove_file(&s0);
-    writeln!(h.stdin, "save {}", s0.display()).unwrap();
-    h.stdin.flush().unwrap();
-    let mut saved = String::new();
-    h.stdout.read_line(&mut saved).unwrap();
+    let saved = h.answer(&format!("save {}", s0.display()));
     if saved.contains("\"saved\"") {
         let dir2 = e.dir.join("prepatch-title-open");
         let _ = std::fs::remove_dir_all(&dir2);
@@ -8761,10 +8773,7 @@ fn a_stored_s0_with_images_reopens() {
     // An image changed after the save: a new host does not open S₀.
     test_image(&dir, "png-rgb8.png", "img-b.png");
     let mut h = Host::start(&e, &dir);
-    writeln!(h.stdin, "open {}", s0.display()).unwrap();
-    h.stdin.flush().unwrap();
-    let mut line = String::new();
-    h.stdout.read_line(&mut line).unwrap();
+    let line = h.answer(&format!("open {}", s0.display()));
     assert!(
         line.contains("\"error\"") && line.contains("img-b.png"),
         "S0 opened with a changed image: {line}"
@@ -8896,10 +8905,7 @@ fn the_recorder_leaves_the_journal_keys_alone() {
         copy_dir(&dir, &reference);
         let before = fls_files(&dir);
         // (not `cmd`: an error is an answer here)
-        writeln!(h.stdin, "open {}", s0.display()).unwrap();
-        h.stdin.flush().unwrap();
-        let mut r = String::new();
-        h.stdout.read_line(&mut r).unwrap();
+        let r = h.answer(&format!("open {}", s0.display()));
         if recorder {
             assert!(
                 r.contains("\"error\"") && r.contains("-recorder"),
@@ -8956,10 +8962,7 @@ fn a_stored_beamer_s0_reopens() {
 /// `needle`.
 fn rv_refused(e: &Env, dir: &Path, s0: &Path, needle: &str, what: &str) -> Host {
     let mut h = Host::start(e, dir);
-    writeln!(h.stdin, "open {}", s0.display()).unwrap();
-    h.stdin.flush().unwrap();
-    let mut line = String::new();
-    h.stdout.read_line(&mut line).unwrap();
+    let line = h.answer(&format!("open {}", s0.display()));
     assert!(
         line.contains("\"error\"") && line.contains(needle),
         "{what}: S0 opened: {line}"
@@ -9759,6 +9762,85 @@ fn a_destination_shipped_under_a_matrix_after_a_box_memo_replay() {
     assert!(!field(&r, "cold_reason").contains("unset words"), "{r}");
 }
 
+/// `\setbox n=\copy n` keeps its list in an edit's pages
+/// (changes/boxself.ch): the freed copy pdfTeX makes there is not made, so a
+/// destination made after it has other unset words. A document whose
+/// `\pdfsetmatrix` never holds a destination is not redone; one that gets
+/// its first with an edit is, once; one opened with them never keeps a
+/// list, and is not redone. Every compile equals scratch runs.
+#[test]
+fn a_destination_shipped_under_a_matrix_after_a_box_kept_by_its_copy() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |word: &str, dests: bool| {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\usepackage{hyperref}\n\\newcount\\k\n\\begin{document}\n",
+        );
+        for i in 0..30 {
+            s.push_str(&para(i, if i == 10 { word } else { "alpha" }));
+            if i >= 10 {
+                s.push_str(
+                    "\\setbox1\\vbox{\\hbox{\\vrule width 7pt height 3pt}\\kern1pt\\hbox{abc}}%\n\
+                     \\setbox1=\\copy1 \\ht1=5pt {\\setbox1=\\copy1 \\setbox1=\\copy1 \\dp1=1pt \\copy1 }\\setbox1=\\copy1 \\wd1=9pt \\box1\n\
+                     \\global\\advance\\k by 1 \\noindent\\pdfsave\\pdfsetmatrix{-1 0 0 -1}\\hbox to0pt{",
+                );
+                if dests {
+                    s.push_str("\\pdfdest name{d\\the\\k} ");
+                }
+                s.push_str("xyz\\hss}\\pdfrestore\\par\n");
+            }
+        }
+        s + "\\end{document}\n"
+    };
+    for opened_with in [false, true] {
+        let dir = e.dir.join(format!("boxself-dest-matrix-{opened_with}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // (no macro named: only the kept lists change the memory)
+        let mut h = Host::start_env(
+            &e,
+            &dir,
+            &[
+                ("FLASHTEX_BOXMEMO_NAMES", "none"),
+                ("FLASHTEX_BOXMEMO_SPANS", ""),
+            ],
+        );
+        for k in 0..4 {
+            let r = compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc("alpha", opened_with))],
+                "settle",
+            );
+            if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+                break;
+            }
+        }
+        for (word, dests, redone) in [
+            ("gamma", opened_with, false),
+            ("alpha", opened_with, false),
+            ("gamma", true, !opened_with),
+            ("alpha", true, false),
+        ] {
+            let r = compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc(word, dests))],
+                "an edit",
+            );
+            assert_eq!(
+                field(&r, "cold_reason").contains("unset words"),
+                redone,
+                "{opened_with} {word} {dests}: {r}"
+            );
+        }
+    }
+}
+
 /// Review of #1724: a whole read between `\document`'s start and S₀'s
 /// anchor is left out of S₀'s key (`host::whole_after_arm`: `\document`'s
 /// `\IfFileExists{\jobname.aux}` takes the `.aux`'s size). One that keeps
@@ -10478,10 +10560,7 @@ fn finish_with_no_run_paused_is_refused() {
         + &(0..10).map(|i| para(i, "beta")).collect::<String>()
         + "\\end{document}\n";
     let (dir, mut h) = settled(&e, "gaps-finish", &[("doc.tex", &doc)]);
-    writeln!(h.stdin, "finish").unwrap();
-    h.stdin.flush().unwrap();
-    let mut line = String::new();
-    h.stdout.read_line(&mut line).unwrap();
+    let line = h.answer("finish");
     assert!(line.contains("no run is paused"), "{line}");
     let r = compile_and_check(&e, &mut h, &dir, &[], "after the refusal");
     assert!(r.contains("\"mode\":\"unchanged\""), "{r}");
@@ -10681,10 +10760,7 @@ fn open_changed_s0(e: &Env, dir: &Path, s0: &Path, needle: &str, what: &str) {
     let mut h = Host::start(e, dir);
     let reference = dir.with_extension("ref");
     copy_dir(dir, &reference);
-    writeln!(h.stdin, "open {}", s0.display()).unwrap();
-    h.stdin.flush().unwrap();
-    let mut line = String::new();
-    h.stdout.read_line(&mut line).unwrap();
+    let line = h.answer(&format!("open {}", s0.display()));
     if line.contains("\"error\"") {
         assert!(
             line.contains(needle),
@@ -13843,10 +13919,7 @@ fn a_stopped_run_after_a_barrier_moves_the_definitions_once() {
     };
     let def_line = |h: &mut Host| -> Option<i64> {
         // (not `cmd`: the diagnostics hold `"error"`)
-        writeln!(h.stdin, "diagnostics").unwrap();
-        h.stdin.flush().unwrap();
-        let mut d = String::new();
-        h.stdout.read_line(&mut d).unwrap();
+        let d = h.answer("diagnostics");
         let at = d.find("bodydef")?;
         let rest = &d[at..];
         let def = rest.find("\"def\":")?;

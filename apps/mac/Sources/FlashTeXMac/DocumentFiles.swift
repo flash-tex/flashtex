@@ -1407,6 +1407,7 @@ extension ShellModel {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [Self.texType]
         panel.nameFieldStringValue = documentURL?.lastPathComponent ?? "main.tex"
+        if let documentURL { panel.directoryURL = documentURL.deletingLastPathComponent() } // the only folder allowed while chapters are open
         guard panel.runModal() == .OK, let url = panel.url else { return false }
         return saveTexAs(to: url)
     }
