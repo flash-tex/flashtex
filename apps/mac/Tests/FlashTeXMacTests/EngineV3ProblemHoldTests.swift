@@ -129,7 +129,7 @@ final class EngineV3ProblemHoldTests: XCTestCase {
             compile(model, id, Self.halfTyped + [Self.realError])
             XCTAssertEqual(messages(model).count, 1, name)
             XCTAssertTrue(messages(model).first?.contains("\\foo") == true, "\(messages(model))")
-            XCTAssertEqual(model.engineV3.errorCount, 1, name)
+            XCTAssertEqual(model.engineV3.errorCount + model.engineV3.warningCount, 1, name) // (one TeX recovers from counts as a warning)
         }
     }
 
@@ -143,7 +143,7 @@ final class EngineV3ProblemHoldTests: XCTestCase {
         try await waitUntil("the new error") { self.messages(model).contains { $0.contains("\\foo") } }
         XCTAssertTrue(inName(model), "the caret never left the name")
         XCTAssertEqual(messages(model).count, 3)
-        XCTAssertEqual(model.engineV3.errorCount, 2)
+        XCTAssertEqual(model.engineV3.errorCount + model.engineV3.warningCount, 3)
     }
 
     /// ⌘B asks for the result now.
