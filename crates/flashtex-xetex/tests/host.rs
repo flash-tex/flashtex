@@ -2822,6 +2822,26 @@ struct HeldPages {
 }
 
 impl HeldPages {
+    /// Apply one event of a compile that may be stopped: the index
+    /// of the page it is.
+    fn one(&mut self, e: &Event) -> Option<usize> {
+        match e {
+            Event::Started(j) if j.get("keep").and_then(Json::as_bool) != Some(true) => {
+                self.pages.clear();
+            }
+            Event::Page(p) => {
+                let i = p.index as usize;
+                if self.pages.len() <= i {
+                    self.pages.resize(i + 1, None);
+                }
+                self.pages[i] = Some(p.hash);
+                return Some(i);
+            }
+            _ => {}
+        }
+        None
+    }
+
     /// Apply one compile's events: (its `STARTED.keep`, `PAGE`s sent, the
     /// index of the first `PAGE`).
     fn apply(&mut self, ev: &[Event], done: &Json) -> (bool, usize, Option<u32>) {
@@ -3073,6 +3093,133 @@ fn a_key_far_into_a_chapter_restarts_beside_it() {
             if k > 1 && near {
                 assert!(from >= 15, "{name}: compile {} from page {from}", k + 1);
             }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Keys typed far after an edit whose compile was stopped before the rest of
+/// the document was typeset: each run begins beside the letter typed, not at
+/// that edit, which the compile takes up after it. Stopped again and again,
+/// the runs still begin there. Every settled compile's pages and files are
+/// those of a compile from scratch: with the earlier edit in the same file,
+/// in another, in one read again at the end, and taken back.
+#[test]
+fn a_key_far_after_an_unsettled_edit_does_not_begin_at_it() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    for (name, tail) in [
+        ("once", ""),
+        ("again", "\\input{ch}\n"),
+        ("size", "Size \\filesize{main.tex}.\n"),
+    ] {
+        let mut body = String::new();
+        for i in 1..=100 {
+            body.push_str(&format!(
+                "Q{i} starts\\label{{q{i}}}. {}\n\n",
+                para.repeat(5)
+            ));
+        }
+        let main = format!(
+            "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\begin{{document}}\n\
+             \\input{{ch}}\n{body}See~\\pageref{{q90}}.\n{tail}\\end{{document}}\n"
+        );
+        let ch = format!("Chapter one. {}\n\n", para.repeat(5)).repeat(6);
+        let long = format!("Chapter one, {} longer. {}", para.repeat(12), &ch[12..]);
+        let far = |t: &str, m: &str| m.replacen("Q80 starts", t, 1);
+        let near = main.replacen("Q5 starts", &format!("Q5 {} starts", para.repeat(9)), 1);
+        // (each step: the texts, and where it is stopped: once a page before
+        // this one is sent)
+        let first = Some(usize::MAX);
+        let steps = [
+            (main.clone(), ch.clone(), None),
+            (main.clone(), ch.clone(), None),
+            (near.clone(), ch.clone(), first),
+            (far("Q80 starts x", &near), ch.clone(), first),
+            (far("Q80 starts xy", &near), ch.clone(), first),
+            (far("Q80 starts xyz", &near), ch.clone(), None),
+            (far("Q80 starts xyz", &near), long.clone(), first),
+            (far("Q80 starts xy", &near), long.clone(), first),
+            (far("Q80 starts x", &near), long.clone(), None),
+            (far("Q80 starts x", &near), ch.clone(), first),
+            (far("Q80 starts", &near), ch.clone(), first),
+            // (the edit left out taken back)
+            (far("Q80 starts", &near), long.clone(), None),
+            // (the same, once the rest is typeset without it)
+            (main.clone(), long.clone(), first),
+            (far("Q80 starts w", &main), long.clone(), Some(10)),
+            (far("Q80 starts w", &near), long.clone(), None),
+        ];
+        let dir = scratch(&format!("far-after-{name}"));
+        let (proj, out) = project(&dir, &main);
+        let files = || ["pdf", "aux"].map(|e| std::fs::read(format!("{out}/main.{e}")).ok());
+        let run = |inproc: &str, steps: &[(String, String, Option<usize>)], log: &Path| {
+            let _ = std::fs::remove_dir_all(&out);
+            let env = [
+                ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+                ("FLASHTEX_UNICODE_INPROCESS", inproc),
+                ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+            ];
+            let h = start_with(&dir, &env, log);
+            let mut c = Client::connect(&h.sock).unwrap();
+            let mut held = HeldPages { pages: vec![] };
+            let mut got = vec![];
+            for (k, (main, ch, stop)) in steps.iter().enumerate() {
+                std::fs::write(proj.join("main.tex"), main).unwrap();
+                std::fs::write(proj.join("ch.tex"), ch).unwrap();
+                let before = std::fs::read_to_string(log).unwrap_or_default().len();
+                let id = k as i64 + 1;
+                let mut r = request(id, &proj, &out);
+                r.incremental = true;
+                c.compile(&r).unwrap();
+                if let Some(before) = stop {
+                    loop {
+                        let e = c.next_event().unwrap().expect("the host closed");
+                        if held.one(&e).is_some_and(|i| i < *before) {
+                            break;
+                        }
+                    }
+                    c.cancel(id).unwrap();
+                }
+                let (ev, done) = events(&mut c, id);
+                if stop.is_some() {
+                    ev.iter().for_each(|e| {
+                        held.one(e);
+                    });
+                } else {
+                    held.apply(&ev, &done);
+                }
+                let notes = std::fs::read_to_string(log).unwrap_or_default();
+                let starts = notes[before..].lines().filter_map(|l| {
+                    let (_, l) = l.strip_prefix("[conv] start ")?.split_once("page ")?;
+                    l.split(',').next()?.parse::<usize>().ok()
+                });
+                got.push((held.pages.clone(), files(), starts.collect::<Vec<_>>()));
+            }
+            c.bye().unwrap();
+            drop(h);
+            got
+        };
+        let got = run("1", &steps, &dir.join("host.err"));
+        for (k, step) in steps
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, s)| s.2.is_none())
+        {
+            let same = [step.clone(), step.clone(), step.clone()];
+            let want = run("0", &same, &dir.join("fresh.err"));
+            let (g, w) = (&got[k], want.last().unwrap());
+            assert!(g.0 == w.0, "{name}: compile {}: the pages differ", k + 1);
+            assert!(g.1 == w.1, "{name}: compile {}: the files differ", k + 1);
+        }
+        for k in [3, 4, 5, 7, 8, 10, 13] {
+            let from = got[k].2.first().copied();
+            assert!(from >= Some(15), "{name}: compile {} from {from:?}", k + 1);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
