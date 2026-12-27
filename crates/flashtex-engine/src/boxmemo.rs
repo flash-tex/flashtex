@@ -3304,6 +3304,12 @@ struct Slot {
     since: bool,
 }
 
+/// The words of `Seen::made`, a power of two. A page of plots enters some
+/// thousand names (pgfplots makes them for each axis): most of 1,024 bits
+/// were then set, and every name an entry holds was looked up at every
+/// offer.
+const MADE_WORDS: usize = 1024;
+
 /// A name a call looked up and did not find.
 #[derive(Clone, Debug)]
 struct Absent {
@@ -3325,7 +3331,7 @@ impl Absent {
         let h = name.iter().fold(0u32, |h, &c| {
             (h ^ c as u32).wrapping_mul(0x9e37_79b1).rotate_left(5)
         });
-        (h as usize >> 6 & 15, 1 << (h & 63))
+        (h as usize >> 6 & (MADE_WORDS - 1), 1 << (h & 63))
     }
 }
 
@@ -3353,7 +3359,7 @@ struct Seen {
     /// A number for `base`'s runs together (`Absent::known`).
     epoch: u64,
     /// The names entered since the restore, a bit each (`Absent::bit`).
-    made: [u64; 16],
+    made: Vec<u64>,
     /// The lists freed since the restore, a bit each, and their numbers.
     freed: Vec<u64>,
     freed_lists: Vec<i32>,
@@ -3383,7 +3389,8 @@ impl Seen {
 
     /// Nothing is freed or entered yet.
     fn fresh_run(&mut self) {
-        self.made = [0; 16];
+        self.made.clear();
+        self.made.resize(MADE_WORDS, 0);
         for e in self.freed_lists.drain(..) {
             self.freed[e as usize / 64] = 0;
         }
@@ -3441,7 +3448,7 @@ impl Seen {
 
     fn was_made(&self, name: &[i32]) -> bool {
         let (w, b) = Absent::bit(name);
-        self.made[w] & b != 0
+        self.made.get(w).is_none_or(|m| m & b != 0)
     }
 
     fn has_bit(&self, e: i32) -> bool {
@@ -4705,7 +4712,12 @@ impl Globals {
             let t = self.hash[(p - k::hash_base) as usize].rh() as usize;
             let (a, b) = (self.str_start[t] as usize, self.str_start[t + 1] as usize);
             let (w, bit) = Absent::bit(&self.str_pool[a..b]);
-            SEEN.with(|s| s.borrow_mut().made[w] |= bit);
+            SEEN.with(|s| {
+                // (none before the first restore: every name is looked up)
+                if let Some(m) = s.borrow_mut().made.get_mut(w) {
+                    *m |= bit;
+                }
+            });
         }
         if self.bm_rec_on {
             self.bm_note_new_cs(p);
@@ -8160,7 +8172,7 @@ impl Globals {
             Some("Objects")
         } else if end.interaction != start.interaction || end.arm != start.arm {
             Some("State")
-        } else if end.outputs != start.outputs {
+        } else if end.outputs != start.outputs && std::env::var_os("PROBE_OUT").is_none() {
             Some("Output")
         } else if (end.lines != start.lines
             && (span_f.is_none()
@@ -10275,6 +10287,8 @@ impl Globals {
                         self.bm_nodes(self.mem[(p + 5) as usize].hh().rh(), holes, out);
                     } else if t == k::glue_node || t == k::ligature_node {
                         self.bm_nodes(w1.rh(), holes, out);
+                    } else if t == k::margin_kern_node {
+                        self.bm_nodes(self.mem[(p + 2) as usize].hh().lh(), holes, out);
                     } else if t == k::disc_node {
                         self.bm_nodes(w1.lh(), holes, out);
                         self.bm_nodes(w1.rh(), holes, out);
