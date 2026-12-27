@@ -256,6 +256,14 @@ pub fn same_since(
     if old.terminal_len != new.terminal_len || old.notes != new.notes {
         return Err("the terminal or the diagnostics differ".into());
     }
+    // (the old run's pages stay, with what they used: `crate::marks`)
+    let used = g
+        .pending_marks(pr.p0.marks)
+        .and_then(|m| m.get(..old.marks.checked_sub(pr.p0.marks)?));
+    let mine = crate::marks::since(pr.p0.marks);
+    if !used.is_some_and(|m| crate::marks::same_use(m, &mine)) {
+        return Err("other characters used since the restart point".into());
+    }
     let t0 = pr.p0.terminal_len;
     if t0 < new.terminal_len
         && g.pending_old_terminal(t0, new.terminal_len)

@@ -3846,6 +3846,152 @@ fn a_macro_text_in_the_cells_of_an_earlier_one_is_compared() {
     }
 }
 
+/// `crate::marks`: an edit that takes out the only use so far of a
+/// character in a font converges, as one that adds it does. The old run's
+/// states after it hold the character from its next use on only, so the
+/// fonts embed what a scratch run's do, after the edit, its undo and later
+/// edits before and after it that go on from those states. The output
+/// directory is beside the document's, by its whole path, as the app's.
+#[test]
+fn a_character_no_longer_used_converges() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    const PAGES: usize = 24;
+    let doc = |at: &[(usize, &str)]| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\pdftrailerid{}\n\\begin{document}\n");
+        for p in 1..=PAGES {
+            s.push_str(&para(p, "lorem"));
+            for (_, text) in at.iter().filter(|x| x.0 == p) {
+                s.push_str(text);
+                s.push_str("\n\n");
+            }
+            s.push_str("\\newpage\n");
+        }
+        s + "\\end{document}\n"
+    };
+    let raw = "x\\pdfliteral{BT /F\\pdffontname\\font\\space 10 Tf (Q) Tj ET}";
+    let label = "\\label{m}";
+    // (what page 6 has and then has not, or has instead; what is on a later
+    // page all along; whether the compile must converge)
+    type Case<'a> = (&'a str, [&'a str; 2], &'a [(usize, &'a str)], bool);
+    let cases: &[Case] = &[
+        ("its only use", ["Q", ""], &[], true),
+        ("used again", ["Q", ""], &[(15, "Q")], true),
+        ("used again at once", ["Q", ""], &[(7, "Q")], true),
+        ("used again at the end", ["Q", ""], &[(PAGES, "Q")], true),
+        ("another instead", ["Q", "R"], &[(15, "Q")], true),
+        (
+            "another, both used again",
+            ["Q", "R"],
+            &[(12, "R"), (15, "Q")],
+            true,
+        ),
+        (
+            "two fonts",
+            ["Q\\textbf{Q}", "Q"],
+            &[(15, "\\textbf{QR}")],
+            true,
+        ),
+        (
+            "included",
+            ["Q", ""],
+            &[(15, "x\\pdfincludechars\\font{Q}")],
+            true,
+        ),
+        ("asked after", ["Q", ""], &[(15, raw)], false),
+        (
+            "a page number",
+            ["\\newpage", ""],
+            &[
+                (3, "\\textbf{\\pageref{m}}"),
+                (9, label),
+                (20, "\\textbf{9}"),
+            ],
+            false,
+        ),
+    ];
+    let root = e.dir.join("lost-chars");
+    let (dir, out) = (root.join("src"), root.join("out"));
+    // (a directory whose name is as long: the log breaks its lines at 79)
+    let scratch = e.dir.join("cold-chars");
+    let flag = |r: &Path| format!("-output-directory={}", r.join("out").display());
+    for (what, page_6, later, converges) in cases {
+        let _ = std::fs::remove_dir_all(&root);
+        for d in [&dir, &out] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let mut h = Host::start_engine(&e, &dir, &[], &[&flag(&root)], UNTIMED, Stdio::null());
+        let with = |k: usize, more: &[(usize, &'static str)]| {
+            let mut at = vec![(6, page_6[k])];
+            at.extend_from_slice(later);
+            at.extend(more.iter().copied());
+            doc(&at)
+        };
+        let steps = [
+            ("settle", with(0, &[]), false),
+            ("settle again", with(0, &[]), false),
+            ("out", with(1, &[]), true),
+            ("in", with(0, &[]), true),
+            ("out again", with(1, &[]), true),
+            ("out, an edit after", with(1, &[(10, "ab")]), true),
+            (
+                "out, an edit before",
+                with(1, &[(3, "ab"), (10, "ab")]),
+                true,
+            ),
+            ("in, both undone", with(0, &[]), true),
+            ("out, the last page", with(1, &[(PAGES, "ab")]), false),
+            ("in at last", with(0, &[]), false),
+        ];
+        for (step, text, edit) in steps {
+            let what = format!("{what}: {step}");
+            std::fs::write(dir.join("doc.tex"), text).unwrap();
+            copy_dir(&root, &scratch);
+            let r = h.cmd("compile");
+            let mut seen = vec![];
+            for _ in 0..5 {
+                seen.push(dir_state(&scratch.join("out")));
+                let mut c = Command::new(e.fmt.join("pdftex"));
+                c.arg(flag(&scratch))
+                    .args(ARGS)
+                    .current_dir(scratch.join("src"));
+                engine_env(&mut c, &e);
+                c.env("FLASHTEX_PREVIEW", "1");
+                c.stdin(Stdio::null()).stdout(Stdio::null());
+                c.status().unwrap();
+                if seen.contains(&dir_state(&scratch.join("out"))) {
+                    break;
+                }
+            }
+            for ext in ["pdf", "aux", "log"] {
+                let read = |r: &Path| {
+                    let b = std::fs::read(r.join(format!("out/doc.{ext}"))).unwrap();
+                    if ext == "log" {
+                        // (the directory's name may be broken over two lines)
+                        let t = String::from_utf8(strict_log(&b)).unwrap().replace('\n', "");
+                        t.replace("cold-chars", "lost-chars").into_bytes()
+                    } else {
+                        b
+                    }
+                };
+                assert!(
+                    read(&root) == read(&scratch),
+                    "{what}: doc.{ext} differs from a scratch run\n{r}"
+                );
+            }
+            if edit && *converges {
+                let n: usize = field(&r, "rerun_pages").parse().unwrap();
+                assert!(
+                    field(&r, "converged_at") != "null" && n < PAGES / 2 + 3,
+                    "{what}: {n} pages typeset\n{r}"
+                );
+            }
+        }
+    }
+}
+
 /// BEAMER-V3: a form (`\pdfxform`) is shipped after the page that first
 /// refers to it, which flushes its box and deletes (and nulls) its
 /// attribute and resource token lists; `pdf_mem` keeps the box pointer,

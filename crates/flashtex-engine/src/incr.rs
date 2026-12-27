@@ -791,9 +791,9 @@ struct Obs {
     preempted: bool,
     /// The convergence test in progress may stop for newer work.
     interruptible: bool,
-    /// At the convergence point: the characters the new run had shipped
-    /// that the old run had not (`same_words`).
-    char_or: Vec<(usize, u64)>,
+    /// At the convergence point: the characters only one of the two runs had
+    /// shipped (`same_words`).
+    chars: crate::marks::Changed,
     /// At the convergence point: `history` differed, neither run's past
     /// `error_message_issued` (`same_words`): the word's offset and the new
     /// run's word, which the jump puts into the old run's states.
@@ -1530,7 +1530,7 @@ impl Obs {
             _ => Box::new(|| false),
         };
         let t = Instant::now();
-        let mut char_or = vec![];
+        let mut chars = crate::marks::Changed::default();
         let mut hist = None;
         // (compared as the restore would correct it, then shifted by the
         // edit)
@@ -1559,7 +1559,7 @@ impl Obs {
                         self.relabel,
                         self.debug,
                         stop,
-                        &mut char_or,
+                        &mut chars,
                         aside.as_mut(),
                         Some(&mut objs),
                         Some(&mut hist),
@@ -1574,6 +1574,18 @@ impl Obs {
         } else {
             (words(), Default::default())
         };
+        // (characters only one run has used: the old run's journal must tell
+        // what to do with them)
+        let r = r.and_then(|n| {
+            if !chars.is_empty() {
+                let later = g.pending_marks(o.marks).ok_or("no used characters")?;
+                chars.check(g, later)?;
+                if self.debug {
+                    eprintln!("[incr] used characters, by word: {chars:x?}");
+                }
+            }
+            Ok(n)
+        });
         // READ-TRACK: equal but for a dormant line: the old run's pages are
         // the new run's up to its last page checkpoint before it reads the
         // line, prints a line or opens a level (`dormant::jump_point`),
@@ -1882,7 +1894,7 @@ impl Obs {
                 ));
             }
             self.dead_cells = n;
-            self.char_or = char_or;
+            self.chars = chars;
             self.hist = hist;
             self.rerun_from = rerun_from;
         }
@@ -2110,7 +2122,7 @@ impl Obs {
         let dest_dims_dead = g
             .pending_record(pr.p2)
             .is_some_and(|r| r.matrix_uses == o.matrix_uses);
-        let mut char_or = vec![];
+        let mut chars = crate::marks::Changed::default();
         let mut stages = self
             .old_lines
             .get(&old)
@@ -2129,7 +2141,7 @@ impl Obs {
                 self.relabel,
                 self.debug,
                 Box::new(|| false),
-                &mut char_or,
+                &mut chars,
                 None,
                 None,
                 None,
@@ -2137,8 +2149,8 @@ impl Obs {
         });
         self.test_s += t.elapsed().as_secs_f64();
         r?;
-        if !char_or.is_empty() {
-            return Err("the new run shipped characters the old one had not".into());
+        if !chars.is_empty() {
+            return Err("one run shipped characters the other had not".into());
         }
         // #1896: from `P1` on the old run is this one's up to `P2` in the
         // new numbering, which its checkpoints there get (`held_shifts`).
@@ -2555,7 +2567,7 @@ fn same_words(
     relabel: bool,
     debug: bool,
     stop: Box<dyn FnMut() -> bool + '_>,
-    char_or: &mut Vec<(usize, u64)>,
+    chars: &mut crate::marks::Changed,
     dorm: Option<&mut crate::dormant::Aside>,
     objs: Option<&mut Option<crate::objrows::Aside>>,
     hist: Option<&mut Option<(usize, u64)>>,
@@ -2570,7 +2582,7 @@ fn same_words(
         relabel,
         debug,
         stop,
-        char_or,
+        chars,
         dorm,
         objs,
         hist,
@@ -2590,7 +2602,7 @@ fn same_words_inner(
     relabel: bool,
     debug: bool,
     mut stop: Box<dyn FnMut() -> bool + '_>,
-    char_or: &mut Vec<(usize, u64)>,
+    chars: &mut crate::marks::Changed,
     mut dorm: Option<&mut crate::dormant::Aside>,
     objs: Option<&mut Option<crate::objrows::Aside>>,
     mut hist: Option<&mut Option<(usize, u64)>>,
@@ -2641,16 +2653,18 @@ fn same_words_inner(
     let layout = crate::statediff::scalar_layout(g);
     let g: &Globals = g;
     // `pdf_char_used` (the characters each font has shipped, a set that
-    // only grows) is read only at the end of the run, to subset the fonts
-    // (pdftex.web's "Output fonts definition", the font writers). When the
-    // new run's set holds the old run's, the right sets after the
-    // convergence jump are the old run's plus the new run's extra
-    // characters: `char_or` collects them (word, bits), and the jump adds
-    // them to the old run's checkpoints from the convergence point on and
-    // to the live state (`Arena::or_from`), so that every later restore
-    // and test sees the sets as they are for the document now. A set that
-    // lost a character (the only use of a glyph deleted) does not converge.
-    char_or.clear();
+    // only grows) is read at the end of the run, to subset the fonts
+    // (pdftex.web's "Output fonts definition", the font writers), and by
+    // the display list (`marks`). The right sets after the convergence jump
+    // are the old run's plus the characters only the new run has used so
+    // far, less those only the old run had used, up to their next use:
+    // `chars` collects both, and the jump puts them into the old run's
+    // checkpoints from the convergence point on and into the live state
+    // (`Globals::carry_used_chars`), so that every later restore and test
+    // sees the sets as they are for the document now. Whether the old run's
+    // journal of used characters can tell is the caller's to check
+    // (`marks::Changed::check`).
+    chars.clear();
     // `history` (tex.web §76) only ever rises: `error` raises it to
     // `error_message_issued`, `begin_diagnostic` and the warnings (pdfTeX's,
     // e-TeX's) from `spotless` to `warning_issued`, and nothing else reads
@@ -2678,8 +2692,14 @@ fn same_words_inner(
     let words: Vec<_> = words
         .into_iter()
         .filter(|w| {
-            if w.region == "pdf_char_used" && w.new & w.old == w.old {
-                char_or.push((w.off, w.new & !w.old));
+            if w.region == "pdf_char_used" {
+                let (more, fewer) = (w.new & !w.old, w.old & !w.new);
+                if more != 0 {
+                    chars.more.push((w.off, more));
+                }
+                if fewer != 0 {
+                    chars.fewer.push((w.off, fewer));
+                }
                 false
             } else if w.scalar == Some("history")
                 && history_of(w.new) <= HISTORY_ERROR
@@ -2975,8 +2995,8 @@ fn same_words_inner(
 /// cells aside, nodes allocated elsewhere compared structurally.
 pub(crate) fn same_state(g: &mut Globals, n: CheckpointId) -> Result<usize, String> {
     let debug = std::env::var_os("FLASHTEX_BOXMEMO_DEBUG").is_some();
-    let mut char_or = vec![];
-    let words = |g: &mut Globals, char_or: &mut Vec<(usize, u64)>| {
+    let mut chars = crate::marks::Changed::default();
+    let words = |g: &mut Globals, chars: &mut crate::marks::Changed| {
         crate::iso::align_by_words(|| {
             same_words(
                 g,
@@ -2986,7 +3006,7 @@ pub(crate) fn same_state(g: &mut Globals, n: CheckpointId) -> Result<usize, Stri
                 true,
                 debug,
                 Box::new(|| false),
-                char_or,
+                chars,
                 None,
                 None,
                 None,
@@ -3006,7 +3026,7 @@ pub(crate) fn same_state(g: &mut Globals, n: CheckpointId) -> Result<usize, Stri
     });
     let restricted = every != 1 && !k.is_multiple_of(every);
     let mut r = if restricted {
-        crate::iso::restricted(|| words(g, &mut char_or))
+        crate::iso::restricted(|| words(g, &mut chars))
     } else {
         Err(String::new())
     };
@@ -3022,10 +3042,10 @@ pub(crate) fn same_state(g: &mut Globals, n: CheckpointId) -> Result<usize, Stri
         if restricted && (debug || check) {
             eprintln!("boxmemo verify: the restricted walk did not hold ({e}): the full walk");
         }
-        r = words(g, &mut char_or);
+        r = words(g, &mut chars);
     }
-    if r.is_ok() && !char_or.is_empty() {
-        return Err(format!("pdf_char_used differs in {} words", char_or.len()));
+    if r.is_ok() && !chars.is_empty() {
+        return Err("pdf_char_used differs".into());
     }
     r
 }
@@ -8929,7 +8949,7 @@ impl Session {
             // where things were allocated.
             crate::readset::apply_patch(g, &back)?;
             crate::readset::permute_strings(g, rec_p_str, &olds, counts)?;
-            let mut char_or = vec![];
+            let mut chars = crate::marks::Changed::default();
             same_words(
                 g,
                 q,
@@ -8938,7 +8958,7 @@ impl Session {
                 true,
                 false,
                 Box::new(|| false),
-                &mut char_or,
+                &mut chars,
                 None,
                 None,
                 None,
@@ -8946,7 +8966,7 @@ impl Session {
             .and_then(|n| {
                 // (no jump here to carry extra characters into the old
                 // run's later states: the sets must be equal)
-                if char_or.is_empty() {
+                if chars.is_empty() {
                     Ok(n)
                 } else {
                     Err("pdf_char_used differs".to_string())
@@ -10053,7 +10073,7 @@ impl Session {
             pass: self.pass,
             preempted: false,
             interruptible: false,
-            char_or: vec![],
+            chars: Default::default(),
             hist: None,
             preempt_after_s0: false,
             protect_edit: false,
@@ -11601,11 +11621,9 @@ impl Session {
             if !obs.recon_inner {
                 crate::diag::move_def_lines(&obs.shifts);
             }
-            // the new run's extra characters, into the old run's states
+            // the characters only one run had used, into the old run's states
             // from the convergence point on (see `same_words`)
-            for &(off, bits) in &obs.char_or {
-                g.arena.or_from(old, off, bits)?;
-            }
+            g.carry_used_chars(old, &obs.chars)?;
             // `history`, where it differed (see `same_words`): the new run's
             // value from the convergence point on, `warning_issued` (if the
             // new run's is `spotless`) from the first old state after the old
