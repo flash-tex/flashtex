@@ -52,7 +52,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A page (or form) the writer produced, as the cache keeps it.
 struct Cached {
@@ -1076,6 +1076,9 @@ pub(crate) struct Engine {
     written: Written,
     /// The last `ATTEND` still to act on (`Engine::attend`).
     attention: Option<(Arc<Conn>, incr::Place, u64)>,
+    /// When the last keys' `COMPILE`s arrived, the newest last
+    /// (`GAPS` and one).
+    keys: Vec<Instant>,
 }
 
 type Written = HashMap<PathBuf, (crate::system::StatSig, Arc<Vec<u8>>)>;
@@ -1099,6 +1102,7 @@ impl Engine {
             saves: 0,
             written: HashMap::new(),
             attention: None,
+            keys: vec![],
         }
     }
 
@@ -1158,9 +1162,12 @@ impl Engine {
                 // S₀ a preamble restart took; a profile without the trim
                 // still saves that S₀ after the old 2 s idle wait)
                 _ if (trim_due || save_due || sigs_due) && idle_wait.is_some() => {
+                    // (woken at once on a busy Mac, for a click too)
+                    crate::sched::set(crate::sched::Work::Key);
                     match rx.recv_timeout(idle_wait.unwrap_or_default()) {
                         Ok(r) => r,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
+                            crate::sched::set(crate::sched::Work::Fill);
                             if trim_due {
                                 save_due = true;
                                 trim_due = trim_after.is_some() && !self.trim(&|| rx.waiting());
@@ -1177,12 +1184,19 @@ impl Engine {
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                 }
-                _ => match rx.recv() {
-                    Ok(r) => r,
-                    Err(_) => break,
-                },
+                _ => {
+                    crate::sched::set(crate::sched::Work::Key);
+                    match rx.recv() {
+                        Ok(r) => r,
+                        Err(_) => break,
+                    }
+                }
             };
             let compiled = matches!(req, Req::Compile { .. });
+            // (these are not what the user waits for: `sched::Work`)
+            if matches!(req, Req::ToolsDone { .. } | Req::Profile { .. }) {
+                crate::sched::set(crate::sched::Work::Fill);
+            }
             match req {
                 Req::Warm(done) => {
                     let _ = done.send(self.warm());
@@ -1276,7 +1290,23 @@ impl Engine {
         let c = conn.clone();
         let newer =
             move || c.queued.load(Ordering::SeqCst) > 0 || c.attends.load(Ordering::SeqCst) != n;
-        let done = doc.session.attend(&place, Rc::new(newer.clone()));
+        // (a key typed there takes up what this finishes: it waits for the
+        // rest where that is quicker than its own run over the same pages)
+        let (c, at) = (conn.clone(), place.clone());
+        let its_key = move || {
+            c.attends.load(Ordering::SeqCst) == n
+                && (c.typed.lock().unwrap_or_else(|p| p.into_inner()).as_ref())
+                    .is_some_and(|typed| at.near(typed))
+        };
+        // The user is about to type there, and the first key waits for these
+        // pages if they are not done: not the background work of
+        // `sched::Work::Fill`, which a busy Mac leaves waiting (inf-speed's
+        // six places: not over 0.7 s after the click).
+        crate::sched::set(crate::sched::Work::Key);
+        let done = doc
+            .session
+            .attend_for(&place, Rc::new(newer.clone()), Rc::new(its_key));
+        crate::sched::set(crate::sched::Work::Fill);
         match done {
             Ok(a) => {
                 if self.cfg.opts.debug {
@@ -1694,12 +1724,32 @@ impl Engine {
             provisional: false,
             waits_from: None,
         });
+        let mut gap = None;
+        if cause.is_none() && has_edits(&req) {
+            self.keys.push(t0);
+            self.keys.drain(..self.keys.len().saturating_sub(GAPS + 1));
+            let gaps = self.keys.windows(2).map(|k| k[1] - k[0]);
+            gap = gaps
+                .clone()
+                .last()
+                .filter(|last| *last < TYPING_GAP)
+                .and(gaps.min());
+        }
         let stop_at = req
             .int_field("viewport")
             .filter(|v| *v >= 0)
             .map(|v| v as usize + 1);
         let doc = self.doc.as_mut().unwrap();
         doc.viewport = stop_at.map(|s| s - 1);
+        doc.session.set_next_key(gap.map(|gap| {
+            // (a click elsewhere, `ATTEND`: the host is to prepare there)
+            let (c, n) = (conn.clone(), conn.attends.load(Ordering::SeqCst));
+            incr::NextKey {
+                soonest: t0 + gap,
+                latest: t0 + NEXT_KEY,
+                gone: Box::new(move || c.attends.load(Ordering::SeqCst) != n),
+            }
+        }));
         // (the last save of S₁, for this DONE: `Doc::s1_saved`)
         let s1_saved = doc.s1_saved.lock().unwrap().clone();
         // Preemption: a newer COMPILE from this client (typing) or its
@@ -1773,7 +1823,7 @@ impl Engine {
             let c = conn.clone();
             let last = std::cell::Cell::new((0usize, None::<Instant>));
             std::rc::Rc::new(
-                move |pass: usize, pages: usize, g: &crate::generated::Globals| {
+                move |pass: usize, pages: usize, g: &mut crate::generated::Globals| {
                     let (last_pass, at) = last.get();
                     if pass != last_pass || at.is_none_or(|t| t.elapsed().as_millis() >= 250) {
                         last.set((pass, Some(Instant::now())));
@@ -1962,6 +2012,7 @@ impl Engine {
         doc.session.set_preempt(None);
         doc.session.set_cancel(None);
         doc.session.set_painted(None);
+        doc.session.set_next_key(None);
         doc.session.set_on_continue(None);
         doc.session.set_on_provisional(None);
         doc.session.set_progress(None);
@@ -3407,6 +3458,14 @@ fn give_back_free_memory() {
     }
 }
 
+/// Two keys less than this apart: the user is typing, and the next key is
+/// likely between the shortest of the last [`GAPS`] gaps and [`NEXT_KEY`]
+/// after the second (`Session::set_next_key`). Keys farther apart find the
+/// compile over.
+const TYPING_GAP: Duration = Duration::from_millis(200);
+const GAPS: usize = 4;
+const NEXT_KEY: Duration = Duration::from_millis(250);
+
 /// Whether a `COMPILE` changes the text.
 fn has_edits(req: &Json) -> bool {
     ["edits", "buffers"].iter().any(|k| {
@@ -3735,8 +3794,10 @@ thread_local! {
 /// same file with the same fields, as `apply_changes` takes it) is the
 /// host's copy, not read again (lane P4-PAGE-COST).
 fn move_spans(doc: &mut Doc, written: &Written) {
-    use crate::system::StatSig;
     let edited = EDITED.with(|e| std::mem::take(&mut *e.borrow_mut()));
+    // (a `stat` for each of a book's chapters only where the watches do not
+    // vouch for it: `fswatch`)
+    let _check = crate::fswatch::check();
     for (path, (old, sig, ends)) in doc.texts.iter_mut() {
         // (the engine moved the spans past this copy during the last
         // compile, to a text it read: `displaylist::catch_up`)
@@ -3745,7 +3806,7 @@ fn move_spans(doc: &mut Doc, written: &Written) {
             *sig = None;
             *ends = None;
         }
-        let now = StatSig::of(path);
+        let now = crate::fswatch::sig(path);
         if sig.is_some() && now == *sig {
             continue;
         }

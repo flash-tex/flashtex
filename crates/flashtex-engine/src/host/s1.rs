@@ -1717,7 +1717,7 @@ impl File {
             let v = crate::displaylist::entry_at(name, *line, *col as u16).unwrap_or(0);
             g.arena.write_through(off as usize, &v.to_le_bytes());
         }
-        g.fill_scalars();
+        g.fill_scalars(crate::boxmemo::Now::Other);
         // (its version words are its writer's: `boxmemo::opened`)
         crate::boxmemo::opened(g);
         crate::displaylist::restored();

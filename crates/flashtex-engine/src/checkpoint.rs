@@ -376,9 +376,42 @@ pub fn take_restore_steps() -> [u64; 5] {
     RESTORE_STEPS.with(|c| c.replace([0; 5]))
 }
 
+/// Wakes `wait_for_hint`; the lock holds nothing.
+static HINTED: (std::sync::Mutex<()>, std::sync::Condvar) =
+    (std::sync::Mutex::new(()), std::sync::Condvar::new());
+
 /// Newer work may be waiting for the engine (the host's server thread).
 pub fn hint_preempt() {
     PREEMPT_HINT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // (taken, so that a waiter that has just asked is waiting by now)
+    drop(HINTED.0.lock().unwrap_or_else(|e| e.into_inner()));
+    HINTED.1.notify_all();
+}
+
+/// Wait until `until`, until newer work waits (`stop`) or until there is
+/// nothing to wait for any more (`over`), both asked at the start and after
+/// each `hint_preempt`. Whether newer work waits.
+pub fn wait_for_hint(
+    until: std::time::Instant,
+    over: &dyn Fn() -> bool,
+    stop: &mut dyn FnMut() -> bool,
+) -> bool {
+    let _busy = crate::busy::enter(crate::busy::Part::Idle);
+    let mut held = HINTED.0.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if stop() {
+            return true;
+        }
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() || over() {
+            return false;
+        }
+        held = HINTED
+            .1
+            .wait_timeout(held, left)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
 }
 
 /// `hash_base` (tex.web §222): `active_base + 256 + 256 + 1`, the same in
@@ -416,6 +449,9 @@ enum TailBytes {
     Absent,
 }
 
+/// A file up to so long is read whole for its tail, a longer one cloned.
+const TAIL_READ: u64 = 256 << 10;
+
 impl TailBytes {
     fn take(path: &str, from: u64) -> Result<TailBytes, String> {
         system::file_trace(|| format!("tail {path} from {from} disk {:?}", system::disk_len(path)));
@@ -434,7 +470,10 @@ impl TailBytes {
             b.truncate(len.saturating_sub(from) as usize);
             return Ok(TailBytes::Read(b, path.to_string()));
         }
-        if system::clone_file(path, &dst) {
+        // (a small file is read: a clone is made and removed in the time of
+        // several such reads)
+        let small = system::disk_len(path).is_some_and(|n| n <= TAIL_READ);
+        if !small && system::clone_file(path, &dst) {
             return Ok(TailBytes::Clone(dst));
         }
         Ok(TailBytes::Read(
@@ -1091,7 +1130,8 @@ impl Globals {
     }
 
     /// Read the scalar globals back from the scalar region.
-    pub fn fill_scalars(&mut self) {
+    /// `now` says which state it is.
+    pub fn fill_scalars(&mut self, now: crate::boxmemo::Now) {
         // (the state's: under a lazy reattach, the old run's, `arena::Lazy`)
         let img = self.arena.read_state(0, SCALAR_BYTES);
         let mut f = Fill { src: &img, pos: 0 };
@@ -1101,7 +1141,7 @@ impl Globals {
         // as the restored state's `\batchmode` (or other mode) left it.
         crate::system::set_mktex_discard(self.kpse_make_tex_discard_errors);
         // A BOX-MEMO recording cannot span a restore (BOX-MEMO.md §6).
-        crate::boxmemo::after_restore(self);
+        crate::boxmemo::after_restore(self, now);
     }
 
     /// The whole engine state as bytes (scalars spilled first): what "bit
@@ -1462,7 +1502,7 @@ impl Globals {
         }
         self.drop_pending();
         self.arena.restore_discard(id)?;
-        self.fill_scalars();
+        self.fill_scalars(crate::boxmemo::Now::At(id));
         let keep: std::collections::HashSet<CheckpointId> =
             self.arena.checkpoint_ids().iter().copied().collect();
         self.layer().records.retain(|(i, _)| keep.contains(i));
@@ -1615,7 +1655,7 @@ impl Globals {
         self.spill_scalars();
         let t_pre = t0.elapsed();
         let branch = self.arena.restore_branch(id)?;
-        self.fill_scalars();
+        self.fill_scalars(crate::boxmemo::Now::At(id));
         let t_branch = t0.elapsed();
         let detached_ids: std::collections::HashSet<CheckpointId> =
             branch.ids()[1..].iter().copied().collect();
@@ -1794,7 +1834,7 @@ impl Globals {
             self.arena.reattach(branch)?;
         }
         let t_branch = t0.elapsed();
-        self.fill_scalars();
+        self.fill_scalars(crate::boxmemo::Now::OldRun);
         let keep: std::collections::HashSet<CheckpointId> =
             self.arena.checkpoint_ids().iter().copied().collect();
         {
@@ -2137,16 +2177,16 @@ impl Globals {
             opens_tail.1.get(a.min(b)..b).unwrap_or(&[])
         };
         let opens_delta = now.opens as i64 - at_id.opens as i64;
-        let remap = |r: &ExtRecord| -> ExtRecord {
-            let mut r = r.clone();
+        let remap = |mut r: ExtRecord| -> ExtRecord {
             let reopened = old_opens_after(r.opens);
             for f in r.files.iter_mut() {
                 match &mut f.stream {
                     // A file the old run opened again after `id` holds only
                     // its bytes (put back whole below): nothing moves.
-                    Stream::Out { path, len, at } if !reopened.contains(&system::out_key(path)) => {
-                        if let Some((_, l, d)) =
-                            out_delta.iter().find(|x| x.0 == system::out_key(path))
+                    Stream::Out { path, len, at } => {
+                        let k = system::out_key_of(path);
+                        let moved = out_delta.iter().find(|x| x.0 == k);
+                        if let Some((_, l, d)) = moved.filter(|_| !reopened.iter().any(|x| *x == k))
                         {
                             *len = shift_out_pos(*len, *l, *d);
                             *at = shift_out_pos(*at, *l, *d);
@@ -2239,7 +2279,7 @@ impl Globals {
         }
         self.arena.checkpoint();
         self.arena.converge(branch, id)?;
-        self.fill_scalars();
+        self.fill_scalars(crate::boxmemo::Now::OldRun);
         // Host records: the new run's up to `id` (whose record now is the
         // live one at the convergence point), then the old run's from `id`
         // on, shifted.
@@ -2267,7 +2307,7 @@ impl Globals {
             layer.records.push((id, at_id));
             for (i, r) in records {
                 if keep.contains(&i) && i != id {
-                    layer.records.push((i, remap(&r)));
+                    layer.records.push((i, remap(r)));
                 }
             }
         }
@@ -2390,7 +2430,7 @@ impl Globals {
         crate::marks::truncate(now.marks);
         let mskip = at_id.marks.saturating_sub(marks_tail.0);
         crate::marks::append(marks_tail.1.get(mskip..).unwrap_or(&[]));
-        let mut live = remap(&live);
+        let mut live = remap(live);
         live.terminal_len = system::terminal_len();
         let r = self.restore_ext(&live);
         // `rs_seen` is the old run's; the read-set is the spliced one
@@ -3503,7 +3543,7 @@ mod tests {
             g.spill_scalars();
             g.kpse_make_tex_discard_errors = !batch;
             crate::system::set_mktex_discard(!batch);
-            g.fill_scalars();
+            g.fill_scalars(crate::boxmemo::Now::Other);
             assert_eq!(g.kpse_make_tex_discard_errors, batch);
             #[cfg(feature = "kpathsea")]
             assert_eq!(crate::resolver::kpathsea_make_tex_discard_errors(), batch);

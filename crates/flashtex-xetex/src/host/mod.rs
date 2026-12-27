@@ -476,6 +476,12 @@ fn connection(host: &Arc<Host>, conn: UnixStream, n: u64) {
         soft_mask: accepted
             .iter()
             .any(|a| a == flashtex_display_list::accept::SOFT_MASK),
+        pattern: accepted
+            .iter()
+            .any(|a| a == flashtex_display_list::accept::PATTERN),
+        shading_pattern: accepted
+            .iter()
+            .any(|a| a == flashtex_display_list::accept::SHADING_PATTERN),
         alpha: accepted
             .iter()
             .any(|a| a == flashtex_display_list::accept::ALPHA),
@@ -485,6 +491,9 @@ fn connection(host: &Arc<Host>, conn: UnixStream, n: u64) {
         diag: accepted
             .iter()
             .any(|a| a == flashtex_display_list::diag::CAPABILITY),
+        image_state: accepted
+            .iter()
+            .any(|a| a == flashtex_display_list::accept::IMAGE_STATE),
         form_state: accepted
             .iter()
             .any(|a| a == flashtex_display_list::accept::FORM_STATE),

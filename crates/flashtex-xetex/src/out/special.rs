@@ -1321,11 +1321,15 @@ impl<M: Metrics> Builder<'_, M> {
                         .diag(format!("pdf:obj without a name: `{}'", lossy(r)));
                     return;
                 };
-                match p.object() {
-                    Some(o) => {
-                        let o = self.fixup(o);
-                        self.define(name, Named::Obj(o));
-                    }
+                let o = match p.object() {
+                    Some(Obj::Dict(d)) => match p.stream_of(&d) {
+                        Some(data) => data.map(|data| Named::Stream(self.fixup_dict(d), data)),
+                        None => Some(Named::Obj(Obj::Dict(self.fixup_dict(d)))),
+                    },
+                    o => o.map(|o| Named::Obj(self.fixup(o))),
+                };
+                match o {
+                    Some(o) => self.define(name, o),
                     None => self
                         .doc
                         .diag(format!("pdf:obj @{} without an object", lossy(&name))),
@@ -2775,8 +2779,8 @@ impl<M: Metrics> Builder<'_, M> {
         // form, whose strokes have the stroke alpha too
         let pdf_page = img.kind == super::images::Kind::Pdf;
         s.sync_alpha(pdf_page);
-        if pdf_page && s.gs.has_alpha() {
-            s.unsupported(super::page::PDF_PAGE_ALPHA.into(), None);
+        if pdf_page {
+            s.sync_image_state();
         }
         s.push(Item::Image { id, matrix: n });
         if clip {

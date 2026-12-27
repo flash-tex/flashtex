@@ -11299,6 +11299,77 @@ fn the_edited_page_follows_the_unchanged_page_asked_for_without_a_stop() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// LaTeX's maths fonts for a size (`\mv@normal`, `\mv@bold`) are remembered
+/// (BOX-MEMO.md §22): a key on a page of `\text`s takes them from the last
+/// one, and each page has the fonts a scratch compile gives it where the
+/// maths version, the size or the font's declaration changed between calls.
+#[test]
+fn remembered_maths_fonts_are_the_ones_in_force() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-maths-fonts");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let rows = "\\begin{align*} x &= y && \\text{since $a=b^{2}$} \\\\ z &= w && \\text{and $c^{x}$}\\end{align*}\n";
+    let small = "{\\fontsize{14}{17}\\selectfont Large $u$ and $\\text{$v$}$ here.\\par}\n";
+    let text = format!(
+        "\\documentclass{{article}}\n\\usepackage{{amsmath}}\n\\begin{{document}}\n\
+         Page one.\n{rows}{small}{rows}\\newpage\n\
+         \\boldmath Page two.\n{rows}{small}{rows}\\unboldmath\\newpage\n\
+         \\makeatletter\\expandafter\\let\\csname OML/cmm/m/it/7\\endcsname\\@undefined\\makeatother\n\
+         \\DeclareFontShape{{OML}}{{cmm}}{{m}}{{it}}{{<->cmmi5}}{{}}\n\
+         Page three.\n{rows}{small}{rows}\\end{{document}}\n"
+    );
+    let mut text = text;
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let host = start_host("maths-fonts");
+    let scratch = start_host("maths-fontss");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut r = req(1, &proj, &out, "main.tex");
+    compile(&mut c, &mut view, &r);
+    let hits = |d: &Json| {
+        d.get("stages")
+            .and_then(|s| s.get("boxmemo"))
+            .and_then(|b| b.as_array()?.get(1)?.as_i64())
+            .unwrap()
+    };
+    // (two keys a page: the first records what the second replays)
+    for (page, name) in ["one", "two", "three", "one"].iter().enumerate() {
+        let mut before = 0;
+        for key in 0..2 {
+            let at = text.find(&format!("Page {name}")).unwrap() + "Page ".len() + name.len();
+            text.insert(at, 'q');
+            r.id += 1;
+            r.edits = vec![Edit {
+                path: "main.tex".into(),
+                offset: at as u64,
+                delete: 0,
+                insert: "q".into(),
+            }];
+            let o = compile(&mut c, &mut view, &r);
+            assert_eq!(o.done.str_field("mode"), Some("incremental"), "{}", o.done);
+            // (four changes of size a `\text`, each row typeset twice)
+            assert!(
+                key == 0 || hits(&o.done) - before >= 32,
+                "page {name}: the maths fonts were made again: {}",
+                o.done
+            );
+            before = hits(&o.done);
+        }
+        std::fs::write(proj.join("main.tex"), &text).unwrap();
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("k{page}"));
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", name);
+    }
+    let _ = c.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A `COMPILE` the host may refuse: the ERROR it sent, or the DONE of the
 /// compile it ran (its pages not kept).
 fn compile_or_error(c: &mut Client, r: &CompileRequest) -> Result<Json, Json> {
@@ -13399,6 +13470,96 @@ fn the_first_key_at_an_attended_place_restarts_on_its_page() {
         key(&mut c, &mut view, id, place(at), "");
     }
     let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A key typed while the host prepares its place, early, midway and late:
+/// it stops the preparation (too little was done) or waits for its end, and
+/// then starts on its page. Every page the client holds equals a scratch
+/// compile's, also when the key goes elsewhere.
+#[test]
+fn a_key_during_the_preparation_of_its_place() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-attendkey");
+    let main = "main.tex";
+    // (paragraphs that take a few milliseconds each)
+    let para = |i: usize| {
+        format!(
+            "\\slow Paragraph {i} of a text that goes on for a while, so that its pages take the \
+             engine long enough for a key to come before they are typeset again, {i} times.\n\n"
+        )
+    };
+    let text: String =
+        "\\documentclass{article}\n\\newcount\\n\n\\def\\slow{\\n=0 \\loop\\ifnum\\n<20000 \
+                        \\advance\\n by 1 \\repeat}\n\\begin{document}\n"
+            .chars()
+            .chain((0..400).map(para).collect::<String>().chars())
+            .chain("\\end{document}\n".chars())
+            .collect();
+    let at = |i: usize| (text.find(&format!("Paragraph {i} ")).unwrap() + 3) as u64;
+    let scratch = start_host("attk-s");
+    for (name, waits) in [("waits", "1"), ("stops", "0")] {
+        let (proj, out) = (base.join(name), base.join(format!("{name}-out")));
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(proj.join(main), &text).unwrap();
+        let far = [
+            ("FLASHTEX_DENSE", "1"),
+            ("FLASHTEX_FAR", "4"),
+            ("FLASHTEX_SEGMENT_S", "0"),
+            ("FLASHTEX_ATTEND_WAITS", waits),
+        ];
+        let host = start_host_env(&format!("attk-{name}"), &far);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut id = 0;
+        while id < 5 {
+            id += 1;
+            let o = compile(&mut c, &mut view, &req(id, &proj, &out, main));
+            if o.done.str_field("mode") == Some("unchanged") {
+                break;
+            }
+        }
+        let mut on_its_page = 0;
+        // (each later in the text than the last: the edits before it are
+        // the letters typed so far)
+        for (round, (told, typed, wait)) in [
+            (90, 90, 0),
+            (150, 150, 25),
+            (210, 210, 60),
+            (270, 270, 120),
+            (330, 20, 30),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            c.attend(0, Some((main, at(told) + round as u64))).unwrap();
+            std::thread::sleep(Duration::from_millis(wait));
+            id += 1;
+            let mut r = req(id, &proj, &out, main);
+            r.edits = vec![Edit {
+                path: main.into(),
+                offset: at(typed) + if typed == told { round as u64 } else { 0 },
+                delete: 0,
+                insert: "q".into(),
+            }];
+            let done = compile(&mut c, &mut view, &r).done;
+            let mid = done.get("restart_mid_page").and_then(Json::as_bool) == Some(true);
+            on_its_page += usize::from(mid && told == typed);
+            let (p2, o2) = snapshot(&base, &proj, &out, &format!("{name}{round}"));
+            let what = format!("{name}, round {round}");
+            compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+        }
+        if name == "waits" {
+            // (one of the four that are late enough begins a page: its
+            // checkpoint is the page's)
+            assert!(on_its_page >= 2, "keys that waited: {on_its_page}");
+        }
+        let _ = c.bye();
+    }
     let _ = std::fs::remove_dir_all(&base);
 }
 

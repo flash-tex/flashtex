@@ -206,6 +206,10 @@ pub struct Options {
     /// keeps (`Obs::take_held_segment`; FLASHTEX_SEGMENT_HOLD=0 takes them
     /// all).
     pub segment_hold: bool,
+    /// A key typed at a place being prepared waits for that always, or never
+    /// (FLASHTEX_ATTEND_WAITS=1 or 0, for tests), not where it gains by it
+    /// (`Session::attend_for`).
+    pub attend_waits: Option<bool>,
     /// Test convergence after each page of an incremental run.
     pub converge: bool,
     /// Print what differs at each convergence test to stderr.
@@ -248,6 +252,7 @@ impl Default for Options {
                 Err(_) => Some(DEFAULT_PREAMBLE_LINE_S),
             },
             segment_hold: std::env::var("FLASHTEX_SEGMENT_HOLD").map_or(true, |v| v != "0"),
+            attend_waits: (std::env::var("FLASHTEX_ATTEND_WAITS").ok()).map(|v| v != "0"),
             converge: true,
             debug: std::env::var_os("FLASHTEX_INCR_DEBUG").is_some(),
             relabel: std::env::var_os("FLASHTEX_NO_RELABEL").is_none(),
@@ -914,6 +919,16 @@ pub type Preempt = std::rc::Rc<dyn Fn(usize, usize) -> bool>;
 /// (`Session::set_painted`).
 pub type Painted = std::rc::Rc<dyn Fn() -> usize>;
 
+/// The user is typing (`Session::set_next_key`).
+pub struct NextKey {
+    /// The next key is not likely before this,
+    pub soonest: Instant,
+    /// nor after this.
+    pub latest: Instant,
+    /// The user has gone elsewhere since.
+    pub gone: Box<dyn Fn() -> bool>,
+}
+
 /// A pass begins whose pages are provisional (`Session::set_on_provisional`).
 /// `Some(n)`: so are the pages from `n` on that it does not typeset, which
 /// come before it and lack an edit it left for later (`Session::hold_back`).
@@ -928,7 +943,7 @@ pub type KeptPages = Box<dyn FnMut(usize, [u64; 2], &mut Globals) -> bool>;
 /// A heartbeat: (pass, pages the run shipped, the engine's state to read
 /// the file it is in from), at every page and segment checkpoint (the
 /// host's `progress-v1`, spec §6.8). It never stops a run and only reads.
-pub type Progress = std::rc::Rc<dyn Fn(usize, usize, &Globals)>;
+pub type Progress = std::rc::Rc<dyn Fn(usize, usize, &mut Globals)>;
 
 /// A convergence test stopped by newer work (`Obs::test`).
 const PREEMPTED: &str = "preempted during the test";
@@ -975,30 +990,7 @@ impl Obs {
     /// keystroke, MEM-FOOTPRINT). A level reading an edited file at or
     /// before the edit's first byte says so.
     fn before_the_edit(&self, g: &mut Globals) -> bool {
-        let mut before = false;
-        for j in 1..=g.in_open.max(0) {
-            let Some(path) = crate::lineshift::level_file(g, j).map(str::to_string) else {
-                continue;
-            };
-            let Some(at) = self
-                .edits
-                .iter()
-                .filter(|e| e.path == path)
-                .map(|e| e.prefix)
-                .min()
-            else {
-                continue;
-            };
-            match g
-                .input_file
-                .get_mut(j as usize - 1)
-                .and_then(|f| f.read_offset())
-            {
-                Some(off) if off <= at => before = true,
-                _ => return false,
-            }
-        }
-        before
+        reads_before(g, &self.edits)
     }
 
     /// Retention in the middle of a run (a long run would otherwise hold
@@ -4019,15 +4011,35 @@ fn is_scratch(j: &ReadLog, path: &str) -> bool {
             .any(|p| undotted(p) == name && j.scratch(p))
 }
 
+/// The last bytes of a few paths, to pass over most of a book's thousands of
+/// reads (fonts, chapters) without hashing them: `undotted` and
+/// `system::out_key` change only what is before a path's last byte.
+struct LastBytes([bool; 256]);
+
+impl LastBytes {
+    fn of<'a>(paths: impl Iterator<Item = &'a String>) -> LastBytes {
+        let mut t = [false; 256];
+        for b in paths.filter_map(|p| p.as_bytes().last()) {
+            t[*b as usize] = true;
+        }
+        LastBytes(t)
+    }
+
+    fn may_have(&self, path: &str) -> bool {
+        path.as_bytes().last().is_none_or(|b| self.0[*b as usize])
+    }
+}
+
 /// The files a run read and has opened for output since (the `.aux` it
 /// reads at `\begin{document}` and rewrites): an unfinished run's version
 /// of them is its own partial output.
 fn own_outputs(j: &ReadLog) -> Vec<String> {
     let outs: std::collections::HashSet<&str> = j.outputs.iter().map(|p| undotted(p)).collect();
+    let ends = LastBytes::of(j.outputs.iter());
     let mut v: Vec<String> = j
         .files
         .iter()
-        .filter(|f| !f.written_before && outs.contains(undotted(&f.path)))
+        .filter(|f| !f.written_before && ends.may_have(&f.path) && outs.contains(undotted(&f.path)))
         .map(|f| f.path.clone())
         .collect();
     v.sort();
@@ -5238,6 +5250,30 @@ fn position_only(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
     }
 }
 
+/// The run reads a file of `edits`, and at or before the first byte of each
+/// in the files it reads ([`Obs::before_the_edit`]).
+fn reads_before(g: &mut Globals, edits: &[Edit]) -> bool {
+    let mut before = false;
+    for j in 1..=g.in_open.max(0) {
+        let Some(path) = crate::lineshift::level_file(g, j).map(str::to_string) else {
+            continue;
+        };
+        let its = edits.iter().filter(|e| e.path == path);
+        let Some(at) = its.map(|e| e.prefix).min() else {
+            continue;
+        };
+        match g
+            .input_file
+            .get_mut(j as usize - 1)
+            .and_then(|f| f.read_offset())
+        {
+            Some(off) if off <= at => before = true,
+            _ => return false,
+        }
+    }
+    before
+}
+
 impl Observer for Obs {
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
         self
@@ -5852,13 +5888,31 @@ fn truncate_journal(
     out.dirs = j
         .dirs
         .iter()
-        .map(|(d, _)| {
-            let s = checked.iter().find(|(x, _)| x == d).map(|(_, s)| *s);
-            (d.clone(), s.unwrap_or_default())
+        .enumerate()
+        .map(|(i, (d, _))| {
+            // (the check went through the same list: mostly the same place)
+            let at = checked.get(i).filter(|(x, _)| x == d);
+            let s = at.or_else(|| checked.iter().find(|(x, _)| x == d));
+            (d.clone(), s.map(|(_, s)| *s).unwrap_or_default())
         })
         .collect();
     out
 }
+
+/// The last look at every file the journal lists (`Session::changes`), for
+/// the next one to ask only about what changed since (`fswatch::Asked`).
+struct FilesAsked {
+    asked: crate::fswatch::Asked,
+    /// The files it was about, less those S₀'s key covered (`key_cover`).
+    files: std::sync::Arc<Vec<std::sync::Arc<system::FileRead>>>,
+    cover: (usize, Vec<String>),
+    /// Those not as the journal had them, by index: asked about every time.
+    stale: Vec<usize>,
+}
+
+/// So many files newer than the last look at them all (`FilesAsked`) ask
+/// for another.
+const FILES_ASKED_NEW: usize = 512;
 
 /// One document's resident engine with L2-L4.
 pub struct Session {
@@ -5911,6 +5965,10 @@ pub struct Session {
     cancel: Option<Preempt>,
     /// `set_painted`.
     painted: Option<Painted>,
+    /// `set_next_key`.
+    next_key: Option<NextKey>,
+    /// How long the jump and the document's end take: the longest lately.
+    end_takes: std::time::Duration,
     /// `set_protect_edit` (default on).
     protect_edit: bool,
     /// The pages before the restart point from which a key's run went
@@ -6032,6 +6090,12 @@ pub struct Session {
     /// restart point it need not prepare again.
     attend_to: Option<usize>,
     attended: Option<CheckpointId>,
+    /// Whether newer work waits, while one of its runs goes on.
+    attend_newer: Option<std::rc::Rc<dyn Fn() -> bool>>,
+    /// One of its runs went past the pages it was for (`Session::attend_for`).
+    attend_ran_on: bool,
+    /// Its last run read the caret's line on the last page it was for.
+    attend_read_last: bool,
     /// The pages before the first one an abandoned run shipped, while
     /// `reemit_pages` is set: a READ-REVALIDATE jump to there or earlier
     /// ships them all again, one past it would leave some.
@@ -6078,6 +6142,9 @@ pub struct Session {
     /// the check that started the current pass (`dirs_checked`, which
     /// `truncate_journal` gives the run's journal).
     dirs_seen: Vec<(String, StatSig)>,
+    /// What taking `dirs_seen` asked, where `lookup_dirs` were as recorded.
+    dirs_asked: Option<crate::fswatch::Asked>,
+    files_asked: Option<FilesAsked>,
     dirs_checked: Vec<(String, StatSig)>,
     /// What S₀'s key covers of the journal: the files read before S₀,
     /// less the input files open there.
@@ -6254,6 +6321,8 @@ impl Session {
             preempt: None,
             cancel: None,
             painted: None,
+            next_key: None,
+            end_takes: std::time::Duration::from_millis(30),
             protect_edit: true,
             vain_from: None,
             focus: None,
@@ -6293,6 +6362,9 @@ impl Session {
             reemit_pages: 0,
             attend_to: None,
             attended: None,
+            attend_newer: None,
+            attend_ran_on: false,
+            attend_read_last: false,
             reemit_after: 0,
             reemit_waits: (0, 0),
             anchor_saved: None,
@@ -6304,6 +6376,8 @@ impl Session {
             changed_lookup_last: None,
             line_shifts: vec![],
             dirs_seen: vec![],
+            dirs_asked: None,
+            files_asked: None,
             dirs_checked: vec![],
             key_cover: (0, vec![]),
             baseline: vec![],
@@ -7472,6 +7546,30 @@ impl Session {
     /// hosted M1 at Infinite Descent x2's late page, lane TYPING-50MS).
     pub fn set_painted(&mut self, p: Option<Painted>) {
         self.painted = p;
+    }
+
+    /// The user is typing: a run that converged after the edited page, and
+    /// would not be over by the next key (`end_takes`), waits for that key
+    /// first. No key can stop the rest for milliseconds, and the key makes it
+    /// void (the jump, the document's end with the PDF's: 26 of 144 keys at a
+    /// usual pace waited 8 ms on average, inf-speed's six places in the app,
+    /// 2026-12-27). A run that would be over goes on: the key after a whole
+    /// run costs some 15 M instructions less.
+    pub fn set_next_key(&mut self, k: Option<NextKey>) {
+        self.next_key = k;
+    }
+
+    /// `set_next_key`'s wait, if this run is to make one. Whether newer work
+    /// waits (`stop`).
+    fn wait_for_key(&mut self, stop: &mut dyn FnMut() -> bool) -> bool {
+        match &self.next_key {
+            Some(k) if Instant::now() + self.end_takes > k.soonest => {
+                // (one slow end is forgotten after some keys)
+                self.end_takes = self.end_takes * 15 / 16;
+                crate::checkpoint::wait_for_hint(k.latest, &k.gone, stop)
+            }
+            _ => stop(),
+        }
     }
 
     /// The client cancelled the compile (`c(pass, pages)` says so): a run
@@ -10297,14 +10395,32 @@ impl Session {
         // (A file the run writes and reads back over and over is looked at
         // once: within the racy window each look is a `stat`.)
         let mut written: HashMap<&str, Option<StatSig>> = HashMap::new();
+        let cover = (key_files, key_open);
+        let held = self
+            .files_asked
+            .take()
+            .filter(|h| h.cover == cover && h.asked.holds());
+        let recording = held.is_none().then(crate::fswatch::record);
+        let (key_files, key_open) = &cover;
+        let mut asks = 0;
         let stale: Vec<usize> = j
             .files
             .iter()
             .enumerate()
             // S₀'s key checked the files read before it, except those still
             // open there (only their prefix is keyed).
-            .filter(|(i, f)| *i >= key_files || key_open.contains(&f.path))
-            .filter(|(_, f)| {
+            .filter(|(i, f)| i >= key_files || key_open.contains(&f.path))
+            .filter(|(i, f)| {
+                let as_it_was = held.as_ref().is_some_and(|h| {
+                    h.files
+                        .get(*i)
+                        .is_some_and(|g| std::sync::Arc::ptr_eq(g, f))
+                        && h.stale.binary_search(i).is_err()
+                });
+                if as_it_was {
+                    return false;
+                }
+                asks += 1;
                 let sig = || crate::fswatch::sig(&f.path);
                 let now = match f.written_before {
                     true => *written.entry(f.path.as_str()).or_insert_with(sig),
@@ -10314,6 +10430,15 @@ impl Session {
             })
             .map(|(i, _)| i)
             .collect();
+        self.files_asked = match recording {
+            Some(r) => r.finish().map(|asked| FilesAsked {
+                asked,
+                files: j.files.clone(),
+                cover,
+                stale: stale.clone(),
+            }),
+            None => held.filter(|_| asks < FILES_ASKED_NEW),
+        };
         let mut own: HashMap<String, bool> = HashMap::new();
         for &i in &stale {
             let p = &j.files[i].path;
@@ -10428,16 +10553,36 @@ impl Session {
         let mut bad = None;
         let mut bad_last = None;
         // (before the lookups below: an answer is never older than these)
-        let seen: Vec<(String, StatSig)> = j
-            .dirs
-            .iter()
-            .map(|(d, _)| (d.clone(), system::dep_sig(d).unwrap_or_default()))
-            .collect();
-        let dirs_same = !self.lookup_dirs.is_empty()
-            && self
-                .lookup_dirs
+        // (what `dirs_seen` holds, where nothing it was taken from changed
+        // since and it is still about these directories)
+        let same_dirs = |seen: &[(String, StatSig)]| {
+            seen.len() == j.dirs.len()
+                && seen.iter().zip(&j.dirs).all(|(s, d)| s.0 == d.0)
+                && self.lookup_dirs.len() <= seen.len()
+                && self.lookup_dirs.iter().zip(seen).all(|(l, s)| l == s)
+        };
+        let dirs_held = self
+            .dirs_asked
+            .take()
+            .filter(|a| same_dirs(&self.dirs_seen) && a.holds());
+        let (seen, dirs_same) = if dirs_held.is_some() {
+            self.dirs_asked = dirs_held;
+            (std::mem::take(&mut self.dirs_seen), true)
+        } else {
+            let recording = crate::fswatch::record();
+            let seen: Vec<(String, StatSig)> = j
+                .dirs
                 .iter()
-                .all(|(d, s)| system::dep_sig(d).as_ref() == Some(s));
+                .map(|(d, _)| (d.clone(), system::dep_sig(d).unwrap_or_default()))
+                .collect();
+            let same = !self.lookup_dirs.is_empty()
+                && self
+                    .lookup_dirs
+                    .iter()
+                    .all(|(d, s)| system::dep_sig(d).as_ref() == Some(s));
+            self.dirs_asked = recording.finish().filter(|a| same && !a.racy);
+            (seen, same)
+        };
         if !dirs_same && std::env::var_os("FLASHTEX_FSWATCH_DEBUG").is_some() {
             for (d, s) in &self.lookup_dirs {
                 let n = system::dep_sig(d);
@@ -10562,7 +10707,8 @@ impl Session {
             .iter()
             .map(|o| (system::out_key(o), false))
             .collect();
-        for f in j.files.iter() {
+        let ends = LastBytes::of(j.outputs[..n].iter());
+        for f in j.files.iter().filter(|f| ends.may_have(&f.path)) {
             if let Some(r) = read.get_mut(&*system::out_key_of(&f.path)) {
                 *r = true;
             }
@@ -12705,6 +12851,7 @@ impl Session {
         // compile settles or abandons it).
         let mut obs = obs;
         let mut adopt = None;
+        let mut goes_on = None;
         if let Some((_, old)) = obs.converged {
             let g = self.g.as_mut().unwrap();
             // (newer work stops it only where it may stop the run at a
@@ -12719,7 +12866,17 @@ impl Session {
                 // there too: the jump itself cannot be stopped, and takes
                 // milliseconds on a long document, which the next keystroke
                 // waited; lane T7-LAST12)
-                Some(a) if !stop() => adopt = Some(a),
+                // (while the user types, it waits for the next key first)
+                Some(a)
+                    if !(if obs.first_incremental {
+                        self.wait_for_key(&mut stop)
+                    } else {
+                        stop()
+                    }) =>
+                {
+                    adopt = Some(a);
+                    goes_on = Some(Instant::now());
+                }
                 _ => {
                     obs.converged = None;
                     obs.preempted = true;
@@ -13280,6 +13437,9 @@ impl Session {
                 .take()
                 .and_then(|o| o.into_any().downcast::<Obs>().ok())
                 .ok_or("the run lost its observer")?;
+            if let Some(t) = goes_on.filter(|_| st != STOPPED) {
+                self.end_takes = t.elapsed().max(self.end_takes * 15 / 16);
+            }
             if st == STOPPED {
                 // preempted: `finish` completes it (`after_run` with this
                 // observer), or the next compile settles it
@@ -13443,7 +13603,7 @@ impl Session {
         let budget = self.opts.budget.saturating_sub(crate::fmtimage::bytes());
         let (dense, far) = (self.opts.dense, self.opts.far);
         // (`attend`: newer work comes first; the compile it is does this)
-        let newer = self.attend_to.and(self.preempt.clone());
+        let newer = self.attend_newer.clone();
         let Some(g) = self.g.as_mut() else { return };
         // (`crate::midline`: the checkpoints a refill left holding the old line)
         let stale = std::mem::take(&mut self.stale_midline);
@@ -13473,7 +13633,7 @@ impl Session {
             &keep,
             &pages,
             &self.ck_pages,
-            &mut || newer.as_ref().is_some_and(|p| p(1, 0)),
+            &mut || newer.as_ref().is_some_and(|p| p()),
         );
         let ids: std::collections::HashSet<CheckpointId> = g.checkpoints().into_iter().collect();
         self.ck_pages.retain(|k, _| ids.contains(k));
