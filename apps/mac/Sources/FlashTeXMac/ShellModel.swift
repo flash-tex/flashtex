@@ -96,7 +96,12 @@ final class ShellModel {
     // Problems panel, its severity filter, and the command palette sheet.
     // The panel state is shared with the palette so Next/Previous
     // Occurrence work from there too (DiagnosticsPanel.swift).
-    var problemsVisible = true
+    /// Closed until asked for: the status bar's count opens it.
+    var problemsVisible = false
+    /// The sidebar gave its width to the preview in a narrow window
+    /// (WorkspaceSplit.swift); the rail's buttons bring it back (`sidebarForced`).
+    var sidebarYielded = false
+    var sidebarForced = false
     /// Below the width where editor and preview both fit, the preview
     /// collapses to a toggle instead of being crushed (design-principles §4).
     /// `narrowLayout` mirrors the split's available width; the toggle picks
