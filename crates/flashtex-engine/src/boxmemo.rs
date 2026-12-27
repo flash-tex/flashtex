@@ -1350,6 +1350,11 @@ struct Rec {
     k3_names: IntSet,
     /// Those `k3` holds a [`Meaning::AnyMacro`] for.
     k3_any: IntSet,
+    /// The sources of [`Rec::copies_of`] whose meaning `k3` holds since a
+    /// copy was read.
+    k3_copied: IntSet,
+    /// What the sources held at the call, each made once.
+    sources: HashMap<i32, MacroCopy, IntHash>,
     /// By control sequence: the copies of macros from before the call that
     /// a `\let` of it put there.
     copies_of: HashMap<i32, Vec<MacroCopy>, IntHash>,
@@ -1563,7 +1568,7 @@ struct Fruit {
 
 /// The recording's hot state, outside `ST`'s `RefCell` borrow: the body's
 /// input level, and what it has done with each control sequence (`seen[p]
-/// - stamp`, one of [`SEEN_READ`], [`SEEN_TOKEN`], [`SEEN_WRITTEN`]; any
+/// - stamp`, one of [`SEEN_READ`], [`SEEN_TOKEN`], [`SEEN_WRITTEN`], [`SEEN_COPY`]; any
 /// other value: nothing yet), so that `get_next`'s hook costs a load and a
 /// compare. `stamp` moves on by 4 at each recording.
 ///
@@ -1604,6 +1609,15 @@ const SEEN_TOKEN: u32 = 1;
 /// `p` was assigned before anything read its meaning: what it held is in
 /// `Fast::pre`, and not in the key.
 const SEEN_WRITTEN: u32 = 2;
+/// ... and a `\let` of the call gave it a copy of a macro from before the
+/// call ([`Rec::copies_of`]): written too.
+const SEEN_COPY: u32 = 3;
+
+/// Whether `d` is a mark of a control sequence the recording assigned
+/// (`d` is any other number, mostly a large one, where it did nothing).
+fn written(d: u32) -> bool {
+    d == SEEN_WRITTEN || d == SEEN_COPY
+}
 
 /// A key by location (`bm_key_by_loc`): each location and its values.
 type KeyByLoc = Vec<(i32, Vec<i32>)>;
@@ -5077,6 +5091,8 @@ impl Globals {
             k3_tokens: IntSet::default(),
             k3_names: IntSet::default(),
             k3_any: IntSet::default(),
+            k3_copied: IntSet::default(),
+            sources: HashMap::default(),
             copies_of: HashMap::default(),
             absent: vec![],
             voids: vec![],
@@ -5369,8 +5385,8 @@ impl Globals {
         }
         let w = self.bm_eq(p).hh();
         let (t, e) = (w.b0(), w.rh());
-        if d == SEEN_WRITTEN {
-            if !token {
+        if written(d) {
+            if d == SEEN_COPY && !token {
                 self.bm_note_copied(p, (t, e));
             }
             // the call's own value, unless it is the one from before
@@ -5380,7 +5396,7 @@ impl Globals {
             }
         }
         if token && !token_matters(t) {
-            if d == SEEN_WRITTEN {
+            if written(d) {
                 // what `p` held before the call is back (an `\\endgroup`),
                 // but the call's own value is still saved in a group of it:
                 // `p` stays [`SEEN_WRITTEN`], so a later read finds the
@@ -5428,7 +5444,7 @@ impl Globals {
         }
         let f = &self.host.bm;
         let d = f.seen[p as usize].wrapping_sub(f.stamp);
-        if d == SEEN_READ || (d == SEEN_WRITTEN && f.pre.get(&p) != Some(&word)) {
+        if d == SEEN_READ || (written(d) && f.pre.get(&p) != Some(&word)) {
             return;
         }
         self.bm_with_rec(|r| {
@@ -5447,13 +5463,25 @@ impl Globals {
                 return;
             };
             for c in copies.iter().filter(|c| c.word == word) {
-                if r.k3.iter().any(|(q, m)| *q == c.src && *m == c.meaning) {
+                if !r.k3_copied.insert(c.src) {
                     continue;
                 }
                 r.k3_marked.extend(c.marked.clone().map(|m| (c.src, m)));
                 r.k3.push((c.src, c.meaning.clone()));
             }
         });
+    }
+
+    /// What `src` held at the call, `word`: made and kept.
+    fn bm_source(&mut self, src: i32, word: (i32, i32)) -> Option<MacroCopy> {
+        let c = MacroCopy {
+            word,
+            src,
+            meaning: self.bm_meaning(src)?,
+            marked: self.rs_marks_of(src),
+        };
+        self.bm_with_rec(|r| r.sources.insert(src, c.clone()));
+        Some(c)
     }
 
     /// The macros from before the call that a `\let` giving `word` copies
@@ -5473,27 +5501,21 @@ impl Globals {
         if d == SEEN_READ {
             return vec![];
         }
-        let before = d != SEEN_WRITTEN || f.pre.get(&src) == Some(&word);
-        let mut copies: Vec<MacroCopy> = vec![];
-        if d == SEEN_WRITTEN {
-            copies.extend(
-                self.bm_with_rec(|r| {
-                    let c = r.copies_of.get(&src).into_iter().flatten();
-                    c.filter(|c| c.word == word).cloned().collect::<Vec<_>>()
-                })
-                .unwrap_or_default(),
-            );
-        }
+        let before = !written(d) || f.pre.get(&src) == Some(&word);
+        let (mut copies, known) = self
+            .bm_with_rec(|r| {
+                let held = (d == SEEN_COPY).then(|| r.copies_of.get(&src)).flatten();
+                let c = held.into_iter().flatten().filter(|c| c.word == word);
+                (c.cloned().collect(), r.sources.get(&src).cloned())
+            })
+            .unwrap_or_default();
         if before {
-            match self.bm_meaning(src) {
-                Some(meaning) => copies.push(MacroCopy {
-                    word,
-                    src,
-                    meaning,
-                    marked: self.rs_marks_of(src),
-                }),
-                None => self.bm_abort("SparseMeaning"),
-            }
+            // (`known` is of this word: one from before the call)
+            let Some(c) = known.or_else(|| self.bm_source(src, word)) else {
+                self.bm_abort("SparseMeaning");
+                return vec![];
+            };
+            copies.push(c);
         }
         copies
     }
@@ -5520,13 +5542,13 @@ impl Globals {
         if d == SEEN_READ {
             return;
         }
-        if d != SEEN_WRITTEN {
+        if !written(d) {
             f.written_first += 1;
         }
         if fin {
             f.seen[p as usize] = st + SEEN_WRITTEN;
             f.pre.remove(&p);
-        } else if d != SEEN_WRITTEN {
+        } else if !written(d) {
             f.seen[p as usize] = st + SEEN_WRITTEN;
             f.pre.insert(p, (w.b0(), w.rh()));
         }
@@ -6041,13 +6063,15 @@ impl Globals {
         // call's level, later reads find the call's own value.
         if Self::bm_is_cs(p) {
             let copies = self.bm_let_copies((t, e));
+            let f = &self.host.bm;
+            let held = f.seen[p as usize].wrapping_sub(f.stamp) == SEEN_COPY;
             self.bm_note_cs_write(p, global || outer);
-            if global || outer {
+            if held && (global || outer) {
                 self.bm_with_rec(|r| r.copies_of.remove(&p));
             }
             if !copies.is_empty() {
                 // (a later read of `p` must come to `bm_note_cs_seen`)
-                self.bm_set_seen(p, SEEN_WRITTEN);
+                self.bm_set_seen(p, SEEN_COPY);
                 self.bm_with_rec(|r| {
                     // (each once: two names copied to each other in turn
                     // would double the list each time; what `src` held at
