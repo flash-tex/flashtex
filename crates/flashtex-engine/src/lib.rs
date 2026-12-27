@@ -88,6 +88,7 @@ pub mod makeglossaries;
 pub mod makeindex;
 #[cfg(not(feature = "tex82"))]
 pub mod marks;
+#[cfg(not(feature = "tex82"))]
 pub mod midline;
 #[cfg(not(feature = "tex82"))]
 pub mod objrows;
