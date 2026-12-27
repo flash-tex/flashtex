@@ -1323,7 +1323,8 @@ fn s0_is_not_taken_where_document_is_patched() {
 /// Keys typed after a heading was changed, while the pass that takes up the
 /// new `.aux` typesets everything again: each stops it and goes on from
 /// beside itself, not from the format, and once they stop the new `.aux` is
-/// taken up all the same, also where they left the text as it was.
+/// taken up all the same, also where they left the text as it was. (hyperref
+/// reads the size of its `.out` before it writes the file, and after.)
 #[test]
 fn a_key_does_not_wait_for_the_pass_that_reads_a_new_aux() {
     if !texlive() {
@@ -1344,7 +1345,7 @@ fn a_key_does_not_wait_for_the_pass_that_reads_a_new_aux() {
             })
             .collect();
         format!(
-            "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\usepackage{{nameref}}\n\
+            "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\usepackage{{hyperref}}\n\
              \\begin{{document}}\nSee \\nameref{{s60}}.\n\\tableofcontents\n{body}\\end{{document}}\n"
         )
     };
