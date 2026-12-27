@@ -6015,11 +6015,15 @@ impl Globals {
         // (a register the call wrote, holding a hole: a move takes the hole
         // node along, its contents unread)
         if let Some(Some((m, is_hole))) = self.bm_with_rec(|r| r.pending_own.take()) {
-            if m != n || k == 4 || k == 5 || (is_hole && k == 6) {
+            if m != n || k == 4 || (is_hole && (k == 5 || k == 6)) {
                 // (`\\unhbox` of the hole itself moves its list into the
                 // output, and `\\copy` copies the hole: the contents, which
-                // the key does not hold; a dimension assigned changes the
-                // hole)
+                // the key does not hold; a dimension assigned to the hole
+                // itself changes it. One assigned to a box the call made
+                // around it changes only that box, whose node the recorded
+                // output holds as it is at the end: pgf's
+                // `\\pgfsys@hboxsynced` gives the box around every node's
+                // text no size)
                 self.bm_abort("BoxContent");
             } else if k == 3 && self.cur_list.mode_field.abs() == k::mmode {
                 // (into a formula: as for a foreign box, below)

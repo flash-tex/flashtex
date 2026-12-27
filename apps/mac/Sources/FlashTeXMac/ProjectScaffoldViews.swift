@@ -37,6 +37,8 @@ final class ProjectScaffoldState {
     var renameTo = ""
     /// Destination folder of the Move to… sheet (rooted; empty = the root).
     var moveTo = ""
+    /// The files that refer to the file being renamed or moved, as the sheet names them.
+    private(set) var references = ProjectDocuments.MoveReferences()
     /// Last refusal / outcome, shown in the sheet.
     var note: String?
 
@@ -124,13 +126,24 @@ final class ProjectScaffoldState {
 
     func presentRename(_ path: String) {
         if let why = model.project.changeRefusal(for: path) { model.navigationNote = "Cannot rename \(path): \(why)"; return }
-        note = nil; renameTo = path; sheet = .rename(path: path)
+        note = nil; renameTo = path; references = model.project.references(to: path); sheet = .rename(path: path)
     }
 
     /// Move to… (the keyboard route to what dragging a row does; ProjectMove.swift).
-    func presentMove(_ path: String) {
+    func presentMove(_ path: String, intoFolder folder: String? = nil) {
         if let why = model.project.changeRefusal(for: path) { model.navigationNote = "Cannot move \(path): \(why)"; return }
-        note = nil; moveTo = MoveTarget.folder(of: path); sheet = .move(path: path)
+        note = nil; moveTo = folder ?? MoveTarget.folder(of: path)
+        references = model.project.references(to: path)
+        sheet = .move(path: path)
+    }
+
+    /// A row dropped on another folder: moved at once when no other file
+    /// refers to it, else the Move to… sheet asks first and names the files
+    /// that would change.
+    func dropMove(_ path: String, intoFolder folder: String) async {
+        guard model.project.references(to: path).isEmpty else { presentMove(path, intoFolder: folder); return }
+        _ = await model.project.moveDocument(path, intoFolder: folder, reviewed: .init())
+        model.navigationNote = model.project.status
     }
 
     func presentDelete(_ path: String) {
@@ -222,16 +235,20 @@ final class ProjectScaffoldState {
     }
 
     func rename(_ path: String) async {
-        switch await model.project.renameDocument(path, to: renameTo) {
+        switch await model.project.renameDocument(path, to: renameTo, reviewed: references) {
         case .renamed: sheet = nil; model.navigationNote = model.project.status
-        case .refused(let why): note = why
+        case .refused(let why):
+            note = why
+            references = model.project.references(to: path)
         }
     }
 
     func move(_ path: String) async {
-        switch await model.project.moveDocument(path, intoFolder: moveTo) {
+        switch await model.project.moveDocument(path, intoFolder: moveTo, reviewed: references) {
         case .moved: sheet = nil; model.navigationNote = model.project.status
-        case .refused(let why): note = why
+        case .refused(let why):
+            note = why
+            references = model.project.references(to: path)
         }
     }
 
@@ -413,7 +430,6 @@ struct RenameSheet: View {
     var body: some View {
         @Bindable var state = model.scaffold
         let resolved = NewFilePath.resolve(state.renameTo)
-        let references = ReferenceRewrite.plan(oldPath: path, newPath: (try? resolved.get()) ?? path, documents: model.documents)
         VStack(alignment: .leading, spacing: DS.Space.l) {
             Text("Rename \(path)").font(.title2.bold())
             TextField("New name", text: $state.renameTo)
@@ -422,8 +438,7 @@ struct RenameSheet: View {
             switch resolved {
             case .success(let p) where p == path: Text("Same name.").font(.caption).foregroundStyle(.secondary)
             case .success(let p):
-                let n = references.reduce(0) { $0 + $1.count }
-                Text("Moves the file to \(p)" + (n == 0 ? "; no open document references it." : "; rewrites \(n) \\input/\\include reference\(n == 1 ? "" : "s") in \(references.map(\.path).joined(separator: ", ")) (one undoable edit each)."))
+                Text("Renames the file to \(p)" + state.references.sentence)
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             case .failure(let f): Text(f.text).font(.caption).foregroundStyle(DS.Colors.severityWarning)
             }
@@ -451,7 +466,6 @@ struct MoveSheet: View {
     var body: some View {
         @Bindable var state = model.scaffold
         let resolved = MoveTarget.resolve(path: path, intoFolder: state.moveTo)
-        let references = ReferenceRewrite.planMove(oldPath: path, newPath: (try? resolved.get()) ?? path, documents: model.documents)
         VStack(alignment: .leading, spacing: DS.Space.l) {
             Text("Move \(path)").font(.title2.bold())
             TextField("Folder (empty for the project root)", text: $state.moveTo)
@@ -460,8 +474,7 @@ struct MoveSheet: View {
                 .onSubmit { if case .success = resolved { Task { await state.move(path) } } }
             switch resolved {
             case .success(let p):
-                let n = references.reduce(0) { $0 + $1.count }
-                Text("Moves the file to \(p)" + (n == 0 ? "; no open document references it." : "; rewrites \(n) reference\(n == 1 ? "" : "s") in \(references.map(\.path).joined(separator: ", ")) (one undoable edit each).") + " Closed documents of the include tree are rewritten on disk.")
+                Text("Moves the file to \(p)" + state.references.sentence)
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             case .failure(let f): Text(f.text).font(.caption).foregroundStyle(DS.Colors.severityWarning)
             }

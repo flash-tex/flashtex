@@ -419,26 +419,13 @@ final class ProjectScaffoldTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("ch/one.tex").path))
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("ch/uno.tex"), encoding: .utf8), "One.\n")
         XCTAssertEqual(m.documents.map(\.path), ["main.tex", "ch/uno.tex", "ch/two.tex"])
-        XCTAssertEqual(m.activePath, "main.tex", "the first referencing document is active for its edit")
+        XCTAssertEqual(m.activePath, "ch/uno.tex", "the tab on screen stays")
         guard m.project.listing.count > 1 else { return XCTFail("expected more than one listing entry, got \(m.project.listing.count)") }
         XCTAssertEqual(m.project.listing[1].role, .included(from: "main.tex"), "metadata followed the rename")
         XCTAssertFalse(m.project.isDirty("ch/uno.tex"))
-        // First edit: main.tex, one grouped replacement (posted once the editor
-        // has swapped its text after the switch).
-        try await eventually { m.pendingEdit != nil }
-        let first = try XCTUnwrap(m.pendingEdit)
-        XCTAssertEqual(first.path, "main.tex")
-        XCTAssertEqual(first.text, "ch/uno")
-        XCTAssertEqual(first.revision, m.editorRevision)
-        m.editApplied(first, newText: (m.activeText as NSString).replacingCharacters(in: first.nsRange, with: first.text))
-        XCTAssertEqual(m.activeText, "\\begin{document}\n\\input{ch/uno}\n\\input{ch/two}\n\\end{document}\n")
-        // Second edit: ch/two.tex after the switch.
-        try await eventually { m.activePath == "ch/two.tex" && m.pendingEdit?.path == "ch/two.tex" }
-        XCTAssertEqual(m.activePath, "ch/two.tex")
-        let second = try XCTUnwrap(m.pendingEdit)
-        XCTAssertEqual(second.path, "ch/two.tex")
-        m.editApplied(second, newText: (m.activeText as NSString).replacingCharacters(in: second.nsRange, with: second.text))
-        XCTAssertEqual(m.activeText, "Two, see \\input{ch/uno}.\n")
+        XCTAssertNil(m.pendingEdit)
+        XCTAssertEqual(m.documents[0].text, "\\begin{document}\n\\input{ch/uno}\n\\input{ch/two}\n\\end{document}\n")
+        XCTAssertEqual(m.documents[2].text, "Two, see \\input{ch/uno}.\n")
         XCTAssertEqual(m.project.discoverClosure().nodes.map(\.state), [.open, .open, .open])
         // The renamed member saves to its new file (disk baseline followed).
         m.project.switchDocument(to: "ch/uno.tex")

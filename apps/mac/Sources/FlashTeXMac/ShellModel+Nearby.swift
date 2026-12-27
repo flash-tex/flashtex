@@ -63,6 +63,8 @@ extension ShellModel: CaptureSink, DestinationProvider {
         // moved the caret. Only an explicit ⌘⌥P pin is a promise about bytes.
         if Self.isAutomaticDestinationId(submit.destinationId) {
             await rebindAutomaticDestination(submit.destinationId)
+        } else if let pin = bridgePins[submit.destinationId] {
+            _ = await followBridgePin(submit.destinationId, pin) // gone: still journaled, and approval says so
         }
         do {
             let ack = try await bridge.submit(submit)
@@ -140,7 +142,7 @@ extension ShellModel: CaptureSink, DestinationProvider {
     /// when the caret cannot be pinned (bad caret, bridge refusal), with `captureNote` saying why.
     @discardableResult
     func pinCaretForCompanion(id: String) async -> Bool {
-        guard let anchor = Insertion.makeAnchor(id: id, path: activePath, text: activeText, caretUTF16: caretUTF16, revision: editorRevision)
+        guard let anchor = Insertion.makeAnchor(id: id, path: activePath, text: activeText, caretUTF16: caretUTF16, revision: editorRevision, document: editorDocumentIdentity)
         else { captureNote = "Caret position is not valid."; return false }
         if Self.isAutomaticDestinationId(id), captureInbox.autoPinnedDestinationId != id {
             if id == "mac-caret-\(nextAnchorNumber)" { nextAnchorNumber += 1 }
@@ -154,9 +156,9 @@ extension ShellModel: CaptureSink, DestinationProvider {
                 return true // already there
             }
             guard await bridgePinAndWait(destinationId: id, path: anchor.path, revision: anchor.revision,
-                                         startByte: anchor.byteOffset, endByte: end, mode: .caret) != nil else { return false }
+                                         startByte: anchor.byteOffset, endByte: end, mode: .caret, document: anchor.document) != nil else { return false }
         }
-        captureNote = "Insertion point: the caret (\(anchor.path) byte \(anchor.byteOffset)); pin (⌘⌥P) to override."
+        captureNote = "Captures go to the caret. Pin (⌘⌥P) to choose another place."
         return true
     }
 
@@ -183,7 +185,7 @@ extension ShellModel: CaptureSink, DestinationProvider {
     /// inserted without a proposal the user has seen.
     @discardableResult
     func recoverCaptureAtCaret(_ item: CaptureInbox.Item) async -> ApproveOutcome {
-        guard let bridge, bridge.running else { captureNote = "No bridge attached."; return .refused("no bridge") }
+        guard let bridge, bridge.running else { captureNote = "Conversion is off. Turn it on in the Captures panel."; return .refused("no bridge") }
         guard await pinCaretForCompanion(id: item.destinationId) else { return .refused(captureNote ?? "the caret could not be pinned") }
         captureInbox.clearFailure(item.id)
         if let proposal = captureInboxProposal(item) {
@@ -207,26 +209,25 @@ extension ShellModel: CaptureSink, DestinationProvider {
         guard let proposal = await convertCaptureForInbox(captureId: item.id) else {
             return .refused(captureNote ?? "conversion failed")
         }
-        captureNote = "Capture \(item.id) is bound at the caret and converted; click Insert at caret to insert it."
+        captureNote = "The capture is converted. Insert at Caret puts it in the document."
         _ = proposal
         return .refused("review the proposal, then Insert at caret")
     }
 
-    /// Opening the Captures panel: advertise (a paired iPad connects without
-    /// the Nearby window) and attach the discovered bridge when none is
+    /// Opening the Captures panel: attach the discovered bridge when none is
     /// attached, so the first capture converts instead of waiting in the inbox.
+    /// Nothing is announced on the network: the panel's Turn On does that.
     ///
     /// Only a panel that is shown does this (#2151): SwiftUI builds an
     /// inspector's content, and runs its `onAppear`, while the inspector is
-    /// still collapsed, so every window that opened used to advertise and
-    /// launch a bridge of its own. And the app has one capture bridge, not
+    /// still collapsed, so every window that opened used to launch a bridge
+    /// of its own. And the app has one capture bridge, not
     /// one per window: while another window's session claims the store, a
     /// second bridge would only exit with `store_in_use` and relaunch three
     /// times, so this window attaches none (Edit > Attach Capture Bridge
     /// still can).
-    func prepareCaptureInbox(nearby: NearbyState) {
+    func prepareCaptureInbox() {
         guard captureInboxVisible else { return }
-        if !nearby.isAdvertising { nearby.startAdvertising() }
         if !bridgeAttached, !bridgeAttachPending, CaptureInboxFeature.autoAttachBridge,
            !BridgeSession.storeClaimed(BridgeClient.defaultStoreDirectory()) {
             attachDiscoveredBridge()

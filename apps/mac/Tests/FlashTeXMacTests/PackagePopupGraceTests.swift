@@ -113,14 +113,14 @@ final class PackagePopupGraceTests: XCTestCase {
             advance(k == 0 ? 0.4 : 0.3)
         }
         try await quiet()
-        XCTAssertFalse(state.shown, "no sheet while the name is being typed")
+        XCTAssertFalse(state.bannerShown, "no banner while the name is being typed")
         XCTAssertEqual(resolved, [], "nothing resolved for a half-typed name")
         XCTAssertEqual(state.heldNames, ["amsm"], "its underline is held too")
         advance(2.0) // 2.3 s since the last edit
         try await quiet()
-        XCTAssertFalse(state.shown)
+        XCTAssertFalse(state.bannerShown)
         advance(1.0) // past 3 s: the unknown name is offered
-        try await settle("the sheet after 3 s idle") { state.shown }
+        try await settle("the banner after 3 s idle") { state.bannerShown }
         XCTAssertEqual(resolved, [["amsm"]], "only the latest name, never the stale prefixes")
         XCTAssertEqual(state.heldNames, [])
     }
@@ -130,9 +130,9 @@ final class PackagePopupGraceTests: XCTestCase {
         let state = model.projectPackages
         type("foo", missing: ["foo"], in: model)
         try await quiet()
-        XCTAssertFalse(state.shown)
+        XCTAssertFalse(state.bannerShown)
         model.caretUTF16 = 0 // leaves the argument
-        try await settle("the sheet once the caret left") { state.shown }
+        try await settle("the banner once the caret left") { state.bannerShown }
         XCTAssertEqual(resolved, [["foo"]])
     }
 
@@ -141,9 +141,9 @@ final class PackagePopupGraceTests: XCTestCase {
         let state = model.projectPackages
         type("foo", missing: ["foo"], in: model)
         try await quiet()
-        XCTAssertFalse(state.shown)
+        XCTAssertFalse(state.bannerShown)
         state.explicitRequest(compiling: true)
-        try await settle("the sheet on ⌘B") { state.shown }
+        try await settle("the banner on ⌘B") { state.bannerShown }
     }
 
     func testAValidPackageNeverShowsIt() async throws {
@@ -155,7 +155,7 @@ final class PackagePopupGraceTests: XCTestCase {
         advance(10)
         model.caretUTF16 = 0
         try await quiet()
-        XCTAssertFalse(state.shown)
+        XCTAssertFalse(state.bannerShown)
         XCTAssertEqual(resolved, [])
     }
 }
