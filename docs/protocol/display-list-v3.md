@@ -795,7 +795,9 @@ DeviceCMYK, the pattern space's base) and 0 for a coloured one
 (`/Pattern cs /P scn`). FILL_PATTERN is fill-colour state: it lasts until
 a FILL_COLOR (or FILL_COLOR_CS) and RESTORE ends it. The pattern's space
 is the stream's default space, PDF 8.7.3.1: a page's, or a FORM's space
-where it is drawn (the CTM after the FORM item's matrix).
+where it is drawn (the CTM after the FORM item's matrix). The Mac preview
+follows Core Graphics' drawing of the PDF: in a FORM that is a transparency
+group (§4.9), the pattern's space is that of the stream that draws it.
 
 Only a pattern whose dictionary has no keys but `/Type`, `/PatternType 1`,
 `/PaintType`, `/TilingType`, `/BBox`, `/XStep`, `/YStep`, `/Matrix` and

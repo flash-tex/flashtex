@@ -2128,7 +2128,10 @@ impl<'a> Writer<'a> {
                     }
                     c.extend_from_slice(b"Do Q\n");
                 }
-                Item::Unsupported(_) | Item::Shading { .. } | Item::SoftMask { .. } => {
+                Item::Unsupported(_)
+                | Item::Shading { .. }
+                | Item::SoftMask { .. }
+                | Item::FillPattern(_) => {
                     let raw = match it {
                         Item::Unsupported(k) => sup.raw.get(*k as usize).and_then(Option::as_ref),
                         _ => sup.item_ops.get(&idx),
