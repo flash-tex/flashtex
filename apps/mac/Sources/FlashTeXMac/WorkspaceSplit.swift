@@ -208,12 +208,25 @@ final class CenterSplitViewController: ThinSplitViewController {
     /// The Problems panel never takes more than its share of the window
     /// (DS.Layout.problemsMaxFraction) — at 1000×640 the editor keeps ~15
     /// lines instead of 10.
+    private var heightCap: NSLayoutConstraint?
     override func viewDidLoad() {
         super.viewDidLoad()
         let cap = problemsItem.viewController.view.heightAnchor.constraint(
             lessThanOrEqualTo: splitView.heightAnchor, multiplier: DS.Layout.problemsMaxFraction)
         cap.priority = NSLayoutConstraint.Priority(999)
-        cap.isActive = true
+        cap.isActive = !problemsItem.isCollapsed
+        heightCap = cap
+    }
+
+    /// Shows or hides the Problems panel. The share above holds only while it
+    /// shows: a hidden panel keeps its last height (260 pt), so the share made
+    /// the editor at least 650 pt tall, and in a shorter window the title bar
+    /// row and tabs went off the top.
+    func setProblemsCollapsed(_ collapsed: Bool) {
+        guard problemsItem.isCollapsed != collapsed else { return }
+        if collapsed { heightCap?.isActive = false }
+        problemsItem.isCollapsed = collapsed
+        if !collapsed { heightCap?.isActive = true }
     }
 
     /// First appearance with no autosaved position: give the panel its ideal
@@ -358,8 +371,7 @@ struct WorkspaceSplitPane: NSViewControllerRepresentable {
         }
         let sidebarCollapsed = !(projectVisible || outlineVisible)
         if vc.sidebarItem.isCollapsed != sidebarCollapsed { vc.sidebarItem.isCollapsed = sidebarCollapsed }
-        let problemsCollapsed = !problemsVisible
-        if vc.centerVC.problemsItem.isCollapsed != problemsCollapsed { vc.centerVC.problemsItem.isCollapsed = problemsCollapsed }
+        vc.centerVC.setProblemsCollapsed(!problemsVisible)
         if vc.editorPreviewVC.previewShownWhileNarrow != narrowPreviewShown {
             vc.editorPreviewVC.previewShownWhileNarrow = narrowPreviewShown
         }
