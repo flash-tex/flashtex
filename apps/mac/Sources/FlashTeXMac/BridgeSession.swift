@@ -143,6 +143,12 @@ final class BridgeSession {
     var hasUnsettledInsertion: Bool {
         pendingTransaction != nil || expectedApplication != nil || transactions.values.contains { !$0.confirmed }
     }
+    /// An approved insertion is on its way into the editor, or its receipt to
+    /// the bridge. (One the editor refused waits instead.)
+    var insertionInProgress: Bool {
+        expectedApplication != nil || pendingTransaction.map { $0.edit.editId != abandonedEditId } ?? false
+    }
+    var ledgerStore: URL? { ledgerLaunch?.store }
     private var ledgerLaunch: (executable: URL, arguments: [String], store: URL)?
 
     init(executable: URL, arguments: [String] = [], storeDirectory: URL, provider: ConversionProvider = .none, environment: [String: String]? = nil,
@@ -360,7 +366,7 @@ final class BridgeSession {
         note("\(child.rawValue) relaunch: \(line)")
         onChange()
         onRelaunched(child, line)
-        if child == .ledger, keptInsertions != nil { onKeptInsertions() }
+        if child == .ledger, !keptInsertions.isEmpty { onKeptInsertions() }
     }
 
     /// Fallback document context when the shell never called `reconcile`: the
@@ -502,7 +508,7 @@ final class BridgeSession {
         ledgerError = nil
         transactions = [:]
         durable = nil
-        keptInsertions = nil
+        keptInsertions = []
         if ledgerLaunch?.store != store { needsReconciliation = [:] } // another file's
         ledgerLaunch = (executable, arguments, store)
         ledgerFile = path
@@ -553,7 +559,7 @@ final class BridgeSession {
             // owed may be missing from it, except the one the editor is about to make.
             let owed = st.pendingReceipts.filter { $0.edit.editId != expectedApplication?.edit.editId }
                 .sorted { $0.receipt.newRevision < $1.receipt.newRevision }
-            if !owed.isEmpty { keptInsertions = (owed, existing.text) }
+            if !owed.isEmpty { keptInsertions = [.init(path: path, owed: owed, ledgerText: existing.text)] }
             let target: Int
             if let currentSource {
                 durable = nil
@@ -576,6 +582,26 @@ final class BridgeSession {
             onChange()
             return .unavailable(ledgerError!)
         }
+    }
+
+    /// Lets go of the store: what waits in it is on disk. An insertion the
+    /// editor refused is no longer this session's, so other captures go in again.
+    func closeLedger() async {
+        let old = ledger
+        ledger = nil // (its exit is not ours: no relaunch)
+        ledgerLaunch = nil
+        ledgerFile = nil
+        ledgerError = nil
+        durable = nil
+        transactions = [:]
+        ledgerStatus = "edit ledger closed"
+        if let tx = pendingTransaction, tx.edit.editId == abandonedEditId {
+            pendingTransaction = nil
+            deferredEdits.removeAll()
+            shadow[tx.edit.path] = nil // the bridge misses those edits: its copy is opened again
+        }
+        onChange()
+        await old?.terminateAndWait()
     }
 
     /// Brings the store from `start` to the editor's source as it is now, and
@@ -838,6 +864,8 @@ final class BridgeSession {
     /// then follow edits under the new name); the bridge process learns it
     /// when the pin is next used (`ShellModel.followBridgePin`).
     func destinationRenamed(_ path: String, to newPath: String) {
+        for i in keptInsertions.indices where keptInsertions[i].path == path { keptInsertions[i].path = newPath }
+        if postedInsertions?.kept.path == path { postedInsertions?.kept.path = newPath }
         guard destination?.path == path else { return }
         destination?.path = newPath
         onChange()
@@ -984,9 +1012,15 @@ final class BridgeSession {
     /// Insertions the ledger committed that the editor's text may not have, and
     /// the ledger's text they are in, from the last `openLedger`
     /// (`ShellModel.insertKeptCaptures`).
-    var keptInsertions: (owed: [EditLedgerV1.AppliedTransaction], ledgerText: String)?
+    var keptInsertions: [Kept] = []
+    struct Kept {
+        /// The project's file they go into, as it is called now.
+        var path: String
+        var owed: [EditLedgerV1.AppliedTransaction]
+        var ledgerText: String
+    }
     /// The ones the editor was asked to make, by the edit's token.
-    var postedInsertions: (token: Int, owed: [EditLedgerV1.AppliedTransaction], ledgerText: String)?
+    var postedInsertions: (token: Int, kept: Kept)?
 
     /// The longest the helper may take to commit one approved edit. A helper
     /// that is alive but does not answer is then handled as one whose reply

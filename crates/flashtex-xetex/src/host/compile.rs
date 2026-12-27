@@ -15,7 +15,9 @@ use super::proc::Children;
 use super::spare::{self, Inputs, Key, Spares, Started};
 use flashtex_display_list::diag::Diag;
 use flashtex_display_list::json::{obj, s as js, Json};
-use flashtex_display_list::page::{flags, item_ops, op, Item, Page, StreamKind};
+use flashtex_display_list::page::{
+    flags, item_ops, op, without_shadings, without_soft_masks, Item, Page, StreamKind,
+};
 use flashtex_display_list::resource::Font;
 use flashtex_display_list::{frame, kind};
 use std::collections::{HashMap, HashSet};
@@ -264,6 +266,13 @@ impl Job {
 #[derive(Clone, Debug, Default)]
 pub struct Accept {
     pub color_spaces: bool,
+    /// `shading` (spec §4.8): SHADING items; without it each is UNSUPPORTED.
+    pub shading: bool,
+    /// `soft-mask` (spec §4.10): SOFT_MASK items, likewise.
+    pub soft_mask: bool,
+    /// `alpha` (spec §11.3): FILL_ALPHA and STROKE_ALPHA alone, for a
+    /// reader that takes no other part of `color-spaces` (the app).
+    pub alpha: bool,
     pub line_state: bool,
     /// `diag-v1` (spec §6.7): `DIAG`s in place of `DIAGNOSTIC`s.
     pub diag: bool,
@@ -1049,18 +1058,33 @@ fn adapt(
     fonts: &HashMap<u16, [u8; 32]>,
     images: &HashMap<u32, [u8; 32]>,
 ) -> Option<Vec<u8>> {
+    let mut kept = None;
+    if !accept.shading {
+        kept = without_shadings(sk, body);
+    }
+    if !accept.soft_mask {
+        kept = without_soft_masks(sk, kept.as_deref().unwrap_or(body)).or(kept);
+    }
+    adapt_items(kept.as_deref().unwrap_or(body), sk, accept, fonts, images).or(kept)
+}
+
+/// [`adapt`] for the items of `color-spaces`, `alpha` and `line-state`.
+fn adapt_items(
+    body: &[u8],
+    sk: StreamKind,
+    accept: &Accept,
+    fonts: &HashMap<u16, [u8; 32]>,
+    images: &HashMap<u32, [u8; 32]>,
+) -> Option<Vec<u8>> {
     // (most pages use none of those items: their opcodes are read without
     // decoding the page, READ-TRACK-3)
     let mut refused = 0u64;
+    let alpha = accept.color_spaces || accept.alpha;
+    if !alpha {
+        refused |= 1 << op::FILL_ALPHA | 1 << op::STROKE_ALPHA;
+    }
     if !accept.color_spaces {
-        for o in [
-            op::FILL_ALPHA,
-            op::STROKE_ALPHA,
-            op::FILL_COLOR_CS,
-            op::STROKE_COLOR_CS,
-        ] {
-            refused |= 1 << o;
-        }
+        refused |= 1 << op::FILL_COLOR_CS | 1 << op::STROKE_COLOR_CS;
     }
     if !accept.line_state {
         refused |= 1 << op::LINE_STATE;
@@ -1070,10 +1094,8 @@ fn adapt(
     }
     let mut p = Page::decode(sk, body).ok()?;
     let refuse = |i: &Item| match i {
-        Item::FillAlpha(_)
-        | Item::StrokeAlpha(_)
-        | Item::FillColorCs { .. }
-        | Item::StrokeColorCs { .. } => !accept.color_spaces,
+        Item::FillAlpha(_) | Item::StrokeAlpha(_) => !alpha,
+        Item::FillColorCs { .. } | Item::StrokeColorCs { .. } => !accept.color_spaces,
         Item::LineState(_) => !accept.line_state,
         _ => false,
     };
@@ -1086,7 +1108,8 @@ fn adapt(
         if refuse(&it) {
             let what = match it {
                 Item::LineState(_) => "stroked glyphs (accept line-state)",
-                _ => "constant alpha or colour spaces (accept color-spaces)",
+                Item::FillAlpha(_) | Item::StrokeAlpha(_) => "constant alpha (accept alpha)",
+                _ => "colour spaces (accept color-spaces)",
             };
             let k = p.unsupported.len() as u32;
             p.unsupported.push(what.to_string());
@@ -1472,6 +1495,35 @@ pub fn compile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The app accepts `alpha` and not `color-spaces` (spec §11.3): pgf's
+    /// opacity reaches it as FILL_ALPHA/STROKE_ALPHA items, not as an
+    /// INCOMPLETE page drawn from the PDF instead.
+    #[test]
+    fn alpha_is_sent_to_a_client_that_accepts_alpha() {
+        let mut p = Page::new(StreamKind::Page, 0);
+        p.items = vec![Item::FillAlpha(0.5), Item::StrokeAlpha(0.25)];
+        let body = p.encode();
+        let none = HashMap::new();
+        let adapted = |a: Accept| adapt(&body, StreamKind::Page, &a, &none, &HashMap::new());
+        let alpha = Accept {
+            alpha: true,
+            ..Accept::default()
+        };
+        assert!(adapted(alpha).is_none(), "alpha items kept as they are");
+        let cs = Accept {
+            color_spaces: true,
+            ..Accept::default()
+        };
+        assert!(adapted(cs).is_none());
+        let refused = Page::decode(StreamKind::Page, &adapted(Accept::default()).unwrap()).unwrap();
+        assert_eq!(
+            refused.items,
+            vec![Item::Unsupported(0), Item::Unsupported(1)]
+        );
+        assert_eq!(refused.unsupported[0], "constant alpha (accept alpha)");
+        assert_ne!(refused.flags & flags::INCOMPLETE, 0);
+    }
 
     #[test]
     fn log_diagnostics_are_errors_and_warnings() {

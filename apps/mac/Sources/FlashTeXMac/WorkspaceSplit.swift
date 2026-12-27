@@ -161,6 +161,15 @@ final class EditorPreviewSplitViewController: ThinSplitViewController {
         super.init(vertical: true, autosaveName: "FlashTeX.workspace.split.editorPreview")
         addSplitViewItem(editorItem)
         addSplitViewItem(previewItem)
+        NotificationCenter.default.addObserver(self, selector: #selector(sheetChanged(_:)), name: NSWindow.willBeginSheetNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(sheetChanged(_:)), name: NSWindow.didEndSheetNotification, object: nil)
+    }
+
+    /// Reports a sheet beginning (true) or ended on this window (`ShellModel.sheetChanged`).
+    var onSheetChange: ((Bool) -> Void)?
+    @objc private func sheetChanged(_ note: Notification) {
+        guard isViewLoaded, let window = view.window, note.object as? NSWindow === window else { return }
+        onSheetChange?(note.name == NSWindow.willBeginSheetNotification)
     }
 
     /// Set by the owner (WorkspaceSplitViewController), which measures the
@@ -341,6 +350,7 @@ struct WorkspaceSplitPane: NSViewControllerRepresentable {
         problems.sizingOptions = []
         let vc = WorkspaceSplitViewController(sidebar: sidebar, editor: editor, preview: preview, problems: problems)
         model.editorColumn = vc.editorPreviewVC
+        vc.editorPreviewVC.onSheetChange = { [weak model] open in model?.sheetChanged(open: open) }
         context.coordinator.sidebarHost = sidebar
         context.coordinator.sidebarInputs = .init(projectVisible: projectVisible, outlineVisible: outlineVisible,
                                                   model: ObjectIdentifier(model), nearby: ObjectIdentifier(nearby))

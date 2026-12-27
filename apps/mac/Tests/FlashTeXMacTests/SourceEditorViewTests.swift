@@ -606,7 +606,7 @@ final class SourceEditorViewTests: XCTestCase {
         try await waitUntil("edit applied in the view") { tv.string.contains(insert) }
         let afterInsert = "\\begin{document}\nabc" + insert + "\\end{document}\n"
         XCTAssertEqual(tv.string, afterInsert)
-        XCTAssertEqual(tv.selectedRange(), NSRange(location: at + 3, length: (insert as NSString).length), "the insertion is selected")
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: at + 3 + (insert as NSString).length, length: 0), "a caret after the insertion")
         try await waitUntil("model told once") { probe.editApplied.count == 1 }
         XCTAssertEqual(probe.editApplied[0].0, edit)
         XCTAssertEqual(probe.editApplied[0].1, afterInsert)
@@ -614,7 +614,7 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(model.editorRevision, base + 4, "the insertion bumped the revision exactly once")
         XCTAssertNil(model.pendingEdit)
         XCTAssertEqual(undo.undoActionName, "Insert Capture")
-        XCTAssertEqual(probe.coordinator?.announcements.last, "Inserted capture. Selected 16 characters, line 2 column 4 to line 4 column 1")
+        XCTAssertEqual(probe.coordinator?.announcements.last, "Inserted capture. Line 4, column 1")
 
         // More typing after the capture is its own step.
         let tail = at + 3 + (insert as NSString).length
@@ -797,7 +797,7 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(model.activeText, after)
         XCTAssertEqual(model.editorRevision, editedRevision + 1)
         XCTAssertEqual(undo.undoActionName, "Insert Capture")
-        XCTAssertEqual(tv.selectedRange(), NSRange(location: 12, length: ("\\fakecapture{fixture-capture-1}" as NSString).length))
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 12 + ("\\fakecapture{fixture-capture-1}" as NSString).length, length: 0))
         try await waitUntil("confirmed") { model.bridgeCaptures.last?.state == .confirmed }
         XCTAssertEqual(bridge.transactionTrace, ["ledger", "receipt", "confirmed"], "adoption sent the receipt, no document_edit")
         XCTAssertEqual(bridge.durable?.text, after)

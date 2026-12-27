@@ -289,8 +289,7 @@ final class EditLedgerClient {
     /// beside it too.
     static func storeDirectories(under root: URL, documentURL: URL?, path: String, isEntry: Bool) -> [URL] {
         let own = storeDirectory(under: root, documentURL: documentURL)
-        let beside = own.deletingLastPathComponent()
-            .appendingPathComponent(own.lastPathComponent + "-" + SourceDigest.sha256Hex(path).prefix(16))
+        let beside = memberStore(under: root, documentURL: documentURL, path: path)
         return isEntry ? [own, beside] : [beside]
     }
 }

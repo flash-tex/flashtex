@@ -44,6 +44,14 @@ pub mod interp;
 mod pdfdict;
 pub mod reads;
 
+/// The bytes of shading `/<name>` of `resources` (the inside of a resources
+/// dictionary) when the display list carries it (spec §4.8): axial or
+/// radial, in a Device space, with functions it reads, nothing indirect.
+/// The Unicode engine's writer asks the same for `sh` as this one does.
+pub fn carried_shading(resources: &[u8], name: &[u8]) -> Option<Vec<u8>> {
+    pdfdict::shading(resources, name)
+}
+
 use crate::generated::Globals;
 use crate::resolver::Format;
 use crate::system::StatSig;
@@ -3554,11 +3562,11 @@ impl interp::Env for WidthEnv<'_> {
         if f <= 0 || f > g.font_ptr {
             return true;
         }
-        if g.pdf_char_marked(f, code as i32) {
+        if g.ask_used_char(f, code as i32) {
             return true;
         }
         (1..=g.font_ptr)
-            .any(|k| g.pdf_font_num[k as usize] == -f && g.pdf_char_marked(k, code as i32))
+            .any(|k| g.pdf_font_num[k as usize] == -f && g.ask_used_char(k, code as i32))
     }
     fn image_is_pdf_page(&mut self, image: u32) -> bool {
         // By the IMAGE the display list names it with (`dl_image_info`).

@@ -131,6 +131,7 @@ extension ShellModel {
             return self.bridgeSource(path, session: session)
         }
         bridgeLedgerLaunch = ledger
+        bridgeStoreRoot = storeDirectory
         bridgeLedgerStores = ledgerStore.map { [path: $0] } ?? [:]
         if let ledger {
             guard await openBridgeLedger(session, ledger: ledger, path: path) else { return false }
@@ -153,7 +154,7 @@ extension ShellModel {
     /// The text of the project's `path` as it is now and the editor's
     /// revision, whichever tab is in front (the bridge's own copy once the
     /// file is no longer in the project).
-    private func bridgeSource(_ path: String, session: BridgeSession?) -> (text: String, revision: Int) {
+    func bridgeSource(_ path: String, session: BridgeSession?) -> (text: String, revision: Int) {
         (documents.first { $0.path == path }?.text ?? session?.shadow[path]?.text ?? "", editorRevision)
     }
 
@@ -161,6 +162,11 @@ extension ShellModel {
     /// (`bridgeLedgerStores`: the one this attach used for it before), which
     /// holds that file alone. False when `session` is no longer the bridge.
     private func openBridgeLedger(_ session: BridgeSession, ledger: LedgerLaunch, path: String) async -> Bool {
+        await bridgeLedgerMoves?.value
+        guard bridge === session else { return false }
+        var kept = session.keptInsertions
+        guard let carried = await settleCarriedLedgers(session, ledger: ledger, path: path) else { return false }
+        kept += carried
         let unsaved = documentURL == nil && path == project.entryPath ? editorDocumentIDs.id(for: path) : nil
         let before = bridgeUnsavedStore.flatMap { $0.document == unsaved && $0.store.path.hasPrefix(session.storeDirectory.path + "/") ? $0.store : nil }
         let stores = (bridgeLedgerStores[path] ?? before).map { [$0] }
@@ -183,6 +189,7 @@ extension ShellModel {
             }
             break
         }
+        session.keptInsertions = kept + session.keptInsertions
         return true
     }
 
@@ -194,9 +201,11 @@ extension ShellModel {
     func bridgeFollowActiveDocument() async -> Bool {
         guard let session = bridge, session.running else { return false }
         let path = activePath
-        if let ledger = bridgeLedgerLaunch, let held = session.ledgerPath, held != path {
+        if !session.hasUnsettledInsertion { await bridgeLedgerMoves?.value }
+        guard bridge === session, activePath == path else { return false }
+        if let ledger = bridgeLedgerLaunch, session.ledgerPath != path {
             guard !session.hasUnsettledInsertion else {
-                captureNote = "An insertion in \(held) is still being confirmed; insert here once it is (or use Edit > Retry Bridge Receipt)."
+                captureNote = "An insertion in \(session.ledgerPath ?? "another file") is still being confirmed; insert here once it is (or use Edit > Retry Bridge Receipt)."
                 return false
             }
             guard await openBridgeLedger(session, ledger: ledger, path: path),
@@ -217,11 +226,13 @@ extension ShellModel {
 
     /// Contract step 5: consult capture_status and the ledger before anything else.
     /// The source is re-read after every await so edits made meanwhile are honored.
-    /// False when `session` is no longer the bridge.
-    private func reconcileBridge(_ session: BridgeSession, path: String) async -> Bool {
-        let last = bridgeSource(path, session: session)
+    /// `document` is the file's name now, when the ledger has it by an older
+    /// one. False when `session` is no longer the bridge.
+    func reconcileBridge(_ session: BridgeSession, path: String, document: String? = nil) async -> Bool {
+        let source = document ?? path
+        let last = bridgeSource(source, session: session)
         let (actions, minimumRevision) = await session.reconcile(path: path,
-                                                                 currentSource: { [weak self, weak session] in self?.bridgeSource(path, session: session) ?? last },
+                                                                 currentSource: { [weak self, weak session] in self?.bridgeSource(source, session: session) ?? last },
                                                                  statusTimeout: bridgeStatusTimeout)
         guard bridge === session else { return false }
         advanceEditorRevision(atLeast: minimumRevision)
@@ -245,8 +256,8 @@ extension ShellModel {
     /// so. One this window made already is not made again (it may have been
     /// undone since). True when the editor has, or will get, an edit to apply.
     @discardableResult
-    func insertKeptCaptures(_ session: BridgeSession) -> Bool {
-        guard bridge === session, let kept = session.keptInsertions else { return false }
+    func insertKeptCaptures(_ session: BridgeSession, after said: [String] = []) -> Bool {
+        guard bridge === session, let kept = session.keptInsertions.first else { return false }
         guard pendingEdit == nil else {
             project.afterPendingEdit { [weak self, weak session] in
                 guard let self, let session else { return }
@@ -254,14 +265,15 @@ extension ShellModel {
             }
             return true
         }
-        session.keptInsertions = nil
+        session.keptInsertions.removeFirst()
         let owed = kept.owed.filter { !appliedCaptureIDs.contains($0.edit.captureId) }
-        guard let path = session.ledgerPath, let text = documents.first(where: { $0.path == path })?.text, !owed.isEmpty else { return false }
+        let path = kept.path
+        guard let text = documents.first(where: { $0.path == path })?.text, !owed.isEmpty else { return insertKeptCaptures(session, after: said) }
         let outcome = KeptInsertions.place(owed, ledger: kept.ledgerText, in: text)
         func names(_ edits: [TransferV1.CaptureEdit]) -> String {
             (edits.count == 1 ? "Capture " : "Captures ") + edits.map(\.captureId).joined(separator: ", ")
         }
-        var notes = session.reconciliationIncomplete ? [captureNote].compactMap { $0 } : []
+        var notes = said.isEmpty && session.reconciliationIncomplete ? [captureNote].compactMap { $0 } : said
         if !outcome.lost.isEmpty {
             notes.append("\(names(outcome.lost)) could not be inserted in \(path): the text around the insertion point has changed. "
                 + "Send \(outcome.lost.count == 1 ? "it" : "them") again, or paste: " + outcome.lost.map(\.replacement).joined(separator: " "))
@@ -269,14 +281,19 @@ extension ShellModel {
         defer { if !notes.isEmpty { captureNote = notes.joined(separator: " ") } }
         let made = owed.map(\.edit).filter { !outcome.lost.contains($0) }
         appliedCaptureIDs.formUnion(made.map(\.captureId))
-        guard outcome.text != text else { return false }
+        guard outcome.text != text else {
+            if !notes.isEmpty { captureNote = notes.joined(separator: " ") }
+            defer { notes = [] } // the next one says them again with its own
+            return insertKeptCaptures(session, after: notes)
+        }
         let change = SourceMapping.changedRegion(from: text, to: outcome.text)
         guard let range = text.nsRange(utf8Bytes: .init(path: path, startByte: change.startByte, endByte: change.oldEndByte)) else { return false }
         if activePath != path { activePath = path }
         let token = nextEditToken()
-        session.postedInsertions = (token, owed, kept.ledgerText)
+        session.postedInsertions = (token, .init(path: path, owed: owed, ledgerText: kept.ledgerText))
         pendingEdit = .init(path: path, nsRange: range, text: change.replacement, token: token, revision: editorRevision)
         notes.append("\(names(made)), waiting from before, \(made.count == 1 ? "goes" : "go") into \(path) now (undo with ⌘Z).")
+        if !session.keptInsertions.isEmpty { insertKeptCaptures(session) } // the next, once this one is in
         return true
     }
 
@@ -344,13 +361,14 @@ extension ShellModel {
     func bridgeInsertionRefused(_ edit: PendingEdit, reason: String) -> Bool {
         if let bridge, let posted = bridge.postedInsertions, posted.token == edit.token {
             bridge.postedInsertions = nil
-            appliedCaptureIDs.subtract(posted.owed.map(\.edit.captureId))
-            bridge.keptInsertions = (posted.owed, posted.ledgerText)
+            let kept = posted.kept
+            appliedCaptureIDs.subtract(kept.owed.map(\.edit.captureId))
             if edit.revision != editorRevision || pendingEdit != nil { // typed in meanwhile, or another edit took its turn: worked out again after that
+                bridge.keptInsertions.insert(kept, at: 0)
                 insertKeptCaptures(bridge)
             } else {
-                captureNote = "\(posted.owed.map(\.edit.captureId).joined(separator: ", ")) could not be inserted in \(edit.path): \(reason). To paste it yourself: "
-                    + posted.owed.map(\.edit.replacement).joined(separator: " ")
+                captureNote = "\(kept.owed.map(\.edit.captureId).joined(separator: ", ")) could not be inserted in \(edit.path): \(reason). To paste it yourself: "
+                    + kept.owed.map(\.edit.replacement).joined(separator: " ")
             }
             return true
         }

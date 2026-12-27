@@ -2839,6 +2839,22 @@ the format with replays and recordings off, by piece 2's path, and that run is s
   an eighth of main memory's end is made again without replays, as one that did not converge is,
   and so is every later pass of the compile. A checkpoint read from S₀'s or S₁'s file has no room on
   record; a convergence with one of those adds nothing (the estimate a run from the format avoids).
+- A converged pass with no replay behind it (#2566, lane D9-MEM, 2026-12-26). The debt is kept for
+  every converged pass, but the rerun was asked only for runs that replayed; the old run's later
+  pages still ran with the room the previous document left them, more than the edited one leaves,
+  and pdfTeX could stop in them. A run that comes within an eighth with a debt above 0 now asks for
+  the rerun too, replays or not (`capacity::take_rerun`, reason "main memory nearly ran out (less
+  than an eighth left) in a converged compile"). `tests/incremental.rs`
+  `a_converged_pass_that_ends_near_main_memorys_end_is_compiled_again` is the converged case below
+  with BOX-MEMO and D9 off; without the change the edit's compile ships the old run's pages.
+  Any pass of the compile can ask, not only the first that came near
+  (`a_later_pass_that_converges_past_main_memorys_end_is_compiled_again`: the second pass takes the
+  words a later page needs, and pdfTeX stops there). The second compile does not ask for a third:
+  the passes of a document whose `.aux` alternates converge with a debt there too, and its result is
+  shipped (`tests/host_incremental.rs`
+  `passes_that_alternate_near_main_memorys_end_stop_in_the_host`). In a document
+  that stays near the limit, each edit whose passes converge with a debt costs a compile from the
+  format.
 - Replays stay off until a compile ends below 7/8 of main memory (as after piece 2's overflow), so a
   document that stays near the limit is compiled once per edit, without replays, not twice.
 - Cost: one extra compile from the format, once, for a document that uses more than 7/8 of main

@@ -48,7 +48,7 @@ final class EditorHoverResolutionTests: XCTestCase {
         """
         let fig = EI.labelTarget(forKey: "fig:sine", in: text)
         XCTAssertEqual(fig?.kind, "Figure")
-        XCTAssertEqual(fig?.text, "A sine wave at 2") // `\pi` and the `$` are markup, not text
+        XCTAssertEqual(fig?.text, "A sine wave at 2π") // the `$` is markup, `\pi` is a letter
         // The float wins over the enclosing section.
         XCTAssertEqual(EI.labelTarget(forKey: "tab:times", in: text)?.summary, "Table “Timings” — line 9")
     }

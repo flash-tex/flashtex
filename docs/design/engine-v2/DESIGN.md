@@ -515,6 +515,16 @@ benchmarks, an adversarial review and preview-renderer measurements, all dated
   decimation). The **budget drives the policy** (default 1 GB): a fixed dense-16 plus
   4-per-octave scheme measured 0.68–3.69 GiB over 1,000 checkpoints, so the spacing
   is derived from the budget, not fixed.
+- **Attention (lane INF-FIRST, 2026-12-26; `incr/attend.rs`, protocol `ATTEND`):** far from
+  the cursor there is no restart point inside a page, so the first key at a new place typesets
+  one or two pages before its own. Told where the caret or the visible page is, the idle host
+  typesets those pages first, with nothing changed: an ordinary incremental run from the restart
+  point a key there would take, which converges at the next page checkpoint after the caret. The
+  retention cursor moves there with it, so the budget holds as after an edit there. Nothing is
+  sent to the client; newer work stops the run and the complete run comes back as it was. It is
+  refused where the run would repeat a shell command, or a file has changed. It joins the old
+  run only for its whole future: with a barrier (§5.3) later in the document it is dropped, for
+  no compile stands behind it to finish the document, and a run that has joined goes to the end.
 
 ### 5.3 L3: restart and converge (D8)
 
@@ -651,6 +661,20 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
 - Re-typeset from the restart point up to the page being viewed, render it, then
   continue to convergence (or the end) in the background.
 - Later pages that aren't current yet are shown **marked stale**.
+- **An edit far past one not taken up yet** (lane INF-STARVE, 2026-12-27). A run for an
+  edit at one place cannot converge while the old run reads another changed file further on,
+  so typing in a second chapter made the engine typeset every page between the two: 170 pages
+  and 8.3 s on *Infinite Descent*, from page 272 to page 443. Rule (`Session::hold_back`):
+  where the edit typed now is `FAR_PAGES` (8) or more past the earliest change, in another
+  file, and the old run reads none of the earlier changed files from there on, the first pass
+  restarts beside it and is for it alone. The journal keeps the files left out as the old run
+  read them, so they are still changed files to the pass after it, which always runs and takes
+  them up; `DONE`, a save and the output files come after that pass. The first pass is
+  provisional, and `PAGES` marks every page from the earlier change on stale, also those the
+  first pass does not typeset. A stopped run on its way to such an edit is abandoned for it.
+  One that cannot be (nothing to go back to) goes on, but a newer key stops it every
+  `FAR_PAGES` pages and goes on from there. Two places in one file are not covered: the run
+  still goes from the first to the second.
 - **Edits before the document has converged: the provisional page** (lane COLD-TYPE,
   2026-12-14). Right after a first open the run is complete but not converged: it left its
   own outputs (`.aux`, `.toc`) for the next pass, which waits for the tools (`DONE`
@@ -677,7 +701,10 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   are the later passes', so the final output equals a fresh compile's. The same holds for a
   stopped background pass the edit is ahead of: it is abandoned, as before, and the pages
   that pass had sent are re-sent by the passes after the provisional one, not by it (a
-  provisional pass with no edit to restart at re-sends them itself). Measured after the
+  provisional pass with no edit to restart at re-sends them itself). Where no pass is due
+  after it (it wrote back the `.aux` it read: a change undone after a stopped run had written
+  its own), one more pass re-sends those pages if any are owed; if none are, the first pass
+  was the last one: its pages are current and `DONE` says `provisional: false`. Measured after the
   change on the same document: 8 keys 150 ms apart, page 887 in 37 ms to 624 ms (p50
   238 ms); the final PDF and `.aux`, `.toc`, `.idx`, `.ind` match those of main's
   engine on the same keys byte for byte (the PDF's `/ID`, which hashes the output path,
