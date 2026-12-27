@@ -323,7 +323,7 @@ class RealDocTests(unittest.TestCase):
 
     def test_the_stop_row_runs_only_where_it_is_named(self):
         stop = {n: a for n, a, _ in t7.real_phases('infdesc-x2') if 'typed-' in n}
-        self.assertEqual(list(stop), ['stop@typed-variables', 'words@burst@typed-functions'])  # (none of a site's usual rows, which would warm the place)
+        self.assertEqual(list(stop), ['stop@typed-variables'] + [f'words@burst{v}@typed-functions' for v in ('', '-1', '+3')])  # (none of a site's usual rows, which would warm the place)
         args = stop['stop@typed-variables']
         self.assertEqual(args[args.index('--line') + 1], '537')  # the owner's
         self.assertEqual(args[args.index('--stop-rejoined') + 1], t7.HOST_STDERR)
@@ -430,6 +430,16 @@ class HostedGateTests(unittest.TestCase):
         d = self.doc(ms=5.0, rerun=2, instr_m=50, by_own=False)
         d['real']['gate'] = 'wall'  # (the wall profile still gates it)
         self.assertIn('not painted by their own compile', '; '.join(t7.verdict(t7.summarise([d]), None)))
+
+
+
+class NeedPdfTests(unittest.TestCase):
+    def test_a_first_compile_without_a_pdf_ends_the_document(self):
+        with tempfile.NamedTemporaryFile(suffix='.pdf') as f:
+            t7.need_pdf('book', dict(status='error', exit_code=1, pages=592, pdf=f.name))  # (errors, but a PDF)
+        for pdf in (None, '/nonexistent/main.pdf'):
+            with self.assertRaisesRegex(RuntimeError, 'book: the first compile left no PDF .*570 pages'):
+                t7.need_pdf('book', dict(status='fatal', exit_code=1, pages=570, pdf=pdf))
 
 
 if __name__ == '__main__':

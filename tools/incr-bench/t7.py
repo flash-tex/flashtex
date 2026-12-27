@@ -73,6 +73,9 @@ or, at a site that names its rows (realdocs.json `kinds`):
                                             the edited one (lane inf-speed, 2026-12-26: a host that went
                                             on for four gave 7 of 24 keys 50 ms apart a page of their
                                             own at functions, line 317)
+  words@burst-1@SITE, words@burst+3@SITE    the same with another page visible than the edited one: the
+                                            one before (what the app sends when it shows above a line
+                                            near a page's top) and three on (the preview scrolled)
 
 Their target is DESIGN.md §1.2's for the slowest supported Mac (owner, 2026-10-06): key -> preview
 commit <= 20 ms p95 for keys 50 ms apart on 1,000-page documents and on Infinite Descent x2
@@ -192,6 +195,7 @@ HOST_STDERR = '{host stderr}'  # dl3-keys --stop-rejoined's LOG, known when the 
 # at a site that names them (`kinds`), in place of REAL_KINDS
 TYPED_KINDS = [('stop@site', ['--kind', 'words', '--burst', '--stop-rejoined', HOST_STDERR]),
                ('words@burst@site', ['--kind', 'words', '--burst'])]
+TYPED_KINDS += [(f'words@burst{n:+d}@site', TYPED_KINDS[1][1] + ['--visible', str(n)]) for n in (-1, 3)]
 STOP_KEYS, STRAY_PAGES = 8, 10
 WORDS_KEYS, PAST_EDIT = 12, 1
 PHASE_NAMES = (['open'] + [p for p, _ in BODY_PHASES] + [p for p, _ in TYPING_PHASES] + [PREAMBLE[0], 'reopen']
@@ -523,6 +527,13 @@ def phase_order(order, i, seed):
     return ph + TYPING_PHASES + [PREAMBLE]
 
 
+def need_pdf(doc, host):
+    """A first compile that a fatal error stopped leaves no PDF: every number after it is about less than the document."""
+    if not (host.get('pdf') and os.path.isfile(host['pdf'])):
+        raise RuntimeError(f"{doc}: the first compile left no PDF ({host.get('status')}, exit {host.get('exit_code')}, "
+                           f"{host.get('pages')} pages; see {host.get('log')})")
+
+
 def run_doc(a, eng, doc, out, i):
     """One document's phases and reopens. A harness failure (the host, dl3-keys) ends the
     document there: its result keeps the phases that ran, with the failure as `error`."""
@@ -582,6 +593,8 @@ def run_phases(a, eng, doc, out, i, res):
             if 'open_ms' not in res and opens:
                 res['open_ms'] = round(opens[0]['done_ms'], 1)
                 res['pages'] = opens[-1]['host'].get('pages')
+                if real:
+                    need_pdf(doc, opens[0]['host'])
             res['phases'][name] = dict(keys=[r for r in recs if 'key' in r], where=err, load=[l0, load1()],
                                        wall_s=round(time.time() - t, 1))
             if is_typing(name):

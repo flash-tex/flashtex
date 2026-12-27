@@ -35,6 +35,11 @@
 //! on other pages than `--page`), or a line with no plain word for the edit,
 //! exits 2 with a message.
 //!
+//! `--visible N` gives the page N after the edited one (N < 0: before it) as
+//! the `viewport`: the app sends the topmost page that shows, even a sliver
+//! of it, which is the one before when the line is near a page's top, and any
+//! other when the preview was scrolled.
+//!
 //! `--interval-ms MS` types on a clock instead (keystroke k sent at k * MS,
 //! whatever the host is doing, as a user types; with `--kind letter`, two
 //! letters typed and deleted in turn, `--keys` a multiple of 4, so that no
@@ -296,7 +301,7 @@ fn main() {
     };
     let (Some(socket), Some(root), Some(main)) = (arg("--socket"), arg("--root"), arg("--main"))
     else {
-        eprintln!("usage: dl3-keys --socket PATH --root DIR --main FILE [--output-dir DIR] [--keys N] [--at FRACTION] [--gap-ms MS] [--edit FILE] [--page INDEX [--line N]] [--where start|middle|end] [--kind letter|sentence|newline|split|preamble | --sentence] [--overlap | --interval-ms MS] [--no-viewport] [--includeonly NAME,...] [--external-tools auto|off]");
+        eprintln!("usage: dl3-keys --socket PATH --root DIR --main FILE [--output-dir DIR] [--keys N] [--at FRACTION] [--gap-ms MS] [--edit FILE] [--page INDEX [--line N]] [--where start|middle|end] [--kind letter|sentence|newline|split|preamble | --sentence] [--overlap | --interval-ms MS] [--no-viewport | --visible N] [--includeonly NAME,...] [--external-tools auto|off]");
         std::process::exit(2);
     };
     let keys: usize = arg("--keys").and_then(|v| v.parse().ok()).unwrap_or(40);
@@ -626,7 +631,15 @@ fn main() {
     }
     // `--no-viewport`: no `viewport` in the COMPILE (as the app sends it
     // while page 1 is on screen).
-    let viewport = !a.iter().any(|x| x == "--no-viewport");
+    let visible = arg("--visible").map_or(0, |v| {
+        v.parse::<i64>().unwrap_or_else(|_| {
+            eprintln!("dl3-keys: --visible {v} is not a number of pages");
+            std::process::exit(2)
+        })
+    });
+    let last = (held.count as i64 - 1).max(0);
+    let viewport = (!a.iter().any(|x| x == "--no-viewport"))
+        .then(|| (page as i64 + visible).clamp(0, last) as u32);
     let mut cancelled = 0;
     // (overlap) DONEs still to come for keystrokes already answered
     let mut owed: Vec<i64> = vec![];
@@ -641,7 +654,7 @@ fn main() {
         let reqs: Vec<CompileRequest> = (0..keys)
             .map(|k| {
                 let mut r = req(id + 1 + k as i64);
-                r.viewport = viewport.then_some(page);
+                r.viewport = viewport;
                 r.edits = vec![edit(k)];
                 r
             })
@@ -820,7 +833,7 @@ fn main() {
         if overlap {
             id += 1;
             let mut r = req(id);
-            r.viewport = viewport.then_some(page);
+            r.viewport = viewport;
             r.edits = vec![edit(k)];
             let t0 = Instant::now();
             c.compile(&r).expect("send COMPILE");
@@ -887,7 +900,7 @@ fn main() {
         }
         id += 1;
         let mut r = req(id);
-        r.viewport = viewport.then_some(page);
+        r.viewport = viewport;
         r.edits = vec![edit(k)];
         let res = compile(&mut c, &mut held, &r, Some(page));
         let n = |v: Option<f64>| v.map(Json::Num).unwrap_or(Json::Null);

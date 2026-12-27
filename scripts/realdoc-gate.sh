@@ -130,7 +130,7 @@ if [[ $T7 == 1 ]]; then
     args+=(--sites x2-late --phases typing@50ms@site)
   elif [[ $GATE == hosted ]]; then
     # (the typed- sites first: words typed where nothing was typed near before, t7.py)
-    args+=(--sites typed-variables,typed-functions,x2-late --gate hosted --phases stop@site,words@burst@site,letter@site,typing@150ms@site --keys 8)
+    args+=(--sites typed-variables,typed-functions,x2-late --gate hosted --phases stop@site,words@burst@site,words@burst-1@site,words@burst+3@site,letter@site,typing@150ms@site --keys 8)
   else
     args+=(--sites x2-late --gate "$GATE" --phases letter@site,typing@150ms@site --keys 8)
   fi
@@ -140,7 +140,7 @@ if [[ $T7 == 1 ]]; then
   # Where instructions are counted, stop@ has a host of its own: it needs the engine's trace, which costs
   # a settled key up to 100 M instructions.
   [[ $STRICT == 1 || $GATE == hosted ]] ||
-    t7 --engine realdoc --docs infdesc-x2 --sites typed-variables,typed-functions --gate "$GATE" --phases stop@site,words@burst@site --out "$INCR_BENCH_DIR/t7-stop-out"
+    t7 --engine realdoc --docs infdesc-x2 --sites typed-variables,typed-functions --gate "$GATE" --phases stop@site,words@burst@site,words@burst-1@site,words@burst+3@site --out "$INCR_BENCH_DIR/t7-stop-out"
 fi
 if [[ $APP == 1 ]]; then
   if [[ -z "${FLASHTEX_HOST:-}" ]]; then
