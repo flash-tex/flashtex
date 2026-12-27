@@ -189,7 +189,7 @@ final class CaptureInboxTests: XCTestCase {
         let proposal = await model.convertCaptureForInbox(captureId: "pad-cap-3")
         XCTAssertNil(proposal)
         guard case .failed(let why) = model.captureInboxState(model.captureInbox.item("pad-cap-3")!) else { return XCTFail() }
-        XCTAssertTrue(why.contains("provider_disabled"), why)
+        XCTAssertTrue(why.contains("No conversion service"), why)
         model.detachBridge()
     }
 
@@ -278,6 +278,9 @@ final class CaptureInboxTests: XCTestCase {
         XCTAssertEqual(CapturePanelText.conversion(attached: false, provider: "X"), "Conversion: off")
         XCTAssertEqual(CapturePanelText.conversion(attached: true, provider: nil), "Conversion: no service chosen")
         XCTAssertEqual(CapturePanelText.conversion(attached: true, provider: "OpenAI"), "Converts with OpenAI")
+        XCTAssertEqual(CapturePanelText.place(path: "chapters/one.tex", automatic: false), "Goes to your pin in one.tex")
+        XCTAssertEqual(CapturePanelText.doubt("AMBIGUOUS: 1 or l"), "1 or l")
+        XCTAssertEqual(CapturePanelText.doubt("UNSUPPORTED: \\sqrt"), "Left out: \\sqrt")
         XCTAssertTrue(NearbyFlowView.connectionText(on: false, status: "listener failed: x", macName: "M").contains("Local Network"))
         XCTAssertFalse(NearbyFlowView.connectionText(on: false, status: "off", macName: "M").contains("Local Network"))
     }

@@ -103,7 +103,7 @@ enum CommandPaletteModel {
         case .moveFile: model.scaffold.presentMove(model.activePath) // ProjectMove.swift
         case .projectFonts: model.projectFonts.present() // ProjectFonts.swift
         case .save: model.saveTexInteractive()
-        case .saveAs: _ = model.saveTexAs()
+        case .saveAs: model.saveTexAsInBackground()
         case .close: (model.windows ?? .shared).closeCommand(in: NSApp.keyWindow) // ProjectWindows.swift
         case .showInFinder: model.showActiveDocumentInFinder() // RevealInFinder.swift
         case .compile: model.compileCommand()
@@ -290,6 +290,7 @@ struct CommandPalette: View {
                     .onKeyPress(.return) { run(selectedEntry(in: entries)); return .handled }
                     .onKeyPress(.escape) { dismiss(); return .handled }
                     .onKeyPress(.tab) { cycleScope(1); return .handled }
+                    .onKeyPress(KeyEquivalent("\u{19}")) { cycleScope(-1); return .handled } // Shift-Tab arrives as backtab
                 Text("\(entries.count)").font(DS.Fonts.monoSecondary).foregroundStyle(DS.Colors.textTertiary)
             }
             .padding(.horizontal, DS.Space.l).padding(.vertical, DS.Space.m)
@@ -325,7 +326,8 @@ struct CommandPalette: View {
                 PaletteResultsView(rows: entries.map(\.resultRow),
                                    selectedID: selected,
                                    onRun: { id in run(entries.first { $0.id == id }) },
-                                   onSelect: { selected = $0 })
+                                   onSelect: { selected = $0 },
+                                   query: query)
                     .accessibilityIdentifier(Self.identifier)
             }
             Divider()
@@ -433,7 +435,7 @@ struct CommandPalette: View {
         if scope == .all || scope == .files {
             for doc in model.chrome.listing {
                 out.append(PaletteEntry(id: "file:\(doc.path)", title: doc.path,
-                                        context: doc.role == .entry ? "entry document" : "open",
+                                        context: doc.role == .entry ? "main file" : "open",
                                         payload: .file(path: doc.path, open: true, from: nil)))
             }
             for n in model.chrome.closure.nodes where n.state == .available {

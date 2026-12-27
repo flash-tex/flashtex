@@ -48,12 +48,11 @@ extension TitleBarRow {
         return folder.isEmpty || folder == "/" ? url.lastPathComponent : folder
     }
 
-    /// The Compile button's tooltip: the engine with the route help the
-    /// preview HUD shows (`ShellChrome.routeHelp`, app-parity gap C21), or
-    /// the bare command while the engine session is off.
+    /// The Compile button's tooltip: whose LaTeX the pages are like
+    /// (`ShellChrome.routeHelp`, app-parity gap C21), or the bare command
+    /// while the engine session is off.
     static func compileHelp(route: ShellChrome.Route, routeHelp: String) -> String {
-        if route == .engineV3 { return "Compile (File > Compile, ⌘B) — engine v3: " + routeHelp }
-        return "Compile (File > Compile, ⌘B)"
+        route == .engineV3 ? "Compile \(routeHelp) (⌘B)" : "Compile (⌘B)"
     }
 }
 
@@ -141,7 +140,7 @@ private struct ExportTitleBarButton: View {
         .buttonStyle(PressableStyle())
         .disabled(!model.exportAvailable)
         .onHover { hovering = $0 }
-        .help("Export PDF… (⌘⇧E): the PDF pdflatex would write for this document")
+        .help("Export PDF… (⌘⇧E)")
         .accessibilityLabel("Export PDF")
         .accessibilityIdentifier("toolbar.export-pdf")
     }
@@ -160,16 +159,16 @@ private struct CapturesTitleBarToggle: View {
                     if n > 0 {
                         Text("\(n)")
                             .font(DS.Fonts.header)
-                            .foregroundStyle(.white)
+                            .foregroundStyle(DS.Colors.accentButtonLabel)
                             .padding(.horizontal, DS.Space.xs)
-                            .background(DS.Colors.accentSelection, in: Capsule())
+                            .background(DS.Colors.accentButtonFill, in: Capsule())
                             .accessibilityHidden(true)
                     }
                 }
         }
         .toggleStyle(.button).buttonStyle(PressableStyle())
         .onHover { hovering = $0 }
-        .help("Show or hide the Captures inspector (View, ⌘⇧I): captures from the iPad, their proposals, Insert at caret")
+        .help("Show or hide Captures (⌘⇧I): drawings and photos sent from your iPad or iPhone")
         .accessibilityLabel(n > 0 ? "Captures, \(n) item\(n == 1 ? "" : "s")" : "Captures")
         .accessibilityIdentifier("toolbar.captures")
     }

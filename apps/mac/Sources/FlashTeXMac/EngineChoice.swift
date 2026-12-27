@@ -359,11 +359,12 @@ extension ShellModel {
     /// first time: the new file's manifest is read and it gets its record.
     /// The caller set `engineChoicePending` before `documentURL` changed
     /// (no open of the new path before its manifest is read); cleared here.
-    func engineDocumentSaved(from old: URL?) {
+    /// `manifest`: `flashtex.toml` beside the new file, when it was read already.
+    func engineDocumentSaved(from old: URL?, manifest settings: Result<ProjectFilesV1.Manifest, ProjectManifest.Failure>? = nil) {
         defer { engineChoicePending = false }
         guard let url = documentURL, old?.standardizedFileURL != url.standardizedFileURL else { return }
         if let old { carryExportDirectory(from: old, to: url) }
-        manifest.refresh() // engineChoicePending: manifestDidRefresh waits for the resolution below
+        manifest.refresh(with: settings) // engineChoicePending: manifestDidRefresh waits for the resolution below
         let wasNoticed = previousEngineNotice
         resolveEngineForOpenedDocument()
         if wasNoticed { previousEngineNotice = true } // the notice a Save As found up stays up until dismissed

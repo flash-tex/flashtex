@@ -119,8 +119,10 @@ final class BridgeSession {
     var onChange: () -> Void = {}
     /// The ledger was relaunched and reconciled with `keptInsertions` to make.
     var onKeptInsertions: () -> Void = {}
-    /// Called after the post-edit `.tex` export was written atomically.
-    var onSourceWritten: (URL, String) -> Void = { _, _ in }
+    /// Saves the post-edit text to the `.tex` as Save does: a read-only file
+    /// and one changed on disk are refused. Nil when saved (the save calls
+    /// `sourceSaved`), else why not.
+    var exportSource: (URL, String) -> String? = { _, _ in "it has no window" }
 
     // Durable edit ledger (helper process) and its in-memory mirror.
     private(set) var ledger: EditLedgerClient?
@@ -1140,20 +1142,15 @@ final class BridgeSession {
         // re-exported atomically (current durable text, never an older snapshot)
         // before the receipt so the .tex never lags the store.
         if !tx.sourceWritten, let url = tx.sourceURL {
-            let text = durable?.text ?? tx.afterText
-            do {
-                try text.write(to: url, atomically: true, encoding: .utf8)
-                tx.sourceWritten = true
-                transactionTrace.append("source")
-                onSourceWritten(url, text)
-            } catch {
-                tx.lastFailure = "export to \(url.lastPathComponent) failed: \(error.localizedDescription)"
+            if let why = exportSource(url, durable?.text ?? tx.afterText) {
+                tx.lastFailure = "export to \(url.lastPathComponent) failed: \(why)"
                 pendingTransaction = tx
                 status = "capture \(edit.captureId) durable; receipt withheld — \(tx.lastFailure!) (File > Captures > Retry Capture Delivery)"
                 setCapture(edit.captureId, .applied, status)
                 onChange()
                 return false
             }
+            return true // `sourceSaved` recorded the save and sent the receipt
         }
         tx.receiptSent = true
         pendingTransaction = tx

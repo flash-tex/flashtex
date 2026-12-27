@@ -147,7 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func openFromOutside(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         guard launched else { pendingOpen += urls; return }
-        MainActor.assumeIsolated { _ = windows.openExternal(urls) }
+        MainActor.assumeIsolated { windows.openExternalInBackground(urls) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -234,7 +234,8 @@ struct FlashTeXMacApp: App {
                 .frame(minWidth: DS.Layout.windowMinWidth, minHeight: DS.Layout.windowMinHeight) // usable from 640pt (half of a 1280pt screen): below three columns the preview collapses to a toggle
                 .onAppear { if !appDelegate.launched { appDelegate.launched = true; launch(model: windows.model(for: id)) } }
         } defaultValue: { ProjectWindowID() }
-        .defaultSize(width: 1440, height: 900) // VS Code's DEFAULT_WORKSPACE_WINDOW_SIZE (brief §4); the saved frame wins afterwards
+        // VS Code's DEFAULT_WORKSPACE_WINDOW_SIZE (brief §4), or what a smaller screen has; the saved frame wins afterwards
+        .defaultSize(width: min(1440, NSScreen.main?.visibleFrame.width ?? 1440), height: min(900, NSScreen.main?.visibleFrame.height ?? 900))
         .windowToolbarStyle(.unifiedCompact(showsTitle: false)) // the ~35pt IDE title bar; WindowChrome.swift makes it transparent
         // The menu bar is part of the App scene graph: any model property a
         // command reads re-evaluates the whole scene when it changes, and SwiftUI
@@ -429,7 +430,7 @@ struct ProjectCommands: Commands {
             Divider()
             Button("Save") { model.saveTexInteractive() }
                 .keyboardShortcut("s")
-            Button("Save As…") { model.saveTexAs() }
+            Button("Save As…") { model.saveTexAsInBackground() }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
             Button("Reload From Disk…") { model.reloadFromDiskInteractive() }
                 .disabled(model.documentURL == nil || model.sheetIsOpen)

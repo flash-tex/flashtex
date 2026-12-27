@@ -9608,7 +9608,12 @@ impl Globals {
                     }
                 }
                 if (c == copy_code) {
-                    { let __ix1709 = self.cur_list.tail_field; let __v1710 = self.copy_node_list(__av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_rh()); __av_mem[crate::ix::U((__ix1709) as usize)].set_hh_rh(__v1710); }
+                    {
+                        { let __ix1709 = self.cur_list.tail_field; let __v1710 = self.copy_node_list(__av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_rh()); __av_mem[crate::ix::U((__ix1709) as usize)].set_hh_rh(__v1710); }
+                        if self.bm_rec_on {
+                            self.flashtex_bm_box_use(self.cur_val, 7i32);
+                        }
+                    }
                 } else {
                     {
                         { let __ix1711 = self.cur_list.tail_field; let __v1712 = __av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_rh(); __av_mem[crate::ix::U((__ix1711) as usize)].set_hh_rh(__v1712); }

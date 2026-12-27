@@ -607,22 +607,21 @@ struct PasteImageSettingsSection: View {
     var body: some View {
         Section("Pasted images") {
             Toggle("Paste images as figures", isOn: $preferences.enabled)
-                .accessibilityHint("When on, pasting an image into a saved document saves it in the project and inserts a figure. Text pastes are never affected.")
+                .help("When on, pasting an image into a saved document saves it in the project and inserts a figure. Text pastes are never affected.")
             Group {
                 TextField("Image folder", text: $preferences.folder, prompt: Text(PasteImageFigure.Options.defaultFolder))
-                    .accessibilityHint("Folder inside the project where pasted images are saved. A \\graphicspath in the root document that does not list it takes precedence.")
+                    .help("Folder inside the project where pasted images are saved. A \\graphicspath in the root document that does not list it takes precedence.")
                 if !preferences.folderIsValid {
                     Text("Not a project-relative folder TeX can read; “\(PasteImageFigure.Options.defaultFolder)” is used.")
                         .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                 }
                 TextField("Width", text: $preferences.width, prompt: Text(PasteImageFigure.Options.defaultWidth))
-                    .accessibilityHint("The includegraphics width. Leave empty for none, or type a full option list such as height=4cm.")
+                    .help("The includegraphics width. Leave empty for none, or type a full option list such as height=4cm.")
                 Toggle("Wrap in a figure environment", isOn: $preferences.wrapInFigure)
-                    .accessibilityHint("Adds a centred figure with a caption and label. Inside a figure, a table or math, only the includegraphics line is inserted.")
+                    .help("Adds a centred figure with a caption and label. Inside a figure, a table or math, only the includegraphics line is inserted.")
             }
             .disabled(!preferences.enabled)
-            Text("Undo removes the inserted text but keeps the saved image file.")
-                .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+            SettingsNote("Undo removes the inserted text but keeps the saved image file.")
             Button("Restore Defaults") { preferences.resetToDefaults() }
         }
     }

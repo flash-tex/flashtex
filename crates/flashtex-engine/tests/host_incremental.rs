@@ -2137,6 +2137,89 @@ fn type_paragraphs(revalidate: &str, ahead: i32) {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A page of a second or more follows the one typed on (a thesis with
+/// `mhchem` formulas): a run that came a long way goes on after its page only
+/// as long as that way took, and the next key stops it inside the slow page.
+#[test]
+fn a_slow_page_after_the_one_typed_on_holds_no_key() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-slow-after");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    write_book(&proj, 3);
+    // (each run restarts at the chapter's start, as above)
+    let host = start_host_env("sa", &[("FLASHTEX_REVALIDATE", "off")]);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
+    let start = pages_of(&view, "ch2.tex")[0].0 as u32;
+    let page = start + 4;
+    let mut text = std::fs::read_to_string(proj.join("ch2.tex")).unwrap();
+    let on = |p: u32| {
+        (0..60)
+            .find_map(|n| {
+                let at = text.find(&format!("end of paragraph {n}."))?;
+                let line = text[..at].matches('\n').count() as u32 + 1;
+                (page_of_line(&view, line, "ch2.tex")? == p).then_some(at)
+            })
+            .expect("a paragraph on the page")
+    };
+    let (at, after) = (on(page), on(page + 1));
+    let slow = after + text[after..].find("\n\n").unwrap() + 2;
+    text.insert_str(
+        slow,
+        "\\count255=0 \\loop\\setbox0\\hbox{x}\\advance\\count255 by 1 \\ifnum\\count255<500000 \\repeat\n",
+    );
+    std::fs::write(proj.join("ch2.tex"), &text).unwrap();
+    for id in 2..=3 {
+        compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+    }
+    let key = |id: i64| {
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.viewport = Some(page);
+        r.edits = vec![Edit {
+            path: "ch2.tex".into(),
+            offset: at as u64,
+            delete: 0,
+            insert: "more words and glue here. ".repeat(6),
+        }];
+        r
+    };
+    // (the second key: once the first one's page is out)
+    c.compile(&key(10)).unwrap();
+    let (mut next, mut after) = (true, None);
+    loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Page(p) if p.index == page && std::mem::take(&mut next) => {
+                c.compile(&key(11)).unwrap()
+            }
+            Event::Done(d) if d.int_field("id") == Some(10) => {
+                let field = |k| d.int_field(k).unwrap_or(0);
+                let last = field("restart_page") + field("typeset_pages");
+                after = Some(last - (page as i64 + 1));
+            }
+            Event::Done(d) if d.int_field("id") == Some(11) => {
+                assert_eq!(d.str_field("status"), Some("ok"), "{d}");
+                break;
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    }
+    let after = after.expect("the first key's DONE");
+    assert!(
+        after <= 1,
+        "the first key's run typeset {after} pages after the one typed on"
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A key at the end of the document, typed while a later pass sends the
 /// pages before it (a label shown in every page's head changed), is typeset
 /// at its page: that pass is given up, not gone on with to the edit.
@@ -2581,10 +2664,15 @@ fn a_jump_within_a_file_that_runs_from_the_start_names_the_right_lines() {
 }
 
 /// `text`, one file with the words `What place N says` for each N of `keys`
-/// (each on one page): each key is typed there as soon as the last one's page
+/// (`page`: on which page, from N and its line): each key is typed there as soon as the last one's page
 /// shows. Each compile starts within `NEAR` pages of its own key's page and
 /// typesets few pages, and the last one's end is a from-scratch compile's.
-fn typed_as_the_last_one_shows(name: &str, text: &str, keys: &[(usize, &str)]) {
+fn typed_as_the_last_one_shows(
+    name: &str,
+    text: &str,
+    keys: &[(usize, &str)],
+    page: impl Fn(&View, usize, u32) -> u32,
+) {
     const NEAR: i64 = 10;
     let base = common::fresh_dir(&format!("flashtex-host-{name}"));
     let _ = std::fs::remove_dir_all(&base);
@@ -2606,8 +2694,7 @@ fn typed_as_the_last_one_shows(name: &str, text: &str, keys: &[(usize, &str)]) {
     let place = |n: usize| {
         let at = text.find(&format!("What place {n} says")).unwrap() + "What".len();
         let line = text[..at].matches('\n').count() as u32 + 1;
-        let page = page_of_line(&view, line, "main.tex").expect("a line on one page");
-        (at as u64, page)
+        (at as u64, page(&view, n, line))
     };
     let places: Vec<(u64, u32)> = keys.iter().map(|&(n, _)| place(n)).collect();
     let first = id + 1;
@@ -2702,7 +2789,12 @@ fn jumps_in_a_deck_start_beside_the_letter_typed() {
     }
     deck += "\\end{document}\n";
     let keys = [(38, "\\label{typed}"), (2, "x"), (50, "y"), (18, "w")];
-    typed_as_the_last_one_shows("deck", &deck, &keys);
+    // (a frame's second slide: beamer reads the frame whole, and both slides
+    // are of its last line)
+    typed_as_the_last_one_shows("deck", &deck, &keys, |view, frame, _| {
+        assert_eq!(view.count, 110, "two slides a frame");
+        2 * frame as u32 - 1
+    });
 }
 
 /// A paper in one file: a label and a few letters typed in one paragraph,
@@ -2738,7 +2830,9 @@ fn a_jump_after_typing_in_a_paper_starts_beside_the_letter_typed() {
         (8, "y"),
         (45, "z"),
     ];
-    typed_as_the_last_one_shows("paper", &paper, &keys);
+    typed_as_the_last_one_shows("paper", &paper, &keys, |view, _, line| {
+        page_of_line(view, line, "main.tex").expect("a line on one page")
+    });
 }
 
 /// While a paragraph typed in the first chapter waits for the pass after the

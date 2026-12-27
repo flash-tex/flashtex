@@ -12,6 +12,7 @@ enum SaveFailure {
         if says("os error 28)") || says("No space left") { return "The disk is full." }
         if says("os error 30)") || says("Read-only file system") { return "The disk is read-only." }
         if says("os error 2)") || says("No such file") { return "Its folder is no longer there." }
+        if says("the disk did not answer") { return "The disk did not answer. Check that it is connected, then save again." }
         if says("no save receipt") { return "The disk has not confirmed the save yet." }
         // Any other error of the system: its words, without its number.
         return reason.replacingOccurrences(of: #"^io: | \(os error \d+\)"#, with: "", options: .regularExpression)
@@ -64,7 +65,7 @@ extension ShellModel {
     func saveAsAfterFailure(_ path: String) {
         if activePath != path { switchOrNote(path) }
         guard activePath == path else { return }
-        saveTexAs()
+        saveTexAsInBackground()
     }
 }
 
@@ -87,30 +88,40 @@ struct SaveFailureBanner: View {
         let failed = model.unsavedAfterFailure
         if let first = failed.first {
             let headline = Self.headline(failed.map(\.path)), detail = Self.detail(first.why, several: failed.count > 1)
-            HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
-                Image(systemName: "xmark.octagon.fill")
-                    .foregroundStyle(DS.Colors.severityError)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: DS.Space.xs) {
-                    Text(headline).font(DS.Fonts.secondary.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
+            EditorNotice(icon: "xmark.octagon.fill", iconColor: DS.Colors.severityError) {
+                Text(headline).font(DS.Fonts.secondary.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } actions: {
                 Button("Try Again") { for f in failed { model.retrySave(f.path) } }
                     .ideDefault()
                 Button("Save As…") { model.saveAsAfterFailure(first.path) }
                     .ideSecondary()
                     .help("Save \(first.path) under another name or in another folder")
             }
-            .padding(DS.Space.m)
-            .background(DS.Colors.surfaceSecondary)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(headline + " " + detail)
             .accessibilityIdentifier("editor.save-failed")
             // Said once when it appears: it is not where VoiceOver reads.
             .task(id: headline) { AccessibilityNotification.Announcement(headline + " " + first.why).post() }
+        } else if let failed = model.files.failedSaveAs {
+            let headline = Self.headline([failed.name]), detail = failed.why + " Your text is still open here."
+            EditorNotice(icon: "xmark.octagon.fill", iconColor: DS.Colors.severityError) {
+                Text(headline).font(DS.Fonts.secondary.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } actions: {
+                Button("Save As…") { model.saveAsAfterFailure(failed.member ?? model.project.entryPath) }
+                    .ideDefault()
+                Button("Dismiss") { model.files.failedSaveAs = nil }
+                    .ideSecondary()
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(headline + " " + detail)
+            .accessibilityIdentifier("editor.save-as-failed")
+            .task(id: failed) { AccessibilityNotification.Announcement(headline + " " + detail).post() }
         }
     }
 }

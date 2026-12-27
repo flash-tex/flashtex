@@ -81,6 +81,8 @@ final class ProblemHelpTests: XCTestCase {
         XCTAssertNil(EngineV3Explain.plainHelp(help, code: "tex/undefined-control-sequence", message: ""), "the explanation says it")
         XCTAssertEqual(EngineV3Explain.plainHelp(["Dimensions can be in units of em or cm.", "Try typing  <return>  to proceed."], code: "x/y", message: ""),
                        "Dimensions can be in units of em or cm.")
+        XCTAssertNil(EngineV3Explain.plainDetail("Type X to quit or <RETURN> to proceed,\nor enter new name. (Default extension: sty)"), "a terminal's question")
+        XCTAssertEqual(EngineV3Explain.plainDetail("l.4 \\foo"), "l.4 \\foo")
         XCTAssertNil(EngineV3Explain.plainHelp(["Try typing  <return>  to proceed.", "If that doesn't work, type  X <return>  to quit."], code: "x/y", message: ""))
         XCTAssertFalse(EngineV3Explain.explanation(code: "tex/emergency-stop", message: "")!.contains("last good compile"),
                        "a first compile that fails has no earlier pages")

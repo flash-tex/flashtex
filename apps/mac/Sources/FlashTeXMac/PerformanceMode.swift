@@ -202,21 +202,18 @@ struct MemoryPressureBanner: View {
 
 /// Settings > Compile, Performance section.
 struct PerformanceSettingsSection: View {
-    @State private var mode = PerformanceMode.stored
+    /// The stored mode, so a switch made from the preview's banner shows here at once.
+    @AppStorage(PerformanceMode.defaultsKey) private var mode = PerformanceMode.balanced
 
     var body: some View {
         Section("Performance") {
-            Picker("Mode", selection: Binding(get: { mode }, set: { mode = $0; PerformanceMode.stored = $0 })) {
+            Picker("Mode", selection: Binding(get: { mode }, set: { PerformanceMode.stored = $0 })) {
                 ForEach(PerformanceMode.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.radioGroup)
             .accessibilityIdentifier("performance.mode")
-            Text(mode.explanation)
-                .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("Applies at once to open documents. Every mode typesets and draws the same pages; only memory use and speed differ.")
-                .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingsNote(mode.explanation)
+            SettingsNote("Applies at once to open documents. Every mode typesets and draws the same pages; only memory use and speed differ.")
         }
     }
 }
