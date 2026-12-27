@@ -80,7 +80,14 @@ final class DocumentFilesState {
     private(set) var saveFailures: [String: String] = [:]
     func saveFailure(of url: URL) -> String? { saveFailures[url.standardizedFileURL.path] }
     /// Another project is open: its files start afresh.
-    func forgetSaveFailures() { if !saveFailures.isEmpty { saveFailures = [:] } }
+    func forgetSaveFailures() {
+        if !saveFailures.isEmpty { saveFailures = [:] }
+        if failedSaveAs != nil { failedSaveAs = nil }
+    }
+    /// The last Save As that did not save (`SaveFailureBanner`), until the
+    /// next one or until it is dismissed. `member`: the chapter, nil for the main file.
+    struct FailedSaveAs: Equatable { var member: String?; var name: String; var why: String }
+    var failedSaveAs: FailedSaveAs?
     /// The open files a save cannot change now, and why (the tabs' lock).
     private(set) var locks: [URL: String] = [:]
     func refreshLocks(of urls: [URL]) async {
@@ -1567,10 +1574,19 @@ extension ShellModel {
         }
         guard let (member, url) = askWhereToSave() else { return }
         Task { @MainActor [weak self] in
-            guard let self, await saveAsInBackground(member, to: url) == .notSaved else { return }
-            sayNotSaved(url)
+            await self?.saveAsOrSayWhyNot(member, to: url)
         }
     }
+
+    /// `saveAsInBackground`, with a banner over the editor when it did not
+    /// save: an alert would come up in the middle of typing.
+    func saveAsOrSayWhyNot(_ member: String?, to url: URL) async {
+        files.failedSaveAs = nil
+        guard await saveAsInBackground(member, to: url) == .notSaved, !engineV3.ended else { return }
+        files.failedSaveAs = .init(member: member, name: url.lastPathComponent, why: whyNotSaved(url))
+    }
+
+    private func whyNotSaved(_ url: URL) -> String { files.saveFailure(of: url).map(SaveFailure.plain) ?? captureNote ?? "" }
 
     enum SaveAsOutcome: Equatable { case saved, cancelled, notSaved }
 
@@ -1647,7 +1663,7 @@ extension ShellModel {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "\(url.lastPathComponent) was not saved"
-        alert.informativeText = files.saveFailure(of: url).map(SaveFailure.plain) ?? captureNote ?? ""
+        alert.informativeText = whyNotSaved(url)
         alert.runModal()
     }
 

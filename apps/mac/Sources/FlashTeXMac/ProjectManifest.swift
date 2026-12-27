@@ -364,9 +364,12 @@ final class ProjectManifest {
         case .failed(let why): return note(.refused("cannot create \(Self.fileName): \(why)"))
         }
         refresh()
+        model.navigationToken &+= 1
+        let token = model.navigationToken, revision = model.editorRevision
         switch await model.project.openDocument(Self.fileName, role: .opened) {
         case .opened, .alreadyOpen:
-            _ = model.project.switchDocument(to: Self.fileName)
+            // (Typed or went elsewhere while it was read: you stay there.)
+            if model.navigationToken == token, model.editorRevision == revision { _ = model.project.switchDocument(to: Self.fileName) }
             return note(.created(path: Self.fileName))
         case .refused(let why):
             return note(.refused("created \(Self.fileName) but could not open it: \(why)"))

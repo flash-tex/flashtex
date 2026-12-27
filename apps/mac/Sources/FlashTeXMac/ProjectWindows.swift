@@ -439,9 +439,7 @@ final class ProjectWindows {
         guard let file else { return (.failed(.readFailed), nil) }
         if let (e, path) = window(showing: file) {
             if e.model.activePath != path { e.model.project.switchDocument(to: path) }
-            e.window?.makeKeyAndOrderFront(nil)
-            becameKey(e.id, yours: true)
-            return (.focused(e.id, path: path), e.model)
+            return bringForward(e, path: path)
         }
         if let requester, requester.holdsNothing, requester !== placeholder {
             let outcome = requester.openTex(at: file, ready: ready)
@@ -460,6 +458,13 @@ final class ProjectWindows {
         showWindow?(id)
         saveRestorable()
         return (.openedNew(id), model)
+    }
+
+    /// The window that has `path` open already.
+    func bringForward(_ e: Entry, path: String) -> (result: OpenResult, model: ShellModel?) {
+        e.window?.makeKeyAndOrderFront(nil)
+        becameKey(e.id, yours: true)
+        return (.focused(e.id, path: path), e.model)
     }
 
     /// `open` for File > Open and Open Recent: the disk is read first, off
