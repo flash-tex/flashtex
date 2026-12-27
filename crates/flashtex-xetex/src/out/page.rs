@@ -557,6 +557,16 @@ impl Stream {
         }
     }
 
+    /// The reader cannot draw this stream as the PDF does, for `what` (said
+    /// once, with no item: the items are those the PDF writer counts).
+    fn not_drawn(&mut self, what: &str) {
+        self.dl.flags |= flags::INCOMPLETE;
+        if !self.dl.unsupported.iter().any(|u| u == what) {
+            self.dl.unsupported.push(what.into());
+            self.sup.raw.push(None);
+        }
+    }
+
     /// `doc_fill_page_background`: at the page's end, the background
     /// colour (if any) fills the page's box under everything else. The
     /// display list draws it after the page's opening `SAVE`, in a state
@@ -590,6 +600,8 @@ impl Stream {
             // what is noted by item index moves with the items
             self.sup.shift_items(i, k);
             at = Some(i);
+        } else {
+            self.not_drawn("a page background in a spot colour");
         }
         self.sup.background = Some((bg, at));
     }
@@ -804,6 +816,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         if let Some((f, s)) = start {
             b.set_colors(Some(f), Some(s));
         }
+        b.note_spot();
         // The writer starts a \mag 1000 page in the colour stack's top
         // (`pdf_dev_bop`, pdf.rs): so is the reader told.
         let cur = b.cur();
@@ -2080,6 +2093,14 @@ impl<'a, M: Metrics> Builder<'a, M> {
         self.note_color_write();
     }
 
+    /// A spot colour on the colour stack's top is told as a grey of its tint
+    /// (`read_color_or_spot`): not what the PDF paints with.
+    fn note_spot(&mut self) {
+        if self.doc.color_spot().is_some() {
+            self.cur().not_drawn("a spot colour");
+        }
+    }
+
     /// Where dvipdfmx writes the colour stack's top (`pdf_dev_reset_color`).
     pub fn note_color_write(&mut self) {
         let (f, s) = self
@@ -2088,6 +2109,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             .unwrap_or((Col::black(), Col::black()));
         let (f, s) = (dpx_rounded(f), dpx_rounded(s));
         let spot = self.doc.color_spot();
+        self.note_spot();
         let st = self.cur();
         let at = st.dl.items.len();
         st.sup.color_writes.push(ColorWrite {
@@ -2148,6 +2170,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         f.gs.told_fill = fc;
         f.gs.told_stroke = sc;
         self.streams.push(f);
+        self.note_spot();
     }
 
     /// `pdf:exobj [<<dict>>]`: the form is done; it becomes the named form.
