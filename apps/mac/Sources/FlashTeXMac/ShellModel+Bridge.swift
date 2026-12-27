@@ -12,6 +12,12 @@ extension ShellModel {
 
     func isBridgeCapture(_ captureId: String) -> Bool { bridge?.capture(captureId) != nil }
 
+    /// Says `words` in the status bar and the Captures panel, and keeps what a helper answered in the log.
+    private func noteCapture(_ words: String, detail: String) {
+        FlashTeXLog.write("capture: \(words) [\(detail)]")
+        captureNote = words
+    }
+
     /// The most recent capture that can still be converted or reviewed.
     var latestConvertibleCapture: BridgeSession.Capture? {
         bridgeCaptures.last { $0.state == .received || $0.state == .proposed }
@@ -30,6 +36,7 @@ extension ShellModel {
     func attachDiscoveredBridge() -> Bool {
         guard let url = BridgeClient.locateBridge() else {
             bridgeStatus = "no built flashtex-bridge found (build crates/bridge or set FLASHTEX_BRIDGE)"
+            captureNote = "Capture conversion is missing from this copy of FlashTeX. Reinstalling FlashTeX brings it back."
             return false
         }
         let launch = Self.bridgeConversionLaunch()
@@ -86,6 +93,7 @@ extension ShellModel {
                                         provider: provider, environment: environment, projectId: projectId)
         } catch {
             bridgeStatus = "bridge launch failed: \(error.localizedDescription)"
+            captureNote = "Capture conversion could not start: \(error.localizedDescription)"
             return false
         }
         setBridge(session)
@@ -114,7 +122,8 @@ extension ShellModel {
         }
         session.onRelaunched = { [weak self, weak session] child, summary in
             guard let self, let session, self.bridge === session else { return }
-            self.captureNote = "\(child == .bridge ? "Bridge" : "Edit ledger") relaunched after an abnormal exit: \(summary)"
+            self.noteCapture("Capture conversion stopped and was started again. If a capture is missing, choose File > Captures > Check Capture Connection.",
+                             detail: "\(child == .bridge ? "bridge" : "edit ledger"): \(summary)")
         }
         // An ordinary edit overlapped the pin (mac-nearby-errors): the bridge
         // would refuse captures at it, so the pin is listed "(invalid)", the
@@ -122,7 +131,7 @@ extension ShellModel {
         // again. The shell never re-pins on the user's behalf.
         session.onDestinationDropped = { [weak self, weak session] destinationId in
             guard let self, let session, self.bridge === session else { return }
-            self.captureNote = "Pinned insertion point \(destinationId) was dropped by an edit that overlapped it; pin again (File > Captures > Pin Insertion Point) before the next capture."
+            self.captureNote = "The pinned place was dropped by an edit that overlapped it. Put the caret where captures should go and pin again (⌘⌥P)."
         }
         // Durable ledger first: the helper's document is the authoritative source.
         let path = activePath
@@ -136,14 +145,15 @@ extension ShellModel {
         if let ledger {
             guard await openBridgeLedger(session, ledger: ledger, path: path) else { return false }
         } else {
-            captureNote = "No flashtex-edit-ledger helper found (build crates/edit-ledger or set FLASHTEX_EDIT_LEDGER); capture insertion is disabled."
+            captureNote = "Part of FlashTeX is missing, so capture insertion is disabled. Reinstalling FlashTeX brings it back."
         }
         guard await reconcileBridge(session, path: path) else { return false }
         do {
             try await session.open(path: activePath, revision: editorRevision, text: activeText)
         } catch {
             guard bridge === session else { return false }
-            captureNote = "Bridge could not open \(activePath): \((error as? BridgeClient.Failure)?.text ?? "\(error)")"
+            noteCapture("Captures can't be inserted in \(activePath) right now. Choose File > Captures > Turn On Conversion to try again.",
+                        detail: (error as? BridgeClient.Failure)?.text ?? "\(error)")
             return false
         }
         guard bridge === session else { return false }
@@ -185,7 +195,7 @@ extension ShellModel {
             case .fresh(let r), .aligned(let r), .bufferReplacedStore(let r):
                 advanceEditorRevision(atLeast: r)
             case .unavailable(let why):
-                captureNote = "Edit ledger unavailable: \(why). Capture insertion is disabled."
+                noteCapture("Captures can be converted but not inserted: their record could not be opened. Choose File > Captures > Turn On Conversion to try again.", detail: why)
             }
             break
         }
@@ -205,7 +215,7 @@ extension ShellModel {
         guard bridge === session, activePath == path else { return false }
         if let ledger = bridgeLedgerLaunch, session.ledgerPath != path {
             guard !session.hasUnsettledInsertion else {
-                captureNote = "An insertion in \(session.ledgerPath ?? "another file") is still being confirmed; insert here once it is (or use File > Captures > Retry Capture Delivery)."
+                captureNote = "An insertion in \(session.ledgerPath ?? "another file") is still being finished. Try again in a moment, or choose File > Captures > Retry Capture Delivery."
                 return false
             }
             guard await openBridgeLedger(session, ledger: ledger, path: path),
@@ -218,7 +228,8 @@ extension ShellModel {
         guard activePath == path else { return false } // another tab came to the front meanwhile
         session.followLedger(path: path, text: activeText, revision: editorRevision)
         do { try await session.follow(path: path, text: activeText, revision: editorRevision) } catch {
-            captureNote = "Bridge could not open \(path): \((error as? BridgeClient.Failure)?.text ?? "\(error)")"
+            noteCapture("Captures can't be inserted in \(path) right now. Choose File > Captures > Turn On Conversion to try again.",
+                        detail: (error as? BridgeClient.Failure)?.text ?? "\(error)")
             return false
         }
         return bridge === session
@@ -238,14 +249,14 @@ extension ShellModel {
         advanceEditorRevision(atLeast: minimumRevision)
         for action in actions {
             switch action {
-            case .confirmed(let editId): captureNote = "Ledger: edit \(editId) confirmed by the bridge."
-            case .replayedReceipt(let editId, let rev): captureNote = "Ledger: replayed missing receipt for \(editId) (revision \(rev))."
+            case .confirmed(let editId): noteCapture("A capture inserted earlier is confirmed.", detail: editId)
+            case .replayedReceipt(let editId, let rev): noteCapture("A capture inserted earlier is confirmed.", detail: "receipt replayed for \(editId), revision \(rev)")
             case .needsReconciliation(let editId, let why), .retryLater(let editId, let why):
-                captureNote = "Ledger: \(editId) — \(why)"
+                noteCapture("An earlier capture could not be confirmed. Check that its LaTeX is in the document.", detail: "\(editId): \(why)")
             }
         }
         if session.reconciliationIncomplete {
-            captureNote = (captureNote.map { $0 + " " } ?? "") + "Reconciliation incomplete; use File > Captures > Check Capture Connection."
+            captureNote = (captureNote.map { $0 + " " } ?? "") + "Some earlier captures are still unconfirmed. Choose File > Captures > Check Capture Connection to try again."
         }
         return true
     }
@@ -271,7 +282,7 @@ extension ShellModel {
         guard let text = documents.first(where: { $0.path == path })?.text, !owed.isEmpty else { return insertKeptCaptures(session, after: said) }
         let outcome = KeptInsertions.place(owed, ledger: kept.ledgerText, in: text)
         func names(_ edits: [TransferV1.CaptureEdit]) -> String {
-            (edits.count == 1 ? "Capture " : "Captures ") + edits.map(\.captureId).joined(separator: ", ")
+            edits.count == 1 ? "A capture" : "\(edits.count) captures"
         }
         var notes = said.isEmpty && session.reconciliationIncomplete ? [captureNote].compactMap { $0 } : said
         if !outcome.lost.isEmpty {
@@ -310,16 +321,19 @@ extension ShellModel {
                                                                  statusTimeout: bridgeStatusTimeout)
         guard bridge === session else { return false }
         advanceEditorRevision(atLeast: minimumRevision)
-        captureNote = actions.isEmpty ? "Nothing left to reconcile." : "Reconciliation: \(actions.count) entr\(actions.count == 1 ? "y" : "ies") processed\(session.reconciliationIncomplete ? "; still incomplete" : "")."
+        captureNote = session.reconciliationIncomplete ? "Some earlier captures are still unconfirmed. Choose File > Captures > Check Capture Connection to try again."
+            : actions.isEmpty ? "Nothing is waiting: every capture is settled."
+            : "Checked \(actions.count) earlier capture\(actions.count == 1 ? "" : "s")."
         do { try await session.open(path: activePath, revision: editorRevision, text: activeText) } catch { return false }
         return !session.reconciliationIncomplete
     }
 
     /// Retries the export/receipt steps of a durable edit whose receipt was withheld.
     func retryBridgeReceipt() {
-        guard let bridge else { captureNote = "No bridge attached."; return }
-        if bridge.pendingTransaction == nil { captureNote = "No withheld receipt."; return }
-        if bridge.commitPendingTransaction() { captureNote = "Receipt sent." } else { captureNote = bridge.status }
+        guard let bridge else { captureNote = "Turn on conversion first (File > Captures > Turn On Conversion)."; return }
+        if bridge.pendingTransaction == nil { captureNote = "No capture is waiting to be finished."; return }
+        if bridge.commitPendingTransaction() { captureNote = "The capture is finished." }
+        else { noteCapture("The capture is in the document, but could not be finished. Save the document, then try again.", detail: bridge.status) }
     }
 
     /// Called after a successful save so a pending export is recorded.
@@ -342,11 +356,11 @@ extension ShellModel {
                 // stays dirty and reaches its own file through save/autosave.
                 bridge.applicationApplied(newRevision: revision, afterText: new,
                                           sourceURL: path == project.entryPath ? documentURL : nil) // also drops the pinned destination
-                captureNote = "Inserted \(expected.edit.captureId) via bridge edit \(expected.edit.editId) (undo with ⌘Z); pin a new insertion point for the next capture."
+                captureNote = "Capture inserted (undo with ⌘Z)."
                 return
             }
             bridge.abandonExpectedApplication("buffer changed differently than the durable document")
-            captureNote = "Durable edit \(expected.edit.editId) was not adopted as committed; attach the bridge again to insert it."
+            noteCapture("The capture was not inserted, because the document changed at the same moment. Choose File > Captures > Turn On Conversion to insert it.", detail: expected.edit.editId)
         }
         bridge.edited(path: path, oldText: old, newText: new, base: base, revision: revision)
     }
@@ -368,7 +382,7 @@ extension ShellModel {
                 bridge.keptInsertions.insert(kept, at: 0)
                 insertKeptCaptures(bridge)
             } else {
-                captureNote = "\(kept.owed.map(\.edit.captureId).joined(separator: ", ")) could not be inserted in \(edit.path): \(reason). To paste it yourself: "
+                captureNote = "\(kept.owed.count == 1 ? "A capture" : "\(kept.owed.count) captures") could not be inserted in \(edit.path): \(reason). To paste it yourself: "
                     + kept.owed.map(\.edit.replacement).joined(separator: " ")
             }
             return true
@@ -384,7 +398,7 @@ extension ShellModel {
             pendingEdit = again
         } else {
             bridge.abandonExpectedApplication(reason)
-            captureNote = "Capture \(expected.edit.captureId) was not inserted in \(edit.path): \(reason). To insert it, show \(edit.path) and choose File > Captures > Turn On Conversion. Other captures wait until the bridge is attached again."
+            captureNote = "The capture was not inserted in \(edit.path): \(reason). To insert it, show \(edit.path) and choose File > Captures > Turn On Conversion. Other captures wait until then."
         }
         return true
     }
@@ -421,11 +435,11 @@ extension ShellModel {
             let a = try await bridge.pin(destinationId: destinationId, path: path, revision: revision, startByte: startByte, endByte: endByte, mode: mode)
             if self.bridge === bridge { bridgePins[destinationId] = (document, path) }
             if mode == .fixed {
-                captureNote = "Pinned \(a.destinationId) on the bridge at \(a.path) bytes \(a.startByte)..<\(a.endByte) (revision \(a.pinnedRevision))."
+                captureNote = "Pinned. Captures go here in \((a.path as NSString).lastPathComponent) until you pin another place."
             }
             return a
         } catch {
-            captureNote = "Bridge pin failed: \((error as? BridgeClient.Failure)?.text ?? "\(error)")"
+            noteCapture("The place could not be pinned. Put the caret there and press ⌘⌥P again.", detail: "pin failed: \((error as? BridgeClient.Failure)?.text ?? "\(error)")")
             return nil
         }
     }
@@ -437,7 +451,7 @@ extension ShellModel {
     /// document is closed or the pin's place in it is no longer known.
     func followBridgePin(_ id: String, _ pin: (document: String, path: String)) async -> String? {
         guard let bridge, let path = editorDocumentIDs.path(of: pin.document), documents.contains(where: { $0.path == path }) else {
-            captureNote = "\(pin.path), where this capture was to go, is no longer open. Nothing was inserted and the capture is still waiting for review: put the caret where it should go and click Insert at caret."
+            captureNote = "\(pin.path), where this capture was to go, is no longer open. Nothing was inserted and the capture is still waiting for review: put the caret where it should go and click Insert at Caret."
             return nil
         }
         guard path != pin.path else { return path }
@@ -447,7 +461,7 @@ extension ShellModel {
         guard self.bridge === bridge, let d = bridge.destination, d.destinationId == id, d.valid, d.path == path, let held = bridge.shadow[path],
               await bridgePinAndWait(destinationId: id, path: path, revision: held.revision, startByte: d.startByte, endByte: d.endByte,
                                      mode: .caret, document: pin.document) != nil else {
-            captureNote = "\(pin.path) is \(path) now, and the pinned place in it was lost. Nothing was inserted and the capture is still waiting for review: put the caret where it should go and click Insert at caret."
+            captureNote = "\(pin.path) is \(path) now, and the pinned place in it was lost. Nothing was inserted and the capture is still waiting for review: put the caret where it should go and click Insert at Caret."
             return nil
         }
         return path
@@ -488,10 +502,10 @@ extension ShellModel {
     /// `capture_submit` bound to the pinned destination.
     func submitSampleCapturePanel() {
         guard bridgeAttached else { captureNote = "Turn on conversion first (File > Captures > Turn On Conversion)."; return }
-        guard bridgeDestination?.valid == true else { captureNote = "Pin an insertion point first (⌘⌥P) so the capture has a destination."; return }
+        guard bridgeDestination?.valid == true else { captureNote = "Pin the place the capture should go first (⌘⌥P)."; return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg]
-        panel.message = "Choose a PNG or JPEG capture to submit through the bridge"
+        panel.message = "Choose a PNG or JPEG picture to convert to LaTeX"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await submitCapture(imageAt: url) }
     }
@@ -508,21 +522,21 @@ extension ShellModel {
     /// the anchor's pinned revision, never a guess) and shows the receipt.
     @discardableResult
     func submitCapture(image: RuntimeV1.CaptureImage, captureId: String? = nil, instructions: String) async -> TransferV1.CaptureReceived? {
-        guard let bridge, bridge.running else { captureNote = "No bridge attached."; return nil }
+        guard let bridge, bridge.running else { captureNote = "Turn on conversion first (File > Captures > Turn On Conversion)."; return nil }
         guard let destination = bridgeDestination else { captureNote = "Pin an insertion point first (⌘⌥P)."; return nil }
         // A pin an edit overlapped is listed "(invalid)"; the bridge would refuse it
         // (`destination_reselection_required`), so say so instead of sending.
-        guard destination.valid else { captureNote = "Pinned insertion point \(destination.destinationId) was dropped by an edit; pin again (⌘⌥P) first."; return nil }
+        guard destination.valid else { captureNote = "The pinned place was dropped by an edit; pin again (⌘⌥P) first."; return nil }
         guard RuntimeV1.acceptedCaptureMimeTypes.contains(image.mimeType) else { captureNote = "Only PNG and JPEG captures are accepted."; return nil }
         let id = captureId ?? "mac-capture-\(UUID().uuidString.lowercased())"
         let submit = RuntimeV1.CaptureSubmit(captureId: id, destinationId: destination.destinationId,
                                              baseRevision: destination.pinnedRevision, image: image, instructions: instructions)
         do {
             let received = try await bridge.submit(submit)
-            captureNote = "Capture \(received.captureId) received (durable: \(received.durable)); use File > Captures > Convert Capture."
+            captureNote = "Capture received. Choose File > Captures > Convert Capture."
             return received
         } catch {
-            captureNote = "Capture submit failed: \((error as? BridgeClient.Failure)?.text ?? "\(error)")"
+            captureNote = "The picture could not be added: \((error as? BridgeClient.Failure)?.text ?? "\(error)")"
             return nil
         }
     }
@@ -548,7 +562,7 @@ extension ShellModel {
     /// `supportedFeatures` is sent for wire compatibility only; the bridge
     /// picks the list by the request's engine (`captureConvertRequest`).
     func convertCapture(captureId: String, supportedFeatures: [String]? = nil) async -> RuntimeV1.CaptureProposal? {
-        guard let bridge, bridge.running else { captureNote = "No bridge attached."; return nil }
+        guard let bridge, bridge.running else { captureNote = "Turn on conversion first (File > Captures > Turn On Conversion)."; return nil }
         do {
             let proposal = try await bridge.convert(captureConvertRequest(captureId: captureId, supportedFeatures: supportedFeatures))
             enqueue(proposal)
@@ -564,20 +578,21 @@ extension ShellModel {
     /// bridge's message never contains the key or a provider body.
     static func conversionFailureNote(_ error: Error, provider: ConversionProvider) -> String {
         let failure = error as? BridgeClient.Failure
-        let name = provider == .none ? "the conversion provider" : provider.displayName
+        let name = provider == .none ? "The conversion service" : provider.displayName
+        if let code = failure?.code { FlashTeXLog.write("capture conversion failed: \(code)") }
         switch failure?.code {
         case "provider_disabled":
-            return "Conversion unavailable: the bridge was attached without a conversion provider (provider_disabled). Choose a provider and add its API key in Preferences (⌘,) → Capture conversion, or set FLASHTEX_AI_API_KEY, then File > Captures > Turn On Conversion again."
+            return "No conversion service is set up. Choose one and add its API key in Settings › Images & Captures (⌘,), then choose File > Captures > Turn On Conversion again."
         case "provider_auth_missing":
-            return "Conversion unavailable: the bridge found no API key in its environment (provider_auth_missing); re-attach the bridge after adding the key."
+            return "No API key was found. Add it in Settings › Images & Captures (⌘,), then choose File > Captures > Turn On Conversion again."
         case "provider_auth_error":
-            return "\(name) rejected the API key (HTTP 401/403); check the key in Preferences (⌘,) → Capture conversion."
+            return "\(name) rejected the API key. Check it in Settings › Images & Captures (⌘,)."
         case "provider_rate_limited":
-            return "\(name) is rate limiting this key (HTTP 429); no retry was made — try again later."
+            return "\(name) is limiting how often this key can be used. Try again later."
         case "provider_timeout":
-            return "\(name) did not answer within the bridge's 90 s timeout; no retry was made."
+            return "\(name) did not answer within 90 seconds. Try again."
         case "provider_transport_error":
-            return "Could not reach \(name) (transport error); no retry was made."
+            return "Could not reach \(name). Check the internet connection and try again."
         default:
             return "Conversion unavailable\(provider == .none ? "" : " (\(provider.displayName) enabled)"): \(failure?.text ?? "\(error)")"
         }
@@ -592,20 +607,20 @@ extension ShellModel {
     /// no field to send edited text, so an edited proposal is refused.
     @discardableResult
     func approveBridgeProposal(_ proposal: RuntimeV1.CaptureProposal, latex: String) async -> ApproveOutcome {
-        guard let bridge, bridge.running else { captureNote = "No bridge attached."; return .refused("no bridge") }
+        guard let bridge, bridge.running else { captureNote = "Turn on conversion first (File > Captures > Turn On Conversion)."; return .refused("no bridge") }
         guard !appliedCaptureIDs.contains(proposal.captureId) else {
             proposals.removeAll { $0.captureId == proposal.captureId }
             if reviewing?.captureId == proposal.captureId { reviewing = proposals.first }
-            captureNote = "Capture \(proposal.captureId) already inserted."
+            captureNote = "This capture was already inserted."
             return .duplicate
         }
         guard latex.trimmingCharacters(in: .whitespacesAndNewlines) == proposal.latex.trimmingCharacters(in: .whitespacesAndNewlines) else {
-            captureNote = "Edited LaTeX cannot be inserted through the bridge (transfer-v1 prepares only the journaled proposal); reject and resubmit instead."
+            captureNote = "This LaTeX can only be inserted as it was converted. Insert it, then edit it in the document."
             return .refused("edited LaTeX")
         }
         guard bridge.expectedApplication == nil, bridge.pendingTransaction == nil else {
-            captureNote = bridge.ledgerError.map { "Nothing was inserted: an earlier capture is unfinished (\($0)). Choose File > Captures > Turn On Conversion first." }
-                ?? "Another prepared edit is still being applied or committed."
+            captureNote = bridge.ledgerError.map { _ in "Nothing was inserted: an earlier capture is unfinished. Choose File > Captures > Turn On Conversion first." }
+                ?? "Another capture is still being inserted. Try again in a moment."
             return .refused("edit in progress")
         }
         let destinationId = captureDestinationId(proposal.captureId) ?? ""
@@ -624,7 +639,7 @@ extension ShellModel {
             return .refused("the bridge could not follow \(activePath)")
         }
         guard bridge.ledgerUsable else {
-            captureNote = "Edit ledger unusable; not applying: \(bridge.ledgerError ?? bridge.ledgerStatus). Reattach to reconcile."
+            noteCapture(Self.captureRecordNote, detail: bridge.ledgerError ?? bridge.ledgerStatus)
             return .refused("ledger")
         }
         // The automatic destination is the caret *now*: re-pin it under the id
@@ -638,7 +653,7 @@ extension ShellModel {
             switch CaretContext.wrapping(for: proposal.latex, in: activeText, atByte: byte) {
             case .wrap(let w): wrap = w.wire
             case .unsafe(let why):
-                captureNote = "Cannot insert \(proposal.captureId) here: \(why)."
+                captureNote = "The capture can't go here: \(why)."
                 return .refused(why)
             }
         }
@@ -669,7 +684,7 @@ extension ShellModel {
         let text = activeText
         switch BridgeSession.verify(edit, projectId: projectId, path: activePath, revision: editorRevision, text: text) {
         case .refused(let why):
-            captureNote = "Refused bridge edit \(edit.editId): \(why). Pin a new destination and submit a new capture."
+            noteCapture("Nothing was inserted: the capture no longer fits the document. Put the caret where it should go and click Insert at Caret.", detail: "\(edit.editId): \(why)")
             bridge.invalidateDestination()
             return .needsReselection(why)
         case .ok(let afterText):
@@ -679,25 +694,25 @@ extension ShellModel {
                 applied = try await bridge.applyDurably(edit, afterText: afterText)
             } catch let e as BridgeSession.LedgerError {
                 switch e {
-                case .unusable(let why): captureNote = "Edit ledger unusable; not applying: \(why)"
-                case .transactionPending(let id): captureNote = "Edit \(id) is still being committed; not applying another."
+                case .unusable(let why): noteCapture(Self.captureRecordNote, detail: why)
+                case .transactionPending(let id): noteCapture("Another capture is still being inserted. Try again in a moment.", detail: id)
                 case .alreadyApplied(let id):
-                    captureNote = "Edit \(id) is already durable; not inserting again."
+                    noteCapture("This capture was already inserted.", detail: id)
                     appliedCaptureIDs.insert(proposal.captureId)
                     proposals.removeAll { $0.captureId == proposal.captureId }
                     reviewing = proposals.first
                     return .duplicate
-                case .refused(let why): captureNote = "Edit ledger refused \(edit.editId); nothing inserted: \(why)"
+                case .refused(let why): noteCapture(Self.captureRecordNote, detail: "\(edit.editId): \(why)")
                 }
                 return .refused("ledger")
             } catch {
-                captureNote = "Edit ledger failed; nothing inserted: \(error.localizedDescription)"
+                noteCapture(Self.captureRecordNote, detail: error.localizedDescription)
                 return .refused("ledger")
             }
             guard self.bridge === bridge else { return .refused("bridge detached") }
             guard editorDocumentIDs.path(of: document) == edit.path else { // renamed or closed while the helper committed
                 bridge.abandonExpectedApplication("\(edit.path) was renamed or closed meanwhile")
-                captureNote = "Nothing was inserted: \(edit.path) was renamed or closed meanwhile. Turn conversion off and on again to recover the edit (File > Captures)."
+                captureNote = "Nothing was inserted: \(edit.path) was renamed or closed meanwhile. Choose File > Captures > Turn On Conversion to get the capture back."
                 return .refused("the document changed")
             }
             // Adopt the durable document: the prepared range when it matches, else the whole text.
@@ -711,10 +726,13 @@ extension ShellModel {
             }
             proposals.removeAll { $0.captureId == proposal.captureId }
             reviewing = proposals.first
-            captureNote = "Durable edit \(edit.editId) (revision \(applied.receipt.newRevision)); adopting at bytes \(edit.startByte)..<\(edit.endByte)…"
+            noteCapture("Inserting the capture…", detail: "\(edit.editId), revision \(applied.receipt.newRevision), bytes \(edit.startByte)..<\(edit.endByte)")
             return .inserted(byteOffset: edit.startByte)
         }
     }
+
+    /// The record of insertions (the edit ledger) refused or failed, so nothing went in.
+    static let captureRecordNote = "The capture was kept, but nothing inserted: FlashTeX could not record it. Choose File > Captures > Turn On Conversion, then insert it again."
 
     /// One sentence the user can act on for a refused `capture_prepare_insert`
     /// (the code alone — the owner's "destination_reselection_required" — told
@@ -722,21 +740,22 @@ extension ShellModel {
     /// caret" recovery as a button.
     static func insertionRefusalNote(captureId: String, failure: BridgeClient.Failure?, fallback: String, automatic: Bool) -> String {
         let detail = failure?.text ?? fallback
+        FlashTeXLog.write("capture: \(captureId) not inserted: \(detail)")
         switch failure?.code {
         case "destination_reselection_required", "revision_conflict":
             return automatic
-                ? "Cannot insert \(captureId): the bridge lost the caret it was bound to (\(detail)). Click Insert at caret again — it re-binds the capture where the caret is now."
-                : "Cannot insert \(captureId): the pinned insertion point it was bound to is gone (\(detail)). Put the caret where it should go and click Insert at caret, or pin again (⌘⌥P) and resend."
+                ? "Nothing was inserted: the caret moved meanwhile. Click Insert at Caret again."
+                : "Nothing was inserted: the pinned place is gone. Put the caret where the capture should go and click Insert at Caret."
         case "proposal_context_stale":
-            return "Cannot insert \(captureId): the document changed since it was converted against the pinned insertion point (\(detail)). Click Retry conversion, or Insert at caret to bind it to the caret instead."
+            return "Nothing was inserted: the document changed since the capture was converted. Click Retry Conversion, or Insert at Caret to put it where the caret is."
         case "unsupported_construct_requires_confirmation":
-            return "Cannot insert \(captureId) at this caret: \(detail) Move the caret (its own line for display math, outside any $…$) and click Insert at caret again, or convert the capture again there."
+            return "The capture can't go here: \(detail) Move the caret (its own line for display math, outside any $…$) and click Insert at Caret again."
         case "proposal_missing":
-            return "Cannot insert \(captureId): it has no proposal yet — click Convert first."
+            return "This capture has no LaTeX yet. Click Convert first."
         case "capture_rejected":
-            return "Cannot insert \(captureId): it was rejected; send a new capture."
+            return "This capture was rejected. Send it again to use it."
         default:
-            return "Cannot insert \(captureId): \(detail)"
+            return "The capture was not inserted: \(detail)"
         }
     }
 
@@ -749,6 +768,6 @@ extension ShellModel {
     func bridgeRejectAndWait(captureId: String) async -> Bool {
         guard let bridge, bridge.running else { return false }
         do { try await bridge.reject(captureId: captureId); return true }
-        catch { captureNote = "Reject failed: \((error as? BridgeClient.Failure)?.text ?? "\(error)")"; return false }
+        catch { noteCapture("The capture could not be rejected. Try again.", detail: (error as? BridgeClient.Failure)?.text ?? "\(error)"); return false }
     }
 }

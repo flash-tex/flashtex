@@ -255,7 +255,9 @@ struct EditorPane: View {
             // The bridge line is lifecycle telemetry: shown once a bridge is
             // attached or a capture exists, not as a permanent orange
             // "no bridge attached" strip under the editor (daniel-fable-ui-qa #5).
-            if model.bridgeStatus != "no bridge attached" || !model.bridgeCaptures.isEmpty || model.bridgeDestination != nil { BridgeBar() }
+            // The Captures inspector says the same things, so not beside it.
+            if !model.captureInboxVisible,
+               model.bridgeStatus != "no bridge attached" || !model.bridgeCaptures.isEmpty || model.bridgeDestination != nil { BridgeBar() }
         }
     }
 
@@ -274,18 +276,14 @@ private struct CaptureBar: View {
 
     var body: some View {
         HStack(spacing: DS.Space.m) {
-            Button("Pin insertion point") { model.pinAnchorAtCaret() }
+            Button("Pin Insertion Point") { model.pinAnchorAtCaret() }
                 .ideSecondary()
-                .help("Use the caret as the destination for capture proposals (⌘⌥P)")
-            if let a = model.anchor {
-                Text("anchor \(a.id) · \(a.path) byte \(a.byteOffset) @ rev \(a.revision)")
-                    .font(.caption).foregroundStyle(DS.Colors.textSecondary)
-            } else {
-                Text("no insertion point pinned").font(.caption).foregroundStyle(DS.Colors.textSecondary)
-            }
+                .help("Captures will go where the caret is now, until you pin another place (⌘⌥P)")
+            Text(model.anchor.map { CapturePanelText.place(path: $0.path, automatic: false) } ?? "Nothing pinned")
+                .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
             Spacer()
             if !model.proposals.isEmpty {
-                Button("Review \(model.proposals.count) proposal\(model.proposals.count == 1 ? "" : "s")") {
+                Button("Review \(model.proposals.count) Capture\(model.proposals.count == 1 ? "" : "s")…") {
                     model.reviewing = model.proposals.first
                 }
                 .ideDefault()
@@ -293,7 +291,7 @@ private struct CaptureBar: View {
         }
         .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.xs)
         .background(DS.Colors.surfaceSecondary)
-        .accessibleCaptureBar(anchor: model.anchor.map { "\($0.id) at \($0.path) byte \($0.byteOffset), revision \($0.revision)" }, proposals: model.proposals.count) // FlashTeXAccessibility
+        .accessibleCaptureBar(anchor: model.anchor?.path, proposals: model.proposals.count) // FlashTeXAccessibility
         .sheet(item: Binding(get: { model.reviewing.map { ReviewItem(proposal: $0) } },
                              set: { model.reviewing = $0?.proposal })) { item in
             ProposalReviewSheet(proposal: item.proposal)
@@ -301,28 +299,30 @@ private struct CaptureBar: View {
     }
 }
 
-/// Bridge lifecycle line: attached/error status, the pinned bridge
-/// destination, and the latest capture's state (plain text, never a prompt).
+/// Capture conversion line: whether it is on, a pin an edit removed, and the
+/// latest capture's progress. The helper's own status is in the log and, while
+/// conversion is off, the tooltip.
 private struct BridgeBar: View {
     @Environment(ShellModel.self) var model
 
     var body: some View {
         HStack(spacing: DS.Space.m) {
-            Text("bridge:").font(DS.Fonts.header)
-            Text(model.bridgeStatus).font(.caption)
+            let provider = model.bridge?.conversionEnabled == true ? model.bridge?.conversionProvider.displayName : nil
+            Text(CapturePanelText.conversion(attached: model.bridgeAttached, provider: provider)).font(DS.Fonts.secondary)
                 .foregroundStyle(model.bridgeAttached ? DS.Colors.textSecondary : DS.Colors.severityWarning).lineLimit(1)
-            if let d = model.bridgeDestination {
-                Text("· destination \(d.destinationId) bytes \(d.startByte)..<\(d.endByte) @ rev \(d.pinnedRevision)\(d.valid ? "" : " (invalid)")")
-                    .font(.caption).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
+                .help(model.bridgeAttached ? "" : model.bridgeStatus)
+            if model.bridgeDestination?.valid == false {
+                Text("An edit removed the pinned place. Pin it again (⌘⌥P).")
+                    .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityWarning).lineLimit(1)
             }
             Spacer()
             if let c = model.bridgeCaptures.last {
-                Text("\(c.captureId): \(c.state.rawValue) — \(c.note)").font(.caption).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
+                Text(CapturePanelText.progress(c.state)).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
                     .help(c.note)
             }
             if model.latestConvertibleCapture?.state == .received {
                 Button("Convert") { model.convertLatestCapture() }.ideSecondary()
-                    .help("capture_convert for the latest received capture (File > Captures > Convert Capture)")
+                    .help("Turn the latest capture into LaTeX (File > Captures > Convert Capture)")
             }
         }
         .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.xxs)
@@ -778,15 +778,14 @@ private struct ProposalReviewSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.m) {
-            Text("Review capture \(proposal.captureId)").font(.headline)
+            Text("Review Capture").font(.title2.bold())
             if model.isBridgeCapture(proposal.captureId) {
-                Text("Bridge capture: approval asks the bridge for a prepared edit, verifies revision, SHA-256 and removed text, then inserts once. The LaTeX must stay as proposed.")
-                    .font(.caption).foregroundStyle(DS.Colors.textSecondary)
+                Text("Check the LaTeX before it goes in. It can only be inserted as it is; edit it in the document afterwards.")
+                    .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let d = model.bridgeDestination {
-                    Text("Bridge destination \(d.destinationId): \(d.path) bytes \(d.startByte)..<\(d.endByte)").font(.caption).foregroundStyle(DS.Colors.textSecondary)
-                }
-                if let cr = proposal.contextRevision {
-                    Text("Context revision \(cr)\(cr == model.editorRevision ? "" : " (editor is at \(model.editorRevision))")").font(.caption).foregroundStyle(cr == model.editorRevision ? DS.Colors.textSecondary : DS.Colors.severityWarning)
+                    Text(CapturePanelText.place(path: d.path, automatic: model.captureDestinationIsAutomatic))
+                        .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                 }
                 // What Approve will put in the document: the journaled proposal
                 // inside the wrap the caret's context calls for right now.
@@ -801,23 +800,23 @@ private struct ProposalReviewSheet: View {
                             .accessibilityIdentifier("review.wrap")
                     }
                 }
-            }
-            if let a = model.anchor {
-                Text("Inserts at \(a.path) byte \(a.byteOffset) (anchor \(a.id))").font(.caption).foregroundStyle(DS.Colors.textSecondary)
+            } else if let a = model.anchor {
+                Text(CapturePanelText.place(path: a.path, automatic: false))
+                    .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
             } else {
-                Label("No insertion point pinned — approve will fail until you pin one.", systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(DS.Colors.severityWarning)
+                Label("Nothing is pinned. Close this, put the caret where the LaTeX should go and press ⌘⌥P.", systemImage: "exclamationmark.triangle")
+                    .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityWarning)
             }
             TextEditor(text: $latex)
                 .font(.system(.body, design: .monospaced))
                 .frame(minHeight: DS.Layout.sheetTextEditorMinHeight)
                 .border(.separator)
             if !proposal.ambiguities.isEmpty {
-                Text("Ambiguities").font(.subheadline.bold())
-                ForEach(proposal.ambiguities, id: \.self) { Text("• \($0)").font(.caption) }
+                Text("Check these").font(DS.Fonts.header)
+                ForEach(proposal.ambiguities, id: \.self) { Text("• \(CapturePanelText.doubt($0))").font(DS.Fonts.secondary).fixedSize(horizontal: false, vertical: true) }
             }
             if !proposal.requiredDependencies.isEmpty {
-                Text("Required packages: " + proposal.requiredDependencies.joined(separator: ", ")).font(.caption)
+                Text("Needs: " + proposal.requiredDependencies.joined(separator: ", ")).font(DS.Fonts.secondary)
             }
             if let failure {
                 Label(failure, systemImage: "exclamationmark.triangle.fill")
@@ -836,7 +835,7 @@ private struct ProposalReviewSheet: View {
                     .ideSecondary()
                     .accessibilityIdentifier("review.close")
                 Spacer()
-                Button("Approve and insert") {
+                Button("Insert") {
                     failure = nil
                     if model.isBridgeCapture(proposal.captureId) {
                         Task {

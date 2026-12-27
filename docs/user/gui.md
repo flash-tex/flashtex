@@ -859,9 +859,9 @@ is **capture conversion**: a drawing or photo sent from the iPad companion is
 converted to LaTeX/TikZ by the bridge helper and comes back as a *reviewed
 proposal* — **nothing is inserted unless you approve it**.
 
-- **Preferences (⌘,) › Capture conversion**: choose the provider (*None* —
-  captures are journaled but not converted — or *xAI*), paste the API key
-  and *Save to Keychain* (login Keychain item
+- **Settings (⌘,) › Images & Captures › Capture conversion**: choose the
+  provider (*None* — captures are kept but not converted — or *xAI*), paste
+  the API key and *Save* it (login Keychain item
   `tech.jay3332.flashtex.ai.<provider>`, never a file; *Remove* deletes it),
   and pick the model. Environment overrides for one launch:
   `FLASHTEX_CONVERSION_PROVIDER`, `FLASHTEX_CONVERSION_MODEL`,
