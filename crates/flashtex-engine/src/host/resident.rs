@@ -52,7 +52,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A page (or form) the writer produced, as the cache keeps it.
 struct Cached {
@@ -1062,6 +1062,9 @@ pub(crate) struct Engine {
     written: Written,
     /// The last `ATTEND` still to act on (`Engine::attend`).
     attention: Option<(Arc<Conn>, incr::Place, u64)>,
+    /// When the last keys' `COMPILE`s arrived, the newest last
+    /// (`GAPS` and one).
+    keys: Vec<Instant>,
 }
 
 type Written = HashMap<PathBuf, (crate::system::StatSig, Arc<Vec<u8>>)>;
@@ -1085,6 +1088,7 @@ impl Engine {
             saves: 0,
             written: HashMap::new(),
             attention: None,
+            keys: vec![],
         }
     }
 
@@ -1672,12 +1676,32 @@ impl Engine {
             provisional: false,
             waits_from: None,
         });
+        let mut gap = None;
+        if cause.is_none() && has_edits(&req) {
+            self.keys.push(t0);
+            self.keys.drain(..self.keys.len().saturating_sub(GAPS + 1));
+            let gaps = self.keys.windows(2).map(|k| k[1] - k[0]);
+            gap = gaps
+                .clone()
+                .last()
+                .filter(|last| *last < TYPING_GAP)
+                .and(gaps.min());
+        }
         let stop_at = req
             .int_field("viewport")
             .filter(|v| *v >= 0)
             .map(|v| v as usize + 1);
         let doc = self.doc.as_mut().unwrap();
         doc.viewport = stop_at.map(|s| s - 1);
+        doc.session.set_next_key(gap.map(|gap| {
+            // (a click elsewhere, `ATTEND`: the host is to prepare there)
+            let (c, n) = (conn.clone(), conn.attends.load(Ordering::SeqCst));
+            incr::NextKey {
+                soonest: t0 + gap,
+                latest: t0 + NEXT_KEY,
+                gone: Box::new(move || c.attends.load(Ordering::SeqCst) != n),
+            }
+        }));
         // (the last save of S₁, for this DONE: `Doc::s1_saved`)
         let s1_saved = doc.s1_saved.lock().unwrap().clone();
         // Preemption: a newer COMPILE from this client (typing) or its
@@ -1940,6 +1964,7 @@ impl Engine {
         doc.session.set_preempt(None);
         doc.session.set_cancel(None);
         doc.session.set_painted(None);
+        doc.session.set_next_key(None);
         doc.session.set_on_continue(None);
         doc.session.set_on_provisional(None);
         doc.session.set_progress(None);
@@ -3334,6 +3359,14 @@ fn give_back_free_memory() {
     }
 }
 
+/// Two keys less than this apart: the user is typing, and the next key is
+/// likely between the shortest of the last [`GAPS`] gaps and [`NEXT_KEY`]
+/// after the second (`Session::set_next_key`). Keys farther apart find the
+/// compile over.
+const TYPING_GAP: Duration = Duration::from_millis(200);
+const GAPS: usize = 4;
+const NEXT_KEY: Duration = Duration::from_millis(250);
+
 /// Whether a `COMPILE` changes the text.
 fn has_edits(req: &Json) -> bool {
     ["edits", "buffers"].iter().any(|k| {
@@ -3662,8 +3695,10 @@ thread_local! {
 /// same file with the same fields, as `apply_changes` takes it) is the
 /// host's copy, not read again (lane P4-PAGE-COST).
 fn move_spans(doc: &mut Doc, written: &Written) {
-    use crate::system::StatSig;
     let edited = EDITED.with(|e| std::mem::take(&mut *e.borrow_mut()));
+    // (a `stat` for each of a book's chapters only where the watches do not
+    // vouch for it: `fswatch`)
+    let _check = crate::fswatch::check();
     for (path, (old, sig, ends)) in doc.texts.iter_mut() {
         // (the engine moved the spans past this copy during the last
         // compile, to a text it read: `displaylist::catch_up`)
@@ -3672,7 +3707,7 @@ fn move_spans(doc: &mut Doc, written: &Written) {
             *sig = None;
             *ends = None;
         }
-        let now = StatSig::of(path);
+        let now = crate::fswatch::sig(path);
         if sig.is_some() && now == *sig {
             continue;
         }

@@ -1321,11 +1321,15 @@ impl<M: Metrics> Builder<'_, M> {
                         .diag(format!("pdf:obj without a name: `{}'", lossy(r)));
                     return;
                 };
-                match p.object() {
-                    Some(o) => {
-                        let o = self.fixup(o);
-                        self.define(name, Named::Obj(o));
-                    }
+                let o = match p.object() {
+                    Some(Obj::Dict(d)) => match p.stream_of(&d) {
+                        Some(data) => data.map(|data| Named::Stream(self.fixup_dict(d), data)),
+                        None => Some(Named::Obj(Obj::Dict(self.fixup_dict(d)))),
+                    },
+                    o => o.map(|o| Named::Obj(self.fixup(o))),
+                };
+                match o {
+                    Some(o) => self.define(name, o),
                     None => self
                         .doc
                         .diag(format!("pdf:obj @{} without an object", lossy(&name))),

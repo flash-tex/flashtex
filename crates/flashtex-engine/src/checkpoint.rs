@@ -376,9 +376,42 @@ pub fn take_restore_steps() -> [u64; 5] {
     RESTORE_STEPS.with(|c| c.replace([0; 5]))
 }
 
+/// Wakes `wait_for_hint`; the lock holds nothing.
+static HINTED: (std::sync::Mutex<()>, std::sync::Condvar) =
+    (std::sync::Mutex::new(()), std::sync::Condvar::new());
+
 /// Newer work may be waiting for the engine (the host's server thread).
 pub fn hint_preempt() {
     PREEMPT_HINT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // (taken, so that a waiter that has just asked is waiting by now)
+    drop(HINTED.0.lock().unwrap_or_else(|e| e.into_inner()));
+    HINTED.1.notify_all();
+}
+
+/// Wait until `until`, until newer work waits (`stop`) or until there is
+/// nothing to wait for any more (`over`), both asked at the start and after
+/// each `hint_preempt`. Whether newer work waits.
+pub fn wait_for_hint(
+    until: std::time::Instant,
+    over: &dyn Fn() -> bool,
+    stop: &mut dyn FnMut() -> bool,
+) -> bool {
+    let _busy = crate::busy::enter(crate::busy::Part::Idle);
+    let mut held = HINTED.0.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if stop() {
+            return true;
+        }
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() || over() {
+            return false;
+        }
+        held = HINTED
+            .1
+            .wait_timeout(held, left)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
 }
 
 /// `hash_base` (tex.web §222): `active_base + 256 + 256 + 1`, the same in
@@ -2138,16 +2171,16 @@ impl Globals {
             opens_tail.1.get(a.min(b)..b).unwrap_or(&[])
         };
         let opens_delta = now.opens as i64 - at_id.opens as i64;
-        let remap = |r: &ExtRecord| -> ExtRecord {
-            let mut r = r.clone();
+        let remap = |mut r: ExtRecord| -> ExtRecord {
             let reopened = old_opens_after(r.opens);
             for f in r.files.iter_mut() {
                 match &mut f.stream {
                     // A file the old run opened again after `id` holds only
                     // its bytes (put back whole below): nothing moves.
-                    Stream::Out { path, len, at } if !reopened.contains(&system::out_key(path)) => {
-                        if let Some((_, l, d)) =
-                            out_delta.iter().find(|x| x.0 == system::out_key(path))
+                    Stream::Out { path, len, at } => {
+                        let k = system::out_key_of(path);
+                        let moved = out_delta.iter().find(|x| x.0 == k);
+                        if let Some((_, l, d)) = moved.filter(|_| !reopened.iter().any(|x| *x == k))
                         {
                             *len = shift_out_pos(*len, *l, *d);
                             *at = shift_out_pos(*at, *l, *d);
@@ -2268,7 +2301,7 @@ impl Globals {
             layer.records.push((id, at_id));
             for (i, r) in records {
                 if keep.contains(&i) && i != id {
-                    layer.records.push((i, remap(&r)));
+                    layer.records.push((i, remap(r)));
                 }
             }
         }
@@ -2391,7 +2424,7 @@ impl Globals {
         crate::marks::truncate(now.marks);
         let mskip = at_id.marks.saturating_sub(marks_tail.0);
         crate::marks::append(marks_tail.1.get(mskip..).unwrap_or(&[]));
-        let mut live = remap(&live);
+        let mut live = remap(live);
         live.terminal_len = system::terminal_len();
         let r = self.restore_ext(&live);
         // `rs_seen` is the old run's; the read-set is the spliced one

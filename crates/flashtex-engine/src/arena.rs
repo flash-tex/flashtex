@@ -718,7 +718,26 @@ fn rewound_until(
         // a convergence test meets 1.1 M deltas, 700,000 of wanted chunks,
         // 35,000 of them with a word to write.)
         need.clear();
-        for (j, d) in log.deltas.iter().enumerate() {
+        // (a few chunks are looked up in the log, whose deltas are sorted by
+        // chunk, not found by going through it: `rewrite_span` rewinds one or
+        // two chunks at a time, and a counter shifted by one is some 500 of
+        // its calls, 2,800 M instructions on Infinite Descent's page 131)
+        if cs.len() <= FEW_CHUNKS {
+            for (i, &c) in cs.iter().enumerate() {
+                let j = log.deltas.partition_point(|d| d.c < c);
+                let wanted =
+                    |d: &Delta| d.c == c && d.mask[0] & !done[i][0] | d.mask[1] & !done[i][1] != 0;
+                if log.deltas.get(j).is_some_and(wanted) {
+                    need.push((j as u32, i as u32));
+                }
+            }
+        }
+        let all = if cs.len() <= FEW_CHUNKS {
+            &[][..]
+        } else {
+            &log.deltas[..]
+        };
+        for (j, d) in all.iter().enumerate() {
             let s = slot[d.c as usize] as usize;
             if s != 0 {
                 let dn = &done[s - 1];
@@ -741,6 +760,9 @@ fn rewound_until(
     }
     Some(buf)
 }
+
+/// Up to so many chunks `rewound_until` looks each up in every log.
+const FEW_CHUNKS: usize = 16;
 
 /// Logs between two questions to `rewound_until`'s `stop` (about 0.3 ms).
 const STOP_LOGS: usize = 64;

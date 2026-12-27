@@ -3364,6 +3364,7 @@ impl Globals {
         let mut fc: i32 = 0; // §416
         let mut in_place: bool = false; // §416
         let mut wn: bool = false; // §416
+        let mut as_: i32 = 0; // §416
         #[allow(unused_mut)]
         let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
@@ -3615,6 +3616,13 @@ impl Globals {
                                                             __av_mem[crate::ix::U((p) as usize)].set_hh_rh(q);
                                                             { let __v292 = self.cur_tok; __av_mem[crate::ix::U((q) as usize)].set_hh_lh(__v292); }
                                                             p = q;
+                                                        }
+                                                        if (self.cur_input.state_field == token_list) {
+                                                            {
+                                                                as_ = self.align_state;
+                                                                p = self.flashtex_arg_run(p, unbalance);
+                                                                unbalance = ((unbalance).wrapping_add(self.align_state)).wrapping_sub(as_);
+                                                            }
                                                         }
                                                         in_place = false;
                                                         if (self.cur_input.state_field == token_list) {
