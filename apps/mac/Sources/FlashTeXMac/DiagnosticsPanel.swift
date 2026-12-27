@@ -378,7 +378,7 @@ extension ShellModel {
 
     /// Goes to the error `compileSummary` names (the blank preview's button).
     func goToMainError() {
-        guard let i = problems.mainError, let g = problems.groups.first(where: { $0.occurrences.contains(i) }),
+        guard let i = problems.mainError ?? problems.firstRecovered, let g = problems.groups.first(where: { $0.occurrences.contains(i) }),
               let k = g.occurrences.firstIndex(of: i) else { return }
         goToOccurrence(k, of: g, panel: problemsPanel)
     }
