@@ -451,10 +451,10 @@ final class TypingBenchDriver {
         }
     }
 
-    /// Finds the editor text view in the main window (labelled "LaTeX source").
+    /// Finds the editor text view in the main window.
     static func findTextView(in views: [NSView]) -> NSTextView? {
         for v in views {
-            if let tv = v as? NSTextView, tv.accessibilityLabel() == "LaTeX source" { return tv }
+            if let tv = v as? NSTextView, tv.identifier == SourceEditorView.editorIdentifier { return tv }
             if let found = findTextView(in: v.subviews) { return found }
         }
         return nil

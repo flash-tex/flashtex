@@ -317,7 +317,7 @@ final class EngineV3CaretMarkTests: XCTestCase {
         hosting.frame = NSRect(x: 300, y: 0, width: 600, height: 800)
         let tv = NSTextView(usingTextLayoutManager: false) // TextKit 1, as the editor
         tv.frame = NSRect(x: 0, y: 0, width: 300, height: 800)
-        tv.setAccessibilityLabel("LaTeX source")
+        tv.identifier = SourceEditorView.editorIdentifier
         tv.string = Self.doc
         container.addSubview(tv)
         container.addSubview(hosting)
@@ -351,7 +351,7 @@ final class EngineV3CaretMarkTests: XCTestCase {
         XCTAssertEqual(after.band, before.band)
     }
 
-    /// A pane beside an editor (`NSTextView`, TextKit 1, "LaTeX source") in
+    /// A pane beside an editor (`NSTextView`, TextKit 1, named as the app's) in
     /// one window, as in the app, showing `model`'s active text after its
     /// first compile. The editor is not bound to the model: a test gives the
     /// model the editor's text (`updateActiveText`) and the editor the
@@ -367,7 +367,7 @@ final class EngineV3CaretMarkTests: XCTestCase {
         hosting.frame = NSRect(x: 300, y: 0, width: 600, height: 800)
         let tv = NSTextView(usingTextLayoutManager: false)
         tv.frame = NSRect(x: 0, y: 0, width: 300, height: 800)
-        tv.setAccessibilityLabel("LaTeX source")
+        tv.identifier = SourceEditorView.editorIdentifier
         tv.string = model.activeText
         container.addSubview(tv)
         container.addSubview(hosting)
