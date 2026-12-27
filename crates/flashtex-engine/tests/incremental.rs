@@ -148,11 +148,24 @@ impl Host {
     }
 
     fn cmd(&mut self, c: &str) -> String {
+        let line = self.answer(c);
+        assert!(!line.contains("\"error\""), "{c}: {line}");
+        line
+    }
+
+    /// The host's answer to `c`, an error too. What a document's `\write18`
+    /// prints is on the same output and is no answer: bibtex's "I couldn't
+    /// open file name" was taken for one, and on a loaded machine the PDF
+    /// was compared while the compile still wrote it.
+    fn answer(&mut self, c: &str) -> String {
         writeln!(self.stdin, "{c}").unwrap();
         self.stdin.flush().unwrap();
         let mut line = String::new();
-        self.stdout.read_line(&mut line).unwrap();
-        assert!(!line.contains("\"error\""), "{c}: {line}");
+        while !line.starts_with('{') {
+            line.clear();
+            let n = self.stdout.read_line(&mut line).unwrap();
+            assert!(n > 0, "{c}: the host is gone");
+        }
         line
     }
 }
@@ -260,6 +273,64 @@ fn compile_and_check(
     let report = h.cmd("compile");
     check_against(e, dir, &reference, &report, what);
     report
+}
+
+/// Pages a compile typeset, those it went on live to the end with too.
+fn typeset_pages(report: &str) -> usize {
+    ["rerun_pages", "tail_pages"]
+        .iter()
+        .map(|k| field(report, k).parse::<usize>().unwrap())
+        .sum()
+}
+
+/// The app's layout: the project in `root`/src, the output directory beside
+/// it, `root`/out, named by its absolute path.
+fn out_flag(root: &Path) -> String {
+    format!("-output-directory={}", root.join("out").display())
+}
+
+/// Compile in the app's layout (`out_flag`) and compare the outputs with
+/// scratch runs on a copy.
+fn beside_and_check(e: &Env, h: &mut Host, root: &Path, what: &str) -> String {
+    // (a directory whose name is as long: the log breaks its lines at 79)
+    let name = root.file_name().unwrap().to_str().unwrap();
+    let other: String = format!("ref-{name}").chars().take(name.len()).collect();
+    assert_ne!(name, other);
+    let scratch = root.with_file_name(&other);
+    copy_dir(root, &scratch);
+    let r = h.cmd("compile");
+    let mut seen = vec![];
+    for _ in 0..5 {
+        seen.push(dir_state(&scratch.join("out")));
+        let mut c = Command::new(e.fmt.join("pdftex"));
+        c.arg(out_flag(&scratch))
+            .args(ARGS)
+            .current_dir(scratch.join("src"));
+        engine_env(&mut c, e);
+        c.env("FLASHTEX_PREVIEW", "1");
+        c.stdin(Stdio::null()).stdout(Stdio::null());
+        c.status().unwrap();
+        if seen.contains(&dir_state(&scratch.join("out"))) {
+            break;
+        }
+    }
+    for ext in ["pdf", "aux", "log"] {
+        let read = |dir: &Path| {
+            let b = std::fs::read(dir.join(format!("out/doc.{ext}"))).unwrap();
+            if ext == "log" {
+                // (the directory's name may be broken over two lines)
+                let t = String::from_utf8(strict_log(&b)).unwrap().replace('\n', "");
+                t.replace(&other, name).into_bytes()
+            } else {
+                b
+            }
+        };
+        assert!(
+            read(root) == read(&scratch),
+            "{what}: doc.{ext} differs from a scratch run\n{r}"
+        );
+    }
+    r
 }
 
 /// Run the reference chain in `reference` (a copy of the directory the
@@ -1608,13 +1679,15 @@ fn a_command_reading_a_file_a_later_page_writes_runs_again() {
         std::fs::write(dir.join("refs.bib"), bib).unwrap();
         let mut h = Host::start(&e, &dir);
         for _ in 0..3 {
-            compile_and_check(
+            let r = compile_and_check(
                 &e,
                 &mut h,
                 &dir,
                 &[("doc.tex", &doc(cmd, input, write, &entry("a"), "lorem"))],
                 &format!("{cmd}: settle"),
             );
+            // (not a line the command printed: `Host::answer`)
+            assert!(r.contains("\"mode\":"), "{cmd}: {r}");
         }
         let log = std::fs::read_to_string(dir.join("doc.log")).unwrap_or_default();
         assert!(
@@ -6531,10 +6604,7 @@ fn preamble_patch_title_keystrokes_equal_scratch_runs() {
     // S₀ holds the old title: not persisted
     let s0 = dir.with_extension("s0");
     let _ = std::fs::remove_file(&s0);
-    writeln!(h.stdin, "save {}", s0.display()).unwrap();
-    h.stdin.flush().unwrap();
-    let mut saved = String::new();
-    h.stdout.read_line(&mut saved).unwrap();
+    let saved = h.answer(&format!("save {}", s0.display()));
     if saved.contains("\"saved\"") {
         let dir2 = e.dir.join("prepatch-title-open");
         let _ = std::fs::remove_dir_all(&dir2);
@@ -8591,10 +8661,7 @@ fn a_stored_s0_with_images_reopens() {
     // An image changed after the save: a new host does not open S₀.
     test_image(&dir, "png-rgb8.png", "img-b.png");
     let mut h = Host::start(&e, &dir);
-    writeln!(h.stdin, "open {}", s0.display()).unwrap();
-    h.stdin.flush().unwrap();
-    let mut line = String::new();
-    h.stdout.read_line(&mut line).unwrap();
+    let line = h.answer(&format!("open {}", s0.display()));
     assert!(
         line.contains("\"error\"") && line.contains("img-b.png"),
         "S0 opened with a changed image: {line}"
@@ -8726,10 +8793,7 @@ fn the_recorder_leaves_the_journal_keys_alone() {
         copy_dir(&dir, &reference);
         let before = fls_files(&dir);
         // (not `cmd`: an error is an answer here)
-        writeln!(h.stdin, "open {}", s0.display()).unwrap();
-        h.stdin.flush().unwrap();
-        let mut r = String::new();
-        h.stdout.read_line(&mut r).unwrap();
+        let r = h.answer(&format!("open {}", s0.display()));
         if recorder {
             assert!(
                 r.contains("\"error\"") && r.contains("-recorder"),
@@ -8786,10 +8850,7 @@ fn a_stored_beamer_s0_reopens() {
 /// `needle`.
 fn rv_refused(e: &Env, dir: &Path, s0: &Path, needle: &str, what: &str) -> Host {
     let mut h = Host::start(e, dir);
-    writeln!(h.stdin, "open {}", s0.display()).unwrap();
-    h.stdin.flush().unwrap();
-    let mut line = String::new();
-    h.stdout.read_line(&mut line).unwrap();
+    let line = h.answer(&format!("open {}", s0.display()));
     assert!(
         line.contains("\"error\"") && line.contains(needle),
         "{what}: S0 opened: {line}"
@@ -9589,6 +9650,85 @@ fn a_destination_shipped_under_a_matrix_after_a_box_memo_replay() {
     assert!(!field(&r, "cold_reason").contains("unset words"), "{r}");
 }
 
+/// `\setbox n=\copy n` keeps its list in an edit's pages
+/// (changes/boxself.ch): the freed copy pdfTeX makes there is not made, so a
+/// destination made after it has other unset words. A document whose
+/// `\pdfsetmatrix` never holds a destination is not redone; one that gets
+/// its first with an edit is, once; one opened with them never keeps a
+/// list, and is not redone. Every compile equals scratch runs.
+#[test]
+fn a_destination_shipped_under_a_matrix_after_a_box_kept_by_its_copy() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |word: &str, dests: bool| {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\usepackage{hyperref}\n\\newcount\\k\n\\begin{document}\n",
+        );
+        for i in 0..30 {
+            s.push_str(&para(i, if i == 10 { word } else { "alpha" }));
+            if i >= 10 {
+                s.push_str(
+                    "\\setbox1\\vbox{\\hbox{\\vrule width 7pt height 3pt}\\kern1pt\\hbox{abc}}%\n\
+                     \\setbox1=\\copy1 \\ht1=5pt {\\setbox1=\\copy1 \\setbox1=\\copy1 \\dp1=1pt \\copy1 }\\setbox1=\\copy1 \\wd1=9pt \\box1\n\
+                     \\global\\advance\\k by 1 \\noindent\\pdfsave\\pdfsetmatrix{-1 0 0 -1}\\hbox to0pt{",
+                );
+                if dests {
+                    s.push_str("\\pdfdest name{d\\the\\k} ");
+                }
+                s.push_str("xyz\\hss}\\pdfrestore\\par\n");
+            }
+        }
+        s + "\\end{document}\n"
+    };
+    for opened_with in [false, true] {
+        let dir = e.dir.join(format!("boxself-dest-matrix-{opened_with}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // (no macro named: only the kept lists change the memory)
+        let mut h = Host::start_env(
+            &e,
+            &dir,
+            &[
+                ("FLASHTEX_BOXMEMO_NAMES", "none"),
+                ("FLASHTEX_BOXMEMO_SPANS", ""),
+            ],
+        );
+        for k in 0..4 {
+            let r = compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc("alpha", opened_with))],
+                "settle",
+            );
+            if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+                break;
+            }
+        }
+        for (word, dests, redone) in [
+            ("gamma", opened_with, false),
+            ("alpha", opened_with, false),
+            ("gamma", true, !opened_with),
+            ("alpha", true, false),
+        ] {
+            let r = compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc(word, dests))],
+                "an edit",
+            );
+            assert_eq!(
+                field(&r, "cold_reason").contains("unset words"),
+                redone,
+                "{opened_with} {word} {dests}: {r}"
+            );
+        }
+    }
+}
+
 /// Review of #1724: a whole read between `\document`'s start and S₀'s
 /// anchor is left out of S₀'s key (`host::whole_after_arm`: `\document`'s
 /// `\IfFileExists{\jobname.aux}` takes the `.aux`'s size). One that keeps
@@ -10308,10 +10448,7 @@ fn finish_with_no_run_paused_is_refused() {
         + &(0..10).map(|i| para(i, "beta")).collect::<String>()
         + "\\end{document}\n";
     let (dir, mut h) = settled(&e, "gaps-finish", &[("doc.tex", &doc)]);
-    writeln!(h.stdin, "finish").unwrap();
-    h.stdin.flush().unwrap();
-    let mut line = String::new();
-    h.stdout.read_line(&mut line).unwrap();
+    let line = h.answer("finish");
     assert!(line.contains("no run is paused"), "{line}");
     let r = compile_and_check(&e, &mut h, &dir, &[], "after the refusal");
     assert!(r.contains("\"mode\":\"unchanged\""), "{r}");
@@ -10511,10 +10648,7 @@ fn open_changed_s0(e: &Env, dir: &Path, s0: &Path, needle: &str, what: &str) {
     let mut h = Host::start(e, dir);
     let reference = dir.with_extension("ref");
     copy_dir(dir, &reference);
-    writeln!(h.stdin, "open {}", s0.display()).unwrap();
-    h.stdin.flush().unwrap();
-    let mut line = String::new();
-    h.stdout.read_line(&mut line).unwrap();
+    let line = h.answer(&format!("open {}", s0.display()));
     if line.contains("\"error\"") {
         assert!(
             line.contains(needle),
@@ -12834,6 +12968,74 @@ fn a_run_converges_again_after_a_barrier() {
     }
 }
 
+/// RECONVERGE: a follow-up pass converges again after a barrier when the
+/// output directory is an absolute path outside the project, as the app's
+/// is. The edit on page 30 changes the `.toc`, which decides whether page 2
+/// or page 3 places two destinations: the second pass starts at page 1,
+/// renumbers them, and page 20 links to one by its number (the barrier). The
+/// `.toc`'s old content was kept for files in the project only, so its change
+/// had no known place, and the pass typeset the document to its end.
+#[test]
+fn a_follow_up_pass_converges_again_beside_the_project() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |edit: bool| {
+        let mut s = String::from(
+            "\\pdfobjcompresslevel=0\n\\documentclass{article}\n\\pdftrailerid{}\n\
+             \\begin{document}\n\\gdef\\where{2}\\tableofcontents\n",
+        );
+        for p in 1..=40 {
+            if p == 2 || p == 3 {
+                s.push_str(&format!(
+                    "\\ifnum\\where={p} \\pdfdest num 7 xyz\\pdfdest num 9 xyz\\fi\n"
+                ));
+            }
+            if p == 4 {
+                s.push_str("\\gdef\\where{0}\\pdfdest num 8 xyz\n");
+            }
+            s.push_str(&para(p, "lorem"));
+            if p == 20 {
+                s.push_str("A \\pdfstartlink goto num 7 link\\pdfendlink.\n\n");
+            }
+            if p == 30 {
+                let on = if edit { 3 } else { 2 };
+                s.push_str(&format!(
+                    "\\addtocontents{{toc}}{{\\protect\\gdef\\protect\\where{{{on}}}}}\n"
+                ));
+            }
+            s.push_str("\\newpage\n");
+        }
+        s + "\\end{document}\n"
+    };
+    let root = e.dir.join("again-beside");
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("src");
+    for d in [&dir, &root.join("out")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let mut h = Host::start_engine(&e, &dir, &[], &[&out_flag(&root)], UNTIMED, Stdio::null());
+    for (edit, what) in [
+        (false, "settle"),
+        (false, "settle again"),
+        (true, "the edit"),
+        (false, "moved back"),
+        (true, "the edit again"),
+    ] {
+        std::fs::write(dir.join("doc.tex"), doc(edit)).unwrap();
+        let r = beside_and_check(&e, &mut h, &root, what);
+        if what.starts_with("settle") {
+            continue;
+        }
+        let n = typeset_pages(&r);
+        assert!(
+            r.contains("\"reconverged\":[[19,21]]") && n < 20,
+            "{what}: {n} pages typeset: {r}"
+        );
+    }
+}
+
 /// RECONVERGE: a run after a barrier that newer work stops holds the edit's
 /// pages from before the barrier. Whatever comes next (the edit undone,
 /// changed again before or after the barrier, nothing more), and when that
@@ -13034,10 +13236,7 @@ fn a_stopped_run_after_a_barrier_moves_the_definitions_once() {
     };
     let def_line = |h: &mut Host| -> Option<i64> {
         // (not `cmd`: the diagnostics hold `"error"`)
-        writeln!(h.stdin, "diagnostics").unwrap();
-        h.stdin.flush().unwrap();
-        let mut d = String::new();
-        h.stdout.read_line(&mut d).unwrap();
+        let d = h.answer("diagnostics");
         let at = d.find("bodydef")?;
         let rest = &d[at..];
         let def = rest.find("\"def\":")?;

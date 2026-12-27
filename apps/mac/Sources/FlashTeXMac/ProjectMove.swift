@@ -359,11 +359,14 @@ extension ProjectDocuments {
         }
 
         /// The end of the sheets' "Moves the file to …".
-        var sentence: String {
+        @MainActor var sentence: String {
             guard !isEmpty else { return "; no other file refers to it." }
             var parts: [String] = []
             if !open.isEmpty { parts.append("\(open.joined(separator: ", ")) (open; ⌘Z undoes the edit there)") }
-            if !closed.isEmpty { parts.append("\(closed.joined(separator: ", ")) (not open; changed on disk, with the earlier text kept in Version History)") }
+            if !closed.isEmpty {
+                let earlier = VersionHistoryRecorder.shared.enabled ? "with the earlier text kept in Version History" : "which ⌘Z does not undo"
+                parts.append("\(closed.joined(separator: ", ")) (not open; changed on disk, \(earlier))")
+            }
             return " and updates the references to it in " + parts.joined(separator: " and ") + "."
         }
     }
