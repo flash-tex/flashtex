@@ -4726,7 +4726,7 @@ fn a_font_stretched_elsewhere_does_not_miss() {
 
 #[test]
 fn a_table_whose_cells_assign_a_million_times_is_replayed() {
-    // (§32) each cell's group takes its assignments back; what they leave
+    // (§31) each cell's group takes its assignments back; what they leave
     // is a counter, a macro and a macro let to another. The whole log is
     // past the bound, and was given up. (The names the cells make, the list
     // two macros share and the glue of the font are what a log shortened on

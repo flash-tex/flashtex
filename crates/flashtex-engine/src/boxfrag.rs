@@ -604,7 +604,7 @@ impl Ser<'_> {
             t if t == k::kern_node || t == k::math_node || t == k::penalty_node => {
                 Ok(self.big(p, k::medium_node_size, true, vec![]))
             }
-            // (character protrusion's kern at a line's end, §32: the
+            // (character protrusion's kern at a line's end, §31: the
             // character it is for, a list of one)
             t if t == k::margin_kern_node => {
                 let c = self.sub(self.hh(p + 2).lh())?;

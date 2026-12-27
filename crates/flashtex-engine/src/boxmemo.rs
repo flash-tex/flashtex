@@ -231,7 +231,7 @@ pub const DEFAULT_NAMES: &[&str] = &[
 ];
 
 /// The environments offered as spans (§19) when `FLASHTEX_BOXMEMO_SPANS`
-/// is unset: TikZ's pictures and tikz-cd's diagrams. A picture that is not
+/// is unset: TikZ's pictures, tikz-cd's diagrams and tables of them (§31). One that is not
 /// replayed is recorded less and less (`bm_span_fruitful`, §19.15), which
 /// bounds what an edit inside one costs (§19.16).
 /// `*` is every other environment that is a block (§24): between two
@@ -1481,7 +1481,7 @@ struct SpanEntry {
     said: Option<Box<Said>>,
 }
 
-/// What a span printed on the terminal and in the log (§33): the reports of
+/// What a span printed on the terminal and in the log (§32): the reports of
 /// a table's overfull and underfull boxes, a package's messages. A replay
 /// writes the same bytes, so it must begin as the recording did: with the
 /// same `selector` and `history`, and at the same place of the output's
@@ -1785,7 +1785,7 @@ impl Rec {
     }
 
     /// Put each group that ended in the place of its effect, as the end of
-    /// the recording does ([`compress_groups_with`]; BOX-MEMO.md §32). A
+    /// the recording does ([`compress_groups_with`]; BOX-MEMO.md §31). A
     /// table of plots assigns some 10^6 times in its cells' groups, and a
     /// few thousand assignments outlive them.
     #[cold]
@@ -2809,7 +2809,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         }
         /// `o`, at `i` in the group ops[b] begins, by a value that is not
         /// the group's own; `None` when it has none. (With `sparse`, one
-        /// from the state is then what the group's entry state gives, §32.)
+        /// from the state is then what the group's entry state gives, §31.)
         fn resolve(&self, o: &Op, b: usize, i: usize, cur: &Now) -> Option<Op> {
             let Op::Def { p, kind, v, t } = o else {
                 return Some(o.clone());
@@ -10337,7 +10337,7 @@ impl Globals {
         }
     }
 
-    /// What the recording printed between `start` and `end` (§33); `None`
+    /// What the recording printed between `start` and `end` (§32); `None`
     /// where a replay could not say it again: something other than the
     /// terminal or the log was written, there is no captured terminal to
     /// take it from, `selector` changed, an error was reported, or a note
@@ -11461,7 +11461,7 @@ mod tests {
 
     #[test]
     fn a_shortened_log_does_what_the_whole_one_does() {
-        // (§11.2, §19.5, §32)
+        // (§11.2, §19.5, §31)
         let (mut folded, mut kept) = (0, 0);
         for seed in 0..40_000 {
             let ops = random_log(seed);
@@ -11969,7 +11969,7 @@ mod tests {
         );
         assert_eq!(compress_groups_with(&ops, false), ops);
         // a `\let` from one the inner group assigned only locally: it holds
-        // what it held (§32)
+        // what it held (§31)
         let ops2 = vec![
             Op::Begin(1),
             Op::Begin(1),

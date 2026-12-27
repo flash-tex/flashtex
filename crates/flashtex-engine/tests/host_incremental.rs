@@ -14197,7 +14197,7 @@ fn a_box_a_picture_leaves_in_a_register_keeps_its_lines() {
 
 /// A table whose boxes TeX reports in the log (`Underfull \\hbox`), with
 /// character protrusion's kerns in its cells, is put back with its
-/// reports: the log and the warnings are a run from scratch's (§32, §33).
+/// reports: the log and the warnings are a run from scratch's (§31, §32).
 #[test]
 fn a_table_put_back_prints_its_box_reports_again() {
     if find_texlive_bin().is_none() {
