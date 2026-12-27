@@ -226,11 +226,13 @@ final class CommandTableTests: XCTestCase {
             XCTAssertFalse(e.shortcuts.isEmpty, e.title)
             XCTAssertFalse(e.menu.isEmpty, e.title)
             XCTAssertGreaterThan(e.description.count, 20, e.title)
-            XCTAssertTrue(e.helpLine.hasPrefix(e.title + " — "), e.helpLine)
+            XCTAssertTrue(e.helpLine.hasPrefix(e.name + " — "), e.helpLine)
         }
         XCTAssertEqual(AccessibilityCommand.helpLines.count, AccessibilityCommand.allCases.count)
         XCTAssertEqual(AccessibilityCommand.nextDiagnostic.entry.helpLine,
-                       "Next problem — ⌘' (Navigate): Goes to the next problem of the project in the Problems panel's order (wrapping), selects its row and says which of how many it is; problems without a place in the source are passed over. Requires a compile result.")
+                       "Next Problem — ⌘' (Navigate): Goes to the next problem of the project in the Problems panel's order (wrapping), selects its row and says which of how many it is; problems without a place in the source are passed over. Requires a compile result.")
+        XCTAssertEqual(AccessibilityCommand.boldSelection.entry.name, "Bold", "the menu item's name")
+        XCTAssertEqual(AccessibilityCommand.toggleComment.entry.name, "Toggle Comment", "no menu item: its title")
         XCTAssertEqual(AccessibilityCommand.completion.entry.shortcuts, ["Esc", "⌃Space"])
         XCTAssertEqual(AccessibilityCommand.helpLines, AccessibilityCommand.helpLines, "deterministic")
     }
@@ -326,7 +328,7 @@ final class CommandTableTests: XCTestCase {
 
     func testHelpViewCoversEveryCommandAndMenu() {
         let menus = AccessibilityHelpView.menus
-        XCTAssertEqual(menus.map(\.menu), ["FlashTeX", "File", "File / toolbar", "Edit", "View", "Editor", "Navigate", "Preview", "Help"])
+        XCTAssertEqual(menus.map(\.menu), ["FlashTeX", "File", "Edit", "View", "Editor", "Navigate", "Preview", "Help"])
         XCTAssertEqual(menus.flatMap(\.entries).count, AccessibilityCommand.allCases.count)
         XCTAssertEqual(AccessibilityHelpView.windowID, "a11y-help")
         XCTAssertEqual(AccessibilityHelpView.menuItem, "FlashTeX Accessibility Help")

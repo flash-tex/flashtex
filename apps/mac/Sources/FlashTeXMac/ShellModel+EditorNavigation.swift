@@ -49,10 +49,10 @@ struct SymbolPickerEntry: Identifiable, Equatable {
     var id: String { path + "#" + item.id }
 
     /// Its row in the picker, drawn as the command palette's are.
-    var resultRow: PaletteResultsView.Row {
+    func resultRow(inFront activePath: String) -> PaletteResultsView.Row {
         .init(id: id, icon: OutlineItemStyle.icon(item), iconColor: OutlineItemStyle.nsColor(item),
               title: item.title.isEmpty ? "(untitled)" : item.title,
-              context: "\(item.kind == .section ? "\\" + item.command : item.kind.rawValue) · \(path):\(item.line)",
+              context: "\(item.kind == .section ? "\\" + item.command : item.kind.rawValue) · \(PaletteResultsView.Row.place(path, line: item.line, inFront: activePath))",
               accessibilityLabel: "\(item.command) \(item.title), line \(item.line) in \(path)")
     }
 }
@@ -738,7 +738,7 @@ struct SymbolPickerSheet: View {
             } else if rows.isEmpty {
                 ContentUnavailableView.search(text: query).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                PaletteResultsView(rows: rows.map(\.resultRow), selectedID: selected,
+                PaletteResultsView(rows: rows.map { $0.resultRow(inFront: model.activePath) }, selectedID: selected,
                                    onRun: { id in if let e = rows.first(where: { $0.id == id }) { model.goToSymbol(e) } },
                                    onSelect: { selected = $0 },
                                    label: "Headings, environments and labels",

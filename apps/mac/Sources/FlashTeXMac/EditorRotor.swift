@@ -196,7 +196,7 @@ enum EditorCaretDiagnostics {
             .sorted { $0.nsRange.location < $1.nsRange.location }
     }
 
-    /// "Error", "Warning", or "Not implemented" for a FlashTeX gap — the
+    /// "Error", "Warning", or "Not supported" for a FlashTeX gap — the
     /// panel's rule (`code`, then the message), the same one the painter
     /// uses to pick the grey underline.
     static func spokenSeverity(_ mark: EditorDiagnostics.Mark) -> String {

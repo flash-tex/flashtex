@@ -30,8 +30,8 @@ struct ProblemsPanel: View {
                 if errors > 0 { ProblemCount(kind: .errors, count: errors) }
                 if warnings > 0 { ProblemCount(kind: .warnings, count: warnings) }
                 if gaps > 0 {
-                    ProblemCount(kind: .gaps, count: gaps, word: "not implemented")
-                        .help("Commands, packages or environments FlashTeX does not support yet. They are not mistakes in your document.")
+                    ProblemCount(kind: .gaps, count: gaps, word: "not supported")
+                        .help("Something the document uses is not supported. The message says what.")
                 }
                 if summary.state == .failed, let line = summary.line {
                     Text(line).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary).lineLimit(1)
@@ -130,7 +130,7 @@ struct ProblemCount: View {
         switch kind {
         case .errors: "\(count) error\(count == 1 ? "" : "s")"
         case .warnings: "\(count) warning\(count == 1 ? "" : "s")"
-        case .gaps: "\(count) not implemented"
+        case .gaps: "\(count) not supported"
         }
     }
 

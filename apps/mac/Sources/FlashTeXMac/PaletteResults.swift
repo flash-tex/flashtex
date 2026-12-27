@@ -8,6 +8,12 @@ import SwiftUI
 /// stay in the query field (CommandPalette.swift) and drive `selectedID`.
 struct PaletteResultsView: NSViewRepresentable {
     struct Row: Equatable {
+        /// Where a line is, as the Problems panel says it: "line 3" in the
+        /// file in front, "results.tex line 1" in another.
+        static func place(_ path: String, line: Int, inFront activePath: String) -> String {
+            path == activePath ? "line \(line)" : "\(path) line \(line)"
+        }
+
         var id: String
         var icon: String
         var iconColor: NSColor
