@@ -838,10 +838,32 @@ struct SourceEditorView: NSViewRepresentable {
             var at = before ?? edits.first?.before ?? text
             for edit in edits {
                 if !at.sameBytes(as: edit.before) { registerResetUndo(restoring: at, in: tv) }
-                registerResetUndo(restoring: edit.before, places: edit.places, name: edit.name, in: tv)
+                if let move = edit.move, edit.before.sameBytes(as: edit.after) {
+                    if !move.replayed, let undo = tv.undoManager { move.register(on: undo) }
+                } else {
+                    registerChange(from: edit.before, to: edit.after, places: edit.places, name: edit.name, move: edit.move, in: tv)
+                }
                 at = edit.after
             }
             if !at.sameBytes(as: text) { registerResetUndo(restoring: at, in: tv) }
+        }
+
+        /// The text a step starts from, while it is taken for text that
+        /// changed already (`registerChange`).
+        private var steppedFrom: String?
+
+        /// The undo step for a change already made to the document's text. A
+        /// move or rename undone in another file takes this document's own
+        /// step for it instead of adding one.
+        private func registerChange(from before: String, to after: String, places: CompletingTextView.MultiPlaceStep,
+                                    name: String, move: FileMove?, in tv: NSTextView) {
+            if let move, move.isReplay, let undo = tv.undoManager, let step = move.ownStep(on: undo, restoring: after) {
+                steppedFrom = before
+                step()
+                steppedFrom = nil
+            } else {
+                registerResetUndo(restoring: before, places: places, name: name, move: move, in: tv)
+            }
         }
 
         /// Undo of a change the text view's own undo does not record (a reset
@@ -857,9 +879,9 @@ struct SourceEditorView: NSViewRepresentable {
         /// scrolls to the end of what it inserts: the whole text put back so
         /// left the view at the end of the chapter. The caret stays in its
         /// place in the text, and the view where it was unless none of the
-        /// change is on screen.
+        /// change is on screen. `move`: the file move that goes with it.
         private func registerResetUndo(restoring other: String, places: CompletingTextView.MultiPlaceStep? = nil, undoes: Bool = true,
-                                       name: String = "Reload from Disk", in tv: NSTextView) {
+                                       name: String = "Reload from Disk", move: FileMove? = nil, in tv: NSTextView) {
             guard let undo = tv.undoManager else { return }
             // A group of its own: several steps registered in one event would
             // otherwise be one. (While undoing, the manager groups the redo.)
@@ -870,6 +892,7 @@ struct SourceEditorView: NSViewRepresentable {
             let document = lastDocumentID
             undo.registerUndo(withTarget: tv) { [weak self] tv in
                 guard let self, self.lastDocumentID == document else { return } // `other` is this document's text only
+                if let from = self.steppedFrom { return self.registerResetUndo(restoring: from, places: places, undoes: !undoes, name: name, move: move, in: tv) }
                 tv.breakUndoCoalescing()
                 tv.undoManager?.disableUndoRegistration()
                 if tv.hasMarkedText() { tv.unmarkText(); tv.inputContext?.discardMarkedText() }
@@ -893,9 +916,11 @@ struct SourceEditorView: NSViewRepresentable {
                     tv.setSelectedRange(ProjectDocuments.clamp(NSRange(location: moved, length: 0), to: tv.string))
                     self.showNearest(of: undoes ? step.ranges : step.replacements, in: tv)
                 }
-                self.registerResetUndo(restoring: now, places: step, undoes: !undoes, name: name, in: tv) // the way back (redo while undoing)
+                self.registerResetUndo(restoring: now, places: step, undoes: !undoes, name: name, move: move, in: tv) // the way back (redo while undoing)
+                move?.replay(undone: undoes, document: document)
             }
             undo.setActionName(name)
+            move?.mark(undo, restoring: other)
         }
 
         /// Scrolls to the nearest of `places` when none of them is on screen.
@@ -1450,8 +1475,10 @@ struct SourceEditorView: NSViewRepresentable {
                 rect = union.isNull ? .zero : union
             }
             var band = rect.offsetBy(dx: 0, dy: tv.textContainerInset.height)
-            band.origin.x = 0
-            band.size.width = tv.bounds.width
+            // Only as wide as the text area: after an edit TextKit redraws that
+            // area and not the margins beside it, where the old band stayed.
+            band.origin.x = tv.textContainerOrigin.x
+            band.size.width = max(0, tv.bounds.width - 2 * band.origin.x)
             return band
         }
 
@@ -1558,7 +1585,7 @@ struct SourceEditorView: NSViewRepresentable {
         /// Applies `plan`, which was made on the text in the view, now, as one
         /// undo step. The view neither scrolls nor takes the keyboard. Nil when
         /// done, else why not (`ShellModel.editOpenDocument`).
-        func apply(_ plan: ProjectSearch.FileEdits, actionName: String) -> String? {
+        func apply(_ plan: ProjectSearch.FileEdits, actionName: String, move: FileMove? = nil) -> String? {
             guard let tv = textView, let change = plan.grouped() else { return "there is nothing to change" }
             let selection = tv.selectedRange()
             let start = plan.caretAfter(selection.location), end = max(start, plan.caretAfter(NSMaxRange(selection)))
@@ -1572,8 +1599,16 @@ struct SourceEditorView: NSViewRepresentable {
                            selection: NSRange(location: start, length: end - start))
             tv.undoManager?.enableUndoRegistration()
             guard lastKnownText.sameBytes(as: plan.applied()) else { return "the editor did not take the change" }
-            registerResetUndo(restoring: plan.text, places: .init(plan.edits), name: actionName, in: tv)
+            registerChange(from: plan.text, to: plan.applied(), places: .init(plan.edits), name: actionName, move: move, in: tv)
             return nil
+        }
+
+        /// A move of the shown file, as a step after what was typed so far.
+        func register(_ move: FileMove) {
+            guard let tv = textView, tv.allowsUndo, let undo = tv.undoManager else { return }
+            if let completing = tv as? CompletingTextView, completing.isVimActive { completing.vim.closeInsertUndoGroup() }
+            tv.breakUndoCoalescing()
+            move.register(on: undo)
         }
 
         private func deliver(_ edit: ShellModel.PendingEdit, over base: String) {

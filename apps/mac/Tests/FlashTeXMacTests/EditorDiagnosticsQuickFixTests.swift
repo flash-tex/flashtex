@@ -42,7 +42,7 @@ final class EditorDiagnosticsQuickFixTests: XCTestCase {
         XCTAssertEqual(preview.grouped.applied(to: text), expected)
         XCTAssertEqual(preview.before, "\\textbf{x}\n\\begin{document}")
         XCTAssertEqual(preview.after, "\\begin{document}\n\\textbf{x}")
-        XCTAssertEqual(preview.summary, "Fix it (high confidence, 2 edits)")
+        XCTAssertEqual(preview.summary, "Fix it")
         // Sequential application of the individual replacements (highest first) gives the same text.
         var manual = text
         for r in preview.replacements.reversed() {

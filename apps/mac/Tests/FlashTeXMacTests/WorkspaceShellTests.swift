@@ -124,9 +124,9 @@ final class WorkspaceShellTests: XCTestCase {
     // MARK: completion popup documentation pane
 
     func testCompletionDocumentationNamesKindAndSyntax() {
-        let cmd = Completion.Suggestion(label: "\\section", insertText: "\\section", kind: .command, detail: "supported by this compiler")
+        let cmd = Completion.Suggestion(label: "\\section{...}", insertText: "\\section", kind: .command, detail: "supported by this compiler")
         let doc = CompletionPopup.documentationPane(for: cmd)
-        XCTAssertEqual(doc.title, "\\section{…}")
+        XCTAssertEqual(doc.title, "\\section{...}", "one argument, once")
         XCTAssertTrue(doc.body.hasPrefix("Command · supported by this compiler"))
         let ref = Completion.Suggestion(label: "sec:setup", insertText: "sec:setup", kind: .reference, detail: "label in main.tex")
         XCTAssertEqual(CompletionPopup.documentationPane(for: ref).title, "\\ref{sec:setup}")

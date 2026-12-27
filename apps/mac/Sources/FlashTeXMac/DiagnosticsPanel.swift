@@ -642,6 +642,10 @@ struct DiagnosticRow: View {
     let problems: ProblemsModel
     let status: RuntimeV1.Status
     let panel: DiagnosticsPanelState
+    /// The rows' line labels, given by the table: read from the model here,
+    /// a new list would redraw every visible row at once.
+    var givenLines: EditorDiagnostics.Lines?
+    private var lines: EditorDiagnostics.Lines { givenLines ?? model.problemsLines }
 
     /// `group` over `occurrences` (indices 0 ..< count): what the label helpers read.
     private var local: EditorDiagnostics.Group {
@@ -674,7 +678,7 @@ struct DiagnosticRow: View {
                           group: DiagnosticRowAccessibility.GroupInfo?) -> String {
         if g.count > 1 { return "\(k + 1) of \(g.count): \(group?.location ?? "no source")" }
         guard let src = d.source else { return "no source mapping" }
-        if let line = model.problemsLines.line(ofByte: src.startByte, in: src.path) {
+        if let line = lines.line(ofByte: src.startByte, in: src.path) {
             return "\(src.path) line \(line)"
         }
         return "\(src.path) bytes \(src.startByte)..<\(src.endByte)"
@@ -688,7 +692,7 @@ struct DiagnosticRow: View {
         let i = g.occurrences[k]
         let d = diags[k]
         let selected = panel.selection == g.id
-        let group = EditorDiagnostics.groupInfo(lg, occurrence: k, in: diags, lines: model.problemsLines)
+        let group = EditorDiagnostics.groupInfo(lg, occurrence: k, in: diags, lines: lines)
         let gap = EditorDiagnostics.isGap(d) // FlashTeX gap, not an authoring error: grey puzzle piece
         // Whether Fix… can apply depends on the editor's text, which changes
         // with every key. Only a row whose diagnostic has a mechanical edit
@@ -764,7 +768,7 @@ struct DiagnosticRow: View {
                 if g.count > 1 {
                     Menu("\(g.count) places") {
                         ForEach(0..<g.count, id: \.self) { j in
-                            Button(EditorDiagnostics.occurrenceLabel(j, of: lg, in: diags, lines: model.problemsLines)) {
+                            Button(EditorDiagnostics.occurrenceLabel(j, of: lg, in: diags, lines: lines)) {
                                 model.goToOccurrence(j, of: g, panel: panel, in: problems)
                             }
                             .disabled(EditorDiagnostics.occurrence(j, of: lg, in: diags) == nil)
@@ -793,7 +797,7 @@ struct DiagnosticRow: View {
                     if let recovery = d.recovery {
                         Text(EditorDiagnostics.sentence(recovery)).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                     }
-                    WithheldUnderlineNote(diagnostic: d, index: i) // reads the editor's marks, which follow every key
+                    WithheldUnderlineNote(diagnostic: d, index: i, problems: problems) // reads the editor's marks, which follow every key
                 }
                 .padding(.leading, DS.Space.xxl)
             }
@@ -811,7 +815,7 @@ struct DiagnosticRow: View {
         .accessibleDiagnostic(EditorDiagnostics.rowAccessibility(lg, occurrence: k, in: diags, index: g.first, total: problems.diagnostics.count,
                                                                  status: .ok, // (its row says how the compile went on in its notes)
                                                                  explanation: nil,
-                                                                 lines: model.problemsLines)) {
+                                                                 lines: lines)) {
             model.goToOccurrence(k, of: g, panel: panel, in: problems)
         } // FlashTeXAccessibility: one spoken element, "Go to source" as the default action
         .accessibilityActions { actions(d, of: g, occurrence: k, fixable: fixable) } // the row's links, which the one element hides
@@ -859,7 +863,9 @@ struct DiagnosticHelpFixSlot: View {
     func preview(in model: ShellModel) { model.previewQuickFix(occurrence, of: group, in: problems) }
 
     var body: some View {
-        if EditorDiagnostics.canApplyHelpReplacement(diagnostic, path: model.activePath, currentText: model.activeText,
+        // (the list may stay while the text above this problem moves it)
+        let now = model.engineV3Problems.current(occurrence, of: group, in: problems) ?? diagnostic
+        if EditorDiagnostics.canApplyHelpReplacement(now, path: model.activePath, currentText: model.activeText,
                                                      compiledRevision: model.fixCompiledRevision, editorRevision: model.editorRevision) {
             InlineActionButton(title: "Fix…") { preview(in: model) }
                 .help(diagnostic.help?.message ?? "Preview a suggested fix")
@@ -926,10 +932,13 @@ struct WithheldUnderlineNote: View {
     @Environment(ShellModel.self) private var model
     let diagnostic: RuntimeV1.Diagnostic
     let index: Int
+    /// The list the row is in.
+    let problems: ProblemsModel
 
     var body: some View {
         // The marks are the latest result's: nothing to say while the list still shows an earlier one.
-        if model.displayedDiagnostics.indices.contains(index), model.displayedDiagnostics[index] == diagnostic,
+        let latest = model.engineV3Problems
+        if latest.diagnostics.indices.contains(index), latest.look === problems.look || latest.diagnostics[index] == diagnostic,
            let source = model.markSource,
            let id = EditorDiagnostics.identity(resultID: source.id, index: index, in: source.result),
            model.editorMarkReport.staleIdentities.contains(id) {

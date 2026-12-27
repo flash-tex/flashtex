@@ -16,11 +16,11 @@ enum ConflictPanel {
         alert.messageText = conflict.kind == .deletedExternally ? "\(name) was deleted on disk"
             : disk == nil ? "\(name) can't be read on disk" : "\(name) changed on disk"
         alert.informativeText = (disk == nil ? "" : "Your unsaved edits and the file on disk are different. ")
-            + "Keep Mine writes your version over the file." + (disk == nil ? "" : " Reload shows the file's version here. \(reloadNote)")
+            + "Overwrite File replaces the file with your version." + (disk == nil ? "" : " Reload shows the file's version here. \(reloadNote)")
         alert.addButton(withTitle: "Keep Editing") // the first button is the default
         let reload = alert.addButton(withTitle: "Reload")
         reload.isEnabled = disk != nil
-        alert.addButton(withTitle: "Keep Mine").hasDestructiveAction = true
+        alert.addButton(withTitle: "Overwrite File").hasDestructiveAction = true
         if let disk {
             let view = NSHostingView(rootView: SideBySideTexts(texts: ComparedTexts(mine, disk)))
             view.frame = NSRect(x: 0, y: 0, width: DS.Layout.compareWindowMinWidth, height: DS.Layout.editorMinHeightAbovePanel)

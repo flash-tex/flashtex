@@ -3,7 +3,7 @@ import SwiftUI
 /// Over the editor while the active document changed on disk and has
 /// unsaved edits (`ShellModel.activeDiskConflict`, #2597): autosave of it is
 /// paused until you choose, so this is a banner, not a footer note that the
-/// window's width could cut off. Keep Mine writes this buffer over the file;
+/// window's width could cut off. Overwrite File writes this buffer over the file;
 /// Reload takes the file (the edits stay recoverable); Compare… shows both
 /// side by side (`ConflictPanel`). A save that failed for another reason has
 /// its own banner in the same place (`SaveFailureBanner`).
@@ -42,9 +42,9 @@ struct DiskConflictBanner: View {
                 Button("Compare…") { model.resolveConflictPanel() }
                     .ideDefault()
                     .help("See both versions side by side, then choose")
-                Button("Keep Mine") { model.keepMineOnDisk() }
+                Button("Overwrite File") { model.keepMineOnDisk() }
                     .ideSecondary()
-                    .help("Write this buffer over the file on disk")
+                    .help("Replace the file on disk with your version")
                 Button("Reload") { model.reloadTheirsFromDisk() }
                     .ideSecondary()
                     .help(Self.reloadHelp(member: model.activePath != model.menuEntryPath))

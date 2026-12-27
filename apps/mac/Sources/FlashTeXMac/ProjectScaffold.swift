@@ -797,18 +797,18 @@ extension ProjectDocuments {
 
     /// Whether `path` can be renamed or deleted now: not the entry, and not
     /// carrying unsaved edits (they would be lost or land in the wrong file).
-    func changeRefusal(for path: String) -> String? {
+    func changeRefusal(for path: String, unsavedIsFine: Bool = false) -> String? {
         if path == entryPath { return "\(path) is the entry document" }
         if let why = readOnlyNote(for: path) { return why }
         if let why = model.liveShareChangeRefusal(for: path) { return why }
-        if isDirty(path) { return "\(path) has unsaved edits; save them first (⌘S)" }
+        if !unsavedIsFine, isDirty(path) { return "\(path) has unsaved edits; save them first (⌘S)" }
         return nil
     }
 
     /// Rename…: the file and every reference to it, by Move's route
-    /// (`relocate`, ProjectMove.swift): open documents get one undoable edit
-    /// each, closed ones of the include tree are rewritten on disk, and a
-    /// rename that cannot finish changes nothing. `reviewed`: the files the
+    /// (`relocate`, ProjectMove.swift): open documents are edited, closed ones
+    /// of the include tree are rewritten on disk, and a rename that cannot
+    /// finish changes nothing. ⌘Z takes all of it back. `reviewed`: the files the
     /// user was shown.
     func renameDocument(_ path: String, to rawNewPath: String, reviewed: MoveReferences? = nil, leavingCaptures: Bool = false) async -> RenameOutcome {
         unreadableCaptures = false
@@ -819,8 +819,11 @@ extension ProjectDocuments {
         case .failure(let f): return noteRename(.refused("cannot rename \(path): \(f.text)"))
         }
         if newPath == path { return noteRename(.refused("cannot rename \(path): same name")) }
-        switch await relocate(path, to: newPath, reviewed: reviewed, leavingCaptures: leavingCaptures) {
-        case .success(let r): return noteRename(.renamed(from: path, to: newPath, references: r.count), r)
+        let move = projectRoot.map { FileMove(from: path, to: newPath, root: $0, project: self) }
+        switch await relocate(path, to: newPath, reviewed: reviewed, leavingCaptures: leavingCaptures, move: move) {
+        case .success(let r):
+            if let move { offerUndo(of: move, edited: r.updated.open) }
+            return noteRename(.renamed(from: path, to: newPath, references: r.count), r)
         case .failure(let refusal): return noteRename(.refused("cannot rename \(path): \(refusal.why)"))
         }
     }
@@ -869,7 +872,7 @@ extension ProjectDocuments {
 
     private func noteRename(_ o: RenameOutcome, _ done: Relocated = .init()) -> RenameOutcome {
         switch o {
-        case .renamed(let f, let t, _): noteStatus("renamed \(f) to \(t)" + done.summary)
+        case .renamed(let f, let t, _): noteStatus("renamed \(f) to \(t)" + done.summary + ". ⌘Z takes the rename back.")
         case .refused(let why): noteStatus(why)
         }
         return o

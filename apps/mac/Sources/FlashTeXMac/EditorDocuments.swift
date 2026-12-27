@@ -63,6 +63,8 @@ final class EditorLink {
         var after: String
         var places: CompletingTextView.MultiPlaceStep
         var name: String
+        /// The file move this is part of; all of it when the text is the same.
+        var move: FileMove? = nil
     }
     /// By document ID, oldest first.
     private var hidden: [String: [HiddenEdit]] = [:]
@@ -86,17 +88,17 @@ extension ShellModel {
     /// goes through here: nothing is posted, so nothing can be applied to the
     /// wrong document or counted before it is done. Returns why not, and then
     /// nothing was changed; nil when it was.
-    func editOpenDocument(_ plan: ProjectSearch.FileEdits, actionName: String) -> String? {
+    func editOpenDocument(_ plan: ProjectSearch.FileEdits, actionName: String, move: FileMove? = nil) -> String? {
         if let why = refusalToEdit(plan.path) { return why }
         guard let id = openDocumentID(plan.path), let i = documents.firstIndex(where: { $0.path == plan.path }) else { return "it is not open" }
         guard documents[i].text.sameBytes(as: plan.text) else { return "changed since the search" }
         // The view can lag the model by an update (a reload): then it shows
         // the edited text at that update, as for a hidden document.
         if let editor = editorLink.editor, editor.lastDocumentID == id, editor.lastKnownText.sameBytes(as: plan.text) {
-            return editor.apply(plan, actionName: actionName)
+            return editor.apply(plan, actionName: actionName, move: move)
         }
         let new = plan.applied()
-        editorLink.record(.init(before: plan.text, after: new, places: .init(plan.edits), name: actionName), in: id)
+        editorLink.record(.init(before: plan.text, after: new, places: .init(plan.edits), name: actionName, move: move), in: id)
         if id == editorDocumentIdentity {
             updateActiveText(new)
         } else {
@@ -105,6 +107,17 @@ extension ShellModel {
         }
         liveShare.reconcile() // to the peers now; nothing outside a session
         return nil
+    }
+
+    /// `move` as an undo step of the document at `path`, whose text it did
+    /// not change: now when the editor shows it, else when it does.
+    func registerMove(_ move: FileMove, in path: String) {
+        guard let id = openDocumentID(path), let text = documents.first(where: { $0.path == path })?.text else { return }
+        if let editor = editorLink.editor, editor.lastDocumentID == id {
+            editor.register(move)
+        } else {
+            editorLink.record(.init(before: text, after: text, places: .init([]), name: move.actionName, move: move), in: id)
+        }
     }
 
     /// Why the open document at `path` cannot be edited now; nil when it can.

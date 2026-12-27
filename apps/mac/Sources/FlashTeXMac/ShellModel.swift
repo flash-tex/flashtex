@@ -109,6 +109,8 @@ final class ShellModel {
     /// which column the narrow window shows.
     var narrowLayout = false
     var narrowPreviewShown = false
+    /// View > Toggle Preview hid the preview: the editor has its width.
+    var previewHidden = false
     /// The window's editor and preview columns (WorkspaceSplitPane), for `revealEditor()`.
     @ObservationIgnored weak var editorColumn: EditorPreviewSplitViewController?
     var problemsSeverityFilter: RuntimeV1.Severity?
@@ -185,6 +187,10 @@ final class ShellModel {
         didSet {
             if engineV3Enabled, !engineChoicePending, documentURL != oldValue, let at = engineV3OpenedAt { engineV3.projectChanged(model: self, openedAt: at) }
             if oldValue == nil, documentURL != nil { dropUntitledDraft() } // UntitledDrafts.swift: the buffer has a file now
+            if let documentURL, documentURL != oldValue {
+                windows?.noteRecent(documentURL) // File > Open Recent
+                caretFollow.documentOpened()
+            }
         }
     }
     /// When `replaceProject` began (engine-v3 open → pixels timing).
@@ -336,12 +342,12 @@ final class ShellModel {
     /// `entryPath` reads `documents`, so the App scene (every menu) was
     /// re-evaluated on every keystroke (P5-KEYSTROKE-MAIN).
     private(set) var menuEntryPath = "main.tex"
-    /// `engineV3Problems` for the Problems panel, assigned only when it is
-    /// another model, so a compile that changes nothing it lists does not
-    /// re-evaluate the panel's List (an AppKit table) while typing, and at
-    /// most every `problemsListInterval` (the last change always follows):
-    /// typing in a long book answers each key with a compile whose thousands
-    /// of rows all moved (EDITOR-FREEZE). The panel's actions find their rows
+    /// `engineV3Problems` for the Problems panel, assigned only when its rows
+    /// look different (`ProblemsModel.look`): each key's compile moves the
+    /// rows' offsets, and making the visible rows again for that held the
+    /// next key for 37 ms. Rows that do change are shown once the typing
+    /// pauses (`problemsListQuiet`), and at most every `problemsListInterval`
+    /// (the last change always follows). The panel's actions find their rows
     /// in `displayedDiagnostics` again by identity (`goToOccurrence`, `DiagnosticHelpFixSlot`).
     private(set) var problems: ProblemsModel = .empty
     /// The panel's rows (`problems.diagnostics`).
@@ -355,13 +361,16 @@ final class ShellModel {
     @ObservationIgnored private var problemsListAt: UInt64 = 0
     @ObservationIgnored private var problemsListPending = false
     static let problemsListInterval: Double = 0.5
+    static let problemsListQuiet: Double = 0.3
+    /// Nanoseconds since the last key (or other edit) in the editor.
+    var sinceLastEditNs: UInt64 { MonotonicClock.nowNs() &- engineV3.problemHold.lastEditNs }
 
     /// The list shows the latest rows now, not at its next turn: an action on
     /// a row is about to use them. Each group stays on the occurrence it
     /// showed, which another compile may have numbered differently.
     func showLatestProblems() {
         let latest = engineV3Problems
-        guard problems !== latest else { return }
+        guard problems.look !== latest.look else { return }
         problemsPanel.carryOccurrences(from: problems, to: latest)
         problemsLines = latest.lines(over: problemTexts)
         problems = latest
@@ -370,20 +379,22 @@ final class ShellModel {
     private func publishProblemsList() {
         let now = MonotonicClock.nowNs(), interval = UInt64(Self.problemsListInterval * 1e9)
         let latest = engineV3Problems
-        guard problems !== latest else { return }
-        // At once after a quiet spell, and when the list empties or fills.
-        if now &- problemsListAt >= interval || problems.diagnostics.isEmpty || latest.diagnostics.isEmpty {
+        guard problems.look !== latest.look else { return }
+        // Not while keys come; then at once after a quiet spell, and when the list empties or fills.
+        let sinceList = now &- problemsListAt, sinceEdit = sinceLastEditNs, quiet = UInt64(Self.problemsListQuiet * 1e9)
+        let listWait = sinceList >= interval || problems.diagnostics.isEmpty || latest.diagnostics.isEmpty ? 0 : interval - sinceList
+        let wait = max(listWait, sinceEdit >= quiet ? 0 : quiet - sinceEdit)
+        if wait == 0 {
             problemsListAt = now
             showLatestProblems()
             return
         }
         guard !problemsListPending else { return }
         problemsListPending = true
-        let timer = Timer(timeInterval: Double(problemsListAt &+ interval &- now) / 1e9, repeats: false) { [weak self] _ in
+        let timer = Timer(timeInterval: Double(wait) / 1e9, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.problemsListPending = false
-                self.problemsListAt = 0
                 self.publishProblemsList()
             }
         }
@@ -467,6 +478,7 @@ final class ShellModel {
             if compiledDocuments.isEmpty { problemsHeld = false }
             let texts = problemTexts
             if Set(problemsLines.texts.keys) != Set(texts.keys).union(problems.unopenedTexts.keys) {
+                if problems.look === engineV3Problems.look { problems = engineV3Problems } // (the offsets nearest to `texts`)
                 problemsLines = problems.lines(over: texts)
             }
         }
@@ -1380,7 +1392,7 @@ final class ShellModel {
             return .refused("bridge capture")
         }
         guard var anchor else {
-            captureNote = "Pin an insertion point first (Edit > Pin Insertion Point)."; return .noAnchor
+            captureNote = "Pin an insertion point first (File > Captures > Pin Insertion Point)."; return .noAnchor
         }
         if let document = anchor.document {
             guard let path = editorDocumentIDs.path(of: document) else {

@@ -25,7 +25,7 @@ import FlashTeXProtocol
 ///   compiler's `\usepackage` resolver finds `name.sty` by path;
 /// - the sidebar (`WorkspaceSidebar.swift`): one dimmed row per package input
 ///   that is not open, with the class/style icon;
-/// - File › Create flashtex.toml…: the helper's commented template, written
+/// - File › Project › Create flashtex.toml…: the helper's commented template, written
 ///   next to the entry through the ordinary rooted save and opened as a member.
 ///
 /// Refreshed when a project opens and when the manifest file changes on disk

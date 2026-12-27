@@ -3,7 +3,7 @@ import XCTest
 import FlashTeXEditorCore
 @testable import FlashTeXMac
 
-/// File › Package for Submission… (PackageSubmission.swift) with a fake
+/// File › Export › Package for Submission… (PackageSubmission.swift) with a fake
 /// `flashtex`: the unsaved text and the choice about comments reach it, the
 /// archive is put where the save panel said only when the run succeeds, a
 /// failure or Cancel leaves what was there, and the project is never
