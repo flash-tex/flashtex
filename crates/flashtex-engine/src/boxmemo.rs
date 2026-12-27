@@ -7878,6 +7878,7 @@ impl Globals {
         self.best_page_break = 0;
         let result = (|| -> Result<usize, String> {
             let n = self.checkpoint()?;
+            let normal = self.record_of(n)?.lines.regs;
             self.restore(fv.ck)?;
             // `macro_call`'s exit, which the normal path ran
             self.bm_replay(cs, i);
@@ -7887,7 +7888,6 @@ impl Globals {
             scratch.put(self);
             self.bm_null_hold_head();
             self.best_page_break = 0;
-            let normal = self.record_of(n)?.lines.regs;
             let r = self
                 .rs_covers(&normal)
                 .and_then(|()| crate::incr::same_state(self, n));
