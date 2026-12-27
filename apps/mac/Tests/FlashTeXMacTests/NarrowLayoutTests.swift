@@ -85,6 +85,40 @@ final class NarrowLayoutTests: XCTestCase {
         XCTAssertEqual(preview.isCollapsed, narrow)
     }
 
+    /// Closing Problems and then making the window short leaves the split as
+    /// tall as the window. The hidden panel's height share used to hold it at
+    /// 650 pt, which pushed the title bar row and the tabs off the top.
+    func testAShortWindowKeepsItsHeightAfterProblemsIsClosed() {
+        let vc = WorkspaceSplitViewController(sidebar: pane(), editor: pane(), preview: pane(), problems: pane())
+        // The split inside a larger view, as SwiftUI hosts it: too tall a split would grow the window.
+        let root = NSViewController()
+        root.view = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        root.addChild(vc)
+        vc.view.frame = root.view.bounds
+        vc.view.autoresizingMask = [.width, .height]
+        root.view.addSubview(vc.view)
+        let window = host(root, width: 900)
+        window.setContentSize(NSSize(width: 900, height: 900))
+        window.layoutIfNeeded()
+        let problems = vc.centerVC.problemsItem.viewController.view
+        vc.centerVC.splitView.setPosition(900 - DS.Layout.problemsIdealHeight, ofDividerAt: 0)
+        window.layoutIfNeeded()
+        XCTAssertGreaterThan(problems.frame.height, 550 * DS.Layout.problemsMaxFraction, "the panel is taller than its share of the short window")
+
+        vc.centerVC.setProblemsCollapsed(true)
+        window.setContentSize(NSSize(width: 900, height: 550))
+        window.layoutIfNeeded()
+        XCTAssertEqual(root.view.frame.height, 550, accuracy: 1)
+        XCTAssertEqual(vc.view.frame.height, 550, accuracy: 1)
+
+        // Shown again, the panel is back within its share.
+        vc.centerVC.setProblemsCollapsed(false)
+        window.layoutIfNeeded()
+        XCTAssertFalse(vc.centerVC.problemsItem.isCollapsed)
+        XCTAssertEqual(vc.view.frame.height, 550, accuracy: 1)
+        XCTAssertLessThanOrEqual(problems.frame.height, 550 * DS.Layout.problemsMaxFraction + 1)
+    }
+
     /// #2579: Back to editor puts the keyboard back in the editor (keys went
     /// to the window until a click).
     func testBackToEditorGivesTheEditorTheKeyboard() {
