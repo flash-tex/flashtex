@@ -1840,11 +1840,8 @@ impl Fonts {
         let Some((pk, sha)) = self.read_program(&path) else {
             return self.no_physical(tfm, problem);
         };
-        // the display list's Type 3 bitmap program (§5.1.1), as the pdfTeX
-        // engine's resource has it
-        let Some(program) =
-            flashtex_engine::pdftex::writet3::type3_bitmap_program(pk.as_ref().clone())
-        else {
+        // the display list's Type 3 bitmap program (§5.1.1)
+        let Some(program) = super::pkfont::bitmap_program(pk.as_ref().clone()) else {
             return self.missing(tfm, format!("TFM font {tfm}: {path} is not a PK file"));
         };
         let scale = 0.001 * (72.0 * 1000.0 / super::pkfont::BASE_DPI as f64 / point_size);
@@ -1855,7 +1852,7 @@ impl Fonts {
         );
         let mut h = Sha256::new();
         h.update(b"display-list-v3 font\0");
-        h.update(b"type3");
+        h.update(b"type3 xdvipdfmx"); // (not pdfTeX's of the same file)
         h.update(&[0]);
         h.update(&sha);
         for g in encoding.iter().flatten() {

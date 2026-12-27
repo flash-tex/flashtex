@@ -4,7 +4,7 @@ import PDFKit
 import FlashTeXProtocol
 @testable import FlashTeXMac
 
-/// File > Print… prints the bytes File > Export PDF… writes: the engine
+/// File > Print… prints the bytes File > Export > Export PDF… writes: the engine
 /// host's export run (ExactPDFExport.swift, PrintController.swift). The
 /// end-to-end case, which needs a built `flashtex-host`, is
 /// EngineV3ExportTests.testPrintUsesTheExportedPDF; the cases here (building

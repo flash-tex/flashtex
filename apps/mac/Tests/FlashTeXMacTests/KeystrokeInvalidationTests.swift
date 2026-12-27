@@ -98,6 +98,12 @@ final class KeystrokeInvalidationTests: XCTestCase {
         // follow the revision a few times, never once per keystroke and per
         // flip of a mirror.
         XCTAssertLessThan(counts["StatusBar"] ?? 0, 5, "the status bar re-evaluated per keystroke (\(counts))")
+        // The caret's line and column follow once the typing pauses, without redrawing the bar.
+        let start = (tv.string as NSString).lineRange(for: NSRange(location: tv.selectedRange().location, length: 0)).location
+        let place = ShellChrome.CaretPlace(line: (tv.string as NSString).substring(to: start).components(separatedBy: "\n").count,
+                                           column: tv.selectedRange().location - start + 1)
+        try await waitUntil("the caret's place", timeout: 5) { model.chrome.caretPlace == place }
+        XCTAssertLessThanOrEqual(counts["CaretPlaceStatusItem"] ?? 0, 2, "\(counts)")
     }
 
     /// The same under engine v3, with the caret on the page (gap C12): the

@@ -118,7 +118,7 @@ public final class DL3RenderFont: @unchecked Sendable {
             // Codes are glyph ids in the face (XeTeX's native fonts, Typst):
             // drawn as they are, no encoding, no cmap.
             return .success(DL3RenderFont(key: font.keyHex, cgFont: cg, glyphs: [], glyphIdCount: max(1, cg.numberOfGlyphs),
-                                          fontTransform: inProgram ? .identity : fontTransform(font, cg)))
+                                          fontTransform: (inProgram ? .identity : fontTransform(font, cg)).concatenating(pdfTextUnit)))
         }
         var glyphs = [CGGlyph](repeating: 0, count: 256)
         if font.format == "type1" {
@@ -175,6 +175,16 @@ public final class DL3RenderFont: @unchecked Sendable {
         }
         return .success(DL3RenderFont(key: font.keyHex, cgFont: cg, glyphs: glyphs, fontTransform: inProgram ? .identity : fontTransform(font, cg)))
     }
+
+    /// Not quite 1, for a `glyph_ids` font. At a size of a whole number of
+    /// pixels, up to 18, Core Graphics adjusts a font's outlines by the
+    /// letters it finds in it. The PDF's font is CID-keyed, so it finds none
+    /// there; here the font is the whole file, and every letter's edges
+    /// differed (9 bp at 2x). A size a hair off whole is not adjusted.
+    /// Not for a font with an encoding: the PDF's subset has its letters'
+    /// names and is adjusted too, as the whole font is where the text uses
+    /// the alphabet (a subset of a few letters can still differ).
+    static let pdfTextUnit = CGAffineTransform(scaleX: Double(Float(0.001)) * 1000, y: Double(Float(0.001)) * 1000)
 
     /// Glyph space → text space beyond the program's own 1/unitsPerEm.
     static func fontTransform(_ font: DL3Font, _ cg: CGFont) -> CGAffineTransform {
@@ -1085,7 +1095,8 @@ public enum DL3Renderer {
     /// when this is a form it draws.
     static func drawStream(_ prepared: DL3PreparedPage, forms: [UInt32: DL3PreparedPage], in ctx: CGContext, depth: Int,
                            appearance: DL3Appearance = .light, tile: Tile? = nil, cull: [CGRect] = [], inherited: GState? = nil,
-                           pageSize: CGSize? = nil, alphas: (fill: CGFloat, stroke: CGFloat) = (1, 1), surfaces: DarkSurfaces? = nil) {
+                           pageSize: CGSize? = nil, alphas: (fill: CGFloat, stroke: CGFloat) = (1, 1), surfaces: DarkSurfaces? = nil,
+                           patternBase: CGAffineTransform? = nil) {
         let page = prepared.page
         let pageSize = pageSize ?? CGSize(width: page.box[2] - page.box[0], height: page.box[3] - page.box[1])
         let H = page.box[3]
@@ -1130,9 +1141,10 @@ public enum DL3Renderer {
         // (§11.4); a FORM starts from it too, whatever pen draws it (one
         // that inherits its mode is told its pen as a stroking one would).
         setPen(DL3Stroke(width: 1, cap: 0, join: 0, miter: 10, dash: [], phase: 0), in: ctx)
-        // The stream's default space (a page's, or a form's where it is
-        // drawn): a pattern's space (§4.11).
-        let base = ctx.ctm
+        // A pattern's space (§4.11): the stream's default space, a page's or
+        // a form's where it is drawn; for a transparency group, that of the
+        // stream that draws it, as Core Graphics has it.
+        let base = patternBase ?? ctx.ctm
         for item in page.items {
             switch item {
             case .glyph(let f, let code, let x, let y, _):
@@ -1386,7 +1398,8 @@ public enum DL3Renderer {
                 var formState = gs
                 formState.imagePen = nil
                 drawStream(form, forms: forms, in: ctx, depth: depth + 1, appearance: appearance,
-                           inherited: form.page.inherits ? formState : nil, pageSize: pageSize, alphas: alphas, surfaces: surfaces)
+                           inherited: form.page.inherits ? formState : nil, pageSize: pageSize, alphas: alphas, surfaces: surfaces,
+                           patternBase: group ? base : nil)
                 if group { ctx.endTransparencyLayer() }
                 ctx.restoreGState()
                 lastFont = nil

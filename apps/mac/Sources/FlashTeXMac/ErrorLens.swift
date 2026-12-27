@@ -75,7 +75,12 @@ final class ErrorLensPainter {
 
     func attach(_ tv: NSTextView) {
         textView = tv
-        (tv as? CompletingTextView)?.foregroundDecorator = { [weak self] rect in self?.draw(in: rect) }
+        guard let completing = tv as? CompletingTextView else { return }
+        completing.foregroundDecorator = { [weak self] rect in self?.draw(in: rect) }
+        completing.completionActiveChanged = { [weak self] in
+            guard let self, caretFixText != nil else { return }
+            textView?.needsDisplay = true
+        }
     }
 
     /// New marks (the coordinator's `MarkPainter` already holds the same list).
@@ -159,11 +164,12 @@ final class ErrorLensPainter {
     /// The caret's fix, after that line's text (and after its lens message when
     /// one is showing). Drawn whatever `ErrorLens.enabled` says: Tab acts on
     /// this hint, so it must not be something the author can switch off and
-    /// then be surprised by.
+    /// then be surprised by. Hidden while the completion list is open, because
+    /// Tab then inserts the list's row instead.
     private func drawCaretFix(in rect: NSRect, tv: NSTextView, lm: NSLayoutManager,
                               container: NSTextContainer, table: SyntaxHighlighter, font: NSFont,
                               inset: NSSize, lensEndX: [Int: CGFloat]) {
-        guard let text = caretFixText else { return }
+        guard let text = caretFixText, (tv as? CompletingTextView)?.isCompletionActive != true else { return }
         let caret = tv.selectedRange().location
         guard caret >= 0, caret <= table.length else { return }
         let line = table.line(at: caret)

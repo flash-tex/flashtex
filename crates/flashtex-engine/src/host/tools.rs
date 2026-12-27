@@ -18,8 +18,8 @@
 //!   `save PATH` (persist S₀), `quit`.
 //! * `iserve` likewise for the incremental engine (`crate::incr`), with
 //!   `compile [PAGE]`, `compile-interrupt PASS PAGES [NTH]`,
-//!   `compile-interrupt-at SECONDS`, `finish`, `save`,
-//!   `open`, `warm`, `pages`, `terminal` and `diagnostics` (the last
+//!   `compile-interrupt-at SECONDS`, `compile-interrupt-owed NTH`,
+//!   `compile-key-due MS`, `finish`, `save`, `open`, `warm`, `pages`, `terminal` and `diagnostics` (the last
 //!   compile's `diag-v1` messages, `src/host/diag.rs`).
 //! * `bench` compiles once cold, then `--reps N` times after editing
 //!   `--edit FILE` (a word in the middle of FILE alternates between two
@@ -339,6 +339,60 @@ fn iserve_on_this_thread(o: crate::system::RunOptions, ho: &HostOpts) -> i32 {
                     r
                 }
                 _ => Err(format!("compile-interrupt PASS PAGES [NTH], not {a}")),
+            }
+        } else if let Some(a) = line.strip_prefix("compile-interrupt-owed ") {
+            // A newer edit arrives when the comparison left for after the
+            // run is due (`Session::compare_owed`: the run shipped pages and
+            // is asked at none again): NTH 1 before it begins, 2 inside it.
+            match a.trim().parse::<usize>() {
+                Ok(nth) => {
+                    let shipped = std::cell::Cell::new(false);
+                    let asked = std::cell::Cell::new(0usize);
+                    s.set_preempt(Some(std::rc::Rc::new(move |_: usize, pages: usize| {
+                        if pages > 0 {
+                            shipped.set(true);
+                        } else if shipped.get() {
+                            asked.set(asked.get() + 1);
+                            // (the run that compares asks at once)
+                            crate::checkpoint::hint_preempt();
+                        }
+                        asked.get() >= nth
+                    })));
+                    let r = s.compile(None).map(|r| r.json());
+                    s.set_preempt(None);
+                    r
+                }
+                Err(_) => Err(format!("compile-interrupt-owed NTH, not {a}")),
+            }
+        } else if let Some(a) = line.strip_prefix("compile-key-due ") {
+            // The user is typing, the next key is not likely for MS
+            // (`Session::set_next_key`), and it comes after a second.
+            match a.trim().parse::<u64>() {
+                Ok(ms) => {
+                    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+                    use std::time::{Duration, Instant};
+                    let came = std::sync::Arc::new(AtomicBool::new(false));
+                    let c = came.clone();
+                    let key = std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(1));
+                        c.store(true, SeqCst);
+                        crate::checkpoint::hint_preempt();
+                    });
+                    s.set_preempt(Some(std::rc::Rc::new(move |_: usize, _: usize| {
+                        came.load(SeqCst)
+                    })));
+                    s.set_next_key(Some(crate::incr::NextKey {
+                        soonest: Instant::now() + Duration::from_millis(ms),
+                        latest: Instant::now() + Duration::from_secs(60),
+                        gone: Box::new(|| false),
+                    }));
+                    let r = s.compile(None).map(|r| r.json());
+                    s.set_next_key(None);
+                    s.set_preempt(None);
+                    let _ = key.join();
+                    r
+                }
+                Err(_) => Err(format!("compile-key-due MS, not {a}")),
             }
         } else if let Some(a) = line.strip_prefix("compile-interrupt-at ") {
             // A newer edit arrives SECONDS after the compile started (typing

@@ -12,12 +12,12 @@ import FlashTeXProtocol
 /// destination, a referencing document with unsaved edits), the same
 /// `FileManager.moveItem` route (there is no helper request for renames or
 /// moves; the durable ledger follows through `retarget`), and the same
-/// edits in open documents, undoable with ⌘Z there (by `applyProjectEdits`,
-/// Replace in Project's route). What is new: the reference scan covers the
+/// edits in open documents (by `applyProjectEdits`, Replace in Project's
+/// route). ⌘Z takes either back whole (ProjectMoveUndo.swift). What is new: the reference scan covers the
 /// file-taking commands (`FileReferences.commands`), so figures,
 /// bibliographies, packages and classes move too, and documents on disk that
 /// are in the include closure, or are the project's packages, but not open are rewritten on disk: named before the move, kept in Version
-/// History before and after, not undoable. A move that cannot finish puts
+/// History before and after. A move that cannot finish puts
 /// back everything it changed.
 
 // MARK: - file references (pure)
@@ -35,6 +35,8 @@ enum FileReferences {
     /// extension, which can be no other.
     static let packageCommands = ["usepackage": "sty", "RequirePackage": "sty", "RequirePackageWithOptions": "sty",
                                   "documentclass": "cls", "LoadClass": "cls", "LoadClassWithOptions": "cls"]
+    /// The commands with which a package or class file gives its own name.
+    static let nameCommands = ["ProvidesPackage": "sty", "ProvidesExplPackage": "sty", "ProvidesClass": "cls", "ProvidesExplClass": "cls"]
     private static let listCommands: Set<String> = ["bibliography", "usepackage", "RequirePackage", "RequirePackageWithOptions"]
 
     struct Reference: Equatable {
@@ -86,6 +88,19 @@ enum FileReferences {
         func path(of name: String) -> String? {
             ([""] + folders.map { $0 + "/" }).map { $0 + name }.first(where: isFile)
         }
+    }
+
+    /// What the name a package or class gives itself becomes with its file:
+    /// only a name that is exactly the file's. Nil when it stays the same.
+    static func rename(command: String, argument: String, oldPath: String, newPath: String) -> String? {
+        guard let ext = nameCommands[command], (oldPath as NSString).pathExtension == ext, (newPath as NSString).pathExtension == ext else { return nil }
+        let new: String
+        switch argument {
+        case PackageTemplate.name(of: oldPath): new = PackageTemplate.name(of: newPath)
+        case String(oldPath.dropLast(ext.count + 1)): new = String(newPath.dropLast(ext.count + 1))
+        default: return nil
+        }
+        return new == argument ? nil : new
     }
 
     /// `rewrite` for `\command{argument}`. A package or class line counts only
@@ -160,7 +175,7 @@ enum FileReferences {
             switch name {
             case "verb": skipVerb()
             case "begin": maybeSkipVerbatimEnvironment()
-            default: if FileReferences.commands.contains(name) || FileReferences.packageCommands[name] != nil { reference(name, start: start) }
+            default: if FileReferences.commands.contains(name) || FileReferences.packageCommands[name] != nil || FileReferences.nameCommands[name] != nil { reference(name, start: start) }
             }
         }
 
@@ -297,8 +312,11 @@ extension ReferenceRewrite {
         var out: [DocumentEdit] = []
         for doc in documents {
             let hits: [(start: Int, end: Int, text: String)] = FileReferences.scan(doc.text).compactMap { ref in
-                guard ref.literal, let text = FileReferences.rewrite(command: ref.command, argument: ref.argument, oldPath: oldPath,
-                                                                               newPath: newPath, packages: packages) else { return nil }
+                guard ref.literal else { return nil }
+                let new = FileReferences.nameCommands[ref.command] == nil
+                    ? FileReferences.rewrite(command: ref.command, argument: ref.argument, oldPath: oldPath, newPath: newPath, packages: packages)
+                    : doc.path == oldPath ? FileReferences.rename(command: ref.command, argument: ref.argument, oldPath: oldPath, newPath: newPath) : nil
+                guard let text = new else { return nil }
                 return (ref.argumentStartByte, ref.argumentEndByte, text)
             }
             guard let first = hits.first, let last = hits.last else { continue }
@@ -377,7 +395,7 @@ enum ProjectTreeMove {
     /// their resolved path; nil for missing-file, caption and outline rows.
     static func path(forRowID id: String) -> String? {
         if id.hasPrefix("missing:") || id.hasPrefix("outline:") || id.hasPrefix(ProjectFileTree.folderPrefix)
-            || id.hasPrefix("packages:") || id.hasPrefix("bib:") { return nil }
+            || id.hasPrefix("packages:") || id.hasPrefix("bib:") || id.hasPrefix(ProjectFolderFiles.idPrefix) { return nil }
         if id.hasPrefix("closed:") { return String(id.dropFirst("closed:".count)) }
         return id
     }
@@ -407,27 +425,41 @@ extension ProjectDocuments {
         var skipped: [String] = []
         var isEmpty: Bool { open.isEmpty && closed.isEmpty && skipped.isEmpty }
 
+        func without(_ path: String) -> MoveReferences {
+            .init(open: open.filter { $0 != path }, closed: closed.filter { $0 != path }, skipped: skipped)
+        }
+
         /// The end of the sheets' "Moves the file to …".
-        @MainActor var sentence: String {
-            guard !isEmpty else { return "; no other file refers to it." }
+        var sentence: String {
+            guard !isEmpty else { return "; no other file refers to it. ⌘Z takes it back." }
             var parts: [String] = []
-            if !open.isEmpty { parts.append("\(open.joined(separator: ", ")) (open; ⌘Z undoes the edit there)") }
-            if !closed.isEmpty {
-                let earlier = VersionHistoryRecorder.shared.enabled ? "with the earlier text kept in Version History" : "which ⌘Z does not undo"
-                parts.append("\(closed.joined(separator: ", ")) (not open; changed on disk, \(earlier))")
-            }
-            return (parts.isEmpty ? "" : " and updates the references to it in " + parts.joined(separator: " and ")) + "."
+            if !open.isEmpty { parts.append(open.joined(separator: ", ")) }
+            if !closed.isEmpty { parts.append("\(closed.joined(separator: ", ")) (not open; changed on disk)") }
+            return (parts.isEmpty ? "" : " and updates the references to it in " + parts.joined(separator: " and ")) + ". ⌘Z takes all of it back."
                 + (skipped.isEmpty ? "" : " Not updated: \(skipped.joined(separator: ", ")). Change the name there yourself.")
         }
     }
 
-    func references(to path: String) -> MoveReferences {
+    /// The files that name `path`. With `changing`, the file itself is one
+    /// when the name it gives itself (`\ProvidesPackage`) would change too.
+    func references(to path: String, changing: PathChange? = nil) -> MoveReferences {
         let packages = packageFolders
+        let newPath = changing?.example(for: path) ?? path
         func naming(_ documents: [RuntimeV1.Document]) -> [String] {
-            ReferenceRewrite.planMove(oldPath: path, newPath: path, documents: documents, packages: packages).map(\.path)
+            ReferenceRewrite.planMove(oldPath: path, newPath: newPath, documents: documents, packages: packages).map(\.path)
         }
         let closed = closedDocuments(naming: path, packages: packages)
         return .init(open: naming(model.documents), closed: naming(closed.documents), skipped: closed.skipped)
+    }
+
+    /// What the sheet is about to change, before the new path is known.
+    enum PathChange {
+        case name, folder
+
+        func example(for path: String) -> String {
+            let file = path as NSString
+            return self == .folder ? "\u{0}/" + file.lastPathComponent : "\u{0}." + file.pathExtension
+        }
     }
 
     /// What a move or a rename did to the references: results, not the plan.
@@ -446,7 +478,7 @@ extension ProjectDocuments {
             var line = ""
             if count > 0 {
                 line += "; \(count) reference\(count == 1 ? "" : "s") updated"
-                if !updated.open.isEmpty { line += " in \(updated.open.joined(separator: ", ")) (⌘Z reverts the edit in each document; the file itself stays moved)" }
+                if !updated.open.isEmpty { line += " in \(updated.open.joined(separator: ", "))" }
                 if !updated.closed.isEmpty { line += (updated.open.isEmpty ? " " : "; ") + "on disk in \(updated.closed.joined(separator: ", "))" }
             } else if failed.isEmpty {
                 line += "; no references to update"
@@ -482,8 +514,11 @@ extension ProjectDocuments {
         case .success(let p): newPath = p
         case .failure(let f): return noteMove(.refused("cannot move \(path): \(f.text)"))
         }
-        switch await relocate(path, to: newPath, reviewed: reviewed, leavingCaptures: leavingCaptures) {
-        case .success(let r): return noteMove(.moved(from: path, to: newPath, references: r.count, open: r.updated.open, onDisk: r.updated.closed), r)
+        let move = projectRoot.map { FileMove(from: path, to: newPath, root: $0, project: self) }
+        switch await relocate(path, to: newPath, reviewed: reviewed, leavingCaptures: leavingCaptures, move: move) {
+        case .success(let r):
+            if let move { offerUndo(of: move, edited: r.updated.open) }
+            return noteMove(.moved(from: path, to: newPath, references: r.count, open: r.updated.open, onDisk: r.updated.closed), r)
         case .failure(let refusal): return noteMove(.refused("cannot move \(path): \(refusal.why)"))
         }
     }
@@ -491,8 +526,9 @@ extension ProjectDocuments {
     /// What Rename and Move both do once the new path is known: the file and
     /// every reference to it change, or nothing does. All of it is planned
     /// and checked first; then the disk, which can fail and is put back; then
-    /// the buffers, which cannot.
-    func relocate(_ path: String, to newPath: String, reviewed: MoveReferences?, leavingCaptures: Bool) async -> Result<Relocated, Refusal> {
+    /// the buffers, which cannot. `move`: the documents' edits are undone
+    /// together with it; a move being undone does not mind their unsaved edits.
+    func relocate(_ path: String, to newPath: String, reviewed: MoveReferences?, leavingCaptures: Bool, move: FileMove?) async -> Result<Relocated, Refusal> {
         func refuse(_ why: String) -> Result<Relocated, Refusal> { .failure(Refusal(why: why)) }
         if isOpen(newPath) { return refuse("\(newPath) is open") }
         // A capture waiting for the file goes with it, or neither moves (#3208).
@@ -517,7 +553,7 @@ extension ProjectDocuments {
         let (closed, skipped) = closedDocuments(naming: path, packages: packages)
         let edits = ReferenceRewrite.planMove(oldPath: path, newPath: newPath, documents: model.documents, packages: packages)
         let diskEdits = ReferenceRewrite.planMove(oldPath: path, newPath: newPath, documents: closed, packages: packages)
-        if let dirty = edits.first(where: { $0.path != entryPath && isDirty($0.path) }) ?? edits.first(where: { $0.path == entryPath && isDirty($0.path) }) {
+        if move?.isReplay != true, let dirty = edits.first(where: { $0.path != entryPath && isDirty($0.path) }) ?? edits.first(where: { $0.path == entryPath && isDirty($0.path) }) {
             return refuse("\(dirty.path) references it and has unsaved edits; save it first")
         }
         if let locked = edits.first(where: { readOnlyNote(for: $0.path) != nil }) { return refuse("\(locked.path) references it and is read-only") }
@@ -531,17 +567,20 @@ extension ProjectDocuments {
             let users = references(to: path)
             if users != files { return refuse("it is loaded as a package or class by \((users.open + users.closed).joined(separator: ", ")), which needs the .\((path as NSString).pathExtension) extension") }
         }
-        if let reviewed, reviewed != files { return refuse("the files that refer to it have changed; check the list, then try again") }
+        // (the file itself aside: whether its own name for itself changes depends on the new path)
+        if let reviewed, reviewed.without(path) != files.without(path) { return refuse("the files that refer to it have changed; check the list, then try again") }
         // A file that names itself is at its new path by the time its buffer is edited.
         let openPlans = edits.compactMap { $0.fileEdits(in: model.documents, at: $0.path == path ? newPath : $0.path) }
-        let diskPlans = diskEdits.compactMap { $0.fileEdits(in: closed, at: $0.path) }
+        let diskPlans = diskEdits.compactMap { $0.fileEdits(in: closed, at: $0.path == path ? newPath : $0.path) }
         guard openPlans.count == edits.count, diskPlans.count == diskEdits.count else { return refuse("the references to it could not be worked out") }
 
         let putBack: () -> Void
         do { putBack = try model.carryLedgers(ledgers.moves) } catch {
             return refuse("a capture is waiting for it and could not be moved with it (\(error.localizedDescription))")
         }
+        moving(path)
         if let why = relocateOnDisk(from: from, to: to, rewriting: diskPlans, under: root) {
+            moveEnded(path, moved: false)
             putBack()
             return refuse(why)
         }
@@ -555,9 +594,14 @@ extension ProjectDocuments {
         for plan in openPlans {
             if case .file(let url) = Self.rootedFile(plan.path, under: root) { model.noteVersion(url: url, text: plan.text) }
         }
-        let outcome = await model.applyProjectEdits(openPlans, actionName: "Update References")
+        let outcome = await model.applyProjectEdits(openPlans, actionName: move?.actionName ?? "Update References", move: move)
+        moveEnded(path, moved: true)
+        if PackageTemplate.kind(of: path) != nil || PackageTemplate.kind(of: newPath) != nil { model.manifest.refreshInBackground() } // the tree's list of packages
+        // The edit's own compile may have looked for the new name in the
+        // engine's copy of the project before the file was there.
+        if model.autoCompile { model.implicitFilesChanged() }
         let landed = zip(openPlans, edits).filter { outcome.changed.contains($0.0.path) }
-        return .success(.init(updated: .init(open: landed.map(\.0.path), closed: files.closed),
+        return .success(.init(updated: .init(open: landed.map(\.0.path), closed: diskPlans.map(\.path)),
                               count: (landed.map(\.1) + diskEdits).reduce(0) { $0 + $1.count }, failed: outcome.skipped + skipped,
                               capturesLeft: ledgers.left.map(\.path)))
     }
@@ -586,8 +630,7 @@ extension ProjectDocuments {
             guard let why = model.rewriteOnDisk(plan) else { done.append(plan); continue }
             var stuck: [String] = []
             for d in done.reversed() {
-                guard let inverse = d.inverse else { stuck.append(d.path); continue }
-                if let still = model.rewriteOnDisk(inverse) { stuck.append("\(d.path) (\(still))") }
+                if let still = model.rewriteOnDisk(d.inverse) { stuck.append("\(d.path) (\(still))") }
             }
             do { try files.moveItem(at: to, to: from); removeNewFolders() } catch { stuck.append("the file itself (\(error.localizedDescription))") }
             return "the reference in \(plan.path), line \(plan.firstLine), could not be updated (\(why)); "
@@ -597,7 +640,7 @@ extension ProjectDocuments {
     }
 
     /// Where the project's own packages and classes are found by name.
-    private var packageFolders: FileReferences.PackageFolders {
+    var packageFolders: FileReferences.PackageFolders {
         guard let root = projectRoot else { return .init() }
         let folders = (model.manifest.currentSnapshot?.texinputs ?? []).filter { $0.location == "inside" }.compactMap(\.dir).filter { !$0.isEmpty && $0 != "." }
         return .init(folders: folders) { path in
@@ -620,7 +663,7 @@ extension ProjectDocuments {
                 .filter { PackageTemplate.kind(of: $0) != nil }.map { folder.isEmpty ? $0 : folder + "/" + $0 }
         }
         for p in included + own {
-            guard p != path, !isOpen(p), seen.insert(p).inserted, case .file(let url) = Self.rootedFile(p, under: root) else { continue }
+            guard p != path || PackageTemplate.kind(of: p) != nil, !isOpen(p), seen.insert(p).inserted, case .file(let url) = Self.rootedFile(p, under: root) else { continue }
             guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int, size <= ProjectIncludes.maxDocumentBytes,
                   let data = try? Data(contentsOf: url) else {
                 skipped.append("\(p) (could not be read, so it may name it)")
@@ -640,7 +683,7 @@ extension ProjectDocuments {
 
     private func noteMove(_ o: MoveOutcome, _ done: Relocated = .init()) -> MoveOutcome {
         switch o {
-        case .moved(let f, let t, _, _, _): noteStatus("moved \(f) → \(t)" + done.summary)
+        case .moved(let f, let t, _, _, _): noteStatus("moved \(f) → \(t)" + done.summary + ". ⌘Z takes the move back.")
         case .refused(let why): noteStatus(why)
         }
         return o
@@ -659,12 +702,5 @@ private extension ProjectSearch.FileEdits {
     /// 1-based line of the first edit.
     var firstLine: Int {
         (text as NSString).substring(to: edits.first?.location ?? 0).utf16.reduce(1) { $1 == 0x0A ? $0 + 1 : $0 }
-    }
-
-    /// Takes the one edit back.
-    var inverse: ProjectSearch.FileEdits? {
-        guard edits.count == 1, let e = edits.first else { return nil }
-        let before = (text as NSString).substring(with: NSRange(location: e.location, length: e.length))
-        return .make(path: path, text: applied(), edits: [.init(location: e.location, length: (e.text as NSString).length, text: before)])
     }
 }

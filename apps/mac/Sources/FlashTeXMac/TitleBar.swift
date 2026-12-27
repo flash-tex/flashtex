@@ -1,11 +1,11 @@
 import AppKit
 import SwiftUI
 
-/// The single title-bar control row (owner feedback on #653): every resting
-/// control lives in the bar that holds the traffic lights — Compile and the
-/// command palette leading, the preview controls that used to be the preview
-/// header's own row (dark pages, fit width/page, zoom) trailing over the
-/// preview column, then Export PDF and the Captures inspector toggle. Icons only; tooltips carry the names and shortcuts.
+/// The single title-bar control row (owner feedback on #653): Compile, the
+/// project's name, then Export PDF and the Captures inspector toggle. At most
+/// three controls (style guide); the rest have their menu items: the command
+/// palette, the zoom commands, Dark Preview and Focus Preview on This Chapter
+/// are in View, and the zoom is in the status bar too.
 ///
 /// Drawn as content, IntelliJ-fashion, not as `NSToolbarItem`s: macOS 26
 /// floats every toolbar item on a Liquid Glass platter (`NSToolbarPlatterView`
@@ -24,21 +24,8 @@ struct TitleBarRow: View {
     var body: some View {
         HStack(spacing: DS.Space.xs) {
             CompileTitleBarButton()
-            TitleBarButton(icon: "command", label: "Command palette",
-                           help: "Command Palette… (View, ⌘⇧P): every command with its shortcut",
-                           identifier: "toolbar.command-palette") { $0.commandPaletteShown = true }
+            ProjectNameLabel()
             Spacer(minLength: DS.Space.m)
-            if model.engineV3Enabled { FocusChapterTitleBarToggle() } // EngineV3FocusChapter.swift
-            DarkPreviewTitleBarToggle()
-            TitleBarButton(icon: "arrow.left.and.right.square", label: "Fit width",
-                           help: "Fit Width (⌘9)") { $0.previewFitWidth() }
-            TitleBarButton(icon: "arrow.up.and.down.square", label: "Fit page",
-                           help: "Fit Page (⌘⇧9)") { $0.previewFitPage() }
-            TitleBarButton(icon: "minus.magnifyingglass", label: "Zoom out preview",
-                           help: "Zoom Out (⌘-)") { $0.previewZoomOut() }
-            TitleBarButton(icon: "plus.magnifyingglass", label: "Zoom in preview",
-                           help: "Zoom In (⌘=)") { $0.previewZoomIn() }
-            Spacer(minLength: DS.Space.m).frame(maxWidth: DS.Space.xxl)
             ExportTitleBarButton()
             CapturesTitleBarToggle()
         }
@@ -54,6 +41,13 @@ struct TitleBarRow: View {
 }
 
 extension TitleBarRow {
+    /// The project's folder ("thesis"), else the file's name, else "Untitled".
+    static func projectName(for url: URL?) -> String {
+        guard let url else { return UntitledDocument.title }
+        let folder = url.deletingLastPathComponent().lastPathComponent
+        return folder.isEmpty || folder == "/" ? url.lastPathComponent : folder
+    }
+
     /// The Compile button's tooltip: the engine with the route help the
     /// preview HUD shows (`ShellChrome.routeHelp`, app-parity gap C21), or
     /// the bare command while the engine session is off.
@@ -88,25 +82,18 @@ private struct TitleBarDragSurface: NSViewRepresentable {
 
 // MARK: - the JetBrains title-bar button
 
-/// A plain single-action title-bar button.
-private struct TitleBarButton: View {
-    let icon: String
-    let label: String
-    let help: String
-    var identifier: String?
-    let action: @MainActor (ShellModel) -> Void
+/// The project's name. The window drags by it, as by a real title.
+private struct ProjectNameLabel: View {
     @Environment(ShellModel.self) var model
-    @State private var hovering = false
 
     var body: some View {
-        Button { action(model) } label: {
-            IconButtonLabel(icon: icon, hovering: hovering)
-        }
-        .buttonStyle(PressableStyle())
-        .onHover { hovering = $0 }
-        .help(help)
-        .accessibilityLabel(label)
-        .accessibilityIdentifier(identifier ?? "toolbar.\(icon)")
+        Text(TitleBarRow.projectName(for: model.documentURL))
+            .font(DS.Fonts.base.weight(.semibold)).foregroundStyle(DS.Colors.textPrimary)
+            .lineLimit(1).truncationMode(.middle)
+            .padding(.leading, DS.Space.s)
+            .allowsHitTesting(false)
+            .accessibilityLabel("Project: \(TitleBarRow.projectName(for: model.documentURL))")
+            .accessibilityIdentifier("toolbar.project")
     }
 }
 
@@ -138,22 +125,6 @@ private struct CompileTitleBarButton: View {
         .help(TitleBarRow.compileHelp(route: model.chrome.route, routeHelp: model.chrome.routeHelp))
         .accessibilityLabel("Compile")
         .accessibilityIdentifier("toolbar.compile")
-    }
-}
-
-private struct DarkPreviewTitleBarToggle: View {
-    @Environment(ShellModel.self) var model
-    @State private var hovering = false
-
-    var body: some View {
-        @Bindable var model = model
-        Toggle(isOn: $model.darkPreview) {
-            IconButtonLabel(icon: "moon", on: model.darkPreview, hovering: hovering)
-        }
-        .toggleStyle(.button).buttonStyle(PressableStyle())
-        .onHover { hovering = $0 }
-        .help("Draw the preview pages dark (page and text colors only)")
-        .accessibilityLabel("Dark preview")
     }
 }
 

@@ -1033,6 +1033,16 @@ pub type Preempt = std::rc::Rc<dyn Fn(usize, usize) -> bool>;
 /// (`Session::set_painted`).
 pub type Painted = std::rc::Rc<dyn Fn() -> usize>;
 
+/// The user is typing (`Session::set_next_key`).
+pub struct NextKey {
+    /// The next key is not likely before this,
+    pub soonest: Instant,
+    /// nor after this.
+    pub latest: Instant,
+    /// The user has gone elsewhere since.
+    pub gone: Box<dyn Fn() -> bool>,
+}
+
 /// A pass begins whose pages are provisional (`Session::set_on_provisional`).
 /// `Some(n)`: so are the pages from `n` on that it does not typeset, which
 /// come before it and lack an edit it left for later (`Session::hold_back`).
@@ -5632,6 +5642,15 @@ impl Observer for Obs {
                 }
             }
         }
+        // The page asked for (the window's top one) is out, unchanged, and
+        // the edited page is still to come: the paragraph typed in starts
+        // the page below it, or ends on it. The run goes straight on, as it
+        // does when the page asked for is before the restart point: stopped
+        // here, `finish` would compare every file again before the page
+        // typed on.
+        if self.stop_at == Some(j) && self.first_incremental && !self.edit_out {
+            self.stop_at = None;
+        }
         // newer work first: not even a convergence test
         if self.stop_at != Some(j) && self.preempt_now(g) {
             return Action::Stop;
@@ -6021,6 +6040,10 @@ pub struct Session {
     cancel: Option<Preempt>,
     /// `set_painted`.
     painted: Option<Painted>,
+    /// `set_next_key`.
+    next_key: Option<NextKey>,
+    /// How long the jump and the document's end take: the longest lately.
+    end_takes: std::time::Duration,
     /// `set_protect_edit` (default on).
     protect_edit: bool,
     /// The pages before the restart point from which a key's run went
@@ -6062,6 +6085,10 @@ pub struct Session {
     /// before anything says so (`compare_owed`). It outlives a stopped run
     /// that is kept (`settle_paused`), and goes with one that is not.
     owed: Option<std::rc::Rc<crate::revalidate::Probe>>,
+    /// The last compile stopped for newer work before it had made that
+    /// comparison (`leave_owed`): the pass before it is complete, its run is
+    /// the document's, and the compile is not (`is_paused`).
+    owed_stopped: bool,
     /// The last run restarted at or before the window of `owed`.
     window_rerun: bool,
     /// External tools are due: no further pass before them (`set_defer`).
@@ -6360,6 +6387,8 @@ impl Session {
             preempt: None,
             cancel: None,
             painted: None,
+            next_key: None,
+            end_takes: std::time::Duration::from_millis(30),
             protect_edit: true,
             vain_from: None,
             focus: None,
@@ -6372,6 +6401,7 @@ impl Session {
             revalidated_to: None,
             window_held: None,
             owed: None,
+            owed_stopped: false,
             window_rerun: false,
             defer: None,
             pass: 1,
@@ -6458,7 +6488,8 @@ impl Session {
     /// Lane REOPEN-3: a count that changes whenever a run takes S₀ again
     /// (a run from the format; the `.aux` point becoming the anchor once
     /// the `.aux` is there, as after a first open with tools; a restart in
-    /// the preamble): the stored S₀ is this session's only if it was saved
+    /// the preamble) or its key takes a file's new length (an edit that
+    /// changed the `.aux`): the stored S₀ is this session's only if it was saved
     /// since (an S₀ opened from disk is the stored one). S₁ is taken over
     /// the stored S₀, and refused over another ("the stored S0 is
     /// another").
@@ -7128,7 +7159,7 @@ impl Session {
         ),
         String,
     > {
-        if self.paused.is_some() {
+        if self.is_paused() {
             return Err("a run is stopped".into());
         }
         // (lane REOPEN-2: a ladder whose kept pages the host sent runs no
@@ -7269,7 +7300,7 @@ impl Session {
     /// nothing to store (no S₀, a run stopped, or the key no longer holds,
     /// which the next compile finds).
     pub fn refresh_s0_key(&mut self) -> Result<Option<host::Key>, String> {
-        if self.paused.is_some() {
+        if self.is_paused() {
             return Err("a run is stopped".into());
         }
         let (clock, first_line) = (self.clock, self.first_line.clone());
@@ -7419,7 +7450,7 @@ impl Session {
         self.opts.apply_profile(p);
         crate::pdftex::writet1::set_cache_limit(self.opts.t1_cache);
         crate::fmtimage::set_allowed(self.opts.fmt_image);
-        if shrinks && self.paused.is_none() && self.g.is_some() {
+        if shrinks && !self.is_paused() && self.g.is_some() {
             self.enforce_budget();
         }
     }
@@ -7474,7 +7505,7 @@ impl Session {
         let _m = crate::memstat::scope(crate::memstat::tag::PREPARE);
         // (the hosts change the working directory only between compiles)
         let _cwd = crate::os::cwd_scope();
-        if self.paused.is_some() {
+        if self.is_paused() {
             return false;
         }
         let Some(last) = self.last_restart else {
@@ -7576,6 +7607,30 @@ impl Session {
     /// hosted M1 at Infinite Descent x2's late page, lane TYPING-50MS).
     pub fn set_painted(&mut self, p: Option<Painted>) {
         self.painted = p;
+    }
+
+    /// The user is typing: a run that converged after the edited page, and
+    /// would not be over by the next key (`end_takes`), waits for that key
+    /// first. No key can stop the rest for milliseconds, and the key makes it
+    /// void (the jump, the document's end with the PDF's: 26 of 144 keys at a
+    /// usual pace waited 8 ms on average, inf-speed's six places in the app,
+    /// 2026-12-27). A run that would be over goes on: the key after a whole
+    /// run costs some 15 M instructions less.
+    pub fn set_next_key(&mut self, k: Option<NextKey>) {
+        self.next_key = k;
+    }
+
+    /// `set_next_key`'s wait, if this run is to make one. Whether newer work
+    /// waits (`stop`).
+    fn wait_for_key(&mut self, stop: &mut dyn FnMut() -> bool) -> bool {
+        match &self.next_key {
+            Some(k) if Instant::now() + self.end_takes > k.soonest => {
+                // (one slow end is forgotten after some keys)
+                self.end_takes = self.end_takes * 15 / 16;
+                crate::checkpoint::wait_for_hint(k.latest, &k.gone, stop)
+            }
+            _ => stop(),
+        }
     }
 
     /// The client cancelled the compile (`c(pass, pages)` says so): a run
@@ -8262,6 +8317,21 @@ impl Session {
                 self.reemit_from = None;
             }
         }
+        self.take_outputs_as_read(&carry, &created_carry);
+        let g = self.g.as_mut().unwrap();
+        let l = g.layer();
+        l.aux_done = b.aux_done;
+        l.aux_close_rs = b.aux_close_rs;
+        (l.aux_point, l.aux_path, l.aux_at_arm, l.aux_moved) = b.aux_point;
+        l.aux_armed = false;
+        self.forget_dropped();
+        Ok("abandoned")
+    }
+
+    /// The complete run is the document's again, the compile it was part of
+    /// stopped before its next pass: what that pass was to read. `carry`,
+    /// `created_carry`: the fixed inputs the stopped pass itself had.
+    fn take_outputs_as_read(&mut self, carry: &[String], created_carry: &[String]) {
         // DESIGN §5.5, the previous run's `.aux` is fixed input: the next
         // pass takes the files that run read and rewrote (the `.aux` the
         // abandoned pass was to act on) as that run read them; the pass
@@ -8284,24 +8354,16 @@ impl Session {
             // earlier stopped run's partial output, `Obs::fixed_carry`)
             self.fixed_inputs = with_carry(
                 self.journal.as_ref().map(own_outputs).unwrap_or_default(),
-                &carry,
+                carry,
             );
             self.fixed_created = with_carry(
                 self.journal
                     .as_ref()
                     .map(created_outputs)
                     .unwrap_or_default(),
-                &created_carry,
+                created_carry,
             );
         }
-        let g = self.g.as_mut().unwrap();
-        let l = g.layer();
-        l.aux_done = b.aux_done;
-        l.aux_close_rs = b.aux_close_rs;
-        (l.aux_point, l.aux_path, l.aux_at_arm, l.aux_moved) = b.aux_point;
-        l.aux_armed = false;
-        self.forget_dropped();
-        Ok("abandoned")
     }
 
     /// Whether `abandon_paused` can bring the complete run back (else it
@@ -8342,7 +8404,7 @@ impl Session {
     }
 
     pub fn is_paused(&self) -> bool {
-        self.paused.is_some()
+        self.paused.is_some() || self.owed_stopped
     }
 
     /// A reopen loaded a stored S₁ or ladder and the fills from it have not
@@ -8386,7 +8448,8 @@ impl Session {
         // this compile runs from the format with the clock of now, and its
         // S₀ replaces the stored one (`host::same_day`).
         // (no compile stopped: the last one was complete)
-        if self.paused.is_none() {
+        let owed_stopped = std::mem::take(&mut self.owed_stopped);
+        if self.paused.is_none() && !owed_stopped {
             self.compile_base = None;
             self.base_redo.clear();
         }
@@ -8552,6 +8615,12 @@ impl Session {
                     abandoning = true;
                 }
             }
+        } else if owed_stopped {
+            // (as if the pass after that comparison had been abandoned)
+            let (carry, created) = (self.fixed_inputs.clone(), self.fixed_created.clone());
+            self.take_outputs_as_read(&carry, &created);
+            paused_how = "abandoned";
+            abandoning = true;
         }
         // The compile a stopped run was part of is not complete: the next
         // one starts from the directory as the last complete compile left
@@ -8822,6 +8891,10 @@ impl Session {
         let Some(o) = self.owed.clone() else {
             return Ok(());
         };
+        if self.preempt.as_ref().is_some_and(|p| p(self.pass, 0)) {
+            self.leave_owed(t0, rep);
+            return Ok(());
+        }
         let ids = self.g.as_ref().map(|g| g.checkpoints()).unwrap_or_default();
         let comparable = ids.contains(&o.from) && ids.contains(&o.p1);
         let held = match comparable.then_some(o.from) {
@@ -8860,6 +8933,10 @@ impl Session {
                     *rep = c;
                     (rep.edited, rep.edited_instr, rep.edited_mark) = edited;
                     (rep.passes, rep.pass_modes) = (passes, modes);
+                    return Ok(());
+                }
+                if c.preempted {
+                    self.leave_owed(t0, rep);
                     return Ok(());
                 }
                 c.revalidated == Some(true)
@@ -8906,6 +8983,22 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// Newer work came before the comparison was made: it stays owed, to the
+    /// next compile that completes a pass (while the user types, that is the
+    /// last key's), and this compile ends as one stopped at the start of its
+    /// next pass and then abandoned. The key would else wait for the restore
+    /// and the page or more the comparison typesets (22 ms of 37, inf-speed's
+    /// six places in the app, 2026-12-26).
+    fn leave_owed(&mut self, t0: Instant, rep: &mut Report) {
+        if self.opts.debug {
+            eprintln!("[incr] the comparison after the run waits: newer work");
+        }
+        self.keep_compile_base();
+        self.owed_stopped = true;
+        (rep.paused, rep.preempted) = (true, true);
+        rep.total_s = t0.elapsed().as_secs_f64();
     }
 
     /// DESIGN.md §5.5: while the last pass changed a file it read (its
@@ -12122,10 +12215,10 @@ impl Session {
         });
         obs.pdf_len_r = pdf_len(&rec);
         obs.keep_r = Some(r);
-        // (a comparison alone is over in a few ms, and is not a run that
-        // could be kept: nothing stops it, and no page is waited for)
+        // (a comparison alone is not a run that could be kept: stopped, it
+        // is made again, `leave_owed`, and no page is waited for)
+        obs.preempt = self.preempt.clone();
         if !alone {
-            obs.preempt = self.preempt.clone();
             obs.cancel = self.cancel.clone();
             obs.painted = self.painted.clone();
         }
@@ -12283,6 +12376,7 @@ impl Session {
                 .and_then(|o| o.into_any().downcast::<Obs>().ok())
             {
                 let outcome = o.probe_result.take();
+                let preempted = o.preempted && outcome.is_none();
                 // (a run stopped before its page: no revalidation later)
                 o.probe = None;
                 if alone {
@@ -12295,6 +12389,7 @@ impl Session {
                     return Ok(Report {
                         mode: "compared".into(),
                         revalidated: Some(held),
+                        preempted,
                         ..Report::default()
                     });
                 }
@@ -12330,8 +12425,14 @@ impl Session {
                                 // them: S₀ persisted with the `.aux`'s old
                                 // length was refused at the next open)
                                 if let (Some(s), Some(a)) = (&mut s0, arm_now) {
-                                    if a.iter().map(|x| &x.0).eq(s.key.arm.iter().map(|x| &x.0)) {
+                                    if a != s.key.arm
+                                        && a.iter().map(|x| &x.0).eq(s.key.arm.iter().map(|x| &x.0))
+                                    {
                                         s.key.arm = a;
+                                        // (the stored S₀ has the old key: it
+                                        // is to be persisted again, or every
+                                        // S₁ after it is refused)
+                                        self.s0_taken += 1;
                                     }
                                 }
                                 self.s0 = s0;
@@ -12851,6 +12952,7 @@ impl Session {
         // compile settles or abandons it).
         let mut obs = obs;
         let mut adopt = None;
+        let mut goes_on = None;
         if let Some((_, old)) = obs.converged {
             let g = self.g.as_mut().unwrap();
             // (newer work stops it only where it may stop the run at a
@@ -12865,7 +12967,17 @@ impl Session {
                 // there too: the jump itself cannot be stopped, and takes
                 // milliseconds on a long document, which the next keystroke
                 // waited; lane T7-LAST12)
-                Some(a) if !stop() => adopt = Some(a),
+                // (while the user types, it waits for the next key first)
+                Some(a)
+                    if !(if obs.first_incremental {
+                        self.wait_for_key(&mut stop)
+                    } else {
+                        stop()
+                    }) =>
+                {
+                    adopt = Some(a);
+                    goes_on = Some(Instant::now());
+                }
                 _ => {
                     obs.converged = None;
                     obs.preempted = true;
@@ -13426,6 +13538,9 @@ impl Session {
                 .take()
                 .and_then(|o| o.into_any().downcast::<Obs>().ok())
                 .ok_or("the run lost its observer")?;
+            if let Some(t) = goes_on.filter(|_| st != STOPPED) {
+                self.end_takes = t.elapsed().max(self.end_takes * 15 / 16);
+            }
             if st == STOPPED {
                 // preempted: `finish` completes it (`after_run` with this
                 // observer), or the next compile settles it

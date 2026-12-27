@@ -276,6 +276,13 @@ if intr_rec_on then flashtex_intr_expand;
 if bm_rec_on then flashtex_bm_expand;
 @z
 
+@x pdftex.web l.9010 - \.{\\noexpand}'s token: only that it is a macro matters, not which
+get_token; scanner_status:=save_scanner_status; t:=cur_tok;
+@y
+bm_weak:=true; get_token; bm_weak:=false;
+scanner_status:=save_scanner_status; t:=cur_tok;
+@z
+
 @x pdftex.web l.9117 (after changes/intrinsics.ch) - \.{\\csname} reads the meaning it tests
 if intr_rec_on then flashtex_intr_read(cur_cs);
 if eq_type(cur_cs)=undefined_cs then
@@ -635,6 +642,26 @@ case cur_cmd of
 @t\4@>@<Assignments@>@;
 @z
 
+@x pdftex.web l.31749 - \.{\\let} copies a macro whatever its text is
+    begin repeat get_token;
+    until cur_cmd<>spacer;
+    if cur_tok=other_token+"=" then
+      begin get_token;
+      if cur_cmd=spacer then get_token;
+      end;
+    end
+@y
+    begin bm_weak:=true;
+    repeat get_token;
+    until cur_cmd<>spacer;
+    if cur_tok=other_token+"=" then
+      begin get_token;
+      if cur_cmd=spacer then get_token;
+      end;
+    bm_weak:=false;
+    end
+@z
+
 @x pdftex.web l.31990 (after changes/intrinsics.ch) - \.{\\advance}, \.{\\multiply} and \.{\\divide} read the register
 if intr_rec_on then if not e then if q<>register then flashtex_intr_read(l);
 @y
@@ -818,6 +845,7 @@ restore keeps them; the guard checks every value they depend on.
 @!bm_on:boolean; {BOX-MEMO is switched on}
 @!bm_rec_on:boolean; {a BOX-MEMO recording is in progress}
 @!bm_at_switch:boolean; {|big_switch|'s |get_x_token| is running}
+@!bm_weak:boolean; {|get_token|'s caller asks no more of a macro than that it is one}
 @!bm_in_ign:boolean; {|\ignorespaces|'s look-ahead is running}
 @!bm_ign_stop:boolean; {a replay there ended it, as its call's normal path does}
 @!bm_cand:array[0..eqtb_top] of boolean; {a registered macro}
@@ -826,7 +854,7 @@ restore keeps them; the guard checks every value they depend on.
 @!bm_span_cs:pointer; {\.{\\begin}, when environments are offered as spans}
 
 @ @<Set init...@>=
-bm_rec_on:=false; bm_at_switch:=false; bm_font_version:=0; bm_hyph_version:=0;
+bm_rec_on:=false; bm_at_switch:=false; bm_weak:=false; bm_font_version:=0; bm_hyph_version:=0;
 bm_in_ign:=false; bm_ign_stop:=false;
 bm_span_cs:=0;
 bm_on:=flashtex_bm_enabled;

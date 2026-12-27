@@ -47,6 +47,15 @@ struct EditorDocumentIDs {
 final class EditorLink {
     /// Set by the view when it is made.
     weak var editor: SourceEditorView.Coordinator?
+    /// The last navigation (`ShellModel.Selection.token`) an editor of this
+    /// model took: a recreated editor does not replay it, and the first one
+    /// still shows a place asked for before there was an editor.
+    var appliedSelection = 0
+    /// Another project: its tokens start again at 1, and the first is new.
+    @MainActor func forgetSelections() {
+        appliedSelection = 0
+        editor?.appliedToken = 0
+    }
 
     /// One edit of a hidden document: an undo step when it is shown next.
     struct HiddenEdit: Equatable {
@@ -54,6 +63,8 @@ final class EditorLink {
         var after: String
         var places: CompletingTextView.MultiPlaceStep
         var name: String
+        /// The file move this is part of; all of it when the text is the same.
+        var move: FileMove? = nil
     }
     /// By document ID, oldest first.
     private var hidden: [String: [HiddenEdit]] = [:]
@@ -77,17 +88,17 @@ extension ShellModel {
     /// goes through here: nothing is posted, so nothing can be applied to the
     /// wrong document or counted before it is done. Returns why not, and then
     /// nothing was changed; nil when it was.
-    func editOpenDocument(_ plan: ProjectSearch.FileEdits, actionName: String) -> String? {
+    func editOpenDocument(_ plan: ProjectSearch.FileEdits, actionName: String, move: FileMove? = nil) -> String? {
         if let why = refusalToEdit(plan.path) { return why }
         guard let id = openDocumentID(plan.path), let i = documents.firstIndex(where: { $0.path == plan.path }) else { return "it is not open" }
         guard documents[i].text.sameBytes(as: plan.text) else { return "changed since the search" }
         // The view can lag the model by an update (a reload): then it shows
         // the edited text at that update, as for a hidden document.
         if let editor = editorLink.editor, editor.lastDocumentID == id, editor.lastKnownText.sameBytes(as: plan.text) {
-            return editor.apply(plan, actionName: actionName)
+            return editor.apply(plan, actionName: actionName, move: move)
         }
         let new = plan.applied()
-        editorLink.record(.init(before: plan.text, after: new, places: .init(plan.edits), name: actionName), in: id)
+        editorLink.record(.init(before: plan.text, after: new, places: .init(plan.edits), name: actionName, move: move), in: id)
         if id == editorDocumentIdentity {
             updateActiveText(new)
         } else {
@@ -96,6 +107,17 @@ extension ShellModel {
         }
         liveShare.reconcile() // to the peers now; nothing outside a session
         return nil
+    }
+
+    /// `move` as an undo step of the document at `path`, whose text it did
+    /// not change: now when the editor shows it, else when it does.
+    func registerMove(_ move: FileMove, in path: String) {
+        guard let id = openDocumentID(path), let text = documents.first(where: { $0.path == path })?.text else { return }
+        if let editor = editorLink.editor, editor.lastDocumentID == id {
+            editor.register(move)
+        } else {
+            editorLink.record(.init(before: text, after: text, places: .init([]), name: move.actionName, move: move), in: id)
+        }
     }
 
     /// Why the open document at `path` cannot be edited now; nil when it can.
@@ -169,5 +191,19 @@ extension ShellModel {
         documents[i].text = text
         scheduleAutosave()
         implicitFilesChanged()
+    }
+}
+
+extension SourceEditorView.Coordinator {
+    /// The caret's line and column, from the highlighter's line table (no
+    /// walk of the text); nil while the table has not caught up with it.
+    @MainActor var caretPlace: ShellChrome.CaretPlace? {
+        let table = syntax.highlighter
+        guard let tv = textView, let text = tv.textStorage?.mutableString, table.length == text.length else { return nil }
+        let caret = min(tv.selectedRange().location, text.length)
+        let line = table.line(at: caret), start = table.lineStarts[line]
+        // Characters as people count them; a line of a megabyte is not copied.
+        let column = caret - start > 10_000 ? caret - start : text.substring(with: NSRange(location: start, length: caret - start)).count
+        return .init(line: line + 1, column: column + 1)
     }
 }

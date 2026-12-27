@@ -6,9 +6,10 @@ import FlashTeXProtocol
 /// Nothing here parses TeX — it is the same bounded regex approach the
 /// accessibility rotor uses (`AccessibleEditorModel.rotorItems`), extended
 /// with labels and a nesting level so the sidebar can indent sections.
-/// Comments are skipped (a `%` that is not `\%` ends the scanned part of a line).
+/// Comments are skipped (a `%` that is not `\%` ends the scanned part of a line),
+/// and so are the bodies of command and environment definitions.
 enum DocumentOutline {
-    enum Kind: String, Equatable, CaseIterable {
+    enum Kind: String, Equatable, CaseIterable, Sendable {
         case section, environment, label
 
         var title: String {
@@ -20,7 +21,7 @@ enum DocumentOutline {
         }
     }
 
-    struct Item: Equatable, Identifiable {
+    struct Item: Equatable, Identifiable, Sendable {
         var kind: Kind
         /// Section command name (`section`, `subsection`…), environment name, or "label".
         var command: String
@@ -35,6 +36,12 @@ enum DocumentOutline {
         /// For a float or theorem-like environment: its `\caption{…}`, the
         /// `\begin{thm}[title]` optional title, or the first words of its body.
         var caption: String? = nil
+        /// The title an environment was given: its `\caption`, `[title]` or
+        /// frame title, whole and as written (`caption` is cut, and falls
+        /// back to the first words).
+        var name: String? = nil
+        /// A slide's `\end{frame}`: what comes before it is on the slide.
+        var end: Int? = nil
 
         var id: String { "\(kind.rawValue):\(utf16.location)" }
         /// Sidebar text: the caption when there is one ("figure: Loss curves").
@@ -49,10 +56,11 @@ enum DocumentOutline {
         "exercise", "problem", "solution", "axiom", "notation", "assumption", "fact", "observation",
     ]
 
-    /// The current item for follow-caret highlighting: the last sectioning
-    /// command at or before `caret`, else the innermost environment whose
+    /// The current item for follow-caret highlighting: the slide `caret` is
+    /// on, else the last sectioning command at or before it, else the innermost environment whose
     /// `\begin` is at or before it.
     static func current(at caret: Int, in items: [Item]) -> Item? {
+        if let slide = slide(at: caret, in: items) { return slide }
         var section: Item?
         for i in items where i.utf16.location <= caret {
             if i.kind == .section { section = i }
@@ -60,24 +68,30 @@ enum DocumentOutline {
         return section ?? items.last { $0.kind == .environment && $0.utf16.location <= caret }
     }
 
+    static func slide(at caret: Int, in items: [Item]) -> Item? {
+        items.last { $0.isSlide && $0.utf16.location <= caret && caret <= $0.end ?? 0 }
+    }
+
     /// The status bar's LaTeX-semantic breadcrumb (design-principles §5):
     /// the enclosing sectioning chain at `caret`, outermost first —
     /// `Chapter 2 › 2.3 Experimental Setup`. Ancestors are the nearest
-    /// preceding sections of strictly lower level; environments and labels
-    /// are left out because the lexical scan records no `\end` positions,
-    /// and a segment that may already be closed would lie.
+    /// preceding sections of strictly lower level, and the slide `caret` is
+    /// on comes last; other environments and labels are left out because the
+    /// lexical scan records no `\end` positions for them, and a segment that
+    /// may already be closed would lie.
     static func breadcrumb(at caret: Int, in items: [Item]) -> [Item] {
         var innermost: Item?
         for i in items where i.utf16.location <= caret {
             if i.kind == .section { innermost = i }
         }
-        guard let last = innermost else { return [] }
+        let slide = slide(at: caret, in: items).map { [$0] } ?? []
+        guard let last = innermost else { return slide }
         var chain = [last]
         var level = last.level
         for i in items.reversed() where i.kind == .section && i.utf16.location < last.utf16.location {
             if i.level < level { chain.insert(i, at: 0); level = i.level }
         }
-        return chain
+        return chain + slide
     }
 
     /// Sectioning commands and their level (chapter 0 … paragraph 4).
@@ -155,9 +169,15 @@ enum DocumentOutline {
             cursor = end
         }
         _ = cursor
+        let defined = definitions(in: ns)
+        var nextDefinition = 0
         for range in searchRanges where range.length > 0 {
             for m in pattern.matches(in: text, range: range) {
+                while nextDefinition < defined.count, NSMaxRange(defined[nextDefinition]) <= m.range.location { nextDefinition += 1 }
+                if nextDefinition < defined.count, defined[nextDefinition].location <= m.range.location { continue }
                 func group(_ i: Int) -> String? { m.range(at: i).location == NSNotFound ? nil : ns.substring(with: m.range(at: i)) }
+                // `#1` is a parameter: a definition made some other way.
+                if let title = group(2) ?? group(4), title.range(of: #"(?<!\\)#[1-9]"#, options: .regularExpression) != nil { continue }
                 let line = lineIndex(of: m.range.location, in: lineStarts) + 1
                 if let name = group(1), let arg = group(2) {
                     out.append(Item(kind: .section, command: name, title: arg.trimmingCharacters(in: .whitespaces),
@@ -183,13 +203,25 @@ enum DocumentOutline {
     /// `\caption{…}` before the matching `\end`, else the `[title]` right
     /// after `\begin{…}`, else the body's first words (≤ 60 characters).
     static func annotateCaptions(_ items: inout [Item], text ns: NSString) {
-        var theoremNames = theoremEnvironments
-        for m in newtheoremPattern.matches(in: ns as String, range: NSRange(location: 0, length: ns.length)) {
-            theoremNames.insert(ns.substring(with: m.range(at: 1)))
-        }
+        let theoremNames = theoremEnvironments.union(declaredTheorems(in: ns as String).keys)
         for i in items.indices where items[i].kind == .environment {
             let name = items[i].title
-            if name == "frame" { items[i].caption = frameTitle(in: ns, after: NSMaxRange(items[i].utf16)); continue }
+            if name == "frame" {
+                let start = NSMaxRange(items[i].utf16)
+                items[i].caption = frameTitle(in: ns, after: start)
+                let end = ns.range(of: "\\end{frame}", options: .literal, range: NSRange(location: start, length: ns.length - start))
+                items[i].end = end.location == NSNotFound ? ns.length : end.location
+                let body = NSRange(location: start, length: (items[i].end ?? start) - start)
+                items[i].name = items[i].caption
+                    ?? (["\\titlepage", "\\maketitle"].contains { ns.range(of: $0, options: .literal, range: body).location != NSNotFound } ? "Title page" : nil)
+                continue
+            }
+            // Any environment's: another file may declare it as a theorem.
+            let after = NSMaxRange(items[i].utf16)
+            if !floatEnvironments.contains(name), after < ns.length, ns.character(at: after) == 0x5B,
+               let end = groupEnd(in: ns, from: after, open: 0x5B, close: 0x5D) {
+                items[i].name = ns.substring(with: NSRange(location: after + 1, length: end - after - 2))
+            }
             let isFloat = floatEnvironments.contains(name), isTheorem = theoremNames.contains(name)
             guard isFloat || isTheorem else { continue }
             let start = NSMaxRange(items[i].utf16)
@@ -200,6 +232,7 @@ enum DocumentOutline {
                 let cap = ns.range(of: "\\caption{", options: .literal, range: body)
                 guard cap.location != NSNotFound, let arg = bracedArgument(in: ns, openBrace: NSMaxRange(cap) - 1) else { continue }
                 items[i].caption = summarize(arg)
+                items[i].name = arg
             } else {
                 if start < ns.length, ns.character(at: start) == 0x5B, // `[title]`
                    case let close = ns.range(of: "]", options: .literal, range: NSRange(location: start, length: bodyEnd - start)), close.location != NSNotFound {
@@ -250,8 +283,6 @@ enum DocumentOutline {
         return t.isEmpty ? nil : t
     }
 
-    private static let newtheoremPattern = try! NSRegularExpression(pattern: "\\\\newtheorem\\*?\\{([A-Za-z*]+)\\}")
-
     /// The balanced `{…}` argument starting at `openBrace`, or nil when unclosed.
     static func bracedArgument(in ns: NSString, openBrace: Int) -> String? {
         guard openBrace < ns.length, ns.character(at: openBrace) == 0x7B else { return nil }
@@ -287,6 +318,15 @@ extension ShellModel {
     /// Outline of the active buffer (rescanned on each read; the sidebar
     /// reads it only when the editor revision changes).
     var outline: [DocumentOutline.Item] { DocumentOutline.scan(activeText) }
+
+    /// Goes to an item of any file of the project, opening the file if need be.
+    func reveal(outlineEntry entry: ProjectOutline.Entry) async {
+        if !documents.contains(where: { $0.path == entry.path }) {
+            guard await openAndSwitch(entry.path, role: .included(from: project.entryPath), onRefusal: { navigationNote = $0 }),
+                  activePath == entry.path else { return } // refused, or the user went elsewhere meanwhile
+        }
+        reveal(outlineItem: entry.item, in: entry.path)
+    }
 
     /// Sidebar/outline navigation: go to the item's command in the editor
     /// (switching documents first when it belongs to another member). The

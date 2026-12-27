@@ -403,6 +403,19 @@ final class ProjectDocuments {
         for key in saveConflicts.keys where !open.contains(key) { saveConflicts.removeValue(forKey: key) }
     }
 
+    /// The old path of a file being moved or renamed, and for a moment after:
+    /// until the references to it are rewritten and read again, the Project
+    /// tree would list it as missing.
+    private(set) var movedAway: Set<String> = []
+    func moving(_ path: String) { movedAway.insert(path) }
+    func moveEnded(_ path: String, moved: Bool) {
+        guard moved else { movedAway.remove(path); return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2)) // the include tree is read again within one
+            self?.movedAway.remove(path)
+        }
+    }
+
     /// Status line from another file's operation (ProjectScaffold.swift).
     func noteStatus(_ line: String) { status = line; FlashTeXLog.write("project: " + line) }
 
@@ -566,6 +579,9 @@ final class ProjectDocuments {
         /// the root, in first-declared order (#3055: the Project list showed
         /// none of them).
         var bibliographies: [String] = []
+        /// The project's own packages and classes that the document loads, by
+        /// name with the extension, also through one another.
+        var packages: [String] = []
         /// The references to project files that don't exist.
         var missing: [ClosureNode] { nodes.filter { if case .unresolvable(let why) = $0.state { why.hasPrefix("no such file") } else { false } } }
         var unresolvable: [ClosureNode] { nodes.filter { if case .unresolvable = $0.state { true } else { false } } }
@@ -597,7 +613,7 @@ final class ProjectDocuments {
 
     /// Text a document contributes to discovery: the open buffer, else the
     /// rooted disk file. Nil when the text is not available.
-    nonisolated private static func discoveryText(for path: String, _ inputs: DiscoveryInputs) -> String? {
+    nonisolated static func discoveryText(for path: String, _ inputs: DiscoveryInputs) -> String? {
         if let text = inputs.texts[path] { return text }
         guard let root = inputs.root, case .file(let url) = Self.rootedFile(path, under: root),
               let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
@@ -637,9 +653,21 @@ final class ProjectDocuments {
                 closure.bibliographies.append(bib)
             }
         }
+        /// The project's own packages and classes, also those they load.
+        func notePackages(in text: String) {
+            guard ["\\usepackage", "\\RequirePackage", "\\documentclass", "\\LoadClass"].contains(where: text.contains) else { return }
+            for r in FileReferences.scan(text) {
+                guard r.literal, let ext = FileReferences.packageCommands[r.command],
+                      let name = try? ProjectIncludes.normalize(r.argument + "." + ext), !closure.packages.contains(name),
+                      let loaded = discoveryText(for: name, inputs) else { continue }
+                closure.packages.append(name)
+                notePackages(in: loaded)
+            }
+        }
         func visit(_ path: String, depth: Int) {
             guard depth <= maxDepth, let text = discoveryText(for: path, inputs) else { return }
             noteBibliographies(in: text)
+            notePackages(in: text)
             for d in resolve(ProjectIncludes.scan(text), inputs) {
                 var node = ClosureNode(reference: d.reference, from: path, depth: depth, candidates: d.candidates,
                                        resolvedPath: d.resolvedPath, state: d.state)
@@ -821,7 +849,12 @@ final class ProjectDocuments {
         }
         for (path, url) in current where implicitWatchers[path]?.url != url {
             let watcher = implicitWatchers[path] ?? DocumentWatcher()
-            watcher.onChange = { [weak self] in self?.scheduleImplicitRecompile() }
+            watcher.onChange = { [weak self] in
+                // Opened since, it is the member watcher's: its first autosave
+                // is no outside change.
+                guard let self, !isOpen(path) else { return }
+                scheduleImplicitRecompile()
+            }
             watcher.watch(url)
             implicitWatchers[path] = watcher
         }
@@ -845,6 +878,7 @@ final class ProjectDocuments {
     /// the include tree was watched, so the preview kept the old layout and
     /// painted the new pixels into it until ⌘B.
     func watchGraphics(_ paths: Set<String>) {
+        model.folderFiles.use(paths) // the Project tree dims the figures no page shows
         let root = projectRoot
         for path in graphicsWatchers.keys where !paths.contains(path) || root == nil {
             graphicsWatchers.removeValue(forKey: path)?.stop()
@@ -1166,7 +1200,7 @@ final class ProjectDocuments {
         guard path != entryPath else { return note(.refused("cannot detach the entry document \(path)")) }
         guard let doc = model.documents.first(where: { $0.path == path }) else { return note(.refused("\(path) is not open")) }
         if isDirty(path), !discardingEdits {
-            return note(.refused("\(path) has unsaved edits; save or discard them before detaching"))
+            return note(.refused("\(path) has unsaved edits; save or discard them before closing it"))
         }
         if model.activePath == path, case .refused(let why) = switchDocument(to: entryPath, passive: true) {
             return note(.refused("cannot detach \(path): \(why)"))
@@ -1324,6 +1358,7 @@ final class ProjectDocuments {
             model.preserveDirtyText(current, at: url, reason: "save refused: file changed on disk")
             return noteSave(.conflict(c))
         case .failed(let why):
+            model.keepUnsavedText(model.documents.first(where: { $0.path == path })?.text ?? text, at: url)
             return noteSave(.failed(why))
         }
     }

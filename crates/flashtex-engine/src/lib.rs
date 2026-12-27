@@ -33,6 +33,8 @@
 
 pub mod arena;
 #[cfg(not(feature = "tex82"))]
+pub mod argcopy;
+#[cfg(not(feature = "tex82"))]
 pub mod auxread;
 #[cfg(all(feature = "bibtex", not(feature = "tex82")))]
 pub mod bibtex;
@@ -57,6 +59,8 @@ pub mod displaylist;
 pub mod dormant;
 #[cfg(not(feature = "tex82"))]
 pub mod fmtimage;
+#[cfg(feature = "distribution")]
+pub use flashtex_runtime::cachetidy;
 #[cfg(feature = "distribution")]
 pub use flashtex_runtime::formats;
 pub use flashtex_runtime::fswatch;

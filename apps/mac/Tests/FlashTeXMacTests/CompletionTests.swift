@@ -1384,6 +1384,37 @@ final class CompletionTests: XCTestCase {
         }
     }
 
+    /// Tab inserts the list's row while the list is open, so the "⇥ fix" hint
+    /// at the end of the line must not promise something else.
+    @MainActor
+    func testTheFixHintIsHiddenWhileTheListIsOpen() async throws {
+        HostedWindowSupport.prepare() // non-activating: hosted windows must never pull the app forward
+        let window = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        let scroll = CompletingTextView.scrollable()
+        scroll.frame = window.contentView!.bounds
+        window.contentView!.addSubview(scroll)
+        let tv = try XCTUnwrap(scroll.documentView as? CompletingTextView)
+        window.orderFrontRegardless() // never makeKey
+        window.makeFirstResponder(tv)
+        defer { window.orderOut(nil) }
+        let lens = ErrorLensPainter()
+        lens.lineTable = { var h = SyntaxHighlighter(); h.reset(tv.string as NSString); return h }
+        lens.attach(tv)
+        for ch in "\\subs" { key(tv, String(ch), code: 0) }
+        lens.update(caretFix: .init(diagnosticIndex: 0, title: "", replacement: "\\subset", startByte: 0, endByte: 5))
+        try await waitUntil("list") { tv.isCompletionActive }
+        tv.displayIfNeeded()
+        XCTAssertNil(lens.drawnCaretFix)
+        key(tv, "e", code: 0) // narrowing keeps it hidden
+        try await waitUntil("narrowed list") { tv.lastOutcome?.caretUTF16 == 6 }
+        tv.displayIfNeeded()
+        XCTAssertNil(lens.drawnCaretFix)
+        key(tv, "\u{1b}", code: 53)
+        XCTAssertFalse(tv.isCompletionActive)
+        tv.displayIfNeeded()
+        XCTAssertEqual(lens.drawnCaretFix, "⇥ \\subset")
+    }
+
     // MARK: cancellation and stale refusal
 
     /// Holds jobs until the test runs them, so caret moves and job completion
@@ -2203,7 +2234,7 @@ final class CompletionTests: XCTestCase {
         try await waitUntil("popup") { tv.session != nil }
         XCTAssertEqual(tv.session?.selected?.insertText, "\\section")
         let pane = tv.completionPopup.documentation
-        XCTAssertEqual(pane.title, "\\section{...}{…}")
+        XCTAssertEqual(pane.title, "\\section{...}")
         XCTAssertTrue(pane.body.hasPrefix("\\section{title}: a numbered section heading. \\section* is unnumbered. Command · "), pane.body)
         key(tv, "\u{1B}", code: 53)
         tv.string = "x \\textsl"

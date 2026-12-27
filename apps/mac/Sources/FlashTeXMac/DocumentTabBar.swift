@@ -20,9 +20,10 @@ struct DocumentTabBar: View {
         HStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
+                    let titles = DocumentTab.titles(model.chrome.listing.map(\.path))
                     HStack(spacing: 0) {
                         ForEach(model.chrome.listing) { doc in // throttled, change-only copy (ShellChrome.swift): `project.listing` reads `documents` per keystroke
-                            DocumentTab(doc: doc, active: doc.path == model.activePath, kind: model.documentKinds.kind(of: doc.path))
+                            DocumentTab(doc: doc, title: titles[doc.path] ?? doc.path, active: doc.path == model.activePath, kind: model.documentKinds.kind(of: doc.path))
                                 .id(doc.path)
                         }
                     }
@@ -56,7 +57,7 @@ struct DocumentTabBar: View {
             DocumentKindIndicator() // DocumentKinds.swift: helper-reported bibliography kind, read-only
             if model.documentURL == nil {
                 // No file identity yet: the one state the modified dot cannot carry.
-                Text("unsaved buffer").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textTertiary)
+                Text("Not saved yet").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textTertiary)
                     .padding(.trailing, DS.Space.m)
             } else {
                 Spacer().frame(width: DS.Space.m)
@@ -74,9 +75,10 @@ struct DocumentTabBar: View {
     private struct LockCheck: Equatable { var urls: [URL]; var failed: [String]; var inFront: Bool }
 }
 
-private struct DocumentTab: View {
-    @Environment(ShellModel.self) var model
+struct DocumentTab: View {
+    @Environment(ShellModel.self) private var model
     let doc: ProjectDocument
+    let title: String
     let active: Bool
     let kind: DocumentKind?
     @State private var hovering = false
@@ -86,45 +88,51 @@ private struct DocumentTab: View {
         let style = FileTypeStyle.of(path: doc.path, entry: doc.role == .entry, bibliography: kind == .bibliography)
         // A file FlashTeX cannot save to now, or one only shown here.
         let locked = model.fileURL(of: doc).flatMap { model.files.locks[$0] } ?? model.project.readOnlyNote(for: doc.path)
-        Button { model.switchOrNote(doc.path) } label: {
-        HStack(spacing: DS.Space.xs) {
-            // Colour-coded file identity, same vocabulary as the tree (§6).
-            Image(systemName: style.systemImage)
-                .font(DS.Fonts.secondary).foregroundStyle(style.color)
-            Text(doc.path).font(DS.Fonts.base).lineLimit(1)
-                .foregroundStyle(active ? DS.Colors.textPrimary : DS.Colors.textSecondary)
-            if locked != nil {
-                Image(systemName: "lock.fill").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary).accessibilityHidden(true)
-            }
-            if doc.isDirty {
-                Circle().fill(DS.Colors.statusModified).frame(width: DS.Size.modifiedDot, height: DS.Size.modifiedDot).accessibilityHidden(true)
-            }
-            if doc.role != .entry {
-                Button {
-                    Task {
-                        switch await model.project.detachDocument(doc.path) {
-                        case .refused(let why): model.captureNote = why
-                        case .detached(let path): model.captureNote = "Detached \(path) — " + ProjectDocuments.detachScopeNote
-                        }
+        HStack(spacing: 0) {
+            Button { model.switchOrNote(doc.path) } label: {
+                HStack(spacing: DS.Space.xs) {
+                    // Colour-coded file identity, same vocabulary as the tree (§6).
+                    Image(systemName: style.systemImage)
+                        .font(DS.Fonts.secondary).foregroundStyle(style.color)
+                    Text(title).font(DS.Fonts.base).lineLimit(1)
+                        .foregroundStyle(active ? DS.Colors.textPrimary : DS.Colors.textSecondary)
+                    if locked != nil {
+                        Image(systemName: "lock.fill").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                     }
-                } label: {
+                    if doc.isDirty {
+                        Circle().fill(DS.Colors.statusModified).frame(width: DS.Size.modifiedDot, height: DS.Size.modifiedDot)
+                    }
+                }
+                .padding(.leading, DS.Space.l)
+                .padding(.trailing, doc.role == .entry ? DS.Space.l : DS.Space.xxs)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel("\(doc.path)\(doc.role == .entry ? ", main file" : "")\(doc.isDirty ? ", edited" : "")\(locked == nil ? "" : ", locked")")
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .help(Self.tooltip(doc) + (locked.map { " · can't be changed: \($0)" } ?? ""))
+            if doc.role != .entry {
+                Button { model.closeTab(doc.path) } label: {
                     // Not DS.Fonts.header: a bare icon glyph in a fixed
                     // inlineIconButton box, same "icon, not text" rule as
                     // railIcon/toolbarIcon -- DS.Fonts.header would scale
                     // with Text Size and can overflow this fixed box.
                     Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(DS.Colors.textSecondary)
+                        // Seen on hover and on the active tab only (§5); clear
+                        // rather than hidden, so VoiceOver finds it on every tab.
+                        .foregroundStyle(hovering || active ? DS.Colors.textSecondary : .clear)
                         .frame(width: DS.Size.inlineIconButton, height: DS.Size.inlineIconButton)
                         .background(hovering ? DS.Colors.hover : .clear, in: RoundedRectangle(cornerRadius: DS.Radius.control))
+                        .frame(width: DS.Size.toolbarButton, height: DS.Size.toolbarButton) // the target is larger than the glyph
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                // Close affordance on hover and on the active tab only (§5).
-                .opacity(hovering || active ? 1 : 0)
-                .help("Detach \(doc.path) for this session (" + ProjectDocuments.detachScopeNote + ")")
-                .accessibilityLabel("Detach \(doc.path)")
+                .padding(.trailing, DS.Space.s)
+                .help("Close \(doc.path); it stays in the project")
+                .accessibilityLabel("Close \(doc.path)")
             }
         }
-        .padding(.horizontal, DS.Space.l)
         .frame(maxHeight: .infinity)
         // Islands treatment (context/PROMPT-appearance-overhaul.md §3/§4):
         // the selected tab is a muted blue block on the shared strip surface
@@ -148,9 +156,6 @@ private struct DocumentTab: View {
                     .padding(.horizontal, DS.Space.xs)
             }
         }
-        .contentShape(Rectangle())
-        }
-        .buttonStyle(PressableStyle())
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Show \(doc.path)") { model.switchOrNote(doc.path) }.disabled(active)
@@ -165,19 +170,31 @@ private struct DocumentTab: View {
                 Button("Focus Preview on This Chapter") { model.focusPreview(on: doc.path) }
             }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(doc.path)\(doc.role == .entry ? ", entry" : "")\(doc.isDirty ? ", edited" : "")\(locked == nil ? "" : ", locked")")
-        .accessibilityAddTraits(active ? [.isSelected, .isButton] : .isButton)
-        .accessibilityAction { model.switchOrNote(doc.path) }
-        .help(Self.tooltip(doc) + (locked.map { " · can't be changed: \($0)" } ?? ""))
+        .accessibilityElement(children: .contain) // the tab and its Close button, each its own control
+    }
+
+    /// What each tab is called: the file's name, with as much of its folder
+    /// as tells apart two that match.
+    static func titles(_ paths: [String]) -> [String: String] {
+        let alike = Dictionary(grouping: paths) { ($0 as NSString).lastPathComponent.lowercased() }
+        var out: [String: String] = [:]
+        for path in paths {
+            let parts = path.split(separator: "/"), others = (alike[(path as NSString).lastPathComponent.lowercased()] ?? []).filter { $0 != path }
+            var shown = 1
+            while shown < parts.count, others.contains(where: { $0.lowercased().split(separator: "/").suffix(shown) == path.lowercased().split(separator: "/").suffix(shown) }) {
+                shown += 1
+            }
+            out[path] = parts.suffix(shown).joined(separator: "/")
+        }
+        return out
     }
 
     static func tooltip(_ doc: ProjectDocument) -> String {
         var s = doc.path
         switch doc.role {
-        case .entry: s += " — entry document"
+        case .entry: s += " — the main file"
         case .included(let from): s += " — included from \(from)"
-        case .opened: s += " — opened by path"
+        case .opened: break
         }
         if doc.isDirty { s += " · edited" }
         return s
@@ -191,18 +208,18 @@ private struct NarrowPreviewToggle: View {
     @State private var hovering = false
 
     var body: some View {
-        Toggle(isOn: Binding(get: { model.narrowPreviewShown }, set: { model.narrowPreviewShown = $0 })) {
+        Toggle(isOn: Binding(get: { model.narrowPreviewShown }, set: { _ in model.togglePreview() })) {
             IconButtonLabel(icon: "doc.richtext", on: model.narrowPreviewShown, hovering: hovering)
         }
         .toggleStyle(.button).buttonStyle(PressableStyle())
         .onHover { hovering = $0 }
-        .help("Show the preview (the window is too narrow for editor and preview side by side)")
+        .help(model.previewHidden ? "Show the preview" : "Show the preview (the window is too narrow for editor and preview side by side)")
         .accessibilityLabel("Show preview")
     }
 }
 
 /// Project membership: open the entry document's `\input`/`\include`
-/// targets, save or detach the active non-entry document. Discovery runs
+/// targets, save or close the active non-entry document. Discovery runs
 /// when the menu opens (bounded lexical scan, ProjectDocuments.swift).
 struct ProjectMenu: View {
     @Environment(ShellModel.self) var model
@@ -242,20 +259,24 @@ struct ProjectMenu: View {
                 Divider()
                 Button("Save \(model.activePath)") { Task { await model.saveDocumentInteractive(model.activePath) } }
                     .disabled(model.documentURL == nil)
-                Button("Detach \(model.activePath) (this session)") {
-                    Task {
-                        switch await model.project.detachDocument(model.activePath) {
-                        case .refused(let why): model.captureNote = why
-                        case .detached(let path): model.captureNote = "Detached \(path) — " + ProjectDocuments.detachScopeNote
-                        }
-                    }
-                }
-                .help("Session only: " + ProjectDocuments.detachScopeNote)
+                Button("Close \(model.activePath)") { model.closeTab(model.activePath) }
             }
         } label: {
-            Label("Project", systemImage: "doc.on.doc")
+            Label("Included Files", systemImage: "doc.on.doc")
         }
         .menuStyle(.borderlessButton).fixedSize()
-        .help(model.project.status)
+        .help("The files \(model.chrome.entryPath) includes: open one, or all of them")
+    }
+}
+
+extension ShellModel {
+    /// The tab's Close button: the file stays in the project and on disk.
+    func closeTab(_ path: String) {
+        Task {
+            switch await project.detachDocument(path) {
+            case .refused(let why): captureNote = why
+            case .detached(let path): captureNote = "Closed \(path). It is still in the project."
+            }
+        }
     }
 }

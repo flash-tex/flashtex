@@ -4,6 +4,7 @@ import SwiftUI
 enum SaveFailure {
     static func plain(_ reason: String) -> String {
         func says(_ s: String) -> Bool { reason.localizedCaseInsensitiveContains(s) }
+        if says("the file is read-only") { return "The file is read-only." }
         if says("os error 13)") || says("Permission denied") { return "You don't have permission to change it or its folder." }
         if says("os error 1)") || says("Operation not permitted") || says("is locked") {
             return "The file or its folder is locked. To unlock it, choose Get Info in Finder and clear Locked."
@@ -12,19 +13,24 @@ enum SaveFailure {
         if says("os error 30)") || says("Read-only file system") { return "The disk is read-only." }
         if says("os error 2)") || says("No such file") { return "Its folder is no longer there." }
         if says("no save receipt") { return "The disk has not confirmed the save yet." }
-        return reason
+        // Any other error of the system: its words, without its number.
+        return reason.replacingOccurrences(of: #"^io: | \(os error \d+\)"#, with: "", options: .regularExpression)
     }
 
-    /// Why a save to `url` would be refused now: the file is locked, or its
-    /// folder cannot be written (a save replaces the file, so a file marked
-    /// read-only in a folder you can write still saves). Never on the main
-    /// thread: the folder may be on a network volume.
+    /// The file is there and marked read-only for this user. A save replaces
+    /// the file, which needs only its folder, so it has to ask.
+    nonisolated static func isReadOnly(_ url: URL) -> Bool { access(url.path, W_OK) != 0 && errno == EACCES }
+
+    /// Why a save to `url` would be refused now: the file is locked or
+    /// read-only, or its folder cannot be written. Never on the main thread:
+    /// the folder may be on a network volume.
     nonisolated static func lock(_ url: URL) -> String? {
         var info = stat()
         if lstat(url.path, &info) == 0, info.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE) != 0 { return "the file is locked" }
         if access(url.deletingLastPathComponent().path, W_OK) != 0, errno == EACCES || errno == EROFS || errno == EPERM {
             return errno == EROFS ? "the disk is read-only" : "its folder can't be changed"
         }
+        if isReadOnly(url) { return "the file is read-only" }
         return nil
     }
 }
@@ -63,7 +69,7 @@ extension ShellModel {
 }
 
 /// Over the editor from a failed save until that document is saved: the text
-/// is only in this window, which the footer's note did not make plain.
+/// is not in its file, which the footer's note did not make plain.
 struct SaveFailureBanner: View {
     @Environment(ShellModel.self) var model
 
@@ -74,7 +80,7 @@ struct SaveFailureBanner: View {
     }
 
     static func detail(_ why: String, several: Bool) -> String {
-        "\(why) Your edits are only in this window until \(several ? "they are" : "it is") saved."
+        "\(why) Your edits are kept, but not in the \(several ? "files until they are" : "file until it is") saved."
     }
 
     var body: some View {

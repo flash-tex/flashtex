@@ -68,6 +68,7 @@ final class SourceEditorViewTests: XCTestCase {
                 documentID: model.editorDocumentIdentity, // as ContentView
                 marks: model.editorMarks,
                 onCaretChange: { model.caretUTF16 = $0 },
+                documentIdentity: model.editorDocumentIdentity, // as ContentView
                 onSelectionChange: { model.caretLengthUTF16 = $0.length },
                 onEditApplied: { edit, text in
                     probe.editApplied.append((edit, text))
@@ -190,6 +191,47 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(SourceEditorView.nativeText(of: tv).unicodeScalars.count, 3)
     }
 
+    /// With wrapping off the first letters of every line were under the line
+    /// numbers: when the editor opened, after a switch, and when the numbers
+    /// grew a digit.
+    func testWithoutWrappingLinesStartRightOfTheirNumbers() async throws {
+        let wrapping = EditorPreferences.shared.lineWrapping
+        EditorPreferences.shared.lineWrapping = false
+        defer { EditorPreferences.shared.lineWrapping = wrapping }
+        let long = "\\documentclass{article} " + String(repeating: "wide words ", count: 60) + "\n"
+        let model = ShellModel()
+        model.replaceProject(entryText: long)
+        let (window, tv) = try await host(model, probe: Probe())
+        defer { window.orderOut(nil) }
+        let clip = try XCTUnwrap(tv.enclosingScrollView?.contentView)
+        func check(_ what: String, line: UInt = #line) async throws {
+            try await waitUntil(what) { clip.contentInsets.left > 20 && clip.bounds.minX == -clip.contentInsets.left }
+            XCTAssertGreaterThan(tv.frame.width, clip.bounds.width, "the line is wider than the view", line: line)
+        }
+        try await check("the editor opens at column 1")
+        let narrow = clip.contentInsets.left
+        tv.insertText(String(repeating: "\n", count: 1_200), replacementRange: NSRange(location: (long as NSString).length, length: 0))
+        try await waitUntil("room for four digits") { clip.contentInsets.left > narrow }
+        try await check("the numbers grew")
+        clip.scroll(to: NSPoint(x: 200, y: 0))
+        model.replaceProject(entryText: long + "other\n", named: "other.tex")
+        try await waitUntil("the other document") { tv.string.hasSuffix("other\n") }
+        try await check("another document opens at column 1")
+    }
+
+    /// Every edit without a name of its own was "Insert Capture", spoken too.
+    func testAnEditThatIsNoCaptureIsNotNamedOne() async throws {
+        let model = ShellModel()
+        model.replaceProject(entryText: "one two\n")
+        let probe = Probe()
+        let (window, tv) = try await host(model, probe: probe)
+        defer { window.orderOut(nil) }
+        model.pendingEdit = .init(path: "main.tex", nsRange: NSRange(location: 4, length: 3), text: "three", token: 1)
+        try await waitUntil("the edit") { model.activeText == "one three\n" }
+        XCTAssertEqual(tv.undoManager?.undoActionName, "Edit")
+        XCTAssertEqual(probe.coordinator?.announcements.last, "Line 1, column 10")
+    }
+
     // MARK: VoiceOver
 
     func testEditorExposesLabelValueAndSelectedTextRangeAndAnnouncesCaretMoves() async throws {
@@ -202,7 +244,8 @@ final class SourceEditorViewTests: XCTestCase {
         var spoken: [String] = []
         co.announce = { spoken.append($0) }
 
-        XCTAssertEqual(tv.accessibilityLabel(), "LaTeX source")
+        XCTAssertEqual(tv.accessibilityLabel(), "LaTeX editor")
+        XCTAssertEqual(SourceEditorView.accessibilityName(file: "bib/references.bib", language: .bibtex, editable: false), "references.bib, BibTeX editor, read-only")
         XCTAssertEqual(tv.accessibilityRole(), .textArea)
         XCTAssertEqual(tv.accessibilityValue() as? String, model.activeText)
         XCTAssertEqual(tv.accessibilityNumberOfCharacters(), (model.activeText as NSString).length)
@@ -600,7 +643,7 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(model.editorRevision, base + 3)
         try await turn() // the keystrokes' event (and its by-event undo group) ends before the capture is approved
         let insert = "\n\\[ E = mc^2 \\]\n"
-        var edit = ShellModel.PendingEdit(path: "main.tex", nsRange: NSRange(location: at + 3, length: 0), text: insert, token: 1)
+        var edit = ShellModel.PendingEdit(path: "main.tex", nsRange: NSRange(location: at + 3, length: 0), text: insert, token: 1, actionName: ShellModel.PendingEdit.insertCapture)
         edit.document = model.editorDocumentIdentity // what the model fills in
         model.pendingEdit = edit
         try await waitUntil("edit applied in the view") { tv.string.contains(insert) }
@@ -1334,6 +1377,37 @@ final class SourceEditorViewTests: XCTestCase {
     }
 
     // MARK: large document keystrokes
+
+    /// TextKit does not redraw the margin beside the text after an edit, so
+    /// the current line's highlight must stay out of it.
+    func testTheCurrentLineHighlightStaysOutOfTheMargin() async throws {
+        let model = ShellModel()
+        model.autoCompile = false
+        model.replaceProject(entryText: "one\ntwo\nthree\n")
+        let (window, tv) = try await host(model, probe: Probe())
+        defer { window.orderOut(nil) }
+        tv.setSelectedRange(NSRange(location: 5, length: 0))
+        try await turn()
+        let picture = try XCTUnwrap(tv.bitmapImageRepForCachingDisplay(in: tv.bounds))
+        tv.cacheDisplay(in: tv.bounds, to: picture)
+        let scale = CGFloat(picture.pixelsWide) / tv.bounds.width
+        func color(_ x: CGFloat, line: Int) throws -> NSColor? {
+            let start = [0, 4, 8][line]
+            let row = try XCTUnwrap(tv.layoutManager).lineFragmentRect(forGlyphAt: start, effectiveRange: nil).midY + tv.textContainerOrigin.y
+            return picture.colorAt(x: Int(x * scale), y: Int(row * scale))
+        }
+        let inset = tv.textContainerOrigin.x
+        XCTAssertNotEqual(try color(tv.bounds.midX, line: 1), try color(tv.bounds.midX, line: 0), "the highlight is drawn")
+        for x in [1, inset - 1, tv.bounds.maxX - 2] {
+            XCTAssertEqual(try color(x, line: 1), try color(x, line: 0), "at \(x)")
+        }
+    }
+
+    func testTheRingAroundADotIsClearOfTheLineNumbers() {
+        let dot = LineNumberGutter.dotFrame, ring = LineNumberGutter.fixRing, reach = ring.inset + ring.width / 2
+        XCTAssertGreaterThanOrEqual(dot.x - reach, 0)
+        XCTAssertLessThanOrEqual(dot.x + dot.size + reach, LineNumberGutter.dotColumn - 3)
+    }
 
     func testLargeDocumentKeystrokeRoundTripAndCaretBytesStayCorrect() async throws {
         let load = TimingGate.loadAverage1

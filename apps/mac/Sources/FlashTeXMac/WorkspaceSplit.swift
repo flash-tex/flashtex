@@ -25,6 +25,19 @@ import SwiftUI
 final class ThinSplitView: NSSplitView {
     override var dividerThickness: CGFloat { DS.Size.hairline }
     override var dividerColor: NSColor { DS.NSColors.gutterHairline }
+
+    /// The user is dragging a divider (AppKit tracks the drag inside `mouseDown`).
+    private(set) var isDragging = false
+    /// A drag ended with the divider somewhere else.
+    var onDragEnd: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        let before = arrangedSubviews.first?.frame.size
+        isDragging = true
+        super.mouseDown(with: event)
+        isDragging = false
+        if arrangedSubviews.first?.frame.size != before { onDragEnd?() }
+    }
 }
 
 /// Base controller over a `ThinSplitView` with the CodeEdit-documented
@@ -52,6 +65,17 @@ class ThinSplitViewController: NSSplitViewController {
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    /// The user is dragging this split's divider: it goes where they put it.
+    var isDragging: Bool { (splitView as? ThinSplitView)?.isDragging ?? false }
+
+    /// The frames an earlier launch saved for this split, one string per
+    /// pane ("x, y, width, height, …"); nil when none are restored.
+    var savedFrames: [[Double]]? {
+        guard let name = splitView.autosaveName,
+              let frames = UserDefaults.standard.stringArray(forKey: "NSSplitView Subview Frames \(name)") else { return nil }
+        return frames.map { $0.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) } }
+    }
 
     override func splitView(_ splitView: NSSplitView, shouldHideDividerAt dividerIndex: Int) -> Bool {
         guard splitViewItems.count > 1 else { return false }
@@ -93,6 +117,30 @@ final class EditorPreviewSplitViewController: ThinSplitViewController {
             applyNarrow()
             if narrow, oldValue, !previewShownWhileNarrow { focusEditor() }
         }
+    }
+
+    /// The two columns share the width evenly until the user drags the
+    /// divider between them; from then on it stays where they put it (saved
+    /// with the split's frames).
+    private lazy var even: Bool = {
+        guard let saved = savedFrames, saved.count == 2, saved[1].count > 2 else { return true }
+        return saved[1][2] <= DS.Layout.previewMinWidth + 1 // the width it always opened at, not one the user chose
+    }()
+    private var evenWidth: CGFloat = 0
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        splitEvenly()
+    }
+
+    /// Only when the width to share changed: a keystroke's layout pass sets nothing.
+    private func splitEvenly() {
+        let width = view.bounds.width
+        guard even, !isDragging, width != evenWidth, !editorItem.isCollapsed, !previewItem.isCollapsed,
+              width >= WorkspaceSplitViewController.twoColumns else { return }
+        evenWidth = width
+        let editor = min(max((width / 2).rounded(), DS.Layout.editorMinWidth), width - DS.Layout.previewMinWidth - splitView.dividerThickness)
+        splitView.setPosition(editor, ofDividerAt: 0)
     }
 
     /// While `showEditor(keyboard: false)` shows the column.
@@ -161,6 +209,7 @@ final class EditorPreviewSplitViewController: ThinSplitViewController {
         super.init(vertical: true, autosaveName: "FlashTeX.workspace.split.editorPreview")
         addSplitViewItem(editorItem)
         addSplitViewItem(previewItem)
+        (splitView as? ThinSplitView)?.onDragEnd = { [weak self] in self?.even = false }
         NotificationCenter.default.addObserver(self, selector: #selector(sheetChanged(_:)), name: NSWindow.willBeginSheetNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(sheetChanged(_:)), name: NSWindow.didEndSheetNotification, object: nil)
     }
@@ -195,7 +244,10 @@ final class EditorPreviewSplitViewController: ThinSplitViewController {
         let toPreview = collapseEditor && !editorItem.isCollapsed && keyboard(isIn: editorItem)
         let toEditor = !collapseEditor && editorItem.isCollapsed && keyboard(isIn: previewItem)
         if editorItem.isCollapsed != collapseEditor { editorItem.isCollapsed = collapseEditor }
-        if previewItem.isCollapsed != collapsePreview { previewItem.isCollapsed = collapsePreview }
+        if previewItem.isCollapsed != collapsePreview {
+            previewItem.isCollapsed = collapsePreview
+            evenWidth = 0 // both columns again: shared evenly on the next pass
+        }
         if toPreview { focusPreview() }
         if toEditor { focusEditor() }
     }
@@ -218,6 +270,7 @@ final class CenterSplitViewController: ThinSplitViewController {
         problemsItem.holdingPriority = NSLayoutConstraint.Priority(251)
         addSplitViewItem(top)
         addSplitViewItem(problemsItem)
+        (splitView as? ThinSplitView)?.onDragEnd = { [weak self] in self?.fitsContent = false }
     }
 
     /// The Problems panel never takes more than its share of the window
@@ -241,23 +294,38 @@ final class CenterSplitViewController: ThinSplitViewController {
         guard problemsItem.isCollapsed != collapsed else { return }
         if collapsed { heightCap?.isActive = false }
         problemsItem.isCollapsed = collapsed
-        if !collapsed { heightCap?.isActive = true }
+        placed = false // sized to its rows as it opens
+        if !collapsed {
+            heightCap?.isActive = true
+            place() // opening it again runs no `viewDidLayout`
+        }
     }
 
-    /// First appearance with no autosaved position: give the panel its ideal
-    /// height (the divider position must be set after layout has a height —
-    /// and on a vertical stack it needs setting twice, see CodeEdit).
-    private var appliedInitialPosition = false
+    /// The height the panel's rows want now; asked only when it opens.
+    var contentHeight: () -> CGFloat = { DS.Layout.problemsIdealHeight }
+
+    /// A panel that opens is as tall as its rows need, between its minimum
+    /// and `problemsIdealHeight`, until the user drags it to a height of
+    /// their own (the divider position must be set after layout has a
+    /// height, and on a vertical stack it needs setting twice, see CodeEdit).
+    private lazy var fitsContent: Bool = {
+        guard let saved = savedFrames, saved.count == 2, saved[1].count > 3 else { return true }
+        return abs(saved[1][3] - DS.Layout.problemsIdealHeight) <= 1 // the height it always opened at
+    }()
+    private var placed = false
     override func viewDidLayout() {
         super.viewDidLayout()
-        guard !appliedInitialPosition, view.bounds.height > 0, !problemsItem.isCollapsed else { return }
-        appliedInitialPosition = true
-        if splitView.autosaveName == nil
-            || UserDefaults.standard.object(forKey: "NSSplitView Subview Frames FlashTeX.workspace.split.problems") == nil {
-            let position = max(0, view.bounds.height - DS.Layout.problemsIdealHeight)
-            splitView.setPosition(position, ofDividerAt: 0)
-            splitView.setPosition(position, ofDividerAt: 0)
-        }
+        place()
+    }
+
+    private func place() {
+        guard !placed, view.bounds.height > 0, !problemsItem.isCollapsed else { return }
+        placed = true
+        guard fitsContent else { return }
+        let height = min(max(contentHeight(), DS.Layout.problemsMinHeight), DS.Layout.problemsIdealHeight)
+        let position = max(0, view.bounds.height - height - splitView.dividerThickness)
+        splitView.setPosition(position, ofDividerAt: 0)
+        splitView.setPosition(position, ofDividerAt: 0)
     }
 }
 
@@ -282,42 +350,114 @@ final class WorkspaceSplitViewController: ThinSplitViewController {
         super.init(vertical: true, autosaveName: "FlashTeX.workspace.split.sidebar")
         addSplitViewItem(sidebarItem)
         addSplitViewItem(NSSplitViewItem(viewController: centerVC))
+        (splitView as? ThinSplitView)?.onDragEnd = { [weak self] in self?.dividerDragged() }
     }
 
-    /// VS Code's default: `min(300, windowWidth / 4)`, floored at the
-    /// sidebar minimum — applied only when there is no autosaved position.
-    private var appliedInitialPosition = false
+    /// The least width the editor and the preview share side by side.
+    static let twoColumns = DS.Layout.editorMinWidth + DS.Layout.previewMinWidth + DS.Layout.resizeHandleHeight
+
+    /// The Project tree or the outline is switched on (the rail).
+    var sidebarWanted = true { didSet { if sidebarWanted != oldValue { arrange() } } }
+    /// The user asked for the sidebar in a window too narrow for it and both
+    /// columns: it shows, and the preview goes behind its toggle.
+    var sidebarForced = false { didSet { if sidebarForced != oldValue { arrange() } } }
+    /// View > Toggle Preview: off, the editor has the preview's width.
+    var previewWanted = true { didSet { if previewWanted != oldValue { arrange() } } }
+    /// The sidebar gave its width to the preview, or has it back.
+    var onSidebarYield: ((Bool) -> Void)?
+    private var sidebarYields = false
+    /// The window has room for the sidebar again beside both columns.
+    var onSidebarFits: (() -> Void)?
+    /// The width the user dragged the sidebar to; nil: VS Code's default,
+    /// `min(300, windowWidth / 4)`. It has it whenever the window has room.
+    private lazy var sidebarWidth: CGFloat? = savedFrames?.first.flatMap { $0.count > 2 && $0[2] > 0 ? CGFloat($0[2]) : nil }
+    /// The last width asked for, and in which window: asked once, so a width
+    /// the columns' minimums refuse is not asked for on every layout pass.
+    private var asked: (width: CGFloat, window: CGFloat)?
+    private var arranging = false
+
     override func viewDidLayout() {
         super.viewDidLayout()
-        if !appliedInitialPosition, view.bounds.width > 0 {
-            appliedInitialPosition = true
-            if splitView.autosaveName == nil
-                || UserDefaults.standard.object(forKey: "NSSplitView Subview Frames FlashTeX.workspace.split.sidebar") == nil {
-                let width = max(DS.Layout.sidebarMinWidth, min(DS.Layout.sidebarDefaultWidth, view.bounds.width / 4))
-                splitView.setPosition(width, ofDividerAt: 0)
-            }
-        }
-        reportNarrow()
+        arrange()
     }
 
     /// A column collapsed or expanded. Hiding the sidebar changes no frame
     /// of this view and runs no `viewDidLayout` (showing it does), so the
-    /// narrow decision is also made here: before, the editor kept the whole
+    /// columns are also arranged here: before, the editor kept the whole
     /// width after the sidebar was hidden, the preview only behind its
     /// toggle until a relaunch (#2580).
     override func splitViewDidResizeSubviews(_ notification: Notification) {
         super.splitViewDidResizeSubviews(notification)
-        reportNarrow()
+        arrange()
     }
 
-    /// The narrow decision (design-principles §4): what the editor+preview
-    /// columns would get — window width minus the sidebar as it stands —
-    /// measured here because it does not move when a column collapses.
-    func reportNarrow() {
-        let sidebarWidth = sidebarItem.isCollapsed ? 0 : sidebarItem.viewController.view.frame.width
-        let available = view.bounds.width - sidebarWidth - splitView.dividerThickness
-        let narrow = available < DS.Layout.editorMinWidth + DS.Layout.previewMinWidth + DS.Layout.resizeHandleHeight
-        editorPreviewVC.setNarrow(narrow)
+    /// Who gets the width, narrowest window last (design-principles §4): the
+    /// sidebar shrinks to its minimum, then hides, and only then does the
+    /// preview go behind its toggle. Sets nothing when nothing changed.
+    func arrange() {
+        let width = view.bounds.width
+        guard width > 0, !arranging, !isDragging else { return }
+        arranging = true
+        defer { arranging = false }
+        let divider = splitView.dividerThickness
+        let columns = previewWanted ? Self.twoColumns : DS.Layout.editorMinWidth
+        let room = width - columns - divider // what editor and preview leave
+        let yields = sidebarWanted && !sidebarForced && room < DS.Layout.sidebarMinWidth
+        let hidden = !sidebarWanted || yields
+        let sidebar = sidebarItem.viewController.view
+        if sidebarItem.isCollapsed != hidden {
+            if hidden, let responder = view.window?.firstResponder as? NSView, responder.isDescendant(of: sidebar) { editorPreviewVC.focusEditor() }
+            sidebarItem.isCollapsed = hidden
+            asked = nil
+        }
+        let wanted = max(DS.Layout.sidebarMinWidth, min(sidebarWidth ?? min(DS.Layout.sidebarDefaultWidth, width / 4), room))
+        editorPreviewVC.setNarrow(!previewWanted || width - (hidden ? 0 : wanted + divider) < columns)
+        if !hidden, abs(sidebar.frame.width - wanted) > 0.5, asked?.width != wanted || asked?.window != width {
+            asked = (wanted, width)
+            splitView.setPosition(wanted, ofDividerAt: 0)
+        }
+        if sidebarForced, room >= DS.Layout.sidebarMinWidth { onSidebarFits?() }
+        if yields != sidebarYields { sidebarYields = yields; onSidebarYield?(yields) }
+    }
+
+    private func dividerDragged() {
+        if !sidebarItem.isCollapsed { sidebarWidth = sidebarItem.viewController.view.frame.width }
+        asked = nil
+        arrange()
+    }
+}
+
+// MARK: - showing and hiding the panels
+
+/// The sidebar's two sections, by the setting that shows each (every window shares it).
+enum SidebarSection: String {
+    case project = "FlashTeX.workspace.projectVisible"
+    case outline = "FlashTeX.workspace.outlineVisible"
+    var shownByDefault: Bool { self == .project }
+}
+
+extension ShellModel {
+    /// The rail's Project and Outline buttons, and View > Toggle Project and
+    /// Toggle Outline. A section the narrow window hid shows.
+    func toggleSidebar(_ section: SidebarSection) {
+        let on = UserDefaults.standard.object(forKey: section.rawValue) as? Bool ?? section.shownByDefault
+        let show = !on || sidebarYielded
+        UserDefaults.standard.set(show, forKey: section.rawValue)
+        sidebarForced = show && (sidebarYielded || sidebarForced)
+    }
+
+    /// View > Toggle Preview. In a window too narrow for both columns it
+    /// changes places with the editor.
+    func togglePreview() {
+        if previewHidden { previewHidden = false }
+        else if narrowLayout { narrowPreviewShown.toggle() }
+        else { previewHidden = true }
+    }
+
+    /// Shows the preview if it is hidden, however it was hidden.
+    func showPreview() {
+        if previewHidden { previewHidden = false }
+        else if narrowLayout, !narrowPreviewShown { narrowPreviewShown = true }
     }
 }
 
@@ -335,6 +475,8 @@ struct WorkspaceSplitPane: NSViewControllerRepresentable {
     /// update when they change) and pushed into the split tree here.
     var problemsVisible: Bool
     var narrowPreviewShown: Bool
+    var previewHidden: Bool
+    var sidebarForced: Bool
 
     func makeNSViewController(context: Context) -> WorkspaceSplitViewController {
         let model = self.model
@@ -359,6 +501,17 @@ struct WorkspaceSplitPane: NSViewControllerRepresentable {
                 if model.narrowLayout != narrow { model.narrowLayout = narrow }
             }
         }
+        vc.onSidebarYield = { yields in
+            DispatchQueue.main.async {
+                if model.sidebarYielded != yields { model.sidebarYielded = yields }
+            }
+        }
+        vc.onSidebarFits = {
+            DispatchQueue.main.async {
+                if model.sidebarForced { model.sidebarForced = false }
+            }
+        }
+        vc.centerVC.contentHeight = { DS.Row.toolWindowHeader + CGFloat(model.problems.groups.count) * DS.Row.problem }
         return vc
     }
 
@@ -385,8 +538,9 @@ struct WorkspaceSplitPane: NSViewControllerRepresentable {
                 AnyView(WorkspaceSidebar(projectVisible: projectVisible, outlineVisible: outlineVisible)
                     .environment(model).environmentObject(nearby))
         }
-        let sidebarCollapsed = !(projectVisible || outlineVisible)
-        if vc.sidebarItem.isCollapsed != sidebarCollapsed { vc.sidebarItem.isCollapsed = sidebarCollapsed }
+        vc.previewWanted = !previewHidden
+        vc.sidebarForced = sidebarForced
+        vc.sidebarWanted = projectVisible || outlineVisible
         vc.centerVC.setProblemsCollapsed(!problemsVisible)
         if vc.editorPreviewVC.previewShownWhileNarrow != narrowPreviewShown {
             vc.editorPreviewVC.previewShownWhileNarrow = narrowPreviewShown

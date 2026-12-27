@@ -81,7 +81,9 @@ struct PaletteResultsView: NSViewRepresentable {
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard rows.indices.contains(row) else { return nil }
             let cell = (tableView.makeView(withIdentifier: PaletteCellView.reuseID, owner: nil) as? PaletteCellView) ?? PaletteCellView()
-            cell.configure(with: rows[row])
+            let item = rows[row]
+            cell.configure(with: item)
+            cell.onPress = { [weak self] in self?.parent.onRun(item.id) }
             return cell
         }
 
@@ -112,6 +114,13 @@ struct PaletteResultsView: NSViewRepresentable {
                 if table.selectedRow != index {
                     table.selectRowIndexes([index], byExtendingSelection: false)
                     table.scrollRowToVisible(index)
+                    // The keyboard is in the search field, where VoiceOver
+                    // does not hear the arrow keys move this selection.
+                    if NSWorkspace.shared.isVoiceOverEnabled {
+                        NSAccessibility.post(element: table, notification: .announcementRequested,
+                                             userInfo: [.announcement: rows[index].accessibilityLabel ?? rows[index].title,
+                                                        .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+                    }
                 }
             } else if table.selectedRow >= 0 {
                 table.deselectAll(nil)
@@ -128,6 +137,14 @@ final class PaletteCellView: NSTableCellView {
     private let contextField = NSTextField(labelWithString: "")
     private let capField = NSTextField(labelWithString: "")
     private let hintIcon = NSImageView()
+    /// What VoiceOver's press does: the same as a click on the row.
+    var onPress: (() -> Void)?
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let onPress else { return false }
+        onPress()
+        return true
+    }
 
     init() {
         super.init(frame: .zero)
@@ -185,7 +202,7 @@ final class PaletteCellView: NSTableCellView {
         hintIcon.isHidden = !row.hint
         hintIcon.contentTintColor = DS.Palette.textTertiary
         setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
+        setAccessibilityRole(.button)
         setAccessibilityLabel(row.accessibilityLabel ?? row.title)
     }
 }

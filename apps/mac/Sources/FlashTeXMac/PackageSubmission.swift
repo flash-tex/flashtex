@@ -5,7 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import FlashTeXEditorCore
 
-/// File › Package for Submission… (also in the command palette): the paper's
+/// File › Export › Package for Submission… (also in the command palette): the paper's
 /// source as a .zip or .tar.gz for arXiv or a journal, made and checked by
 /// `flashtex pack` (the command line, Contents/Helpers/flashtex): the files
 /// the paper reads, the .bbl bibtex made and styles from the user's own TeX
@@ -220,7 +220,7 @@ extension ShellModel {
         return state
     }
 
-    /// File › Package for Submission…: needs a saved document.
+    /// File › Export › Package for Submission…: needs a saved document.
     var packageAvailable: Bool { documentURL != nil }
 
     func packageForSubmission() {
