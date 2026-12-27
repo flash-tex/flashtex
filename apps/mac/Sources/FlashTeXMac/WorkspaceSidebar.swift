@@ -38,6 +38,9 @@ struct WorkspaceSidebar: View {
     @AppStorage(OutlineKinds.defaultsKey) private var shownKinds = OutlineKinds.standard
     /// Follow-caret: id of the outline item the caret is in.
     @State private var currentOutlineID: String?
+    /// Where the divider between the two was dragged to (SidebarDivider.swift).
+    @AppStorage(SidebarDivider.defaultsKey) private var projectShare = 0.0
+    @State private var height: CGFloat = 0
 
     static let identifier = "workspace.sidebar"
 
@@ -46,8 +49,9 @@ struct WorkspaceSidebar: View {
         VStack(spacing: 0) {
             if projectVisible {
                 ProjectSection()
+                    .frame(height: outlineVisible ? SidebarDivider.projectHeight(share: projectShare, total: height) : nil)
             }
-            if projectVisible && outlineVisible { Divider().overlay(DS.Colors.separator) }
+            if projectVisible && outlineVisible { SidebarDivider(share: $projectShare, total: height) }
             if outlineVisible {
                 OutlineSection(outline: outlineEntries,
                                   active: outline,
@@ -57,6 +61,7 @@ struct WorkspaceSidebar: View {
                                   currentID: currentOutlineID)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .background(DS.Colors.surfacePrimary) // the flat opaque tool window (Islands), never a sidebar material
         .accessibilityIdentifier(Self.identifier)
         .modifier(ProjectScaffoldSheets()) // New Project / New File / Rename / Delete (ProjectScaffoldViews.swift)
