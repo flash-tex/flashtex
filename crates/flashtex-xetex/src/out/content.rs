@@ -1167,6 +1167,21 @@ mod tests {
         }
     }
 
+    /// A spot colour has no place in the display list: the page is drawn
+    /// from the PDF, on the page after too while the colour lasts.
+    #[test]
+    fn a_spot_colour_is_not_drawn_as_another() {
+        let mut doc = Doc::new();
+        let mut incomplete =
+            |list: &[&str]| page_of(&mut doc, 1000, list).dl.flags & flags::INCOMPLETE != 0;
+        assert!(incomplete(&["background spot Blue 1.0"]));
+        assert!(!incomplete(&["background gray 1"]));
+        assert!(incomplete(&["color push spot Blue 1.0"]));
+        assert!(incomplete(&["pdf:code 0 0 5 5 re f"]));
+        incomplete(&["color pop"]);
+        assert!(!incomplete(&["pdf:code 0 0 5 5 re f"]));
+    }
+
     const PGF_SHADING: &str =
         "pdf:obj @pgfsh1 << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 10 0] \
          /Domain [0 1] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> \
