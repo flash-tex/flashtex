@@ -52,10 +52,11 @@ final class ProjectTreeActionTests: XCTestCase {
         try text.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    /// Every file under the project folder, with its text.
+    /// Every file under the project folder, with its text, but the app's own
+    /// `.flashtex` folder (a save leaves its lock there).
     private func disk() throws -> [String: String] {
         var found: [String: String] = [:]
-        for path in try FileManager.default.subpathsOfDirectory(atPath: root.path) {
+        for path in try FileManager.default.subpathsOfDirectory(atPath: root.path) where !path.hasPrefix(".flashtex/") {
             let url = root.appendingPathComponent(path)
             var isFolder: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder), !isFolder.boolValue else { continue }
