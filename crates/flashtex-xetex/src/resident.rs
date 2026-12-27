@@ -598,7 +598,8 @@ pub struct Report {
     pub restart_page: Option<usize>,
     /// The run only checked that a checkpoint nearer the edit stands
     /// ([`Verified`]) and was undone: the next one, asked for as this one
-    /// was, starts there.
+    /// was, starts there. Or it left an earlier edit out
+    /// ([`Engine::hold_back`]), which the next one takes up.
     pub run_again: bool,
 }
 
@@ -1471,7 +1472,64 @@ impl Engine {
             );
         }
         let page = newest(None);
-        (page, self.nearer(page, &ch, j))
+        (page, self.nearer(page, &ch, j).map(|(at, _)| at))
+    }
+
+    /// The user types far after a change no complete run has taken up yet:
+    /// the texts without it, for a first run from beside the text typed in
+    /// now (`typed`, whose place becomes that in them); the next run of the
+    /// compile takes up the rest. Without it each key's run began at the
+    /// earlier edit and typeset every page up to the one typed on. (The
+    /// pdfTeX engine's `Session::hold_back`; here the run that takes up the
+    /// rest converges after it with this one.)
+    ///
+    /// Not where the edit left out moves the lines of the text typed in: the
+    /// pages' source lines would be wrong until then.
+    fn hold_back(
+        &self,
+        now: &HashMap<String, Arc<Vec<u8>>>,
+        typed: &mut Typed,
+    ) -> Option<HashMap<String, Arc<Vec<u8>>>> {
+        use flashtex_engine::incr::{Later, FAR_PAGES};
+        let user = self.served(Some(now));
+        let mut ahead = now.clone();
+        for (p, new) in &user {
+            if let Some(old) = self.texts.get(p).filter(|o| *p != typed.path && *o != new) {
+                ahead.insert(p.clone(), old.clone());
+            }
+        }
+        let (old, new) = (self.texts.get(&typed.path)?, user.get(&typed.path)?);
+        let later = Later::find(&typed.path, old.clone(), new.clone(), typed.at as usize);
+        let shift = later.as_ref().map_or(0, |l| l.shift);
+        if let Some(l) = later {
+            if l.lines != 0 {
+                return None;
+            }
+            ahead.insert(typed.path.clone(), l.text);
+        }
+        if ahead == *now {
+            return None;
+        }
+        let (all, near) = (self.reach(now)?, self.reach(&ahead)?);
+        if near < all + FAR_PAGES {
+            return None;
+        }
+        if crate::conv::on() {
+            eprintln!("[conv] typed after page {near}: the change after page {all} waits");
+        }
+        typed.at = typed.at.checked_add_signed(-shift)?;
+        Some(ahead)
+    }
+
+    /// The pages before the checkpoint a compile of `now` can go on from,
+    /// after a comparison if need be ([`nearer`](Self::nearer)).
+    fn reach(&self, now: &HashMap<String, Arc<Vec<u8>>>) -> Option<usize> {
+        let (ch, j) = (self.changes(now)?, self.journal.as_ref()?);
+        let page = (0..self.pages.len())
+            .rev()
+            .find(|&i| self.stands(i, &ch, j, None));
+        let to = self.nearer(page, &ch, j).map(|(_, to)| to);
+        Some(to.or(page).map_or(0, |i| self.pages[i].pages))
     }
 
     /// Where a page checkpoint nearer the edit than `page` would do but for
@@ -1480,8 +1538,8 @@ impl Engine {
     /// there): the first page checkpoint after those reads. A run from
     /// `page` that comes to the old run's state there has shown that the
     /// reads make no difference ([`Verified`]). Only where that saves two
-    /// pages or more.
-    fn nearer(&self, page: Option<usize>, ch: &Changes, j: &ReadLog) -> Option<usize> {
+    /// pages or more. (And that nearer checkpoint.)
+    fn nearer(&self, page: Option<usize>, ch: &Changes, j: &ReadLog) -> Option<(usize, usize)> {
         let first = page.map_or(0, |p| p + 1);
         // (in the text typed in, before the edit)
         let inside = |i: usize| {
@@ -1501,7 +1559,7 @@ impl Engine {
         if !self.stands(to, ch, j, Some(at)) {
             return None;
         }
-        (self.pages[to].pages >= self.pages[at].pages + 2).then_some(at)
+        (self.pages[to].pages >= self.pages[at].pages + 2).then_some((at, to))
     }
 
     /// Whether the edit leaves page checkpoint `i` valid
@@ -1676,10 +1734,25 @@ impl Engine {
         // a run that goes on inside a file reads on in the text compared
         // here, not in what a save made of the file since (the next compile
         // finds that); the files the runs wrote are the disk's
-        let served = self.served(texts_then.as_ref());
+        let mut served = self.served(texts_then.as_ref());
         // (from the last compile's text, a cancelled one's too)
-        let typed = Typed::between(&self.asked, &served).filter(|_| spec.first_pass);
+        let mut typed = Typed::between(&self.asked, &served).filter(|_| spec.first_pass);
         let asked_before = std::mem::replace(&mut self.asked, served.clone());
+        // (a client that keeps no page would be sent the pages twice)
+        let ahead = (typed.as_mut().zip(texts_then.as_ref()))
+            .filter(|_| spec.held.is_some())
+            .and_then(|(t, now)| self.hold_back(now, t));
+        // (the files it leaves an edit out of)
+        let left_out: Option<Vec<String>> =
+            ahead.as_ref().zip(texts_then.as_ref()).map(|(a, n)| {
+                let differs = |(p, t): &(&String, &Arc<Vec<u8>>)| n.get(*p) != Some(*t);
+                a.iter().filter(differs).map(|(p, _)| p.clone()).collect()
+            });
+        let held_back = left_out.is_some();
+        let texts_then = ahead.or(texts_then);
+        if held_back {
+            served = self.served(texts_then.as_ref());
+        }
         flashtex_engine::system::serve_texts(served);
         let (mut start, mut s0_note, nearer) =
             self.start_for(&key, &line, dl_on, texts_then.as_ref());
@@ -2065,7 +2138,7 @@ impl Engine {
             // the pages before the restart point, sent again from the
             // checkpoint's document
             if let Some(snap) = &self.pages[i].out {
-                resumed = o.resume(snap, self.g.as_ref().expect("restored"));
+                resumed = o.resume(snap, self.g.as_ref().expect("restored"), held_back);
             }
         }
         let g = self.g.as_mut().expect("made above");
@@ -2281,6 +2354,22 @@ impl Engine {
                 }
             }
         }
+        // A file read afresh was read as it is on the disk, not as the text
+        // without the edit left out: changed, to the next run, from its start
+        let from = match start {
+            Start::Page(i) => self.pages.get(i).map_or(0, |c| c.reads.0),
+            _ => 0,
+        };
+        for p in left_out.iter().flatten() {
+            let read = journal.iter().flat_map(|j| j.files.iter().skip(from));
+            let text = self.texts.get(p);
+            if read
+                .filter(|f| f.path == *p)
+                .any(|f| f.content.as_ref() != text)
+            {
+                self.texts.insert(p.clone(), Arc::default());
+            }
+        }
         // (a run that was cancelled and leaves the last complete one)
         let undone = rep.cancelled && start.in_body() && joined.is_none();
         if undone {
@@ -2312,6 +2401,7 @@ impl Engine {
                 None => None,
             };
         }
+        rep.run_again |= held_back && !rep.cancelled && rep.failure.is_none();
         if crate::conv::on() && !rep.cancelled && rep.failure.is_none() {
             self.last_pages = final_pages.unwrap_or_default();
         }

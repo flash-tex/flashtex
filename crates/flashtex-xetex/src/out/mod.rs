@@ -200,10 +200,13 @@ impl Output {
     /// (`crate::ckpt::PageCk`): the document as it was there, its PDF file
     /// open again if it was, and its pages and forms sent again to the
     /// display list, in order (each compile's pages are the client's anew).
+    /// `keep`: but for the pages an incremental client has, which may be
+    /// newer than these (`resident::Engine::hold_back`).
     pub fn resume(
         &mut self,
         snap: &crate::ckpt::OutSnap,
         g: &crate::generated::Globals,
+        keep: bool,
     ) -> Result<(), String> {
         let cache = self.doc.fonts.cache.take();
         self.doc = snap.doc.clone();
@@ -215,7 +218,15 @@ impl Output {
             self.pdf = Some(f);
         }
         let pages = self.doc.pages.clone();
+        let held = self.dl.as_ref().and_then(|d| d.held.clone());
         for b in &pages {
+            if let Some(h) = held.as_ref().filter(|_| keep) {
+                let mut h = h.lock().unwrap();
+                if matches!(h.pages.get(b.dl.index as usize), Some(Some(_))) {
+                    h.seen += 1;
+                    continue;
+                }
+            }
             // with the source map's files and spans (the engine's map is
             // the checkpoint's, which holds all those of these pages)
             send_page(self, b, |spans, sent, files| {
