@@ -595,7 +595,7 @@ extension ProjectDocuments {
         }
         let outcome = await model.applyProjectEdits(openPlans, actionName: "Update References")
         moveEnded(path, moved: true)
-        if PackageTemplate.kind(of: path) != nil || PackageTemplate.kind(of: newPath) != nil { model.manifest.refresh() } // the tree's list of packages
+        if PackageTemplate.kind(of: path) != nil || PackageTemplate.kind(of: newPath) != nil { model.manifest.refreshInBackground() } // the tree's list of packages
         // The edit's own compile may have looked for the new name in the
         // engine's copy of the project before the file was there.
         if model.autoCompile { model.implicitFilesChanged() }
