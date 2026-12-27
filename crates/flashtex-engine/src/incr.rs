@@ -222,8 +222,8 @@ impl Later {
             let (same, there) = (o - back, start - back);
             let on = common_prefix(&old[o..], &new[start..]);
             // (one edit: nothing differs before it, or after it)
-            let alone = same == there && same <= first
-                || o + on == old.len() && start + on == new.len();
+            let alone =
+                same == there && same <= first || o + on == old.len() && start + on == new.len();
             if back + on < SAME || alone {
                 continue;
             }
@@ -7784,6 +7784,7 @@ impl Session {
         if let (Some(l), Some(j)) = (&later, self.journal.as_mut()) {
             noted = Some(j.files.clone());
             for f in j.files_mut().iter_mut().filter(|f| f.path == here[0]) {
+                let f = std::sync::Arc::make_mut(f);
                 f.content = Some(l.text.clone());
                 f.hash = [0, 0];
                 f.stat = StatSig::default();
@@ -12142,7 +12143,11 @@ impl Session {
         self.awaiting.set(obs.protect_edit);
         obs.focus_from = rec.reads.0;
         if first_pass {
-            obs.aim(focus_in_run(&self.focus), Some(jr), self.complete_reads.as_ref());
+            obs.aim(
+                focus_in_run(&self.focus),
+                Some(jr),
+                self.complete_reads.as_ref(),
+            );
         }
         g.checkpoint_every_shipout(true);
         g.layer().timed_s = self.opts.timed_s;
