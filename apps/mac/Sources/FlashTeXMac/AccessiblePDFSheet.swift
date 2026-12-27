@@ -137,8 +137,7 @@ final class AccessiblePDFState {
         panel.nameFieldStringValue = AccessiblePDF.fileName(main: EngineV3Session.mainFile(model: model))
         panel.message = "Export the paper as a PDF for screen readers"
         if let dir = model.exportDirectory { panel.directoryURL = dir }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        start(to: url)
+        Task { if let url = await panel.choose(for: model) { start(to: url) } }
     }
 
     /// Runs `flashtex accessible`; the PDF goes to `destination` if there is

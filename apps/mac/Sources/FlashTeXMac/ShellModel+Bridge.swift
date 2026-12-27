@@ -506,8 +506,7 @@ extension ShellModel {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg]
         panel.message = "Choose a PNG or JPEG picture to convert to LaTeX"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await submitCapture(imageAt: url) }
+        Task { if let url = await panel.choose(for: self) { await submitCapture(imageAt: url) } }
     }
 
     @discardableResult

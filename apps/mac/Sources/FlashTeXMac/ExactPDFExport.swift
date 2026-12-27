@@ -31,9 +31,11 @@ extension ShellModel {
         panel.nameFieldStringValue = "\(exportJobName).pdf"
         panel.message = "Export the PDF \(engineV3.engineName) would write for this document"
         if let dir = exportDirectory { panel.directoryURL = dir }
-        guard panel.runModal() == .OK, let out = panel.url else { return }
-        rememberExportDirectory(of: out)
-        exportPDFEngineV3(to: .recordingCurrentDisk(out))
+        Task {
+            guard let out = await panel.choose(for: self) else { return }
+            rememberExportDirectory(of: out)
+            exportPDFEngineV3(to: .recordingCurrentDisk(out))
+        }
     }
 
     /// An exported PDF's suggested name: the main file's as it is now, not

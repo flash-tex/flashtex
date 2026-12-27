@@ -1119,7 +1119,10 @@ extension ShellModel {
         panel.allowedContentTypes = [Self.texType, .plainText]
         panel.canChooseDirectories = true // a project folder: its flashtex.toml names the entry (ProjectManifest.swift)
         panel.message = "Open a LaTeX source file as the entry document, or a project folder (its flashtex.toml names the entry)"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { if let url = await panel.choose(for: self) { openChosen(url) } }
+    }
+
+    private func openChosen(_ url: URL) {
         // In the app: the document's own window if it is open, else this
         // window if it holds nothing yet, else a new window; this project
         // is never replaced, so there is nothing to save first (ProjectWindows.swift).
@@ -1559,7 +1562,8 @@ extension ShellModel {
     /// `saveTexAsInBackground` for the rest.
     @discardableResult
     func saveTexAs() -> Bool {
-        guard let (member, url) = askWhereToSave() else { return false }
+        let (member, panel) = whereToSave()
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
         let saved = member.map { saveMemberAs($0, to: url) } ?? saveTexAs(to: url)
         if !saved { sayNotSaved(url) }
         return saved
@@ -1572,9 +1576,14 @@ extension ShellModel {
             captureNote = "The last Save As is still going. Cancel it in the status bar to choose another place."
             return
         }
-        guard let (member, url) = askWhereToSave() else { return }
+        let (member, panel) = whereToSave(), old = documentURL
         Task { @MainActor [weak self] in
-            await self?.saveAsOrSayWhyNot(member, to: url)
+            guard let url = await panel.choose(for: self), let self else { return }
+            guard documentURL == old, member == nil || project.isOpen(member ?? "") else {
+                captureNote = "Not saved as \(url.lastPathComponent): that document is no longer open here."
+                return
+            }
+            await saveAsOrSayWhyNot(member, to: url)
         }
     }
 
@@ -1647,15 +1656,14 @@ extension ShellModel {
 
     /// The Save As panel for the document in the editor, on its own name in
     /// its own folder; `member` is nil for the main file.
-    private func askWhereToSave() -> (member: String?, url: URL)? {
+    private func whereToSave() -> (member: String?, panel: NSSavePanel) {
         let member = activePath != project.entryPath && project.projectRoot != nil ? activePath : nil
         let own = member.flatMap { project.projectRoot?.appendingPathComponent($0) } ?? documentURL
         let panel = NSSavePanel()
         panel.allowedContentTypes = [own.flatMap { UTType(filenameExtension: $0.pathExtension) } ?? Self.texType]
         panel.nameFieldStringValue = own?.lastPathComponent ?? "main.tex"
         if let own { panel.directoryURL = own.deletingLastPathComponent() }
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
-        return (member, url)
+        return (member, panel)
     }
 
     /// The panel is gone: a footer note alone reads as saved.

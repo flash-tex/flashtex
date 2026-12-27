@@ -57,14 +57,14 @@ final class ProjectScaffoldState {
     private(set) var offersAnyway = false
 
     /// Chooses the project folder (an NSOpenPanel in the app; tests inject a URL).
-    @ObservationIgnored var chooseFolder: () -> URL? = {
+    @ObservationIgnored var chooseFolder: (ShellModel) async -> URL? = { model in
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.message = "Choose the folder the new project folder is created in"
         panel.prompt = "Choose"
-        return panel.runModal() == .OK ? panel.url : nil
+        return await panel.choose(for: model)
     }
 
     /// Asks before overwriting existing template files: tests inject an
@@ -374,7 +374,7 @@ struct NewProjectSheet: View {
                         Text(state.folder.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "No folder chosen").lineLimit(1).truncationMode(.middle)
                             .foregroundStyle(state.folder == nil ? DS.Colors.textSecondary : DS.Colors.textPrimary)
                         Spacer()
-                        Button("Choose…") { if let url = state.chooseFolder() { state.folder = url } }
+                        Button("Choose…") { Task { if let url = await state.chooseFolder(model) { state.folder = url } } }
                             .accessibilityIdentifier("project.new.folder")
                     }
                 }
