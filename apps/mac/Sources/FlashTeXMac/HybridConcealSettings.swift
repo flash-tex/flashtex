@@ -55,7 +55,7 @@ struct HybridConcealSettingsView: View {
                 }
             }
             Section("Never conceal") {
-                TextField("Commands", text: $denyText, prompt: Text("\\textbf, \\phi, --"))
+                TextField(text: $denyText, prompt: Text("\\textbf, \\phi, --")) { Text("Commands").font(.body) }
                     .font(DS.Fonts.mono)
                     .disabled(!prefs.conceal.enabled)
                     .onChange(of: denyText) { _, new in

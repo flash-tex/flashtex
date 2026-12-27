@@ -360,8 +360,8 @@ final class CaptureFlowAcceptanceTests: XCTestCase {
         let refused = await model.insertCaptureFromInbox(item, latex: proposal.latex)
         guard case .needsReselection = refused else { return XCTFail("\(refused)") }
         let note = try XCTUnwrap(model.captureNote)
-        XCTAssertTrue(note.contains("destination_reselection_required"), note)
-        XCTAssertTrue(note.contains("Insert at caret"), "the note says what to do: \(note)")
+        XCTAssertTrue(note.contains("the pinned place is gone"), note)
+        XCTAssertTrue(note.contains("Insert at Caret"), "the note says what to do: \(note)")
         XCTAssertNil(model.pendingEdit)
         XCTAssertEqual(model.activeText, "HelloFlashTeX.\n")
 

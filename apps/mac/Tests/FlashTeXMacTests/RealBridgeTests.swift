@@ -35,7 +35,7 @@ final class RealBridgeTests: XCTestCase {
         model.updateActiveText("Hello naïve FlashTeX.\n")
         model.caretUTF16 = 12 // after "naïve " → byte 13
         model.pinAnchorAtCaret()
-        try await waitUntil { model.bridgeDestination != nil || model.captureNote?.contains("pin failed") == true }
+        try await waitUntil { model.bridgeDestination != nil || model.captureNote?.contains("could not be pinned") == true }
         let destination = try XCTUnwrap(model.bridgeDestination, model.captureNote ?? "")
         XCTAssertEqual(destination.startByte, 13)
         XCTAssertEqual(destination.pinnedRevision, model.editorRevision)
@@ -151,7 +151,7 @@ final class RealBridgeTests: XCTestCase {
         model.updateActiveText("Hello naïve FlashTeX.\n")
         model.caretUTF16 = 12
         model.pinAnchorAtCaret()
-        try await waitUntil { model.bridgeDestination?.startByte == 13 || model.captureNote?.contains("pin failed") == true }
+        try await waitUntil { model.bridgeDestination?.startByte == 13 || model.captureNote?.contains("could not be pinned") == true }
         XCTAssertEqual(model.bridgeDestination?.pinnedRevision, model.editorRevision, model.captureNote ?? "")
         XCTAssertNil(bridge.ledgerError, bridge.ledgerError ?? "")
         model.detachBridge()

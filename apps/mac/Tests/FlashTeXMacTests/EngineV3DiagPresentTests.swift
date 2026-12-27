@@ -183,6 +183,20 @@ final class EngineV3DiagPresentTests: XCTestCase {
         XCTAssertTrue(fixed(r, texts)["main.tex"]!.contains("\\renewcommand{\\note}[1]{\\emph{#1}}"))
     }
 
+    /// The screen shows ordinary quotation marks; the row, and so Copy and search, keeps TeX's.
+    func testTeXsQuotesAreShownAsOrdinaryOnesAndCopiedAsTeXWroteThem() {
+        let shown = EngineV3DiagPresent.plainQuotes
+        XCTAssertEqual(shown("Reference `sec:a' on page 1 undefined"), "Reference “sec:a” on page 1 undefined")
+        XCTAssertEqual(shown("``a'' and `it's b'."), "“a” and “it's b”.")
+        for same in ["Can't use \\catcode`\\@ here, it's 'x'", "a \\`e' b", "after a ` mark", "`'", "plain"] { XCTAssertEqual(shown(same), same) }
+
+        let row = RuntimeV1.Diagnostic(severity: .error, message: "File `x.sty' not found", source: nil, recovery: nil, code: "latex/file-not-found")
+        let group = EditorDiagnostics.groups(of: [row])[0]
+        XCTAssertEqual(group.message, "File `x.sty' not found")
+        XCTAssertTrue(EditorDiagnostics.copyLine(row).contains("File `x.sty' not found"))
+        XCTAssertTrue(EditorDiagnostics.rowAccessibility(group, occurrence: 0, in: [row], status: .ok).label.contains("File “x.sty” not found"))
+    }
+
     /// include-missing, align-no-amsmath, \mathbb without amssymb.
     func testMissingIncludeAndMissingPackagesAreLocatedAndFixed() throws {
         let text = "\\documentclass{article}\n\\begin{document}\nText.\n\\include{chap9}\n\\begin{align}x&=1\\end{align}\n$\\mathbb{R}$\n\\end{document}\n"
