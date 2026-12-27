@@ -43,7 +43,16 @@ final class EngineV3CompileCommandTests: XCTestCase {
         XCTAssertTrue(model.canCompile)
         model.compileCommand()
         guard case .failed(let why) = model.engineV3.phase else { return XCTFail("no host: \(model.engineV3.phase)") }
-        XCTAssertTrue(why.contains("flashtex-host not found"), why)
+        XCTAssertTrue(why.hasPrefix("FlashTeX can't find its typesetting engine."), why)
+    }
+
+    /// Build instructions are for developers; a release only says what to do.
+    func testTheMissingEngineMessageIsPlainOutsideADebugBuild() {
+        for mode in [EngineV3Mode.classic, .unicode] {
+            XCTAssertEqual(EngineV3Session.missingHostMessage(mode, developer: false),
+                           "FlashTeX can't find its typesetting engine. Reinstall FlashTeX.")
+            XCTAssertTrue(EngineV3Session.missingHostMessage(mode, developer: true).contains("cargo build"))
+        }
     }
 
     func testCanCompileWithoutAWorkerOnlyUnderV3() {

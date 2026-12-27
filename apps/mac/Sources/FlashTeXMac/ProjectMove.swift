@@ -351,6 +351,13 @@ extension ProjectDocuments {
         var closed: [String] = []
         var isEmpty: Bool { open.isEmpty && closed.isEmpty }
 
+        /// `sentence` for the file at `path`. The lines that load a package
+        /// or class are not looked for, so it can't say there are none.
+        @MainActor func sentence(for path: String) -> String {
+            guard PackageTemplate.kind(of: path) != nil else { return sentence }
+            return (isEmpty ? "." : sentence) + " Lines that load it, such as \\usepackage or \\documentclass, are not updated: change the name there yourself."
+        }
+
         /// The end of the sheets' "Moves the file to …".
         @MainActor var sentence: String {
             guard !isEmpty else { return "; no other file refers to it." }

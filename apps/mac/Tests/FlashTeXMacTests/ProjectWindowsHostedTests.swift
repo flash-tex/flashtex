@@ -101,22 +101,14 @@ final class ProjectWindowsHostedTests: XCTestCase {
 
     // MARK: windows, without a host
 
-    /// After a crash AppKit brought back Nearby Companion and Accessibility
-    /// Help, and no project window.
-    func testAWindowWithTheModifierIsNotRestored() throws {
-        func window(_ root: some View) -> NSWindow {
-            let w = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled, .closable],
-                                               backing: .buffered, defer: false)
-            w.isRestorable = true
-            w.contentView = NSHostingView(rootView: root)
-            let c = NSWindowController(window: w)
-            shown.append(c)
-            c.showWindow(nil)
-            return w
-        }
-        let plain = window(Text("plain")), kept = window(Text("help").windowNotRestored())
-        try waitUntil("the modifier's view") { !kept.isRestorable }
-        XCTAssertTrue(plain.isRestorable, "only the modifier turns it off")
+    /// After a crash macOS brought back Nearby Companion, and no project
+    /// window opened. What macOS does with the setting shows only in a real restart.
+    func testTheAppIgnoresTheWindowsMacOSSaved() throws {
+        let suite = "project-windows-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        ProjectWindows.ignoreSavedWindows(in: defaults)
+        XCTAssertTrue(defaults.bool(forKey: "ApplePersistenceIgnoreState"))
+        XCTAssertNil(UserDefaults.standard.persistentDomain(forName: suite), "set for this run only, nothing is written")
     }
 
     func testEachWindowHasItsOwnProjectAndClosingOneLeavesTheOthers() throws {

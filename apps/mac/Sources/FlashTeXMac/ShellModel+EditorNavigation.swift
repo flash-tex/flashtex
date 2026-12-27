@@ -92,7 +92,8 @@ extension ShellModel {
         let sel = NSRange(location: min(caretUTF16, text.length), length: min(caretLengthUTF16, text.length - min(caretUTF16, text.length)))
         let wrap = EditorNavigation.wrap(selection: sel, in: text, environment: name, indentUnit: EditorPreferences.shared.indentString,
                                          rules: EditorPreferences.shared.environmentRules)
-        pendingEdit = .init(path: activePath, nsRange: wrap.range, text: wrap.replacement, token: nextEditToken(), revision: editorRevision)
+        pendingEdit = .init(path: activePath, nsRange: wrap.range, text: wrap.replacement, token: nextEditToken(), revision: editorRevision,
+                            caretAfter: wrap.selection.location) // at once: `selection` waits while keys were just typed
         // Applied after the edit lands (the view applies the pending edit first, then the newest selection).
         selection = .init(path: activePath, nsRange: wrap.selection, token: (selection?.token ?? 0) + 1)
         editorNavigation.wrapShown = false
@@ -135,7 +136,8 @@ extension ShellModel {
         let text = activeText as NSString
         let sel = NSRange(location: min(caretUTF16, text.length), length: min(caretLengthUTF16, text.length - min(caretUTF16, text.length)))
         let wrap = EditorNavigation.wrap(selection: sel, in: text, command: name)
-        var edit = PendingEdit(path: activePath, nsRange: wrap.range, text: wrap.replacement, token: nextEditToken(), revision: editorRevision)
+        var edit = PendingEdit(path: activePath, nsRange: wrap.range, text: wrap.replacement, token: nextEditToken(), revision: editorRevision,
+                               caretAfter: wrap.selection.location)
         edit.trackedCloser = EditorKeyHandling.programmaticCloser(in: wrap.replacement, insertedAt: wrap.range.location, caretUTF16: wrap.selection.location)
         pendingEdit = edit
         selection = .init(path: activePath, nsRange: wrap.selection, token: (selection?.token ?? 0) + 1)
