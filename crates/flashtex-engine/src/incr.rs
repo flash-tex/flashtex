@@ -4471,9 +4471,17 @@ fn reread_same(
             _ => false,
         })
     };
-    if open(o) || open(new) {
-        return false;
-    }
+    !open(o) && !open(new) && reread_same_closed(before, f, now)
+}
+
+/// [`reread_same`], where the file is known to be open in neither run at
+/// the convergence point (the XeTeX engine's test too: `flashtex_xetex::conv`).
+pub fn reread_same_closed(
+    before: &[std::sync::Arc<system::FileRead>],
+    f: &system::FileRead,
+    now: &mut HashMap<String, Option<[u64; 2]>>,
+) -> bool {
+    let k = system::out_key(&f.path);
     if f.closed_at.is_some() {
         return before
             .iter()

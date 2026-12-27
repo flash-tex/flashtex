@@ -3225,6 +3225,98 @@ fn a_key_far_after_an_unsettled_edit_does_not_begin_at_it() {
     }
 }
 
+/// A file written on every page and read back on the next ones (beamer's
+/// `.vrb`): the pages after an edit are the last run's where the file holds
+/// what that run read there, and are typeset again where it does not. Every
+/// compile's pages and files are those of a compile from scratch, a restart
+/// from a page the last run was joined at included.
+#[test]
+fn a_file_written_and_read_back_does_not_keep_the_old_pages_out() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let mut body = String::new();
+    for i in 1..=24 {
+        body.push_str(&format!(
+            "\\immediate\\openout\\vrb=\\jobname.vrb\n\
+             \\immediate\\write\\vrb{{Kept on {i} here.}}\\immediate\\closeout\\vrb\n\
+             Slide {i}. \\input{{\\jobname.vrb}}\\newpage\n\
+             Slide {i} again. \\input{{\\jobname.vrb}}\\newpage\n\
+             Slide {i} at last. \\input{{\\jobname.vrb}}\\newpage\n"
+        ));
+    }
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\newwrite\\vrb\n\
+         \\begin{{document}}\n{body}\\end{{document}}\n"
+    );
+    let edit = |t: &str, from: &str, to: &str| t.replacen(from, to, 1);
+    let one = edit(&doc, "Slide 5.", "Slide 5 x.");
+    let kept = edit(&one, "Kept on 5 here", "Kept on 5 there");
+    let late = edit(&kept, "Slide 6 again.", "Slide 6 again x.");
+    let texts = [
+        doc.clone(),
+        doc.clone(),
+        one.clone(),
+        edit(&one, "Slide 5 x.", "Slide 5 xy."),
+        kept,
+        late.clone(),
+        edit(&late, "Slide 5 at last.", "Slide 5 at last x."),
+        doc.clone(),
+    ];
+    let dir = scratch("read-back");
+    let (proj, out) = project(&dir, &doc);
+    let files = || ["pdf", "aux", "vrb"].map(|e| std::fs::read(format!("{out}/main.{e}")).ok());
+    let run = |inproc: &str, texts: &[&String], log: &Path| {
+        let _ = std::fs::remove_dir_all(&out);
+        let env = [
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_INPROCESS", inproc),
+            ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+        ];
+        let h = start_with(&dir, &env, log);
+        let mut c = Client::connect(&h.sock).unwrap();
+        let mut held = HeldPages { pages: vec![] };
+        let mut got = vec![];
+        for (k, text) in texts.iter().enumerate() {
+            std::fs::write(proj.join("main.tex"), text).unwrap();
+            let before = std::fs::read_to_string(log).unwrap_or_default().len();
+            let id = k as i64 + 1;
+            let mut r = request(id, &proj, &out);
+            r.incremental = true;
+            c.compile(&r).unwrap();
+            let (ev, done) = events(&mut c, id);
+            assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+            held.apply(&ev, &done);
+            let notes = std::fs::read_to_string(log).unwrap_or_default();
+            got.push((held.pages.clone(), files(), notes[before..].to_string()));
+        }
+        c.bye().unwrap();
+        drop(h);
+        got
+    };
+    let got = run(
+        "1",
+        &texts.iter().collect::<Vec<_>>(),
+        &dir.join("host.err"),
+    );
+    for (k, text) in texts.iter().enumerate().skip(1) {
+        let want = run("0", &[text, text, text], &dir.join("fresh.err"));
+        let (g, w) = (&got[k], want.last().unwrap());
+        assert!(g.0 == w.0, "compile {}: the pages differ", k + 1);
+        assert!(g.1 == w.1, "compile {}: the files differ", k + 1);
+    }
+    for k in 2..texts.len() {
+        assert!(
+            got[k].2.contains("[conv] jumped at page"),
+            "compile {} typeset to the end: {}",
+            k + 1,
+            got[k].2
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The line-break iterator across a convergence restart from S0 (the run
 /// restarts at `s0`, and the convergence tests restore branches with
 /// `Globals::restore_branch`): the old run left XeTeX_ext.c's iterator
